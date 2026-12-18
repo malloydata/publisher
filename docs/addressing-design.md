@@ -23,6 +23,9 @@ SPDX-License-Identifier: MIT
 >     "Publisher derives it" for D15.
 >
 >   Rev 11 was written before those 17:15 answers, so its text still says "pending".
+> - **Superseded 2026-12-17: neither D13 nor D14 is taken.** The maintainer reversed the 2026-12-14
+>   approvals of D13 and D14. So G4 is not a gate, and `previousSourceEntityId`, `seedFrom`, `builtAs`
+>   and `builtAs`'s exception are not built. D6, D15 and the warning stand.
 > - **What this copy changes, and nothing else:**
 >   - **The page.** It adds the copyright header, this note, and "Where it stands" below.
 >   - **Release numbers.** Rev 11 placed the flip in 0.27.0. This copy moves every forward reference
@@ -31,12 +34,14 @@ SPDX-License-Identifier: MIT
 >     `builtAddress` in 0.26.0. The changelog keeps its release numbers.
 >   - **Names.** "Kyle" is written as "the maintainer", and "my recommendation" as "the author's
 >     recommendation".
->   - **Decision status.** These items gain the 2026-12-14 approvals recorded above. The "pending"
->     wording elsewhere in the body is rev 11's.
+>   - **Decision status.** These edits record the decisions above. The "pending" wording elsewhere in
+>     the body is rev 11's.
 >     - "## Decisions for Kyle" becomes "## Decisions".
->     - The §4.5 heading adds "(both approved 2026-12-14)".
->     - The "Pending Kyle" line of the decisions list reads "Pending the maintainer at rev 11, all
->       approved 2026-12-14".
+>     - The §4.5 heading reads "D13 and D14 (not taken, 2026-12-17)". A decision line opens the
+>       section, and rev 11's options follow for the record.
+>     - The "Pending Kyle" line of the decisions list records which items were taken.
+>     - Notes marked _[2026-12-17 decision: …]_ are added in four places: the status block, §4.4, the
+>       gate list and the PR sequence in §6.
 >   - **Control-plane internals.** Rev 11 cited the hosted control plane's private source: file
 >     names, line numbers, a commit, internal symbol and table names, and a working-notes path. This
 >     copy removes them, and says in plain words what the control plane does.
@@ -47,15 +52,19 @@ SPDX-License-Identifier: MIT
 
 ## Where it stands (2026-12-17)
 
-**Every decision is taken.** The maintainer approved the rest of rev 11's pending items on 2026-12-14:
+**Every decision is taken.**
 
-- D6 revised: package files are hashed by content in published versions, and by path otherwise;
-- D13, with G4;
-- D14;
-- D15;
-- the `stored-built-by-other-principal` warning.
-
-D13's and D14's transitional pieces are removed in 0.29.0.
+- On 2026-12-14 the maintainer approved D6 revised: package files are hashed by content in published
+  versions, and by path otherwise.
+- The same day he approved D15 and the `stored-built-by-other-principal` warning.
+- **On 2026-12-17 he decided that neither D13 nor D14 is taken.** That supersedes their 2026-12-14
+  approval.
+  - Incrementals reseed in full at the flip.
+  - A refuse-declared source refuses its readers until it is rebuilt. The host puts these sources
+    first in the rebuild order.
+  - `previousSourceEntityId`, `seedFrom`, `builtAs` and `builtAs`'s exception are not built.
+  - The reason: a small footprint, a one-time bounded rebuild, and no transitional protocol surface
+    (§4.5).
 
 **The release gates** (§6):
 
@@ -64,15 +73,20 @@ D13's and D14's transitional pieces are removed in 0.29.0.
 | G1 | Release skew cannot refuse an unchanged table (the skew branch) | **Done.** #2607 (C2, contract release skew), released in 0.26.0 |
 | G2 | The service team has answered the host questions | **Done.** Answered 2026-12-14; see §7, "G2, answered by the service team" |
 | G3 | Address 2 is complete: the new address is computed beside the old one, unused | **Not started.** Address 1, its prerequisite, is not started either |
-| G4 | The control plane's rollback-window hold on superseded drops has shipped | **Not started.** It is service work. D13 and D14 were taken, so it is required |
+| G4 | The control plane's rollback-window hold on superseded drops has shipped | **Not a gate.** It applied only if D13 or D14 was taken, and neither is. The host may still build the hold, but the cut does not wait for it. Without the hold, a rollback rebuilds cold (§4.4) |
 
-The service also offered four rollout items, listed in §4.3: per-connection rebuild caps, held fires,
-release-gated build workers, and refuse and extract priority. They are not formal gates, and none has
-started.
+**What the host must do before the flip.** The host treats two rollout items from §4.3 as required:
+
+- builds run only on workers on the newest release;
+- refuse-declared sources and extracts come first in the rebuild order.
+
+Two can follow the flip: ordering the rebuild by read volume (the per-connection rebuild caps), and
+held fires. **Still owed before the cut:** the host's written no-rollback statement, covering runners
+and serving workers together.
 
 **Placement in 0.28.0.**
 
-- Address 3, the flip, carries D6, D13, D14 and D15.
+- Address 3, the flip, carries D6 and D15. D13 and D14 are not taken.
 - K-E, which sets a stored table's generation to its build, lands with or after Address 3, never
   before. Generations are numbered per address (§5).
 - Malloy stays pinned for the flip release (D5).
@@ -91,7 +105,7 @@ gated the earlier persist flip, which shipped in #2085 and #2395.
 >   across.
 > - **The principal is never hashed.**
 > - Malloy is pinned for 0.28.0.
-> - 0.28.0 is gated on G1–G3, with a fallback to 0.29. _[0.28.0 retarget: G4 was added to the gates when D13 and D14 were approved on 2026-12-14; see "Where it stands".]_
+> - 0.28.0 is gated on G1–G3, with a fallback to 0.29. _[2026-12-17 decision: G4 was added when D13 and D14 were approved on 2026-12-14. Neither is taken now, so the gates are G1–G3; see "Where it stands".]_
 >
 > The extract scheme is used for both mechanisms, which closes row 6 of
 > `docs/binding-unification-design.md`. Revisions 1–5, with the adoption machinery and the reviews of
@@ -708,9 +722,13 @@ The cost equals the flip's. Roll forward again and the same holds a third time.
   every run that echoes one. _[0.28.0 retarget: #2557 shipped in 0.26.0, so every 0.27.x carries it; the caveat
   matters only for a rollback to a release before 0.26.0.]_
 
+_[2026-12-17 decision: G4 is not a gate, so the hold may not exist at the flip. Without it, a rollback rebuilds cold, and every incremental reseeds a second time.]_
+
 The upgrade guide states all of this plainly. Plan the flip as one-way.
 
-### 4.5 Options pending the maintainer: D13 and D14 (both approved 2026-12-14)
+### 4.5 D13 and D14 (not taken, 2026-12-17)
+
+**Decision (the maintainer, 2026-12-17): neither D13 nor D14 is taken.** The reasons are a small footprint, a one-time bounded rebuild, and no transitional protocol surface. This supersedes their 2026-12-14 approval. Rev 11's options follow for the record.
 
 - **D13 (option a): a one-release address map, for incremental ledgers only.**
   - **Say it plainly: this restores the ledger half of the D9 adoption the maintainer rejected under D1.**
@@ -849,6 +867,7 @@ build-plan route says "its connection's identity", not "digest".
 - **G3:** Address 2 is complete.
 - **G4 (pending the maintainer; only if D13 or D14 is taken):** the control plane's rollback-window hold on superseded drops
   has shipped. D13's copy and D14's serving both need the old table to still exist.
+  _[2026-12-17 decision: neither D13 nor D14 is taken, so G4 is not a gate. The gates are G1–G3. The host may still build the hold; it is optional.]_
 
 If G1, G2 or G4 slips, the flip moves to 0.29. Nothing else in 0.28 depends on it.
 
@@ -874,7 +893,7 @@ If G1, G2 or G4 slips, the flip moves to 0.29. Nothing else in 0.28 depends on i
      row.
    - Re-baselines the goldens once, and captures `addresses.v0.28.0.json` and `stored.v0.28.0/`.
 
-There is no fourth PR: nothing transitional is left to delete. _[0.28.0 retarget: with D13 and D14 approved, their transitional pieces (`previousSourceEntityId`, `seedFrom`, `builtAs` and its exception) are removed in 0.29.0, as §4.3 and §4.5 say.]_
+There is no fourth PR: nothing transitional is left to delete. _[2026-12-17 decision: D13 and D14 are not taken, so their transitional pieces are never built, and no removal PR is needed.]_
 
 **Net line estimate** (order of magnitude): about **+800 to +1,100 source**, +1,600 specs and
 fixtures, and +350 docs.
@@ -1018,7 +1037,7 @@ The adoption design (revisions 2–5) was roughly 1,500 lines more source. All o
 - **D12** Dropped. A fold bump is a staggered rebuild.
 - **D8** Not a decision any more: the namer keeps its physical name automatically.
 
-**Pending the maintainer at rev 11, all approved 2026-12-14**, each with the author's recommendation as written:
+**Pending the maintainer at rev 11.** D6 (revised), D15 and the warning were approved on 2026-12-14. G4, D13 and D14 were approved on 2026-12-14, then reversed on 2026-12-17: none is taken (§4.5). Each item keeps the author's recommendation as written:
 
 - **D6 (revised).** Hash package files by content for immutable published versions, computed at
   publish, with the version id folded in past the caps. Other packages keep path hashing (§1.1).
