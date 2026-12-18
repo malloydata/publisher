@@ -10,6 +10,9 @@
  * - {@link isGeneration}: whether a value is one;
  * - {@link entryGeneration}, {@link namedGeneration}: the generation an
  *   entry or instruction names;
+ * - {@link generationAddress}: the address its counter is scoped to (a
+ *   stored entry's `builtAddress`, an extract's `extract.address`); two
+ *   generations of different addresses are never equal and never ordered;
  * - {@link nextGeneration}: one past every generation known for an address,
  *   what a standalone run writes;
  * - {@link instructionGeneration}: the one check a build instruction's
@@ -63,6 +66,41 @@ export function namedGeneration(
    return top !== undefined
       ? { generation: top, viaAlias: false }
       : { generation: alias, viaAlias: alias !== undefined };
+}
+
+/**
+ * The address an entry's generation counts at: an extract's
+ * `extract.address`, a stored table's `builtAddress` (an entry filed under
+ * one address may hold a table built at another). Undefined when the entry
+ * names neither, so its generation is comparable with none.
+ */
+export function generationAddress(entry: {
+   extract?: { address?: unknown };
+   builtAddress?: unknown;
+}): string | undefined {
+   const address =
+      entry.extract !== undefined ? entry.extract.address : entry.builtAddress;
+   return typeof address === "string" && address !== "" ? address : undefined;
+}
+
+/**
+ * The generation a standalone run builds at each address: one past every
+ * generation `known` names at it ({@link generationAddress}), 1 at an
+ * address none names.
+ */
+export function generationMinter(
+   known: Iterable<GenerationCarrier & { builtAddress?: unknown }>,
+): (address: string) => number {
+   const byAddress = new Map<string, number[]>();
+   for (const entry of known) {
+      const address = generationAddress(
+         entry as Parameters<typeof generationAddress>[0],
+      );
+      const generation = entryGeneration(entry);
+      if (address === undefined || generation === undefined) continue;
+      byAddress.set(address, [...(byAddress.get(address) ?? []), generation]);
+   }
+   return (address) => nextGeneration(byAddress.get(address) ?? []);
 }
 
 /** One past the largest generation in `known` (1 when it holds none). */

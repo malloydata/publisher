@@ -185,4 +185,23 @@ describe("an incremental stored table's generation", () => {
       expect(delta.refresh).toBe("delta");
       expect(delta.generation).toBe(3);
    }, 120_000);
+
+   it("mints a standalone run's generation per address, and keeps it across a refresh that applied nothing", async () => {
+      const standalone = async () =>
+         entryOf(
+            await settled(
+               (await service.createMaterialization(ENV, "pa", {} as never)).id,
+            ),
+         );
+      const seeded = await standalone();
+      expect(seeded.generation).toBe(1);
+      await warehouse("INSERT INTO ev VALUES (DATE '2026-01-03', 300)");
+      const delta = await standalone();
+      expect(delta.refresh).toBe("delta");
+      expect(delta.generation).toBe(2);
+      await warehouse("DELETE FROM ev");
+      const noop = await standalone();
+      expect(noop.refresh).toBe("none");
+      expect(noop.generation).toBe(2);
+   }, 120_000);
 });

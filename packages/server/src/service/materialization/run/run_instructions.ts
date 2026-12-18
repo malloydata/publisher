@@ -12,6 +12,7 @@
  * refuses. A source the eligibility gate refuses is returned as refused and serves live.
  */
 
+import { generationMinter } from "../domain/generation";
 import { parseSourceID } from "../../source_identity";
 import {
    contractDigest,
@@ -936,17 +937,37 @@ function deltaPathTakes(
    return sourceIncrementalRefresh(...args) !== undefined;
 }
 
-/** The instruction that builds one source's table in an auto-run. */
+/**
+ * A standalone run mints each address's generation: one past every
+ * generation its run store knows there, in its newest entries and its
+ * incremental sources' newest.
+ */
+function runStoreMinter(
+   priorEntries: Record<string, ManifestEntry>,
+   options: SelfInstructionOptions,
+): (address: string) => number {
+   return generationMinter([
+      ...Object.values(priorEntries),
+      ...Object.values(options.incrementalPriors ?? {}),
+   ]);
+}
+
+/**
+ * The instruction that builds one source's table in an auto-run, at the
+ * generation the run mints for its address.
+ */
 function selfInstruction(
    sourceEntityId: string,
    physicalTableName: string,
    reseed: boolean,
+   generation: number,
 ): BuildInstruction {
    return {
       sourceEntityId,
       materializedTableId: `local-${sourceEntityId.substring(0, STAGING_ID_LEN)}`,
       physicalTableName,
       realization: "COPY",
+      generation,
       ...(reseed ? { reseed: true } : {}),
    };
 }
@@ -1017,6 +1038,7 @@ export function deriveSelfInstructions(
       sources.map((s) => [s.persistSource.sourceID, s.sourceEntityId]),
    );
    const edges = edgesBySourceID(compiled.builds);
+   const mint = runStoreMinter(priorEntries, options);
 
    for (const { persistSource, sourceEntityId } of sources) {
       if (seen.has(sourceEntityId)) continue;
@@ -1053,8 +1075,7 @@ export function deriveSelfInstructions(
          sourceEntityId,
       });
 
-      // The table a delta advances, held like any prior wherever its entry
-      // was recorded.
+      // The table a delta advances, held like any prior wherever recorded.
       const inPlace = advancedTableEntry(deltaEligible, prior, {
          sourceEntityId,
          logicalName: tableName,
@@ -1077,6 +1098,7 @@ export function deriveSelfInstructions(
          sourceEntityId,
          tableName,
          mustRebuild && deltaEligible,
+         mint(sourceEntityId),
       );
       // A source whose name or place changed is rebuilt, the old table
       // reclaimed once the run commits (supersededTable).
@@ -1114,8 +1136,7 @@ export function deriveSelfInstructions(
          continue;
       }
 
-      // The table this one replaces, decided once the run commits
-      // (Reclaimer.reclaimRenamedTables).
+      // The table this one replaces (Reclaimer.reclaimRenamedTables).
       const superseded =
          naming &&
          supersededTable(prior, persistSource, sourceEntityId, tableName);
