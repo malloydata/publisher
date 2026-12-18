@@ -16,6 +16,7 @@
 
 import { trackBackgroundWork } from "../../background_work";
 import { errorCodeOf } from "../../../error_code";
+import { BuildCancelledError } from "../domain/build_cancelled";
 import { leafKey } from "../domain/physical_table";
 import { plansAnyTable } from "../domain/one_plan";
 import { resultOfBuildName } from "../domain/table_name";
@@ -557,6 +558,12 @@ interface RunState {
     * chose its table's name.
     */
    buildsStarted: { instruction: BuildInstruction; authorNamed: boolean }[];
+   /**
+    * Set when `latest` moved off the run's version as it committed: the run
+    * settles CANCELLED, and its own version, which its load bound, is
+    * rebound from the store too.
+    */
+   latestMovedAtCommit?: boolean;
 }
 
 /** The package a run builds, loaded and compiled. */
@@ -1756,7 +1763,13 @@ export class MaterializationService {
          // live from it until a reload. Derive it again first, so the bind
          // below, and a host's bind of this run's manifest, can admit it.
          await this.replanWhereRunPlans(run, target);
-         const committed = await this.commitRun(run, target, derived, built);
+         const committed = await this.commitRun(
+            run,
+            target,
+            derived,
+            built,
+            state,
+         );
          // The failures as the run records them: package-relative, redacted.
          pkg.noteRunOutcome?.(
             rebuiltAddresses(built.entries, derived),
@@ -1803,21 +1816,36 @@ export class MaterializationService {
                state.target?.pkg.noteRunOutcome?.([], relative.failures);
             }
          }
-         if (state.markedShared && opts.version !== null) {
-            // The run may have rebuilt some shared tables before it failed.
-            // Its record stays, so rebinding now leaves those tables unbound
-            // for every loaded version, as a restart would.
-            await this.committer.rebindLoadedVersions(
-               environmentName,
-               packageName,
-               opts.version,
-            );
-         }
+         await this.rebindAfterFailedRun(run, state);
          await this.reclaimIfRetired(run, state);
          throw err;
       } finally {
          this.buildsInFlight.delete(id);
       }
+   }
+
+   /**
+    * A run that failed or was stopped may have rebuilt some shared tables.
+    * Its record stays, so rebinding now leaves those tables unbound for
+    * every loaded version, as a restart would: its own version too when its
+    * load had already bound them (a commit `latest` moved off).
+    */
+   private async rebindAfterFailedRun(
+      run: RunScope,
+      state: RunState,
+   ): Promise<void> {
+      const { environmentName, packageName, opts } = run;
+      if (
+         (!state.markedShared && !state.latestMovedAtCommit) ||
+         opts.version === null
+      ) {
+         return;
+      }
+      await this.committer.rebindLoadedVersions(
+         environmentName,
+         packageName,
+         state.latestMovedAtCommit ? undefined : opts.version,
+      );
    }
 
    /** Record that `run` started writing `table` (see buildsInFlight). */
@@ -2659,6 +2687,7 @@ export class MaterializationService {
       target: RunTarget,
       derived: RunInstructions,
       built: InstructedBuildResult,
+      state: RunState,
    ): Promise<CommittedRun> {
       const { id, packageName, opts, signal, orchestrated, mode, startedAt } =
          run;
@@ -2801,8 +2830,53 @@ export class MaterializationService {
                              : served,
                        ),
                  ),
+         undefined,
+         this.latestCommitCheck(run, target, state),
       );
       return { served, failures, sourcesFailed };
+   }
+
+   /**
+    * For a `scope: package` version's auto-run, the check its commit runs
+    * under the package's table lock before it records the run committed:
+    * once `latest` has moved off the run's version, the run's tables are no
+    * longer its to serve, so it settles CANCELLED instead, as a move's stop
+    * says (abortNonLatestPackageBuilds), however late that stop reached it.
+    * A stop for any other reason does not cut a commit short.
+    */
+   private latestCommitCheck(
+      run: RunScope,
+      target: RunTarget,
+      state: RunState,
+   ): (() => Promise<void>) | undefined {
+      const { id, environmentName, packageName, orchestrated } = run;
+      const { environment, versionId, pkg } = target;
+      const versions = environment.getVersionService();
+      if (
+         orchestrated ||
+         versionId === undefined ||
+         !versions ||
+         (pkg.getPackageMetadata().scope ?? "package") !== "package"
+      ) {
+         return undefined;
+      }
+      return async () => {
+         // From the registry itself, not the records a request reads: those
+         // are forgotten only after a move's write has landed.
+         const latest = versions.versionRecords
+            ? (await versions.versionRecords(packageName)).latest
+            : await versions.latestOf(packageName);
+         if (latest === null || latest === versionId) return;
+         logger.info(
+            "Not committing a build of a version that is no longer latest: latest moved while it was committing",
+            { environmentName, packageName, runId: id, versionId, latest },
+         );
+         state.latestMovedAtCommit = true;
+         // Settled CANCELLED, as a stop is, whether or not the move's stop
+         // has reached the run yet.
+         await this.lifecycle.cancel(id);
+         throw new BuildCancelledError();
+      };
    }
 
    /**

@@ -1431,7 +1431,10 @@ describe("reclaiming an archived version's tables", () => {
          await publish("2.0.0", 2, "package");
          expect(held.aborted()).toBe(true);
          held.release();
-         await settledRun(repo, service, held.id);
+         // Stopped at its commit: never recorded as built.
+         expect((await settledRun(repo, service, held.id)).status).toBe(
+            "CANCELLED",
+         );
       });
 
       it("setting latest back stops the build of the version it moved from", async () => {
@@ -1443,7 +1446,28 @@ describe("reclaiming an archived version's tables", () => {
          await env.getVersionService()!.setLatest(PKG, "1.0.0");
          expect(held.aborted()).toBe(true);
          held.release();
-         await settledRun(repo, service, held.id);
+         expect((await settledRun(repo, service, held.id)).status).toBe(
+            "CANCELLED",
+         );
+      });
+
+      it("a build whose commit starts before the move's stop reaches it is still stopped: its commit finds latest moved", async () => {
+         await publish("1.0.0", 1, "package");
+         await publish("2.0.0", 2, "package");
+         const held = await heldBuild("2.0.0");
+
+         // No stop is sent (the hook is not wired): only the commit's own
+         // check can see the move.
+         await env.getVersionService()!.setLatest(PKG, "1.0.0");
+         expect(held.aborted()).toBe(false);
+         held.release();
+         const settled = await settledRun(repo, service, held.id);
+         expect(settled.status).toBe("CANCELLED");
+         // The cancelled run binds nothing: the version it built answers
+         // from what the store says it built, which is nothing.
+         const [table] = await tablesIn(env);
+         await tamper(table, 22);
+         expect(await answerOf("2.0.0")).toBe(2);
       });
 
       for (const trigger of ["on_demand", "scheduler"] as const) {
