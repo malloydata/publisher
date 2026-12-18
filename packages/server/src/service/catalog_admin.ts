@@ -980,17 +980,21 @@ export class CatalogAdmin {
          async (lock) => {
             const { pg, tag, assertLockHeld } = lock;
             const owner = await this.schemaOwner(pg, name);
-            const { exists, owner: marked } = await readLiveTable(
-               pg,
-               name,
-               schema,
-               table,
-            );
+            const {
+               exists,
+               storedName,
+               owner: marked,
+            } = await readLiveTable(pg, name, schema, table);
             if (exists && ifAbsent) {
                throw tableExistsRefusal(name, schema, table);
             }
             if (marked !== undefined) {
                throw tableOwnedElsewhere(schema, table, marked);
+            }
+            // The engine resolves a name whatever its case, so a replace
+            // spelled another way would rename the table it replaces.
+            if (storedName !== undefined && storedName !== table) {
+               throw tableNameCaseConflict(name, schema, table, storedName);
             }
             const mode = ifAbsent ? "create" : "replace";
             try {
@@ -2562,6 +2566,20 @@ const tableExistsRefusal = (catalog: string, schema: string, table: string) =>
       `Table '${schema}.${table}' already exists in catalog '${catalog}'.`,
    );
 
+/** A replace that names an existing table in another letter case: the write would rename it, so it is refused, as a package name that differs only in case is. */
+const tableNameCaseConflict = (
+   catalog: string,
+   schema: string,
+   table: string,
+   storedName: string,
+) =>
+   new CatalogAdminError(
+      409,
+      "TABLE_NAME_CASE_CONFLICT",
+      `Table '${schema}.${table}' differs only in letter case from table '${schema}.${storedName}' in catalog '${catalog}', which a replace would rename. Name it '${storedName}' to replace it.`,
+      { storedName },
+   );
+
 /** What a table PUT's body asks for: a copy of one object, or the definition of an empty table. */
 type TableWrite = { source: TableSource } | { columnsFrom: TableDefinition };
 
@@ -2974,7 +2992,7 @@ const liveTable = (
    meta: string,
    schema: string,
    table: string,
-   column: "table_id" | "begin_snapshot",
+   column: "table_id" | "begin_snapshot" | "table_name",
 ) =>
    `(SELECT t.${column} FROM ${meta}.ducklake_table t JOIN ${meta}.ducklake_schema sc ON t.schema_id = sc.schema_id ` +
    `WHERE lower(sc.schema_name) = lower(${pgLiteral(schema)}) AND lower(t.table_name) = ${pgLiteral(table.toLowerCase())} ` +
@@ -2993,21 +3011,22 @@ async function liveTableExists(
    return found.length > 0;
 }
 
-/** Whether the catalog records a live table by this folded name, and the package a build's ownership mark on it names (`<environment>/<package>`), in one read. */
+/** Whether the catalog records a live table by this folded name, its name as stored (`storedName`), and the package a build's ownership mark on it names (`<environment>/<package>`), in one read. */
 async function readLiveTable(
    pg: CatalogQuery,
    catalog: string,
    schema: string,
    table: string,
-): Promise<{ exists: boolean; owner?: string }> {
+): Promise<{ exists: boolean; storedName?: string; owner?: string }> {
    const meta = pgIdent(catalog);
    const [row] = await pg(
-      `SELECT tag.value FROM (SELECT ${liveTable(meta, schema, table, "table_id")} AS id) t ` +
+      `SELECT t.name, tag.value FROM (SELECT ${liveTable(meta, schema, table, "table_id")} AS id, ${liveTable(meta, schema, table, "table_name")} AS name) t ` +
          `LEFT JOIN ${meta}.ducklake_tag tag ON tag.object_id = t.id AND tag.key = 'comment' AND tag.end_snapshot IS NULL ` +
          "WHERE t.id IS NOT NULL ORDER BY tag.begin_snapshot DESC LIMIT 1",
    );
    return {
       exists: row !== undefined,
+      storedName: typeof row?.name === "string" ? row.name : undefined,
       owner: parseOwnedTableComment(row?.value),
    };
 }

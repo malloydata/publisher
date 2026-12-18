@@ -238,6 +238,22 @@ describe("a manifest bind whose read of its tables fails", () => {
          expect(problems()).toEqual([]);
       });
 
+      it("reads the location again when it retries, so a manifest the host fixed in place binds", async () => {
+         fault.tables = ["summary_b"];
+         fault.error = tooManyClients;
+         await writeManifest("summary_b");
+         await bindManifest();
+         expect(fields().manifestBindingStatus).toBe("bind_failed");
+         // The host rewrites the manifest at the same location.
+         const fixedDigest = await writeManifest("summary_c");
+         fault.error = undefined;
+         await eventually(
+            "the retried bind lands",
+            async () => fields().manifestBindingStatus === "bound",
+         );
+         expect(fields().boundManifestDigest).toBe(fixedDigest);
+      });
+
       it("keeps serving the bound tables when a full (PATCH) rebind cannot read them again", async () => {
          fault.tables = ["summary_a"];
          fault.error = tooManyClients;

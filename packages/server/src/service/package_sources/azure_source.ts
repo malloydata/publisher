@@ -9,10 +9,13 @@ import {
    isAzureNotFound,
    parseAzureBlobLocation,
 } from "../azure_blob";
-import { BadRequestError, EnvironmentNotFoundError } from "../../errors";
+import { BadRequestError } from "../../errors";
 import { logger } from "../../logger";
 import { assertSafeEnvironmentPath } from "../../path_safety";
+import { redactLocation } from "../../redaction";
 import {
+   asFetchFailure,
+   nothingAt,
    unlessAborted,
    type PackageFetchOptions,
    type PackageSource,
@@ -76,7 +79,7 @@ export class AzureBlobPackageSource implements PackageSource {
    async fetch(
       location: string,
       absoluteDirPath: string,
-      { environmentName, signal }: PackageFetchOptions,
+      { signal }: PackageFetchOptions,
    ): Promise<void> {
       signal?.throwIfAborted();
       assertSafeEnvironmentPath(absoluteDirPath);
@@ -85,13 +88,15 @@ export class AzureBlobPackageSource implements PackageSource {
          container,
          path: blobPath,
       } = parseAzureBlobLocation(location);
-      if (!blobPath.endsWith(".zip")) {
+      if (!/\.zip$/i.test(blobPath)) {
          throw new BadRequestError(
             "An Azure package location names one .zip archive: https://<account>.blob.core.windows.net/<container>/<path>.zip.",
          );
       }
       const containerClient =
          this.client(accountUrl).getContainerClient(container);
+      const named = redactLocation(location);
+      const failed = asFetchFailure(location, signal);
 
       // The archive, extracted beside itself into the target, then removed.
       const zipFilePath = `${absoluteDirPath}.zip`;
@@ -110,17 +115,13 @@ export class AzureBlobPackageSource implements PackageSource {
                zipFilePath,
                signal,
             ).catch((error: unknown) => {
-               throw isAzureNotFound(error)
-                  ? new EnvironmentNotFoundError(
-                       `Environment ${environmentName} not found in ${location}`,
-                    )
-                  : error;
+               if (isAzureNotFound(error)) throw nothingAt(location);
+               return failed(error);
             });
          },
+         named,
          signal,
       );
-      logger.info(
-         `Downloaded Azure zip file ${location} to ${absoluteDirPath}`,
-      );
+      logger.info(`Downloaded Azure zip file ${named} to ${absoluteDirPath}`);
    }
 }

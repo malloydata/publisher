@@ -30,7 +30,7 @@ import type { DialectName } from "../domain/dialect";
 import type { ManifestEntry } from "../domain/types";
 import { backupSuffix, stagingSuffix } from "./build_table_names";
 import { Reclaimer } from "./reclaimer";
-import { KeyedLock } from "./keyed_lock";
+import { KeyedLock } from "../../locks";
 import { ownedTableComment, withOwnedNameLock } from "./table_ownership";
 
 const ENV = "e1";
@@ -606,7 +606,7 @@ describe("a build at the same table name (0.26.0)", () => {
       // Another package's build at the same table segment, in another schema.
       const release = await holdOwnedName("other_schema.ORDERS_T");
       try {
-         const packageLock = new KeyedLock();
+         const packageLock = new KeyedLock("package");
          const h = harness(table(OWN), { packageLock });
          const drop = h.drop();
          expect(await settled(drop)).toBe(true);

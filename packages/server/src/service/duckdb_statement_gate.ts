@@ -75,7 +75,7 @@
  */
 
 import { DuckDBConnection } from "@malloydata/db-duckdb";
-import { Mutex } from "async-mutex";
+import { Lock } from "./locks";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { DuckDBStreamStalledError, QueryCancelledError } from "../errors";
 import { logger } from "../logger";
@@ -255,7 +255,8 @@ async function* runSQLStreamDraining(
    }
 }
 
-const gates = new WeakMap<object, Mutex>();
+/** Each connection's gate (`statementGate`, rank 96): a leaf, reentrant by context through `holding`. */
+const gates = new WeakMap<object, Lock>();
 /**
  * The connection whose gate the running async context holds, released once the
  * stream is done: a stream's own split-off statements run inside it and must not
@@ -275,7 +276,7 @@ let active = false;
  * Takes the gate, or gives up when `signal` aborts first (undefined), so a
  * timed-out waiter, a stream or a statement with a signal, fails at its timer
  * instead of when the holder finishes.
- * `async-mutex` cannot cancel one waiter, so an abandoned acquire stays queued
+ * A lock cannot cancel one waiter, so an abandoned acquire stays queued
  * and hands its turn straight on when it arrives.
  */
 async function acquireUnlessAborted(
@@ -317,7 +318,7 @@ async function acquireUnlessAborted(
 }
 
 /**
- * `fn` holding `connection`'s gate (`async-mutex`'s `runExclusive`), with the
+ * `fn` holding `connection`'s gate (the lock's `run`), with the
  * wait and the hold reported to statement_timing.ts.
  */
 async function exclusive<T>(
@@ -365,10 +366,10 @@ function inHoldOf(connection: object): <T>(fn: () => Promise<T>) => Promise<T> {
    return (fn) => holding.run({ connection, held: true }, fn);
 }
 
-function gateOf(connection: object): Mutex {
+function gateOf(connection: object): Lock {
    let gate = gates.get(connection);
    if (!gate) {
-      gate = new Mutex();
+      gate = new Lock("statementGate");
       gates.set(connection, gate);
    }
    return gate;
@@ -413,8 +414,8 @@ export async function withStatementGatesIfFree<T>(
    if (!active) return { ran: false };
    const mutexes = connections.map(gateOf);
    if (mutexes.some((mutex) => mutex.isLocked())) return { ran: false };
-   // Every gate taken in one synchronous step: async-mutex takes a free mutex
-   // at the acquire() call, so no statement can take one of them between
+   // Every gate taken in one synchronous step: a free lock is taken at the
+   // acquire() call, so no statement can take one of them between
    // two of ours and leave this waiting on it while holding the others.
    const acquiring = mutexes.map((mutex) => mutex.acquire());
    const releases = await Promise.all(acquiring);
