@@ -9,6 +9,7 @@ import { Client, Query } from "pg";
 import QueryStream from "pg-query-stream";
 import {
    BrokeredPgPool,
+   brokeredPgPool,
    postgresDatabaseKey,
    postgresGroupKey,
    postgresGroupKeyCount,
@@ -162,6 +163,26 @@ describe("a session group's key", () => {
       );
       expect(postgresGroupKeyCount()).toBe(before + 1);
       retirePostgresGroupKey(key);
+      expect(postgresGroupKeyCount()).toBe(before);
+   });
+
+   it("is kept while another connection with the same login still uses it", async () => {
+      const before = postgresGroupKeyCount();
+      const login = { host: "h", user: "u", password: "shared-login" };
+      const pool = (connectionName: string) =>
+         brokeredPgPool({
+            connectionName,
+            environment: "shared-key",
+            clientConfig: login,
+            setup: async () => undefined,
+         });
+      const a = pool("a");
+      const b = pool("b");
+      expect(postgresGroupKeyCount()).toBe(before + 1);
+      await a.end();
+      // b's group keeps its key: a size-only edit of b keeps its pools.
+      expect(postgresGroupKeyCount()).toBe(before + 1);
+      await b.end();
       expect(postgresGroupKeyCount()).toBe(before);
    });
 });
@@ -411,7 +432,8 @@ describe.skipIf(!url)("a brokered Postgres statement", () => {
 
    it("is cancelled on the database when its scope aborts, and its session destroyed", async () => {
       const broker = new SessionBroker(() => ({
-         perDatabase: 2,
+         queryPoolSize: 2,
+         buildPoolSize: 2,
          total: 64,
          waitMs: 5_000,
          queueMax: 10,
@@ -419,11 +441,9 @@ describe.skipIf(!url)("a brokered Postgres statement", () => {
          maxLifetimeMs: 0,
          loginsPerSecond: 100,
          loginBurst: 100,
-         statementsPerDatabase: undefined,
          breaker: true,
       }));
       const member = broker.register<PgSession>({
-         databaseKey: "cancel-spec",
          groupKey: "g",
          connectionName: "pg",
          reuse: true,
@@ -632,7 +652,8 @@ describe.skipIf(!url)("a brokered Postgres statement", () => {
 
    it("closes a session that set a custom setting, so the next borrower reads null, not ''", async () => {
       const broker = new SessionBroker(() => ({
-         perDatabase: 2,
+         queryPoolSize: 2,
+         buildPoolSize: 2,
          total: 64,
          waitMs: 5_000,
          queueMax: 10,
@@ -640,12 +661,10 @@ describe.skipIf(!url)("a brokered Postgres statement", () => {
          maxLifetimeMs: 0,
          loginsPerSecond: 100,
          loginBurst: 100,
-         statementsPerDatabase: undefined,
          breaker: true,
       }));
       const pool = new BrokeredPgPool(
          broker.register<PgSession>({
-            databaseKey: "custom-setting-spec",
             groupKey: "g",
             connectionName: "pg",
             reuse: true,
@@ -670,7 +689,8 @@ describe.skipIf(!url)("a brokered Postgres statement", () => {
 
    it("closes a session whose row stream set a custom setting", async () => {
       const broker = new SessionBroker(() => ({
-         perDatabase: 1,
+         queryPoolSize: 1,
+         buildPoolSize: 2,
          total: 64,
          waitMs: 5_000,
          queueMax: 10,
@@ -678,12 +698,10 @@ describe.skipIf(!url)("a brokered Postgres statement", () => {
          maxLifetimeMs: 0,
          loginsPerSecond: 100,
          loginBurst: 100,
-         statementsPerDatabase: undefined,
          breaker: true,
       }));
       const pool = new BrokeredPgPool(
          broker.register<PgSession>({
-            databaseKey: "custom-setting-stream-spec",
             groupKey: "g",
             connectionName: "pg",
             reuse: true,
@@ -796,7 +814,8 @@ describe.skipIf(!url)("a brokered Postgres statement", () => {
 
    it("refuses a second lease to a caller holding one from connect(), until it gives it back", async () => {
       const broker = new SessionBroker(() => ({
-         perDatabase: 2,
+         queryPoolSize: 2,
+         buildPoolSize: 2,
          total: 64,
          waitMs: 1_000,
          queueMax: 10,
@@ -804,12 +823,10 @@ describe.skipIf(!url)("a brokered Postgres statement", () => {
          maxLifetimeMs: 0,
          loginsPerSecond: 100,
          loginBurst: 100,
-         statementsPerDatabase: undefined,
          breaker: true,
       }));
       const pool = new BrokeredPgPool(
          broker.register<PgSession>({
-            databaseKey: "nesting-spec",
             groupKey: "g",
             connectionName: "pg",
             reuse: true,
@@ -919,6 +936,94 @@ describe.skipIf(!url)("a brokered Postgres statement", () => {
          expect(after).not.toBe(err.before);
       } finally {
          await connection.close();
+      }
+   });
+});
+
+describe.skipIf(!url)(
+   "a connection's catalog connection on a real Postgres (f)",
+   () => {
+      let restoreDefaults: (() => void) | undefined;
+      beforeEach(() => {
+         restoreDefaults = installSettings({ env: {} }).restore;
+      });
+      afterEach(() => restoreDefaults?.());
+
+      it("logs in as the connection does, with its setup, and closes in its drain", async () => {
+         const token = `${process.pid}_${Date.now()}`;
+         const role = `catalog_role_${token}`;
+         const admin = new Client({ connectionString: url });
+         await admin.connect();
+         await admin.query(`CREATE ROLE ${role} LOGIN PASSWORD 'pw'`);
+         const at = new URL(url!);
+         at.username = role;
+         at.password = "pw";
+         const connection = new EnvironmentPooledPostgresConnection({
+            name: `pg_catalog_${token}`,
+            connectionString: at.toString(),
+            setupSQL: "SET search_path TO catalog_spec_schema, public",
+         });
+         const read = `SELECT row_to_json(t) AS row FROM (SELECT current_user AS u, current_setting('search_path') AS sp, current_setting('application_name') AS app, current_setting('transaction_read_only') AS ro, inet_server_port() AS port) t`;
+         try {
+            const query = (await connection.runSQL(read)).rows[0] as Record<
+               string,
+               unknown
+            >;
+            const catalog = (
+               await withSessionScope(
+                  { lane: "metadata", path: "schema" },
+                  () => connection.runSQL(read),
+               )
+            ).rows[0] as Record<string, unknown>;
+            // The same login and setup, through the same endpoint.
+            expect(catalog.u).toBe(role);
+            expect(catalog.sp).toBe(query.sp);
+            expect(String(catalog.sp)).toContain("catalog_spec_schema");
+            expect(catalog.port).toBe(query.port);
+            // Its own session, read-only, named as a catalog read.
+            expect(catalog.app).toBe("malloy-publisher/catalog/schema");
+            expect(catalog.ro).toBe("on");
+            expect(query.app).toBe("malloy-publisher/query/query");
+         } finally {
+            await connection.close();
+         }
+         // The drain closed every session of both, the catalog connection's too.
+         const { rows } = await admin.query(
+            "SELECT count(*)::int AS n FROM pg_stat_activity WHERE usename = $1",
+            [role],
+         );
+         expect(rows[0].n).toBe(0);
+         await admin.query(`DROP ROLE ${role}`);
+         await admin.end();
+      });
+   },
+);
+
+describe("a connection test's member behind a transaction-mode pooler (phase 3)", () => {
+   it("still takes a login token, where the connection's own members skip the bucket", async () => {
+      // On the prototype, as probe_member.spec.ts does: a spy on the
+      // instance would leave an own property that shadows later spies.
+      const register = spyOn(SessionBroker.prototype, "register");
+      try {
+         const base = {
+            connectionName: "pg_pooler_probe",
+            clientConfig: { host: "127.0.0.1", port: 1, database: "d" },
+            setup: async () => undefined,
+            pooler: "transaction" as const,
+         };
+         const live = brokeredPgPool(base);
+         const test = brokeredPgPool({ ...base, probe: true });
+         const specs = register.mock.calls.map(([spec]) => spec);
+         const probeSpec = specs.find((spec) => spec.probe);
+         const liveSpecs = specs.filter((spec) => !spec.probe);
+         expect(probeSpec).toBeDefined();
+         expect(probeSpec).not.toHaveProperty("loginRateExempt");
+         expect(liveSpecs.length).toBeGreaterThan(0);
+         for (const spec of liveSpecs) expect(spec.loginRateExempt).toBe(true);
+         await live.end();
+         await test.end();
+      } finally {
+         register.mockRestore();
       }
    });
 });
