@@ -11,18 +11,20 @@ source: latest_decided_round is decision_item -> {
 }
 
 #(doc) When each candidate's base was first measured: the first start of its baseline runs (its base check, before any rerun).
-source: base_measured is candidate_run extend {
+source: base_measured is workflow_event extend {
   join_one: m is measurement on m.run_id = run_id
 } -> {
+  where: from_table = 'candidate_run'
   where: role = 'baseline'
   group_by: candidate_id
   aggregate: base_measured_at is min(m.started_at)
 }
 
 #(doc) Each candidate's newest wrong answer to each question, with its judge's reason: one of the candidate's own runs.
-source: failed_answer is candidate_run extend {
+source: failed_answer is workflow_event extend {
   join_many: a is answer on a.run_id = run_id
 } -> {
+  where: from_table = 'candidate_run'
   where: role = 'candidate' and a.outcome_code = 'fail'
   group_by: candidate_id, qid is a.qid, run_id, failed_answer_key is a.`key`, failed_judge_reason is a.judge_reason
   calculate: nth is row_number() { partition_by: candidate_id, qid; order_by: run_id desc }
@@ -32,9 +34,10 @@ source: failed_answer is candidate_run extend {
 }
 
 #(doc) The oldest golden revision each candidate's base tries were judged under, per question: what its baseline runs' answers recorded (`golden_revision`). Null when they recorded none.
-source: base_try_revision is candidate_run extend {
+source: base_try_revision is workflow_event extend {
   join_many: a is answer on a.run_id = run_id
 } -> {
+  where: from_table = 'candidate_run'
   where: role = 'baseline' and a.qid is not null
   group_by: candidate_id, qid is a.qid
   aggregate: base_revision is min(a.golden_revision::number)

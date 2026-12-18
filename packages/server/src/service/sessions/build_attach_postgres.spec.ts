@@ -1,9 +1,10 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-// Against a real Postgres: a build's DuckDB attach reserves 1 session of its
-// database from the build lane, so as many federated builds run at once on
-// one database as that lane's ceiling, and a build that scans through its
+// Against a real Postgres: a build's DuckDB attach reserves its session, and
+// a slot for the build's own statement, from the `build` pool of the
+// connection it reads, so as many federated builds run at once on one
+// connection as that pool holds pairs, and a build that scans through its
 // attach while its own statements run on the database never waits on
 // itself.
 //
@@ -22,7 +23,6 @@ import {
    wrapPassthrough,
 } from "../materialization/run/materialization_build_session";
 import { sessionBroker } from "./instance";
-import { laneLimits } from "./lanes";
 import { withSessionScope } from "./scope";
 
 const PG_URL = process.env.PUBLISHER_TEST_POSTGRES_URL;
@@ -66,9 +66,9 @@ describe.skipIf(!PG_URL)("a build's DuckDB attach to Postgres", () => {
          `CREATE TABLE public.big AS SELECT g AS id, md5(g::text) AS v FROM generate_series(1, ${ROWS}) g`,
       );
       await seed.end();
-      // A cap of 10: the build lane's ceiling is 3.
+      // A build pool of 4: two federated builds at once.
       restoreSettings = installSettings({
-         env: { PUBLISHER_SESSIONS_PER_DATABASE: "10" },
+         env: { PUBLISHER_SESSIONS_BUILD_POOL_SIZE: "4" },
       }).restore;
    });
 
@@ -97,8 +97,10 @@ describe.skipIf(!PG_URL)("a build's DuckDB attach to Postgres", () => {
       name: string,
       gate: () => Promise<void>,
    ): Promise<{ copied: number; own: number; pool: string }> {
+      // The source connection itself, so its statement runs under the
+      // attach's reservation in that connection's build pool.
       const own = new EnvironmentPooledPostgresConnection({
-         name: `own_${name}`,
+         name: "src",
          connectionString: at,
       });
       return withSessionScope(
@@ -161,8 +163,7 @@ describe.skipIf(!PG_URL)("a build's DuckDB attach to Postgres", () => {
       );
    }
 
-   it("reserves one session, so two builds on one database both run at once at a build ceiling of 3", async () => {
-      expect(laneLimits(10).ceiling.build).toBe(3);
+   it("holds two build-pool slots each, so two builds on one connection both run at once at a build pool of 4", async () => {
       let arrived = 0;
       let release!: () => void;
       const both = new Promise<void>((resolve) => {
@@ -175,7 +176,9 @@ describe.skipIf(!PG_URL)("a build's DuckDB attach to Postgres", () => {
             heldAtOnce = Math.max(
                ...sessionBroker()
                   .gauges()
-                  .map((g) => g.inUse.build),
+                  .flatMap((g) => g.pools)
+                  .filter((p) => p.class === "build")
+                  .map((p) => p.inUse),
             );
             release();
          }
@@ -196,8 +199,9 @@ describe.skipIf(!PG_URL)("a build's DuckDB attach to Postgres", () => {
          release();
          await Promise.allSettled(runs);
       }
-      // Both attaches held their reservation together: 1 session each.
-      expect(heldAtOnce).toBe(2);
+      // Both attaches held their reservation together: 2 slots each, the
+      // attach's session and its own statement's.
+      expect(heldAtOnce).toBe(4);
       for (const result of results) {
          expect(result).toEqual({
             copied: 2 * ROWS,
@@ -218,8 +222,10 @@ describe.skipIf(!PG_URL)("a build's DuckDB attach to Postgres", () => {
       }
       expect(result).toEqual({ copied: 2 * ROWS, own: ROWS, pool: "1/wait" });
       // Everything given back.
-      for (const g of sessionBroker().gauges()) {
-         expect(g.inUse.build).toBe(0);
+      for (const p of sessionBroker()
+         .gauges()
+         .flatMap((g) => g.pools)) {
+         if (p.class === "build") expect(p.inUse).toBe(0);
       }
    });
 
@@ -229,7 +235,9 @@ describe.skipIf(!PG_URL)("a build's DuckDB attach to Postgres", () => {
             0,
             ...sessionBroker()
                .gauges()
-               .map((g) => g.inUse.query),
+               .flatMap((g) => g.pools)
+               .filter((p) => p.class === "query")
+               .map((p) => p.inUse),
          );
       for (const detachFails of [false, true]) {
          const { session, dispose } = createIsolatedBuildSession(
@@ -311,30 +319,26 @@ describe.skipIf(!PG_URL)("a build's DuckDB attach to Postgres", () => {
       );
    });
 
-   it("holds a build's attach to its source connection's sessionLimit", async () => {
+   it("reserves from its source connection's own build pool, reported under that connection", async () => {
       await withSessionScope(
          { lane: "build", path: "build", reservations: new Map() },
          async () => {
-            const { session, dispose } = createIsolatedBuildSession("limited");
+            const { session, dispose } = createIsolatedBuildSession("pooled");
             let close: (() => Promise<void>) | undefined;
             try {
                const federated = await federateSourceForPassthrough(
                   session,
                   "postgres",
                   {
-                     name: "src_limited",
+                     name: "src_pooled",
                      postgresConnection: { connectionString: at },
-                     // The least a federated build runs at.
-                     sessionLimit: 4,
                   },
                );
                close = federated.close;
-               const cap = sessionBroker()
-                  .status()
-                  .find((d) =>
-                     d.connections.some((c) => c.connection === "src_limited"),
-                  )?.cap;
-               expect(cap).toBe(4);
+               const pool = sessionBroker()
+                  .connectionStatus()
+                  .find((c) => c.connection === "src_pooled")?.sessions.build;
+               expect(pool).toMatchObject({ inUse: 2, size: 4 });
             } finally {
                await close?.();
                await dispose();

@@ -193,16 +193,14 @@ _MODEL_OWNERS = ("model", "package-skill")
 # How far down a target's candidates a field still counts as in its top ranks: the first ten of the
 # thirty the server keeps for a target. Chosen by judgement.
 SEARCH_TOP_RANKS = 10
-# The cuts of the server's last step, which writes the response: a field it cuts was picked first
-# (measure_rules.CUT_WORDS).
-RESPONSE_CUTS = ("later_source", "target_limit", "left_out")
+# Why a picked field is missing from the response (measure_rules.CUT_WORDS). The server keeps every field a
+# call picked, so a pick the response does not hold is only ever said to be left out.
+RESPONSE_CUTS = ("left_out",)
 # Why a candidate was not served, in a few words (measure_rules.CUT_WORDS says each in full).
 SEARCH_CUT_SAID = {"top_hits": "below the top hits a server with no model serves",
                    "not_picked": "not picked by the server's model",
                    "source_not_kept": "its source was not kept",
                    "not_offered": "its source did not offer it for this target",
-                   "later_source": "picked, then left out: a source after the first keeps two fields a target",
-                   "target_limit": "picked, then left out: a target returns eight fields at most",
                    "left_out": "picked, and the response did not hold it"}
 # A response's `warnings` are text to quote beside a cause, never what decides one: their wording is not a
 # contract. The ones quoted are those that hold the words of a target of the field's kind.
@@ -979,6 +977,10 @@ FLIP_DIMENSIONS = ("period", "population", "measure", "grain", "tie_order", "rou
 
 def flip_owner(cls: str | None) -> str:
     return FLIP_OWNER.get(cls or "", "")
+
+
+# The version of the rule below (a flip's class and who fixes it), to be stored beside each fact it makes.
+FLIP_CLASS_VERSION = 1
 
 
 def flip_class(reply: dict[str, Any]) -> tuple[str, str]:

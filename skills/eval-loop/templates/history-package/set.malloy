@@ -100,11 +100,6 @@ source: set_meta_now is set_meta -> {
   primary_key: `key`
 }
 
-#(doc) How often people asked each stored question, from one read of the logs (sample_id): asks, users, and when they were first and last seen.
-source: case_asks is case_ask extend {
-  primary_key: `key`
-}
-
 #(doc) Each target's newest set version: the set the latest run measured.
 source: set_newest is set_version -> {
   group_by: target, set_sha, `at`
@@ -114,21 +109,12 @@ source: set_newest is set_version -> {
   select: target, set_sha
 }
 
-#(doc) Every question of each set version (set_sha): its split and state, and the case and golden it read (by hash). Hashes, never a golden.
-source: set_members is set_member extend {
-  primary_key: `key`
-  view: by_question is {
-    select: set_sha, qid, split, state, case_sha, golden_sha
-    order_by: qid
-    limit: 5000
-  }
-}
-
 #(doc) The set audit R begin ran before each quality run (set_audit.py): the tier and group sizes, its label, its gaps with their fixes, and the reason a person gave to run anyway. Splits and pattern names, never a golden.
-source: set_audits is set_audit extend {
-  primary_key: `key`
+source: set_audits is workflow extend {
+  where: set_audit_at is not null
+  primary_key: workflow_run_id
   view: latest is {
-    select: workflow_run_id, `at`, questions, dev, holdout, test, tier, ok, skip_reason, label, gaps_json,
+    select: workflow_run_id, `at` is set_audit_at, questions, dev, holdout, test, tier, ok, skip_reason, label, gaps_json,
       checks_json, patterns_json, no_working_json, retrieval_configured, retrieval_previous
     order_by: `at` desc
     limit: 50
@@ -218,7 +204,7 @@ source: set_events is set_event_rows extend {
   dimension: event_key is concat(target, '|', on_day::string, '|', workflow_run_id ?? '', '|', what, '|', `source` ?? '')
   view: by_day is {
     select: on_day, workflow_run_id, what, `source`, n
-    order_by: on_day desc, what
+    order_by: on_day desc, what, workflow_run_id, `source`
     limit: 2000
   }
 }

@@ -17,8 +17,10 @@ import {
    stubStorageManager,
 } from "../test_helpers/storage_manager_stub";
 import { inMemoryVersionRegistry } from "../test_helpers/in_memory_version_registry";
+import { PackageFetchFailedError } from "../errors";
 import { logger } from "../logger";
 import { EnvironmentStore } from "./environment_store";
+import { MANIFEST_HTTPS_FOR_TESTS } from "./materialization/run/manifest_loader";
 import { GIT_CLONE_OPTIONS } from "./package_sources";
 import type { simpleGit } from "simple-git";
 import { startedStore } from "../test_helpers/started_store";
@@ -69,12 +71,18 @@ let lastFactoryOpts: {
 let storageInitFails = false;
 let storageInitMessage = "storage init failed (test)";
 let cloneFailure: Error | null = null;
+/** A `manifestLocation` the fake clone writes into each package's publisher.json. */
+let clonedManifestLocation: string | undefined;
+const originalManifestFetch = MANIFEST_HTTPS_FOR_TESTS.fetch;
 /** A `--branch` the fake repository has no branch or tag for. */
 let missingRef: string | null = null;
 
 const fakeSimpleGit = ((factoryOpts?: typeof lastFactoryOpts) => {
    lastFactoryOpts = factoryOpts ?? null;
    return {
+      env() {
+         return this;
+      },
       clone: (
          repoUrl: string,
          dir: string,
@@ -110,7 +118,11 @@ const fakeSimpleGit = ((factoryOpts?: typeof lastFactoryOpts) => {
             mkdirSync(pkgDir, { recursive: true });
             writeFileSync(
                path.join(pkgDir, "publisher.json"),
-               JSON.stringify({ name, version: "1.0.0" }),
+               JSON.stringify({
+                  name,
+                  version: "1.0.0",
+                  manifestLocation: clonedManifestLocation,
+               }),
             );
          }
          // Drive the progress handler the way the real plugin would.
@@ -158,6 +170,7 @@ describe("git clone wiring", () => {
       storageInitFails = false;
       storageInitMessage = "storage init failed (test)";
       cloneFailure = null;
+      clonedManifestLocation = undefined;
       missingRef = null;
       stderrWrites = [];
       stderrSpy = spyOn(process.stderr, "write").mockImplementation(
@@ -169,6 +182,7 @@ describe("git clone wiring", () => {
    });
 
    afterEach(() => {
+      MANIFEST_HTTPS_FOR_TESTS.fetch = originalManifestFetch;
       stderrSpy.mockRestore();
       rmSync(serverRootPath, { recursive: true, force: true });
    });
@@ -246,6 +260,51 @@ describe("git clone wiring", () => {
       expect(readyLines[0]).toContain("load_errors=0");
    });
 
+   it("loads a cloned package whose publisher.json names an https manifest, never requesting it: a version binds only what a request names", async () => {
+      clonedManifestLocation = "https://10.0.0.5/x.json";
+      const requested: string[] = [];
+      MANIFEST_HTTPS_FOR_TESTS.fetch = (async (input: unknown) => {
+         requested.push(String(input));
+         throw new Error("no host is asked");
+      }) as never;
+      writeFileSync(
+         path.join(serverRootPath, "publisher.config.json"),
+         JSON.stringify({
+            frozenConfig: false,
+            environments: [
+               {
+                  name: ENV_NAME,
+                  packages: [
+                     {
+                        name: PKG_NAME,
+                        location: `https://github.com/example/repo/tree/main/${PKG_NAME}`,
+                     },
+                  ],
+                  connections: [],
+               },
+            ],
+         }),
+      );
+
+      const store = newStore();
+      await store.finishedInitialization;
+
+      expect(
+         existsSync(
+            path.join(
+               serverRootPath,
+               "publisher_data",
+               ENV_NAME,
+               PKG_NAME,
+               "1.0.0",
+               "publisher.json",
+            ),
+         ),
+      ).toBe(true);
+      expect(stderrWrites.join("")).toContain("load_errors=0");
+      expect(requested).toEqual([]);
+   });
+
    it("clones each ref a location names, once per repository and ref", async () => {
       writeFileSync(
          path.join(serverRootPath, "publisher.config.json"),
@@ -298,6 +357,118 @@ describe("git clone wiring", () => {
             ),
          ).toBe(true);
       }
+   });
+
+   it("refuses a GitHub location with a query for that package alone, and the rest of the environment loads", async () => {
+      const localSource = path.join(serverRootPath, "local-src");
+      mkdirSync(localSource, { recursive: true });
+      writeFileSync(
+         path.join(localSource, "publisher.json"),
+         JSON.stringify({ name: "pkg-local", version: "1.0.0" }),
+      );
+      writeFileSync(
+         path.join(serverRootPath, "publisher.config.json"),
+         JSON.stringify({
+            frozenConfig: false,
+            environments: [
+               {
+                  name: ENV_NAME,
+                  packages: [
+                     { name: "pkg-local", location: localSource },
+                     {
+                        name: "pkg-bad-ref",
+                        location: `https://github.com/example/other?ref=v1.2`,
+                     },
+                     // The same repository and ref as the valid one: it must not join its clone.
+                     {
+                        name: "pkg-b",
+                        location: `https://github.com/example/repo/tree/main/pkg-b?x=1`,
+                     },
+                     {
+                        name: PKG_NAME,
+                        location: `https://github.com/example/repo/tree/main/${PKG_NAME}`,
+                     },
+                  ],
+                  connections: [],
+               },
+            ],
+         }),
+      );
+
+      const infoSpy = spyOn(logger, "info");
+      const store = newStore();
+      await store.finishedInitialization;
+      const infoMessages = infoSpy.mock.calls.map((c) => String(c[0]));
+      infoSpy.mockRestore();
+
+      // The counter counts only the packages that were grouped (not the refused ones), so it completes.
+      expect(
+         infoMessages
+            .filter((m) => /^(Copied|Extracted) package/.test(m))
+            .map((m) => m.slice(m.lastIndexOf("("))),
+      ).toEqual(["(1/1)"]);
+
+      const envPath = path.join(serverRootPath, "publisher_data", ENV_NAME);
+      for (const name of ["pkg-local", PKG_NAME]) {
+         expect(
+            existsSync(path.join(envPath, name, "1.0.0", "publisher.json")),
+         ).toBe(true);
+      }
+      expect(recordedClones).toHaveLength(1);
+      expect(recordedClones[0].repoUrl).toBe("https://github.com/example/repo");
+
+      const errors = (await store.getStatus()).loadErrors ?? [];
+      expect(errors.map((e) => e.package).sort()).toEqual([
+         "pkg-b",
+         "pkg-bad-ref",
+      ]);
+      const messageOf = (name: string) =>
+         errors.find((e) => e.package === name)?.message ?? "";
+      expect(messageOf("pkg-bad-ref")).toContain("takes no query");
+      expect(messageOf("pkg-bad-ref")).toContain("tree/<ref>");
+      expect(messageOf("pkg-bad-ref")).toContain(
+         "https://github.com/example/other",
+      );
+      expect(messageOf("pkg-bad-ref")).not.toContain("ref=v1.2");
+      expect(messageOf("pkg-b")).toContain(
+         "https://github.com/example/repo/tree/main/pkg-b",
+      );
+      expect(messageOf("pkg-b")).not.toContain("x=1");
+   });
+
+   it("reports a configured package whose clone failed in an unplaced way by a fixed message in /status, the git text staying in the log", async () => {
+      writeFileSync(
+         path.join(serverRootPath, "publisher.config.json"),
+         JSON.stringify({
+            frozenConfig: false,
+            environments: [
+               {
+                  name: ENV_NAME,
+                  packages: [
+                     {
+                        name: PKG_NAME,
+                        location: `https://github.com/example/repo/tree/main/${PKG_NAME}`,
+                     },
+                  ],
+                  connections: [],
+               },
+            ],
+         }),
+      );
+      cloneFailure = new Error(
+         "fatal: could not create work tree dir '/srv/publisher/secret-place/pkg': Permission denied",
+      );
+      const errorSpy = spyOn(logger, "error");
+      const store = newStore();
+      await store.finishedInitialization;
+      const logged = JSON.stringify(errorSpy.mock.calls);
+      errorSpy.mockRestore();
+
+      const reported = ((await store.getStatus()).loadErrors ?? []).find(
+         (e) => e.package === PKG_NAME,
+      );
+      expect(reported?.message).toBe("Internal server error.");
+      expect(logged).toContain("secret-place");
    });
 
    it("the mounted-of-total counter accumulates across packages in a shared clone", async () => {
@@ -552,13 +723,16 @@ describe("git clone wiring", () => {
       } catch (e) {
          caught = e as Error;
       }
-      expect(caught).toBeDefined();
-      // The message keeps what went wrong and drops the --progress spew;
-      // the stack (which V8 seeds with the message, prefixed "Error: ") is
-      // stripped too, including the prefixed "Cloning into" first line.
-      expect(caught!.message).toBe("fatal: early EOF");
-      expect(caught!.stack ?? "").not.toContain("Receiving objects");
-      expect(caught!.stack ?? "").not.toContain("Cloning into");
+      expect(caught).toBeInstanceOf(PackageFetchFailedError);
+      // The log's copy of the failure (the cause chain's last link) keeps what
+      // went wrong and drops the --progress spew; the stack (which V8 seeds
+      // with the message, prefixed "Error: ") is stripped too, including the
+      // prefixed "Cloning into" first line.
+      let logged: Error = caught!;
+      while (logged.cause instanceof Error) logged = logged.cause;
+      expect(logged.message).toBe("fatal: early EOF");
+      expect(logged.stack ?? "").not.toContain("Receiving objects");
+      expect(logged.stack ?? "").not.toContain("Cloning into");
    });
 
    it("prints the failure token instead of the readiness line when boot fails", async () => {

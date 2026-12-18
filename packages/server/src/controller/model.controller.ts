@@ -269,6 +269,14 @@ function withoutLockedSources(
    // that named its parts, one built for this alone and never returned: a
    // read that leaves `modelDef` out hides exactly what a full read hides.
    const text = built ?? servedModelDef?.();
+   // Without it, an entry built over a locked source could not be found and
+   // would be shown: refuse, as the read did before a model too large to
+   // write could be served at all.
+   if (text === undefined && servedModelDef !== undefined) {
+      throw new Error(
+         "The model is too large to write as JSON, so the sources this caller's access locks cannot be withheld from it; the read is refused.",
+      );
+   }
    const def = text === undefined ? undefined : modelDefWithout(text, hidden);
    const modelDef = built === undefined ? undefined : def?.modelDef;
    let modelInfo = compiled.modelInfo;

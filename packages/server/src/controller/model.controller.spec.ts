@@ -51,7 +51,8 @@ function buildController(
          assertFileOnSurface: () => {},
          showsFileText: () => true,
          getModelDef: () => undefined,
-         servedModelDefText: () => undefined,
+         // A model with nothing in it: no entry built over another.
+         servedModelDefText: () => '{"contents":{}}',
          annotationFacts: () => ({
             indexed: new Map(),
             declarationOf: () => undefined,
@@ -129,6 +130,31 @@ describe("ModelController.getModel", () => {
          "open_src",
          "chart",
       ]);
+   });
+
+   it("refuses a caller with a locked source when the model is too large to write, since what the lock hides cannot be found", async () => {
+      const { controller } = buildController({
+         getType: () => "model",
+         getModel: sinon.stub().resolves({
+            modelPath: "clinic.malloy",
+            sources: [
+               {
+                  name: "chart",
+                  givens: [{ name: "ROLES", type: "string[]", secure: true }],
+                  authorize: ["'clinician' in $ROLES"],
+               },
+            ],
+            queries: [{ name: "q_chart", sourceName: "chart" }],
+         }),
+         // Too large to write: Model.servedModelDefText's undefined.
+         servedModelDefText: () => undefined,
+         lockOutcome: async () => "deny",
+      } as Parameters<typeof buildController>[0]);
+      await expect(
+         controller.getModel("env", "faa", "clinic.malloy", {
+            givens: { ROLES: ["billing"] },
+         }),
+      ).rejects.toThrow("the read is refused");
    });
 
    it("returns the compiled model with the file's text alongside, read on the lock-free fast path", async () => {

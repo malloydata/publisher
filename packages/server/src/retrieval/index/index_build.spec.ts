@@ -57,6 +57,32 @@ describe("doc parts by rules", () => {
       });
    });
 
+   it("keeps a first sentence that defines the field, rule words and all", () => {
+      expect(
+         splitDocByRules(
+            "Number of distinct checklists, valid rows only. A checklist that reported no birds at all has no valid row, so it is not counted.",
+         ),
+      ).toEqual({
+         what: "Number of distinct checklists, valid rows only. A checklist that reported no birds at all has no valid row, so it is not counted.",
+         values: [],
+         rules: ["Number of distinct checklists, valid rows only."],
+         examples: [],
+      });
+   });
+
+   it("seeds the value list from a first sentence that lists values, and still searches it", () => {
+      expect(
+         splitDocByRules(
+            "Values: DTC, B2B or Amazon. The sales channel of the order.",
+         ),
+      ).toEqual({
+         what: "Values: DTC, B2B or Amazon. The sales channel of the order.",
+         values: ["DTC", "B2B", "Amazon"],
+         rules: [],
+         examples: [],
+      });
+   });
+
    it("reads a value list and an example query", () => {
       expect(
          splitDocByRules(

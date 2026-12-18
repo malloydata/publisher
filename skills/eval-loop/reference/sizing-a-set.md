@@ -151,8 +151,8 @@ the working copy, and prints ids and pattern names, never a golden.
   goes ahead on the gaps more questions close (groups, coverage, pairs,
   traffic), and is refused only for the rest. A cases file the audit cannot
   read refuses the run. To run anyway: `R begin ... --skip-set-audit "<why>"`;
-  the reason is stored on the run's `set_audit` row and shown in the history
-  app.
+  the reason is stored with the set audit on the run's `workflow` row and shown
+  in the history app.
 - **A set behind storage refuses the run too.** `R begin` compares the set's
   cases and goldens with the newest stored `case` and `golden` rows (its out
   folder and a local store only). Fix: pull the set (`pull_set.py`). To go on:

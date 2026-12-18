@@ -42,18 +42,15 @@ export function disconnectSignal(res: express.Response): AbortSignal {
  *
  * A 4xx is the caller's (a report that does not exist, an ambiguous name), so
  * it is logged once at `warn` with its message, never at `error`; a 5xx once
- * at `error` (see {@link sendRouteError}). `errorBody` reshapes the mapped
- * `{ code, message }` for a route whose clients expect another shape.
+ * at `error` (see {@link sendRouteError}).
  */
 export function apiRoute(
    handler: RouteHandler,
    {
       status = 200,
-      errorBody,
       cancelOnDisconnect = false,
    }: {
       status?: number;
-      errorBody?: ErrorBodyShape;
       /**
        * Hand the handler a {@link disconnectSignal}, for work it cancels when
        * the client goes away (a package load). The cancel itself (the
@@ -86,22 +83,10 @@ export function apiRoute(
             });
             return;
          }
-         sendRouteError(
-            res,
-            error as Error,
-            logRefusal(req, error as Error),
-            errorBody,
-         );
+         sendRouteError(res, error as Error, logRefusal(req, error as Error));
       }
    };
 }
-
-type ErrorBodyShape = (mapped: { code: number; message: string }) => object;
-
-/** The `{ error }` body the main API's oldest routes answer a failure with. */
-export const legacyErrorBody: ErrorBodyShape = ({ message }) => ({
-   error: message,
-});
 
 /** The `refused` callback every JSON route logs a 4xx through. */
 export function logRefusal(
@@ -130,7 +115,6 @@ export function sendRouteError(
    res: express.Response,
    error: Error,
    refused: (status: number) => void,
-   errorBody: ErrorBodyShape = (mapped) => mapped,
 ): void {
    let logged = false;
    const { json, status, headers } = internalErrorToHttpError(error, {
@@ -149,7 +133,7 @@ export function sendRouteError(
       logInternalFailure("Request failed", error);
    }
    if (headers) res.set(headers);
-   res.status(status).json(errorBody(json));
+   res.status(status).json(json);
 }
 
 /**
