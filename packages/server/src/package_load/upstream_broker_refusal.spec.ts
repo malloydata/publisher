@@ -22,7 +22,8 @@ const KEY = upstreamTableKey({ connectionName: "pg", table: TABLE });
 /** A Postgres connection whose catalog read needs the one metadata session, held. */
 async function fullMetadataLane() {
    const broker = new SessionBroker(() => ({
-      perDatabase: 3,
+      queryPoolSize: 1,
+      buildPoolSize: 1,
       total: 64,
       waitMs: 50,
       queueMax: 100,
@@ -30,11 +31,10 @@ async function fullMetadataLane() {
       maxLifetimeMs: 0,
       loginsPerSecond: 100,
       loginBurst: 100,
-      statementsPerDatabase: undefined,
       breaker: true,
    }));
    const member = broker.register<object>({
-      databaseKey: "db",
+      role: "catalog",
       groupKey: "g",
       connectionName: "pg",
       reuse: true,
@@ -133,7 +133,7 @@ describe("a load worker's upstream read a full metadata lane turns away", () => 
       const lane = await fullMetadataLane();
       const answer = await askThroughPool(lane.connection, undefined);
       expect(answer.readings?.[KEY]).toMatchObject({
-         unread: "catalog_query_failed",
+         unread: "timed_out",
          brokerRefused: true,
       });
       lane.held.release();
