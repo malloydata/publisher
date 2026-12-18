@@ -2418,7 +2418,9 @@ describe("what a version's binding check reports", () => {
          refusedRecheckBaseMs: 20,
          refusedRecheckMaxMs: 20,
          closed: false,
-         planRefreshesClosed: false,
+         // The environment's plan-refresh queue, open (a real Environment
+         // makes it as it is constructed).
+         planRefreshes: { isClosed: () => false },
          isLoadedCopy: () => true,
          servesOlderModel: () => false,
       });
