@@ -2425,6 +2425,12 @@ describe("what a version's binding check reports", () => {
       expect(refusedRecheckDelay(0, 1000, 8000, () => 0.5)).toBe(1000);
       expect(refusedRecheckDelay(2, 1000, 8000, () => 0.5)).toBe(4000);
       expect(refusedRecheckDelay(9, 1000, 8000, () => 1)).toBe(9600);
+      // The sweep's longest interval, spread its most, is still a delay a
+      // timer can wait (2^31 - 1 ms); past it a timer fires at once.
+      const longest = 1_700_000 * 1000;
+      expect(refusedRecheckDelay(0, longest, longest, () => 1)).toBeLessThan(
+         2 ** 31 - 1,
+      );
    });
 
    it("runs at most two timed re-checks at once in an environment", async () => {
@@ -2656,39 +2662,54 @@ describe("what a version's binding check reports", () => {
       expect(entry?.sweep).toBe(false);
    }, 60_000);
 
-   it("runs at most two sweep re-checks at once in an environment", async () => {
-      for (const v of ["1.0.0", "2.0.0", "3.0.0"]) {
+   it("runs at most one sweep re-check at once, leaving the other to a refused version's", async () => {
+      for (const v of ["1.0.0", "2.0.0", "3.0.0", "4.0.0"]) {
          await publish(await newEnvironment(), csvSource(v));
       }
+      fs.rmSync(path.join(envPath, PKG, "4.0.0", "data", "t.csv"));
       const env = await newEnvironment();
-      // Loaded with the sweep far off, then all three due at once.
+      // Loaded with both timers far off, then all four due at once.
       sweepEvery(env, 3_600_000);
-      let inFlight = 0;
-      let most = 0;
+      quickRefusedRechecks(env, 3_600_000);
+      let sweeps = 0;
+      let mostSweeps = 0;
+      let refusedStartedBeside = false;
       const recheck = spyOn(env, "recheckVersion").mockImplementation(
-         async () => {
-            most = Math.max(most, ++inFlight);
-            await new Promise((resolve) => setTimeout(resolve, 3_000));
-            inFlight--;
+         async (_p, _v, trigger) => {
+            if (trigger === "sweep") {
+               mostSweeps = Math.max(mostSweeps, ++sweeps);
+               await new Promise((resolve) => setTimeout(resolve, 3_000));
+               sweeps--;
+            } else {
+               refusedStartedBeside ||= sweeps > 0;
+               await new Promise((resolve) => setTimeout(resolve, 100));
+            }
             return undefined as never;
          },
       );
       const loaded = await Promise.all(
-         ["1.0.0", "2.0.0", "3.0.0"].map((v) => version(env, v)),
+         ["1.0.0", "2.0.0", "3.0.0", "4.0.0"].map((v) => version(env, v)),
       );
-      expect(loaded.map((p) => p.refusedInputCount())).toEqual([0, 0, 0]);
+      expect(loaded.map((p) => p.refusedInputCount())).toEqual([0, 0, 0, 1]);
       sweepEvery(env, 50);
+      quickRefusedRechecks(env, 200);
       const schedule = (
          env as unknown as {
             scheduleRefusedRecheck(p: string, c: Package, b: boolean): void;
          }
       ).scheduleRefusedRecheck.bind(env);
       for (const copy of loaded) schedule(PKG, copy, false);
-      expect(await until(() => recheck.mock.calls.length >= 3, 20_000)).toBe(
-         true,
-      );
-      expect(most).toBe(2);
-      expect(recheck.mock.calls.every((c) => c[2] === "sweep")).toBe(true);
+      expect(
+         await until(
+            () =>
+               recheck.mock.calls.filter((c) => c[2] === "sweep").length >= 3 &&
+               recheck.mock.calls.some((c) => c[2] === "timer"),
+            30_000,
+         ),
+      ).toBe(true);
+      expect(mostSweeps).toBe(1);
+      // The refused version's re-check ran while a sweep held the other slot.
+      expect(refusedStartedBeside).toBe(true);
       await Promise.all(recheck.mock.results.map((r) => r.value));
    }, 60_000);
 
@@ -2708,6 +2729,79 @@ describe("what a version's binding check reports", () => {
       expect(scheduled.has(key)).toBe(false);
       await new Promise((resolve) => setTimeout(resolve, 1_000));
       expect(recheck).not.toHaveBeenCalled();
+   }, 60_000);
+
+   /** Whether the version's slot holds a timed re-check's timer. */
+   function hasTimer(env: Environment): boolean {
+      return (
+         peekVersionSlot(env, PKG, "1.0.0")?.inputs.refusedRecheck !== undefined
+      );
+   }
+
+   it("stops the sweep's re-checks of a version once it is deleted", async () => {
+      await publish(await newEnvironment(), csvSource("1.0.0"));
+      const env = await newEnvironment();
+      sweepEvery(env, 300);
+      const recheck = spyOn(env, "recheckVersion");
+      expect((await version(env, "1.0.0")).refusedInputCount()).toBe(0);
+      expect(hasTimer(env)).toBe(true);
+      await env.getVersionService()!.deleteVersion(PKG, "1.0.0");
+      expect(hasTimer(env)).toBe(false);
+      await new Promise((resolve) => setTimeout(resolve, 1_000));
+      expect(recheck).not.toHaveBeenCalled();
+   }, 60_000);
+
+   it("stops the sweep's re-checks once the environment closes", async () => {
+      await publish(await newEnvironment(), csvSource("1.0.0"));
+      const env = await newEnvironment();
+      sweepEvery(env, 300);
+      const recheck = spyOn(env, "recheckVersion");
+      expect((await version(env, "1.0.0")).refusedInputCount()).toBe(0);
+      expect(hasTimer(env)).toBe(true);
+      await env.closeAllConnections();
+      expect(hasTimer(env)).toBe(false);
+      await new Promise((resolve) => setTimeout(resolve, 1_000));
+      expect(recheck).not.toHaveBeenCalled();
+   }, 60_000);
+
+   it("moves the sweep's timer to the copy a rebind serves, and stops the replaced copy's", async () => {
+      await publish(await newEnvironment(), csvSource("1.0.0"));
+      const env = await newEnvironment();
+      sweepEvery(env, 3_600_000);
+      const first = await version(env, "1.0.0");
+      const before = peekVersionSlot(env, PKG, "1.0.0")?.inputs.refusedRecheck;
+      expect(before?.copy.deref()).toBe(first);
+      const manifest = path.join(root, "empty-manifest.json");
+      fs.writeFileSync(
+         manifest,
+         JSON.stringify({ builtAt: new Date().toISOString(), entries: {} }),
+      );
+      await env.getVersionService()!.setManifest(PKG, "1.0.0", manifest);
+      const served = env.getVersionService()!.cache.peek(PKG, "1.0.0");
+      expect(served).toBeDefined();
+      const after = peekVersionSlot(env, PKG, "1.0.0")?.inputs.refusedRecheck;
+      // One timer, for the copy served now.
+      expect(after?.copy.deref()).toBe(served);
+      expect(after?.sweep).toBe(true);
+      if (served !== first) expect(after).not.toBe(before);
+      // Its re-checks name only the copy served.
+      const recheck = spyOn(env, "recheckVersion");
+      sweepEvery(env, 100);
+      (
+         env as unknown as {
+            scheduleRefusedRecheck(p: string, c: Package, b: boolean): void;
+         }
+      ).scheduleRefusedRecheck(PKG, served!, false);
+      expect(await until(() => recheck.mock.calls.length >= 1, 20_000)).toBe(
+         true,
+      );
+      expect(recheck.mock.calls.every((c) => c[3] === served)).toBe(true);
+      await Promise.all(
+         recheck.mock.results.map((r) =>
+            (r.value as Promise<unknown>).catch(() => undefined),
+         ),
+      );
+      sweepEvery(env, 0);
    }, 60_000);
 
    it("backs the query-started re-check off while re-checks come back incomplete, and resets it when one completes", async () => {

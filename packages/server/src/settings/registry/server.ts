@@ -75,12 +75,14 @@ export const server = [
    }),
    setting({
       key: "inputs.recheckSweepSeconds",
-      type: integer({ min: 0 }),
+      // At most 1,700,000 s (about 19.7 days): with the fifth's spread the
+      // delay stays under the 2^31 - 1 ms a timer can wait.
+      type: integer({ min: 0, max: 1_700_000 }),
       default: 0,
       defaultText: "`0` (off)",
       description:
          "Re-check every loaded version's inputs on this interval, in seconds; 0 is off.",
-      notes: "Opt-in: re-check every loaded published version's inputs on Publisher's own timer, every this many seconds, by the same path as a `mode: refused` re-check (docs/inputs.md, §4, \"When it runs\"), so drift no query hit, such as a retyped column, is found and refused, and a version heals once its inputs pass. Each delay is spread by a fifth either way; an environment runs at most two timed re-checks at once, this sweep's and the refused-table timer's together; each re-check takes the version's lock and is admitted by the memory governor like any load. A version not loaded is not re-checked, and its timer stops when it unloads or the server closes. A version holding a refusal a missing table or a dropped or retyped column made keeps the refused-table timer's shorter backoff instead. Each re-check costs a schema read per table the version reads, uncached; on Snowflake a `DESCRIBE` can resume a suspended warehouse. `0`, the default, is off: only versions holding a refusal are re-checked on the timer. Must be a non-negative integer, or startup fails.",
+      notes: "Opt-in: re-check every loaded published version's inputs on Publisher's own timer, every this many seconds, by the same path as a `mode: refused` re-check (docs/inputs.md, §4, \"When it runs\"), so drift no query hit, such as a retyped column, is found and refused, and a version heals once its inputs pass. Each delay is spread by a fifth either way; an environment runs at most two timed re-checks at once, this sweep's and the refused-table timer's together, and the sweep takes at most one of them, so a refused version's re-check is never held back by it; each re-check takes the version's lock and is admitted by the memory governor like any load. A version not loaded is not re-checked, and its timer stops when it unloads or the server closes. A version holding a refusal a missing table or a dropped or retyped column made keeps the refused-table timer's shorter backoff instead. Each re-check costs a schema read per table the version reads, uncached; on Snowflake a `DESCRIBE` can resume a suspended warehouse. `0`, the default, is off: only versions holding a refusal are re-checked on the timer. At most `1700000` (about 19.7 days), which keeps the spread delay within what a timer can wait. Must be an integer from 0 to 1700000, or startup fails.",
    }),
    setting({
       key: "strictPublish",

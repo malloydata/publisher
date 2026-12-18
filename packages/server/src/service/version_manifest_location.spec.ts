@@ -1624,4 +1624,80 @@ describe("a stored table a host's bound manifest leaves out", () => {
       expect(tableOf(pkg, id)).toBe('"summary_host"');
       expect(entryMissing()).toEqual([]);
    });
+
+   /** An empty host manifest, written to `name`. */
+   function emptyManifest(name: string): string {
+      const file = path.join(root, name);
+      fs.writeFileSync(
+         file,
+         JSON.stringify({
+            builtAt: new Date().toISOString(),
+            strict: false,
+            entries: {},
+         }),
+      );
+      return file;
+   }
+
+   it("clears when the host unbinds the manifest", async () => {
+      await publishLive("1.0.0");
+      await versions().setManifest(PKG, "1.0.0", emptyManifest("empty.json"));
+      expect(entryMissing()).toHaveLength(1);
+      await versions().setManifest(PKG, "1.0.0", null);
+      expect(entryMissing()).toEqual([]);
+   });
+
+   it("keeps its first detectedAt on /status across the copies a re-check loads", async () => {
+      await publishLive("1.0.0");
+      await versions().setManifest(PKG, "1.0.0", emptyManifest("empty.json"));
+      const before = await loadedVersion("1.0.0");
+      const [first] = entryMissing();
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      await env.recheckVersion(PKG, "1.0.0", "route");
+      const after = versions().cache.peek(PKG, "1.0.0");
+      expect(after).toBeDefined();
+      expect(after).not.toBe(before);
+      // The new copy found it later, but /status keeps the first time.
+      const own = after!
+         .getInputFindings()
+         .find((f) => f.code === "load-table-entry-missing");
+      expect(own!.detectedAt > first.detectedAt).toBe(true);
+      expect(entryMissing()).toEqual([first]);
+   });
+
+   it("is load-table-entry-declined, with its reason, for an entry the manifest holds and the bind declines", async () => {
+      const id = await publishLive("1.0.0");
+      const file = path.join(root, "other-connection.json");
+      fs.writeFileSync(
+         file,
+         JSON.stringify({
+            builtAt: new Date().toISOString(),
+            strict: false,
+            entries: {
+               [id]: {
+                  ...entryFor(id, "summary_host"),
+                  connectionName: "other",
+               },
+            },
+         }),
+      );
+      await versions().setManifest(PKG, "1.0.0", file);
+      expect(entryMissing()).toEqual([]);
+      const declined = env
+         .inputFindingsForStatus()
+         .flatMap((v) => v.findings)
+         .filter((f) => f.code === "load-table-entry-declined");
+      expect(declined).toHaveLength(1);
+      expect(declined[0]).toMatchObject({
+         severity: "warn",
+         manifestEntry: {
+            sourceName: "summary",
+            sourceEntityId: id,
+            declineReason: "connection_mismatch",
+         },
+      });
+      expect(`${declined[0].message} ${declined[0].why}`).not.toContain(
+         "summary",
+      );
+   });
 });

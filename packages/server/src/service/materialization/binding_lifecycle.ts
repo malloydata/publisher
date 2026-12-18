@@ -409,6 +409,8 @@ interface BoundState {
    extractEntries: Readonly<Record<string, ManifestEntry>>;
    publishedBindings: readonly Binding[] | undefined;
    unreadRetry: boolean;
+   declinedDatabase: ReadonlyMap<string, string>;
+   givenDatabase: FreshnessManifest | undefined;
 }
 
 export class BindingLifecycle implements BoundTables {
@@ -528,6 +530,15 @@ export class BindingLifecycle implements BoundTables {
            buildPlan: unknown;
         }
       | undefined;
+   /**
+    * The database entries the last bind was given and declined, by address,
+    * each with its decline's reason code ({@link admitDatabase}): an entry
+    * the manifest holds that binds no table here. Empty for a bind taken as
+    * given.
+    */
+   private declinedDatabase: ReadonlyMap<string, string> = new Map();
+   /** The database entries the last bind was given, as given. */
+   private givenDatabaseEntries: FreshnessManifest | undefined;
    /** The bound extract generations, by address. */
    private extractEntries: Readonly<Record<string, ManifestEntry>> = {};
    /** {@link snapshot}, keyed on every fact it is made from. */
@@ -1374,6 +1385,8 @@ export class BindingLifecycle implements BoundTables {
          extractEntries: this.extractEntries,
          publishedBindings: this.publishedBindings,
          unreadRetry: this.unreadRetry !== undefined,
+         declinedDatabase: this.declinedDatabase,
+         givenDatabase: this.givenDatabaseEntries,
       };
    }
 
@@ -1396,6 +1409,8 @@ export class BindingLifecycle implements BoundTables {
       this.readFailed = saved.readFailed;
       this.extractEntries = saved.extractEntries;
       this.publishedBindings = saved.publishedBindings;
+      this.declinedDatabase = saved.declinedDatabase;
+      this.givenDatabaseEntries = saved.givenDatabase;
       this.stateGeneration++;
       if (saved.unreadRetry && !this.unreadRetry) this.scheduleUnreadRetry(1);
    }
@@ -1619,6 +1634,8 @@ export class BindingLifecycle implements BoundTables {
          // Every bind, a host's (as given) included.
          this.noteDeprecatedDatabaseFields(update.database);
          const database = this.withRecordedKeyChecks(update.database);
+         this.givenDatabaseEntries = update.database;
+         if (update.databaseAsGiven) this.declinedDatabase = new Map();
          this.adoptDatabase(
             update.databaseAsGiven ? database : this.admitDatabase(database),
          );
@@ -2115,6 +2132,25 @@ export class BindingLifecycle implements BoundTables {
    }
 
    /**
+    * The database entries the last bind was given and did not bind, by
+    * address, with the reason code each was declined for (`refused`,
+    * `address_moved`, `connection_mismatch`, `unquotable_name`,
+    * `build_plan_unavailable`). A bind taken as given declines none: its
+    * caller's quoting left them out ({@link givenDatabase}).
+    */
+   declinedDatabaseEntries(): ReadonlyMap<string, string> {
+      return this.declinedDatabase;
+   }
+
+   /**
+    * The database entries the last bind was given, by identity: a caller
+    * that quoted them knows what its quoting left out.
+    */
+   givenDatabase(): FreshnessManifest | undefined {
+      return this.givenDatabaseEntries;
+   }
+
+   /**
     * The bound tables the last bind kept whose columns read now as a
     * lossless widening of what their build recorded, reported as
     * `load-type-field-widened` beside the version's input findings.
@@ -2340,6 +2376,9 @@ export class BindingLifecycle implements BoundTables {
    private admitDatabase(entries: FreshnessManifest): FreshnessManifest {
       const eligibility = this.plan.databaseSourceEligibility;
       const admitted = this.admissionOf(entries);
+      this.declinedDatabase = new Map(
+         admitted.declined.map((d) => [d.sourceEntityId, d.reason]),
+      );
       for (const _entry of Object.keys(admitted.entries)) recordSourceBound();
       for (const decline of admitted.declined) {
          recordSourceDeclined(decline.reason);

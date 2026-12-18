@@ -6414,9 +6414,9 @@ components:
             Each finding is the caller's form: no operator `detail`, no
             `location`, and no model or table names in `message` or `why`
             (the operator's detail is in the server log), except the
-            host-only `manifestEntry` of a `load-table-entry-missing`
-            finding, which names the stored table a host's bound manifest
-            left out. Absent when every checked version's inputs match.
+            host-only `manifestEntry` of a `load-table-entry-missing` or
+            `load-table-entry-declined` finding, which names the stored table
+            a host's bound manifest does not bind. Absent when every checked version's inputs match.
           items:
             type: object
             required: [environment, package, findings]
@@ -7503,10 +7503,13 @@ components:
             (two manifest entries claim one compiler key of two stored sources
             with the same SQL; the host must send one), `load-table-entry-missing`
             (warn, since 0.27.1: a host's manifest is bound to the version and
-            binds no table for a stored table its build plan holds, so its
+            has no entry for a stored table its build plan holds, so its
             source answers by its `freshness.fallback`; `manifestEntry` names
-            it, and the finding clears once a bound manifest binds a table for
-            it), `load-table-unbuilt` (a stored table
+            it, and the finding clears once a bound manifest holds an entry for
+            it that this server binds), `load-table-entry-declined` (warn,
+            since 0.27.1: the bound manifest holds an entry for such a table,
+            and this server declined it, for `manifestEntry.declineReason`;
+            sending the same entry again does not clear it), `load-table-unbuilt` (a stored table
             whose `freshness.fallback` is `refuse` has never been built here:
             its source, and a rollup, persisted view or named query that
             covers the query, is refused rather than answered live),
@@ -7592,23 +7595,43 @@ components:
           x-audience: host
           type: object
           description: >-
-            Host-only. On `load-table-entry-missing`: the stored table the
-            bound manifest binds no table for. `sourceName` is the source as
-            the model names it, `sourceEntityId` its address (the key a
-            manifest entry is filed under), `connectionName` its connection,
-            and, for a rollup, `tableName`, the `name=` its author wrote
-            (`PersistSourcePlan.authorTableName`), when it writes one. Unlike `detail`, kept on `/status` and a publish answer,
+            Host-only. On `load-table-entry-missing` and
+            `load-table-entry-declined`: the stored table the bound manifest
+            binds no table for. `sourceName` is the source as the model names
+            it, `sourceEntityId` its address (the key a manifest entry is filed
+            under), `connectionName` its connection, and, for a rollup,
+            `tableName`, the `name=` its author wrote
+            (`PersistSourcePlan.authorTableName`), when it writes one. On
+            `load-table-entry-declined`, `declineReason` says why the entry
+            was declined. On `/status`, `detectedAt` is the first read that
+            found it, held across the copies a re-check loads, while every
+            read finds it. Unlike `detail`, kept on `/status` and a publish answer,
             since a host acts on it; a gateway strips it from its callers.
           required: [sourceName, sourceEntityId]
           properties:
             sourceName:
+              x-audience: host
               type: string
             sourceEntityId:
+              x-audience: host
               type: string
             connectionName:
+              x-audience: host
               type: string
             tableName:
+              x-audience: host
               type: string
+            declineReason:
+              x-audience: host
+              type: string
+              description: >-
+                On `load-table-entry-declined`: `refused` (the plan does not
+                serve the source here), `address_moved` (the entry was built
+                for another address), `connection_mismatch` (its connection is
+                not the planned source's), `connection_unresolved` (it names no
+                connection this server can resolve), `unquotable_name` (its table name
+                cannot be quoted in the source's dialect) or
+                `build_plan_unavailable`. An open set.
     InferredContract:
       type: object
       description: >-

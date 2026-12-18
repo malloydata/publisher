@@ -477,6 +477,16 @@ export const CONTRACT: Record<string, Case[]> = {
          expect: value(300),
       },
       {
+         name: "1700000 is the most",
+         env: { PUBLISHER_INPUTS_RECHECK_SWEEP_SECONDS: "1700000" },
+         expect: value(1_700_000),
+      },
+      {
+         name: "above 1700000 is refused, past what a timer can wait",
+         env: { PUBLISHER_INPUTS_RECHECK_SWEEP_SECONDS: "1700001" },
+         expect: fails("PUBLISHER_INPUTS_RECHECK_SWEEP_SECONDS"),
+      },
+      {
          name: "a negative value is refused",
          env: { PUBLISHER_INPUTS_RECHECK_SWEEP_SECONDS: "-1" },
          expect: fails("PUBLISHER_INPUTS_RECHECK_SWEEP_SECONDS"),

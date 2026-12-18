@@ -5540,8 +5540,13 @@ export class Environment {
             return;
          }
          // At most REFUSED_RECHECK_CONCURRENCY at once in the environment:
-         // one more waits its turn, at the same step of its backoff.
-         if (this.timedRechecksRunning >= REFUSED_RECHECK_CONCURRENCY) {
+         // one more waits its turn, at the same step of its backoff. A sweep
+         // leaves one of them to a refused version's re-check, so a sweep
+         // over many healthy versions never holds a refusal's heal back.
+         const cap = sweep
+            ? REFUSED_RECHECK_CONCURRENCY - 1
+            : REFUSED_RECHECK_CONCURRENCY;
+         if (this.timedRechecksRunning >= cap) {
             this.scheduleRefusedRecheck(packageName, served, false);
             return;
          }
@@ -6043,6 +6048,14 @@ export class Environment {
       return n;
    }
 
+   /**
+    * The `detectedAt` `/status` last reported for each bound-manifest entry
+    * finding (`load-table-entry-missing`, `load-table-entry-declined`), by
+    * its id: a new copy finds it again, and its first time is kept. Holds
+    * only what the last read reported.
+    */
+   private bindEntryFoundAt = new Map<string, string>();
+
    /** `/status` `inputFindings` for this environment's loaded versions. */
    public inputFindingsForStatus(): {
       package: string;
@@ -6052,20 +6065,24 @@ export class Environment {
       // Read off the copies the cache holds: a version is reported only
       // while an accepted copy of it is served (a refused publish's copy
       // never enters the cache; an evicted or deleted one leaves it).
-      return (this.versionService?.cache.entries() ?? []).flatMap(
+      const since = new Map<string, string>();
+      const reported = (this.versionService?.cache.entries() ?? []).flatMap(
          ([packageName, versionId, loaded]) => {
-            const findings = loaded.getInputFindings();
+            const findings = loaded.getInputFindings().map((f) => {
+               if (!BIND_ENTRY_CODES.has(f.code)) return statusFinding(f);
+               // Held from the first read that found it, across the copies
+               // a re-check or a sweep loads, while every read finds it.
+               const at = this.bindEntryFoundAt.get(f.id) ?? f.detectedAt;
+               since.set(f.id, at);
+               return statusFinding({ ...f, detectedAt: at });
+            });
             return findings.length > 0
-               ? [
-                    {
-                       package: packageName,
-                       versionId,
-                       findings: findings.map(statusFinding),
-                    },
-                 ]
+               ? [{ package: packageName, versionId, findings }]
                : [];
          },
       );
+      this.bindEntryFoundAt = since;
+      return reported;
    }
 
    /**
@@ -12687,8 +12704,16 @@ const REFUSED_RECHECK_BASE_MS = 2 * 60_000;
 const REFUSED_RECHECK_MAX_MS = 30 * 60_000;
 /** Each timed re-check's delay is spread by up to this fraction either way. */
 const REFUSED_RECHECK_JITTER = 0.2;
-/** The most timed re-checks that reload versions at once, per environment. */
+/**
+ * The most timed re-checks that reload versions at once, per environment;
+ * the opt-in sweep's take at most one less, leaving one to a refusal's.
+ */
 const REFUSED_RECHECK_CONCURRENCY = 2;
+/** The finding codes of a stored table a host's bound manifest does not bind. */
+const BIND_ENTRY_CODES: ReadonlySet<string> = new Set([
+   "load-table-entry-missing",
+   "load-table-entry-declined",
+]);
 
 /**
  * The delay before the `attempt`th timed re-check of a version (0 the

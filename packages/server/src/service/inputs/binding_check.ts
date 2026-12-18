@@ -286,7 +286,12 @@ function wording(
       case "load-table-entry-missing":
          return {
             message: `The manifest bound to the version binds no table for the stored table of ${source}.`,
-            why: "The host's bound manifest has no entry this server binds for a table the version's build plan holds, so the source answers by its freshness.fallback: live, or refused with load-table-unbuilt when it is refuse. It clears once a manifest binds a table for it. The host-only manifestEntry names the source and its address.",
+            why: "The host's bound manifest has no entry for a table the version's build plan holds, so the source answers by its freshness.fallback: live, or refused with load-table-unbuilt when it is refuse. It clears once a bound manifest holds an entry for it that this server binds. The host-only manifestEntry names the source and its address.",
+         };
+      case "load-table-entry-declined":
+         return {
+            message: `The manifest bound to the version holds an entry for the stored table of ${source} that this server did not bind.`,
+            why: "The entry is declined (the host-only manifestEntry.declineReason says why: the plan refuses the source here, the entry's address or connection is not the planned source's, its connection cannot be resolved, or its table name cannot be quoted in the source's dialect), so the source answers by its freshness.fallback: live, or refused with load-table-unbuilt when it is refuse. Sending the same entry again does not change it: correct the entry, or what the reason names, and bind again.",
          };
       case "load-table-unbuilt":
          return {
@@ -887,8 +892,9 @@ export function storedTableWidened(
 
 /**
  * `load-table-entry-missing` for a stored table the version's build plan
- * holds and the host's bound manifest binds no table for: a warning, since
- * the source answers by its `freshness.fallback`. The source and its
+ * holds and the host's bound manifest has no entry for, or
+ * `load-table-entry-declined` when it has one the bind declined: a warning,
+ * since the source answers by its `freshness.fallback`. The source and its
  * address are in the host-only `manifestEntry`, which `/status` keeps.
  */
 export function tableEntryMissing(entry: {
@@ -896,13 +902,19 @@ export function tableEntryMissing(entry: {
    sourceEntityId: string;
    connectionName?: string;
    tableName?: string;
+   /** Set when the manifest holds an entry the bind declined: `load-table-entry-declined`. */
+   declineReason?: string;
 }): FindingDraft {
-   const words = wording("load-table-entry-missing", entry.sourceName);
+   const code =
+      entry.declineReason === undefined
+         ? "load-table-entry-missing"
+         : "load-table-entry-declined";
+   const words = wording(code, entry.sourceName);
    return {
       scope: "source",
       location: { sourceName: entry.sourceName },
       cause: "origin",
-      code: "load-table-entry-missing",
+      code,
       severity: "warn",
       message: words.message,
       why: words.why,
