@@ -185,9 +185,10 @@ Constraints:
   that read a BigQuery source through DuckDB — DuckDB's `BIGQUERY` secret authenticates with
   a service account key, not a token. Both cases are rejected with an explicit error.
 - If you also set the connection-level `fingerprint`, make it vary with the impersonated
-  identity: the fingerprint replaces the derived connection digest verbatim, and the derived
-  digest already incorporates the impersonation reference precisely so that two environments
-  with different identities never share persisted-table ids.
+  identity: the fingerprint replaces the derived connection digest verbatim. A stored table's
+  address does not read the fingerprint; its connection's stored identity incorporates the
+  impersonation reference, so two environments with different identities never share
+  persisted-table ids.
 
 ## BigQuery table and column descriptions (`dbmeta`)
 

@@ -750,19 +750,25 @@ such as a 64-bit integer when its values fit.
 
 ### What moves an address
 
-A stored table's content address hashes its connection's digest and its build's SQL. The digest
-names the dataset the connection reaches (host, port, database, user, path, catalog) and never a
-credential: a password in a Postgres connection string is masked before hashing, and a DuckDB or
-Databricks connection's `setupSQL`, which can hold one, is not hashed at all. So rotating a
-credential or editing `setupSQL` moves no address. An edit to `setupSQL` that changes the data the
-connection reads (a different `ATTACH`, a secret, a search path) leaves the old tables at their
-addresses: run a full build after it. A connection with a `fingerprint` is digested by the
-fingerprint alone.
+A stored table's content address is its text address, `publisher-stored/1`: a digest of its
+environment and package, its connection's stored identity, the Malloy text that defines it (its
+declaration without its name, each ancestor's text, the imports' renames, the `given:` declarations
+it reads, the compiler flags, and the `#(materialize)` keys that define content, such as
+`inline=`), the upstream columns it reads with their types, and the package files it reads. It
+never reads the SQL a Malloy release compiles to or how a release spells a type, so an upgrade
+that changes only those moves no address; a deliberate per-dialect epoch bump, named in the
+release notes, is the one way a release rebuilds what it changes. The connection's identity names
+the dataset it reaches (host, port, database, user, path, catalog) and never a credential, a
+`setupSQL` or a host's `fingerprint`: rotating a credential or setting a fingerprint moves no
+address. An edit to `setupSQL` that changes the data the connection reads (a different `ATTACH`,
+a secret, a search path) leaves the old tables at their addresses: run a full build after it. Two
+definitions of one text share one table; two of different texts are two tables, whatever SQL they
+compile to. A source whose text address cannot be computed is refused, as `address_unresolved`.
 
 **A column retyped upstream re-addresses the sources that read it.** A source's content address
 folds in the native column types of every table its build reads (its plan entry's `reads`, each
 with its `upstreamSchemas`: `NUMERIC(12,4)`, `FLOAT64`, `DOUBLE`, read from the warehouse's catalog,
-DuckDB's `DESCRIBE`), keeping only the columns the build's SQL names, so such a column retyped
+DuckDB's `DESCRIBE`), keeping only the columns the source reads, so such a column retyped
 or dropped upstream moves the address even though the build's SQL is unchanged (one added,
 dropped or retyped beside it does not): the table built from the old column is no longer the
 source's, the source answers live, and the next run builds a new table rather than carrying or
@@ -1655,7 +1661,7 @@ Details that decide whether a run advances or rebuilds:
 
 - **It is exempt from skip-if-unchanged.** A content address does not move when data does, so an incremental source is instructed on every run and its `covered_through` boundary — not its address — decides whether there is work to do.
 - **`forceRefresh` never re-seeds.** It means one thing — build even though the content address is unchanged — and an incremental source is exempt from that carry-forward anyway, so the flag has nothing to say about how one is built. Ask for a full rebuild with `reseed` (`malloy-pub materialize --reseed`, or per source with `BuildInstruction.reseed`). Keeping them separate is what lets a schedule drive deltas at all, since the scheduler forces on every single fire.
-- **Two sources that compile to identical SQL share everything.** The content address that keys the boundary is a hash of the connection and the canonical SQL — not the source name, not `name=`, not the model file — so a copy-pasted source body collapses onto one table and one boundary however you name it. If their declarations also differ, neither can ever advance: each refresh finds the other's lineage recorded and rebuilds. Publisher warns when this happens and names both sources (code `incremental-shared-address`), since nothing in the model text shows it.
+- **Two sources of identical text share everything.** The content address that keys the boundary is the text address — not the source name, not `name=`, not the model file — so a copy-pasted source body collapses onto one table and one boundary however you name it. If their declarations also differ, neither can ever advance: each refresh finds the other's lineage recorded and rebuilds. Publisher warns when this happens and names both sources (code `incremental-shared-address`), since nothing in the model text shows it.
 - **Anything unproven falls back to a full rebuild**, which is always correct and merely expensive: no recorded boundary, a boundary describing a different table or watermark, a table whose columns no longer match what the source computes, or `MERGE` asked for on Postgres 14 or older (it requires 15).
 - **DuckDB, Postgres, BigQuery, and Snowflake only**, and that is the SOURCE's dialect — the engine that has to express the bounded range. Declaring it elsewhere refuses the source alone rather than silently refreshing it in full, so it never looks like it is advancing when it is not — which does mean a source on any other dialect (MySQL, say) has to say `refresh="full"` to be served from a table at all.
 
@@ -1780,7 +1786,7 @@ Four keys beyond the documented fields say which build of a table a boundary des
 An entry you send is checked at create, and only a request error refuses the run:
 
 - **At create (a 400, before any work starts):** a `ledger` that is not an array, or two entries that name one table.
-- **A stale entry is dropped, not refused:** one that names a table the run's instructions don't build, or belongs to a source that doesn't declare `refresh="incremental"`, is ignored; one whose `sourceEntityId` is no longer the source's makes that source seed and report a fresh entry, counted under the reason `lineage_changed`. The publisher logs a warning naming the table and why. The `sourceEntityId` case is the one you will meet in normal operation: it is the publisher's content address for the source (`PersistSourcePlan.sourceEntityId`), so a publish or rollback that changes the source's SQL moves it, and the entry you stored — echoed faithfully — was measured under the old one. Before 0.26 each of these was a 400 that refused the whole run, so one stale entry stopped every build of the package.
+- **A stale entry is dropped, not refused:** one that names a table the run's instructions don't build, or belongs to a source that doesn't declare `refresh="incremental"`, is ignored; one whose `sourceEntityId` is no longer the source's makes that source seed and report a fresh entry, counted under the reason `lineage_changed`. The publisher logs a warning naming the table and why. The `sourceEntityId` case is the one you will meet in normal operation: it is the publisher's content address for the source (`PersistSourcePlan.sourceEntityId`), so a publish or rollback that changes the source's text moves it, and the entry you stored — echoed faithfully — was measured under the old one. Before 0.26 each of these was a 400 that refused the whole run, so one stale entry stopped every build of the package.
 - **Mid-run (a failed run, rare):** a mismatch only the compiled model reveals, such as a `watermark=` or `merge_key=` that moved without moving the SQL.
 - **A malformed entry is dropped, not refused:** not an object, a required field missing, empty or not a string, an unknown `strategy`, `mergeKeys` not an array of strings, an unusable `physicalTableName`. It is dropped before the checks above, so it cannot trip one: the outcome is the same as deleting it. The publisher logs a warning naming the table and the defect, and that source seeds and reports a fresh entry, counted under the reason `ledger_entry_malformed` rather than `no_boundary` so a corrupted entry is told apart from a missing one; every other entry still applies. An entry you courier whole can only be malformed by corruption, and one corrupted entry should not stop every build of the package. A worker older than the release that made this change still answers a 400 for it.
 - **`reseed` bypasses all of it.** An entry for a source being reseeded is ignored, unvalidated.
@@ -1909,7 +1915,7 @@ it, and the `dataAsOf` of each stored table that build read (a chained build's u
 base). A table is only as fresh as its oldest input, so a rollup rebuilt today over a base built
 yesterday reports yesterday. See [Freshness](#freshness-a-window-and-a-fallback).
 
-- `tableId` is the table's `sourceEntityId`, the content address the build plan and manifest key on. Sources that build the same SQL and name the same table share one table, so they share one id.
+- `tableId` is the table's `sourceEntityId`, the content address the build plan and manifest key on. Sources of one text that name the same table share one table, so they share one id.
 - `kind` is `materialized` (a stored source), `rollup`, `view` (a persisted view's table), `query` (a persisted named query's table) or, on `servedBy`, `live` or `extract` (the query read an extract's copy: [the extract path report](extracts.md#the-path-report)). A client treats a kind it does not know as a stored table it cannot name.
 - `considered` lists the tables on the queried source's chain (the source, what it extends or renames, and the source its query reads from) and the rollups of a source on it: rollups, then database tables nearest first. That is not the order they are tried: the router tries a persisted view or query first, then rollups (coarsest first), then the served copy. A table that was not tried because an earlier one answered is left out.
 - `reason` is one of `NOT_BUILT` (not bound to this package yet), `STALE` (past its freshness bound: `freshness.max`, else twice the window), `ROW_LEVEL_GATE` (the entry point has a row-level gate, which stored data cannot keep yet; or, from a rollup, persisted view or persisted query, the source's ungated `where:` reads a column the table does not hold exactly or does not compare as its source does, or an access decision, a gate or a given, would read a table stored as of its build), `COMPARISON_SEMANTICS` (from a rollup, persisted view or persisted query, the query's own filters, or a string its result orders or groups by, compare a string the table does not compare as its source does, a collation or a zoned timestamp, or could not be read to tell; releases through 0.18.7 said `ROW_LEVEL_GATE` for these on a rollup or past a gate, and `MISSING_FIELD` on a persisted view or query), `MISSING_FIELD` (the query does not compile against the stored form, or reaches a field a rollup does not carry), `SHAPE_MISMATCH` (the query is not the shape a persisted view's or query's stored result answers: not a call of it, a refined call, or text naming beside the call a name the stored result takes over), `COUNT_SEMANTICS` (a rollup cannot reproduce an aggregate the query computes), `GRAIN_TOO_COARSE` (a rollup's grain does not hold the query's groups), `TIME_ZONE` (built in another time zone), `READ_FAILED` (the stored read failed and the query answered live: the freshness fallback allowed it, or the failure answers live whatever the fallback says, as a stored table changed since the bind (a column or the table gone), DECIMAL arithmetic past what the destination holds, a destination catalog missing on the worker, and a rollup's failed read do), `OPTED_OUT` (the queried source opts out with `#@ -persist`) or `NOT_SERVED` (the table answers no query at all, because its serve verdict is `live`; or it serves, but the served copy declined this query on it; see below). The list is closed, and codes may be added.
