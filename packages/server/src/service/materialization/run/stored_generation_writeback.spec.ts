@@ -2,11 +2,11 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * A stored table's build instruction may name the host's `generation` for
- * the build, and the entry the build produces carries it back at the top
- * level. Optional: an instruction without one builds as before, and its
- * entry carries none. A reference's `generation` is carried with it and
- * decides nothing. Built end to end on DuckDB.
+ * A stored table's build instruction names the host's `generation` for the
+ * build, and the entry the build produces carries it back at the top level.
+ * Required: an instruction without one is refused. A reference's
+ * `generation` is carried with it, and names the build its readers read.
+ * Built end to end on DuckDB.
  */
 
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
@@ -172,16 +172,17 @@ describe("a stored table's instruction generation", () => {
       expect(entry.extract).toBeUndefined();
    }, 120_000);
 
-   it("without one, builds as before and writes an entry with none", async () => {
-      const without = await buildDaily("sg_daily_plain");
-      expect(without.status).toBe("MANIFEST_FILE_READY");
-      const plain = entryNamed(without, "daily");
-      expect("generation" in plain).toBe(false);
-      // The same build with a generation differs by that field alone.
-      const withIt = await buildDaily("sg_daily_plain", 2);
-      expect(withIt.status).toBe("MANIFEST_FILE_READY");
-      const named = entryNamed(withIt, "daily");
-      expect(stable(named)).toEqual({ ...stable(plain), generation: 2 });
+   it("refuses an instruction without one, before any build", async () => {
+      let err: unknown;
+      try {
+         await buildDaily("sg_daily_plain");
+      } catch (e) {
+         err = e;
+      }
+      expect(err).toBeInstanceOf(BuildInstructionsInvalidError);
+      expect(String((err as Error).message)).toContain(
+         "carry no generation: a build instruction names the generation it builds",
+      );
    }, 120_000);
 
    it("refuses one that is not an integer of 1 or more, before any build", async () => {
@@ -224,6 +225,7 @@ describe("a stored table's instruction generation", () => {
                   physicalTableName: table,
                   materializedTableId: `mt-${table}`,
                   realization: "COPY",
+                  generation: 1,
                },
             ],
             referenceManifest: [reference],

@@ -39,6 +39,7 @@ describe("a database build whose column contract does not read back", () => {
          instruction: {
             sourceEntityId: "abcdef1234567890",
             materializedTableId: "mt-1",
+            generation: 1,
             physicalTableName: "orders_v1",
             realization: "COPY",
          },

@@ -51,6 +51,7 @@ describe("buildOneSource", () => {
       const instruction: BuildInstruction = {
          sourceEntityId: "abcdef1234567890",
          materializedTableId: "mt-1",
+         generation: 1,
          physicalTableName,
          realization: "COPY",
       };
@@ -348,6 +349,7 @@ describe("buildOneSource", () => {
          instruction: {
             sourceEntityId: "downdowndowndown",
             materializedTableId: "mt",
+            generation: 1,
             physicalTableName: "down_v1",
             realization: "COPY",
          },
@@ -448,6 +450,7 @@ describe("buildOneSource reports upstreamReuse from the manifest it substituted 
       const instruction: BuildInstruction = {
          sourceEntityId: "addr-rollup",
          materializedTableId: "mt-1",
+         generation: 1,
          physicalTableName: "rollup_mz",
          realization: "COPY",
       };

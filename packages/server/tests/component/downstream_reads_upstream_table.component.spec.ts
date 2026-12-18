@@ -677,6 +677,7 @@ describe("a host's instructions listing a view before its upstream", () => {
             sourceID: s.sourceID,
             materializedTableId: `mt-${s.name}`,
             physicalTableName: tableAt(s.sourceEntityId),
+            generation: 1,
             realization: "COPY" as const,
          }))
          .sort((x, y) =>

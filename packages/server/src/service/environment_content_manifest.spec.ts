@@ -293,6 +293,7 @@ describe("an unversioned package whose publisher.json names an https manifest", 
                {
                   sourceEntityId: id,
                   physicalTableName: "content_summary",
+                  generation: 1,
                   materializedTableId: "mt-1",
                },
             ],
