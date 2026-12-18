@@ -517,7 +517,6 @@ exports[`the rich package's entities 1`] = `
     ],
     "sources": [
       {
-        "agentHidden": false,
         "authorize": [
           {
             "expression": "region = $REGION_PICK",
@@ -557,21 +556,18 @@ exports[`the rich package's entities 1`] = `
         "queryable": true,
       },
       {
-        "agentHidden": false,
         "joinOnly": true,
         "modelPath": "orders.malloy",
         "name": "orders.reps",
         "queryable": true,
       },
       {
-        "agentHidden": false,
         "joinOnly": true,
         "modelPath": "orders.malloy",
         "name": "orders.rep_names",
         "queryable": true,
       },
       {
-        "agentHidden": false,
         "joinOnly": false,
         "modelPath": "orders.malloy",
         "name": "params",
@@ -869,7 +865,6 @@ exports[`the surface package's entities 1`] = `
     ],
     "sources": [
       {
-        "agentHidden": false,
         "authorize": [
           {
             "expression": "false",
@@ -883,7 +878,6 @@ exports[`the surface package's entities 1`] = `
         "queryable": false,
       },
       {
-        "agentHidden": false,
         "joinOnly": false,
         "modelPath": "base.malloy",
         "name": "open_orders",
@@ -1497,7 +1491,6 @@ exports[`the surface package's entities 1`] = `
     ],
     "sources": [
       {
-        "agentHidden": false,
         "authorize": [
           {
             "expression": "false",
@@ -1511,14 +1504,12 @@ exports[`the surface package's entities 1`] = `
         "queryable": false,
       },
       {
-        "agentHidden": false,
         "joinOnly": false,
         "modelPath": "index.malloy",
         "name": "open_orders",
         "queryable": false,
       },
       {
-        "agentHidden": false,
         "doc": "The served orders.",
         "joinOnly": false,
         "modelPath": "index.malloy",
@@ -1526,7 +1517,6 @@ exports[`the surface package's entities 1`] = `
         "queryable": true,
       },
       {
-        "agentHidden": false,
         "authorize": [
           {
             "expression": "false",
@@ -1590,7 +1580,6 @@ exports[`the surface package's entities 1`] = `
     ],
     "sources": [
       {
-        "agentHidden": false,
         "joinOnly": false,
         "modelPath": "other.malloy",
         "name": "off_surface",

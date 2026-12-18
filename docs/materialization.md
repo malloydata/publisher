@@ -542,9 +542,9 @@ A host learns which givens it must set from `GET …/packages/{pkg}/entities`: e
 `#(secure)`. It is computed when the package loads, so the host does not compile the package
 again. It covers `.malloy` models only, not `.malloynb` notebooks, and a model that failed to
 compile has an entry with `error` and no `givens`: read that model's givens as unknown, never as
-none. An older server instead lists them as `secureGivens` on the package that
-`POST …/packages` and `GET …/packages/{pkg}` return (notebooks included, absent while any file
-fails to compile), and this one still does while `PUBLISHER_PACKAGE_INLINE_FIELDS` is `on`.
+none. A server before 0.27.0 also listed them as `secureGivens` on the package that
+`POST …/packages` and `GET …/packages/{pkg}` return while `PUBLISHER_PACKAGE_INLINE_FIELDS` was
+`on`; 0.27.0 removed both.
 
 **A `#(secure)` given must be set-valued**, and the shape that scopes by one is therefore
 `in`, not `=`:
@@ -1025,10 +1025,9 @@ new generation rebuilds nothing stored. A stored source over an extract's reader
 alone (`extract_reader_stored`) and answers from the extract's bound generation
 ([Stored tables over an extract](extracts.md#stored-tables-over-an-extract)).
 
-`strictUpstreams` in `buildInstructions` is accepted and ignored. It is still validated (a
-non-boolean is a 400), and a request that sends it logs one warning, `buildInstructions options
-are deprecated and ignored`. A later release removes it. `warehouseReach` is removed: a request
-that sends it is a 400 that names it.
+`strictUpstreams` and `warehouseReach` in `buildInstructions` are removed (`strictUpstreams` in
+0.27.0): every build is strict, and a request that sends either, with any value but `null`, is a
+400 that names it.
 
 **Refused when the package is planned.** What the plan can see, it refuses before any run, as
 `upstream_table_unusable` in `refusedSources`, with a `*-not-built` warning and a `message` naming
@@ -1853,7 +1852,7 @@ malloy-pub delete materialization <id> --environment <env> --package <pkg>
 
 The `schedule` commands share the server's publish-gate validation: an invalid cron or an illegal scope/freshness combination is rejected, so a rejection means the change was unsafe.
 
-> **Deleting a run is record-only: it never drops a table.** Deleting a run re-derives the package's serve bindings from the latest remaining ready run (or clears them, so queries compute live), so a delete does not break queries, and it leaves every table the run built where it is. A request that sends `dropTables=true` is refused with 400 and deletes nothing; `dropTables=false`, which older clients send, is accepted and changes nothing.
+> **Deleting a run is record-only: it never drops a table.** Deleting a run re-derives the package's serve bindings from the latest remaining ready run (or clears them, so queries compute live), so a delete does not break queries, and it leaves every table the run built where it is. A request that sends `dropTables`, in any value, is refused with 400 and deletes nothing; `dropTables=false`, which older clients sent, was accepted and ignored until 0.27.0.
 
 <a id="dropping-a-runs-tables"></a>
 
@@ -2255,7 +2254,7 @@ the server, watched or not. A real build means restarting with `--no-materialize
 | Every admin catalog write | the admin API's catalog, schema, table, load and snapshot writes |
 | Delete or archive a version; delete a package that has versions, run records or incremental-ledger rows; delete an environment | `DELETE …/versions/{v}`, `PATCH …/versions/{v}` archiving it; `DELETE …/packages/{pkg}`; `DELETE /api/v0/environments/{env}` |
 | Publish a version whose id a deleted version left run records under | `POST …/environments/{env}/packages` |
-| Change watch mode at runtime | `PUT` and `DELETE /api/v0/watch-mode` on the admin API; the deprecated `POST …/watch-mode/start` and `…/stop` |
+| Change watch mode at runtime | `PUT` and `DELETE /api/v0/watch-mode` on the admin API |
 | Bind a manifest | `PATCH …/packages/{pkg}` or `POST …/environments/{env}/packages` (a publish or an install) with a `manifestLocation`; `PUT …/versions/{v}/manifest`. A reload re-applies the manifest a package already names, which binds nothing here, so it is not refused |
 
 The deletes are refused because each hands tables to the reclaimer, which is skipped, or removes the

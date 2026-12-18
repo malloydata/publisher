@@ -22,7 +22,6 @@ import {
 } from "./deprecation_notes";
 import { EnvironmentNotFoundError, PackageNotFoundError } from "./errors";
 import { recoverVersionFromName } from "./legacy_package_name";
-import { assertNoDropTables } from "./route_params";
 import {
    recordDeprecatedFilterUsage,
    setFilterDeprecationHeaders,
@@ -264,25 +263,14 @@ describe("publisher_deprecated_usage_total", () => {
    describe("the uses the register added counters for", () => {
       it("counts and marks each request to a deprecated route", async () => {
          const app = express();
-         app.get("/watch", markDeprecated("watch_mode_routes"), (_req, res) =>
+         app.get("/watch", markDeprecated("projects_routes"), (_req, res) =>
             res.json({}),
          );
          for (const path of ["/watch", "/watch"]) {
             const res = await request(app).get(path);
             expect(res.headers["deprecation"]).toBe("true");
          }
-         expect(await used("watch_mode_routes")).toBe(2);
-      });
-
-      it("counts dropTables=false, and not an absent dropTables", async () => {
-         const req = (query: Record<string, string>) => ({
-            query,
-            path: "/x",
-            method: "DELETE",
-         });
-         assertNoDropTables(req({ dropTables: "false" }) as never);
-         assertNoDropTables(req({}) as never);
-         expect(await used("drop_tables_false")).toBe(1);
+         expect(await used("projects_routes")).toBe(2);
       });
 
       it("counts a combined package name read as a package and version", async () => {
@@ -320,8 +308,9 @@ describe("publisher_deprecated_usage_total", () => {
                   fields: { packageName: "pkg", sourceEntityId: "src" },
                });
             }
-            noteDeprecated("strict_upstreams", {
-               fields: { options: ["strictUpstreams"] },
+            noteDeprecated("package_patch", {
+               fields: { packageName: "pkg" },
+               vars: { packageName: "pkg" },
             });
             const lines = (warn.mock.calls as unknown[][]).map(
                ([message, fields]) => [String(message), fields],
@@ -336,15 +325,15 @@ describe("publisher_deprecated_usage_total", () => {
                   },
                ],
                [
-                  "buildInstructions options are deprecated and ignored: every build is strict",
-                  { options: ["strictUpstreams"] },
+                  "PATCH .../packages/pkg is deprecated and will be removed. To rebind a published version to a build manifest, use PUT .../packages/pkg/versions/{version}/manifest; to change a package's content, publish it again, as a new version when versioning is on.",
+                  { packageName: "pkg" },
                ],
             ]);
          } finally {
             warn.mockRestore();
          }
          expect(await used("build_instruction_destination")).toBe(2);
-         expect(await used("strict_upstreams")).toBe(1);
+         expect(await used("package_patch")).toBe(1);
       });
 
       it("logs the projects key's own warning, and none for another old setting name", () => {
