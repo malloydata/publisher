@@ -785,6 +785,9 @@ describe("crash windows the next boot must not refuse (#2345)", () => {
          );
       const before = (record: number, folder: number, transaction: string) => {
          expect(record).toBeGreaterThanOrEqual(0);
+         expect(record).toBeLessThan(events.indexOf(transaction));
+         // syncDirectory skips a folder on Windows, which cannot open one.
+         if (process.platform === "win32") return;
          expect(folder).toBeGreaterThan(record);
          expect(folder).toBeLessThan(events.indexOf(transaction));
       };

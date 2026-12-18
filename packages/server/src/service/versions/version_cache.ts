@@ -3,6 +3,11 @@
 
 import { PackageLoadTimeoutError } from "../../errors";
 import {
+   VersionSlot,
+   type NotLoadedCause,
+   type VersionSlotEvent,
+} from "../version_slot";
+import {
    outsideAnyLoad,
    waitUnlessAborted,
    withPackageLoadDeadline,
@@ -22,17 +27,7 @@ export class VersionEvictedDuringLoadError extends Error {
    }
 }
 
-/**
- * Why a version this cache does not hold is not loaded, when something other
- * than "never asked for" explains it: its last load failed, or it was taken
- * out of the cache under memory pressure, or because a rebind of its binding
- * failed. Held until the version next loads (or is put), so `/status` can
- * tell a version that will load on demand from one that cannot.
- */
-export type NotLoadedCause =
-   | { kind: "load_failed"; error: unknown }
-   | { kind: "memory_unloaded" }
-   | { kind: "bind_failed"; error: unknown };
+export type { NotLoadedCause } from "../version_slot";
 
 /** An unload's cause, for {@link VersionCache.evict} and {@link VersionCache.detach}. */
 export type UnloadCause = Exclude<NotLoadedCause, { kind: "load_failed" }>;
@@ -62,7 +57,26 @@ export interface VersionCacheHooks<T> {
     * as its {@link NotLoadedCause}. Every failure is, when absent.
     */
    isVersionFault?(error: unknown): boolean;
+   /**
+    * The version's slot, whose phase this cache moves and whose cause it
+    * reports (docs/design/server-domain.md §1.5): the environment's, on the
+    * package's node. Without it the cache keeps slots of its own.
+    */
+   slot?(packageName: string, versionId: string): VersionPhaseCell;
+   /** The version's slot when there is one: a read never makes one. */
+   peekSlot?(
+      packageName: string,
+      versionId: string,
+   ): VersionPhaseCell | undefined;
+   /** The slots of every version of a package that has one. */
+   slotsOf?(packageName: string): Iterable<VersionPhaseCell>;
 }
+
+/** What the cache reads and moves of a version's slot. */
+export type VersionPhaseCell = Pick<
+   VersionSlot,
+   "apply" | "notLoadedCause" | "phase"
+>;
 
 /**
  * The loaded versions of an environment's packages, keyed by
@@ -82,13 +96,33 @@ export class VersionCache<T> {
    private readonly generations = new Map<string, number>();
    /** When each loaded version was last served from the cache ({@link get}), or cached. */
    private readonly lastUsed = new Map<string, number>();
-   /** Why each version not held here is not, when it is known (see NotLoadedCause). */
-   private readonly notLoaded = new Map<string, NotLoadedCause>();
+   /** The cache's own slots, when the hooks give none (a cache on its own). */
+   private readonly ownSlots = new Map<string, VersionSlot>();
 
    constructor(
       private readonly hooks: VersionCacheHooks<T>,
       private readonly now: () => number = Date.now,
    ) {}
+
+   /** The version's slot: where its phase, and so its not-loaded cause, live. */
+   private slot(packageName: string, versionId: string): VersionPhaseCell {
+      if (this.hooks.slot) return this.hooks.slot(packageName, versionId);
+      const k = key(packageName, versionId);
+      let slot = this.ownSlots.get(k);
+      if (!slot) {
+         slot = new VersionSlot(k, versionId);
+         this.ownSlots.set(k, slot);
+      }
+      return slot;
+   }
+
+   private move(
+      packageName: string,
+      versionId: string,
+      event: VersionSlotEvent,
+   ): void {
+      this.slot(packageName, versionId).apply(event);
+   }
 
    /** The loaded version, without loading it. */
    peek(packageName: string, versionId: string): T | undefined {
@@ -117,6 +151,7 @@ export class VersionCache<T> {
       if (inFlight) return this.waitFor(inFlight);
 
       const generation = this.generations.get(k) ?? 0;
+      this.move(packageName, versionId, { type: "beginLoad", generation });
       const entry: { load?: Promise<T> } = {};
       entry.load = outsideAnyLoad(async () => {
          // Yield first, so the entry is registered below before anything in
@@ -171,16 +206,29 @@ export class VersionCache<T> {
                   (this.generations.get(k) ?? 0) === generation &&
                   (this.hooks.isVersionFault?.(error) ?? true)
                ) {
-                  this.notLoaded.set(k, { kind: "load_failed", error });
+                  this.move(packageName, versionId, {
+                     type: "loadFaulted",
+                     generation,
+                     error,
+                  });
+               } else {
+                  this.move(packageName, versionId, {
+                     type: "loadAborted",
+                     generation,
+                  });
                }
                throw error;
             });
             if ((this.generations.get(k) ?? 0) !== generation) {
                this.hooks.release(packageName, versionId, value);
+               this.move(packageName, versionId, {
+                  type: "loadAborted",
+                  generation,
+               });
                throw new VersionEvictedDuringLoadError(packageName, versionId);
             }
             this.loaded.set(k, value);
-            this.notLoaded.delete(k);
+            this.move(packageName, versionId, { type: "loaded", generation });
             this.lastUsed.set(k, this.now());
             this.hooks.loaded?.(packageName, versionId, value);
             return value;
@@ -215,7 +263,7 @@ export class VersionCache<T> {
          return;
       }
       this.loaded.set(k, value);
-      this.notLoaded.delete(k);
+      this.move(packageName, versionId, { type: "placed" });
       this.lastUsed.set(k, this.now());
    }
 
@@ -233,7 +281,7 @@ export class VersionCache<T> {
       this.loading.delete(k);
       const value = this.loaded.get(k);
       if (value === undefined) return;
-      if (cause !== undefined) this.notLoaded.set(k, cause);
+      this.move(packageName, versionId, { type: "evicted", cause });
       this.loaded.delete(k);
       this.lastUsed.delete(k);
       this.hooks.release(packageName, versionId, value);
@@ -254,8 +302,8 @@ export class VersionCache<T> {
       this.generations.set(k, (this.generations.get(k) ?? 0) + 1);
       this.loading.delete(k);
       const value = this.loaded.get(k);
-      if (value !== undefined && cause !== undefined) {
-         this.notLoaded.set(k, cause);
+      if (value !== undefined) {
+         this.move(packageName, versionId, { type: "detached", cause });
       }
       this.loaded.delete(k);
       this.lastUsed.delete(k);
@@ -287,7 +335,7 @@ export class VersionCache<T> {
       this.loading.delete(k);
       const previous = this.loaded.get(k);
       this.loaded.set(k, value);
-      this.notLoaded.delete(k);
+      this.move(packageName, versionId, { type: "replaced" });
       this.lastUsed.set(k, this.now());
       return { previous };
    }
@@ -311,12 +359,16 @@ export class VersionCache<T> {
       versionId: string,
    ): NotLoadedCause | undefined {
       const k = key(packageName, versionId);
-      return this.loaded.has(k) ? undefined : this.notLoaded.get(k);
+      if (this.loaded.has(k)) return undefined;
+      const slot = this.hooks.slot
+         ? this.hooks.peekSlot?.(packageName, versionId)
+         : this.ownSlots.get(k);
+      return slot?.notLoadedCause;
    }
 
    /** Forget why a version is not loaded: it was deleted. */
    forgetNotLoaded(packageName: string, versionId: string): void {
-      this.notLoaded.delete(key(packageName, versionId));
+      this.move(packageName, versionId, { type: "forgetNotLoaded" });
    }
 
    /**
@@ -330,24 +382,21 @@ export class VersionCache<T> {
       versionId: string,
       cause: NotLoadedCause | undefined,
    ): void {
-      const k = key(packageName, versionId);
-      const now = this.notLoaded.get(k);
-      if (!this.loaded.has(k) && now !== undefined && now !== cause) {
-         if (now.kind !== "load_failed") return;
-      }
-      if (this.loaded.has(k) || cause === undefined) {
-         this.notLoaded.delete(k);
-      } else {
-         this.notLoaded.set(k, cause);
-      }
+      this.move(packageName, versionId, {
+         type: "restoreNotLoaded",
+         prior: cause ?? null,
+      });
    }
 
    /** Evict every version of a package, loaded or loading. */
    evictPackage(packageName: string): void {
       const prefix = `${packageName}@`;
-      for (const k of [...this.notLoaded.keys()]) {
-         if (k.startsWith(prefix)) this.notLoaded.delete(k);
-      }
+      const slots = this.hooks.slotsOf
+         ? this.hooks.slotsOf(packageName)
+         : [...this.ownSlots]
+              .filter(([k]) => k.startsWith(prefix))
+              .map(([, slot]) => slot);
+      for (const slot of slots) slot.apply({ type: "forgetNotLoaded" });
       const keys = new Set([...this.loaded.keys(), ...this.loading.keys()]);
       for (const k of keys) {
          if (k.startsWith(prefix))
