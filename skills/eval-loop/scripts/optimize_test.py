@@ -1117,7 +1117,7 @@ class UnconfirmedAtEveryExitFilesTest(UnconfirmedAtEveryExitTest):
                        (record, "reload_target", record.reload_target)]
         record.serve_command = lambda a: None
         record.snapshot_tree = lambda a: self.fake.serving
-        record.reload_target = lambda a, st: None
+        record.reload_target = lambda *_: None
         self.written: list[str] = []
 
         def write_tree(a, tree):
@@ -1256,7 +1256,7 @@ class GitOptimizeTest(OptimizeBase):
         # No model server here: nothing to reload, check or wait for.
         self._server = (record.reload_target, record.watch_guard, record.served_guards, record.wait_for_index,
                         record.served_load)
-        record.reload_target = lambda a, st: None
+        record.reload_target = lambda *_: None
         record.served_load = lambda a, st: None
         record.watch_guard = lambda a: None
         record.served_guards = lambda *a, **k: None
@@ -1334,7 +1334,7 @@ class UnkeptEditTest(GitOptimizeTest):
     def setUp(self):
         super().setUp()
         self.reloads: list[str] = []  # the model's files each time the server was asked to load them
-        record.reload_target = lambda a, st: self.reloads.append((self.repo / "m.malloy").read_text())
+        record.reload_target = lambda *_: self.reloads.append((self.repo / "m.malloy").read_text())
 
     def back_at_base(self):
         self.assertTrue([r for r in self.agent_calls if r.get("task") == "candidate"], "the conductor never edited")
@@ -1685,8 +1685,9 @@ class PiecesTest(record_test.Base):
         (repo / "caf\u00e9.malloy").write_text("base\n")  # a name git quotes unless asked not to
         g("add", "-A")
         g("commit", "-qm", "base")
-        # Port 9, which nothing answers: serve_model asks the model server to reload,
-        # and the default port (4811) may be a person's own server.
+        # Port 9, which nothing answers: the default port (4811) may be a person's own server. A server that
+        # does not answer cannot confirm what it serves, so serving fails there; this test is of the files, and
+        # the server is taken as having read them.
         (self.set / "eval.toml").write_text(f'[model]\nrepo = "{repo}"\nport = 9\nmcp_port = 9\n')
         a = record.parser().parse_args(["show", "--out", str(self.out), "--set", str(self.set),
                                         "--workdir", str(self.work)])
@@ -1696,7 +1697,7 @@ class PiecesTest(record_test.Base):
         (repo / "new.malloy").write_text("added\n")
         c = {"id": "w_c1", "base_tree": base}
         st = record.State.load(self.out)
-        with contextlib.redirect_stderr(io.StringIO()):
+        with contextlib.redirect_stderr(io.StringIO()), mock.patch.object(record, "reload_target", lambda *_: None):
             self.assertTrue(record.serve_model(a, st, c, "candidate"))  # records the edit's tree
             self.assertTrue(record.serve_model(a, st, c, "baseline"))
             self.assertEqual(((repo / "m.malloy").read_text(), (repo / "new.malloy").exists()), ("base\n", False))
@@ -1716,8 +1717,9 @@ class PiecesTest(record_test.Base):
         (model / "m.malloy").write_text("base\n")
         g("add", "-A")
         g("commit", "-qm", "base")
-        # Port 9, which nothing answers: serve_model asks the model server to reload,
-        # and the default port (4811) may be a person's own server.
+        # Port 9, which nothing answers: the default port (4811) may be a person's own server. A server that
+        # does not answer cannot confirm what it serves, so serving fails there; this test is of the files, and
+        # the server is taken as having read them.
         (self.set / "eval.toml").write_text(f'[model]\nrepo = "{model}"\nport = 9\nmcp_port = 9\n')
         a = record.parser().parse_args(["show", "--out", str(self.out), "--set", str(self.set),
                                         "--workdir", str(self.work)])
@@ -1725,7 +1727,7 @@ class PiecesTest(record_test.Base):
         (model / "m.malloy").write_text("edit\n")
         c = {"id": "w_c1", "base_tree": base}
         st = record.State.load(self.out)
-        with contextlib.redirect_stderr(io.StringIO()):
+        with contextlib.redirect_stderr(io.StringIO()), mock.patch.object(record, "reload_target", lambda *_: None):
             self.assertTrue(record.serve_model(a, st, c, "candidate"))
             self.assertTrue(record.serve_model(a, st, c, "baseline"))
         # The base is written over the model's own file, not into a copy of the folder inside it.
