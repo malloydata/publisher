@@ -1362,21 +1362,29 @@ paths:
         - versions
       summary: Publish or place this version, idempotently
       description: "Says \"this version exists here, with this content\". The body is a `Version`: its `location` (absent,
-        the package's recorded location) and, from a host, its write-only `serving`. `{versionId}` must equal the
-        `version` the fetched `publisher.json` declares, or the request answers 400 `INVALID_REQUEST`; a server-made id
-        (`<root>+edit.N`, `<root>+republish.N`) is never `PUT` by a client. An author's publish sends no `serving` and is
-        strict, the default: it loads strictly, captures the input contract (read it with `GET
-        …/versions/{versionId}/contract`) and answers the `Version`. A host's placement sends `?strict=false` and
-        `serving`: a worker that lacks the version fetches and loads it at that serving generation, and one that holds
-        it at that generation with the same serving state and the same content answers 200 at once, before any fetch.
-        After a restart or an eviction the host sends the same `PUT` again; there is no `:load`. A `PUT` whose content
-        hashes differently from the version this server holds answers 409 `VERSION_CONFLICT`. A `serving` whose
-        `servingGeneration` is not newer than the one held answers 409 `SERVING_GENERATION_STALE` with
-        `details.servingGeneration`, except the held serving state sent again, a retry that answers 200. A new version
-        moves `latestVersionId` by `ServerStatus.versionPromotion`; a version this server already holds never moves it,
-        unless the package has no `latest`. A live package answers 409 `PACKAGE_IS_LIVE`. Synchronous: it answers when
-        the publish or placement commits, under the publish deadline, and 503 with `Retry-After` under memory
-        back-pressure; a host that times out reads the outcome back from `/status`."
+        the package's recorded location) and, from a host, its write-only `serving`. This server holds a version when
+        it has the version's record, loaded or not. A version it lacks is fetched from the location, published (its
+        record keeps the content hash of what was fetched) and loaded, and answers 201; `{versionId}` must equal the
+        `version` the fetched `publisher.json` declares, or the request answers 400 `INVALID_REQUEST`, and a server-made
+        id (`<root>+edit.N`, `<root>+republish.N`) is never `PUT` by a client. A version it holds is never fetched
+        again: its content is the content its record's hash names, and a `location` other than the recorded one answers
+        400 `INVALID_REQUEST` (`location` is immutable). If the held version is not loaded (evicted, or `:unload`), the
+        `PUT` loads it from its stored content, as a hydrate when the compiled-model store has an entry, and answers
+        200 when it is `ready`, or 424 `VERSION_LOAD_FAILED`; there is no `:load`. An author's publish sends no
+        `serving` and is strict, the default: it loads strictly, captures the input contract (read it with `GET
+        …/versions/{versionId}/contract`) and answers the `Version`. A `PUT` with no `serving` keeps the serving state
+        the version holds: it never unbinds, and unbinding is explicit, `serving: {entries: []}`. A host's placement
+        sends `?strict=false` and `serving`. A `serving` at the generation held, with the same state, changes nothing; at
+        a newer generation it is applied as a rebind applies it, with no reload of the package's files, so a host
+        re-sends the current state after a restart or an eviction in one call; an older one, or the held generation
+        with other state, is stale (`ServingState.servingGeneration` states the rule). That makes the `PUT` the same
+        operation as a rebind for every caller it admits, a runner included, which is allowed: it changes only this
+        server's copy of the version. A new version moves `latestVersionId` by `ServerStatus.versionPromotion`; a version
+        this server already holds never moves it, unless the package has no `latest`. A live package answers 409
+        `PACKAGE_IS_LIVE`, and a declared version that differs from a stored one only by letter case or leading zeros
+        409 `VERSION_CONFLICT`. Synchronous: it answers when the publish or placement commits and the version is
+        `ready`, under the publish deadline, and 503 with `Retry-After` under memory back-pressure; a host that times
+        out reads the outcome back from `/status`."
       parameters:
         - $ref: "#/components/parameters/strict"
         - $ref: "#/components/parameters/requestId"
@@ -1461,11 +1469,11 @@ paths:
         serving state with no reload of the package's files; `serving.entries: []` is the unbound state, in which the
         version serves live, and once a host has bound a version the server never binds its own runs' tables to it
         again. A `PATCH` that carries `serving` beside any other field answers 400 `INVALID_REQUEST`. `serving` is
-        outside `revision` and `If-Match`: a rebind ignores `If-Match` and never advances `revision`, and a
-        `servingGeneration` not newer than the one held answers 409 `SERVING_GENERATION_STALE` with
-        `details.servingGeneration`, except the held serving state sent again, a retry that answers 200. A rebind of a
-        version this server does not hold answers 404 `VERSION_NOT_FOUND`, so a `PATCH` never places a copy: the host
-        sends the `PUT`."
+        outside `revision` and `If-Match`: a rebind ignores `If-Match` and never advances `revision`, and its fence is
+        the stale rule `ServingState.servingGeneration` states. A rebind of a version this server holds but has not
+        loaded records the serving state and applies it at the next load. A rebind of a version this server does not
+        hold (has no record of) answers 404 `VERSION_NOT_FOUND`, so a `PATCH` never places a copy: the host sends the
+        `PUT`. Runners are not admitted to the `PATCH`, since it also writes `archived` and `pinned`."
       parameters:
         - $ref: "#/components/parameters/ifMatch"
         - $ref: "#/components/parameters/requestId"
@@ -2793,8 +2801,8 @@ paths:
         commit as the version, for a version no host has bound a contract location to. A host reads it after an
         author's strict `PUT`, writes it to its own bucket, and names that location in its first rebind. Loads nothing,
         compiles nothing and writes nothing: a version that is not loaded stays unloaded, an evicted or unloaded one
-        answers its stored capture, and an archived version answers too. 404 with no `reason` when the version has
-        none."
+        answers its stored capture, and an archived version answers too. A version that holds none answers 404
+        `NOT_FOUND`."
       parameters:
         - $ref: "#/components/parameters/requestId"
       responses:
@@ -2812,7 +2820,8 @@ paths:
           description: "The request is malformed, or the Malloy or SQL in it was refused. `reason`: `INVALID_REQUEST`."
         "404":
           $ref: "#/components/responses/NotFound"
-          description: "Something the request names does not exist, or the version holds no contract. `reason`: `NOT_FOUND`,
+          description: "Something the request names does not exist (`ENVIRONMENT_NOT_FOUND`, `PACKAGE_NOT_FOUND`,
+            `VERSION_NOT_FOUND`), or the version holds no contract (`NOT_FOUND`). `reason`: `NOT_FOUND`,
             `ENVIRONMENT_NOT_FOUND`, `PACKAGE_NOT_FOUND`, `VERSION_NOT_FOUND`."
         "429":
           $ref: "#/components/responses/RateLimited"
@@ -6287,9 +6296,8 @@ components:
         load (a publish, a reload) ran past `packageLoad.timeoutMs`, or its compile past twice
         `packageLoad.jobTimeoutMs`, and was cancelled with nothing committed (save the input contract a published
         version's first load captured and stored before the deadline passed, which the message names); the message
-        names the phase and the setting. SERVING_GENERATION_STALE (409) means a host's `serving` names a
-        `servingGeneration` not newer than the one this server holds for the version, and is not the held serving
-        state sent again: nothing was applied, and `details.servingGeneration` names the held one. EXTRACT_DECLARATIONS_UNREADABLE (503, no `Retry-After`) means a
+        names the phase and the setting. SERVING_GENERATION_STALE (409): the stale rule
+        `ServingState.servingGeneration` states; nothing was applied. EXTRACT_DECLARATIONS_UNREADABLE (503, no `Retry-After`) means a
         route on a managed connection was refused because the version's `#(extract)` declarations could not be read; a
         retry fails the same way until the version reloads (`:reload`) with models that load.
         BUILD_PLAN_UNAVAILABLE (409) means the version's build plan could not be derived, or it serves an older model
@@ -8608,7 +8616,7 @@ components:
         generation:
           type: integer
           format: int64
-          description: The generation bound here, for a generational table (today an extract). Present with `physicalTableName`.
+          description: The build generation bound here, the entry's `generation`, counted per built address. Present with `physicalTableName`.
         manifestGeneration:
           type: integer
           format: int64
@@ -9259,8 +9267,19 @@ components:
             $ref: "#/components/schemas/QueryPathExtract"
         tableId:
           type: string
-          description: The table that answered. Each generation of a table is its own table, so this also names the generation.
-            Absent when `kind` is `live`.
+          description: "The physical table that answered, not the build: a full extract generation writes a table of its
+            own, but an extract's incremental generations share their base's table and a stored table's generations
+            share its one table, so `builtAddress` and `generation` name the build. Absent when `kind` is `live`."
+        builtAddress:
+          type: string
+          description: "With `generation`, the build identity of the table that answered: the address it was built at
+            (the entry's `builtAddress`, or an extract's `extract.address`). Absent when `kind` is `live` or `extract`,
+            whose `extracts` name their own."
+        generation:
+          type: integer
+          format: int64
+          description: The build generation of the table that answered, counted per `builtAddress`, as on its manifest
+            entry. Absent when `builtAddress` is.
         dataAsOf:
           type: string
           format: date-time
@@ -11504,8 +11523,12 @@ components:
           description: "Which bind of serving state the host has applied to this version: the version's one bind counter,
             increasing per version, minted by the host (a standalone server mints one for each of its own commits). v0's
             `appliedGeneration`, the binding record's generation, widened to the whole serving state. Never an entry's
-            `generation`, which counts builds per built address. One not newer than the held one answers 409
-            `SERVING_GENERATION_STALE`, unless the whole serving state is the held one, a retry that answers 200."
+            `generation`, which counts builds per built address. The stale rule, for the version `PUT` and `PATCH`
+            alike: a `serving` whose `servingGeneration` is not newer than the one this server holds for the version
+            answers 409 `SERVING_GENERATION_STALE`, with `details.servingGeneration` naming the held one, and applies
+            nothing, except the held serving state sent again at its generation (the same `servingStateHash`), a retry
+            that answers 200 and changes nothing. This is v0's `INPUTS_GENERATION_STALE` rule, applied to the whole
+            serving state."
         entries:
           type: array
           description: The whole bound set, as the builds returned them, each with its build identity echoed unchanged.

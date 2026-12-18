@@ -58,13 +58,16 @@ const flat = (text: string | undefined) => (text ?? "").replace(/\s+/g, " ");
 const TARGET_FORM = ["queryName", "sourceName", "viewName"];
 
 /**
- * The components both specs declare alike. `ExtractInstruction` is not one:
- * v1 reads an incremental build's base entry and a chained build's upstream
- * entries from the copy's serving entries (`Version.serving.entries`), while
- * v0 passes them on the instruction (`base.entry`, `upstreams`).
+ * The components both specs declare alike. `ExtractInstruction` is compared
+ * with its upstream channel masked (`maskUpstreamChannel`): v1 reads an
+ * incremental build's base entry and a chained build's upstream entries from
+ * the copy's serving entries (`Version.serving.entries`), while v0 passes them
+ * on the instruction (`base.entry`, `upstreams`). Everything else in it must
+ * still match.
  */
 const SHARED = [
    "ExtractPlan",
+   "ExtractInstruction",
    "ExtractManifestFields",
    "ExtractStatus",
    "ExtractFindingCode",
@@ -141,13 +144,55 @@ function propertyOf(schema: Schema, name: string): Schema | undefined {
    );
 }
 
+/**
+ * An `ExtractInstruction` with the one place v0 and v1 differ masked: how the
+ * build gets its base and upstream entries. v0's `base.entry` and `upstreams`
+ * properties go, `base` requires only its `generation`, and the description's
+ * sentences about the channel become one placeholder on either side.
+ */
+function maskUpstreamChannel(schema: Schema, name: string): Schema {
+   if (name !== "ExtractInstruction") return schema;
+   const copy = structuredClone(schema);
+   delete copy.properties?.upstreams;
+   const base = copy.properties?.base;
+   if (base) {
+      delete base.properties?.entry;
+      base.required = ["generation"];
+      base.description = "<base>";
+   }
+   const mask = (text: string) =>
+      flat(text)
+         .replace(
+            /`base\.entry`'s table \(|the base generation's table \(/,
+            "<base-table> (",
+         )
+         .replace(
+            /the table of (`base\.entry`|the base generation's entry), /,
+            "the table of <base-entry>, ",
+         )
+         .replace(
+            /it takes the next generation number\. .*? An incremental build always extends/,
+            "it takes the next generation number. <channel> An incremental build always extends",
+         )
+         .replace(
+            /`base\.entry\.extract\.snapshot`|the base entry's `extract\.snapshot`/,
+            "<base-snapshot>",
+         )
+         .replace(
+            /(Each echoed entry is checked|The entries a build reads are checked)\. .*? a head that is not that snapshot\./,
+            "<checks>",
+         );
+   copy.description = mask(copy.description ?? "");
+   return copy;
+}
+
 describe("the extracts contract", () => {
    it("v0 and v1 declare the same extract components, bar each spec's table names", () => {
       for (const name of SHARED) {
          expect(v1[name]).toBeDefined();
-         expect(withoutV0Alias(v0[name], name)).toEqual(
-            inV0Words(v1[name], name),
-         );
+         expect(
+            maskUpstreamChannel(withoutV0Alias(v0[name], name), name),
+         ).toEqual(maskUpstreamChannel(inV0Words(v1[name], name), name));
       }
       // v1 names the bound table by its tableId where it has one.
       expect(v1.ExtractStatus.properties?.tableId).toBeDefined();
