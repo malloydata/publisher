@@ -43,8 +43,13 @@ SPDX-License-Identifier: MIT
 >     - The §4.5 heading reads "D13 and D14 (not taken, 2026-12-17)". A decision line opens the
 >       section, and rev 11's options follow for the record.
 >     - The "Pending Kyle" line of the decisions list records which items were taken.
->     - Notes marked _[2026-12-17 decision: …]_ are added in the status block, in §4.3's table of
->       offered items (the hold), in two places in §4.4, and in §6's gate list and PR sequence.
+>     - Notes marked _[2026-12-17 decision: …]_ (or _[2026-12-17: …]_) are added in several places:
+>       - the status block;
+>       - three rows of §4.3's table of offered items: the hold, release-gated workers, and
+>         refuse/extract priority;
+>       - §4.3's general host rules, on newest-release builds;
+>       - two places in §4.4;
+>       - §6's gate list and PR sequence.
 >     - The §4.4 bullet on the offered hold stays as rev 11's text, marked superseded.
 >   - **Control-plane internals.** Rev 11 cited the hosted control plane's private source: file
 >     names, line numbers, a commit, internal symbol and table names, and a working-notes path. This
@@ -79,12 +84,15 @@ SPDX-License-Identifier: MIT
 | G3 | Address 2 is complete: the new address is computed beside the old one, unused | **Not started.** Address 1, its prerequisite, is not started either |
 | G4 | The control plane's rollback-window hold on superseded drops has shipped | **Dropped: the hold is not built** (2026-12-17). G4 applied only if D13 or D14 was taken, and neither is. A rollback rebuilds cold (§4.4) |
 
-**What the host must do before the flip:**
+**The host's rollout items** (from the host, 2026-12-17):
 
-- builds run only on workers on the newest release;
-- refuse-declared sources and extracts come first in the rebuild order;
-- **still owed:** the host's written no-rollback statement, covering runners and serving workers
-  together.
+- **Refuse-declared sources and extracts first in the rebuild order: in progress on the host.**
+  After an upgrade, the replan pass first takes the versions that hold an extract, or a stored
+  source declared `refuse` or `stale_ok`.
+- **Builds only on newest-release workers: not needed, and not being built.** The host's
+  replan-after-upgrade pass is an accepted alternative to rev 11's rule (§4.3).
+- **The only item remaining before the cut:** the host's written no-rollback statement, covering
+  runners and serving workers together.
 
 Two §4.3 items can follow the flip: ordering the rebuild by read volume (the per-connection rebuild
 caps), and held fires. The rollback-window hold that §4.3 lists is not built.
@@ -676,8 +684,8 @@ all five, before the 0.28 flip):
 | Old tables have no retention, so a rollback rebuilds cold | **A rollback-window hold** on superseded drops _[2026-12-17 decision: not built]_ |
 | No cap on replan runs in flight, and no per-warehouse pacing | **Per-connection (or per-database) rebuild caps**, ordered by read volume |
 | Ordinary refresh fires, publishes and reruns rebuild cold outside the throttle | **Held fires** for versions awaiting replan |
-| The build worker is chosen with no release check | **Release-gated build workers** (newest release only) |
-| Refuse-declared sources and extracts go dark until rebuilt | **Refuse/extract priority** in the replan order (§4.3, items 2–3) |
+| The build worker is chosen with no release check | **Release-gated build workers** (newest release only) _[2026-12-17 decision: not built; the replan after the roll is the accepted alternative (below)]_ |
+| Refuse-declared sources and extracts go dark until rebuilt | **Refuse/extract priority** in the replan order (§4.3, items 2–3) _[2026-12-17: in progress on the host]_ |
 
 Also from their list:
 
@@ -694,6 +702,15 @@ Also from their list:
     table.
   - With Malloy pinned (D5) the SQL is the same, so either build's contents equal live.
   - But an incremental refreshed alternately by both versions reseeds on every alternation.
+  - _[2026-12-17 decision: the control plane meets this a different way, accepted as an alternative to the rule above.]_
+    - **The rule it replaces.** It does not gate build workers by release.
+    - **What it does instead.** Its replan-after-upgrade pass waits until every serving worker
+      reports the same release. Then it replans every version whose plan was stamped by a
+      different release, where the stamp records the release of the worker that planned it.
+    - **The result.** A table that an old-release worker builds during the roll is rebuilt once,
+      after the roll. That costs one duplicate build for anything built during the roll, which takes
+      minutes.
+    - **The bound.** Reseeding on alternation, the concern above, lasts only as long as the roll.
 - The host reclaims nothing until the A2 builds commit, and then only by physical table.
 - **A host that reuses physical names across addresses** (as standalone Publisher does) must delete
   every A1 *entry* naming a table once that table's A2 build commits. Otherwise, once a 0.28.x
