@@ -225,8 +225,8 @@ const withHeld = new WeakMap<ModelDef, ModelDef>();
 
 /** What {@link withHiddenSourcesBack} reads from a full model. */
 interface FullModelIndex {
-   /** Each source in `contents` with a `sourceID`, and its own name. */
-   sources: { name: string; id: string; as: unknown; entry: unknown }[];
+   /** Each source in `contents` with a `sourceID`. */
+   sources: { name: string; id: string; entry: unknown }[];
    /** Every entry of `contents`. */
    contents: [string, unknown][];
 }
@@ -247,12 +247,7 @@ function fullModelIndex(full: ModelDef): FullModelIndex {
       if (!isSourceDef(entry as never)) continue;
       const id = (entry as { sourceID?: unknown }).sourceID;
       if (typeof id !== "string") continue;
-      index.sources.push({
-         name,
-         id,
-         as: (entry as { as?: unknown }).as,
-         entry,
-      });
+      index.sources.push({ name, id, entry });
    }
    fullIndexes.set(full, index);
    return index;
@@ -271,11 +266,7 @@ function fullModelIndex(full: ModelDef): FullModelIndex {
  * - In `sourceRegistry`, by `sourceID`: each source of `full`, the model it
  *   extended, not in the compile's namespace, as Malloy holds an import's
  *   unexported dependency.
- * - In `contents`, by name: each source the registry holds under its own
- *   name (`as`) that no other registered source shares, then each of
- *   `full`'s. The surface view keeps a removed source in the registry by
- *   value (see {@link surfaceModelDef}), so a base only the extended file
- *   reaches comes back too.
+ * - In `contents`, by name: each entry of `full` the compile does not hold.
  *
  * `compiled` itself with no rule in force. Built once per compile; what it
  * reads from `full` is built once per full model.
@@ -296,31 +287,11 @@ export function withHiddenSourcesBack(
       Object.create(null),
       compiled.contents,
    );
-   // The registry's sources by name: the compile's own, then each of
-   // `full`'s it gains. A name the compile already holds is never restored,
-   // so it is not counted.
-   const byName = new Map<string, unknown>();
-   const note = (name: unknown, entry: unknown) => {
-      if (typeof name !== "string") return;
-      if (Object.hasOwn(compiled.contents, name)) return;
-      byName.set(name, byName.has(name) ? null : entry);
-   };
-   for (const value of Object.values(registry)) {
-      const entry = (value as { entry?: unknown } | undefined)?.entry;
-      if (isSourceDef(entry as never))
-         note((entry as { as?: unknown }).as, entry);
-   }
    let added = false;
-   for (const { name, id, as, entry } of index.sources) {
+   for (const { name, id, entry } of index.sources) {
       if (Object.hasOwn(compiled.contents, name)) continue;
       if (Object.hasOwn(registry, id)) continue;
       registry[id] = { entry: entry as never };
-      note(as, entry);
-      added = true;
-   }
-   for (const [name, entry] of byName) {
-      if (entry === null || Object.hasOwn(contents, name)) continue;
-      contents[name] = entry as never;
       added = true;
    }
    for (const [name, entry] of index.contents) {

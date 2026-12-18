@@ -7,7 +7,7 @@
  * exports only the extending source. The query compiles against the surface,
  * where the base is not a name; the server's own check that the stored table
  * keeps the inherited `where:` must still find the base among the model's
- * sources. 0.26.0 to 0.26.2 refused it with INHERITED_FILTER_UNVERIFIED.
+ * sources, and the view serves rather than answer INHERITED_FILTER_UNVERIFIED.
  * Built, bound and queried through a real package on DuckDB.
  */
 

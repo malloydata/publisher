@@ -139,43 +139,39 @@ describe("surfaceModelDef", () => {
 });
 
 describe("withHiddenSourcesBack", () => {
-   // A source held only in a registry, by value, under its own name.
+   // A source with its own name and registry key.
    const held = (name: string, file: string) => ({
       ...table(name),
       as: name,
       sourceID: `${name}@mem://pkg/${file}.malloy`,
    });
-   const compile = (registryEntries: unknown[]): ModelDef =>
+   const compile = (): ModelDef =>
       ({
          ...model(),
          contents: { shown: table("shown") },
-         sourceRegistry: Object.fromEntries(
-            registryEntries.map((entry) => [
-               (entry as { sourceID: string }).sourceID,
-               { entry },
-            ]),
-         ),
+         sourceRegistry: {},
       }) as unknown as ModelDef;
 
-   it("restores a registry name only when no other source shares it, per compile", async () => {
-      // The full model holds a hidden source whose own name is `dep`, under
-      // another name in its namespace (an import renamed it).
+   it("puts back what the compile lacks, keeps what it declares, and is built once per compile", async () => {
+      // The full model holds a hidden source under a name the compile lacks.
       const full = model();
       const hiddenDep = held("dep", "full");
       (full.contents as Record<string, unknown>)["renamed"] = hiddenDep;
-      const own = held("dep", "caller");
       await withSurface(onSurface, async () => {
-         // Only the full model's `dep`: it comes back under its own name.
-         const alone = withHiddenSourcesBack(compile([]), full);
-         expect(alone.contents["dep"]).toBe(hiddenDep as never);
-         // The compile's registry holds another `dep`: two sources share
-         // the name, so neither is restored by it.
-         const shared = withHiddenSourcesBack(compile([own]), full);
-         expect(Object.hasOwn(shared.contents, "dep")).toBe(false);
-         expect(shared.contents["renamed"]).toBe(hiddenDep as never);
-         // What the compile declares is kept, and the hidden source is back.
-         expect(shared.contents["shown"]).toEqual(table("shown") as never);
-         expect(shared.contents["hidden"]).toBe(full.contents["hidden"]);
+         const c = compile();
+         const back = withHiddenSourcesBack(c, full);
+         // Back in the namespace under its name there, and in the registry.
+         expect(back.contents["renamed"]).toBe(hiddenDep as never);
+         expect(back.contents["hidden"]).toBe(full.contents["hidden"]);
+         expect(back.sourceRegistry[hiddenDep.sourceID]).toEqual({
+            entry: hiddenDep as never,
+         });
+         // What the compile declares is kept as written.
+         expect(back.contents["shown"]).toBe(c.contents["shown"]);
+         // The compile itself is not edited.
+         expect(Object.hasOwn(c.contents, "renamed")).toBe(false);
+         // The same compile gets the same object back.
+         expect(withHiddenSourcesBack(c, full)).toBe(back);
       });
    });
 });
