@@ -52,6 +52,7 @@ const DESIGN_VARIABLES: Partial<Record<SettingKey, string>> = {
    callerHeader: "PUBLISHER_CALLER_HEADER",
    modelPage: "PUBLISHER_MODEL_PAGE",
    versionPromotion: "PUBLISHER_VERSION_PROMOTION",
+   "inputs.recheckSweepSeconds": "PUBLISHER_INPUTS_RECHECK_SWEEP_SECONDS",
    root: "PUBLISHER_ROOT",
    config: "PUBLISHER_CONFIG",
    useBundledDefault: "PUBLISHER_USE_BUNDLED_DEFAULT",

@@ -229,14 +229,19 @@ export class BindingCoordinator<C extends BindableCopy = BindableCopy> {
       return true;
    }
 
-   /** `pkg` serves the host manifest at `uri`: its status, and the bind's key when one is given. */
+   /**
+    * `pkg` serves the host manifest at `uri`: its status, the entries the
+    * manifest holds that bind no database table (`held`, by address, with
+    * why), and the bind's key when one is given.
+    */
    markBound(
       pkg: C,
       uri: string,
       digest: string | undefined,
       bindKey?: string,
+      held?: ReadonlyMap<string, string>,
    ): void {
-      pkg.materialization().markManifestBound(uri, digest);
+      pkg.materialization().markManifestBound(uri, digest, held);
       if (bindKey !== undefined) {
          pkg.materialization().binding.recordManifestBound(bindKey);
       }

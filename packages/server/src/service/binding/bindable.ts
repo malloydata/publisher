@@ -44,7 +44,11 @@ export interface BindableMaterialization {
       boundExtractEntries(): readonly BoundExtractEntry[];
    };
    bindCompiled(update: BindableUpdate): Promise<void>;
-   markManifestBound(uri: string, digest?: string): void;
+   markManifestBound(
+      uri: string,
+      digest?: string,
+      held?: ReadonlyMap<string, string>,
+   ): void;
    markManifestSkippedUnderSimulation(): void;
 }
 
