@@ -16,7 +16,7 @@
  * | text | the declaration's body without its name, each ancestor's `[name, text]`, the import renames, the `given:` declarations read, the compiler flags; for a rollup, its grain and measures; the annotation's content keys, canonical (annotation_key_classes.ts) |
  * | table fold | `name=` where a same-build source names another table |
  * | upstream fold | each upstream column the source reads, its type spelled by `addressSpelling/1` |
- * | package files | a file inside a published version: path, size and sha256; else its path; past the caps, the version id |
+ * | package files | a file inside a published version: path, size and sha256, and every file of the version for a `.sql()` or `%{}` read on the package's sandbox; else its path; past the caps, the version id |
  * | dialect epoch | only when not the default |
  *
  * Not hashed: the Malloy version, the emitted SQL, the package version (but

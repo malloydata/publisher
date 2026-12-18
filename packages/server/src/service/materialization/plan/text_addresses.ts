@@ -239,6 +239,42 @@ export interface StoredAddressInputs {
    packageFiles: ReadonlyMap<string, readonly PackageFileData[]>;
 }
 
+/**
+ * The package files `reads` covers, each once: a table read's own, and, for
+ * a read on the package's sandbox that is not a table read, every file of
+ * the version, since its SQL may name any of them; the version's id where
+ * it stands for its files (past the caps, or no manifest kept).
+ * Outside a published version such a read folds nothing: the path is in
+ * its SQL, which the text hashes.
+ */
+function packageFilesRead(
+   reads: readonly SourceColumnRead[],
+   inputs: StoredAddressInputs,
+): readonly PackageFileData[] | { versionId: string } {
+   const { packageConnection, manifestFiles, foldVersionId } = inputs.port;
+   const anyFile = reads.some(
+      (read) =>
+         read.kind !== "table" && read.connectionName === packageConnection,
+   );
+   const files = new Map<string, PackageFileData>();
+   for (const read of reads) {
+      for (const file of inputs.packageFiles.get(
+         JSON.stringify([read.connectionName, read.handle]),
+      ) ?? []) {
+         files.set(JSON.stringify(file), file);
+      }
+   }
+   if (foldVersionId !== undefined && (anyFile || files.size > 0)) {
+      return { versionId: foldVersionId };
+   }
+   if (anyFile) {
+      for (const file of manifestFiles ?? []) {
+         files.set(JSON.stringify(file), file);
+      }
+   }
+   return [...files.values()];
+}
+
 /** Why a table has no text address. */
 export interface Untextable {
    untextable: string;
@@ -315,12 +351,7 @@ export function textAddressesOf(
             ? { columns: reading.columns, dialect: reading.dialect }
             : undefined;
       });
-      const files = reads.reads.flatMap(
-         (read) =>
-            inputs.packageFiles.get(
-               JSON.stringify([read.connectionName, read.handle]),
-            ) ?? [],
-      );
+      const files = packageFilesRead(reads.reads, inputs);
       out[sourceID] = storedTextAddress({
          environmentName: inputs.port.environmentName,
          packageName: inputs.port.packageName,
@@ -338,8 +369,8 @@ export function textAddressesOf(
          },
          tableFold: plan.tableFolds?.[sourceID],
          upstream,
-         ...(files.length > 0 && inputs.port.foldVersionId !== undefined
-            ? { versionId: inputs.port.foldVersionId }
+         ...("versionId" in files
+            ? { versionId: files.versionId }
             : files.length > 0
               ? { packageFiles: files }
               : {}),

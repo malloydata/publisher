@@ -129,6 +129,22 @@ export async function storedAddressPortOf(pkg: {
             return named.length > 0 ? named : [{ path: pattern }];
          });
       },
+      packageConnection: SANDBOX_CONNECTION,
+      ...(byContent
+         ? {
+              manifestFiles: [
+                 ...[...manifest.files].map(([file, { size, sha256 }]) => ({
+                    path: file,
+                    size,
+                    sha256,
+                 })),
+                 ...[...manifest.refused.keys()].map((file) => ({
+                    path: file,
+                    refused: true as const,
+                 })),
+              ],
+           }
+         : {}),
       // A published version past the caps, or with no manifest kept, folds
       // its id in place of its files.
       ...(pkg.versionId !== undefined && !byContent

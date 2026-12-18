@@ -316,6 +316,61 @@ source: orders is duckdb.table('${read}') extend { measure: n is count() }
    });
 });
 
+describe("a read on the sandbox that is not a table read", () => {
+   // Its SQL may name any file of the package, so a published version folds
+   // every file of its manifest, or its id where that stands for them.
+   const READS: Record<string, string> = {
+      ".sql()": `#(materialize)\nsource: stored is duckdb.sql("""SELECT * FROM 'data/o.csv'""") -> { group_by: id }`,
+      "read_csv() in .sql()": `#(materialize)\nsource: stored is duckdb.sql("""SELECT * FROM read_csv('data/o.csv')""") -> { group_by: id }`,
+      "an ancestor's .sql()": `source: o is duckdb.sql("""SELECT * FROM 'data/o.csv'""")\n#(materialize)\nsource: stored is o -> { group_by: id }`,
+   };
+
+   const stored = async (
+      model: string,
+      csv: string,
+      versionId?: string,
+      kept?: true,
+   ) =>
+      (
+         await textAddresses(
+            await packageOf(
+               { "m.malloy": model, "data/o.csv": csv },
+               versionId,
+               kept,
+            ),
+         )
+      ).stored;
+
+   it.each(Object.entries(READS))(
+      "%s: moves when a file of the version changes",
+      async (_, model) => {
+         expect(await stored(model, "id\n2\n", "2.0.0", true)).not.toBe(
+            await stored(model, "id\n1\n", "1.0.0", true),
+         );
+         // Versions whose files are equal share it.
+         expect(await stored(model, "id\n1\n", "2.0.0", true)).toBe(
+            await stored(model, "id\n1\n", "1.0.0", true),
+         );
+      },
+   );
+
+   it.each(Object.entries(READS))(
+      "%s: folds the version id with no manifest kept",
+      async (_, model) => {
+         expect(await stored(model, "id\n2\n", "2.0.0")).not.toBe(
+            await stored(model, "id\n1\n", "1.0.0"),
+         );
+      },
+   );
+
+   it("folds nothing outside a published version: its SQL names the path", async () => {
+      const model = READS[".sql()"];
+      expect(await stored(model, "id\n2\n")).toBe(
+         await stored(model, "id\n1\n"),
+      );
+   });
+});
+
 describe("a version's file manifest", () => {
    it("is read in the content hash's pass, which keeps its value", async () => {
       const pkg = await packageOf({
