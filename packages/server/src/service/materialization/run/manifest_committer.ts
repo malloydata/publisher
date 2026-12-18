@@ -230,11 +230,12 @@ export class ManifestCommitter {
       serve?: (finish: (served: Served) => Promise<void>) => Promise<void>,
       serveTimeoutMs: number = AUTO_LOAD_TIMEOUT_MS,
       /**
-       * Run under the table lock just before the final write; a throw keeps
-       * the run from being recorded committed, and the run settles as the
-       * throw says.
+       * The final write lands only while the package's `latest` is
+       * `version` (or unset), read in the same statement. When `latest` has
+       * moved off it, nothing is written and `moved` runs instead; it
+       * throws, and the run settles as the throw says.
        */
-      beforeFinal?: () => Promise<void>,
+      whileLatest?: { version: string; moved: () => Promise<never> },
    ): Promise<Record<string, unknown>> {
       const manifest: BuildManifestResult = {
          builtAt: new Date().toISOString(),
@@ -268,13 +269,12 @@ export class ManifestCommitter {
          // The one read of the record per finish, and under the lock: the
          // marks may have changed since MANIFEST_ROWS_READY.
          const write = async () => {
-            await beforeFinal?.();
             const current = await this.repository.getMaterializationById(id);
             const superseded = current?.metadata?.[SUPERSEDED_TABLES_KEY];
             // The deprecated inputs the run was created with: the final
             // write replaces the metadata, so they are carried over too.
             const deprecations = current?.metadata?.deprecations;
-            await this.deps.lifecycle.transition(id, "MANIFEST_FILE_READY", {
+            const record = {
                completedAt: new Date(),
                manifest,
                metadata: {
@@ -286,7 +286,23 @@ export class ManifestCommitter {
                   ...served.metadata,
                },
                ...(served.error !== undefined ? { error: served.error } : {}),
-            });
+            };
+            if (whileLatest === undefined) {
+               await this.deps.lifecycle.transition(
+                  id,
+                  "MANIFEST_FILE_READY",
+                  record,
+               );
+            } else if (
+               (await this.deps.lifecycle.transitionWhileLatest(
+                  id,
+                  "MANIFEST_FILE_READY",
+                  record,
+                  whileLatest.version,
+               )) === null
+            ) {
+               await whileLatest.moved();
+            }
          };
          if (this.deps.withTableLock && rowsReady) {
             await this.deps.withTableLock(

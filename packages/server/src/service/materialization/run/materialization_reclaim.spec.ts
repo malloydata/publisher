@@ -1548,6 +1548,85 @@ describe("reclaiming an archived version's tables", () => {
          expect(await answerOf("2.0.0")).toBe(2);
       });
 
+      for (const path of ["timeout", "throw"] as const) {
+         it(`a move of latest that lands between a commit's last check and its final write still cancels the run, and rebinds its own version (load ${path})`, async () => {
+            await publish("1.0.0", 1, "package");
+            await publish("2.0.0", 2, "package");
+            let loaded = false;
+            // The load binds the run's tables into 2.0.0, then never reports
+            // (it hangs past the commit's timeout) or throws: either way the
+            // final write runs under the table lock alone, which a move of
+            // latest does not take.
+            service = newService(env, (real) => ({
+               commitManifest: (
+                  id,
+                  entries,
+                  failures,
+                  metadata,
+                  serve,
+                  _ms,
+                  guard,
+               ) =>
+                  real.commitManifest(
+                     id,
+                     entries,
+                     failures,
+                     metadata,
+                     serve,
+                     path === "timeout" ? 2_000 : undefined,
+                     guard,
+                  ),
+               autoLoadManifest: async (
+                  environment,
+                  name,
+                  entries,
+                  versionId,
+               ) => {
+                  await real.autoLoadManifest(
+                     environment,
+                     name,
+                     entries,
+                     versionId,
+                     async () => {},
+                  );
+                  loaded = true;
+                  if (path === "throw") throw new Error("load failed");
+                  await new Promise<never>(() => {});
+               },
+            }));
+            // The move's registry write lands just before the final write,
+            // after every check the run makes before it; no stop is sent.
+            const realWrite = repo.updateMaterializationFrom.bind(repo);
+            let moved = false;
+            const write = spyOn(
+               repo,
+               "updateMaterializationFrom",
+            ).mockImplementation(
+               async (id, updates, fromStatuses, whileLatest) => {
+                  if (updates.status === "MANIFEST_FILE_READY" && !moved) {
+                     moved = true;
+                     await repo.setLatestVersion(ENV_ID, PKG, "1.0.0");
+                  }
+                  return realWrite(id, updates, fromStatuses, whileLatest);
+               },
+            );
+            let run: Materialization;
+            try {
+               run = await build({ versionId: VersionRef.parse("2.0.0") });
+            } finally {
+               write.mockRestore();
+            }
+            expect(loaded).toBe(true);
+            expect(moved).toBe(true);
+            expect(run.status).toBe("CANCELLED");
+            // Rebound from the store, which records nothing built: the
+            // version answers live, not from the table the run's load bound.
+            const [table] = await tablesIn(env);
+            await tamper(table, 22);
+            expect(await answerOf("2.0.0")).toBe(2);
+         });
+      }
+
       for (const trigger of ["on_demand", "scheduler"] as const) {
          it(`a move of latest between a run's latest check and its record stops the run, and leaves latest's table as latest built it (${trigger})`, async () => {
             wireLatestMoved();

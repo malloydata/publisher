@@ -427,12 +427,15 @@ export interface ResourceRepository extends Partial<VersionContractStore> {
    /**
     * Update a run only while its status is one of `fromStatuses`, in one
     * statement: null when it is not (or the run is gone), and nothing is
-    * written.
+    * written. With `whileLatest`, also only while the run's package's
+    * `latest` is that version or unset, read in the same statement and
+    * atomic against a concurrent move of it.
     */
    updateMaterializationFrom(
       id: string,
       updates: MaterializationUpdate,
       fromStatuses: readonly MaterializationStatus[],
+      whileLatest?: string,
    ): Promise<Materialization | null>;
    /**
     * Extend the lease of a run this process owns, while the run is still

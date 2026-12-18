@@ -162,10 +162,47 @@ export class RunLifecycle {
       next: MaterializationStatus,
       extra?: Omit<MaterializationUpdate, "status">,
    ): Promise<Materialization> {
+      const updated = await this.transitionWhere(id, next, extra);
+      if (updated === null) {
+         // Admitted now, but not when written: it moved meanwhile.
+         throw new InvalidStateTransitionError(
+            `Cannot transition to ${next}: materialization ${id} changed while it was written`,
+         );
+      }
+      return updated;
+   }
+
+   /**
+    * {@link transition}, landing only while the run's package's `latest` is
+    * `version` (or unset), read in the same statement as the write: null,
+    * with nothing written, when `latest` has moved off it.
+    */
+   async transitionWhileLatest(
+      id: string,
+      next: MaterializationStatus,
+      extra: Omit<MaterializationUpdate, "status">,
+      version: string,
+   ): Promise<Materialization | null> {
+      return this.transitionWhere(id, next, extra, version);
+   }
+
+   /**
+    * The conditional write {@link transition} and
+    * {@link transitionWhileLatest} share. Throws when the run is gone or its
+    * status does not admit `next`; null when the status admits it but the
+    * write missed anyway (it moved meanwhile, or `latest` did).
+    */
+   private async transitionWhere(
+      id: string,
+      next: MaterializationStatus,
+      extra: Omit<MaterializationUpdate, "status"> | undefined,
+      whileLatest?: string,
+   ): Promise<Materialization | null> {
       const updated = await this.repository().updateMaterializationFrom(
          id,
          { status: next, ...extra },
          statusesInto(next),
+         whileLatest,
       );
       if (updated === null) {
          const current = await this.repository().getMaterializationById(id);
@@ -175,10 +212,7 @@ export class RunLifecycle {
             );
          }
          this.validateTransition(current.status, next);
-         // Admitted now, but not when written: it moved meanwhile.
-         throw new InvalidStateTransitionError(
-            `Cannot transition to ${next}: materialization ${id} changed while it was written`,
-         );
+         return null;
       }
       // Debug: `materialization.run.finished` is the run's terminal event.
       logger.debug("Materialization transition", {
