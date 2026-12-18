@@ -76,6 +76,7 @@ import {
 } from "./duckdb_introspection";
 import type { AuthorSqlInventory } from "./author_sql_inventory";
 import { runSQLBounded } from "./bounded_sql";
+import { Lock } from "./locks";
 import type { BoundCatalogScope } from "./connection_type";
 import {
    boundCatalogReads,
@@ -745,7 +746,7 @@ async function runExclusiveOnKey<T>(
    // where waiting for itself would deadlock.
    const held = exclusiveLanesHeld.getStore() ?? [];
    if (held.some((lane) => lane.active && lane.key === key)) return step();
-   const inLane = async () => {
+   return instanceLaneOf(key).run(async () => {
       // Active only while the step runs: work it started without awaiting,
       // which inherits this context, must queue once the lane is released.
       const lane = { key, active: true };
@@ -754,22 +755,7 @@ async function runExclusiveOnKey<T>(
       } finally {
          lane.active = false;
       }
-   };
-   const run = (exclusiveStepsInFlight.get(key) ?? Promise.resolve())
-      .catch(() => {})
-      .then(inLane);
-   const settled = run.then(
-      () => {},
-      () => {},
-   );
-   exclusiveStepsInFlight.set(key, settled);
-   try {
-      return await run;
-   } finally {
-      if (exclusiveStepsInFlight.get(key) === settled) {
-         exclusiveStepsInFlight.delete(key);
-      }
-   }
+   });
 }
 
 /** The lanes the current async chain holds, so a nested step on one runs in it. */
@@ -777,8 +763,20 @@ const exclusiveLanesHeld = new AsyncLocalStorage<
    readonly { key: object; active: boolean }[]
 >();
 
-/** The exclusive step running on each instance, which the next one waits for. */
-const exclusiveStepsInFlight = new WeakMap<object, Promise<void>>();
+/** Each instance's exclusive lane (`duckdbInstance`, rank 93), keyed by its id. */
+const instanceLanes = new WeakMap<object, Lock>();
+
+function instanceLaneOf(key: object): Lock {
+   let lane = instanceLanes.get(key);
+   if (!lane) {
+      lane = new Lock(
+         "duckdbInstance",
+         String(duckDBInstanceId(undefined, key)),
+      );
+      instanceLanes.set(key, lane);
+   }
+   return lane;
+}
 
 /** One {@link lockDownDuckDBSession}, with no other on its instance. */
 async function lockDownOnce(
