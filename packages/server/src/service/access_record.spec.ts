@@ -20,6 +20,8 @@ import {
    ModelNotFoundError,
    NotQueryableError,
    OffSurfaceError,
+   STATEMENT_DATA_RECORDED_TEXT,
+   statementRejection,
 } from "../errors";
 import { logger } from "../logger";
 import { withAuthorizeModel } from "../test_helpers/authorize_fixture";
@@ -421,6 +423,31 @@ describe("withAccessRecord", () => {
          expect(records()).toHaveLength(1);
          expect(records()[0].error).not.toContain("PLAIN-GIVEN-LITERAL");
          expect(records()[0].error).toBe("Upstream connection error.");
+      } finally {
+         info.mockRestore();
+      }
+   });
+
+   it("#1405: records a statement the rows it read refused by generic text, never the value its message quotes", async () => {
+      const { info, records } = emitted();
+      try {
+         const refused = statementRejection(
+            Object.assign(
+               new Error(
+                  'invalid input syntax for type integer: "PLAIN-GIVEN-LITERAL"',
+               ),
+               { code: "22P02", severity: "ERROR" },
+            ),
+         );
+         await expect(
+            withAccessRecord(base, undefined, async () => {
+               throw refused;
+            }),
+         ).rejects.toBe(refused);
+         // The caller is answered the database's message; the record is not.
+         expect(refused?.message).toContain("PLAIN-GIVEN-LITERAL");
+         expect(records()).toHaveLength(1);
+         expect(records()[0].error).toBe(STATEMENT_DATA_RECORDED_TEXT);
       } finally {
          info.mockRestore();
       }

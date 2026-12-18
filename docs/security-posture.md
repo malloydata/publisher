@@ -108,7 +108,9 @@ stands in front of Publisher and does all of the following:
      `COMMENT ON` but not `DROP`. Grant comment and description edits accordingly. It never
      drops one that a committed run of the package, a loaded package's binding or an active run
      still uses, or that another package marked
-     ([the drop route](materialization.md#the-drop-route)). Two limits remain. The in-use check
+     ([the drop route](materialization.md#the-drop-route)). An extract's generation and head
+     tables carry the same mark, so the admin API's table writes refuse them too
+     (`409 TABLE_OWNED_ELSEWHERE`). Two limits remain. The in-use check
      sees only this server's records and loaded packages: not an unloaded package bound through a
      host manifest or `manifestLocation`, a reader outside Malloy, another environment or server
      on the same schema, or a re-pointed connection. And the answer tells a caller whether a
@@ -133,6 +135,12 @@ reach, past the package's curation. Strip it at the gateway, or allow it only fo
 
 Without that tier the controls are advisory. Anyone who can reach the port can set their own givens
 and pass any gate. The rest of this page is the detail behind that rule.
+
+**A `role: build` process limits what is read back, not what runs.** It answers only the
+[host-driven routes](configuration.md#process-roles), refuses every other with `403 ROLE_NOT_SERVING`, and
+mounts no MCP and no Console, so it returns no query result. A caller that reaches it can still create
+environments and connections, publish a package and start builds, which execute the package's SQL. Only the host may reach it, and the routes it does answer are as
+unauthenticated as any other ([deployment.md](deployment.md#process-roles)).
 
 ## The trust boundary
 
@@ -162,6 +170,17 @@ Concretely:
   over plain http sends neither header and its `Host` is a name. The main API and MCP have no Host check, so a
   rebinding page can still reach them. A proxy that rewrites `Host` owns the host check, and a
   browser behind one is refused ([ducklake.md](ducklake.md#managing-ducklake-catalogs-the-admin-api)).
+- **A publish can make the server fetch an https URL.** A package `location` that is an `https://` URL of
+  a `.zip`, or a `manifestLocation` that is an `https://` URL, makes the server download from any host the
+  caller names, so a caller who can publish can reach whatever the server's network can. (A GitHub
+  `https://` location is cloned by git instead, which none of what follows applies to.) Link-local addresses (169.254.0.0/16, fe80::/10) and the
+  cloud metadata names and addresses are refused where the host is resolved, on the first request and on
+  every redirect hop, and the connection goes to the address checked. Private and loopback ranges are
+  allowed, since operators host packages on internal servers, so the egress policy of the network the
+  server runs in is the control for the rest. The download connects to the host directly and does not
+  use `HTTPS_PROXY`, so it does not pass through a proxy that would apply a policy of its own; a server
+  whose only egress is a proxy cannot fetch an https location. A download is cut off after five minutes
+  without a byte and after an hour in all, so an origin that trickles bytes cannot hold a publish open.
 - **A query reaches the host, not just the warehouse.** DuckDB runs in-process with its own
   defaults, so a model can read and write local files and open network connections. That is what
   lets a package read the Parquet beside it, and on a single-tenant deployment it is ordinary. It
@@ -359,6 +378,50 @@ sandboxing it if an equivalent capability is available unsandboxed next to it.**
 worth building when it closes a boundary, not when it decorates one of several open doors. This
 is why the custom JSX dashboard sandbox was cut after it was built and working — see
 [malloyyo-dashboards-design.md](malloyyo-dashboards-design.md#custom-jsx-components-cut).
+
+## A package location's fetch
+
+A package location, and a signed `manifestLocation`, is a URL the server fetches (an https `.zip`, a
+`gs://` or `s3://` prefix). Who names it, and what the fetch refuses. Everything below about addresses,
+connection pinning and `HTTPS_PROXY` is the guarded downloader's, which reads an https `.zip` and an https
+build manifest; a GitHub `https://` location is cloned by git (`GitPackageSource`), which has none of those
+guards and is as exposed as git is to the network it runs in.
+
+- **The URL comes from an admin route.** A publish, a configured package and a manifest bind are made by
+  the gateway's operator or by the host it authenticates, never by a tenant's model, so the caller is
+  already trusted to name where a package comes from. Package content does not name an `https://`
+  manifest: a version's manifest is the one a request binds it to, so its `publisher.json` is never read for one,
+  and a package with no versions, which does read the field, never binds an https one it names (it is logged and
+  the package serves live), so no package content causes a fetch of an https URL, a private address included. A
+  reload keeps the manifest the package bound, so the rule holds there too. (A `gs://`, `s3://`, Azure identity
+  or local `manifestLocation` in a package's own `publisher.json` is a known gap, below.)
+- **Metadata ranges are refused.** An https fetch refuses link-local addresses (`169.254.0.0/16`, which
+  holds the AWS, GCP, Azure and EKS Pod Identity endpoints, and `fe80::/10`), Alibaba's and Oracle's
+  metadata addresses, Azure's WireServer (`168.63.129.16`), the EC2 and GCP IPv6 metadata addresses,
+  and `metadata.google.internal`, on the first request and on every redirect hop, whether the address is written
+  or reached by name. An IPv6 form that carries one of those IPv4 addresses is refused by what it carries
+  (mapped, SIIT, compatible, the well-known NAT64 prefix and 6to4), so private IPv4 behind a NAT64 gateway
+  is still reachable, as it is directly. The local-use NAT64 prefix `64:ff9b:1::/48` is refused whole, private
+  IPv4 behind it included: RFC 6052 embeds the address four ways in it, so a decode of one layout would let
+  the metadata address through another.
+- **DNS rebinding is closed.** The guard checks the address the connection is made to, not a lookup made
+  beforehand, so a host that answers one address to a check and another to the connection reaches only
+  the checked one.
+- **Private ranges are allowed, by design.** Packages are hosted on internal servers, so a loopback,
+  RFC 1918 or other private address is fetched. This differs from `allow.proxyConnections`, whose
+  Publisher-to-Publisher connections are denied unless an operator turns them on: those connections are
+  authored by tenants in their own connection config, where a private address is an attack on the network
+  the server sits in, while this URL is supplied by the admin who runs the server. A deployment that
+  cannot trust the callers of the admin routes does not expose them.
+- **The answer names no upstream status.** A refused or unreachable package archive is answered with its
+  class (`PACKAGE_FETCH_FAILED`, 424 or 502, for an Azure Blob Storage archive as for the others), and a refused or unreachable build manifest with
+  `MANIFEST_UNAVAILABLE` (400 or 503 with `Retry-After: 5`), and neither names the status, errno or
+  response body the host gave, so the route is no probe of what an internal host answers; the server log
+  keeps the detail. A manifest that does not parse answers a fixed "not a JSON manifest" for every source
+  (https, object store or file), never the parser's text, which quotes the body.
+- **Certificates are always checked.** The guarded request sets `rejectUnauthorized: true` itself, so
+  `NODE_TLS_REJECT_UNAUTHORIZED=0`, set for anything else, does not turn certificate checks off for the one
+  path that puts a bearer credential in the URL.
 
 ## Row-level access: rows are protected, the schema is not
 
@@ -688,12 +751,14 @@ drops tool arguments only.
 **9. The main listener has no Host or Origin check, and still serves deprecated copies of admin
 operations.** The admin listener refuses a rebinding or cross-origin page (see [the trust
 boundary](#the-trust-boundary)); the main API and MCP do not, and the main API still serves
-`POST /watch-mode/start` and `/stop` (`routes/api.ts`) and a storage destination's `fileCleanups`
-(`routes/storage_destinations.ts`), both deprecated in favor of the admin API's resources. A page
+`POST /watch-mode/start` and `/stop` (`routes/api.ts`), deprecated in favor of the admin API's
+resources (0.27.0 removed the storage destination's `fileCleanups`). A page
 that rebinds a name to the main port can therefore reach them. The main listener is deliberately
 not guarded today: it serves a cross-origin development Console (`routes/main_app.ts`). The target
 is the same guard on every listener, each with its own allowed list, and those deprecated copies
 removed in v1, so the operations an operator uses exist only where the guard already is.
+
+**10. A package's own `publisher.json` can name a non-https manifest, which the server reads with its own identity.** For a package with no versions, `manifestLocation` is read from the package content and bound at every load, so content can name a `gs://`, `s3://` or Azure blob location (read with the server's own cloud credentials) or a local path (a file read). This predates the https manifest, which such a package never binds (above); reading `manifestLocation` from package content is deprecated ([the register](deprecations.md#content-manifest-location)), and 0.28.0 stops reading it (as `location` already is not), leaving only a request to this server to name one. That removal waits on Publisher's install record, which keeps a location a request named apart from content: an unversioned `PATCH` writes `manifestLocation` into `publisher.json` (and stays until 1.0.0), so stopping the content read before the record lands would also stop binding what a request named. A slip edits `removeIn` in the register. The rule for an https manifest is made where an unversioned package binds, so it covers a tree an earlier release (0.26) installed and a local directory, a `file://` location or an absolute path alike.
 
 ## If isolation gets built
 

@@ -67,14 +67,14 @@ This reverses the roadmap's earlier ground rule that Publisher never runs dbt
   verifies the tree against it before it starts. That proves the run uses what was published, not
   where the packages came from. Publisher never resolves deps itself, in a build runner or
   elsewhere.
-- **A Postgres run's `threads` count against the session broker's build lane.** A dbt run on a
+- **A Postgres run's `threads` count against its connection's build pool.** A dbt run on a
   Postgres connection is a reservation, like a DuckDB attach to Postgres
-  ([build runner §7](build-runner.md#7-database-sessions)), from the build lane of that
-  connection's session broker (the database-sessions design, proposed in
-  [PR #2456](https://github.com/malloydata/publisher/pull/2456)). As this design reads it (relayed,
+  ([build runner §7](build-runner.md#7-database-sessions)), from that connection's `build` pool
+  (since 0.27.0 sessions are pooled per connection; the [database-sessions design](database-sessions.md),
+  #2456, merged; the Postgres broker is built, #2461). As this design reads it (relayed,
   to confirm): Publisher reserves `threads + 1` sessions, since dbt holds one connection
   on its main thread beside its worker threads, and writes `threads` into the generated profile
-  from the sessions granted. A reservation above the build lane's ceiling waits, and then fails the
+  from the sessions granted. A reservation above the build pool's size waits, and then fails the
   run with 503.
 - **Selection.** A run's selection comes from its plan ([§4](#4-plan-run-and-manifest)). dbt has no
   `unique_id` selector method
@@ -168,8 +168,17 @@ its handle to the relation the run actually wrote (`results[].relation_name` in
 `run_results.json`). Package versions share these relations, as they do today (relayed, to confirm). The contracts and generated files follow the layout the semantic-interop design sets out (its proposal 9): the contracts in `contracts/<connection>.malloy`, and the generated semantics in
 `generated/dbt/`.
 
-**What in place cannot promise.** dbt writes a relation before Publisher can check it. A live
-source over a dbt relation sees a changed shape from the moment dbt replaces the relation, until
+**Past its bound, a source over an in-place relation is refused** (decided, planned; freshness
+Decision 13). A dbt output is never live: it has no Malloy query behind it, only the relation dbt
+wrote. So a source over it serves the relation within its bound, and past its `freshness.max`
+(Decision 12's default of twice its window applies) it is refused, `409 SOURCE_REFUSED` with
+`load-table-expired`, as an extract or ingest source is, rather than answering from an old relation
+indefinitely. The enforcement follows the freshness schedule: a warning first, while the source
+keeps answering from the old relation, then refusal, with the load failures planned for 0.28.0.
+A stored table over the relation follows its own fallback ([§8](#8-freshness-and-scheduling)).
+
+**What in place cannot promise.** dbt writes a relation before Publisher can check it. A plain
+source over a dbt relation (one with no stored table of its own) sees a changed shape from the moment dbt replaces the relation, until
 Publisher's check refuses the handle. Stored tables over it are protected, since the run does not
 rebuild them over a relation that fails its contract ([inputs §4](inputs.md#4-the-binding-check)).
 Two things narrow the window:
@@ -181,7 +190,7 @@ Two things narrow the window:
   ([model contracts](https://docs.getdbt.com/reference/resource-configs/contract)), so a shape
   change fails the dbt node instead of reaching a reader, as long as the dbt contract also keeps
   the columns every serving version's Publisher contract requires: a project that changes a model
-  and its dbt contract together still reaches an older version's live readers before Publisher's
+  and its dbt contract together still reaches an older version's plain sources over it before Publisher's
   check refuses it. An incremental model with an enforced
   contract needs `on_schema_change` set to `append_new_columns` or `fail`.
 
@@ -190,7 +199,7 @@ Two things narrow the window:
 Each run writes a versioned schema, one per run, and the version's handles swap to it atomically
 when the run binds. Readers of one version never see a half-built run, and a rolled-back version
 keeps the generation it was bound to. Planned snapshots are the exception: they write their own
-stable schema, outside the generation, before the build ([§6](#6-snapshots)), so live readers can
+stable schema, outside the generation, before the build ([§6](#6-snapshots)), so plain sources over a snapshot can
 see a new snapshot while the previous generation stays bound, even when a later model fails. Offered only on warehouses with zero-copy clones: Snowflake,
 BigQuery and Databricks. Readers outside Publisher reach the current generation through stable
 alias views, which the swap repoints.
@@ -223,13 +232,20 @@ alias views, which the swap repoints.
   over one answers as before a provider's first build. The same holds for any node, incremental
   included, that a later run selects and no bound generation holds: with nothing to clone, it is
   built in full in the new generation.
-- **A dependent reads only a bound generation.** What it answers past its bound is open
-  ([freshness](freshness.md#5-open-decisions), Decision 13).
+- **A dependent reads only a bound generation.** Past its bound, a source over a dbt relation is
+  refused rather than answering from that generation, as in place (decided, planned;
+  [freshness](freshness.md#5-open-decisions), Decision 13).
 
 How a generation's schema is named, and when an unbound generation is reclaimed, is open
 ([§11](#11-open-decisions)).
 
 ## 4. Plan, run and manifest
+
+**Decided** ([materialization architecture](materialization-architecture.md#open-decisions),
+Decision 2): dbt is the `dbt` runner of the one pipeline origin kind, a run of the dbt child is one
+more plan entry of its package's run, the plan entry is per `#(pipeline) dbt=` injection point, and
+run status and manifest entries come from `run_results.json`, per node. The details below are
+relayed, to confirm.
 
 **Relayed, to confirm:**
 
@@ -319,12 +335,12 @@ What an error-severity failure holds depends on where the data lands:
 
 - **In generations mode,** it holds the run's results from binding, the
   [testing design's D8](testing-design.md#decided): the previous generation keeps serving.
-- **In place,** dbt has already written the tested relation, so live readers see the new data. The
+- **In place,** dbt has already written the tested relation, so plain sources over it see the new data. The
   run names the node in `failed[]`, the stored tables over it are not rebuilt and keep serving,
   and dbt skips the node's dependents. A failure in a follow-up `dbt test` step
   ([§2](#2-the-dbt-child)) comes after the build has already built those dependents, so the
   wrapper marks the tested model's built descendants failed too, out of `changed[]`, as an
-  in-build failure would have left them. An in-place run is outside D8's guarantee for live readers.
+  in-build failure would have left them. An in-place run is outside D8's guarantee for plain sources over it.
 - **dbt unit tests** run before the model is written, so a failing unit test holds in both modes.
 
 ## 6. Snapshots
@@ -354,8 +370,8 @@ of a generation, and its rows are never rebuilt from current state.
 
 ## 7. Stored tables over dbt outputs
 
-**Relayed, to confirm:** a Malloy stored table (`#(materialize)`, `#(rollup)`, a
-persisted query) may read a dbt output.
+**Decided** ([materialization architecture](materialization-architecture.md#open-decisions)): a
+Malloy stored table (`#(materialize)`, `#(rollup)`, a persisted query) may read a dbt output.
 
 - **In place,** it is an ordinary stored table over a table input: it rebuilds on "new data
   arrived", by [inputs §6](inputs.md#6-drift-and-recovery).
@@ -364,6 +380,11 @@ persisted query) may read a dbt output.
   serving beside another.
 - **Extracts still refuse it.** A stored table over an extract's reader stays refused at load
   ([extracts](extracts.md#stored-tables-over-an-extract)).
+- **The dbt output's bound does not refuse it.** Past the dbt output's bound, a plain source over the
+  output is refused ([§8](#8-freshness-and-scheduling); freshness Decision 13), but a stored table
+  over it is not refused for that reason. It follows its own `freshness.fallback` (freshness
+  Decision 6): under `live` it answers live, by its own query over the dbt relation; under `refuse`
+  it is refused.
 
 ## 8. Freshness and scheduling
 
@@ -374,7 +395,17 @@ persisted query) may read a dbt output.
   planned freshness design v1 makes the cadence ([freshness](freshness.md#5-open-decisions),
   Decision 3). There is no `dbt.schedule` key.
 - **`dataAsOf` is the run's start** (freshness Decision 10; [§4](#4-plan-run-and-manifest)).
-- **Past the bound,** in either mode, is freshness Decision 13 (open).
+- **Past the bound, a dbt-provided source is refused, in either mode** (freshness Decision 13;
+  planned). A dbt output is never live, so past its `freshness.max`, or Decision 12's default of
+  twice its window, a source over it answers `409 SOURCE_REFUSED` with `load-table-expired`, as an
+  extract or ingest source does. `freshness.fallback` does not apply to it: a pipeline's fallback
+  is `refuse`, fixed. In place, enforcement warns first and refuses with the freshness load failures
+  planned for 0.28.0 ([§3](#3-where-the-data-lands)); in generations mode, a source past its bound
+  is refused rather than answering from its bound generation.
+- **A stored table over a dbt output keeps its own fallback** (freshness Decision 6). Past its own
+  bound, a warehouse-backed stored table over a dbt output answers live under `live`: its own query
+  reading the dbt relation (in generations mode, the bound generation's). That is the stored table's
+  fallback, not the dbt source's.
 
 On the external path, a cadence is the external scheduler's; the `freshness.*` keys still say how
 stale a dependent's answer may be.

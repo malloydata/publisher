@@ -1,7 +1,9 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import { gitHubTreeRef } from "./package_sources/github_url";
 import { rawTableFacts } from "./raw_table_facts";
+import { readableManifestLocation } from "./package_sources/https_fetch";
 import { recordInputCheckIncomplete } from "./inputs/inputs_metrics";
 import { inputKey } from "./governance/ir/column_reads";
 import { coverVerdict } from "./inputs/verdict";
@@ -326,7 +328,6 @@ import {
    JOIN_BYPASS,
    joinBypasses,
 } from "./join_bypass";
-import { type ReportViewPackage } from "./legacy_report_views";
 import {
    recordDeprecatedManifestKeys,
    recordSkillsDirNotRead,
@@ -466,6 +467,9 @@ interface ReportDiscovery {
 export type ApiPackage = components["schemas"]["Package"];
 type ApiModelEntities = components["schemas"]["ModelEntities"];
 type ApiPackageWarning = NonNullable<ApiPackage["warnings"]>[number];
+
+/** A GitHub `/tree/<ref>` location served from another ref (#2225). */
+export const LOCATION_REF_NOT_FOUND = "location-ref-not-found";
 
 /** A report finding: a package warning that always names its code. */
 type ReportWarning = ApiPackageWarning & { code: string };
@@ -750,7 +754,7 @@ interface ReloadAllModelsOptions {
    refuseTransientlyUnread?: ReadonlySet<string>;
 }
 
-export class Package implements LoadGatedPackage, ReportViewPackage {
+export class Package implements LoadGatedPackage {
    private readonly environmentName: string;
    private packageName: string;
    private packageMetadata: ApiPackage;
@@ -1291,6 +1295,8 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
     * surface. See {@link noteSurfaceChangeFrom}.
     */
    private surfaceWidenedWarning: string | undefined;
+   /** See {@link setFetchedRef}. */
+   private locationRefWarning: ApiPackageWarning | undefined;
 
    /**
     * Warn that this package was curated before the reload and is not now.
@@ -3116,6 +3122,26 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
    }
 
    /**
+    * Note where this version's files came from: its `location`, and the ref
+    * a GitHub clone of it was made at, as the version's row records it
+    * (Version.gitRef). A `/tree/<ref>` location whose clone came from another
+    * ref, the default branch it fell back to, warns `location-ref-not-found`
+    * (#2225). Read from the row, so every load of the version warns, not
+    * only the one that cloned it.
+    */
+   public setFetchedRef(location: string | null, gitRef: string | null): void {
+      const named = location === null ? undefined : gitHubTreeRef(location);
+      this.locationRefWarning =
+         named !== undefined && gitRef !== null && gitRef !== named
+            ? {
+                 code: LOCATION_REF_NOT_FOUND,
+                 message: `"${named}" in this package's location is not a branch or a tag of its repository, so it is served from the repository's default branch (${gitRef}). Name a branch or a tag in the location's /tree/ segment, or remove the segment to serve the default branch.`,
+                 severity: "warn",
+              }
+            : undefined;
+   }
+
+   /**
     * Whether this copy was handed a contract with inputs it could not
     * decode, which compile live: such a copy never stands for a contract
     * read whole (docs/inputs.md, §2).
@@ -3160,6 +3186,14 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
     */
    public getManifestLocation(): string | null | undefined {
       return this.packageMetadata.manifestLocation;
+   }
+
+   /** {@link getManifestLocation}, where this server may read it ({@link readableManifestLocation}). */
+   public getReadableManifestLocation(): string | null {
+      return readableManifestLocation(
+         this.getVersionId(),
+         this.packageMetadata.manifestLocation,
+      );
    }
 
    public getPackageName(): string {
@@ -3877,6 +3911,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
                }),
             ) ?? []),
          ...(this.workflows.skillsDirNotRead ? [SKILLS_DIR_NOT_READ] : []),
+         ...(this.locationRefWarning ? [this.locationRefWarning] : []),
          ...this.workflows.warnings,
          // A long-lived DuckDB attach on a database too small for one.
          ...sessionCapFindingsOf(this.malloyConfig).map(
@@ -3907,6 +3942,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          ...this.mz.incrementalPolicyAdvisories(),
          // Freshness settings that contradict each other (freshness v1):
          // each warns for one release, then fails the load.
+         // deprecation:freshness-check-warnings
          ...this.mz.freshnessCheckWarnings(),
          ...materializationConfigWarnings({
             declarations: this.queryMetadataDeclarations(),
@@ -4921,6 +4957,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
             connection,
             refresh: this.refreshesUpstreamSchemas,
             extractBound,
+            packageName: this.packageName,
          });
       }
       // A run addresses each source as the plan in force does: its load's
@@ -4933,6 +4970,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
               connection,
               refresh: false,
               extractBound,
+              packageName: this.packageName,
            })
          : {};
       return Object.fromEntries(
@@ -6822,11 +6860,6 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       return warnings;
    }
 
-   /** The path of every served report, of either layout, in path order. */
-   public servedReportPaths(): IterableIterator<string> {
-      return this.reports.keys();
-   }
-
    /** Whether discovery made this file a served report, of either layout. */
    public isServedReport(modelPath: string): boolean {
       return this.reports.has(modelPath);
@@ -7110,7 +7143,16 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          await fs.realpath(packagePath);
       } catch (error) {
          const code = (error as NodeJS.ErrnoException).code;
-         if (code === "ENOENT" || code === "ENOTDIR") throw notThere();
+         if (code === "ENOENT" || code === "ENOTDIR") {
+            // The server's own copy is gone: the environment does not hold the package, which a router places again.
+            logger.error(`Can't find ${packagePath}`);
+            throw new PackageNotFoundError(
+               callerVisibleText(
+                  `The directory of package ${packagePath} is gone.`,
+                  packagePath,
+               ),
+            );
+         }
          throw error;
       }
       let real: string;

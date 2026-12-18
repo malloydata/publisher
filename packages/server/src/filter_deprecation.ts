@@ -2,11 +2,9 @@
 // SPDX-License-Identifier: MIT
 
 import { recordDeprecatedUsage } from "./deprecated_usage_metrics";
+import { setDeprecationHeaders, type HeaderSetter } from "./deprecation_notes";
 
-/** Narrower than `express.Response` so tests can pass a stub. */
-export interface HeaderSetter {
-   setHeader(name: string, value: string): unknown;
-}
+export type { HeaderSetter };
 
 /** The legacy `#(filter)` request fields, as a query passed them. */
 interface FilterFields {
@@ -63,10 +61,9 @@ export const setFilterDeprecationHeaders = (
 ): void => {
    const used = recordDeprecatedFilterUsage(options);
    if (used.filterParams || used.bypassFilters) {
-      res.setHeader("Deprecation", "true");
-      res.setHeader(
-         "Link",
-         '<https://github.com/malloydata/publisher/blob/main/docs/givens.md>; rel="deprecation"; type="text/markdown"',
+      setDeprecationHeaders(
+         res,
+         used.filterParams ? "filter_params" : "bypass_filters",
       );
    }
 };

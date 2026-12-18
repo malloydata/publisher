@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { describe, expect, it } from "bun:test";
-import { KeyedLock } from "./keyed_lock";
+import { KeyedLock } from "../../locks";
 import { TableClaims } from "./table_claims";
 import { InstructedBuild } from "./instructed_build";
 import {
@@ -24,7 +24,7 @@ async function settled(promise: Promise<unknown>): Promise<boolean> {
 
 describe("KeyedLock", () => {
    it("tryAcquire takes a free key and refuses one held or waited for", async () => {
-      const lock = new KeyedLock();
+      const lock = new KeyedLock("tableSet");
       const release = await lock.tryAcquire("k")!;
       expect(lock.tryAcquire("k")).toBeUndefined();
       const other = await lock.tryAcquire("other")!;
@@ -35,7 +35,7 @@ describe("KeyedLock", () => {
    });
 
    it("serializes holders of one key and lets other keys through", async () => {
-      const lock = new KeyedLock();
+      const lock = new KeyedLock("tableSet");
       const release = await lock.acquire("k");
       const sameKey = lock.acquire("k");
       const otherKey = lock.acquire("other");
@@ -48,7 +48,7 @@ describe("KeyedLock", () => {
    });
 
    it("keeps a key's mutex while anyone holds or waits for it, and no longer", async () => {
-      const lock = new KeyedLock();
+      const lock = new KeyedLock("tableSet");
       const first = await lock.acquire("k");
       const waiting = lock.acquire("k");
       expect(lock.size).toBe(1);
@@ -66,7 +66,7 @@ describe("KeyedLock", () => {
    });
 
    it("releases the key when the work under it throws", async () => {
-      const lock = new KeyedLock();
+      const lock = new KeyedLock("tableSet");
       await expect(
          lock.withLock("k", async () => {
             throw new Error("boom");

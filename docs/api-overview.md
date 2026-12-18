@@ -147,7 +147,10 @@ A query that fails tells you whose problem it is. Branch on `reason`, not on the
   retry after that.
 - **503 with `reason: ADMISSION_REFUSED` and a `Retry-After` from 5 to 10 seconds:** this server has no room for the request now:
   its memory limit or its query concurrency or dry-run slots. The request is fine; retry it later, here or on
-  another server. Every 503 carries a `reason`, the drain's below included,
+  another server. A model query (`POST …/models/{path}/query`, and MCP `execute_query`) is checked against
+  the memory limit before anything is looked up, but takes its concurrency slot only once its model resolves
+  (0.27.0): at the cap, a malformed request still answers its 400 and an unknown environment, package or model
+  its 404, and only a request whose model resolves gets this 503. Every 503 carries a `reason`, the drain's below included,
   except `/health/readiness`, a Kubernetes probe: it answers `503 {"status":"DOWN"}` (with `loadErrors` under
   `?strict=true`) and no `reason`, and keeps that shape, except `POSTGRES_STORE_UNREACHABLE` while the
   store's Postgres database (`store.postgresUrl`) cannot be reached, and `MEMORY_STUCK` while the memory
@@ -155,7 +158,8 @@ A query that fails tells you whose problem it is. Branch on `reason`, not on the
 - **503 with `reason: CONNECTION_POOL_EXHAUSTED` and `Retry-After: 5`:** every session this server may open to
   one connection's database stayed busy for the whole wait. The message names the connection; the server's other
   connections are unaffected, so a router retries elsewhere without cooling the whole server. A package load
-  whose schema read waited out that cap answers it too.
+  whose catalog read was refused at once answers it too; one that waited until the load's deadline answers
+  `504 PACKAGE_LOAD_TIMEOUT`.
 - **503 with `reason: DATABASE_BUSY` and `Retry-After: 5`:** a package load's schema read found one connection's
   database itself out of room (too many connections, out of memory, starting up or shutting down, a statement
   timeout) or lost its session. The message names the connection. Another server meets the same database, so
@@ -269,7 +273,7 @@ read a value you do not know as the status's generic case. Every value the serve
 | `MATERIALIZATION_CONFLICT`        | 409                | A materialization run conflicts with another run or the package's binding. When a run of the package is already active, `activeMaterializationId` names it (and `activeVersion` its version, if any). |
 | `BUILD_PLAN_UNAVAILABLE`          | 409                | The package's build plan could not be derived at load. Reload the package. |
 | `BUILD_PLAN_REFRESHING`           | 503                | The build plan is being derived again after a connection change. `Retry-After: 5`. |
-| `MANIFEST_UNAVAILABLE`            | 400, 422, 503, 500 | A build manifest could not be fetched or bound, and nothing of it was applied: nothing at the location (400), not a build manifest (422), a transient database error (503, `Retry-After: 5`), or another server-side failure (500). |
+| `MANIFEST_UNAVAILABLE`            | 400, 422, 503, 500 | A build manifest could not be fetched or bound, and nothing of it was applied: nothing at the location, or the location refused the read, an expired signed URL included (400), not a build manifest (422), the location could not be reached or a transient database error (503, `Retry-After: 5`), or another server-side failure (500). The message names the class and no upstream status. |
 | `INDEX_SOURCE_UNBUILT`            | 409                | An index query's source has no ready stored table; `unbuiltReason` says why. |
 | `EXTRACT_AWAITING_BUILD`          | 409                | Deprecated: never sent since 0.25.0. An extract not built here answers `SOURCE_REFUSED` (`load-table-unbuilt`); 0.26.0 removed `detail.legacyReason`. |
 | `EXTRACT_REFUSED`                 | 409                | Deprecated: never sent since 0.25.0. An extract refused when the package loaded answers `SOURCE_REFUSED` (its own `extract-*` finding code); 0.26.0 removed `detail.legacyReason`. |
@@ -293,6 +297,7 @@ read a value you do not know as the status's generic case. Every value the serve
 | `PACKAGE_INSTALLED_FROM_LOCATION` | 409                | A write to a package a reload fetches again from its location, which would discard it. |
 | `FILE_EXISTS`                     | 409                | A create-only report write found a file at the path. |
 | `SIMULATION_ACTIVE`               | 409                | Simulated materialization is on, so the server makes no materialization write. |
+| `ROLE_NOT_SERVING`                | 403                | The process runs with `role: build`, which answers only the routes a host drives, and this is not one of them. |
 | `RESULT_TRUNCATED`                | 502                | The database answered with fewer rows than it reported, and no row limit cut them. |
 | `QUERY_RESOURCES_EXHAUSTED`       | 503                | The database engine could not finish the query in the memory it may use, or could not spill to disk (a package sandbox cannot). Not the query's fault. A retry may succeed once other queries sharing the memory finish. Otherwise narrow the query, or raise `PUBLISHER_DUCKDB_MEMORY_LIMIT` (`PUBLISHER_DUCKDB_DESTINATION_MEMORY_LIMIT` for a stored table's reads, when set). The body's `cause` says which: `memory` (DuckDB ran out of the memory available to the query, which the queries on one instance share; also when a spill outgrew the space it may use) or `spill_refused` (the query needed to spill, and a package sandbox may not). |
 | `RESULT_SHAPE_MISMATCH`           | 502                | The database answered, but a row does not fit the schema Malloy declared for the result. |
@@ -300,8 +305,15 @@ read a value you do not know as the status's generic case. Every value the serve
 | `PACKAGE_VERSION_INVALID`         | 400                | A versioned publish whose `version` is not a semantic version. |
 | `VERSION_ID_INVALID`              | 400                | A requested `versionId` is not a semantic version. |
 | `VERSION_NOT_FOUND`               | 404                | The package has no such version. |
+| `ENVIRONMENT_NOT_FOUND`           | 404                | The environment the request names is not served (watch mode also answers it for an environment with no packages). |
+| `PACKAGE_NOT_FOUND`               | 404                | The package the request names is not served by the environment. A package without the version asked for is `VERSION_NOT_FOUND`. |
+| `PACKAGE_FETCH_FAILED`            | 424, 502           | A package location (an https, `gs://`, `s3://` or Azure Blob Storage one) could not be fetched. 424: it answered no (nothing is there, a missing Azure blob included, or the request or its credential was refused, an expired signed URL included, or a path of this server's that holds nothing); re-sign or fix the location, and send again. 502, with `Retry-After: 5`: it could not be reached (a 408, 429 or 5xx, a reset, a timeout, a TLS error); send again shortly. A GitHub clone is classified by git's own text (a repository that is not found or asks for a credential is a 424, a network, DNS or TLS failure a 502); a clone failure it cannot place, this server's own disk failing included, stays a 500. The message says which, and names no upstream status. |
+| `PACKAGE_ARCHIVE_INVALID`         | 400                | An archive this server will not extract: not a zip, corrupt, or holding a symbolic link. Never retried. A tree with no `publisher.json` is a `400` with no reason on an install with no versions (a versioned publish of one is `PACKAGE_VERSION_MISSING`). |
+| `INVALID_REQUEST`                 | 400                | A manifest bind's body, or the `manifestLocation` or `contractLocation` it names, is malformed; resending it unchanged fails the same way. (A version id that is not a version is `VERSION_ID_INVALID`; a manifest that cannot be read is `MANIFEST_UNAVAILABLE`.) A package `location` the URL parser rejects is malformed too. |
 | `VERSION_CONFLICT`                | 409                | That version is already published with different content. |
 | `PACKAGE_IS_VERSIONED`            | 409                | The package has published versions, which are immutable, so it cannot be changed in place. |
+| `PACKAGE_SCOPE_CONFLICT`          | 409                | A publish, unarchive or promotion to `latest` of a version whose materialization scope differs from the package's (its `latest`'s, or with no `latest` its unarchived versions'); `packageScope` and `requestedScope` name the two. |
+| `PACKAGE_NAME_CASE_CONFLICT`      | 409                | A publish whose package name differs only in letter case from a package the environment holds (its folder included): the two would share a folder on a case-insensitive file system. Publish under the existing spelling, or choose another name. |
 | `PACKAGE_NOT_VERSIONED`           | 409                | A package update named a new `location` for a package with no versions: publish it as a version. |
 | `VERSION_IS_LATEST`               | 409                | The version is `latest`, so it cannot be archived, or deleted while other versions remain. |
 | `VERSION_IS_LAST_ACTIVE`          | 409                | The version is the package's last in service, so it cannot be archived, or deleted while archived ones remain. |

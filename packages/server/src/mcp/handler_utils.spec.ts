@@ -200,7 +200,7 @@ describe("classifyToolError", () => {
       expect(details.message).toContain("has no free database session");
       expect(JSON.stringify(details.suggestions)).toContain("Retry");
       expect(JSON.stringify(details.suggestions)).toContain(
-         "PUBLISHER_SESSIONS_PER_DATABASE",
+         "PUBLISHER_SESSIONS_QUERY_POOL_SIZE",
       );
       expect(JSON.stringify(details.suggestions)).not.toContain("Malloy file");
    });
@@ -426,17 +426,26 @@ describe("getModelForQuery setup failures", () => {
       [
          "an environment lookup",
          new EnvironmentNotFoundError("no env", lookup),
-         getEnvironmentNotFoundError(lookup),
+         {
+            ...getEnvironmentNotFoundError(lookup),
+            reason: "ENVIRONMENT_NOT_FOUND",
+         },
       ],
       [
          "a bare environment miss",
          new EnvironmentNotFoundError("no env"),
-         getNotFoundError(`environment '${ENV}'`),
+         {
+            ...getNotFoundError(`environment '${ENV}'`),
+            reason: "ENVIRONMENT_NOT_FOUND",
+         },
       ],
       [
          "a package miss",
          new PackageNotFoundError("no pkg"),
-         getNotFoundError(`package '${PKG}' in environment '${ENV}'`),
+         {
+            ...getNotFoundError(`package '${PKG}' in environment '${ENV}'`),
+            reason: "PACKAGE_NOT_FOUND",
+         },
       ],
       [
          "a model miss",

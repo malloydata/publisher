@@ -1388,6 +1388,9 @@ async function compileAppendDocument(
             );
             await gate
                ?.governance()
+               .assertHiddenBasesReadOnlyThroughAuthoredStages(runnable);
+            await gate
+               ?.governance()
                .assertDocumentJoinsQueryable(
                   `${definitions}\n${query}`,
                   runnable,

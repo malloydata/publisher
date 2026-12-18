@@ -4,11 +4,11 @@
 import { describe, expect, it } from "bun:test";
 import { join } from "path";
 import { getServerApiSettings, type ServerApiSettings } from "./config";
-import { assertServerApis } from "./server_apis";
+import { assertServerApis, roleWarnings } from "./server_apis";
 import { withSettings } from "./test_helpers/settings_env";
 
 const BOTH: ServerApiSettings = {
-   servingApiEnabled: true,
+   role: "serve",
    adminApiEnabled: true,
    declaresEnvironments: false,
 };
@@ -50,16 +50,29 @@ describe("getServerApiSettings", () => {
       expect(
          apisFrom(
             JSON.stringify({
-               servingApiEnabled: false,
+               role: "admin",
                adminApiEnabled: true,
                environments: [{ name: "sales", packages: [] }],
             }),
          ),
       ).toEqual({
-         servingApiEnabled: false,
+         role: "admin",
          adminApiEnabled: true,
          declaresEnvironments: true,
       });
+   });
+
+   it("reads the build role", () => {
+      expect(apisFrom('{"role": "build"}').role).toBe("build");
+   });
+
+   it("refuses a role that is not one of the three", () => {
+      expectRefusal(
+         '{"role": "worker"}',
+         {},
+         (file) =>
+            `role from ${file}: expected one of "serve", "build" or "admin", got "worker"`,
+      );
    });
 
    it("refuses a flag that is not a boolean, rather than reading it as on", () => {
@@ -67,22 +80,22 @@ describe("getServerApiSettings", () => {
          '{"adminApiEnabled": "false"}',
          {},
          (file) =>
-            `adminApiEnabled from ${file}: expected a boolean (true/false, 1/0, yes/no or on/off), got "false"`,
+            `adminApiEnabled from ${file}: expected true or false as a JSON boolean, or a \${VAR} reference to one, got "false"`,
       );
    });
 
    it("lets the variable override the file, read as any variable boolean is", () => {
       const config = JSON.stringify({
-         servingApiEnabled: true,
+         role: "serve",
          adminApiEnabled: false,
       });
       expect(
          apisFrom(config, {
-            PUBLISHER_SERVING_API_ENABLED: "off",
+            PUBLISHER_ROLE: "admin",
             PUBLISHER_ADMIN_API_ENABLED: "1",
          }),
       ).toEqual({
-         servingApiEnabled: false,
+         role: "admin",
          adminApiEnabled: true,
          declaresEnvironments: false,
       });
@@ -134,13 +147,52 @@ describe("assertServerApis", () => {
       ).not.toThrow();
    });
 
-   it("refuses both off", () => {
+   it("refuses an admin-only process with the admin API off", () => {
       expect(() =>
          assertWith(
-            { ...BOTH, servingApiEnabled: false, adminApiEnabled: false },
+            { ...BOTH, role: "admin", adminApiEnabled: false },
             { PUBLISHER_ADMIN_PORT: "4100" },
          ),
-      ).toThrow("nothing to run");
+      ).toThrow("role is admin and adminApiEnabled is false");
+   });
+
+   it("lets a build process run the main API, with the admin API off or with no admin port", () => {
+      expect(() => assertWith({ ...BOTH, role: "build" }, {})).not.toThrow();
+      expect(() =>
+         assertWith({ ...BOTH, role: "build", adminApiEnabled: false }, {}),
+      ).not.toThrow();
+   });
+
+   it("refuses a build process with the admin API on and its port set", () => {
+      expect(() =>
+         assertWith(
+            { ...BOTH, role: "build" },
+            { PUBLISHER_ADMIN_PORT: "4100" },
+         ),
+      ).toThrow("role is build and PUBLISHER_ADMIN_PORT is set");
+   });
+
+   it("refuses a build process holding the admin catalog database, with or without the admin port or the admin API", () => {
+      const catalog = {
+         PUBLISHER_ADMIN_CATALOG_DATABASE: "postgres://h/ducklake",
+      };
+      const refusal =
+         "role is build and PUBLISHER_ADMIN_CATALOG_DATABASE is set";
+      for (const apis of [
+         { ...BOTH, role: "build" as const },
+         { ...BOTH, role: "build" as const, adminApiEnabled: false },
+      ]) {
+         expect(() => assertWith(apis, catalog)).toThrow(refusal);
+         expect(() =>
+            assertWith(apis, { ...catalog, PUBLISHER_ADMIN_PORT: "4100" }),
+         ).toThrow(/role is build and PUBLISHER_ADMIN_/);
+      }
+      expect(() =>
+         assertWith(
+            { ...BOTH, role: "build" },
+            { PUBLISHER_ADMIN_CATALOG_DATABASE: "" },
+         ),
+      ).not.toThrow();
    });
 
    it("refuses the admin API off with the admin port or the catalog database set", () => {
@@ -159,8 +211,8 @@ describe("assertServerApis", () => {
       expect(() => assertWith(off, { PUBLISHER_ADMIN_PORT: "" })).not.toThrow();
    });
 
-   it("requires the admin port with serving off, and no declared environments", () => {
-      const off = { ...BOTH, servingApiEnabled: false };
+   it("requires the admin port for role admin, and no declared environments", () => {
+      const off = { ...BOTH, role: "admin" as const };
       expect(() => assertWith(off, {})).toThrow(
          "PUBLISHER_ADMIN_PORT is required.",
       );
@@ -173,5 +225,21 @@ describe("assertServerApis", () => {
       expect(() =>
          assertWith(off, { PUBLISHER_ADMIN_PORT: "4100" }),
       ).not.toThrow();
+   });
+});
+
+describe("roleWarnings", () => {
+   const warningsWith = (role: "serve" | "build" | "admin", env = {}) =>
+      withSettings({ env }, () => roleWarnings(role));
+
+   it("says a build process binds no MCP port when one is set", () => {
+      expect(warningsWith("build", { PUBLISHER_MCP_PORT: "4041" })).toEqual([
+         "role is build, which binds no MCP server, so PUBLISHER_MCP_PORT is not used.",
+      ]);
+   });
+
+   it("says nothing for a build process with no MCP port set, or for another role", () => {
+      expect(warningsWith("build")).toEqual([]);
+      expect(warningsWith("serve", { PUBLISHER_MCP_PORT: "4041" })).toEqual([]);
    });
 });

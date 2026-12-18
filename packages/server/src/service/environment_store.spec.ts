@@ -15,6 +15,7 @@ import { promises as fsPromises } from "fs";
 import * as path from "path";
 import * as sinon from "sinon";
 import { components } from "../api";
+import { logger } from "../logger";
 import { TEMP_DIR_PATH } from "../constants";
 import { BadRequestError, EnvironmentNotFoundError } from "../errors";
 import { withSettings, type SettingsInput } from "../test_helpers/settings_env";
@@ -971,6 +972,9 @@ describe("EnvironmentStore Service", () => {
       // shared download (publishConfiguredPackages).
       const packageNames = ["first", "middle", "last"];
       const fakeGit = (() => ({
+         env() {
+            return this;
+         },
          clone: (
             _repoUrl: string,
             dir: string,
@@ -1020,6 +1024,7 @@ describe("EnvironmentStore Service", () => {
          return realCp(src, dest, opts);
       }) as typeof realCp);
 
+      const errorSpy = spyOn(logger, "error");
       try {
          const newEnvironmentStore = startedStore(
             new EnvironmentStore(serverRootPath, {
@@ -1040,11 +1045,14 @@ describe("EnvironmentStore Service", () => {
          expect(status.operationalState).toBe("serving");
          expect(status.loadErrors).toHaveLength(1);
          expect(status.loadErrors?.[0]?.package).toBe("middle");
-         expect(status.loadErrors?.[0]?.message).toContain(
+         // A failure it cannot place is reported by a fixed message, its detail is in the log.
+         expect(status.loadErrors?.[0]?.message).toBe("Internal server error.");
+         expect(JSON.stringify(errorSpy.mock.calls)).toContain(
             "simulated extract failure",
          );
       } finally {
          cpStub.restore();
+         errorSpy.mockRestore();
       }
    });
 
@@ -1195,6 +1203,104 @@ describe("EnvironmentStore Service", () => {
       expect(status.loadErrors).toHaveLength(1);
       expect(status.loadErrors?.[0]?.environment).toBe(envName);
       expect(status.loadErrors?.[0]?.message).toBeTruthy();
+   });
+
+   it("serves an environment created over the API after the server root moves (#2222)", async () => {
+      // The row holds the absolute path the environment was created at, under
+      // a root that has since moved; the moved root holds its directory.
+      const envName = "moved-env";
+      const movedFrom = path.join(TEMP_DIR_PATH, "a-root-that-moved-away");
+      rmSync(movedFrom, { recursive: true, force: true });
+      mkdirSync(path.join(serverRootPath, "publisher_data", envName), {
+         recursive: true,
+      });
+      writeFileSync(
+         path.join(serverRootPath, "publisher.config.json"),
+         JSON.stringify({ frozenConfig: false, environments: [] }),
+      );
+      mockDbEnvironments = [
+         {
+            id: "moved-env-id",
+            name: envName,
+            path: path.join(movedFrom, "publisher_data", envName),
+            metadata: {},
+         },
+      ];
+      const repository = storageManager.getRepository();
+      const update = sandbox.spy(repository, "updateEnvironment");
+      sandbox.stub(storageManager, "getRepository").returns(repository);
+
+      const newEnvironmentStore = startedStore(
+         new EnvironmentStore(serverRootPath, {
+            storageManager,
+         }),
+      );
+      await newEnvironmentStore.finishedInitialization;
+
+      const status = await newEnvironmentStore.getStatus();
+      expect(status.environments.map((e) => e.name)).toEqual([envName]);
+      expect(status.loadErrors).toBeUndefined();
+      expect(
+         (
+            await newEnvironmentStore.getEnvironment(
+               parseEnvironmentName(envName),
+               false,
+            )
+         ).getEnvironmentPath(),
+      ).toBe(path.join(serverRootPath, "publisher_data", envName));
+      // Written back, so the row names the path it is served from.
+      expect(
+         update.calledWith("moved-env-id", {
+            path: path.join(serverRootPath, "publisher_data", envName),
+         }),
+      ).toBe(true);
+   });
+
+   it("logs a failed path write-back after a root move by its code, and still serves (#2222)", async () => {
+      const envName = "moved-env-unwritable";
+      mkdirSync(path.join(serverRootPath, "publisher_data", envName), {
+         recursive: true,
+      });
+      writeFileSync(
+         path.join(serverRootPath, "publisher.config.json"),
+         JSON.stringify({ frozenConfig: false, environments: [] }),
+      );
+      mockDbEnvironments = [
+         {
+            id: "moved-env-unwritable-id",
+            name: envName,
+            path: path.join(
+               TEMP_DIR_PATH,
+               "a-root-that-moved-away",
+               "publisher_data",
+               envName,
+            ),
+            metadata: {},
+         },
+      ];
+      const repository = storageManager.getRepository();
+      sandbox
+         .stub(repository, "updateEnvironment")
+         .rejects(new Error("disk full at /secret/publisher.db"));
+      sandbox.stub(storageManager, "getRepository").returns(repository);
+      const warn = sandbox.spy(logger, "warn");
+
+      const newEnvironmentStore = startedStore(
+         new EnvironmentStore(serverRootPath, {
+            storageManager,
+         }),
+      );
+      await newEnvironmentStore.finishedInitialization;
+
+      const status = await newEnvironmentStore.getStatus();
+      expect(status.environments.map((e) => e.name)).toEqual([envName]);
+      const call = warn
+         .getCalls()
+         .find((each) => String(each.args[0]).includes("Could not record"));
+      // The error's code, never its message, which can name a path.
+      expect((call?.args as unknown[] | undefined)?.[1]).toEqual({
+         code: "Error",
+      });
    });
 
    it("should report configured storage destinations on the status endpoint", async () => {
@@ -2970,6 +3076,18 @@ describe("formatReadinessLine", () => {
       );
    });
 
+   it("names no MCP address on a build process, which binds no MCP server", () => {
+      expect(
+         readinessLine(
+            { env: { PUBLISHER_ROLE: "build" } },
+            { environments: 1, packages: 1, loadErrors: 0 },
+         ),
+      ).toBe(
+         "PUBLISHER_READY url=http://localhost:4000 " +
+            "environments=1 packages=1 load_errors=0",
+      );
+   });
+
    it("brackets an IPv6 literal host so the URL is dialable", () => {
       expect(
          readinessLine(
@@ -3244,7 +3362,7 @@ describe("parseGitHubUrl", () => {
       expect(parseGitHubUrl("https://gitlab.com/owner/repo")).toBeNull();
    });
 
-   it("is identical to the old regexes across a fuzzed input space", () => {
+   it("is identical to the old regexes across a fuzzed input space of GitHub locations, and refuses the rest", () => {
       const prefixes = [
          "https://github.com/",
          "http://github.com/",
@@ -3283,8 +3401,13 @@ describe("parseGitHubUrl", () => {
             for (const repo of repos) {
                for (const tail of tails) {
                   const input = `${prefix}${owner}/${repo}${tail}`;
+                  // The old regexes matched a GitHub host anywhere in the text; only a location that starts on one is GitHub's now.
+                  const onGitHub =
+                     /^(?:https:\/\/github\.com\/|git@github\.com:)/.test(
+                        input,
+                     );
                   expect(norm(parseGitHubUrl(input))).toEqual(
-                     norm(oldParseGitHubUrl(input)),
+                     onGitHub ? norm(oldParseGitHubUrl(input)) : null,
                   );
                   cases++;
                }

@@ -67,6 +67,7 @@
       "format": "bunx prettier --write '**/*.{ts,tsx}'",
       "build:app": "cd ../app && NODE_ENV=production bun run build:server",
       "generate-annotation-reference": "bun scripts/generate-annotation-reference.ts",
+      "generate-deprecations-reference": "bun scripts/generate-deprecations-reference.ts",
       "generate-migration-checksums": "bun scripts/generate-migration-checksums.ts",
       "generate-settings-reference": "bun scripts/generate-settings-reference.ts",
       "generate-skill-directory-replies": "bun scripts/generate-skill-directory-replies.ts",
@@ -108,6 +109,7 @@
       "@opentelemetry/sdk-metrics": "^2.0.0",
       "@opentelemetry/sdk-node": "^0.222.0",
       "@opentelemetry/sdk-trace-node": "^2.0.0",
+      "@simple-git/argv-parser": "^2.0.1",
       "async-mutex": "^0.5.0",
       "body-parser": "^1.20.9",
       "chokidar": "^4.0.3",
@@ -115,7 +117,6 @@
       "cron-parser": "^5.6.2",
       "express": "^4.22.3",
       "express-rate-limit": "^8",
-      "extract-zip": "^2.0.1",
       "globals": "^15.9.0",
       "google-auth-library": "^9.15.1",
       "http-proxy-middleware": "^3.0.7",
@@ -127,7 +128,8 @@
       "simple-git": "^4.0.2",
       "tedious": "^20.3.7",
       "winston": "^3.17.0",
-      "yaml": "^2.9.1"
+      "yaml": "^2.9.1",
+      "yauzl": "^2.10.0"
    },
    "devDependencies": {
       "@eslint/compat": "^1.2.7",
@@ -142,6 +144,7 @@
       "@types/recursive-readdir": "^2.2.4",
       "@types/sinon": "^17.0.4",
       "@types/supertest": "^6.0.2",
+      "@types/yauzl": "^2.10.3",
       "@typescript-eslint/eslint-plugin": "^8.6.0",
       "@typescript-eslint/parser": "^8.6.0",
       "eslint-config-prettier": "^9.1.0",

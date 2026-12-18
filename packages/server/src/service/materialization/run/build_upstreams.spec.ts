@@ -252,6 +252,7 @@ describe("tallySources", () => {
             },
          },
          {},
+         0,
       );
 
       expect(tally.sourcesFailed).toBe(1);
@@ -279,9 +280,37 @@ describe("tallySources", () => {
          },
          {},
          carried,
+         0,
       );
 
       expect(tally.sourcesBuilt).toBe(1);
+      expect(tally.sourcesReused).toBe(1);
+      expect(tally.sourcesFailed).toBe(0);
+   });
+});
+
+describe("tallySources and an entry the run only carried forward", () => {
+   const entry = (id: string, builtAt: string) => ({
+      sourceEntityId: id,
+      sourceName: id,
+      physicalTableName: `${id}_v1`,
+      builtAt,
+   });
+
+   it("counts an entry built before the run started as untouched, not built", () => {
+      // An extract a --source run did not touch rides the manifest with its old builtAt.
+      const startedAt = Date.parse("2026-12-12T10:00:00.000Z");
+      const tally = tallySources(
+         {
+            untouched: entry("untouched", "2026-12-11T10:00:00.000Z"),
+            fresh: entry("fresh", "2026-12-12T10:00:05.000Z"),
+         },
+         {},
+         {},
+         startedAt,
+      );
+      expect(tally.sourcesBuilt).toBe(1);
+      // Reused, so built, failed and reused account for every entry.
       expect(tally.sourcesReused).toBe(1);
       expect(tally.sourcesFailed).toBe(0);
    });

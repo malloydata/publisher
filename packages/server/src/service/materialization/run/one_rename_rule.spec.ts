@@ -18,7 +18,7 @@ import {
 } from "./reclaimer";
 import type { KeptTable } from "../domain/types";
 import type { RenamedTable } from "./run_instructions";
-import { WRITES_TABLES_KEY } from "../../versions/materialization_scope";
+import { WRITES_TABLES_KEY } from "../domain/serving_line";
 
 /**
  * The one rename rule, decided by Reclaimer.reclaimRenamedTables over a fake
@@ -117,7 +117,6 @@ async function reclaim(
          records.set(id, update.metadata ?? null);
          return {} as Materialization;
       },
-      deleteIncrementalLedgerEntry: async () => undefined,
    };
    const configured = new Set(options.destinations ?? []);
    const reclaimer = new Reclaimer({

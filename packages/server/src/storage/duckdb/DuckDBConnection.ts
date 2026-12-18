@@ -1,7 +1,6 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import { Mutex } from "async-mutex";
 import {
    DuckDBConnection as NeoConnection,
    DuckDBInstance,
@@ -9,6 +8,7 @@ import {
 } from "@duckdb/node-api";
 import * as path from "path";
 import { errorCodeOf } from "../../error_code";
+import { Lock } from "../../service/locks";
 import { StoreUnrecoverableError } from "../../errors";
 import { logger } from "../../logger";
 import { markStoreUnrecoverable } from "../../liveness";
@@ -101,7 +101,8 @@ export class DuckDBConnection implements CatalogDriver {
    private instance: DuckDBInstance | null = null;
    private connection: NeoConnection | null = null;
    private dbPath: string;
-   private mutex: Mutex = new Mutex();
+   /** The store's own connection (`storeConn`, rank 95): one call at a time. */
+   private readonly mutex = new Lock("storeConn", "duckdb");
    /** The type of a fatal error the current instance hit, until it is replaced. */
    private invalidatedBy: "INTERNAL" | "FATAL" | null = null;
    /** A replacement failed to open; the next call retries once. */
@@ -166,7 +167,7 @@ export class DuckDBConnection implements CatalogDriver {
     * refused as not initialized rather than run on a closed handle.
     */
    async close(): Promise<void> {
-      return this.mutex.runExclusive(async () => {
+      return this.mutex.run(async () => {
          // Why the file may not hold every commit once the handle is gone: a
          // checkpoint that failed, or a handle no checkpoint could run on.
          // Reported after the native cleanup, which runs either way.
@@ -229,7 +230,7 @@ export class DuckDBConnection implements CatalogDriver {
    async isInitialized(): Promise<boolean> {
       if (!this.connection) return false;
 
-      return this.mutex.runExclusive(async () => {
+      return this.mutex.run(async () => {
          if (!this.connection) return false;
          try {
             const reader = await this.connection.runAndReadAll(
@@ -243,7 +244,7 @@ export class DuckDBConnection implements CatalogDriver {
    }
 
    async run(query: string, params?: unknown[]): Promise<void> {
-      return this.mutex.runExclusive(async () => {
+      return this.mutex.run(async () => {
          const connection = await this.liveConnection();
          try {
             await this.runUnlocked(connection, query, params);
@@ -254,7 +255,7 @@ export class DuckDBConnection implements CatalogDriver {
    }
 
    async all<T>(query: string, params?: unknown[]): Promise<T[]> {
-      return this.mutex.runExclusive(async () => {
+      return this.mutex.run(async () => {
          const connection = await this.liveConnection();
          try {
             return await this.allUnlocked<T>(connection, query, params);
@@ -293,7 +294,7 @@ export class DuckDBConnection implements CatalogDriver {
    async transaction<T>(
       fn: (tx: TransactionQueries) => Promise<T>,
    ): Promise<T> {
-      return this.mutex.runExclusive(async () => {
+      return this.mutex.run(async () => {
          const connection = await this.liveConnection();
          const tx: TransactionQueries = {
             run: (query, params) => this.runUnlocked(connection, query, params),

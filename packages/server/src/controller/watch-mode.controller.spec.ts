@@ -90,6 +90,44 @@ function setup() {
    };
 }
 
+describe("GET /status names the watched environment", () => {
+   const app = (controller: WatchModeController) =>
+      buildRouteApp({
+         watchModeController: controller,
+         environmentStore: {
+            getStatus: async () => ({
+               timestamp: 0,
+               environments: [],
+               initialized: true,
+               frozenConfig: false,
+               operationalState: "serving",
+               version: "0.0.0",
+            }),
+         },
+         themeStore: { isReady: () => false },
+      });
+
+   it("leaves watchedEnvironment off while nothing is watched", async () => {
+      const res = await request(app(setup().controller)).get(
+         `${API_PREFIX}/status`,
+      );
+      expect(res.status).toBe(200);
+      expect(res.body).not.toHaveProperty("watchedEnvironment");
+   });
+
+   it("names the environment watch mode mounts", async () => {
+      const { controller } = setup();
+      spyOn(controller, "current").mockReturnValue({
+         enabled: true,
+         watchingPath: "/srv/env",
+         environmentName: "env",
+      });
+      const res = await request(app(controller)).get(`${API_PREFIX}/status`);
+      expect(res.status).toBe(200);
+      expect(res.body.watchedEnvironment).toBe("env");
+   });
+});
+
 describe("deprecated watch-mode routes", () => {
    it("report the status, marked deprecated", async () => {
       const res = await request(setup().app).get(

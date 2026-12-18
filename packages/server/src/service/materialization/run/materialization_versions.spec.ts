@@ -6,7 +6,7 @@ import {
    BuildRunFailedError,
    withFailedRunManifest,
 } from "./build_failure_class";
-import { newestServingEntries } from "../../versions/materialization_scope";
+import { newestServingEntries } from "../domain/serving_line";
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import * as fs from "fs";
 import * as path from "path";
@@ -24,6 +24,7 @@ import { DuckDBConnection } from "../../../storage/duckdb/DuckDBConnection";
 import type { ResourceRepository } from "../../../storage/DatabaseInterface";
 import { Environment } from "../../environment";
 import type { EnvironmentStore } from "../../environment_store";
+import type { FetchedManifest } from "../domain/types";
 import { MaterializationScheduler } from "./materialization_scheduler";
 import {
    MaterializationService,
@@ -35,8 +36,8 @@ import {
    SUPERSEDED_TABLES_KEY,
    ServingReader,
    WRITES_TABLES_KEY,
-   runStoreBindingResolverFor,
-} from "../../versions/materialization_scope";
+} from "../domain/serving_line";
+import { runStoreBindingResolverFor } from "./run_history";
 import { autoRunTableName } from "../../../test_helpers/readable_table_name";
 import { writePackageFiles } from "../../../test_helpers/temp_package";
 import { parsePackageName, VersionRef } from "../../identity";
@@ -1531,6 +1532,13 @@ describe('scope "package": the versions share the package\'s tables', () => {
    });
 });
 
+/** What a read of the bound manifest makes. */
+const manifestRead = (): FetchedManifest => ({
+   tableNameManifest: {},
+   extractEntries: {},
+   digest: "d1",
+});
+
 describe("memory pressure's unload of an idle version", () => {
    it("pins a version a registered build holds, extract-only and before its first write included", async () => {
       await publish("1.0.0", 1, "version");
@@ -1584,6 +1592,110 @@ describe("memory pressure's unload of an idle version", () => {
          bound.mockRestore();
          connections.mockRestore();
       }
+   });
+
+   it("rebinds a version bound from a credentialed read from the manifest it recorded, after a memory unload, with no fetch", async () => {
+      const location = writePackage("1.0.0", 1, "version");
+      const manifestLocation = "https://h.example.test/m.json";
+      let reads = 0;
+      const { loaded: published } = await env.getVersionService()!.publish(
+         PKG,
+         async (stagingPath) => {
+            await fs.promises.cp(location, stagingPath, { recursive: true });
+         },
+         {
+            sourceLocation: location,
+            promotion: "on-publish",
+            manifestLocation,
+            manifestPreread: {
+               location: manifestLocation,
+               read: async () => {
+                  reads++;
+                  return manifestRead();
+               },
+            },
+         },
+      );
+      expect(reads).toBe(1);
+      const located = spyOn(
+         env as unknown as {
+            fetchManifestEntriesWithTimeout(location: string): Promise<unknown>;
+         },
+         "fetchManifestEntriesWithTimeout",
+      );
+      try {
+         env.unloadVersionForMemory(PKG, "1.0.0");
+         const reloaded = await env.getPackage(parsePackageName(PKG), false, {
+            versionId: VersionRef.parse("1.0.0"),
+         });
+         // A new copy: the unload took effect, so the bind below is a rebind.
+         expect(reloaded).not.toBe(published);
+         // Bound again, though the location it names holds no credential now: a
+         // fetch of it would fail, and the copy would serve live.
+         expect(reloaded.getManifestLocation()).toBe(manifestLocation);
+         expect(env.boundManifestSnapshot(reloaded)).toBeDefined();
+         expect(reads).toBe(1);
+         expect(located).not.toHaveBeenCalled();
+      } finally {
+         located.mockRestore();
+      }
+   });
+
+   /** Whether the version's last-bound manifest is recorded. */
+   const recorded = () =>
+      (
+         env as unknown as { lastBoundManifests: Map<string, unknown> }
+      ).lastBoundManifests.has(`${PKG}@1.0.0`);
+
+   it("records no manifest for a publish that rolled back", async () => {
+      const location = writePackage("1.0.0", 1, "version");
+      const manifestLocation = "https://h.example.test/m.json";
+      await expect(
+         env.getVersionService()!.publish(
+            PKG,
+            async (stagingPath) => {
+               await fs.promises.cp(location, stagingPath, { recursive: true });
+            },
+            {
+               sourceLocation: location,
+               promotion: "on-publish",
+               manifestLocation,
+               manifestPreread: {
+                  location: manifestLocation,
+                  read: async () => manifestRead(),
+               },
+               validate: () => {
+                  throw new Error("refused");
+               },
+            },
+         ),
+      ).rejects.toThrow("refused");
+      expect(recorded()).toBe(false);
+   });
+
+   it("forgets the manifest it recorded when the version is deleted", async () => {
+      const location = writePackage("1.0.0", 1, "version");
+      const manifestLocation = "https://h.example.test/m.json";
+      const versions = env.getVersionService()!;
+      await versions.publish(
+         PKG,
+         async (stagingPath) => {
+            await fs.promises.cp(location, stagingPath, { recursive: true });
+         },
+         {
+            sourceLocation: location,
+            promotion: "on-publish",
+            manifestLocation,
+            manifestPreread: {
+               location: manifestLocation,
+               read: async () => manifestRead(),
+            },
+         },
+      );
+      expect(recorded()).toBe(true);
+      await publish("2.0.0", 2, "version");
+      await versions.deleteVersion(PKG, "1.0.0");
+      expect(recorded()).toBe(false);
    });
 
    it("keeps every version a write named latest since the last registry read unloadable", async () => {

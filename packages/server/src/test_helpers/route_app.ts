@@ -16,7 +16,7 @@ import {
    QuerySlots,
 } from "../query_concurrency";
 import type { AppServices } from "../app_services";
-import { createMainApp } from "../routes/main_app";
+import { createMainApp, type MainAppOptions } from "../routes/main_app";
 import { VersionRef } from "../service/identity";
 
 export { API_PREFIX } from "../routes/main_app";
@@ -75,7 +75,6 @@ function controllers(stubs: Stubs): AppServices {
       "queryController",
       "compileController",
       "materializationController",
-      "storageDestinationController",
       "versionController",
       "querySlots",
    ];
@@ -84,9 +83,13 @@ function controllers(stubs: Stubs): AppServices {
    ) as unknown as AppServices;
 }
 
-/** The main app as main_server.ts builds it, over the controllers given. */
-export function buildRouteApp(stubs: Stubs = {}): express.Express {
+/** The main app as main_server.ts builds it, over the controllers given and the options a test sets. */
+export function buildRouteApp(
+   stubs: Stubs = {},
+   options: Partial<MainAppOptions> = {},
+): express.Express {
    return createMainApp({
+      role: "serve",
       controllers: controllers({
          // The deprecated-route controller is constructed at registration and
          // only stores this reference.
@@ -96,6 +99,7 @@ export function buildRouteApp(stubs: Stubs = {}): express.Express {
          ...stubs,
       }),
       dataAppRuntimePath: "/nonexistent/publisher.js",
+      ...options,
    });
 }
 

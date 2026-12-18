@@ -5,8 +5,9 @@
  * `#@ persist` with a Publisher key on a view or a named query fails the load
  * (`persist-retired-key`) with the `#(materialize)` line that carries the
  * same keys; on a source it warns (`deprecated-persist-keys`), with the same
- * rewrite, and builds as before. A bare `#@ persist` stays valid, and so do the
- * `#@ persist` lines Publisher generates for its own builds.
+ * rewrite, and builds as before. A bare `#@ persist` is deprecated
+ * (`deprecated-persist`) and still planned; `#@ -persist` and the `#@ persist`
+ * lines Publisher generates for its own builds are never reported.
  */
 
 import { describe, expect, it } from "bun:test";
@@ -125,7 +126,7 @@ source: s is raw -> { group_by: id, c }
       ).toEqual([
          [
             "persist-retired-key",
-            'write `#(materialize) name="x"` in place of the `#@ persist` line (a bare `#@ persist` stays valid)',
+            'write `#(materialize) name="x"` in place of the `#@ persist` line (`#@ -persist` stays valid)',
          ],
       ]);
    });
@@ -238,7 +239,7 @@ query: q is raw -> { group_by: c }
       }
    });
 
-   it("keeps a bare #@ persist valid, and plans it", async () => {
+   it("warns on a bare #@ persist on a source, a view and a named query, and still plans each", async () => {
       const c = await compiled(`${RAW}#@ persist
 source: s is raw -> { group_by: id, c }
 source: t is raw extend {
@@ -254,6 +255,88 @@ query: q is raw -> { group_by: c }
             .map((s) => s.name)
             .sort(),
       ).toEqual(["q__query", "s", "t__v__view"]);
+      const deprecated = (c.annotationFindings ?? [])
+         .filter((f) => f.code === "deprecated-persist")
+         .map((f) => [f.subject, f.outcome, f.model, f.message]);
+      expect(deprecated.sort()).toEqual([
+         [
+            "q",
+            "deprecated",
+            "m.malloy",
+            '#@ persist query "q": `#@ persist` on a named query is deprecated: write `#(materialize)`, which Publisher reads it as, and which plans, builds and serves it the same way. 0.28.0 fails the load (`persist-retired`)',
+         ],
+         [
+            "s",
+            "deprecated",
+            "m.malloy",
+            '#@ persist source "s": `#@ persist` on a source is deprecated: write `#(materialize)`, which Publisher reads it as, and which plans, builds and serves it the same way. 0.28.0 fails the load (`persist-retired`)',
+         ],
+         [
+            "t -> v",
+            "deprecated",
+            "m.malloy",
+            '#@ persist view "t -> v": `#@ persist` on a view is deprecated: write `#(materialize)`, which Publisher reads it as, and which plans, builds and serves it the same way. 0.28.0 fails the load (`persist-retired`)',
+         ],
+      ]);
+   });
+
+   it("points each deprecation at its #@ persist line", async () => {
+      const text = `${RAW}#@ persist name="k"
+source: keyed is raw -> { group_by: id, c }
+#@ persist
+source: base is raw -> { group_by: id, c }
+source: t is raw extend {
+  #@ persist
+  view: v is { group_by: c }
+}
+#@ persist
+query: q is raw -> { group_by: c }
+`;
+      const c = await compiled(text);
+      const lines = text.split("\n");
+      // The 0-based line of the `#@ persist` note just above `declaring`.
+      const lineAbove = (declaring: string) =>
+         lines.findIndex((l) => l.trimStart().startsWith(declaring)) - 1;
+      const at = (c.annotationFindings ?? [])
+         .filter((f) => f.code.startsWith("deprecated-persist"))
+         .map((f) => [f.subject, f.code, f.at?.range.start.line])
+         .sort();
+      expect(at).toEqual([
+         ["base", "deprecated-persist", lineAbove("source: base")],
+         ["keyed", "deprecated-persist-keys", lineAbove("source: keyed")],
+         ["q", "deprecated-persist", lineAbove("query: q")],
+         ["t -> v", "deprecated-persist", lineAbove("view: v")],
+      ]);
+      for (const [, , line] of at)
+         expect(lines[line as number]).toContain("#@ persist");
+   });
+
+   it("reports a keyed source line once, as deprecated-persist-keys, and never #@ -persist or an inherited #@ persist", async () => {
+      const c = await compiled(`${RAW}#@ persist name="k"
+source: keyed is raw -> { group_by: id, c }
+#@ persist
+source: base is raw -> { group_by: id, c }
+source: child is base extend { where: id > 0 }
+#@ -persist
+source: off is base extend { where: id > 1 }
+source: t is raw extend {
+  #@ persist
+  view: v is { group_by: c }
+}
+source: u is t extend {
+  #@ -persist
+  view: w is { group_by: c }
+}
+`);
+      const codes = (c.annotationFindings ?? [])
+         .filter((f) => f.code.startsWith("deprecated-persist"))
+         .map((f) => [f.subject, f.code])
+         .sort();
+      expect(codes).toEqual([
+         ["base", "deprecated-persist"],
+         ["keyed", "deprecated-persist-keys"],
+         ["t -> v", "deprecated-persist"],
+      ]);
    });
 
    it("never reads the #@ persist lines Publisher generates for #(materialize)", async () => {

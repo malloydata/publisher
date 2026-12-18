@@ -169,6 +169,27 @@ describe("get_status", () => {
       expect(parse(result).error).toBe(
          "Resource not found: package 'nope' in environment 'local'",
       );
+      expect(parse(result).reason).toBe("PACKAGE_NOT_FOUND");
+   });
+
+   it("on a package URL naming an environment that is not served, answers ENVIRONMENT_NOT_FOUND", async () => {
+      const handler = captureHandler(
+         {
+            getStatus: async () =>
+               ({
+                  initialized: true,
+                  operationalState: "serving",
+                  version: "9.9.9",
+                  environments: [
+                     { name: "local", packages: [{ name: "orders" }] },
+                  ],
+               }) as never,
+         },
+         { environment: "elsewhere", package: "orders" },
+      );
+      const result = await handler();
+      expect(result.isError).toBe(true);
+      expect(parse(result).reason).toBe("ENVIRONMENT_NOT_FOUND");
    });
 
    it("on a package URL, names a package on its first load in `loading`, from the snapshot it checked", async () => {
