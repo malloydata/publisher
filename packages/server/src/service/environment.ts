@@ -116,6 +116,17 @@ import {
 } from "./connection_public_view";
 import { recordManifestBind } from "../materialization_metrics";
 import { PackageNode, PackageRegistry, type VersionSlot } from "./package_node";
+import type { VersionCleanupEvent } from "./version_slot";
+import {
+   decodeOwner,
+   encodeOwner,
+   isHostOwner,
+   LEGACY_HOST,
+   ownerPolicy,
+   sameOwner,
+   STANDALONE,
+   type VersionOwner,
+} from "./versions/version_owner";
 import { packageKeyOf, type PackageKey } from "./registry_keys";
 import { retireDuckDBFile } from "./duckdb_instance_sharing";
 import { withheldFatalText } from "./duckdb_fatal";
@@ -795,11 +806,6 @@ function servesTablesFromItsSandbox(pkg: Package): boolean {
    return connections === null || connections.has(PACKAGE_SANDBOX_CONNECTION);
 }
 
-/** A version's key in the host-owned sets (hostOwnedVersionKeys). */
-function hostOwnedKey(packageName: string, versionId: string): string {
-   return `${packageName}@${versionId}`;
-}
-
 /**
  * A version's key in this environment's per-version maps: the build
  * registry (registerVersionBuild) and the last-bound manifests.
@@ -858,7 +864,7 @@ export class Environment {
    /** Each package's unversioned copy, while one is loaded. */
    private packages: Map<PackageKey, Package> = new Map();
    /** The package registry (§1.1): one node per registered package. */
-   private readonly packageNodes = new PackageRegistry();
+   private readonly packageNodes = new PackageRegistry<Package>();
    /**
     * Packages whose unversioned files a first versioned publish has moved
     * aside while it compiles the version (see holdingUnversionedReads):
@@ -879,14 +885,22 @@ export class Environment {
     * First loads, version rebinds and manifest binds a transient database
     * error stopped, each retried in the background up to a cap.
     */
-   private readonly transientRetries = new TransientRetries((s) =>
-      redactSecrets(s),
+   private readonly transientRetries = new TransientRetries(
+      (s) => redactSecrets(s),
+      {
+         // Each record lives on its work's slot (§1.5): the version's, or
+         // the package's unversioned slot.
+         get: (key) => this.retrySlot(key)?.retries.get(key),
+         set: (key, entry) => {
+            const { packageName, versionId } = parseTransientKey(key);
+            this.stateSlot(packageName, versionId).retries.set(key, entry);
+         },
+         delete: (key) => {
+            this.retrySlot(key)?.retries.delete(key);
+         },
+         entries: () => this.everySlot().flatMap((slot) => [...slot.retries]),
+      },
    );
-   /**
-    * For each manifest bind's transient retry record, what the failures it
-    * counts were binding (`retryManifestBindIfTransient`).
-    */
-   private readonly bindRetryAttempts = new Map<string, string>();
    /**
     * Copies whose load stored the contract it captured
     * (keepVersionContract): a write a load the deadline then refuses does
@@ -901,15 +915,6 @@ export class Environment {
    private readonly deferredBindRecords = new WeakMap<
       Package,
       (() => void)[]
-   >();
-   /**
-    * The manifest each copy last bound, as fetched: what a refused bind's
-    * restore binds again (restoreBinding), since the URI may hold another
-    * build by then.
-    */
-   private readonly boundManifests = new WeakMap<
-      Package,
-      { uri: string; manifest: FetchedManifest }
    >();
    /**
     * The manifest each version last bound on this worker, as fetched, by
@@ -1085,29 +1090,12 @@ export class Environment {
    // package live until a build binds it. A published version always restores
    // its own: the resolver is installed for every environment for them.
    private restoreUnversionedFromLocalStore = false;
-   // Materializations running now, per `package@version`: a version is never
-   // archived while one builds it (see registerVersionBuild).
-   private readonly versionBuilds = new Map<string, number>();
-   // What each loaded version last bound from the store, so a settle rebinds
-   // only when the store moved since (see settleSharedBindings).
-   private readonly storeBindingReads = new WeakMap<Package, string>();
    /**
     * What simulated materialization read of each package's tables (column
     * metadata, collations, key counts), by package name: a save reads only
     * its new tables, and an explicit reload clears the package's.
     */
    private readonly simulationCaches = new Map<string, SimulationCache>();
-   // The loaded versions already settled once they became findable.
-   private readonly settledVersions = new WeakSet<Package>();
-   // The versions a host owns (see isHostOwned), by `package@version`, for
-   // every version marked in this process: a copy whose load read its row
-   // before the mark still counts. A loaded copy's own mark is on its
-   // materialization (PackageMaterialization.isHostOwned).
-   private readonly hostOwnedVersionKeys = new Set<string>();
-   // The versions marked host-owned in memory whose registry row write
-   // failed, by `package@version`: the next bind writes it again, so a
-   // restart never binds this server's own run store for a host's version.
-   private readonly hostOwnedUnrecorded = new Set<string>();
    // Called when a version is archived, to reclaim the tables it alone owns.
    // Set by EnvironmentStore (see setVersionArchivedHook).
    private versionArchivedHook:
@@ -2622,15 +2610,106 @@ export class Environment {
    }
 
    /**
+    * The slot `versionId`'s runtime state lives on (§1.5), or the package's
+    * unversioned slot when there is no version, made when there is none.
+    * For a write: a read uses {@link peekSlot}, which makes nothing.
+    */
+   private stateSlot(
+      packageName: string,
+      versionId?: string,
+   ): VersionSlot<Package> {
+      const node = this.packageNodes.nodeForState(packageName);
+      return versionId === undefined
+         ? node.unversioned
+         : node.versionSlot(versionId);
+   }
+
+   /** The slot of `versionId` (or the unversioned one) when there is one. */
+   private peekSlot(
+      packageName: string,
+      versionId?: string,
+   ): VersionSlot<Package> | undefined {
+      const node = this.packageNodes.peek(packageName);
+      if (!node) return undefined;
+      return versionId === undefined
+         ? node.unversioned
+         : node.peekVersionSlot(versionId);
+   }
+
+   /** The slot a transient retry's record lives on, when there is one. */
+   private retrySlot(key: string): VersionSlot<Package> | undefined {
+      const { packageName, versionId } = parseTransientKey(key);
+      return this.peekSlot(packageName, versionId);
+   }
+
+   /** Every slot of every package here, unversioned ones included. */
+   private everySlot(): VersionSlot<Package>[] {
+      return this.packageNodes
+         .allNodes()
+         .flatMap((node) => [node.unversioned, ...node.versionSlots()]);
+   }
+
+   /** Apply a cleanup event to `versionId`'s slot, when it has one. */
+   private applyToSlot(
+      packageName: string,
+      versionId: string,
+      event: VersionCleanupEvent,
+   ): void {
+      this.peekSlot(packageName, versionId)?.apply(event);
+      this.settleSlots(packageName);
+   }
+
+   /** Apply a cleanup event to every version slot of the package. */
+   private applyToVersionSlots(
+      packageName: string,
+      event: VersionCleanupEvent,
+   ): void {
+      for (const slot of this.packageNodes.peek(packageName)?.versionSlots() ??
+         []) {
+         slot.apply(event);
+      }
+      this.settleSlots(packageName);
+   }
+
+   /**
+    * After a slot's state was cleared: an idle slot goes, and a node no
+    * longer registered or in use dies, as when a lock is let go.
+    */
+   private settleSlots(packageName: string): void {
+      const node = this.packageNodes.peek(packageName);
+      if (!node) return;
+      node.releaseIdleSlots();
+      this.packageNodes.settle(node);
+   }
+
+   /** A re-check's record goes once nothing of it is left. */
+   private dropEmptyRecheck(slot: VersionSlot<Package>): void {
+      const recheck = slot.inputs.recheck;
+      if (
+         recheck &&
+         recheck.running === undefined &&
+         recheck.previous === undefined &&
+         recheck.byQuery === undefined
+      ) {
+         slot.inputs.recheck = undefined;
+      }
+   }
+
+   /** Forget what a manifest bind's retry record counts as binding. */
+   private dropBindAttempt(key: string): void {
+      this.retrySlot(key)?.bindAttempts.delete(key);
+   }
+
+   /**
     * A lock of `node` (or of its `slot`) whose acquire has started: its
     * release lets an idle slot go, and the node die when it is neither
     * registered nor in use any more.
     */
    private settledOnRelease(
-      node: PackageNode,
+      node: PackageNode<Package>,
       granted: Promise<() => void>,
       lock: Pick<Lock, "holding">,
-      slot?: VersionSlot,
+      slot?: VersionSlot<Package>,
    ): SlotLock {
       return {
          acquire: () =>
@@ -2668,6 +2747,11 @@ export class Environment {
             release();
          }
       }
+   }
+
+   /** What `pkg` last bound from the store (settleSharedBindings compares it). */
+   private setStoreBindingRead(pkg: Package, signature: string): void {
+      pkg.bindingFacts.storeBindingRead = signature;
    }
 
    /** Every copy of the package in memory: its single slot and its versions. */
@@ -3727,17 +3811,12 @@ export class Environment {
       packageName: string,
       versionId: string,
    ): Promise<void> {
-      const k = versionKey(packageName, versionId);
-      if (!this.versionBuilds.has(k)) return Promise.resolve();
-      return new Promise((resolve) => {
-         const waiting = this.versionBuildWaiters.get(k) ?? [];
-         waiting.push(resolve);
-         this.versionBuildWaiters.set(k, waiting);
-      });
+      if (!this.isVersionBuilding(packageName, versionId)) {
+         return Promise.resolve();
+      }
+      const builds = this.stateSlot(packageName, versionId).builds;
+      return new Promise((resolve) => builds.waiters.push(resolve));
    }
-
-   // Waiting on a version's builds to settle (see versionBuildsSettled).
-   private readonly versionBuildWaiters = new Map<string, Array<() => void>>();
 
    /**
     * Record that a materialization of an unversioned package is running,
@@ -3806,38 +3885,28 @@ export class Environment {
       packageName: string,
       versionId: string,
    ): () => void {
-      const k = versionKey(packageName, versionId);
-      this.versionBuilds.set(k, (this.versionBuilds.get(k) ?? 0) + 1);
+      const slot = this.stateSlot(packageName, versionId);
+      slot.builds.inFlight++;
       let released = false;
       return () => {
          if (released) return;
          released = true;
-         const left = (this.versionBuilds.get(k) ?? 1) - 1;
-         if (left > 0) {
-            this.versionBuilds.set(k, left);
-            return;
-         }
-         this.versionBuilds.delete(k);
+         if (--slot.builds.inFlight > 0) return;
+         slot.builds.inFlight = 0;
          // Copies taken out of service while the build ran (see
          // takeOutOfService): the build is done with them now.
-         for (const copy of this.pendingVersionReleases.get(k) ?? []) {
+         const retired = slot.copies.retired.splice(0);
+         for (const copy of retired) {
             this.retireConnectionGeneration(
                `package ${packageName} version ${versionId}`,
                () => copy.releaseConnections(),
             );
          }
-         this.pendingVersionReleases.delete(k);
          // A reclaim of a deleted version waits for its builds to settle.
-         for (const resolve of this.versionBuildWaiters.get(k) ?? []) {
-            resolve();
-         }
-         this.versionBuildWaiters.delete(k);
+         for (const resolve of slot.builds.waiters.splice(0)) resolve();
+         this.settleSlots(packageName);
       };
    }
-
-   // Loaded copies of a version taken out of service while a build of it ran,
-   // released once the build settles (see takeOutOfService).
-   private readonly pendingVersionReleases = new Map<string, Package[]>();
 
    /** A loaded version, without loading it. */
    public peekVersion(
@@ -3946,7 +4015,7 @@ export class Environment {
          const { tableNameManifest, extractEntries, signature } =
             this.splitStoreEntries(pkg, rawEntries);
          if (pkg.getVersionId() !== undefined) {
-            this.storeBindingReads.set(pkg, signature);
+            this.setStoreBindingRead(pkg, signature);
          }
          if (Object.keys(rawEntries).length === 0) return;
          if (Object.keys(tableNameManifest).length > 0) {
@@ -4884,6 +4953,12 @@ export class Environment {
                this.versionSlotLock(packageName, versionId, kind),
             withPackagePlacement: (packageName, fn) =>
                this.withPackagePlacement(packageName, fn),
+            versionPhaseSlot: (packageName, versionId) =>
+               this.stateSlot(packageName, versionId),
+            peekVersionPhaseSlot: (packageName, versionId) =>
+               this.peekSlot(packageName, versionId),
+            versionPhaseSlotsOf: (packageName) =>
+               this.packageNodes.peek(packageName)?.versionSlots() ?? [],
             holdingUnversionedReads: async (packageName, fn) => {
                this.unversionedReadsHeld.add(packageName);
                try {
@@ -4920,7 +4995,7 @@ export class Environment {
                loaded.materialization().binding.bindingState()
                   .manifestBindingStatus === "bind_failed" ||
                this.boundFromLastBound.has(loaded) ||
-               this.boundManifests.get(loaded)?.manifest.credentialed === true
+               loaded.bindingFacts.boundManifest?.manifest.credentialed === true
                   ? undefined
                   : (loaded.getManifestLocation() ?? null),
             shareManifestFetches: (fn, preread) =>
@@ -4928,7 +5003,7 @@ export class Environment {
             prefetchManifest: (location) => this.prefetchManifest(location),
             forgetPrefetchedManifest: (location) =>
                this.sharedManifestFetches.getStore()?.fetches.delete(location),
-            hostMarked: (loaded) => loaded.materialization().isHostOwned(),
+            hostMarked: (loaded) => isHostOwner(this.copyOwner(loaded)),
             isVersionBuilding: (packageName, versionId) =>
                this.isVersionBuilding(packageName, versionId),
             onVersionArchived: (packageName, versionId) => {
@@ -4964,17 +5039,10 @@ export class Environment {
                );
                // A version published again under this id starts unmarked,
                // with no binding record applied.
-               this.forgetHostMark(packageName, versionId);
-               this.forgetBindingRecord(packageName, versionId);
-               this.queryRecheckAt.delete(
-                  versionInputsKey(packageName, versionId),
+               this.lastBoundManifests.delete(
+                  versionKey(packageName, versionId),
                );
-               this.refusedRecheckCarried.delete(
-                  versionInputsKey(packageName, versionId),
-               );
-               this.queryRecheckInterval.delete(
-                  versionInputsKey(packageName, versionId),
-               );
+               this.applyToSlot(packageName, versionId, { type: "delete" });
                const deleted = this.versionDeletedHook;
                if (deleted) {
                   locks.detach(() => {
@@ -5038,13 +5106,12 @@ export class Environment {
                // With no store to record it in, nothing puts back the
                // verdicts a load in the request keeps (a bind's load in
                // place of the copy served): the restore does, here.
-               const verdictKey = versionInputsKey(
-                  packageName,
-                  version.versionId,
-               );
                const storeless =
                   !this.contractStore || this.boundEnvironmentId === null;
-               const verdictsBefore = this.lastVerdicts.get(verdictKey);
+               const verdictsBefore = this.peekSlot(
+                  packageName,
+                  version.versionId,
+               )?.inputs.lastVerdicts;
                const restoreRow = await this.recordVersionContractLocation(
                   packageName,
                   version,
@@ -5055,11 +5122,10 @@ export class Environment {
                   restore: async () => {
                      await restoreRow();
                      if (!storeless) return;
-                     if (verdictsBefore) {
-                        this.lastVerdicts.set(verdictKey, verdictsBefore);
-                     } else {
-                        this.lastVerdicts.delete(verdictKey);
-                     }
+                     const slot = verdictsBefore
+                        ? this.stateSlot(packageName, version.versionId)
+                        : this.peekSlot(packageName, version.versionId);
+                     if (slot) slot.inputs.lastVerdicts = verdictsBefore;
                   },
                   sameContract: (loaded) => {
                      // Only contracts read whole, on both sides: one that
@@ -5080,10 +5146,10 @@ export class Environment {
             adoptContractLocation: (loaded, location) =>
                loaded.setLoadedContractLocation(location),
             discardUnservedCopy: (packageName, versionId, loaded) => {
-               const key = versionInputsKey(packageName, versionId);
+               const slot = this.peekSlot(packageName, versionId);
                // Only this copy: a newer load's stands.
-               if (this.compiledCopies.get(key)?.deref() === loaded) {
-                  this.compiledCopies.delete(key);
+               if (slot && slot.copies.accepted?.deref() === loaded) {
+                  slot.copies.accepted = undefined;
                }
             },
             packageRemoved: (packageName, purgeAttempted) => {
@@ -5123,69 +5189,11 @@ export class Environment {
    private versionHooks: VersionRowHooks | undefined;
    /** Where this server keeps its versions' input contracts; none without a store. */
    private contractStore: VersionContractStore | undefined;
-   /** The verdicts a re-check's load keeps, by `<package>@<version>`, while it runs. */
-   private readonly recheckPrevious = new Map<
-      string,
-      ReadonlyMap<string, InputVerdict> | undefined
-   >();
-   /**
-    * The verdicts each version's last load reached, by `<package>@<version>`:
-    * what a load that replaces an evicted copy keeps for a check that does not
-    * finish (inputs.md, decided 2026-12-12). In memory: a restart starts over.
-    */
-   private readonly lastVerdicts = new Map<
-      string,
-      {
-         /** The content they were reached for: never another content's. */
-         contentHash: string | undefined;
-         verdicts: ReadonlyMap<string, InputVerdict>;
-      }
-   >();
-   /**
-    * The generation of the binding record each version last applied, by
-    * `<package>@<version>` (docs/inputs.md, §3, I13): the host's, sent on a
-    * push, a placement or a manifest bind. In memory, beside
-    * {@link lastVerdicts}, so it outlasts an eviction; a restart starts over
-    * (standalone, the record is recomputed on each load).
-    */
-   private readonly appliedGenerations = new Map<string, number>();
-   /**
-    * A digest of the binding record each version last applied, beside its
-    * generation ({@link appliedGenerations}): a push of the same record at
-    * that generation, a retry of one applied, is answered with nothing
-    * applied again, never 409.
-    */
-   private readonly appliedRecordDigests = new Map<string, string>();
-   /**
-    * The generation of the binding record a placement or bind last passed
-    * over for each version with no contract, so each later load of it (a
-    * reload, a load after an eviction) reports `load-binding-record-passed-over`
-    * again until a record applies. In memory: a restart starts over.
-    */
-   private readonly passedOverRecords = new Map<string, number>();
-   /**
-    * The refusals each version's applied binding records set, by
-    * `<package>@<version>` and then by handle key: a host's refusal stands
-    * until a newer record heals it, so every load and re-check of the
-    * version applies them again over its own check (docs/inputs.md, §3).
-    * Beside {@link appliedGenerations}, and forgotten with it.
-    */
-   private readonly hostRefusals = new Map<
-      string,
-      {
-         /** The content they were set on: never another content's. */
-         contentHash: string | undefined;
-         verdicts: Map<string, InputVerdict>;
-      }
-   >();
-   /**
-    * Each version's copy a load compiled and accepted, by
-    * `<package>@<version>`, until a later load replaces it: a record applied
-    * after the load's generation check, while the copy is not yet in the
-    * cache, is applied to it too, so it never serves without the record.
-    * Held weakly, so an evicted copy is not kept.
-    */
-   private readonly compiledCopies = new Map<string, WeakRef<Package>>();
+   // Each version's verdicts, binding records and re-checks are fields of
+   // its slot (VersionSlotInputs, §1.5): what its last load reached, kept
+   // past an eviction for the same content; the binding record it last
+   // applied, with its digest and the refusals it set; the copy a load
+   // accepted; the re-check under way; and the query re-check's cooldown.
    /**
     * How many times each package's binding records were forgotten by a
     * package delete: a push that read its version's row across one is
@@ -5202,42 +5210,16 @@ export class Environment {
       packageName: string,
       version: { versionId: string; contentHash?: string },
    ): ReadonlyMap<string, InputVerdict> | undefined {
-      const last = this.lastVerdicts.get(
-         versionInputsKey(packageName, version.versionId),
-      );
+      const last = this.peekSlot(packageName, version.versionId)?.inputs
+         .lastVerdicts;
       return last && last.contentHash === version.contentHash
          ? last.verdicts
          : undefined;
    }
    /** Forget every version of `packageName`'s retained verdicts, re-check cooldown and carried re-check backoff. */
    private forgetInputState(packageName: string): void {
-      for (const map of [
-         this.lastVerdicts,
-         this.queryRecheckAt,
-         this.queryRecheckInterval,
-         this.refusedRecheckCarried,
-      ]) {
-         for (const key of [...map.keys()]) {
-            if ((JSON.parse(key) as string[])[0] === packageName) {
-               map.delete(key);
-            }
-         }
-      }
+      this.applyToVersionSlots(packageName, { type: "inputsReset" });
    }
-   /** The versions whose re-check under way a query's warehouse rejection started. */
-   private readonly recheckByQuery = new Set<string>();
-   /** A re-check of each version under way, which a second one joins. */
-   private readonly rechecks = new Map<string, Promise<Package>>();
-   /** When each version was last re-checked because a query failed at the warehouse. */
-   private readonly queryRecheckAt = new Map<string, number>();
-   /**
-    * The least time between two query-started re-checks of each version,
-    * while its last re-check came back incomplete (a warehouse incident the
-    * check cannot see through): doubled from {@link QUERY_RECHECK_INTERVAL_MS}
-    * by each such re-check, up to {@link REFUSED_RECHECK_MAX_MS}, and
-    * forgotten when a re-check completes.
-    */
-   private readonly queryRecheckInterval = new Map<string, number>();
 
    /**
     * Check a published version's inputs again (docs/inputs.md, §4, "On a
@@ -5259,8 +5241,8 @@ export class Environment {
       scheduledFor?: Package,
    ): Promise<Package> {
       // One re-check of a version at a time: a second joins it.
-      const key = versionInputsKey(packageName, versionId);
-      const running = this.rechecks.get(key);
+      const running = this.peekSlot(packageName, versionId)?.inputs.recheck
+         ?.running;
       if (running) {
          if (scheduledFor !== undefined) return running;
          // A timed re-check it joined may find its copy gone and check
@@ -5277,11 +5259,15 @@ export class Environment {
          trigger,
          scheduledFor,
       );
-      this.rechecks.set(key, started);
-      void started.then(
-         () => this.rechecks.delete(key),
-         () => this.rechecks.delete(key),
-      );
+      const slot = this.stateSlot(packageName, versionId);
+      slot.inputs.recheck = { ...slot.inputs.recheck, running: started };
+      const done = () => {
+         const recheck = slot.inputs.recheck;
+         if (recheck?.running !== started) return;
+         recheck.running = undefined;
+         this.dropEmptyRecheck(slot);
+      };
+      void started.then(done, done);
       return started;
    }
 
@@ -5298,7 +5284,6 @@ export class Environment {
          );
       }
       const started = performance.now();
-      const key = versionInputsKey(packageName, versionId);
       const loaded = await this.withPackageLock(packageName, () =>
          versions.withVersionLockForWrite(packageName, versionId, async () => {
             const resident = versions.cache.peek(packageName, versionId);
@@ -5315,7 +5300,11 @@ export class Environment {
                   "re-check a version's inputs",
                   false,
                );
-               this.recheckPrevious.set(key, resident.getInputVerdicts());
+               const slot = this.stateSlot(packageName, versionId);
+               slot.inputs.recheck = {
+                  ...slot.inputs.recheck,
+                  previous: { verdicts: resident.getInputVerdicts() },
+               };
             }
             // No room for a second copy (RSS between the governor's low- and
             // high-water marks): the copy served is taken out of service
@@ -5332,7 +5321,10 @@ export class Environment {
                );
                this.takeOutOfService(packageName, versionId);
             }
-            if (trigger === "query") this.recheckByQuery.add(key);
+            if (trigger === "query") {
+               const slot = this.stateSlot(packageName, versionId);
+               slot.inputs.recheck = { ...slot.inputs.recheck, byQuery: true };
+            }
             try {
                // The new copy loads beside the one served, which serves on
                // until it takes its place, and if its load fails or times
@@ -5364,8 +5356,13 @@ export class Environment {
                if (this.closed) versions.cache.evict(packageName, versionId);
                return now.loaded;
             } finally {
-               this.recheckPrevious.delete(key);
-               this.recheckByQuery.delete(key);
+               const slot = this.peekSlot(packageName, versionId);
+               const recheck = slot?.inputs.recheck;
+               if (slot && recheck) {
+                  recheck.previous = undefined;
+                  recheck.byQuery = undefined;
+                  this.dropEmptyRecheck(slot);
+               }
             }
          }),
       );
@@ -5383,16 +5380,23 @@ export class Environment {
             .getInputFindings()
             .some((f) => f.code === "load-check-incomplete")
       ) {
-         this.queryRecheckInterval.set(
-            key,
-            Math.min(
-               (this.queryRecheckInterval.get(key) ??
+         const slot = this.stateSlot(packageName, versionId);
+         slot.inputs.queryRecheck = {
+            ...slot.inputs.queryRecheck,
+            interval: Math.min(
+               (slot.inputs.queryRecheck?.interval ??
                   QUERY_RECHECK_INTERVAL_MS) * 2,
                REFUSED_RECHECK_MAX_MS,
             ),
-         );
+         };
       } else {
-         this.queryRecheckInterval.delete(key);
+         const slot = this.peekSlot(packageName, versionId);
+         const queryRecheck = slot?.inputs.queryRecheck;
+         if (slot && queryRecheck) {
+            queryRecheck.interval = undefined;
+            if (queryRecheck.at === undefined)
+               slot.inputs.queryRecheck = undefined;
+         }
       }
       logger.info("Re-checked a published version's inputs", {
          packageName,
@@ -5412,13 +5416,13 @@ export class Environment {
       packageName: string,
       versionId: string,
    ): void {
-      const key = versionInputsKey(packageName, versionId);
-      const last = this.queryRecheckAt.get(key);
+      const slot = this.stateSlot(packageName, versionId);
+      const last = slot.inputs.queryRecheck?.at;
       const now = Date.now();
       const interval =
-         this.queryRecheckInterval.get(key) ?? QUERY_RECHECK_INTERVAL_MS;
+         slot.inputs.queryRecheck?.interval ?? QUERY_RECHECK_INTERVAL_MS;
       if (last !== undefined && now - last < interval) return;
-      this.queryRecheckAt.set(key, now);
+      slot.inputs.queryRecheck = { ...slot.inputs.queryRecheck, at: now };
       locks.detach(() =>
          this.recheckVersion(packageName, versionId, "query").catch((error) =>
             logger.warn("A query's re-check of a version's inputs failed", {
@@ -5444,33 +5448,12 @@ export class Environment {
       await this.recheckVersion(packageName, versionId, "handles");
    }
 
-   /**
-    * Each version re-checked on Publisher's own timer while it holds a
-    * refusal a missing table made (docs/inputs.md, §4, "On
-    * Publisher's own timer"), by `<package>@<version>`: the copy it was
-    * scheduled for, held weakly, how many re-checks in a row found it still
-    * refused, and the timer.
-    */
-   private readonly refusedRechecks = new Map<
-      string,
-      {
-         copy: WeakRef<Package>;
-         attempt: number;
-         timer: ReturnType<typeof setTimeout>;
-      }
-   >();
-   /**
-    * The attempt of a timed re-check under way, by `<package>@<version>`:
-    * the copy it loads carries it on, so the backoff outlives the copy it
-    * replaces.
-    */
-   private readonly refusedRecheckCarried = new Map<string, number>();
-   /**
-    * The copies that loaded unchecked because the contract store could not
-    * be read: each is re-checked on the timer, as a missing table's refusal
-    * is, until a load reads the store.
-    */
-   private readonly storeUnreadCopies = new WeakSet<Package>();
+   // Each version re-checked on Publisher's own timer while it holds a
+   // refusal a missing table made (docs/inputs.md, §4, "On Publisher's own
+   // timer") keeps it on its slot (`inputs.refusedRecheck`): the copy it was
+   // scheduled for, held weakly, how many re-checks in a row found it still
+   // refused, and the timer; and the attempt of one under way
+   // (`inputs.refusedCarried`), which the copy it loads carries on.
    /**
     * Whether `loaded` is re-checked on the timer: it holds a refusal a
     * missing table made, found by this server's own check, it loaded
@@ -5481,7 +5464,7 @@ export class Environment {
    private needsTimedRecheck(loaded: Package): boolean {
       return (
          holdsTableRefusal(loaded) ||
-         this.storeUnreadCopies.has(loaded) ||
+         loaded.bindingFacts.storeUnread ||
          holdsIncompleteUpstreamCheck(loaded)
       );
    }
@@ -5579,17 +5562,18 @@ export class Environment {
    ): void {
       const versionId = loaded.getVersionId();
       if (versionId === undefined) return;
-      const key = versionInputsKey(packageName, versionId);
-      const prior = this.refusedRechecks.get(key);
+      const slot = this.stateSlot(packageName, versionId);
+      const prior = slot.inputs.refusedRecheck;
       if (prior) clearTimeout(prior.timer);
-      const carried = this.refusedRecheckCarried.get(key);
-      this.refusedRecheckCarried.delete(key);
+      const carried = slot.inputs.refusedCarried;
+      slot.inputs.refusedCarried = undefined;
       if (
          this.closed ||
          this.planRefreshesClosed ||
          !this.needsTimedRecheck(loaded)
       ) {
-         this.refusedRechecks.delete(key);
+         slot.inputs.refusedRecheck = undefined;
+         this.settleSlots(packageName);
          return;
       }
       const last = prior?.attempt ?? carried;
@@ -5608,8 +5592,9 @@ export class Environment {
             !served ||
             this.versionService?.cache.peek(packageName, versionId) !== served
          ) {
-            if (this.refusedRechecks.get(key)?.copy === copy) {
-               this.refusedRechecks.delete(key);
+            const now = this.peekSlot(packageName, versionId);
+            if (now?.inputs.refusedRecheck?.copy === copy) {
+               now.inputs.refusedRecheck = undefined;
             }
             return;
          }
@@ -5621,7 +5606,7 @@ export class Environment {
          }
          // The copy the re-check loads schedules the next one as it serves;
          // a re-check that failed leaves this copy serving, tried again later.
-         this.refusedRecheckCarried.set(key, attempt);
+         this.stateSlot(packageName, versionId).inputs.refusedCarried = attempt;
          this.timedRechecksRunning++;
          const running = this.recheckVersion(
             packageName,
@@ -5666,7 +5651,7 @@ export class Environment {
          });
       }, delay);
       timer.unref?.();
-      this.refusedRechecks.set(key, { copy, attempt, timer });
+      slot.inputs.refusedRecheck = { copy, attempt, timer };
    }
 
    /**
@@ -5681,14 +5666,12 @@ export class Environment {
       if (this.versionService?.cache.peek(packageName, versionId) !== loaded) {
          return;
       }
-      const entry = this.refusedRechecks.get(
-         versionInputsKey(packageName, versionId),
-      );
+      const entry = this.peekSlot(packageName, versionId)?.inputs
+         .refusedRecheck;
       if (!this.needsTimedRecheck(loaded)) {
          this.stopRefusedRecheck(packageName, versionId, loaded);
-         this.refusedRecheckCarried.delete(
-            versionInputsKey(packageName, versionId),
-         );
+         const slot = this.peekSlot(packageName, versionId);
+         if (slot) slot.inputs.refusedCarried = undefined;
          return;
       }
       if (entry && entry.copy.deref() === loaded) return;
@@ -5701,11 +5684,11 @@ export class Environment {
       versionId: string,
       loaded: Package,
    ): void {
-      const key = versionInputsKey(packageName, versionId);
-      const entry = this.refusedRechecks.get(key);
-      if (entry && entry.copy.deref() === loaded) {
+      const slot = this.peekSlot(packageName, versionId);
+      const entry = slot?.inputs.refusedRecheck;
+      if (slot && entry && entry.copy.deref() === loaded) {
          clearTimeout(entry.timer);
-         this.refusedRechecks.delete(key);
+         slot.inputs.refusedRecheck = undefined;
       }
    }
 
@@ -5720,9 +5703,7 @@ export class Environment {
       versionId: string,
    ): number | null {
       return (
-         this.appliedGenerations.get(
-            versionInputsKey(packageName, versionId),
-         ) ?? null
+         this.peekSlot(packageName, versionId)?.inputs.appliedGeneration ?? null
       );
    }
 
@@ -5878,16 +5859,15 @@ export class Environment {
       /** The version's content, when the caller holds its row. */
       contentHash?: string,
    ): void {
-      const key = versionInputsKey(packageName, versionId);
-      const applied = this.appliedGenerations.get(key);
+      const inputs = this.peekSlot(packageName, versionId)?.inputs;
+      const applied = inputs?.appliedGeneration;
       if (applied !== undefined && record.generation <= applied) {
          if (mode === "push") {
             // A retry of the push applied (the same record, at the generation
             // applied): it is applied already, so nothing changes.
             if (
                record.generation === applied &&
-               this.appliedRecordDigests.get(key) ===
-                  bindingRecordDigest(record)
+               inputs?.appliedRecordDigest === bindingRecordDigest(record)
             ) {
                logger.info(
                   "A binding record already applied was pushed again; nothing changes",
@@ -5911,7 +5891,8 @@ export class Environment {
       const served = this.versionService?.cache.peek(packageName, versionId);
       // The copy served, the one a placement is about to serve, and one a
       // load accepted that has not reached the cache yet.
-      const pending = this.compiledCopies.get(key)?.deref();
+      const slot = this.stateSlot(packageName, versionId);
+      const pending = slot.copies.accepted?.deref();
       const targets = [
          ...new Set(
             [pending, served, copy].filter(
@@ -5938,7 +5919,7 @@ export class Environment {
          for (const target of targets) {
             target.notePassedOverRecord(record.generation, at);
          }
-         this.passedOverRecords.set(key, record.generation);
+         slot.inputs.passedOverGeneration = record.generation;
          return;
       }
       const at = new Date();
@@ -5956,11 +5937,11 @@ export class Environment {
       if (served) this.reconcileRefusedRecheck(packageName, served);
       // Kept for the content they were set on: the version's, or the one
       // its last load reached them for.
-      const prior = this.lastVerdicts.get(key);
+      const prior = slot.inputs.lastVerdicts;
       const forContent = contentHash ?? prior?.contentHash;
       // A refusal stands until a newer record heals it: every later load of
       // the version applies it again over its own check.
-      const held = this.hostRefusals.get(key);
+      const held = slot.inputs.hostRefusals;
       const refusals = new Map(
          held && held.contentHash === forContent ? held.verdicts : [],
       );
@@ -5968,21 +5949,17 @@ export class Environment {
          if (v.verdict === "refused") refusals.set(k, v);
          else refusals.delete(k);
       }
-      if (refusals.size > 0) {
-         this.hostRefusals.set(key, {
-            contentHash: forContent,
-            verdicts: refusals,
-         });
-      } else {
-         this.hostRefusals.delete(key);
-      }
+      slot.inputs.hostRefusals =
+         refusals.size > 0
+            ? { contentHash: forContent, verdicts: refusals }
+            : undefined;
       if (appliedTo) {
          const now = appliedTo.getInputVerdicts();
          if (now) {
-            this.lastVerdicts.set(key, {
+            slot.inputs.lastVerdicts = {
                contentHash: forContent,
                verdicts: now,
-            });
+            };
          }
       } else if (inputCheckMode() === "enforce") {
          // No copy to set them on: the next load keeps them.
@@ -5993,14 +5970,11 @@ export class Environment {
          for (const [k, v] of verdicts) {
             kept.set(k, coverVerdict(v, kept.get(k)));
          }
-         this.lastVerdicts.set(key, {
-            contentHash: forContent,
-            verdicts: kept,
-         });
+         slot.inputs.lastVerdicts = { contentHash: forContent, verdicts: kept };
       }
-      this.appliedGenerations.set(key, record.generation);
-      this.appliedRecordDigests.set(key, bindingRecordDigest(record));
-      this.passedOverRecords.delete(key);
+      slot.inputs.appliedGeneration = record.generation;
+      slot.inputs.appliedRecordDigest = bindingRecordDigest(record);
+      slot.inputs.passedOverGeneration = undefined;
       logger.info("Applied a version's binding record", {
          packageName,
          versionId,
@@ -6023,9 +5997,8 @@ export class Environment {
       record: BindingRecord,
       loaded: Package,
    ): void {
-      const applied = this.appliedGenerations.get(
-         versionInputsKey(packageName, versionId),
-      );
+      const applied = this.peekSlot(packageName, versionId)?.inputs
+         .appliedGeneration;
       if (applied !== undefined && record.generation <= applied) return;
       // Passed over by the apply as well (applyBindingRecord).
       if (loaded.getInputContract() === undefined) return;
@@ -6044,9 +6017,8 @@ export class Environment {
       version: { versionId: string; contentHash?: string },
       loaded: Package,
    ): void {
-      const held = this.hostRefusals.get(
-         versionInputsKey(packageName, version.versionId),
-      );
+      const held = this.peekSlot(packageName, version.versionId)?.inputs
+         .hostRefusals;
       if (
          !held ||
          (held.contentHash !== undefined &&
@@ -6064,13 +6036,7 @@ export class Environment {
     * row was written, so a retry of that publish applies its record again.
     */
    private forgetBindingRecord(packageName: string, versionId: string): void {
-      const key = versionInputsKey(packageName, versionId);
-      this.appliedGenerations.delete(key);
-      this.appliedRecordDigests.delete(key);
-      this.passedOverRecords.delete(key);
-      this.hostRefusals.delete(key);
-      this.lastVerdicts.delete(key);
-      this.compiledCopies.delete(key);
+      this.applyToSlot(packageName, versionId, { type: "recordDiscarded" });
    }
 
    /** {@link forgetBindingRecord} for every version of `packageName`. */
@@ -6079,21 +6045,7 @@ export class Environment {
          packageName,
          (this.packageRecordsRetired.get(packageName) ?? 0) + 1,
       );
-      for (const map of [
-         this.appliedGenerations,
-         this.appliedRecordDigests,
-         this.passedOverRecords,
-         this.hostRefusals,
-         this.lastVerdicts,
-         this.compiledCopies,
-         this.queryRecheckAt,
-      ] as Map<string, unknown>[]) {
-         for (const key of [...map.keys()]) {
-            if ((JSON.parse(key) as string[])[0] === packageName) {
-               map.delete(key);
-            }
-         }
-      }
+      this.applyToVersionSlots(packageName, { type: "packageRetired" });
    }
 
    /** `/status` `degraded` for this environment's loaded versions (docs/inputs.md, §6). */
@@ -6187,8 +6139,8 @@ export class Environment {
       );
       // The verdicts kept for the location in force: a load against this
       // one replaces them, and a restore puts them back with it.
-      const verdictKey = versionInputsKey(packageName, version.versionId);
-      const previousVerdicts = this.lastVerdicts.get(verdictKey);
+      const previousVerdicts = this.peekSlot(packageName, version.versionId)
+         ?.inputs.lastVerdicts;
       await store.setVersionContractLocation(
          environmentId,
          packageName,
@@ -6206,11 +6158,10 @@ export class Environment {
             version.versionId,
          );
          if (!current || current.contractLocation !== location) return;
-         if (previousVerdicts) {
-            this.lastVerdicts.set(verdictKey, previousVerdicts);
-         } else {
-            this.lastVerdicts.delete(verdictKey);
-         }
+         const slot = previousVerdicts
+            ? this.stateSlot(packageName, version.versionId)
+            : this.peekSlot(packageName, version.versionId);
+         if (slot) slot.inputs.lastVerdicts = previousVerdicts;
          if (previous === null && current.contract === null) {
             await store.deleteVersionContract(
                environmentId,
@@ -6397,9 +6348,11 @@ export class Environment {
       // A host mark this server holds but could not write to the row is
       // the host's too.
       if (
-         version.hostOwned ||
+         !ownerPolicy(rowOwner(version)).capturesContract ||
          version.manifestPath !== null ||
-         this.hostOwnedVersionKeys.has(hostOwnedKey(packageName, versionId))
+         !ownerPolicy(
+            this.peekSlot(packageName, versionId)?.owner ?? STANDALONE,
+         ).capturesContract
       ) {
          return null;
       }
@@ -6444,7 +6397,7 @@ export class Environment {
          stored !== undefined &&
          stored.contentHash !== version.contentHash;
       if (
-         !version.hostOwned &&
+         ownerPolicy(rowOwner(version)).capturesContract &&
          ((!stored?.contractLocation && !stored?.contract) ||
             storedForOtherContent) &&
          resident?.capturedInputContract() &&
@@ -6484,7 +6437,7 @@ export class Environment {
       // written, recompiled or re-baselined (item 26): it answers the same
       // until a location that reads is named.
       if (
-         !version.hostOwned &&
+         ownerPolicy(rowOwner(version)).capturesContract &&
          !locationReadable &&
          storedReadable &&
          stored!.contentHash === version.contentHash
@@ -6508,14 +6461,14 @@ export class Environment {
       // unreadable location with no stored capture is captured again.
       const hasContract =
          locationReadable ||
-         (!version.hostOwned &&
+         (ownerPolicy(rowOwner(version)).capturesContract &&
             !stored?.contractLocation &&
             (storedReadable || resident?.getInputContract() !== undefined));
       // A stored contract captured from other content is not this
       // version's, and is never captured over (item 26).
       if (
          !locationReadable &&
-         !version.hostOwned &&
+         ownerPolicy(rowOwner(version)).capturesContract &&
          storedReadable &&
          stored!.contentHash !== version.contentHash
       ) {
@@ -6546,7 +6499,7 @@ export class Environment {
       // that is the capture, kept before it is answered. That load kept it
       // already unless its write failed: written once, strictly, only then.
       if (
-         !version.hostOwned &&
+         ownerPolicy(rowOwner(version)).capturesContract &&
          served.capturedInputContract() &&
          served.getInputContract() !== undefined
       ) {
@@ -6615,7 +6568,7 @@ export class Environment {
          }
          // The host keeps a host's version's contract; this server keeps a
          // standalone one.
-         if (!version.hostOwned) {
+         if (ownerPolicy(rowOwner(version)).capturesContract) {
             await this.keepVersionContract(
                packageName,
                version,
@@ -6735,7 +6688,9 @@ export class Environment {
       // held only to the contract its host keeps: a capture this server
       // stored for it (0.25.x captured on a host's cold placement) is not
       // read, and the version compiles live until a location is named.
-      const hosts = version.hostOwned || version.manifestPath !== null;
+      const hosts =
+         !ownerPolicy(rowOwner(version)).capturesContract ||
+         version.manifestPath !== null;
       if (hosts && stored?.contract) {
          logger.info(
             "A host's version has a contract this server captured; it is not read, and the version compiles live until its host names one",
@@ -6952,8 +6907,9 @@ export class Environment {
          // With no manifest, the generations this server's own runs bound,
          // read before the compile, so a bound generation outlasts an origin
          // that cannot be described (a standalone restart).
-         const stored =
-            manifest || version.hostOwned
+         let stored =
+            manifest ||
+            !ownerPolicy(rowOwner(version)).bindingSources.has("run_store")
                ? undefined
                : declaredPackageScope(versionPath).then((scope) =>
                     this.storeExtractEntries(packageName, {
@@ -6963,13 +6919,26 @@ export class Environment {
                           : {}),
                     }),
                  );
-         const verdictKey = versionInputsKey(packageName, version.versionId);
          // A compile started under a binding record a newer one superseded
          // never becomes active (docs/inputs.md, §9, item 30): compiled
          // again, under the record now applied.
+         // The same holds for its owner (SD-I11): a compile started before a
+         // host adopted the version may have read this server's store. The
+         // slot holds the owner the row names (read, not a transition).
+         const owned = rowOwner(version);
+         if (isHostOwner(owned)) {
+            this.stateSlot(packageName, version.versionId).owner = owned;
+         }
+         const ownerOf = () =>
+            encodeOwner(
+               this.peekSlot(packageName, version.versionId)?.owner ??
+                  STANDALONE,
+            );
          let loaded: Package | undefined;
          for (let attempt = 0; loaded === undefined; attempt++) {
-            const startedUnder = this.appliedGenerations.get(verdictKey);
+            const startedUnder = this.peekSlot(packageName, version.versionId)
+               ?.inputs.appliedGeneration;
+            const ownerUnder = ownerOf();
             const compiled = await this.compileVersionCopy(
                packageName,
                versionPath,
@@ -6982,26 +6951,37 @@ export class Environment {
                   // serves the rest. A publish's load is strict and fails
                   // (docs/inputs.md, §5, decided item 27).
                   ...(accepted ? { refuseFailedModels: true } : {}),
-                  ...(this.recheckByQuery.has(
-                     versionInputsKey(packageName, version.versionId),
-                  )
+                  ...(this.peekSlot(packageName, version.versionId)?.inputs
+                     .recheck?.byQuery
                      ? { phase: "query" as const }
                      : {}),
                },
                manifest,
                stored,
             );
-            if (this.appliedGenerations.get(verdictKey) === startedUnder) {
+            const slot = this.stateSlot(packageName, version.versionId);
+            const ownerChanged = ownerOf() !== ownerUnder;
+            if (
+               slot.inputs.appliedGeneration === startedUnder &&
+               !ownerChanged
+            ) {
                loaded = compiled;
                // From here a record applied before the copy reaches the
                // cache is applied to it as well (applyBindingRecord).
-               this.compiledCopies.set(verdictKey, new WeakRef(compiled));
+               slot.copies.accepted = new WeakRef(compiled);
                break;
             }
             this.retireConnectionGeneration(
                `package ${packageName} version ${version.versionId} (superseded compile)`,
                () => compiled.releaseConnections(),
             );
+            // Adopted by a host meanwhile: this server's store is not read.
+            if (
+               ownerChanged &&
+               !ownerPolicy(slot.owner).bindingSources.has("run_store")
+            ) {
+               stored = undefined;
+            }
             if (attempt >= MAX_SUPERSEDED_COMPILES - 1) {
                throw new CompileSupersededError(
                   `Version ${version.versionId} of package ${packageName} was sent newer binding records while it compiled, ${MAX_SUPERSEDED_COMPILES} times; send the request again.`,
@@ -7013,7 +6993,8 @@ export class Environment {
                   packageName,
                   versionId: version.versionId,
                   startedUnder,
-                  appliedGeneration: this.appliedGenerations.get(verdictKey),
+                  appliedGeneration: slot.inputs.appliedGeneration,
+                  ownerChanged,
                },
             );
          }
@@ -7021,14 +7002,15 @@ export class Environment {
          loaded.setFetchedRef(version.sourceLocation, version.gitRef ?? null);
          // A record passed over for this version, still standing: reported
          // on this copy too, while it has no contract to apply one to.
-         const passedOver = this.passedOverRecords.get(verdictKey);
+         const passedOver = this.peekSlot(packageName, version.versionId)
+            ?.inputs.passedOverGeneration;
          if (passedOver !== undefined && !loaded.getInputContract()) {
             loaded.notePassedOverRecord(passedOver, new Date());
          }
          // Unchecked only until the store reads again: the timed re-check
          // loads it again, with its backoff, rather than serving it
          // unchecked until its next load.
-         if (inputs.storeUnread) this.storeUnreadCopies.add(loaded);
+         if (inputs.storeUnread) loaded.bindingFacts.storeUnread = true;
          // A host's refusal stands over this load's own check until a newer
          // record heals it (an eviction's reload never heals it).
          this.reapplyHostRefusals(packageName, version, loaded);
@@ -7037,13 +7019,13 @@ export class Environment {
          const keepVerdicts = (
             verdicts: ReadonlyMap<string, InputVerdict> | undefined,
          ) => {
-            if (verdicts) {
-               this.lastVerdicts.set(verdictKey, {
-                  contentHash: version.contentHash,
-                  verdicts,
-               });
-            } else {
-               this.lastVerdicts.delete(verdictKey);
+            const slot = verdicts
+               ? this.stateSlot(packageName, version.versionId)
+               : this.peekSlot(packageName, version.versionId);
+            if (slot) {
+               slot.inputs.lastVerdicts = verdicts
+                  ? { contentHash: version.contentHash, verdicts }
+                  : undefined;
             }
          };
          keepVerdicts(loaded.getInputVerdicts());
@@ -7098,7 +7080,9 @@ export class Environment {
          });
          // Marked by its row; one whose manifest binds below is marked by
          // that bind (markHostOwned).
-         if (version.hostOwned) loaded.materialization().markHostOwned();
+         if (isHostOwner(rowOwner(version))) {
+            loaded.materialization().markHostOwned();
+         }
          try {
             await this.bindManifestIfConfigured(loaded, manifest);
             await this.rebindServeBindingsFromLocalStore(loaded);
@@ -7137,7 +7121,6 @@ export class Environment {
       manifest: Promise<FetchedManifest> | undefined,
       stored: Promise<readonly ManifestEntry[]> | undefined,
    ): Promise<Package> {
-      const verdictKey = versionInputsKey(packageName, version.versionId);
       return Package.create(
          this.environmentName,
          packageName,
@@ -7172,7 +7155,8 @@ export class Environment {
                   this.versionService?.cache
                      .peek(packageName, version.versionId)
                      ?.getInputVerdicts() ??
-                  this.recheckPrevious.get(verdictKey) ??
+                  this.peekSlot(packageName, version.versionId)?.inputs.recheck
+                     ?.previous?.verdicts ??
                   this.lastVerdictsFor(packageName, version),
             },
          },
@@ -7199,8 +7183,8 @@ export class Environment {
       }
       // Simulation binds no run-store table.
       if (simulationActive()) return;
-      if (this.settledVersions.has(loaded)) return;
-      this.settledVersions.add(loaded);
+      if (loaded.bindingFacts.settled) return;
+      loaded.bindingFacts.settled = true;
       const resolver = this.runStoreBindingResolver;
       if (!resolver) return;
       await this.rebindVersionFromStore(
@@ -7268,7 +7252,7 @@ export class Environment {
                         const entries = await read(servingReaderOf(pkg));
                         if (
                            options.onlyIfMoved &&
-                           this.storeBindingReads.get(pkg) ===
+                           pkg.bindingFacts.storeBindingRead ===
                               this.splitStoreEntries(pkg, entries, true)
                                  .signature
                         ) {
@@ -7381,7 +7365,7 @@ export class Environment {
 
    /** Whether a materialization of the version is registered and not yet settled (registerVersionBuild). */
    private isVersionBuilding(packageName: string, versionId: string): boolean {
-      return this.versionBuilds.has(versionKey(packageName, versionId));
+      return (this.peekSlot(packageName, versionId)?.builds.inFlight ?? 0) > 0;
    }
 
    /**
@@ -7398,10 +7382,8 @@ export class Environment {
    ): void {
       this.stopRefusedRecheck(packageName, versionId, loaded);
       if (this.isVersionBuilding(packageName, versionId)) {
-         const k = versionKey(packageName, versionId);
-         const held = this.pendingVersionReleases.get(k) ?? [];
+         const held = this.stateSlot(packageName, versionId).copies.retired;
          if (!held.includes(loaded)) held.push(loaded);
-         this.pendingVersionReleases.set(k, held);
          return;
       }
       this.retireConnectionGeneration(
@@ -7427,12 +7409,9 @@ export class Environment {
          versions.cache.evict(packageName, versionId, cause);
          return "now";
       }
-      const k = versionKey(packageName, versionId);
       const detached = versions.cache.detach(packageName, versionId, cause);
       if (detached) {
-         const held = this.pendingVersionReleases.get(k) ?? [];
-         held.push(detached);
-         this.pendingVersionReleases.set(k, held);
+         this.stateSlot(packageName, versionId).copies.retired.push(detached);
       }
       return "after its build";
    }
@@ -7469,7 +7448,7 @@ export class Environment {
     * host manifest: the database ones recompile the models when there is
     * something to substitute or clear, the `storage=` ones replace the
     * storage bindings (unless the storage tier is off). A version remembers
-    * what it bound (see storeBindingReads).
+    * what it bound (see CopyBindingFacts.storeBindingRead).
     */
    private async bindStoreEntries(
       pkg: Package,
@@ -7492,7 +7471,7 @@ export class Environment {
          extracts: extractEntries,
       });
       if (pkg.getVersionId() !== undefined) {
-         this.storeBindingReads.set(pkg, signature);
+         this.setStoreBindingRead(pkg, signature);
       }
       return reloaded;
    }
@@ -7559,8 +7538,7 @@ export class Environment {
       // Only a host-owned version falls back: with its mark goes the
       // manifest it would fall back to.
       this.lastBoundManifests.delete(versionKey(packageName, versionId));
-      this.hostOwnedVersionKeys.delete(hostOwnedKey(packageName, versionId));
-      this.hostOwnedUnrecorded.delete(hostOwnedKey(packageName, versionId));
+      this.applyToSlot(packageName, versionId, { type: "hostMarkCleared" });
    }
 
    /**
@@ -7577,12 +7555,12 @@ export class Environment {
    ): Promise<void> {
       const versions = this.versionService;
       if (!versions) return;
-      const key = hostOwnedKey(packageName, versionId);
       try {
          await versions.markHostOwned(packageName, versionId);
-         this.hostOwnedUnrecorded.delete(key);
+         const slot = this.peekSlot(packageName, versionId);
+         if (slot) slot.ownerUnrecorded = false;
       } catch (error) {
-         this.hostOwnedUnrecorded.add(key);
+         this.stateSlot(packageName, versionId).ownerUnrecorded = true;
          if (strict) throw error;
          logger.warn("Could not record that a host owns a version", {
             packageName,
@@ -7600,14 +7578,7 @@ export class Environment {
     */
    private forgetPackageHostMarks(packageName: string): void {
       const prefix = `${packageName}@`;
-      for (const keys of [
-         this.hostOwnedVersionKeys,
-         this.hostOwnedUnrecorded,
-      ]) {
-         for (const key of keys) {
-            if (key.startsWith(prefix)) keys.delete(key);
-         }
-      }
+      this.applyToVersionSlots(packageName, { type: "hostMarkCleared" });
       for (const key of this.lastBoundManifests.keys()) {
          if (key.startsWith(prefix)) this.lastBoundManifests.delete(key);
       }
@@ -7622,13 +7593,45 @@ export class Environment {
     */
    private async markHostOwned(pkg: Package, strict = false): Promise<void> {
       const versionId = pkg.getVersionId();
-      const mz = pkg.materialization();
       if (versionId === undefined) return;
-      const key = hostOwnedKey(pkg.getPackageName(), versionId);
-      if (mz.isHostOwned() && !this.hostOwnedUnrecorded.has(key)) return;
-      mz.markHostOwned();
-      this.hostOwnedVersionKeys.add(key);
-      await this.recordHostOwned(pkg.getPackageName(), versionId, strict);
+      await this.transitionOwner(pkg.getPackageName(), versionId, LEGACY_HOST, {
+         strict,
+         copy: pkg,
+      });
+   }
+
+   /**
+    * The one writer of a version's owner (§1.4.3, SD-I10): the slot's
+    * `owner`, the loaded copy's mark, and the row's `owner` (with
+    * `host_owned` beside it). The caller holds the version's lock, which is
+    * its slot's. On /api/v0 the only transition is the implicit adopt, to
+    * `host:legacy`, by a bind that bound or a host's instructed run; v1's
+    * release and transfer are not reachable here. A copy already marked,
+    * whose mark reached the row, writes nothing again.
+    *
+    * `strict` throws a row write that fails; otherwise it is logged and kept
+    * for the next bind to write again (recordHostOwned).
+    */
+   private async transitionOwner(
+      packageName: string,
+      versionId: string,
+      to: VersionOwner,
+      options: { strict: boolean; copy?: Package },
+   ): Promise<void> {
+      if (!sameOwner(to, LEGACY_HOST)) {
+         throw new Error(
+            `Version ${versionId} of package ${packageName}: only a host's adopt (host:legacy) changes its owner on /api/v0`,
+         );
+      }
+      const slot = this.stateSlot(packageName, versionId);
+      const copy = options.copy?.materialization();
+      if (copy?.isHostOwned() && !slot.ownerUnrecorded) {
+         slot.owner = to;
+         return;
+      }
+      copy?.markHostOwned();
+      slot.owner = to;
+      await this.recordHostOwned(packageName, versionId, options.strict);
    }
 
    /**
@@ -7646,16 +7649,15 @@ export class Environment {
       if (!versions) return;
       const markOwned = () =>
          versions.withVersionLockForWrite(packageName, versionId, async () => {
-            this.hostOwnedVersionKeys.add(hostOwnedKey(packageName, versionId));
             const loaded = versions.cache.peek(packageName, versionId);
             // Strict: a run whose host mark is not on the row fails before
             // it commits, rather than leave tables a restart would bind
             // from this server's own store.
-            if (!loaded) {
-               await this.recordHostOwned(packageName, versionId, true);
-               return;
-            }
-            await this.markHostOwned(loaded, true);
+            await this.transitionOwner(packageName, versionId, LEGACY_HOST, {
+               strict: true,
+               copy: loaded,
+            });
+            if (!loaded) return;
             if (loaded.getManifestLocation()) return;
             const mz = loaded.materialization();
             if (
@@ -7773,14 +7775,24 @@ export class Environment {
     * or built (standalone, or orchestrated by this server) is not.
     */
    public isHostOwned(pkg: Package): boolean {
+      // Bound to a host's manifest now: a question of the binding, asked
+      // beside the owner's, as every site that used it as a proxy does.
+      if (pkg.getManifestLocation()) return true;
+      return !ownerPolicy(this.copyOwner(pkg)).bindingSources.has("run_store");
+   }
+
+   /**
+    * Who controls the version `pkg` is a copy of (§1.4.1, SD-H1): its slot's
+    * owner, or a host's when the copy's load read the row's mark, which the
+    * copy keeps (PackageMaterialization.isHostOwned) while the slot may not
+    * have seen it yet. An unversioned copy has no owner: standalone.
+    */
+   private copyOwner(pkg: Package): VersionOwner {
       const versionId = pkg.getVersionId();
+      if (versionId === undefined) return STANDALONE;
+      if (pkg.materialization().isHostOwned()) return LEGACY_HOST;
       return (
-         Boolean(pkg.getManifestLocation()) ||
-         pkg.materialization().isHostOwned() ||
-         (versionId !== undefined &&
-            this.hostOwnedVersionKeys.has(
-               hostOwnedKey(pkg.getPackageName(), versionId),
-            ))
+         this.peekSlot(pkg.getPackageName(), versionId)?.owner ?? STANDALONE
       );
    }
 
@@ -7943,7 +7955,7 @@ export class Environment {
             // From what it bound, kept in memory, never by fetching the URI
             // again: a host may have rewritten it in place with the very
             // build that was refused.
-            const bound = this.boundManifests.get(pkg);
+            const bound = pkg.bindingFacts.boundManifest;
             if (
                bound?.uri === before.boundManifestUri &&
                bound.manifest.digest ===
@@ -9370,7 +9382,13 @@ export class Environment {
                const row = await this.versionService
                   ?.getVersion(packageName, versionId)
                   .catch(() => undefined);
-               if (row?.manifestPath || row?.hostOwned) {
+               if (
+                  row?.manifestPath ||
+                  (row &&
+                     !ownerPolicy(rowOwner(row)).bindingSources.has(
+                        "run_store",
+                     ))
+               ) {
                   return {
                      loaded: false,
                      step: "bind",
@@ -9440,7 +9458,7 @@ export class Environment {
             // rebind of its own version (rebindOwnVersionIfMoved) finds it
             // unmoved and binds nothing again, while a store another process
             // moved since still differs.
-            this.storeBindingReads.set(
+            this.setStoreBindingRead(
                pkg,
                storeBindingSignature(
                   params.database,
@@ -9819,7 +9837,7 @@ export class Environment {
          const retryKey = transientKey("bind", packageName, pkg.getVersionId());
          this.changeBindRecord(pkg, () => {
             this.transientRetries.succeeded(retryKey);
-            this.bindRetryAttempts.delete(retryKey);
+            this.dropBindAttempt(retryKey);
          });
          recordManifestBind("bound");
          // A host manifest bound: the host owns the version from now on.
@@ -9928,7 +9946,7 @@ export class Environment {
             );
             this.changeBindRecord(pkg, () => {
                this.transientRetries.succeeded(retryKey);
-               this.bindRetryAttempts.delete(retryKey);
+               this.dropBindAttempt(retryKey);
             });
             recordManifestBind("failed");
             logger.warn(
@@ -10120,7 +10138,7 @@ export class Environment {
          )
       ) {
          this.transientRetries.forget(key);
-         this.bindRetryAttempts.delete(key);
+         this.retrySlot(key)?.bindAttempts.delete(key);
          return;
       }
       if (
@@ -10129,7 +10147,7 @@ export class Environment {
          !(fetchFailed && isTransientManifestFetchError(error))
       ) {
          this.transientRetries.forget(key);
-         this.bindRetryAttempts.delete(key);
+         this.dropBindAttempt(key);
          return;
       }
       // A bind someone started for another manifest than the one the
@@ -10138,9 +10156,15 @@ export class Environment {
       // failure never does (its key may move between a failed fetch and a
       // failed read, or a host rewriting the manifest), so the window
       // always runs out.
-      if (!fromRetry && this.bindRetryAttempts.get(key) !== attemptKey) {
+      if (
+         !fromRetry &&
+         this.retrySlot(key)?.bindAttempts.get(key) !== attemptKey
+      ) {
          this.transientRetries.forget(key);
-         this.bindRetryAttempts.set(key, attemptKey);
+         this.stateSlot(packageName, versionId).bindAttempts.set(
+            key,
+            attemptKey,
+         );
       }
       const failure = this.transientRetries.failed(key, error, () => {
          const current = (p: Package) =>
@@ -10153,7 +10177,7 @@ export class Environment {
          const bind = async (p: Package) => {
             if (!current(p)) {
                this.transientRetries.forget(key);
-               this.bindRetryAttempts.delete(key);
+               this.dropBindAttempt(key);
                return;
             }
             await this.bindManifest(
@@ -10293,7 +10317,7 @@ export class Environment {
       pkg: Package,
       bound: { uri: string; manifest: FetchedManifest },
    ): void {
-      this.boundManifests.set(pkg, bound);
+      pkg.bindingFacts.boundManifest = bound;
       if (this.lastBoundFallbacks.has(bound.manifest)) {
          // The fallback itself: what it binds is already the record.
          this.boundFromLastBound.add(pkg);
@@ -10391,7 +10415,10 @@ export class Environment {
       // placement starts (inside its shared fetches) must fail as before: a
       // manifest rewritten in place would otherwise bind its old bytes and
       // answer the host as bound.
-      if (!version.hostOwned || this.sharedManifestFetches.getStore()?.open) {
+      if (
+         !isHostOwner(rowOwner(version)) ||
+         this.sharedManifestFetches.getStore()?.open
+      ) {
          return fetching;
       }
       return fetching.catch((error: unknown) => {
@@ -10446,7 +10473,7 @@ export class Environment {
     * reads the location again.
     */
    public boundManifestSnapshot(pkg: Package): FetchedManifest | undefined {
-      const bound = this.boundManifests.get(pkg);
+      const bound = pkg.bindingFacts.boundManifest;
       return bound && bound.uri === pkg.getManifestLocation()
          ? bound.manifest
          : undefined;
@@ -11481,7 +11508,7 @@ export class Environment {
                !this.holdsVersion(packageName, versionId))
          ) {
             this.transientRetries.forget(key);
-            this.bindRetryAttempts.delete(key);
+            this.dropBindAttempt(key);
             continue;
          }
          out.push({
@@ -11541,7 +11568,7 @@ export class Environment {
       for (const [key, failure] of earlier) {
          if (this.transientRetries.get(key) !== failure) continue;
          this.transientRetries.forget(key);
-         this.bindRetryAttempts.delete(key);
+         this.dropBindAttempt(key);
       }
    }
 
@@ -11624,7 +11651,7 @@ export class Environment {
     * The package's node while it is registered (§1.1), under exactly this
     * spelling (SD-A6); never loads anything.
     */
-   public packageNode(packageName: string): PackageNode | undefined {
+   public packageNode(packageName: string): PackageNode<Package> | undefined {
       const node = this.packageNodes.get(packageName);
       return node?.name === packageName ? node : undefined;
    }
@@ -12183,7 +12210,6 @@ export class Environment {
    public cancelPlanRefreshes(): void {
       this.planRefreshesClosed = true;
       this.transientRetries.close();
-      this.bindRetryAttempts.clear();
       // Nothing publishes a refused configured package after this: remove
       // the remote copies kept for it.
       for (const [packageName, entry] of this.configuredPublishRetries) {
@@ -12193,11 +12219,8 @@ export class Environment {
          if (backoff.timer) clearTimeout(backoff.timer);
       }
       this.planRefreshBackoff.clear();
-      for (const entry of this.refusedRechecks.values()) {
-         clearTimeout(entry.timer);
-      }
-      this.refusedRechecks.clear();
-      this.refusedRecheckCarried.clear();
+      // Every slot's timers and retry records go (§1.5, `closed`).
+      for (const slot of this.everySlot()) slot.apply({ type: "closed" });
       this.planRefreshQueue.clear();
       this.planRefreshRetrying.clear();
       Environment.openEnvironments.delete(this.openEnvironmentRef);
@@ -12254,14 +12277,18 @@ export class Environment {
       // just now, or taken out of service before): nothing serves from a
       // closed environment, so they are retired now, not when the build
       // settles, and closed with the rest below.
-      for (const [k, held] of [...this.pendingVersionReleases]) {
-         for (const copy of held) {
-            this.retireConnectionGeneration(`held version ${k}`, () =>
-               copy.releaseConnections(),
-            );
+      for (const node of this.packageNodes.allNodes()) {
+         for (const slot of node.versionSlots()) {
+            for (const copy of slot.copies.retired.splice(0)) {
+               this.retireConnectionGeneration(
+                  `package ${node.name} version ${slot.versionId}`,
+                  () => copy.releaseConnections(),
+               );
+            }
          }
       }
-      this.pendingVersionReleases.clear();
+      // The evictions emptied the slots that kept a node in use: it dies now.
+      this.packageNodes.removeAll();
 
       try {
          await this.malloyConfig.releaseConnections();
@@ -12786,9 +12813,15 @@ function decodesAsContract(stored: string): boolean {
    }
 }
 
-/** The key a version's input verdicts and re-checks are kept under, per environment. */
-function versionInputsKey(packageName: string, versionId: string): string {
-   return JSON.stringify([packageName, versionId]);
+/**
+ * The owner a version's row names, read alone (§1.4.1): what a site that
+ * decides from the row, before or without a copy, asks the policy of.
+ */
+function rowOwner(version: {
+   hostOwned: boolean;
+   owner?: string | null;
+}): VersionOwner {
+   return decodeOwner(version.owner, version.hostOwned);
 }
 
 /** Whether anything, a dangling link included, is at `target`. */

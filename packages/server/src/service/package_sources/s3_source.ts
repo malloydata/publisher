@@ -1,7 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import { GetObjectCommand, type S3 } from "@aws-sdk/client-s3";
+import { GetObjectCommand, type _Object, type S3 } from "@aws-sdk/client-s3";
 import * as fs from "fs";
 import * as path from "path";
 import { logger } from "../../logger";
@@ -82,47 +82,59 @@ export class S3PackageSource implements PackageSource {
          return;
       }
 
-      const objects = await unlessAborted(
-         s3Client.listObjectsV2(
-            {
-               Bucket: bucketName,
-               Prefix: prefix,
-            },
-            abort,
-         ),
-         signal,
-      ).catch(failed);
+      // Every object under the prefix, page by page: a listing answers at
+      // most 1,000 keys.
+      const objects: _Object[] = [];
+      let continuationToken: string | undefined;
+      do {
+         const page = await unlessAborted(
+            s3Client.listObjectsV2(
+               {
+                  Bucket: bucketName,
+                  Prefix: prefix,
+                  ...(continuationToken
+                     ? { ContinuationToken: continuationToken }
+                     : {}),
+               },
+               abort,
+            ),
+            signal,
+         ).catch(failed);
+         objects.push(...(page.Contents ?? []));
+         continuationToken = page.IsTruncated
+            ? page.NextContinuationToken
+            : undefined;
+      } while (continuationToken);
       await fs.promises.rm(absoluteDirPath, { recursive: true, force: true });
       await fs.promises.mkdir(absoluteDirPath, { recursive: true });
 
-      if (!objects.Contents || objects.Contents.length === 0) {
-         throw nothingAt(s3Path);
-      }
-      // Every file's directory work settles before a failure is answered,
-      // and the first failure aborts the others' requests (see
+      if (objects.length === 0) throw nothingAt(s3Path);
+      const entries = objects.flatMap((object) => {
+         const key = object.Key;
+         if (!key) return [];
+         // Strip a leading `/`, as for GCS.
+         const relativePath = key.replace(prefix, "").replace(/^\/+/, "");
+         if (!relativePath || relativePath.endsWith("/")) return [];
+         return [
+            {
+               name: key,
+               relativePath,
+               absolutePath: safeJoinUnderRoot(absoluteDirPath, relativePath),
+            },
+         ];
+      });
+      // Every started file's directory work settles before a failure is
+      // answered, and the first failure aborts the others' requests (see
       // settledOrThrow).
-      await settledOrThrow(objects.Contents, signal, async (object, group) => {
+      await settledOrThrow(entries, signal, async (entry, group) => {
          // Against the group: a sibling the first failure cut rethrows that failure, logging none of its own.
          const failedIn = asFetchFailure(s3Path, group);
-         const key = object.Key;
-         if (!key) {
-            return;
-         }
-         // Strip a leading `/`, as for GCS.
-         const relativeFilePath = key.replace(prefix, "").replace(/^\/+/, "");
-         if (!relativeFilePath || relativeFilePath.endsWith("/")) {
-            return;
-         }
-         const absoluteFilePath = safeJoinUnderRoot(
-            absoluteDirPath,
-            relativeFilePath,
-         );
-         await fs.promises.mkdir(path.dirname(absoluteFilePath), {
+         await fs.promises.mkdir(path.dirname(entry.absolutePath), {
             recursive: true,
          });
          const command = new GetObjectCommand({
             Bucket: bucketName,
-            Key: key,
+            Key: entry.name,
          });
          // Before the request: a cancel during the mkdir above starts no
          // credential lookup or request.
@@ -134,7 +146,7 @@ export class S3PackageSource implements PackageSource {
          if (!item.Body) {
             return;
          }
-         await writeBody(item.Body, absoluteFilePath).catch(failedIn);
+         await writeBody(item.Body, entry.absolutePath).catch(failedIn);
       });
       logger.info(
          `Downloaded S3 directory ${loggedLocation(s3Path)} to ${absoluteDirPath}`,

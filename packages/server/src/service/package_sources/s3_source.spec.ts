@@ -14,6 +14,7 @@ import { logger } from "../../logger";
 import { storedZip } from "../../test_helpers/stored_zip";
 import { PackageSources } from "./index";
 import { S3PackageSource } from "./s3_source";
+import { FOLDER_DOWNLOAD_CONCURRENCY } from "./types";
 
 /**
  * An S3 download streams each object's body to disk. An error mid-transfer
@@ -664,5 +665,104 @@ describe("S3PackageSource cancellation", () => {
       } finally {
          mkdir.mockRestore();
       }
+   });
+});
+
+describe("S3PackageSource folder downloads (#2643)", () => {
+   it("transfers no more than a bounded number of objects at once, and writes them all", async () => {
+      const keys = Array.from({ length: 40 }, (_, i) => `pkg/m${i}.malloy`);
+      let active = 0;
+      let peak = 0;
+      const s3 = () =>
+         ({
+            listObjectsV2: async () => ({
+               Contents: keys.map((Key) => ({ Key })),
+            }),
+            send: async (command: { input: { Key: string } }) => {
+               active += 1;
+               peak = Math.max(peak, active);
+               const key = command.input.Key;
+               return {
+                  Body: {
+                     transformToWebStream: () =>
+                        new ReadableStream<Uint8Array>({
+                           async pull(controller) {
+                              // Held open a while, as a real transfer is.
+                              await new Promise((r) => setTimeout(r, 5));
+                              controller.enqueue(encoder.encode(key));
+                              controller.close();
+                              active -= 1;
+                           },
+                        }),
+                  },
+               };
+            },
+         }) as unknown as S3;
+      const target = path.join(root, "pkg");
+      await new S3PackageSource(s3).fetch("s3://bucket/pkg", target, {
+         environmentName: "env",
+         packageName: "pkg",
+      });
+      expect(peak).toBeGreaterThan(1);
+      expect(peak).toBeLessThanOrEqual(FOLDER_DOWNLOAD_CONCURRENCY);
+      expect(fs.readdirSync(target).length).toBe(keys.length);
+   });
+
+   it("starts no further object after the first failure", async () => {
+      const keys = Array.from({ length: 40 }, (_, i) => `pkg/m${i}.malloy`);
+      let sent = 0;
+      const s3 = () =>
+         ({
+            listObjectsV2: async () => ({
+               Contents: keys.map((Key) => ({ Key })),
+            }),
+            send: async () => {
+               sent += 1;
+               throw new Error("object read failed");
+            },
+         }) as unknown as S3;
+      await expect(
+         new S3PackageSource(s3).fetch(
+            "s3://bucket/pkg",
+            path.join(root, "pkg"),
+            { environmentName: "env", packageName: "pkg" },
+         ),
+      ).rejects.toThrow("object read failed");
+      expect(sent).toBeGreaterThan(0);
+      expect(sent).toBeLessThanOrEqual(FOLDER_DOWNLOAD_CONCURRENCY);
+   });
+});
+
+describe("S3PackageSource folder listing (#2644)", () => {
+   it("follows the listing past its first page of 1,000 keys", async () => {
+      const pages = [
+         Array.from({ length: 1000 }, (_, i) => `pkg/a/m${i}.malloy`),
+         Array.from({ length: 3 }, (_, i) => `pkg/b/m${i}.malloy`),
+      ];
+      const inputs: Record<string, unknown>[] = [];
+      const s3 = () =>
+         ({
+            listObjectsV2: async (input: Record<string, unknown>) => {
+               inputs.push(input);
+               const page = input.ContinuationToken === "page-2" ? 1 : 0;
+               return {
+                  Contents: pages[page].map((Key) => ({ Key })),
+                  IsTruncated: page === 0,
+                  NextContinuationToken: page === 0 ? "page-2" : undefined,
+               };
+            },
+            send: async () => ({ Body: body("x", false) }),
+         }) as unknown as S3;
+      const target = path.join(root, "pkg");
+      await new S3PackageSource(s3).fetch("s3://bucket/pkg", target, {
+         environmentName: "env",
+         packageName: "pkg",
+      });
+      expect(inputs).toEqual([
+         { Bucket: "bucket", Prefix: "pkg" },
+         { Bucket: "bucket", Prefix: "pkg", ContinuationToken: "page-2" },
+      ]);
+      expect(fs.readdirSync(path.join(target, "a")).length).toBe(1000);
+      expect(fs.readdirSync(path.join(target, "b")).length).toBe(3);
    });
 });
