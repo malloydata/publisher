@@ -4,8 +4,9 @@
 /**
  * The freshness checks a package's derived plan answers (docs/freshness.md,
  * §3.6): the rules that hold one package's freshness settings consistent
- * with each other. Each is a warning for one release, then a load failure
- * (the load gate's text, load_gate_text.ts, takes them then). The checks on
+ * with each other. Each `enforceable` finding fails the publish and the load
+ * (the load gate's text, load_gate_text.ts, `freshnessGateLines`); a
+ * structural chain link stays a package warning. The checks on
  * `publisher.json`'s own keys are in package_manifest.ts.
  *
  *  1. a schedule together with any window (`freshness-schedule-with-window`);
@@ -25,7 +26,6 @@
  *
  * Pure: the caller passes the plan, the facts the planner recorded and the
  * package's materialization config.
- * deprecation:freshness-check-warnings
  */
 
 import type { BuildPlan } from "../domain/types";
@@ -64,7 +64,7 @@ export interface CheckedMaterialization {
    freshness?: { window?: string; fallback?: string } | null;
 }
 
-/** One check's finding: a package warning now, a load failure later. */
+/** One check's finding: a load failure, or a package warning when it is not enforceable. */
 export interface FreshnessCheckFinding {
    code: string;
    message: string;
@@ -72,7 +72,7 @@ export interface FreshnessCheckFinding {
    model?: string;
    /**
     * False for a chain link that is only structural: it stays a
-    * warning when the others fail the load.
+    * warning, where the others fail the load.
     */
    enforceable: boolean;
 }
@@ -270,8 +270,7 @@ function keysOnFollowers(ctx: CheckContext): FreshnessCheckFinding[] {
             `${nameOf(rollupId, rollup)} declares ${declaredKeys(declared).join(", ")}, ` +
             `but its base "${baseName}" has a stored table, which the rollup ` +
             `follows: it is built from that table in the same run, and takes ` +
-            `its freshness. This release still reads the rollup's keys; the ` +
-            `next fails the load. Remove them; for a rollup that should ` +
+            `its freshness. Remove them; for a rollup that should ` +
             `refresh more slowly than its base, write it as its own ` +
             `#(materialize) source with a longer window.`,
          subject: baseName ?? rollup.name,
@@ -286,8 +285,7 @@ function keysOnFollowers(ctx: CheckContext): FreshnessCheckFinding[] {
          message:
             `"${ext.name}" declares ${ext.keys.join(", ")}, but has no table ` +
             `of its own: it is served from the stored table of "${ext.table}" ` +
-            `and takes that table's freshness. This release still folds its ` +
-            `keys into that table; the next fails the load. Remove them, or ` +
+            `and takes that table's freshness. Remove them, or ` +
             `declare the freshness on "${ext.table}".`,
          subject: ext.name,
          ...(ext.model ? { model: ext.model } : {}),
@@ -383,13 +381,12 @@ function sharedTableMismatch(ctx: CheckContext): FreshnessCheckFinding[] {
                `${nameOf(id, e)}${where(e.modelPath)} (${describeResolved(e)})`,
          )
          .join(", ");
-      const [firstId, first] = sorted[0];
+      const [, first] = sorted[0];
       out.push({
          code: FRESHNESS_SHARED_TABLE_MISMATCH_CODE,
          message:
             `${described} share one stored table (they build the same SQL), ` +
-            `and one stored table has one freshness. This release holds the ` +
-            `table to ${nameOf(firstId, first)}'s. Give them the same ` +
+            `and one stored table has one freshness. Give them the same ` +
             `freshness.window, freshness.max and freshness.fallback.`,
          subject: first.name,
          ...(first.modelPath ? { model: first.modelPath } : {}),

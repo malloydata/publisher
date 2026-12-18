@@ -68,12 +68,21 @@ afterEach(() => {
    fs.rmSync(root, { recursive: true, force: true });
 });
 
-async function load(model: string): Promise<Package> {
+async function load(
+   model: string,
+   materialization?: Record<string, unknown>,
+): Promise<Package> {
    const envPath = path.join(root, "env");
    writePackageFiles(
       path.join(envPath, "pkg"),
       { "model.malloy": model },
-      { manifest: { name: "pkg", description: "fixture" } },
+      {
+         manifest: {
+            name: "pkg",
+            description: "fixture",
+            ...(materialization ? { materialization } : {}),
+         } as never,
+      },
    );
    const env = await Environment.create("testEnv", envPath, []);
    await env.addPackage("pkg");
@@ -126,21 +135,23 @@ describe("one -key policy on every route", () => {
          expect(failed).toContain(
             '#(materialize) on source "unknown" is invalid: `bogus=`',
          );
-         expect(failed.match(/\[[a-z-]+\]/g)).toEqual([
-            "[materialize-unknown-key]",
-            "[index-unknown-key]",
-         ]);
+         // The fixture's sources build one SQL with different windows on
+         // purpose; that table's freshness check is not about deletions.
+         expect(
+            failed
+               .match(/\[[a-z-]+\]/g)
+               ?.filter((c) => c !== "[freshness-shared-table-mismatch]"),
+         ).toEqual(["[materialize-unknown-key]", "[index-unknown-key]"]);
+         // Under a package default window the regrouped source's 2h agrees
+         // with every other source's, so the package loads.
          const loads = await load(
             `${HEADER}${fixture
                .replace("#(index) -bogus", "")
                .replace("#(materialize) -bogus", "")}`,
+            { freshness: { window: "2h" } },
          );
          expect(
             (loads.getPackageMetadata().warnings ?? [])
-               // The fixture's sources build one SQL with different
-               // windows on purpose; that table's freshness check is not
-               // about deletions.
-               .filter((w) => w.code !== "freshness-shared-table-mismatch")
                // Its bare `#@ persist` lines are deprecated, which is not
                // about deletions either.
                .filter((w) => w.code !== "deprecated-persist")

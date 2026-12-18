@@ -1,0 +1,7 @@
+---
+"@malloy-publisher/server": minor
+---
+
+The freshness checks fail the publish and the load, where they warned
+
+**[breaking]** Each freshness check that warned on 0.26.x and 0.27.x now fails the publish and the load, one line per finding ending with its code: a schedule beside a window (`freshness-schedule-with-window`), a stored table with a shorter window than the stored table it is built directly from (`freshness-reader-fresher-than-input`), a freshness key on a rollup, index or extension that follows a stored table (`freshness-key-on-follower`), sources sharing one table with different freshness (`freshness-shared-table-mismatch`), a `freshness.max` shorter than the window it takes from the package default or a followed table, an extract's included (`freshness-max-below-window`), `freshness.fallback` or `refresh` on `#(index)` (`freshness-fallback-not-allowed`, `freshness-key-unknown`), and a `freshness.max` shorter than the gap between scheduled firings (`freshness-max-below-schedule-gap`). A key in `publisher.json`'s `materialization` that nothing reads (`materialization-key-unknown`, `freshness-key-unknown`) fails the load too. A reader linked to its input only through a persisted view, a named query or a rollup's join still only warns. An extension's own `#@ freshness` keys no longer fold into the table it follows. **What to do:** fix each finding a package warns on 0.27.x before upgrading; `docs/upgrading-to-0.28.md` lists them.
