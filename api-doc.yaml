@@ -7660,7 +7660,7 @@ components:
           type: string
           description: What is wrong, for a person, in model names only.
         why:
-          x-audience: [host, public]
+          x-audience: host
           type: string
           description: >-
             Why it matters and what fixes it; for a declared contract,
