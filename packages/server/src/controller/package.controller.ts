@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import {
+   type LoadFinding,
    statusFinding,
    strictPublishDefault,
 } from "../service/inputs/binding_check";
@@ -170,16 +171,44 @@ export function setPackagePatchDeprecationHeaders(res: HeaderSetter): void {
 }
 
 /**
+ * Whether a versioned publish's request is a host's placement: it carries a
+ * `contractLocation`, a `manifestLocation` or a `bindingRecord`, which only
+ * a host that already accepted the version sends.
+ */
+function isPlacement(fields: {
+   manifestLocation: string | null | undefined;
+   contractLocation: string | undefined;
+   bindingRecord: BindingRecord | undefined;
+}): boolean {
+   return (
+      fields.contractLocation !== undefined ||
+      Boolean(fields.manifestLocation) ||
+      fields.bindingRecord !== undefined
+   );
+}
+
+/**
+ * Whether a versioned publish loads its version as one already accepted
+ * (docs/inputs.md, §5): a model file that does not compile is refused, with
+ * its importers, and the rest serves. The caller sent `strict=false`, or sent
+ * no `strict` on a placement. A publish with no `strict` that is not a
+ * placement (a user's first publish) is strict, and a compile error fails it.
+ */
+function loadsAccepted(strict: boolean | undefined, placement: boolean) {
+   return strict === undefined ? placement : !strict;
+}
+
+/**
  * A versioned publish's checks of its loaded tree, which its dry run runs
  * too: the publish rejections (400), then, when strict, inputs that fail
  * their binding check, with every finding (424). A warning never refuses.
  *
  * Strict is the request's `strict`; absent, the `strictPublish` setting for
- * a publish, and off for a placement: a request that carries a
- * `contractLocation` places a version its host already accepted (the
- * contract was captured for it), on a worker that may simply have no row
- * for it yet, so a drifted input degrades its sources there rather than
- * refusing the whole version (docs/inputs.md, §4, "Strict loads").
+ * a publish, and off for a placement (isPlacement): it places a version its
+ * host already accepted, on a worker that may simply have no row for it yet,
+ * so a drifted input degrades its sources there, and a file that does not
+ * compile is refused alone, rather than refusing the whole version
+ * (docs/inputs.md, §4, "Strict loads", and §5).
  */
 function versionedPublishValidator(
    strict: boolean | undefined,
@@ -197,6 +226,21 @@ function versionedPublishValidator(
       }
       return undefined;
    };
+}
+
+/**
+ * The load's findings on a publish's or dry run's 200, in the caller's form
+ * (docs/inputs.md, §4): a model file refused (`load-model-refused`,
+ * `load-import-refused`), `load-nothing-servable`, each input's. Absent when
+ * there are none.
+ */
+export function loadFindingsAnswer(pkg: Package): {
+   inputFindings?: LoadFinding[];
+} {
+   const findings = pkg.getInputFindings();
+   return findings.length > 0
+      ? { inputFindings: findings.map(statusFinding) }
+      : {};
 }
 
 export class PackageController {
@@ -660,6 +704,11 @@ export class PackageController {
       // A host's placement naming its manifest and no contract captures
       // none, as the publish does not (a worker never infers a host's
       // contract).
+      const placement = isPlacement({
+         manifestLocation,
+         contractLocation,
+         bindingRecord,
+      });
       const contractInputs = contractLocation
          ? contractLoadInputs(
               await environment.readContractLocationFor(contractLocation),
@@ -667,6 +716,11 @@ export class PackageController {
          : manifestLocation
            ? { capture: false as const }
            : undefined;
+      // An accepted version's load refuses a file that does not compile, as
+      // the publish's does (docs/inputs.md, §5).
+      const loadInputs = loadsAccepted(strict, placement)
+         ? { ...contractInputs, refuseFailedModels: true }
+         : contractInputs;
       const started = performance.now();
       let outcome: PackageDryRunOutcome = "loaded";
       try {
@@ -705,14 +759,11 @@ export class PackageController {
                         at,
                      );
                   }
-                  return versionedPublishValidator(
-                     strict,
-                     contractLocation !== undefined,
-                  )(loaded);
+                  return versionedPublishValidator(strict, placement)(loaded);
                },
                // A versioned publish refuses a tree with no valid version.
                readVersion: true,
-               ...(contractInputs ? { inputs: contractInputs } : {}),
+               ...(loadInputs ? { inputs: loadInputs } : {}),
                describe: async (pkg, versionId) => {
                   // What a publish would build and serve: the
                   // verdicts, views checked, and the plan they come from.
@@ -745,6 +796,7 @@ export class PackageController {
                      ...(serveVerdicts.length > 0 && { serveVerdicts }),
                      ...(materializationSummary && { materializationSummary }),
                      ...pkg.inputsAnswer(),
+                     ...loadFindingsAnswer(pkg),
                   };
                },
             },
@@ -905,6 +957,11 @@ export class PackageController {
          contractLocation,
          bindingRecord,
       } = versionedPublishFields(body);
+      const placement = isPlacement({
+         manifestLocation,
+         contractLocation,
+         bindingRecord,
+      });
       const published = await versions.publish(packageName, download, {
          sourceLocation: location,
          manifestLocation,
@@ -913,11 +970,9 @@ export class PackageController {
          ...(bindingRecord ? { bindingRecord } : {}),
          description: body.description ?? undefined,
          promotion: getVersionPromotionMode(),
-         validate: versionedPublishValidator(
-            strict,
-            contractLocation !== undefined,
-         ),
+         validate: versionedPublishValidator(strict, placement),
          refreshSchemas: true,
+         ...(loadsAccepted(strict, placement) ? { accepted: true } : {}),
       });
       return published.loaded;
    }
