@@ -4830,6 +4830,7 @@ export class Environment {
                         options?.refreshSchemas === true,
                         options?.contractLocation,
                         options?.accepted === true,
+                        options?.aheadOfBind === true,
                      ),
                   { versionId: version.versionId },
                );
@@ -5076,6 +5077,8 @@ export class Environment {
                const earlier = this.failuresBeforeLoad.get(loaded);
                this.failuresBeforeLoad.delete(loaded);
                if (earlier) this.forgetVersionTransientFailures(earlier);
+               // Served from here: its binds mark it as any copy's do.
+               this.copiesAheadOfBind.delete(loaded);
             },
             latestMoved: async (packageName, versionId) => {
                await this.latestMovedHook?.(packageName, versionId);
@@ -6795,6 +6798,8 @@ export class Environment {
       contractLocation?: string,
       /** The version was accepted at publish, and no copy of it is loaded. */
       accepted = false,
+      /** Loaded before a bind's lock: its manifest bind adopts nothing. */
+      aheadOfBind = false,
    ): Promise<Package> {
       // A failed load names the version's files package-relative, as a
       // failed reload does, never this server's version folder.
@@ -7006,6 +7011,7 @@ export class Environment {
          if (isHostOwner(this.versionOwner(packageName, version))) {
             loaded.materialization().markHostOwned();
          }
+         if (aheadOfBind) this.copiesAheadOfBind.add(loaded);
          try {
             await this.bindManifestIfConfigured(loaded, manifest);
             await this.rebindServeBindingsFromLocalStore(loaded);
@@ -7522,11 +7528,19 @@ export class Environment {
    private async markHostOwned(pkg: Package, strict = false): Promise<void> {
       const versionId = pkg.getVersionId();
       if (versionId === undefined) return;
+      // A copy loaded ahead of a bind's lock is adopted only by that bind,
+      // strictly, under the lock: a bind refused there (the version archived
+      // or deleted meanwhile, a deadline) leaves no owner behind.
+      if (!strict && this.copiesAheadOfBind.has(pkg)) return;
       await this.transitionOwner(pkg.getPackageName(), versionId, LEGACY_HOST, {
          strict,
          copy: pkg,
       });
+      this.copiesAheadOfBind.delete(pkg);
    }
+
+   /** Copies loaded ahead of a bind's lock, not yet adopted by it (markHostOwned). */
+   private readonly copiesAheadOfBind = new WeakSet<Package>();
 
    /** The failures of a strict owner write: see {@link hostMarkFailure}. */
    private readonly hostMarkFailures = new WeakSet<object>();

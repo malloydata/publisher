@@ -86,6 +86,9 @@ export interface VersionHost<P> {
     * one a non-strict placement names (PublishOptions.accepted), which
     * refuses a model file that does not compile rather than failing
     * (docs/inputs.md, §5); a strict publish's load fails.
+    * `aheadOfBind`: a copy a bind loads before its lock, under the manifest
+    * it names; binding that manifest as it loads adopts nothing, since the
+    * bind may yet be refused. The bind adopts it under the lock.
     */
    loadVersion(
       packageName: string,
@@ -99,6 +102,7 @@ export interface VersionHost<P> {
          refreshSchemas?: boolean;
          contractLocation?: string;
          accepted?: boolean;
+         aheadOfBind?: boolean;
       },
    ): Promise<P>;
    /** Release a loaded version's connections; it is no longer served. */
@@ -3414,7 +3418,9 @@ export class VersionService<P = unknown> {
          packageName,
          store.versionPath(packageName, placed.dirName),
          manifestPath === undefined ? placed : { ...placed, manifestPath },
-         { accepted: true },
+         manifestPath === undefined
+            ? { accepted: true }
+            : { accepted: true, aheadOfBind: true },
       );
    }
 
