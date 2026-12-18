@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { PackageLoadTimeoutError } from "../../errors";
+import { locks } from "../locks";
 import {
    VersionSlot,
    type NotLoadedCause,
@@ -134,11 +135,45 @@ export class VersionCache<T> {
    }
 
    /**
+    * Record that a load of the version made off the cache, from
+    * `generation`, failed: why it is not loaded, as a failed load through
+    * {@link get} records it, unless a copy is held or an evict overtook it.
+    */
+   noteLoadFailed(
+      packageName: string,
+      versionId: string,
+      error: unknown,
+      generation: number,
+   ): void {
+      const k = key(packageName, versionId);
+      if (this.loaded.has(k)) return;
+      // A load through the cache started since speaks for the version itself.
+      if (this.loading.has(k)) return;
+      if ((this.generations.get(k) ?? 0) !== generation) return;
+      if (!(this.hooks.isVersionFault?.(error) ?? true)) return;
+      // On the slot, as a load through the cache that failed moves it.
+      this.move(packageName, versionId, { type: "beginLoad", generation });
+      this.move(packageName, versionId, {
+         type: "loadFaulted",
+         generation,
+         error,
+      });
+   }
+
+   /** Whether a load of the version is in flight now. */
+   isLoading(packageName: string, versionId: string): boolean {
+      return this.loading.has(key(packageName, versionId));
+   }
+
+   /**
     * The loaded version, loading it first if it is not. A load is shared by
     * every caller that asks while it runs, so it runs outside any caller's
     * package load (package_load_deadline.ts), under a deadline of its own:
     * a caller cancelled (its deadline, its client gone) stops waiting for
-    * it, and never stops it for the others.
+    * it, and never stops it for the others. It starts from `locks.detach`
+    * too, holding none of the locks its first caller holds: it is not that
+    * caller's work, and a lock it takes is ordered on its own
+    * (docs/design/server-domain.md §2.3, rule 3).
     */
    async get(packageName: string, versionId: string): Promise<T> {
       const k = key(packageName, versionId);
@@ -153,91 +188,102 @@ export class VersionCache<T> {
       const generation = this.generations.get(k) ?? 0;
       this.move(packageName, versionId, { type: "beginLoad", generation });
       const entry: { load?: Promise<T> } = {};
-      entry.load = outsideAnyLoad(async () => {
-         // Yield first, so the entry is registered below before anything in
-         // here can settle, even a load that throws synchronously.
-         await Promise.resolve();
-         try {
-            // Its own deadline, from its start, so what precedes the compile
-            // (restoring missing files, waiting for the files lock) is
-            // bounded and cancelled too, never a caller's deadline.
-            // A version the hook returned, though the deadline then refused
-            // the load (it passed during the binds after the compile), is
-            // released: nothing caches or serves it.
-            let produced: { value: T } | undefined;
-            const value = await withPackageLoadDeadline(
-               packageName,
-               async () => {
-                  const loaded = await this.hooks.load(packageName, versionId);
-                  produced = { value: loaded };
-                  return loaded;
-               },
-               { startedAt: performance.now() },
-            ).catch((caught: unknown) => {
-               let error = caught;
-               if (produced) {
-                  // A write the load made before the deadline refused it is
-                  // not undone by the release, so the timeout says it stays.
-                  const retained =
-                     error instanceof PackageLoadTimeoutError &&
-                     error.retained === undefined &&
-                     error.rolledBack === undefined
-                        ? this.hooks.retainedOnRefusal?.(
-                             packageName,
-                             versionId,
-                             produced.value,
-                          )
-                        : undefined;
-                  this.hooks.release(packageName, versionId, produced.value);
-                  if (retained !== undefined) {
-                     const timeout = error as PackageLoadTimeoutError;
-                     error = new PackageLoadTimeoutError(
-                        timeout.packageName,
-                        timeout.phase,
-                        timeout.setting,
-                        timeout.limitMs,
-                        retained,
+      entry.load = detached(() =>
+         outsideAnyLoad(async () => {
+            // Yield first, so the entry is registered below before anything in
+            // here can settle, even a load that throws synchronously.
+            await Promise.resolve();
+            try {
+               // Its own deadline, from its start, so what precedes the compile
+               // (restoring missing files, waiting for the files lock) is
+               // bounded and cancelled too, never a caller's deadline.
+               // A version the hook returned, though the deadline then refused
+               // the load (it passed during the binds after the compile), is
+               // released: nothing caches or serves it.
+               let produced: { value: T } | undefined;
+               const value = await withPackageLoadDeadline(
+                  packageName,
+                  async () => {
+                     const loaded = await this.hooks.load(
+                        packageName,
+                        versionId,
                      );
+                     produced = { value: loaded };
+                     return loaded;
+                  },
+                  { startedAt: performance.now() },
+               ).catch((caught: unknown) => {
+                  let error = caught;
+                  if (produced) {
+                     // A write the load made before the deadline refused it is
+                     // not undone by the release, so the timeout says it stays.
+                     const retained =
+                        error instanceof PackageLoadTimeoutError &&
+                        error.retained === undefined &&
+                        error.rolledBack === undefined
+                           ? this.hooks.retainedOnRefusal?.(
+                                packageName,
+                                versionId,
+                                produced.value,
+                             )
+                           : undefined;
+                     this.hooks.release(packageName, versionId, produced.value);
+                     if (retained !== undefined) {
+                        const timeout = error as PackageLoadTimeoutError;
+                        error = new PackageLoadTimeoutError(
+                           timeout.packageName,
+                           timeout.phase,
+                           timeout.setting,
+                           timeout.limitMs,
+                           retained,
+                        );
+                     }
                   }
-               }
-               // Only a load still current speaks for the version: an evict
-               // overtook any other, and says why itself.
-               if (
-                  (this.generations.get(k) ?? 0) === generation &&
-                  (this.hooks.isVersionFault?.(error) ?? true)
-               ) {
-                  this.move(packageName, versionId, {
-                     type: "loadFaulted",
-                     generation,
-                     error,
-                  });
-               } else {
+                  // Only a load still current speaks for the version: an evict
+                  // overtook any other, and says why itself.
+                  if (
+                     (this.generations.get(k) ?? 0) === generation &&
+                     (this.hooks.isVersionFault?.(error) ?? true)
+                  ) {
+                     this.move(packageName, versionId, {
+                        type: "loadFaulted",
+                        generation,
+                        error,
+                     });
+                  } else {
+                     this.move(packageName, versionId, {
+                        type: "loadAborted",
+                        generation,
+                     });
+                  }
+                  throw error;
+               });
+               if ((this.generations.get(k) ?? 0) !== generation) {
+                  this.hooks.release(packageName, versionId, value);
                   this.move(packageName, versionId, {
                      type: "loadAborted",
                      generation,
                   });
+                  throw new VersionEvictedDuringLoadError(
+                     packageName,
+                     versionId,
+                  );
                }
-               throw error;
-            });
-            if ((this.generations.get(k) ?? 0) !== generation) {
-               this.hooks.release(packageName, versionId, value);
+               this.loaded.set(k, value);
                this.move(packageName, versionId, {
-                  type: "loadAborted",
+                  type: "loaded",
                   generation,
                });
-               throw new VersionEvictedDuringLoadError(packageName, versionId);
+               this.lastUsed.set(k, this.now());
+               this.hooks.loaded?.(packageName, versionId, value);
+               return value;
+            } finally {
+               // Only its own entry: an evict may already have let a newer load
+               // take the slot.
+               if (this.loading.get(k) === entry.load) this.loading.delete(k);
             }
-            this.loaded.set(k, value);
-            this.move(packageName, versionId, { type: "loaded", generation });
-            this.lastUsed.set(k, this.now());
-            this.hooks.loaded?.(packageName, versionId, value);
-            return value;
-         } finally {
-            // Only its own entry: an evict may already have let a newer load
-            // take the slot.
-            if (this.loading.get(k) === entry.load) this.loading.delete(k);
-         }
-      });
+         }),
+      );
       this.loading.set(k, entry.load);
       // Settled here whatever the waiters do, so a waiter that stops waiting
       // leaves no unhandled rejection behind.
@@ -444,4 +490,11 @@ export class VersionCache<T> {
 /** Package names cannot contain `@`, so the first one splits the key. */
 function key(packageName: string, versionId: string): string {
    return `${packageName}@${versionId}`;
+}
+
+/** `fn`, started from `locks.detach`, as a promise of its outcome. */
+function detached<T>(fn: () => Promise<T>): Promise<T> {
+   return new Promise<T>((resolve, reject) => {
+      locks.detach(() => fn().then(resolve, reject));
+   });
 }

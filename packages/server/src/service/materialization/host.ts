@@ -289,6 +289,12 @@ interface MaterializationVersions {
       versionId: string,
       fn: () => Promise<T>,
    ): Promise<T>;
+   /** {@link withVersionLock} for a write of the version, counted as one. */
+   withVersionLockForWrite?<T>(
+      packageName: string,
+      versionId: string,
+      fn: () => Promise<T>,
+   ): Promise<T>;
    activeVersions(): Promise<Version[]>;
    publishedManifestOf(
       version: Pick<Version, "packageName" | "dirName">,

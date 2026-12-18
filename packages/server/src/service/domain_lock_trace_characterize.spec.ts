@@ -145,6 +145,15 @@ beforeAll(async () => {
       s.versions.updateVersion("org", "sales", "1.1.0", { archived: false }),
    );
    const manifest = manifestFile();
+   const org = await s.environment("org");
+   // A loaded version holding the contract this server captured, bound to
+   // a host's manifest naming no contract location: the bind serves a copy
+   // loaded again, which sets the capture aside. Its folder is removed
+   // first, so that load's restore (the one load step that takes a lock)
+   // shows where the load runs.
+   fs.rmSync(path.join(org.getEnvironmentPath(), "sales", "1.0.0"), {
+      recursive: true,
+   });
    await step("manifest bind", () =>
       s.versions.setManifest("org", "sales", "1.0.0", {
          manifestLocation: manifest,
@@ -155,7 +164,6 @@ beforeAll(async () => {
          manifestLocation: null,
       }),
    );
-   const org = await s.environment("org");
    org.unloadVersionForMemory("sales", "1.1.0");
    await step("manifest bind on a cold version", () =>
       s.versions.setManifest("org", "sales", "1.1.0", {
@@ -165,6 +173,15 @@ beforeAll(async () => {
    await step("manifest clear on a version the bind loaded", () =>
       s.versions.setManifest("org", "sales", "1.1.0", {
          manifestLocation: null,
+      }),
+   );
+   org.unloadVersionForMemory("sales", "1.1.0");
+   fs.rmSync(path.join(org.getEnvironmentPath(), "sales", "1.1.0"), {
+      recursive: true,
+   });
+   await step("manifest bind on a cold version whose folder is missing", () =>
+      s.versions.setManifest("org", "sales", "1.1.0", {
+         manifestLocation: manifest,
       }),
    );
    await step("re-check a version's inputs", () =>
@@ -262,13 +279,39 @@ describe("the locks each operation takes", () => {
       ]);
    });
 
-   // characterizes current behaviour; SD-P2c changes this (the load, compile
-   // and fetch move out of `versionSlot`, and `versionSlotFiles` folds into
-   // it).
-   it("a manifest PUT on a cold version holds SD-L3 across the load, which takes SD-L3'", () => {
+   // SD-P2c: a manifest PUT loads a cold version before it takes the
+   // version's SD-L3, and a load takes the folder's SD-L3' only to place a
+   // folder it fetched again, fetching it holding no lock. So the bind's
+   // SD-L3 nests nothing, and a restore's SD-L3' is taken on its own.
+   // SD-P2c: a warm manifest bind whose copy holds a captured contract
+   // loads its capture-aside copy off the cache before it takes the
+   // version's SD-L3, so the load's restore takes SD-L3' on its own. Before
+   // SD-P2c moved it, the load ran under SD-L3 ("L3 > L3'").
+   it("a warm manifest PUT that sets a captured contract aside loads before SD-L3", () => {
+      expect(trace["manifest bind"]).toEqual([
+         "L3'(sales@1.0.0)",
+         "L3(sales@1.0.0)",
+      ]);
+   });
+
+   it("a manifest PUT on a cold version loads it before SD-L3, which then nests nothing", () => {
       expect(trace["manifest bind on a cold version"]).toEqual([
          "L3(sales@1.1.0)",
-         "L3(sales@1.1.0) > L3'(sales@1.1.0)",
+      ]);
+      expect(
+         trace["manifest bind on a cold version whose folder is missing"],
+      ).toEqual(["L3'(sales@1.1.0)", "L3(sales@1.1.0)"]);
+   });
+
+   // SD-P2c: the re-check still loads under SD-L2 then SD-L3 (out of
+   // SD-P2c's scope), but its load no longer takes the folder's SD-L3': the
+   // folder is in place, and a load takes SD-L3' only to place a folder it
+   // fetched again. Until SD-P2c this entry also held
+   // "L2(sales) > L3(sales@1.0.0) > L3'(sales@1.0.0)".
+   it("a re-check of a version's inputs takes SD-L3 under SD-L2, and no SD-L3' for a folder in place", () => {
+      expect(trace["re-check a version's inputs"]).toEqual([
+         "L2(sales)",
+         "L2(sales) > L3(sales@1.0.0)",
       ]);
    });
 
