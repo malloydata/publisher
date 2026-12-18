@@ -55,6 +55,26 @@ describe("findLocalNameCollision (#2643)", () => {
       ).toBeDefined();
    });
 
+   it("finds an object stored as a folder of another, in either order", () => {
+      for (const order of [
+         ["data", "data/x.csv"],
+         ["data/deep/x.csv", "data"],
+         ["Data", "data/x.csv"],
+      ]) {
+         const found = findLocalNameCollision(entries(...order), insensitive);
+         expect(found?.map((e) => e.relativePath)).toEqual(order);
+      }
+      expect(
+         findLocalNameCollision(entries("Data", "data/x.csv"), sensitive),
+      ).toBeUndefined();
+      expect(
+         findLocalNameCollision(
+            entries("data/x.csv", "data/y.csv", "data.csv"),
+            sensitive,
+         ),
+      ).toBeUndefined();
+   });
+
    it("probes a volume without leaving anything behind", async () => {
       const dir = fs.mkdtempSync(path.join(os.tmpdir(), "local-names-"));
       try {

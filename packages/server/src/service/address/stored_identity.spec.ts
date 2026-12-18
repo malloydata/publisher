@@ -6,6 +6,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "fs";
 import { dirname, resolve } from "path";
 import type { components } from "../../api";
 import { PostgresConnection } from "@malloydata/db-postgres";
+import PgConnectionParameters from "pg/lib/connection-parameters";
 import { driverDigestOf, secretFreeDigest } from "../secret_free_digest";
 import {
    DIGEST_IDENTITY_PREFIX,
@@ -390,6 +391,176 @@ describe("storedIdentity/1", () => {
             postgresConnection: { host: "db.internal", databaseName: "sales" },
          }),
       );
+   });
+
+   /** node-postgres's own reading of `connectionString` beside `fields`. */
+   const pgTarget = (
+      connectionString: string,
+      fields: { host?: string; port?: number; databaseName?: string },
+   ) => {
+      // The driver falls back to PGHOST, PGPORT and PGDATABASE, which a CI
+      // runner may set; the identity reads only the configuration.
+      const vars = ["PGHOST", "PGPORT", "PGDATABASE"] as const;
+      const saved = vars.map((name) => process.env[name]);
+      for (const name of vars) delete process.env[name];
+      try {
+         const read = new PgConnectionParameters({
+            connectionString,
+            host: fields.host,
+            port: fields.port,
+            database: fields.databaseName,
+            // The typings omit the field the driver reads.
+         } as never) as unknown as {
+            host: string;
+            port: number;
+            database: string;
+         };
+         return {
+            host: read.host,
+            port: read.port,
+            databaseName: read.database,
+         };
+      } finally {
+         vars.forEach((name, i) => {
+            if (saved[i] !== undefined) process.env[name] = saved[i];
+         });
+      }
+   };
+
+   it("reads a URI's target as node-postgres does", () => {
+      const explicit = { host: "h", port: 5433, databaseName: "other" };
+      for (const [connectionString, fields] of [
+         ["postgres://alpha/sales", explicit],
+         ["postgres://alpha:7000/sales", explicit],
+         ["postgres:///sales", explicit],
+         ["postgres://db/sales?host=alpha", {}],
+         ["postgres://db:5432/sales?host=alpha&port=6000", {}],
+         ["postgresql://u:p@/sales?host=alpha", explicit],
+         // Query keys are case-sensitive: `HOST` is no host.
+         ["postgres://db/sales?HOST=alpha", {}],
+         // An empty parameter is no override.
+         ["postgres://db/sales?host=", {}],
+         ["postgres://db:7000/sales?port=", explicit],
+         // The path is decoded as a URI, not as a component.
+         ["postgres://db/sa%2Fles", {}],
+         ["postgres://db/sales?sslmode=no-verify", {}],
+      ] as const) {
+         const driver = pgTarget(connectionString, fields);
+         expect(
+            identityOf({
+               name: "pg",
+               type: "postgres",
+               postgresConnection: { connectionString, ...fields },
+            }),
+         ).toBe(
+            identityOf({
+               name: "pg",
+               type: "postgres",
+               postgresConnection: driver,
+            }),
+         );
+      }
+   });
+
+   it("reads no certificate file a TLS parameter names", () => {
+      const pg = (connectionString: string): ApiConnection => ({
+         name: "pg",
+         type: "postgres",
+         postgresConnection: { connectionString },
+      });
+      // node-postgres's parser opens it, and throws for a missing one.
+      expect(() =>
+         pgTarget("postgres://db/sales?sslrootcert=/missing.pem", {}),
+      ).toThrow();
+      expect(
+         identityOf(pg("postgres://db/sales?sslrootcert=/missing.pem")),
+      ).toBe(identityOf(pg("postgres://db/sales")));
+   });
+
+   it("identifies a string node-postgres reads as no network database by its driver's digest", () => {
+      const digest = `${DIGEST_IDENTITY_PREFIX}${DRIVER_DIGEST}`;
+      for (const connectionString of [
+         // A socket: its path is the host's.
+         "/var/run/pg sales",
+         "socket:///var/run/pg?db=x",
+         // Keyword/value, which node-postgres reads as a relative URL.
+         "host=alpha dbname=sales",
+         // No database: node-postgres takes the user's name.
+         "postgres://alpha",
+         "postgres://[::1",
+      ]) {
+         expect(
+            identityOf({
+               name: "pg",
+               type: "postgres",
+               postgresConnection: { connectionString, host: "h" },
+            }),
+         ).toBe(digest);
+      }
+      expect(pgTarget("/var/run/pg sales", {}).host).toBe("/var/run/pg");
+      expect(pgTarget("socket:///var/run/pg?db=x", {})).toEqual({
+         host: "/var/run/pg",
+         port: 5432,
+         databaseName: "x",
+      });
+      expect(pgTarget("host=alpha dbname=sales", {}).host).toBe("base");
+   });
+
+   it("keeps a URI's hostaddr and dbname, which node-postgres does not target, as parameters", () => {
+      const pg = (connectionString: string): ApiConnection => ({
+         name: "pg",
+         type: "postgres",
+         postgresConnection: { connectionString },
+      });
+      for (const query of ["hostaddr=10.0.0.1", "dbname=d"]) {
+         const uri = `postgres://db/sales?${query}`;
+         // The driver still connects to the authority and the path.
+         expect(pgTarget(uri, {})).toEqual(pgTarget("postgres://db/sales", {}));
+         // An edit to it still moves the identity.
+         expect(identityOf(pg(uri))).not.toBe(
+            identityOf(pg("postgres://db/sales")),
+         );
+         expect(identityOf(pg(uri))).not.toBe(identityOf(pg(`${uri}0`)));
+      }
+   });
+
+   it("reads an attached database's string as libpq does", () => {
+      const attached = (postgresConnection: Record<string, unknown>) =>
+         identityOf({
+            name: "dd",
+            type: "duckdb",
+            duckdbConnection: {
+               attachedDatabases: [
+                  { name: "w", type: "postgres", postgresConnection },
+               ],
+            },
+         } as ApiConnection);
+      expect(
+         attached({
+            connectionString: "host=alpha dbname=sales",
+            host: "db",
+            port: 5433,
+         }),
+      ).toBe(attached({ host: "alpha", port: 5433, databaseName: "sales" }));
+      expect(
+         attached({
+            connectionString: "postgres://db/sales?hostaddr=10.0.0.1",
+         }),
+      ).toBe(attached({ host: "10.0.0.1", databaseName: "sales" }));
+   });
+
+   it("drops an escaped secret option whole", () => {
+      const pg = (options: string): ApiConnection => ({
+         name: "pg",
+         type: "postgres",
+         postgresConnection: {
+            connectionString: `postgres://db/sales?options=${encodeURIComponent(options)}`,
+         },
+      });
+      const identity = identityOf(pg(`-c app.secret=first\\ ${SECRET}`));
+      expect(identity).not.toContain(SECRET);
+      expect(identity).toBe(identityOf(pg("-c app.secret=rotated")));
+      expect(identityOf(pg("-c search_path=a\\ b"))).toContain("a\\\\ b");
    });
 
    it("does not hash an unknown key, and logs it once", () => {

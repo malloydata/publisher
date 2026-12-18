@@ -34,6 +34,12 @@ class Precedence(unittest.TestCase):
             "set.json": json.dumps({"targetPackage": "from-set"})}))
         self.assertEqual(cfg.get("model", "package"), "from-file")
 
+    def test_the_documented_optimize_serve_is_a_key(self):
+        # keep-rule.md documents `[optimize] serve`; record.py reads it. Once
+        # every command failed on the section with ConfigError.
+        cfg = config.load(make_set({"eval.toml": '[optimize]\nserve = "./serve {side}"\n'}))
+        self.assertEqual(cfg.get("optimize", "serve"), "./serve {side}")
+
     def test_set_json_supplies_the_package_when_the_file_does_not(self):
         cfg = config.load(make_set({"set.json": json.dumps({"targetPackage": "p"})}))
         self.assertEqual(cfg.get("model", "package"), "p")

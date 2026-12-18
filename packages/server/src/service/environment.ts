@@ -4968,6 +4968,15 @@ export class Environment {
             reclaimOwedBy: async (packageName, versionId) => {
                await this.owedReclaimHook?.(packageName, versionId);
             },
+            // A delete of the package's last version removes the package,
+            // so it stops the package's builds and reclaims their tables
+            // first, as deletePackage does.
+            stopPackageRuns: (packageName) =>
+               this.abortPackageRuns(packageName, true),
+            reclaimRemovedPackage: async (packageName) => {
+               locks.detach(() => this.abortPackageRuns(packageName, false));
+               await this.packageReclaimHook?.(packageName);
+            },
             get purgeWithPackageRow() {
                const purge = rowHooks().purgeWithPackageRow;
                return purge
@@ -5147,9 +5156,9 @@ export class Environment {
    public recheckVersion(
       packageName: string,
       versionId: string,
-      trigger: "route" | "query" | "handles" | "timer",
+      trigger: "route" | "query" | "handles" | "timer" | "sweep",
       /**
-       * The copy a timed re-check was scheduled for: if it is no longer the
+       * The copy a timed re-check (`timer` or `sweep`) was scheduled for: if it is no longer the
        * one served once the locks are held, the re-check loads nothing and
        * rejects with {@link StaleRecheckError}.
        */
@@ -5189,7 +5198,7 @@ export class Environment {
    private async recheckVersionOnce(
       packageName: string,
       versionId: string,
-      trigger: "route" | "query" | "handles" | "timer",
+      trigger: "route" | "query" | "handles" | "timer" | "sweep",
       scheduledFor?: Package,
    ): Promise<Package> {
       const versions = this.versionService;
@@ -5464,8 +5473,15 @@ export class Environment {
       this.reconcileRefusedRecheck(pkg.getPackageName(), pkg);
    }
 
-   /** The timed re-checks running now: at most {@link REFUSED_RECHECK_CONCURRENCY}. */
+   /** The timed re-checks running now, the sweep's included: at most {@link REFUSED_RECHECK_CONCURRENCY}. */
    private timedRechecksRunning = 0;
+   /**
+    * The opt-in sweep's interval (`inputs.recheckSweepSeconds`), in ms: every
+    * loaded version holding no refusal the timer follows is re-checked this
+    * often, by the timed re-check's path ({@link scheduleRefusedRecheck}).
+    * 0 is off.
+    */
+   private recheckSweepMs = settings.get("inputs.recheckSweepSeconds") * 1000;
    /** The first re-check's delay, doubled each time one finds the table still refused. */
    private refusedRecheckBaseMs = REFUSED_RECHECK_BASE_MS;
    /** The most a re-check of refused tables waits. */
@@ -5477,7 +5493,9 @@ export class Environment {
     * heals with no host action once the table is back, or while it loaded
     * unchecked because the contract store could not be read. Backed off: each
     * re-check that finds it still refused doubles the wait, up to
-    * {@link REFUSED_RECHECK_MAX_MS}. A copy with no such refusal stops it.
+    * {@link REFUSED_RECHECK_MAX_MS}. A copy with no such refusal stops it,
+    * unless the opt-in sweep is on ({@link recheckSweepMs}): then it is
+    * re-checked every sweep interval, so drift no query hit is found.
     */
    private scheduleRefusedRecheck(
       packageName: string,
@@ -5491,22 +5509,34 @@ export class Environment {
       if (prior) clearTimeout(prior.timer);
       const carried = slot.inputs.refusedCarried;
       slot.inputs.refusedCarried = undefined;
+      const refused = this.needsTimedRecheck(loaded);
+      // The sweep re-checks a copy the refused-table timer does not follow.
+      const sweep = !refused && this.recheckSweepMs > 0;
       if (
          this.closed ||
          this.planRefreshes.isClosed() ||
-         !this.needsTimedRecheck(loaded)
+         (!refused && !sweep)
       ) {
          slot.inputs.refusedRecheck = undefined;
          this.settleSlots(packageName);
          return;
       }
-      const last = prior?.attempt ?? carried;
-      const attempt = last === undefined ? 0 : backOff ? last + 1 : last;
-      const delay = refusedRecheckDelay(
-         attempt,
-         this.refusedRecheckBaseMs,
-         this.refusedRecheckMaxMs,
-      );
+      // A sweep has no backoff; a refusal it finds starts the timer's at 0.
+      const last = prior?.sweep ? undefined : (prior?.attempt ?? carried);
+      const attempt = sweep
+         ? 0
+         : last === undefined
+           ? 0
+           : backOff
+             ? last + 1
+             : last;
+      const delay = sweep
+         ? refusedRecheckDelay(0, this.recheckSweepMs, this.recheckSweepMs)
+         : refusedRecheckDelay(
+              attempt,
+              this.refusedRecheckBaseMs,
+              this.refusedRecheckMaxMs,
+           );
       const copy = new WeakRef(loaded);
       const timer = setTimeout(() => {
          const served = copy.deref();
@@ -5523,19 +5553,27 @@ export class Environment {
             return;
          }
          // At most REFUSED_RECHECK_CONCURRENCY at once in the environment:
-         // one more waits its turn, at the same step of its backoff.
-         if (this.timedRechecksRunning >= REFUSED_RECHECK_CONCURRENCY) {
+         // one more waits its turn, at the same step of its backoff. A sweep
+         // leaves one of them to a refused version's re-check, so a sweep
+         // over many healthy versions never holds a refusal's heal back.
+         const cap = sweep
+            ? REFUSED_RECHECK_CONCURRENCY - 1
+            : REFUSED_RECHECK_CONCURRENCY;
+         if (this.timedRechecksRunning >= cap) {
             this.scheduleRefusedRecheck(packageName, served, false);
             return;
          }
          // The copy the re-check loads schedules the next one as it serves;
          // a re-check that failed leaves this copy serving, tried again later.
-         this.stateSlot(packageName, versionId).inputs.refusedCarried = attempt;
+         if (!sweep) {
+            this.stateSlot(packageName, versionId).inputs.refusedCarried =
+               attempt;
+         }
          this.timedRechecksRunning++;
          const running = this.recheckVersion(
             packageName,
             versionId,
-            "timer",
+            sweep ? "sweep" : "timer",
             served,
          );
          void running.then(
@@ -5559,7 +5597,9 @@ export class Environment {
             // re-check reached it: nothing to re-check.
             if (error instanceof StaleRecheckError) return;
             logger.warn(
-               "A timed re-check of a version's refused inputs failed",
+               sweep
+                  ? "A sweep's re-check of a version's inputs failed"
+                  : "A timed re-check of a version's refused inputs failed",
                {
                   packageName,
                   versionId,
@@ -5575,14 +5615,14 @@ export class Environment {
          });
       }, delay);
       timer.unref?.();
-      slot.inputs.refusedRecheck = { copy, attempt, timer };
+      slot.inputs.refusedRecheck = { copy, attempt, timer, sweep };
    }
 
    /**
     * Start, keep or stop `loaded`'s timed re-check as its verdicts stand
     * now, while it is the copy served: one holding a missing table's refusal
     * keeps the timer it has, or gets one; one that holds none has its timer
-    * stopped.
+    * stopped, or, with the sweep on, keeps or gets the sweep's.
     */
    private reconcileRefusedRecheck(packageName: string, loaded: Package): void {
       const versionId = loaded.getVersionId();
@@ -5592,13 +5632,24 @@ export class Environment {
       }
       const entry = this.peekSlot(packageName, versionId)?.inputs
          .refusedRecheck;
-      if (!this.needsTimedRecheck(loaded)) {
-         this.stopRefusedRecheck(packageName, versionId, loaded);
+      const refused = this.needsTimedRecheck(loaded);
+      if (!refused) {
          const slot = this.peekSlot(packageName, versionId);
          if (slot) slot.inputs.refusedCarried = undefined;
+         if (this.recheckSweepMs <= 0) {
+            this.stopRefusedRecheck(packageName, versionId, loaded);
+            return;
+         }
+      }
+      // The timer it has, if it is this copy's and of the kind it needs: a
+      // refusal found or healed in place moves it between the two.
+      if (
+         entry &&
+         entry.copy.deref() === loaded &&
+         (entry.sweep ?? false) === !refused
+      ) {
          return;
       }
-      if (entry && entry.copy.deref() === loaded) return;
       this.scheduleRefusedRecheck(packageName, loaded);
    }
 
@@ -6010,6 +6061,14 @@ export class Environment {
       return n;
    }
 
+   /**
+    * The `detectedAt` `/status` last reported for each bound-manifest entry
+    * finding (`load-table-entry-missing`, `load-table-entry-declined`), by
+    * its id: a new copy finds it again, and its first time is kept. Holds
+    * only what the last read reported.
+    */
+   private bindEntryFoundAt = new Map<string, string>();
+
    /** `/status` `inputFindings` for this environment's loaded versions. */
    public inputFindingsForStatus(): {
       package: string;
@@ -6019,20 +6078,24 @@ export class Environment {
       // Read off the copies the cache holds: a version is reported only
       // while an accepted copy of it is served (a refused publish's copy
       // never enters the cache; an evicted or deleted one leaves it).
-      return (this.versionService?.cache.entries() ?? []).flatMap(
+      const since = new Map<string, string>();
+      const reported = (this.versionService?.cache.entries() ?? []).flatMap(
          ([packageName, versionId, loaded]) => {
-            const findings = loaded.getInputFindings();
+            const findings = loaded.getInputFindings().map((f) => {
+               if (!BIND_ENTRY_CODES.has(f.code)) return statusFinding(f);
+               // Held from the first read that found it, across the copies
+               // a re-check or a sweep loads, while every read finds it.
+               const at = this.bindEntryFoundAt.get(f.id) ?? f.detectedAt;
+               since.set(f.id, at);
+               return statusFinding({ ...f, detectedAt: at });
+            });
             return findings.length > 0
-               ? [
-                    {
-                       package: packageName,
-                       versionId,
-                       findings: findings.map(statusFinding),
-                    },
-                 ]
+               ? [{ package: packageName, versionId, findings }]
                : [];
          },
       );
+      this.bindEntryFoundAt = since;
+      return reported;
    }
 
    /**
@@ -9410,7 +9473,7 @@ export class Environment {
                step: "bind",
                hostOwned: true,
                error:
-                  `bound to a host manifest (${manifestLocation}) while the ` +
+                  `bound to a host manifest (${redactLocation(manifestLocation)}) while the ` +
                   `run built: its tables are served from that manifest, so ` +
                   `this run's tables are not served`,
             };
@@ -9750,7 +9813,13 @@ export class Environment {
             }
             // The entries are unchanged, but the bytes may not be (a new
             // builtAt, rewritten in place): the digest is the bytes'.
-            this.bindingCoordinator.markBound(pkg, manifestLocation, digest);
+            this.bindingCoordinator.markBound(
+               pkg,
+               manifestLocation,
+               digest,
+               undefined,
+               heldUnbound(fetchedManifest),
+            );
             this.rememberBoundManifest(pkg, {
                uri: manifestLocation,
                manifest: fetchedManifest,
@@ -9801,6 +9870,7 @@ export class Environment {
             manifestLocation,
             digest,
             bindKey,
+            heldUnbound(fetchedManifest),
          );
          const retryKey = transientKey("bind", packageName, pkg.getVersionId());
          this.changeBindRecord(pkg, () => {
@@ -9898,6 +9968,8 @@ export class Environment {
                pkg,
                manifestLocation,
                fetchedManifest.digest,
+               undefined,
+               heldUnbound(fetchedManifest),
             );
             this.rememberBoundManifest(pkg, {
                uri: manifestLocation,
@@ -12678,8 +12750,36 @@ const REFUSED_RECHECK_BASE_MS = 2 * 60_000;
 const REFUSED_RECHECK_MAX_MS = 30 * 60_000;
 /** Each timed re-check's delay is spread by up to this fraction either way. */
 const REFUSED_RECHECK_JITTER = 0.2;
-/** The most timed re-checks that reload versions at once, per environment. */
+/**
+ * The most timed re-checks that reload versions at once, per environment;
+ * the opt-in sweep's take at most one less, leaving one to a refusal's.
+ */
 const REFUSED_RECHECK_CONCURRENCY = 2;
+/** The finding codes of a stored table a host's bound manifest does not bind. */
+const BIND_ENTRY_CODES: ReadonlySet<string> = new Set([
+   "load-table-entry-missing",
+   "load-table-entry-declined",
+]);
+
+/**
+ * The entries `manifest` holds that its split left out of the database tier,
+ * by address, with why: no table name or one this server would not put in
+ * SQL (`no_table_name`, `unusable_name`), or a table in a storage destination
+ * that is not an extract's generation (`storage_destination`), which only an
+ * extract is served from. A planned stored table at one of them reports
+ * `load-table-entry-declined`, not missing.
+ */
+function heldUnbound(
+   manifest: FetchedManifest | undefined,
+): Map<string, string> {
+   const held = new Map<string, string>(
+      Object.entries(manifest?.skippedReasons ?? {}),
+   );
+   for (const [id, entry] of Object.entries(manifest?.extractEntries ?? {})) {
+      if (entry.extract === undefined) held.set(id, "storage_destination");
+   }
+   return held;
+}
 
 /**
  * The delay before the `attempt`th timed re-check of a version (0 the

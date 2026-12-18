@@ -31,24 +31,20 @@ const repo = execFileSync("git", ["rev-parse", "--show-toplevel"], {
 }).trim();
 const git = (...args: string[]) =>
    execFileSync("git", args, { cwd: repo, encoding: "utf8" });
-const range = `${base}...HEAD`;
-const changed = git("diff", "--name-only", range).split("\n").filter(Boolean);
-const bumpLines: Record<string, string[]> = {};
-for (const file of Object.keys(BUMP_SITES)) {
-   if (!changed.includes(file)) continue;
-   bumpLines[file] = git("diff", "-U0", range, "--", file)
-      .split("\n")
-      .filter((l) => /^[+-][^+-]/.test(l))
-      .map((l) => l.slice(1));
-}
+// The merge base, for the changed paths and the base text alike, so a bump
+// made on the base after the branch diverged is not read as this one's.
+const mergeBase = git("merge-base", base, "HEAD").trim();
+const changed = git("diff", "--name-only", mergeBase, "HEAD")
+   .split("\n")
+   .filter(Boolean);
 const changesets = changed
    .filter((f) => f.startsWith(".changeset/") && f.endsWith(".md"))
    .filter((f) => fs.existsSync(path.join(repo, f)))
    .map((f) => fs.readFileSync(path.join(repo, f), "utf8"));
-/** `file` on the base, empty when the base has none. */
+/** `file` at the merge base, empty when it has none. */
 const atBase = (file: string): string => {
    try {
-      return execFileSync("git", ["show", `${base}:${file}`], {
+      return execFileSync("git", ["show", `${mergeBase}:${file}`], {
          cwd: repo,
          encoding: "utf8",
          stdio: ["ignore", "pipe", "ignore"],
@@ -57,17 +53,23 @@ const atBase = (file: string): string => {
       return "";
    }
 };
+/** `file` on the pull request, empty when it has none. */
+const atHead = (file: string): string =>
+   fs.existsSync(path.join(repo, file))
+      ? fs.readFileSync(path.join(repo, file), "utf8")
+      : "";
+const bumpSites: Record<string, { base: string; head: string }> = {};
+for (const file of Object.keys(BUMP_SITES)) {
+   if (changed.includes(file)) {
+      bumpSites[file] = { base: atBase(file), head: atHead(file) };
+   }
+}
 const storedAddress = changed.includes(EPOCH_FILE)
-   ? {
-        base: atBase(EPOCH_FILE),
-        head: fs.existsSync(path.join(repo, EPOCH_FILE))
-           ? fs.readFileSync(path.join(repo, EPOCH_FILE), "utf8")
-           : "",
-     }
+   ? { base: atBase(EPOCH_FILE), head: atHead(EPOCH_FILE) }
    : undefined;
 const verdict = addressGoldenVerdict({
    changed,
-   bumpLines,
+   bumpSites,
    changesets,
    ...(storedAddress ? { storedAddress } : {}),
 });

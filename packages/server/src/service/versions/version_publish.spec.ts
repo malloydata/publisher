@@ -226,6 +226,18 @@ describe("VersionService.publish", () => {
       expect(result.version.sourceLocation).toBe(spelled);
    });
 
+   it("records an object-store location without its userinfo, its key whole as written, which a restore fetches again", async () => {
+      const result = await service().publish(
+         PKG,
+         copyFrom(source("v1", { version: "1.0.0" })),
+         {
+            sourceLocation: "gs://u:s3cr3t@bucket/my pkg?v=1#2",
+            promotion: "on-publish",
+         },
+      );
+      expect(result.version.sourceLocation).toBe("gs://bucket/my pkg?v=1#2");
+   });
+
    it("moves an unversioned tree aside for the first version, and drops it once committed", async () => {
       fs.mkdirSync(path.join(envPath, PKG));
       fs.writeFileSync(path.join(envPath, PKG, "publisher.json"), "{}");

@@ -47,17 +47,52 @@ describe("redactLocation reads a location as the URL parser does", () => {
       expect(redactLocation(`https:${SECRET}`)).not.toContain(SECRET);
    });
 
-   it("leaves a location that is not an http(s) URL as written", () => {
+   it("leaves a path, a drive path and a scp-style git address as written", () => {
       for (const location of [
-         "gs://bucket/pkg.zip",
-         "s3://bucket/pkg?x=1",
          "git@github.com:o/r.git",
          "/abs/path/pkg.zip",
+         "D:\\pkgs\\sales",
+         "examples/storefront",
          // A POSIX path may hold `://`; with no `@`, `?` or `#` it has no userinfo, query or fragment to cut.
          "/tmp/team://sales",
       ]) {
          expect(redactLocation(location)).toBe(location);
       }
+   });
+
+   it.each([
+      [`gs://bucket/pkg?X-Goog-Credential=${SECRET}`, "gs://bucket/pkg"],
+      [`gs://u:${SECRET}@bucket/pkg.zip#${SECRET}`, "gs://bucket/pkg.zip"],
+      [`s3://bucket/pkg?x=${SECRET}`, "s3://bucket/pkg"],
+      [`S3://${SECRET}@bucket/a b/pkg.zip`, "s3://bucket/a b/pkg.zip"],
+      [`ssh://git:${SECRET}@h.test/o/r.git`, "ssh://h.test/o/r.git"],
+      [`gs:///u:${SECRET}@bucket/pkg`, "gs:///bucket/pkg"],
+      [`md:db?motherduck_token=${SECRET}`, "md:db"],
+      [`wss://u:${SECRET}@h.test/x?${SECRET}#${SECRET}`, "wss://h.test/x"],
+      [`D:\\pkgs?${SECRET}`, "D:\\pkgs"],
+   ])(
+      "cuts any scheme's userinfo, query and fragment: %j -> %s",
+      (location, shown) => {
+         expect(redactLocation(location)).toBe(shown);
+      },
+   );
+
+   it("keeps a gs:// or s3:// key whole in the recorded form, dropping only its userinfo", () => {
+      const recorded = { recorded: true };
+      expect(redactLocation(`gs://u:${SECRET}@b/dir?x/p.zip`, recorded)).toBe(
+         "gs://b/dir?x/p.zip",
+      );
+      expect(redactLocation("S3://b/k#1", recorded)).toBe("s3://b/k#1");
+      // Any other scheme's query is still cut.
+      expect(redactLocation(`ssh://h.test/r?${SECRET}`, recorded)).toBe(
+         "ssh://h.test/r",
+      );
+   });
+
+   it("keeps an object key as written, percent-encoding nothing", () => {
+      expect(redactLocation("gs://b/données/my pkg/a@b.zip")).toBe(
+         "gs://b/données/my pkg/a@b.zip",
+      );
    });
 
    it("still cuts a path-shaped location that could hold a credential", () => {
@@ -69,20 +104,14 @@ describe("redactLocation reads a location as the URL parser does", () => {
       }
    });
 
-   it("names any scheme's URL the same way when told to", () => {
-      expect(
-         redactLocation(`ftp:///u:${SECRET}@h.test/f.csv?x#y`, {
-            anyScheme: true,
-         }),
-      ).toBe("ftp://h.test/f.csv");
-      expect(
-         redactLocation("abfss://container@acct.test/o.parquet?sig=x#v", {
-            anyScheme: true,
-         }),
-      ).toBe("abfss://acct.test/o.parquet");
-      expect(redactLocation("/abs/o.parquet?x", { anyScheme: true })).toBe(
-         "/abs/o.parquet?x",
+   it("names any scheme's URL the same way", () => {
+      expect(redactLocation(`ftp:///u:${SECRET}@h.test/f.csv?x#y`)).toBe(
+         "ftp://h.test/f.csv",
       );
+      expect(
+         redactLocation("abfss://container@acct.test/o.parquet?sig=x#v"),
+      ).toBe("abfss://acct.test/o.parquet");
+      expect(redactLocation("/abs/o.parquet?x")).toBe("/abs/o.parquet?x");
    });
 
    it("cuts only the userinfo when asked, keeping a query and a fragment", () => {
@@ -94,7 +123,7 @@ describe("redactLocation reads a location as the URL parser does", () => {
    });
 
    it("keeps the ref of a GitHub location only for the recorded form, and only for https and the exact host", () => {
-      const keep = { keepGitHubRef: true };
+      const keep = { recorded: true };
       expect(
          redactLocation("https:///u:S@github.com/o/r/tree/feat?x=1#1", keep),
       ).toBe("https://github.com/o/r/tree/feat#1");
@@ -145,7 +174,7 @@ describe("redactLocation reads a location as the URL parser does", () => {
          ],
       ] as const) {
          expect(redactLocation(location, { userinfoOnly: true })).toBe(kept);
-         expect(redactLocation(location, { keepGitHubRef: true })).toBe(kept);
+         expect(redactLocation(location, { recorded: true })).toBe(kept);
       }
       // userinfoOnly keeps a query and a fragment, the recorded form drops the query and keeps the ref.
       expect(
@@ -155,13 +184,13 @@ describe("redactLocation reads a location as the URL parser does", () => {
       ).toBe("https://github.com/o/r/tree/é?x=1#é");
       expect(
          redactLocation("https://t:p@github.com/o/r/tree/é?x=1#é", {
-            keepGitHubRef: true,
+            recorded: true,
          }),
       ).toBe("https://github.com/o/r/tree/é#é");
       // A `?` after a `#` is part of the fragment, as the parser reads it.
       expect(
          redactLocation("https://github.com/o/r/tree/f#1/p?x", {
-            keepGitHubRef: true,
+            recorded: true,
          }),
       ).toBe("https://github.com/o/r/tree/f#1/p?x");
    });
@@ -281,12 +310,9 @@ describe("redactLocation against the URL parser, over generated locations", () =
          const text = location
             .replace(/[\t\n\r]/g, "")
             .replace(/^[ \x01-\x1f]+/, ""); // eslint-disable-line no-control-regex
-         for (const options of [undefined, { anyScheme: true }] as const) {
-            const shown = redactLocation(location, options);
-            const inScope = options
-               ? /^[a-z][a-z0-9+.-]*:/i.test(text)
-               : /^https?:/i.test(text);
-            if (!inScope) {
+         {
+            const shown = redactLocation(location);
+            if (!/^[a-z][a-z0-9+.-]+:/i.test(text)) {
                expect(shown).toBe(location);
                continue;
             }
@@ -362,10 +388,7 @@ describe("redactLocation against the URL parser, over generated locations", () =
          } catch {
             parsed = undefined;
          }
-         for (const options of [
-            { userinfoOnly: true },
-            { keepGitHubRef: true },
-         ]) {
+         for (const options of [{ userinfoOnly: true }, { recorded: true }]) {
             const shown = redactLocation(location, options);
             const secrets = parsed
                ? [parsed.username, parsed.password].filter((x) => x !== "")

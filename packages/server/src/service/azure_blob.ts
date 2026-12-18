@@ -169,7 +169,7 @@ export async function azureBlobObjectStream(
    const { accountUrl, container, path } = parseAzureBlobLocation(location);
    if (!path || path.endsWith("/")) {
       throw new BadRequestError(
-         `Azure location "${location}" names a folder, not a blob.`,
+         `Azure location "${redactLocation(location)}" names a folder, not a blob.`,
       );
    }
    const response = await service(accountUrl)
@@ -177,7 +177,9 @@ export async function azureBlobObjectStream(
       .getBlobClient(path)
       .download(0, undefined, signal ? { abortSignal: signal } : {});
    if (!response.readableStreamBody) {
-      throw new Error(`Azure returned no content for ${location}`);
+      throw new Error(
+         `Azure returned no content for ${redactLocation(location)}`,
+      );
    }
    return response.readableStreamBody;
 }

@@ -33,6 +33,7 @@ import {
    isNotFoundRead,
 } from "../package_sources/https_fetch";
 import { logger } from "../../logger";
+import { redactLocation } from "../../redaction";
 import { assertTestSeam } from "../../test_seam";
 import {
    ContractFormatNewerError,
@@ -325,7 +326,7 @@ export async function readContractLocation(
    } catch (error) {
       if (error instanceof LocationTooLargeError) {
          throw new ContractLocationUnreadableError(
-            `The contract at ${location} is over the ${CONTRACT_MAX_BYTES}-byte limit.`,
+            `The contract at ${redactLocation(location)} is over the ${CONTRACT_MAX_BYTES}-byte limit.`,
          );
       }
       // A directory (refused at its open on Windows, at its stat elsewhere)
@@ -337,18 +338,18 @@ export async function readContractLocation(
          const directory =
             !(error instanceof LocationNotAFileError) || error.directory;
          throw new ContractLocationUnreadableError(
-            `No contract at ${location}: it is ${directory ? "a directory" : "not a regular file"}.`,
+            `No contract at ${redactLocation(location)}: it is ${directory ? "a directory" : "not a regular file"}.`,
          );
       }
       // Nothing at the location is the caller's to fix; anything else (a
       // timeout, the network, credentials) is the server's.
       if (isNotFoundRead(error)) {
          throw new ContractLocationUnreadableError(
-            `No contract at ${location}.`,
+            `No contract at ${redactLocation(location)}.`,
          );
       }
       throw new Error(
-         `Could not read the contract at ${location}: ${(error as Error).message}`,
+         `Could not read the contract at ${redactLocation(location)}: ${(error as Error).message}`,
          { cause: error },
       );
    }
@@ -359,7 +360,7 @@ export async function readContractLocation(
       );
    } catch {
       throw new ContractLocationUnreadableError(
-         `The contract at ${location} is unusable: it is not UTF-8 JSON`,
+         `The contract at ${redactLocation(location)} is unusable: it is not UTF-8 JSON`,
       );
    }
    try {
@@ -370,7 +371,7 @@ export async function readContractLocation(
       // never refused.
       if (error instanceof ContractFormatNewerError) {
          return {
-            undecodable: `The contract at ${location} is unusable: ${error.message}`,
+            undecodable: `The contract at ${redactLocation(location)} is unusable: ${error.message}`,
          };
       }
       // Anything else is no contract this server can use: JSON that is not
@@ -383,7 +384,7 @@ export async function readContractLocation(
             : "it is not a contract";
       throw Object.assign(
          new ContractLocationUnreadableError(
-            `The contract at ${location} is unusable: ${why}`,
+            `The contract at ${redactLocation(location)} is unusable: ${why}`,
          ),
          { cause: error },
       );

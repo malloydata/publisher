@@ -156,13 +156,14 @@ function keysUnder(bucket: string, prefix: string): string[] {
       .map((k) => k.slice(bucket.length + 1));
 }
 
-/** A GCS client over the fake bucket, shaped as the store calls it. */
+/** A GCS client over the fake bucket, shaped as the store calls it: each object is read as a stream. */
 const fakeGcs = {
    bucket: (bucket: string) => ({
       getFiles: async ({ prefix }: { prefix: string }) => [
          keysUnder(bucket, prefix).map((name) => ({
             name,
-            download: async () => [objects.get(`${bucket}/${name}`)!],
+            createReadStream: () =>
+               Readable.from([objects.get(`${bucket}/${name}`)!]),
          })),
       ],
    }),

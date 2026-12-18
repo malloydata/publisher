@@ -432,6 +432,15 @@ source: orders is duckdb.table('${read}') extend { measure: n is count() }
       expect(
          await port.packageFiles("duckdb", "['data/a.csv', 'data/b.csv']"),
       ).toEqual([{ path: "data/a.csv" }, { path: "data/b.csv" }]);
+      expect(await port.packageFiles("duckdb", "'data/it''s.csv'")).toEqual([
+         { path: "data/it's.csv" },
+      ]);
+      expect(
+         await port.packageFiles(
+            "duckdb",
+            `['data/it''s.csv', "data/""q"".csv"]`,
+         ),
+      ).toEqual([{ path: "data/it's.csv" }, { path: 'data/"q".csv' }]);
       expect(await port.packageFiles("duckdb", "../outside.csv")).toEqual([]);
       expect(await port.packageFiles("pg", "data/o.csv")).toEqual([]);
       expect(port.foldVersionId).toBeUndefined();

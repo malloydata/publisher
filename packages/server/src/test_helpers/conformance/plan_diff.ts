@@ -153,9 +153,13 @@ function compared(fact: keyof SnapshotSource, value: unknown): unknown {
  * candidate's address is its `textAddress` (until the flip puts it on the
  * wire), else, for a candidate whose plan names its `addressScheme`, its
  * `sourceEntityId`; its move from the base's is F1, and a candidate source
- * with neither is unexpected, with why it has none. An edge the candidate adds, to a source both plans hold,
- * is F2: the flip's release also gives an in-place input's source its edge
- * to the parent it reads. Every other fact (the compiler key, the build
+ * with neither is unexpected, with why it has none. A candidate that names
+ * its scheme and also carries a different text address is unexpected: its
+ * wire address is not the one the flip computes. An edge the candidate
+ * adds, to a source both plans hold that is the named input its query
+ * reads (`inputName`), is F2: the flip's release also gives an in-place
+ * input's source its edge to the parent it reads. Any other added edge is
+ * classed as without the flip. Every other fact (the compiler key, the build
  * SQL, the table name, the incremental declaration and fold, a lost edge)
  * must be byte-identical.
  */
@@ -593,6 +597,16 @@ function diffSource(
             class: "unexpected",
             detail: `has no text address on the candidate: ${c.textAddressMissing ?? "none recorded"}`,
          });
+      } else if (
+         c.addressScheme !== undefined &&
+         c.textAddress !== undefined &&
+         c.textAddress !== c.sourceEntityId
+      ) {
+         rows.push({
+            sourceID: id,
+            class: "unexpected",
+            detail: `its wire address ${short(c.sourceEntityId)} under ${c.addressScheme} is not its text address ${short(c.textAddress)}`,
+         });
       } else if (address !== b.sourceEntityId) {
          rows.push({
             sourceID: id,
@@ -665,6 +679,20 @@ function diffSource(
          continue;
       }
       const upstream = candidate.sources[edge];
+      // Across the flip, an edge to the named input its query reads.
+      if (
+         options.flip &&
+         edge !== id &&
+         c.inputName !== undefined &&
+         upstream?.name === c.inputName
+      ) {
+         rows.push({
+            sourceID: id,
+            class: "F2_parent_edge_added",
+            detail: `a new edge to ${edge}, the parent it reads`,
+         });
+         continue;
+      }
       rows.push(
          upstream?.sqlSelect && upstream.origin === "persist"
             ? {
@@ -678,17 +706,11 @@ function diffSource(
                    class: "E7_persist_over_materialize_planned",
                    detail: `a new edge to the ${upstream.origin} table ${edge}`,
                 }
-              : options.flip
-                ? {
-                     sourceID: id,
-                     class: "F2_parent_edge_added",
-                     detail: `a new edge to ${edge}, the parent it reads`,
-                  }
-                : {
-                     sourceID: id,
-                     class: "unexpected",
-                     detail: `a new edge to ${edge}`,
-                  },
+              : {
+                   sourceID: id,
+                   class: "unexpected",
+                   detail: `a new edge to ${edge}`,
+                },
       );
    }
 }

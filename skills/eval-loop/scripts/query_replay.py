@@ -903,7 +903,8 @@ def replay(a: argparse.Namespace, cfg: config.Config) -> int:
         raise SystemExit(unlike_baseline(a))
     # Before anything is timed: a stale package answers from an older model,
     # so its times and rows would be put down to the files on disk.
-    served_model = model_status(a.publisher, a.environment, a.package)
+    # A pinned version (--target-version) is judged by its own entry, not another version's.
+    served_model = model_status(a.publisher, a.environment, a.package, getattr(a, "target_version", None))
     ok, said, _ = pin_rules.ready(None, model=served_model, where=(a.publisher, a.environment, a.package),
                                   stale_override=STALE_OVERRIDE,
                                   allow_stale=getattr(a, "allow_stale", False))

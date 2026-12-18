@@ -166,7 +166,7 @@ export const DEPRECATIONS = [
                "each extract's build instruction that names it alone, at the run's create",
             warning: {
                code: "deprecated-extract-generation-alias",
-               text: "An extract's build instruction names its generation as extract.generation. Deprecated in 0.26.0, refusal (400) planned for 0.27.0: send BuildInstruction.generation",
+               text: "An extract's build instruction names its generation as extract.generation. Deprecated in 0.26.0, refusal (400) planned for 0.28.0: send BuildInstruction.generation",
             },
          },
          {
@@ -174,7 +174,7 @@ export const DEPRECATIONS = [
             countedAt: "each bound extract entry that names it alone, per bind",
             warning: {
                code: "deprecated-extract-generation-entry",
-               text: "A bound extract entry names its generation only as extract.generation. Deprecated in 0.26.0, refusal planned for 0.27.0: the host should send the entry's generation as top-level generation",
+               text: "A bound extract entry names its generation only as extract.generation. Deprecated in 0.26.0, refusal planned for 0.28.0: the host should send the entry's generation as top-level generation",
             },
          },
       ],
@@ -201,7 +201,7 @@ export const DEPRECATIONS = [
             countedAt: "each such build instruction, at the run's create",
             warning: {
                code: "deprecated-build-instruction-destination",
-               text: "A build instruction names a destination for a stored table of a managed connection, which is ignored: the table is built in the connection. Deprecated in 0.26.0, refusal (400) planned for 0.27.0: omit destination for a stored table",
+               text: "A build instruction names a destination for a stored table of a managed connection, which is ignored: the table is built in the connection. Deprecated in 0.26.0, refusal (400) planned for 0.28.0: omit destination for a stored table",
             },
          },
       ],

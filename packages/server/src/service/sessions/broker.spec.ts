@@ -402,6 +402,46 @@ describe("SessionBroker", () => {
       m.close();
    });
 
+   it("leaves a cancelled statement's session open for a round trip, so the statement can answer the cancel", async () => {
+      const f = fakeDriver();
+      const m = member(
+         new SessionBroker(limits(), undefined, undefined, { roundTripMs: 40 }),
+         f.driver,
+      );
+      const controller = new AbortController();
+      const lease = await withSessionScope({ signal: controller.signal }, () =>
+         m.acquire("query", "q"),
+      );
+      controller.abort();
+      await tick();
+      // The cancel is sent; the statement's error is still on its way.
+      expect(f.cancelled).toEqual([lease.session.id]);
+      expect(lease.session.closed).toBe(false);
+      // It answers, and gives its session back: destroyed then, never reused.
+      lease.release(true);
+      expect(lease.session.closed).toBe(true);
+      m.close();
+   });
+
+   it("closes a cancelled statement's session when the statement does not answer within a round trip", async () => {
+      const f = fakeDriver();
+      const m = member(
+         new SessionBroker(limits(), undefined, undefined, { roundTripMs: 20 }),
+         f.driver,
+      );
+      const controller = new AbortController();
+      const lease = await withSessionScope({ signal: controller.signal }, () =>
+         m.acquire("query", "q"),
+      );
+      controller.abort();
+      await tick();
+      expect(lease.session.closed).toBe(false);
+      await new Promise((r) => setTimeout(r, 60));
+      expect(lease.session.closed).toBe(true);
+      lease.release();
+      m.close();
+   });
+
    it("marks its query's cancel record when it cancels a statement on abort", async () => {
       const f = fakeDriver();
       const m = member(new SessionBroker(limits()), f.driver);

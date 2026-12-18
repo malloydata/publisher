@@ -145,8 +145,11 @@ one a start needs.
 `TableClaims.withTableLock`, `withOwnedNameLock` and
 `withOwnedNameLockOrRefuse` refuse, under test, to be taken while an
 owned-name lock is held, and log an error otherwise
-(`assertNoOwnedNameHeld`); the package and version locks live outside
-`run/` and are not checked.
+(`assertNoOwnedNameHeld`). Every one of these locks, the package and version
+locks included, is also a ranked lock of `service/locks` (`ranks.ts`), and
+under test the held set (`held.ts`) refuses any acquire whose rank is not
+above every rank its context holds; only `service/locks` may import a mutex
+(lint rule R19).
 
 The rename, superseded-generation and swept-run reclaims and a caller's
 drop drop under every lock they hold, the table lock (3) included, or the

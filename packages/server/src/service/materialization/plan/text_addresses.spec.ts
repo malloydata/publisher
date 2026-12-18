@@ -62,6 +62,27 @@ describe("textAddressesOf", () => {
       expect(out[ID]).toMatch(/^[0-9a-f]{64}$/);
    });
 
+   it("gives no address to a table whose .sql() read's output was not recorded", () => {
+      const reads: Record<string, AddressReads> = {
+         [ID]: {
+            reads: [
+               {
+                  connectionName: "duckdb",
+                  kind: "sql",
+                  handle: "sql:q",
+                  columns: "all",
+               },
+            ],
+            sqlOutputs: {},
+         },
+      };
+      expect(
+         textAddressesOf({ tables: TABLES, addressReads: reads }, INPUTS)[ID],
+      ).toEqual({
+         untextable: "the output of its read sql:q was not recorded",
+      });
+   });
+
    it("gives no address to a table whose reads were not recorded", () => {
       expect(textAddressesOf({ tables: TABLES }, INPUTS)[ID]).toEqual({
          untextable: "what its build reads was not read",

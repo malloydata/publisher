@@ -2624,8 +2624,9 @@ describe("a schema-for-tables request, read on the main thread one table at a ti
             ? { error: REFUSED_AT_ONCE }
             : { schema: { name: table } };
       });
-      // A refusal at once is read again, not taken as busy on the spot.
-      expect(reads).toEqual([["t0"], ["t1"], ["t2"], ["t3"], ["t1"], ["t3"]]);
+      // A refusal at once is read again, not taken as busy on the spot; the
+      // pass stops at it, and the retry reads on from it.
+      expect(reads).toEqual([["t0"], ["t1"], ["t1"], ["t2"], ["t3"], ["t3"]]);
       expect(job.refusal).toBeUndefined();
       expect(reply.errors).toEqual({});
       expect(Object.keys(reply.schemas ?? {}).sort()).toEqual([
@@ -2634,6 +2635,22 @@ describe("a schema-for-tables request, read on the main thread one table at a ti
          "t2",
          "t3",
       ]);
+   });
+
+   it("reads only the first table of a database that refuses every read at once, four times, then calls it busy", async () => {
+      const { reply, reads, job } = await ask(() => ({
+         error: REFUSED_AT_ONCE,
+      }));
+      // Not every table four times over: the database had no session for
+      // the first, so none for the rest.
+      expect(reads).toEqual([["t0"], ["t0"], ["t0"], ["t0"]]);
+      expect(job.refusal).toBeInstanceOf(DatabaseBusyError);
+      expect(reply.errors).toEqual({
+         t0: REFUSED_AT_ONCE,
+         t1: REFUSED_AT_ONCE,
+         t2: REFUSED_AT_ONCE,
+         t3: REFUSED_AT_ONCE,
+      });
    });
 
    it("stops reading once its job has ended", async () => {

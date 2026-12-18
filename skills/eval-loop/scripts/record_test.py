@@ -405,6 +405,16 @@ def fake_result(rules: dict, final: bool, extra: dict | None = None) -> dict:
     return {"result": result, "reason": reason}
 
 
+def owe(out, set_dir, st, c: dict, side: str, what: str = "") -> dict:
+    """Owe candidate c's `side` (record.model_of) as R does when a serve fails (record.owe_model): in the
+    state and as a serve_owed row. Returns the debt."""
+    a = argparse.Namespace(out=out, set_dir=set_dir)
+    with contextlib.redirect_stderr(io.StringIO()):
+        record.owe_model(a, st, *record.model_of(st, c, side),
+                         what or f"the model the run goes on from after {c['id']} was decided")
+    return st["owed"]
+
+
 def no_temp_names(text: str) -> str:
     """`text` with each temp folder's random name taken out (`tmpq9an_gwe` becomes `<tmp>`). A test that
     says a short id such as "q9" is nowhere in what a command printed checks this: the output holds the
@@ -1771,6 +1781,61 @@ class ModelChangeTest(ModelRepoBase):
         # Nothing is left open, and a run with no open change ends as before.
         self.assertIsNone(record.State.load(self.out).open_candidate())
 
+    def test_an_edit_that_could_not_be_put_back_leaves_the_run_open_and_r_end_finishes_it(self):
+        """R end recorded the open change undecided, closed the step, and only then put its edit back, so a
+        put-back that failed left the edit served under a record that said the run had ended. Now it puts the
+        edit back first: when that fails, nothing is recorded and the step stays open, and R end again puts
+        it back before it records."""
+        self.candidate()
+        model = self.repo / "model" / "m.malloy"
+        before = model.read_text()
+        model.write_text("source: s is t\n")
+        self.R("measure")
+        wf = self.state()["workflow"]
+        with mock.patch.object(record, "reload_target", lambda *_: "the watching server still serves the load "
+                                                                    "it had before"):
+            msg = self.refused("end", "--status", "stopped", "--reason", "budget")
+        self.assertIn(f"{wf}_c1's edit could not be put back (the line above says why), so the run is not ended", msg)
+        self.assertIn("not served: the watching server still serves the load it had before", self.err)
+        self.assertIsNotNone(self.state().get("step"))
+        self.assertEqual(self.state()["candidates"]["1"]["last"], "open")
+        self.assertFalse([r for r in self.rows("opt_decision__") if r["candidate_id"] == f"{wf}_c1"])
+        # Once the server takes it up, R end puts the edit back (again: the files already hold the base) and
+        # records the change.
+        seen = []
+        with mock.patch.object(record, "reload_target", lambda *a_: seen.append(a_[2]) or None):
+            self.assertEqual(self.R("end", "--status", "stopped", "--reason", "budget")[0], 0)
+        self.assertTrue(seen, "the put-back is tried again though the files already hold the base")
+        self.assertEqual(model.read_text(), before)
+        self.assertEqual(self.state()["candidates"]["1"]["last"], "undecided")
+        self.assertNotIn("put_back_pending", self.state()["candidates"]["1"])
+        self.assertIsNone(self.state().get("step"))
+
+    def test_a_serve_that_wrote_the_files_and_was_not_taken_up_leaves_no_side_said_served(self):
+        """R served a change's base, then tried to serve its edit: the files were written, and the server was
+        not seen to take them up, so the serve failed. R still held the base as the side served, so R end
+        took the edit as put back already: it wrote nothing, said the model before the edit was served, and
+        left the edit in the files. A failed serve now leaves no side said served."""
+        self.candidate()
+        model = self.repo / "model" / "m.malloy"
+        before = model.read_text()
+        model.write_text("source: s is t\n")
+        self.R("measure")
+        a = argparse.Namespace(out=self.out, set_dir=self.set, env_file=None)
+        st = record.State.load(self.out)
+        c = st.cands()["1"]
+        record.record_tree(a, st, c)   # the edit, as R measure served it
+        self.assertTrue(record.serve_model(a, st, c, "baseline"))
+        self.assertEqual(model.read_text(), before)
+        with mock.patch.object(record, "reload_target", lambda *_: "the watching server still serves the load "
+                                                                    "it had before"):
+            self.assertFalse(record.serve_model(a, st, c, "candidate"))
+        self.assertEqual(model.read_text(), "source: s is t\n", "the files were written before the check failed")
+        self.assertEqual(self.state()["candidates"]["1"]["serving"], "unknown")
+        self.R("end", "--status", "stopped", "--reason", "budget")
+        self.assertEqual(model.read_text(), before, "R end puts the edit back")
+        self.assertEqual(self.state()["candidates"]["1"]["last"], "undecided")
+
     def test_files_changed_after_the_edit_was_measured_are_left_when_the_run_ends(self):
         """R served the edit it recorded, and somebody changed the model's files after that. The run ends
         with the change still open. R put "its edit" back because it had last served it, and wrote the
@@ -1798,6 +1863,261 @@ class ModelChangeTest(ModelRepoBase):
         (row,) = self.rows("opt_model_edit__")
         self.assertIn("\n--- a comment\n", row["diff"])
         self.assertNotIn("written after the check", row["diff"])
+
+    def test_a_put_back_that_stopped_part_way_keeps_the_run_open_until_the_files_are_put_back(self):
+        """R end's put-back wrote one file and failed on the next. Run again, the files held neither the edit nor
+        the model before it, so R end left them, recorded the change undecided and closed the step while
+        nobody had put the edit back. Now it refuses, says how to put the model back, and records nothing."""
+        self.candidate()
+        model = self.repo / "model" / "m.malloy"
+        before = model.read_text()
+        model.write_text("source: s is t\n")
+        self.R("measure")
+        wf = self.state()["workflow"]
+
+        def half(a, tree):
+            model.write_text("half written\n")
+            raise OSError("disk full")
+        with mock.patch.object(record, "write_tree", half):
+            self.refused("end", "--status", "stopped", "--reason", "budget")
+        msg = self.refused("end", "--status", "stopped", "--reason", "budget")
+        self.assertIn(f"{wf}_c1's edit was being put back, and the model's files now hold neither its edit nor a "
+                      f"model this run recorded", msg)
+        self.assertIn("restore --source=", msg)
+        self.assertEqual(model.read_text(), "half written\n", "R does not write over them")
+        self.assertIsNotNone(self.state().get("step"))
+        self.assertEqual(self.state()["candidates"]["1"]["last"], "open")
+        self.assertFalse([r for r in self.rows("opt_decision__") if r["candidate_id"] == f"{wf}_c1"])
+        # Put back by hand: R end serves that model and records the change.
+        model.write_text(before)
+        self.assertEqual(self.R("end", "--status", "stopped", "--reason", "budget")[0], 0)
+        self.assertEqual(self.state()["candidates"]["1"]["last"], "undecided")
+        self.assertIsNone(self.state().get("step"))
+
+    def test_a_model_a_decision_owes_is_served_before_the_next_candidate_opens(self):
+        """A decision could not serve the model the run goes on from. R candidate opened the next candidate on
+        whatever the files held, and the next measurement then wrote that model over the new edit. Now R
+        candidate serves it first, and refuses when the files hold an edit made since."""
+        self.candidate()
+        model = self.repo / "model" / "m.malloy"
+        model.write_text("source: s is t\n")
+        self.decide()
+        st = record.State.load(self.out)
+        record.record_tree(argparse.Namespace(out=self.out, set_dir=self.set), st, st.cands()["1"])
+        owe(self.out, self.set, st, st.cands()["1"], "candidate")
+        with mock.patch.object(record, "reload_target", lambda *_: "the watching server still serves the load "
+                                                                    "it had before"):
+            msg = self.refused("candidate", "--targets", "q2", "--title", "u")
+        self.assertIn("was decided is not served (the line above says why)", msg)
+        self.assertEqual(len(self.state()["candidates"]), 1)
+        # An edit made before the next candidate opens is not written over.
+        model.write_text("source: s is the next edit\n")
+        msg = self.refused("candidate", "--targets", "q2", "--title", "u")
+        self.assertIn("the model's files have changed since", msg)
+        self.assertEqual(model.read_text(), "source: s is the next edit\n")
+        self.assertIn("owed", self.state())
+        model.write_text("source: s is t\n")
+        self.assertEqual(self.R("candidate", "--targets", "q2", "--title", "u")[0], 0)
+        self.assertNotIn("owed", self.state())
+        self.assertEqual(len(self.state()["candidates"]), 2)
+
+    def test_a_resume_from_rows_owes_what_the_state_owed(self):
+        """A decision could not serve the model the run goes on from, and the run was resumed from its rows,
+        with no state.json. The debt lived only in the state, so the resume dropped it and the next candidate
+        opened on whatever the files held. It is now stored as rows, and a resume owes it again."""
+        self.candidate()
+        model = self.repo / "model" / "m.malloy"
+        model.write_text("source: s is t\n")
+        failing = mock.patch.object(record, "reload_target", lambda *_: "the watching server still serves the "
+                                                                         "load it had before")
+        self.R("measure"), self.R("measure"), self.R("check")
+        st = record.State.load(self.out)
+        st.cands()["1"]["served_by_r"] = True  # R served its edit, so R serves the model after it
+        st.save()
+        with failing:
+            self.R("decide")
+        owed = self.state()["owed"]
+        (row,) = [e for e in self.rows("opt_candidate_event__") if e["event"] == "serve_owed"]
+        self.assertEqual((row["candidate_id"], row["side"], row["tree"], row["files"], row["reason"]),
+                         (owed["id"], owed["side"], owed["tree"], owed["files"], owed["debt"]))
+        self.resume()
+        self.assertEqual({k: v for k, v in self.state()["owed"].items() if k != "what"},
+                         {k: v for k, v in owed.items() if k != "what"})
+        with failing:
+            msg = self.refused("candidate", "--targets", "q2", "--title", "u")
+        self.assertIn("is not served (the line above says why)", msg)
+        self.assertEqual(len(self.state()["candidates"]), 1)
+        # Served: the debt is paid in the rows too, so a resume after it owes nothing.
+        self.assertEqual(self.R("candidate", "--targets", "q2", "--title", "u")[0], 0)
+        self.assertNotIn("owed", self.state())
+        self.assertTrue([e for e in self.rows("opt_candidate_event__") if e["event"] == "owed_served"])
+        self.resume()
+        self.assertNotIn("owed", self.state())
+
+    def test_a_reopen_while_a_serve_is_owed_serves_it_first_and_never_over_the_candidates_reruns(self):
+        """R dropped c1 and could not serve its base after it, so R owed it. R candidate --reopen c1 did not
+        serve it. Its reruns then served c1's edit, and the guard before each measurement paid the debt by
+        writing the base over it: the rerun read as the candidate's measured the base. Now the reopen serves
+        the owed model first, or refuses, and nothing serves it during the reruns."""
+        self.candidate()
+        model = self.repo / "model" / "m.malloy"
+        before, edit = model.read_text(), "source: s is t\n"
+        model.write_text(edit)
+        self.R("measure"), self.R("measure"), self.R("check")
+        st = record.State.load(self.out)
+        # R served its edit (and recorded it), so R serves the model after it.
+        st.cands()["1"]["served_by_r"] = True
+        with contextlib.redirect_stdout(io.StringIO()):
+            record.record_tree(argparse.Namespace(out=self.out, set_dir=self.set), st, st.cands()["1"])
+        failing = mock.patch.object(record, "reload_target", lambda *_: "the watching server still serves the "
+                                                                         "load it had before")
+        self.fake.accept_rc, self.fake.rule_version = 1, 1
+        with failing:
+            self.R("decide")
+        self.fake.rule_version = None
+        c1 = self.state()["candidates"]["1"]
+        self.assertEqual((c1["last"], self.state()["owed"]["side"]), ("dropped", "baseline"))
+        why = "the keep rule changed since it was decided, so decide it again"
+        with failing:
+            msg = self.refused("candidate", "--reopen", c1["id"], "--why", why)
+        self.assertIn("is not served (the line above says why)", msg)
+        self.assertEqual(self.state()["candidates"]["1"]["last"], "dropped", "not reopened while the debt stands")
+        self.assertEqual(self.R("candidate", "--reopen", c1["id"], "--why", why)[0], 0)
+        self.assertNotIn("owed", self.state())
+        self.assertEqual(model.read_text(), before, "the owed model, the base, is served")
+        # The reruns serve each side; each is measured on the model its role names.
+        measured = []
+        rerun = record.measure_rerun
+
+        def spy(a, st, extra):
+            measured.append((record.next_rerun(st.open_candidate()[1])[0], model.read_text()))
+            return rerun(a, st, extra)
+        self.fake.accept_rc = 4
+        with mock.patch.object(record, "measure_rerun", spy):
+            self.R("decide")
+        self.assertTrue([m for m in measured if m[0] == "candidate"])
+        for side, text in measured:
+            self.assertEqual(text, edit if side == "candidate" else before, side)
+
+    def test_a_model_a_decision_owes_is_served_before_the_run_ends(self):
+        """A decision could not serve the model the run goes on from, and the next step was R end, not another
+        measurement. R end ended the run with the model owed never served: the files or the server could still
+        hold the edit the decision undid. Now R end serves it first, and refuses, ending nothing, until it can."""
+        self.candidate()
+        model = self.repo / "model" / "m.malloy"
+        model.write_text("source: s is t\n")
+        self.decide()
+        st = record.State.load(self.out)
+        record.record_tree(argparse.Namespace(out=self.out, set_dir=self.set), st, st.cands()["1"])
+        owe(self.out, self.set, st, st.cands()["1"], "candidate")
+        with mock.patch.object(record, "reload_target", lambda *_: "the watching server still serves the load "
+                                                                    "it had before"):
+            msg = self.refused("end", "--status", "done")
+        self.assertIn("was decided is not served (the line above says why)", msg)
+        self.assertIn("then R end again", msg)
+        self.assertIsNotNone(self.state().get("step"))
+        self.assertIn("owed", self.state())
+        seen = []
+        with mock.patch.object(record, "reload_target", lambda *a_: seen.append(a_[2]) or None):
+            self.assertEqual(self.R("end", "--status", "done")[0], 0)
+        self.assertTrue(seen, "the owed model is served before the run ends")
+        self.assertNotIn("owed", self.state())
+        self.assertIsNone(self.state().get("step"))
+
+    def test_kept_edits_not_served_again_are_served_before_the_run_ends(self):
+        """A reworded question's base answers could not serve the kept edits again, and R end was next. R end
+        ended the run on the model before the kept edits. Now it serves them first, or refuses."""
+        self.candidate()
+        model = self.repo / "model" / "m.malloy"
+        before = model.read_text()
+        model.write_text("source: s is t\n")
+        self.decide()
+        st = record.State.load(self.out)
+        c = st.cands()["1"]
+        self.assertEqual(c["last"], "kept")
+        record.record_tree(argparse.Namespace(out=self.out, set_dir=self.set), st, c)
+        # As reanswer_base leaves it: the files hold the model before the kept edits, which R could not serve again.
+        model.write_text(before)
+        owe(self.out, self.set, st, c, "candidate", f"the model with the kept edits ({c['id']})")
+        with mock.patch.object(record, "reload_target", lambda *_: "the watching server still serves the load "
+                                                                    "it had before"):
+            msg = self.refused("end", "--status", "done")
+        self.assertIn(f"the model with the kept edits ({c['id']}) is not served (the line above says why), so the "
+                      f"run would end on another model", msg)
+        self.assertIn("then R end again", msg)
+        self.assertIsNotNone(self.state().get("step"))
+        self.assertEqual(self.R("end", "--status", "done")[0], 0)
+        self.assertEqual(model.read_text(), "source: s is t\n", "the kept edits are served again")
+        self.assertNotIn("owed", self.state())
+        self.assertIsNone(self.state().get("step"))
+
+    def test_a_reworded_question_is_refused_while_a_candidate_is_open(self):
+        """The conductor wrote the open candidate's edit, and R never served it. A reworded question's base
+        runs were answered again on that edit and stored as the base's; with a kept edit, R wrote the base
+        over the open edit and lost it from the files. Now R repair --question refuses while a candidate is
+        open, and answers and writes nothing."""
+        self.candidate()
+        model = self.repo / "model" / "m.malloy"
+        model.write_text("source: s is the open edit\n")  # the conductor's edit; R never served it
+        self.R("measure")
+        before = (self.set / "cases.jsonl").read_text()
+        runs = len([c for c in self.fake.calls if c[:2] == ["EVAL", "run"]])
+        msg = self.refused("repair", "--qid", "q1", "--question", "How many, reworded clearly?",
+                           "--reason", "the wording was ambiguous about which rows count", "--needs-unchanged")
+        self.assertIn("is open, and a reworded question is answered again on the base", msg)
+        self.assertIn("R decide or R reject it", msg)
+        self.assertEqual(len([c for c in self.fake.calls if c[:2] == ["EVAL", "run"]]), runs, "nothing answered")
+        self.assertEqual(model.read_text(), "source: s is the open edit\n")
+        self.assertEqual((self.set / "cases.jsonl").read_text(), before)
+
+    def test_a_debt_an_older_loop_kept_is_refused_not_dropped(self):
+        """A run in progress across the upgrade could hold a debt under the older loop's keys (kept_unserved, or
+        serve_owed in its old shape). This loop does not read them, so the next measurement ran on the model
+        before the kept edits. Now every command that serves or measures refuses until it is cleared."""
+        self.candidate()
+        st = record.State.load(self.out)
+        cid = st.cands()["1"]["id"]
+        st["kept_unserved"] = cid
+        st.save()
+        runs = len([c for c in self.fake.calls if c[:2] == ["EVAL", "run"]])
+        msg = self.refused("measure")
+        self.assertIn("written by an older loop and owes a serve (kept_unserved", msg)
+        self.assertIn(f"serve the kept edits of {cid} by hand and remove the kept_unserved key", msg)
+        self.assertIn("written by an older loop", self.refused("end", "--status", "done"))
+        self.assertEqual(len([c for c in self.fake.calls if c[:2] == ["EVAL", "run"]]), runs, "nothing measured")
+        st = record.State.load(self.out)
+        st.pop("kept_unserved")
+        st["serve_owed"] = {"id": cid, "when": "next"}
+        st.save()
+        self.assertIn("owes a serve (serve_owed", self.refused("measure"))
+
+    def test_a_resume_from_rows_owes_the_kept_edits_the_state_owed(self):
+        """R served the model before the kept edits and could not serve them again, so R owed them; then the
+        run was resumed from its rows, with no state.json. The debt lived only in the state, so the resume
+        dropped it and R end ended the run on the model before the kept edits. It is a row now."""
+        self.candidate()
+        model = self.repo / "model" / "m.malloy"
+        before = model.read_text()
+        model.write_text("source: s is t\n")
+        self.decide()
+        st = record.State.load(self.out)
+        c = st.cands()["1"]
+        self.assertEqual(c["last"], "kept")
+        a = argparse.Namespace(out=self.out, set_dir=self.set, env_file=None)
+        failing = mock.patch.object(record, "reload_target", lambda *_: "the watching server still serves the "
+                                                                         "load it had before")
+        with contextlib.redirect_stdout(io.StringIO()):
+            record.record_tree(a, st, c)
+        model.write_text(before)  # R served the model before the kept edits (a reworded question's answers)
+        with failing, contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()):
+            record.put_kept_back(a, st, c)
+        self.resume()
+        with failing:
+            msg = self.refused("end", "--status", "done")
+        self.assertIn("is not served (the line above says why), so the run would end on another model", msg)
+        self.assertEqual(self.R("end", "--status", "done")[0], 0)
+        self.assertEqual(model.read_text(), "source: s is t\n", "the kept edits are served again")
+        self.assertNotIn("owed", self.state())
 
     def test_a_kept_edit_stores_its_diff_commit_branch_and_pull_request(self):
         self.candidate()
@@ -5318,6 +5638,65 @@ class SelectionTest(SelectionBase):
         # Held-out questions are counted, never shown: the line names no answer.
         self.assertIn("rerunning 1 held-out question(s) on the model before the edits, round 1 of 2", self.err)
 
+    def test_a_confirm_rerun_the_server_reloaded_under_is_set_aside_and_the_kept_edits_served_again(self):
+        """A reload while a candidate's rerun ran stopped it, but one while a confirm check's own rerun ran did
+        not: its result was recorded and read as the base's evidence. The confirm reruns now go through the same
+        check, and the kept edits are served again after the refusal."""
+        wf = self.confirm_measured()
+        served = self.serving()
+        with mock.patch.object(record, "moved_during", lambda a, st, mark=None: f"the server loaded {TARGET} again while it ran"):
+            msg = self.refused("decide")
+        self.assertIn(f"q-{wf}-k3r1b1 is not recorded: the server loaded {TARGET} again while it ran", msg)
+        self.assertEqual(served, ["baseline", "candidate"])
+        self.assertTrue((self.work / "set-aside" / f"q-{wf}-k3r1b1-1" / "run.json").is_file())
+        self.assertFalse([r for r in self.rows("opt_measurement__") if r.get("run_id") == f"q-{wf}-k3r1b1"])
+        self.assertFalse((self.state().get("confirm") or {}).get("reruns"))
+        # Decided again with the server still: the round runs again under the same label, and is counted.
+        self.R("decide")
+        self.assertTrue([r for r in self.rows("opt_measurement__") if r.get("run_id") == f"q-{wf}-k3r1b1"])
+
+    def test_a_confirm_rerun_while_kept_edits_are_owed_measures_the_base_it_is_labelled(self):
+        """A repair could not serve the kept edits again, so R owed them. The confirm check's reruns then served
+        the base, and the guard before the rerun paid the debt by serving the kept edits over it: the rerun
+        recorded as "on the model before the edits" measured the edits. Now R decide serves the owed model
+        when it starts, and the guard only refuses."""
+        wf = self.confirm_measured()
+        idx = mock.patch.object(record, "wait_for_index", lambda a, st: None)
+        idx.start()
+        self.addCleanup(idx.stop)
+        served, at_run = [], []
+        ok = [False]
+
+        def serve_as(a, st, side, who, tree):
+            if ok[0]:
+                served.append(side)
+            return ok[0]
+        patch = mock.patch.object(record, "serve_as", serve_as)
+        patch.start()
+        self.addCleanup(patch.stop)
+        st = record.State.load(self.out)
+        with contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()):
+            record.put_kept_back(argparse.Namespace(out=self.out, set_dir=self.set, workdir=self.work, env_file=None),
+                                 st, st.cands()["1"])  # the kept edits could not be served again
+        ok[0] = True
+        self.fake.after_run = lambda: at_run.append(served[-1])
+        self.R("decide")
+        self.assertEqual(served[:3], ["candidate", "baseline", "candidate"])
+        self.assertEqual(at_run[0], "baseline", "the rerun on the base measured the base")
+        self.assertEqual(self.measurement(f"q-{wf}-k3r1b1")["role"], "baseline")
+
+    def test_a_confirm_rerun_set_aside_twice_is_refused_not_paid_again(self):
+        wf = self.confirm_measured()
+        self.serving()
+        aside = self.work / "set-aside"
+        for k in (1, 2):
+            (aside / f"q-{wf}-k3r1b1-{k}").mkdir(parents=True)
+            (aside / f"q-{wf}-k3r1b1-{k}" / record.MOVED_MARK).write_text("the server loaded again\n")
+        before = len(self.runs())
+        msg = self.refused("decide")
+        self.assertIn(f"q-{wf}-k3r1b1 was set aside 2 times", msg)
+        self.assertEqual(len(self.runs()), before, "nothing is paid for")
+
     def test_a_base_try_that_fails_shows_it_never_always_passed_and_the_edits_are_kept(self):
         self.confirm_measured()
         self.serving()
@@ -7882,6 +8261,39 @@ class RecoverTest(Base):
         self.R("measure")
         self.assertIn("answered on another", self.refused("measure"))
 
+    def test_recovery_stays_inside_the_budget(self):
+        # R measure's own recovery skips what the budget cannot pay for, and says so.
+        self.R("begin", "--task", "improve-quality", "--target", TARGET)
+        wf = self.state()["workflow"]
+        b = f"q-{wf}-1b"
+        self.fake.verdicts[b] = {**self.fake.default, "q3": None}
+        self.fake.reasons[b] = {"q3": "answerer_truncated"}
+        self.R("measure")
+        # Room for run b's answers, which then spend all of it.
+        ns = argparse.Namespace(out=self.out, workdir=self.work, set_dir=self.set)
+        st = record.State.load(self.out)
+        st["budget_usd"] = record.spent_usd(ns, st) + len(QIDS) * record.answer_cost(ns) + 0.001
+        st.save()
+        fake = self.fake
+
+        def call(words, env_file, capture=False):
+            rc = fake(words, env_file, capture)
+            if b in words and "--rebuild" not in words:
+                with (self.work / "runs" / b / "events.jsonl").open("a") as f:
+                    f.write(json.dumps({"kind": "attempt", "qid": "q0", "sample": 9, "cost_usd": 100}) + "\n")
+            return rc
+        record.call = call
+        calls = len(self.fake.calls)
+        self.R("measure")
+        self.assertEqual([c for c in self.fake.calls[calls:] if "--rebuild" in c], [])
+        self.assertIn("not answered again: it would cost about", self.err)
+        # R check --recover refuses it, as every paid step past the budget is.
+        self.R("check")
+        said = self.refused("check", "--recover")
+        self.assertIn(f"answering 1 voided answer(s) of {b} again would cost about", said)
+        self.assertIn("Reason code: budget_reached", said)
+        self.assertEqual([c for c in self.fake.calls[calls:] if "--rebuild" in c], [])
+
     def test_more_than_half_voided_is_refused(self):
         self.voided_baseline(qids=QIDS[:6], reason="contaminated")
         self.assertIn("broken harness", self.refused("check", "--recover"))
@@ -8014,6 +8426,10 @@ class ServedGuardTest(Base):
             self.assertIn('--index-as-is "<the reason>"', msg)
             self.assertEqual(self.R("measure", "--index-as-is", "questions are off on this server")[0], 0)
         self.assertIn("measured on the index as it is: questions are off on this server", self.err)
+        # R show says the --index-as-is text as the reason given, not as a measurement that was made.
+        shown = self.R("show")[1] + self.err
+        self.assertIn("(reason given to measure the index as it is: questions are off on this server)", shown)
+        self.assertNotIn("(measured as it is:", shown)
 
     def test_each_measurement_keeps_the_state_of_the_index_it_ran_on(self):
         from boxes import pin_rules, pin_rules_test
@@ -8028,11 +8444,367 @@ class ServedGuardTest(Base):
         self.assertEqual((kept["report"], kept["line"]), (raw, line))
         (m,) = [r for r in self.rows("opt_measurement__") if r.get("settings_json")]
         self.assertEqual(json.loads(m["settings_json"])["index"]["report"], raw)
-        # R show says what it holds: the index as R read it before a measurement started. A measurement refused
-        # after that read (the budget, say) never ran, so the line does not say one ran on it.
+        # R show says what it holds: the latest index read for a measurement attempt. An attempt refused after
+        # that read (the budget, say) never ran, so the line does not say one ran on it.
         shown = self.R("show")[1] + self.err
-        self.assertIn(f"read before the last measurement started: {line}", shown)
+        self.assertIn(f"latest index read for a measurement attempt: {line}", shown)
         self.assertNotIn("measurement ran on", shown)
+        self.assertNotIn("last measurement started", shown)
+
+    def test_a_measurement_the_server_reloaded_under_is_set_aside_not_recorded(self):
+        """R read the index, then the measurement ran. A watching server that took up a save while it ran
+        rebuilt its index, and the measurement was recorded with the index R read before, though some of its
+        answers came from the new load. Now R reads what is served after the run, and a run that the server
+        loaded again under is set aside, its step stopped, and nothing of it recorded."""
+        from boxes import pin_rules_test
+        self.index = [pin_rules_test.built()]
+        before = {"sourceContentSha": "c1", "servedRevision": "r1"}
+        self.loads = [before]
+        self.R("begin", "--task", "measure-quality", "--target", TARGET)
+        wf = self.state()["workflow"]
+        self.fake.after_run = lambda: setattr(self, "loads", [{"sourceContentSha": "c2", "servedRevision": "r2"}])
+        msg = self.refused("measure")
+        self.assertIn(f"q-{wf}-1a is not recorded: the server loaded {TARGET} again while it ran (another model", msg)
+        self.assertFalse((self.work / "runs" / f"q-{wf}-1a").exists())
+        self.assertTrue((self.work / "set-aside" / f"q-{wf}-1a-1" / "run.json").is_file())
+        self.assertFalse([r for r in self.rows("opt_measurement__") if r.get("run_id") == f"q-{wf}-1a"])
+        ended = [r for r in self.rows("opt_step__") if r.get("run_id") == f"q-{wf}-1a" and r.get("status")]
+        self.assertEqual(ended[-1]["reason"], "served_model_moved")
+        # The same load after the run: recorded as before.
+        self.fake.after_run = None
+        self.assertEqual(self.R("measure")[0], 0)
+        self.assertTrue([r for r in self.rows("opt_measurement__") if r.get("run_id") == f"q-{wf}-1a"])
+
+    def test_a_run_r_stopped_before_checking_is_checked_before_it_is_taken(self):
+        """The runner wrote a whole run.json and R stopped before it checked that the server held one load
+        through the run. The next R measure found the run.json and recorded it unchecked, though the server
+        had loaded again under it. Now R checks it then, against the load read before the run."""
+        from boxes import pin_rules_test
+        self.index = [pin_rules_test.built()]
+        self.loads = [{"sourceContentSha": "c1", "servedRevision": "r1"}]
+        self.R("begin", "--task", "measure-quality", "--target", TARGET)
+        wf = self.state()["workflow"]
+        self.fake.after_run = lambda: setattr(self, "loads", [{"sourceContentSha": "c2", "servedRevision": "r2"}])
+        with mock.patch.object(record, "moved_during", side_effect=KeyboardInterrupt), \
+                self.assertRaises(KeyboardInterrupt):
+            self.R("measure")
+        self.assertTrue((self.work / "runs" / f"q-{wf}-1a" / "run.json").is_file())
+        self.fake.after_run = None
+        msg = self.refused("measure")
+        self.assertIn(f"q-{wf}-1a is not recorded: the server loaded {TARGET} again while it ran", msg)
+        self.assertTrue((self.work / "set-aside" / f"q-{wf}-1a-1" / "run.json").is_file())
+        self.assertFalse([r for r in self.rows("opt_measurement__") if r.get("run_id") == f"q-{wf}-1a"])
+        # Run again on one load, it is taken.
+        self.assertEqual(self.R("measure")[0], 0)
+        self.assertTrue([r for r in self.rows("opt_measurement__") if r.get("run_id") == f"q-{wf}-1a"])
+        self.assertTrue(all(m.get("checked") for m in self.state()["run_marks"].values()))
+
+    def test_a_run_r_stopped_before_checking_is_set_aside_after_a_resume(self):
+        """R stopped after the runner wrote run.json and before the movement check, and the run was resumed
+        from its rows. The mark that said the run was unchecked lived only in the state, so the next R measure
+        took the run as it was. Now a run.json with no measurement row and no mark is set aside: R cannot
+        check it, so it runs again."""
+        from boxes import pin_rules_test
+        self.index = [pin_rules_test.built()]
+        self.loads = [{"sourceContentSha": "c1", "servedRevision": "r1"}]
+        self.R("begin", "--task", "measure-quality", "--target", TARGET)
+        wf = self.state()["workflow"]
+        with mock.patch.object(record, "moved_during", side_effect=KeyboardInterrupt), \
+                self.assertRaises(KeyboardInterrupt):
+            self.R("measure")
+        self.assertTrue((self.work / "runs" / f"q-{wf}-1a" / "run.json").is_file())
+        self.resume()
+        msg = self.refused("measure")
+        self.assertIn(f"q-{wf}-1a is not recorded: R has no check that the model server held one model through it",
+                      msg)
+        self.assertTrue((self.work / "set-aside" / f"q-{wf}-1a-1" / "run.json").is_file())
+        self.assertFalse([r for r in self.rows("opt_measurement__") if r.get("run_id") == f"q-{wf}-1a"])
+        # Run again, it is checked and taken.
+        self.assertEqual(self.R("measure")[0], 0)
+        self.assertTrue([r for r in self.rows("opt_measurement__") if r.get("run_id") == f"q-{wf}-1a"])
+
+    def test_a_run_continued_across_turns_is_checked_against_the_load_it_began_on(self):
+        """The runner stopped for the turn with no run.json, the server loaded again, and the next R measure
+        continued the run (--recover). R dropped the first turn's mark and wrote a new one on the new load, so
+        a run whose answers came from two loads was recorded. Now the first mark stays, and the run is set
+        aside."""
+        from boxes import pin_rules_test
+        self.index = [pin_rules_test.built()]
+        self.loads = [{"sourceContentSha": "c1", "servedRevision": "r1"}]
+        self.R("begin", "--task", "measure-quality", "--target", TARGET)
+        wf = self.state()["workflow"]
+        label = f"q-{wf}-1a"
+        self.fake.no_run.add(label)
+        self.assertEqual(self.R("measure")[0], 3)
+        run = self.work / "runs" / label
+        run.mkdir(parents=True, exist_ok=True)
+        (run / "events.jsonl").write_text("{}\n")  # the answers of its first turn
+        self.fake.no_run.clear()
+        self.loads = [{"sourceContentSha": "c2", "servedRevision": "r2"}]  # reloaded between turns
+        msg = self.refused("measure")
+        self.assertIn(f"{label} is not recorded: the server loaded {TARGET} again", msg)
+        self.assertFalse([r for r in self.rows("opt_measurement__") if r.get("run_id") == label])
+        # Run again on one load, it is taken.
+        self.assertEqual(self.R("measure")[0], 0)
+        self.assertTrue([r for r in self.rows("opt_measurement__") if r.get("run_id") == label])
+
+    def test_a_run_stopped_for_the_turn_with_no_mark_starts_again(self):
+        """After a resume from rows, a run the runner stopped for the turn has no mark from before it began,
+        so its answers so far are moved aside and the run starts again."""
+        from boxes import pin_rules_test
+        self.index = [pin_rules_test.built()]
+        self.loads = [{"sourceContentSha": "c1", "servedRevision": "r1"}]
+        self.R("begin", "--task", "measure-quality", "--target", TARGET)
+        label = f"q-{self.state()['workflow']}-1a"
+        self.fake.no_run.add(label)
+        self.R("measure")
+        (self.work / "runs" / label).mkdir(parents=True, exist_ok=True)
+        (self.work / "runs" / label / "events.jsonl").write_text("{}\n")
+        self.resume()
+        self.fake.no_run.clear()
+        self.assertEqual(self.R("measure")[0], 0)
+        self.assertTrue((self.work / "set-aside" / f"{label}-1" / "events.jsonl").is_file())
+        self.assertTrue([r for r in self.rows("opt_measurement__") if r.get("run_id") == label])
+
+    def test_a_partial_run_r_cannot_move_aside_is_refused_with_the_path(self):
+        """A partial run with no mark is moved aside before it runs again. A folder R could not move crashed R
+        with an OSError; now R refuses and names the move to make by hand."""
+        from boxes import pin_rules_test
+        self.index = [pin_rules_test.built()]
+        self.loads = [{"sourceContentSha": "c1", "servedRevision": "r1"}]
+        self.R("begin", "--task", "measure-quality", "--target", TARGET)
+        label = f"q-{self.state()['workflow']}-1a"
+        run = self.work / "runs" / label
+        run.mkdir(parents=True)
+        (run / "events.jsonl").write_text("{}\n")  # a turn's answers, with no mark from before it began
+        with mock.patch.object(pathlib.Path, "rename", side_effect=OSError("read-only file system")):
+            msg = self.refused("measure")
+        self.assertIn(f"{label} stopped part way", msg)
+        self.assertIn("read-only file system", msg)
+        self.assertIn(f"move {run} to", msg)
+        self.assertTrue((run / "events.jsonl").is_file())
+
+    def continued(self, between: dict, r_served: dict | None, rebuilt: dict | None = None,
+                  first_index: dict | None = None):
+        """A run that stops for one turn on load r1, then goes on from `between` (what the server serves at
+        the next turn; `r_served` the load R's own last serve left; `rebuilt` the index the next turn reads,
+        by default the same reply). Returns the refusal, or None."""
+        from boxes import pin_rules, pin_rules_test
+        self.index = [pin_rules_test.built() if first_index is None else first_index]
+        first = {"sourceContentSha": "c-base", "servedRevision": "r1"}
+        self.loads = [first]
+        self.R("begin", "--task", "measure-quality", "--target", TARGET)
+        a = argparse.Namespace(out=self.out, set_dir=self.set, workdir=self.work, env_file=None)
+        st = record.State.load(self.out)
+        st.update({"index_load": first, "index": pin_rules.index_record(self.index[0])})
+        label = "k-rerun"
+        run = record.run_dir(a, label)
+        words = ["EVAL", "run", "--label", label, "--out", str(run), "--set", str(self.set)]
+        self.fake.no_run.add(label)
+        self.assertEqual(record.answer_run(a, st, words, run, 1, "", label, "a rerun", "R decide again"), 3)
+        run.mkdir(parents=True, exist_ok=True)
+        (run / "events.jsonl").write_text("{}\n")  # the first turn's answers
+        # Between turns: R served the kept edits back and then the base again (or something else reloaded).
+        self.loads = [between]
+        if rebuilt is not None:
+            self.index = [rebuilt]
+        st.update({"index_load": between, "r_served_load": r_served,
+                   "index": pin_rules.index_record(self.index[0])})
+        self.fake.no_run.clear()
+        try:
+            record.answer_run(a, st, words, run, 2, "", label, "a rerun", "R decide again")
+        except record.Refused as exc:
+            return str(exc)
+        self.assertTrue(st["run_marks"][label].get("checked"))
+        return None
+
+    def test_a_rerun_continued_after_rs_own_serve_of_the_same_model_is_taken(self):
+        """A confirm check's rerun stopped for a turn. R then served the kept edits back and the base again,
+        which on a watching server is a new load each time, so the run was set aside every time and a rerun
+        too big for one turn was paid for without end. A load R's own serve made, of the content the run
+        began on, is not a move."""
+        again = {"sourceContentSha": "c-base", "servedRevision": "r3"}
+        self.assertIsNone(self.continued(again, again))
+        self.assertFalse((self.work / "set-aside").exists())
+
+    def test_a_rerun_continued_on_a_rebuilt_index_of_the_same_content_is_taken(self):
+        """Each serve rebuilds the index, and a rebuild of the same content reads otherwise: another build
+        time, and questions reused where they were written. The rerun compared the whole line across R's own
+        serve, so it was set aside every time. What the index holds is compared instead."""
+        from boxes import pin_rules_test
+        again = {"sourceContentSha": "c-base", "servedRevision": "r3"}
+        rebuilt = pin_rules_test.built(questions={"written": 68, "reused": 0}, ms=9100,
+                                       vectors={"embedded": 281, "reused": 0})
+        self.assertIsNone(self.continued(again, again, rebuilt))
+
+    def test_a_rerun_continued_on_an_index_that_holds_other_entities_is_set_aside(self):
+        from boxes import pin_rules_test
+        again = {"sourceContentSha": "c-base", "servedRevision": "r3"}
+        other = pin_rules_test.built()
+        other["totalEntities"] = other["embeddedEntities"] = 76
+        self.assertIn("is not recorded:", self.continued(again, again, other))
+
+    def test_a_rerun_continued_on_a_server_that_reports_no_index_is_taken(self):
+        """A server that reports no index (an older one, or retrieval off) reports none on either turn: the
+        same, so a rerun continued after R's own serve is taken. One that reports it on one turn only does
+        not hold the same."""
+        from boxes import pin_rules_test
+        again = {"sourceContentSha": "c-base", "servedRevision": "r3"}
+        self.assertIsNone(self.continued(again, again, rebuilt={}, first_index={}))
+        shutil.rmtree(self.out)
+        shutil.rmtree(self.work, ignore_errors=True)
+        self.assertIn("is not recorded:", self.continued(again, again, rebuilt=pin_rules_test.built(),
+                                                         first_index={}))
+
+    def test_a_rerun_continued_after_a_reload_r_did_not_make_is_set_aside(self):
+        again = {"sourceContentSha": "c-base", "servedRevision": "r3"}
+        msg = self.continued(again, {"sourceContentSha": "c-base", "servedRevision": "r2"})
+        self.assertIn("k-rerun is not recorded: the server loaded", msg)
+
+    def test_a_rerun_continued_on_other_content_is_set_aside(self):
+        other = {"sourceContentSha": "c-edit", "servedRevision": "r3"}
+        self.assertIn("is not recorded: the server loaded", self.continued(other, other))
+
+    def test_a_measurement_the_server_moved_under_twice_is_refused_not_paid_again(self):
+        """The bound on runs the server keeps moving under covered reruns only; a first measurement was paid for
+        again after every set-aside. Now it is refused after two."""
+        from boxes import pin_rules_test
+        self.index = [pin_rules_test.built()]
+        self.loads = [{"sourceContentSha": "c1", "servedRevision": "r1"}]
+        self.R("begin", "--task", "measure-quality", "--target", TARGET)
+        label = f"q-{self.state()['workflow']}-1a"
+        for k in (2, 3):  # the server loads again during each run
+            self.fake.after_run = lambda k=k: setattr(self, "loads", [{"sourceContentSha": f"c{k}",
+                                                                      "servedRevision": f"r{k}"}])
+            self.assertIn(f"{label} is not recorded: the server loaded", self.refused("measure"))
+        runs = len([c for c in self.fake.calls if c[:2] == ["EVAL", "run"]])
+        msg = self.refused("measure")
+        self.assertIn(f"{label} was set aside 2 times", msg)
+        self.assertEqual(len([c for c in self.fake.calls if c[:2] == ["EVAL", "run"]]), runs, "nothing is paid for")
+        self.assertTrue((self.work / "set-aside" / f"{label}-1" / record.MOVED_MARK).is_file())
+
+    def test_an_index_read_while_the_server_loaded_again_is_read_again_on_one_load(self):
+        """R read the index, then the served load. A load between the two tied the index of the load before
+        to the load after, and a run that then held still was recorded with the earlier load's index. R now
+        reads the load on both sides of the index, and reads again when they differ."""
+        from boxes import pin_rules_test
+        self.index = [pin_rules_test.built()]
+        a_load, b_load = {"sourceContentSha": "c1", "servedRevision": "r1"}, {"sourceContentSha": "c1",
+                                                                              "servedRevision": "r2"}
+        self.loads = [a_load]
+        self.R("begin", "--task", "measure-quality", "--target", TARGET)
+        wf = self.state()["workflow"]
+        whole, state = record.index_whole, record.index_state
+        inside, moved = [], []
+
+        def whole_spy(a, st):
+            inside.append(True)
+            try:
+                return whole(a, st)
+            finally:
+                inside.pop()
+
+        def state_spy(*args):
+            got = state(*args)
+            if inside and not moved:
+                moved.append(True)
+                self.loads = [b_load]  # the server loads again while R reads the index
+            return got
+        with mock.patch.object(record, "index_whole", whole_spy), mock.patch.object(record, "index_state", state_spy):
+            self.assertEqual(self.R("measure")[0], 0)
+        self.assertIn("the server loaded the target again while R read its index: R waits for it and reads again",
+                      self.err)
+        self.assertEqual(self.state()["index_load"], b_load)
+        self.assertTrue([r for r in self.rows("opt_measurement__") if r.get("run_id") == f"q-{wf}-1a"])
+
+    def test_a_server_that_keeps_loading_while_r_reads_the_index_is_refused_before_anything_is_paid(self):
+        from boxes import pin_rules_test
+        self.index = [pin_rules_test.built()]
+        self.R("begin", "--task", "measure-quality", "--target", TARGET)
+        revs = itertools.count()
+        with mock.patch.object(record.publisher_rest, "package_identity",
+                               lambda *_: {"sourceContentSha": "c1", "servedRevision": f"r{next(revs)}"}):
+            msg = self.refused("measure")
+        self.assertIn(f"the server loaded {TARGET} again each of the 3 times R read its index", msg)
+        self.assertFalse([c for c in self.fake.calls if c[:2] == ["EVAL", "run"]])
+
+    def test_a_reload_during_a_measurement_is_caught_when_the_index_cannot_be_read(self):
+        """The index read timed out and the served load did not. R dropped the load with the index, so a
+        reload while the measurement ran went unseen. The load is now kept whether or not the index is."""
+        self.index = [OSError("timed out")]
+        self.loads = [{"sourceContentSha": "c1", "servedRevision": "r1"}]
+        self.R("begin", "--task", "measure-quality", "--target", TARGET)
+        wf = self.state()["workflow"]
+        self.fake.after_run = lambda: setattr(self, "loads", [{"sourceContentSha": "c2", "servedRevision": "r2"}])
+        msg = self.refused("measure")
+        self.assertIn(f"q-{wf}-1a is not recorded: the server loaded {TARGET} again while it ran", msg)
+        self.assertFalse([r for r in self.rows("opt_measurement__") if r.get("run_id") == f"q-{wf}-1a"])
+
+    def test_a_run_is_shared_only_after_the_server_is_seen_to_have_held_still(self):
+        """`R measure -- --share` let the runner share the run to the store before R checked that the server
+        held one model through it, so a run R then refused held its label in the store. R now tells the
+        runner not to share, and shares the run itself once it is taken."""
+        import run_store
+        from boxes import pin_rules_test
+        self.index = [pin_rules_test.built()]
+        self.loads = [{"sourceContentSha": "c1", "servedRevision": "r1"}]
+        self.R("begin", "--task", "measure-quality", "--target", TARGET)
+        wf = self.state()["workflow"]
+        shared = []
+        with mock.patch.object(run_store, "after_run", lambda cfg, run, share: shared.append((run.name, share))):
+            self.fake.after_run = lambda: setattr(self, "loads", [{"sourceContentSha": "c2", "servedRevision": "r2"}])
+            self.refused("measure", "--", "--share")
+            run = [c for c in self.fake.calls if c[:2] == ["EVAL", "run"]][-1]
+            self.assertIn("--no-share", run)
+            self.assertNotIn("--share", run)
+            self.assertEqual(shared, [], "a run R refused is never shared")
+            self.fake.after_run = None
+            self.assertEqual(self.R("measure", "--", "--share")[0], 0)
+        self.assertEqual(shared, [(f"q-{wf}-1a", True)])
+
+    def test_a_run_the_caller_said_not_to_share_is_not_shared(self):
+        """R took `--no-share` off the words to tell the runner not to share, then shared the run itself by the
+        store's rule, so `R measure -- --no-share` shared a run that was a record. The caller's word now holds."""
+        import run_store
+        from boxes import pin_rules_test
+        self.index = [pin_rules_test.built()]
+        self.loads = [{"sourceContentSha": "c1", "servedRevision": "r1"}]
+        self.R("begin", "--task", "measure-quality", "--target", TARGET)
+        shared = []
+        with mock.patch.object(run_store, "after_run", lambda cfg, run, share: shared.append((run.name, share))):
+            self.assertEqual(self.R("measure", "--", "--no-share")[0], 0)
+        run = [c for c in self.fake.calls if c[:2] == ["EVAL", "run"]][-1]
+        self.assertEqual(run.count("--no-share"), 1)
+        self.assertEqual(shared, [], "the caller said not to share it")
+
+    def test_a_refused_run_r_could_not_move_aside_is_never_recorded(self):
+        """A run the server moved under is set aside by moving its folder. When that move failed, the run stayed
+        in runs/ with its step stopped, and the next R measure read it back and recorded it. The refusal is now
+        kept before the move, and the next R measure moves it first or refuses again."""
+        from boxes import pin_rules_test
+        self.index = [pin_rules_test.built()]
+        self.loads = [{"sourceContentSha": "c1", "servedRevision": "r1"}]
+        self.R("begin", "--task", "measure-quality", "--target", TARGET)
+        wf = self.state()["workflow"]
+        self.work.mkdir(parents=True, exist_ok=True)
+        (self.work / "set-aside").write_text("a file where the folder goes\n")
+        self.fake.after_run = lambda: setattr(self, "loads", [{"sourceContentSha": "c2", "servedRevision": "r2"}])
+        msg = self.refused("measure")
+        self.assertIn(f"q-{wf}-1a is not recorded: the server loaded {TARGET} again while it ran", msg)
+        self.assertIn("R could not move its run out of the runs folder", msg)
+        self.assertTrue((self.work / "runs" / f"q-{wf}-1a" / "run.json").is_file())
+        self.fake.after_run = None
+        runs = len(self.fake.calls)
+        self.assertIn("R could not move its run out of the runs folder", self.refused("measure"))
+        self.assertEqual(len(self.fake.calls), runs, "nothing run, nothing read back")
+        self.assertFalse([r for r in self.rows("opt_measurement__") if r.get("run_id") == f"q-{wf}-1a"])
+        # Once the folder can be made, the run is moved aside first, and refused as before.
+        (self.work / "set-aside").unlink()
+        self.assertIn("the run is kept in", self.refused("measure"))
+        self.assertTrue((self.work / "set-aside" / f"q-{wf}-1a-1" / "run.json").is_file())
+        self.assertFalse([r for r in self.rows("opt_measurement__") if r.get("run_id") == f"q-{wf}-1a"])
+        self.assertEqual(self.R("measure")[0], 0)
+        self.assertTrue([r for r in self.rows("opt_measurement__") if r.get("run_id") == f"q-{wf}-1a"])
 
     def test_an_index_that_cannot_be_read_is_not_kept_from_the_measurement_before(self):
         """R read the index before one measurement, and the server did not answer the read before the next.
@@ -8089,24 +8861,243 @@ class ServedGuardTest(Base):
         self.assertEqual(record.served_load(a, st), old)
         # Two reads still answer the load from before the write; the third answers the new one.
         self.loads = [old, old, {"sourceContentSha": "c2", "servedRevision": "r2"}]
-        with mock.patch("time.sleep") as slept:
-            record.reload_target(a, st, old)
+        with mock.patch("time.sleep") as slept, mock.patch.object(record, "WATCH_SETTLE_S", 0):
+            self.assertIsNone(record.reload_target(a, st, "t2", old))
         self.assertEqual(slept.call_count, 2)
         # A file that changes no model content (a guide) gives a new load of the same content: taken up.
         self.loads = [old, {"sourceContentSha": "c1", "servedRevision": "r9"}]
-        with mock.patch("time.sleep") as slept:
-            record.reload_target(a, st, old)
+        with mock.patch("time.sleep") as slept, mock.patch.object(record, "WATCH_SETTLE_S", 0):
+            self.assertIsNone(record.reload_target(a, st, "t3", old))
         self.assertEqual(slept.call_count, 1)
-        # Never taken up: R says so after the bound and goes on; the measurement's own guards read the server.
+        # Nothing was written (no load was read before) and nothing is known of the tree: no wait at all.
+        with mock.patch("time.sleep") as slept:
+            self.assertIsNone(record.reload_target(a, st))
+        self.assertEqual(slept.call_count, 0)
+
+    def test_a_watching_server_that_never_takes_the_files_up_is_a_failure_the_caller_sees(self):
+        """R wrote the files and the watching server kept serving the load before, with its index ready. R
+        used to say so in a warning and go on, and the caller recorded the model as served, so a rerun
+        could start on the model before. Now the write is not served, and the caller is told why."""
+        self.R("begin", "--task", "improve-quality", "--target", TARGET)
+        st = record.State.load(self.out)
+        a = argparse.Namespace(out=self.out, set_dir=self.set, workdir=self.work)
+        old = {"sourceContentSha": "c1", "servedRevision": "r1"}
         self.loads = [old]
         with mock.patch("time.sleep"), mock.patch("time.monotonic", side_effect=itertools.count(0, 25)):
-            said = self.err_of(lambda: record.reload_target(a, st, old))
-        self.assertIn(f"{TARGET}: the watching server still serves the load it had before its files were "
-                      f"written", said)
-        # Nothing was written (no load was read before): no wait at all, as before.
-        with mock.patch("time.sleep") as slept:
-            record.reload_target(a, st)
-        self.assertEqual(slept.call_count, 0)
+            why = record.reload_target(a, st, "t2", old)
+        self.assertIn(f"the watching server still serves the load it had before R wrote {TARGET}'s files", why)
+        # Through write_and_reload, as every caller serves a model: False, with the reason said.
+        with mock.patch.object(record, "snapshot_tree", return_value="t1"), \
+                mock.patch.object(record, "write_tree", return_value=True), \
+                mock.patch("time.sleep"), mock.patch("time.monotonic", side_effect=itertools.count(0, 25)):
+            said = self.err_of(lambda: self.assertFalse(record.write_and_reload(a, st, "t2")))
+        self.assertIn(f"{TARGET}: not served: the watching server still serves the load it had before", said)
+
+    def test_a_write_the_server_did_not_take_up_is_not_served_when_asked_again(self):
+        """R wrote a model, the watching server kept serving the one before, and R refused. Asked again, the
+        files already held the model, so R passed no load from before and took the files as served, though the
+        server still served the model before. A write R did not see served is now kept, and asked again R sends
+        a reload of its own, which reads the files and says what it read."""
+        self.R("begin", "--task", "improve-quality", "--target", TARGET)
+        st = record.State.load(self.out)
+        a = argparse.Namespace(out=self.out, set_dir=self.set, workdir=self.work)
+        old = {"sourceContentSha": "c1", "servedRevision": "r1"}
+        self.loads = [old]
+        reloads = []
+        http = self.http
+
+        def server(base, path, timeout=30):
+            if path.endswith(f"/packages/{TARGET}?reload=true"):
+                reloads.append(path)
+                got = self.reload_answer
+                if isinstance(got, Exception):
+                    raise got
+                return got
+            return http(base, path, timeout)
+        record.publisher_rest.get_json = server
+        files = ["t1"]
+        with mock.patch.object(record, "snapshot_tree", side_effect=lambda a_: files[0]), \
+                mock.patch.object(record, "write_tree", side_effect=lambda a_, t: files.__setitem__(0, t) or True), \
+                mock.patch("time.sleep"), mock.patch("time.monotonic", side_effect=itertools.count(0, 25)):
+            said = self.err_of(lambda: self.assertFalse(record.write_and_reload(a, st, "t2")))
+            self.assertIn("still serves the load it had before", said)
+            self.assertEqual(st["unconfirmed_write"], {"tree": "t2"})
+            # Asked again while the server still serves the model before: its reload fails to compile.
+            self.reload_answer = ValueError("HTTP 424: the save does not compile")
+            said = self.err_of(lambda: self.assertFalse(record.write_and_reload(a, st, "t2")))
+        # One reload when the server stayed on the load before the write, one when asked again: the files
+        # already hold the model, so R asks the server to read them.
+        self.assertEqual(len(reloads), 2)
+        self.assertIn("not served: the reload of", said)
+        self.assertEqual(st["unconfirmed_write"], {"tree": "t2"})
+        # Once the server reads them, the model is served and the write is confirmed.
+        self.reload_answer = {"sourceContentSha": "c2"}
+        with mock.patch.object(record, "snapshot_tree", side_effect=lambda a_: files[0]), \
+                mock.patch.object(record, "write_tree", return_value=True):
+            self.assertTrue(record.write_and_reload(a, st, "t2"))
+        self.assertNotIn("unconfirmed_write", st)
+        self.assertEqual(record.served_shas(st)["t2"], "c2")
+
+    def reload_server(self, reloads):
+        http = self.http
+
+        def server(base, path, timeout=30):
+            if path.endswith(f"/packages/{TARGET}?reload=true"):
+                reloads.append(path)
+                if isinstance(self.reload_answer, Exception):
+                    raise self.reload_answer
+                return self.reload_answer
+            return http(base, path, timeout)
+        record.publisher_rest.get_json = server
+
+    def test_kept_edits_on_disk_are_read_from_the_server_before_the_block_is_cleared(self):
+        """The kept edits were not served again, and the files held them. With no content hash known for
+        them and nothing to write, the watching server's wait returned at once without a read, so the block
+        was cleared while the server served the model before. R now has the server read the files."""
+        self.R("begin", "--task", "improve-quality", "--target", TARGET)
+        st = record.State.load(self.out)
+        st.update({"base_candidate": "w_c1",
+                   "candidates": {"1": {"id": "w_c1", "base_tree": "tb", "cand_tree": "tk", "last": "kept"}},
+                   "owed": {"side": "candidate", "id": "w_c1", "tree": "tk", "files": "tb", "what": "the kept edits"}})
+        st.save()
+        a = argparse.Namespace(out=self.out, set_dir=self.set, workdir=self.work, env_file=None)
+        self.loads = [{"sourceContentSha": "cb", "servedRevision": "r1"}]  # the model before the kept edits
+        reloads = []
+        self.reload_server(reloads)
+        self.reload_answer = ValueError("HTTP 424: the save does not compile")
+        with mock.patch.object(record, "snapshot_tree", return_value="tk"), \
+                mock.patch.object(record, "write_tree", return_value=True), \
+                mock.patch.object(record, "serve_command", return_value=None), \
+                mock.patch("time.sleep"), mock.patch("time.monotonic", side_effect=itertools.count(0, 25)):
+            with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(record.Refused):
+                record.pay_owed(a, record.State.load(self.out), "R measure")
+            self.assertEqual(len(reloads), 1, "R asks the server to read the files")
+            self.assertEqual(record.State.load(self.out)["owed"]["id"], "w_c1")
+            self.reload_answer = {"sourceContentSha": "ck"}
+            with contextlib.redirect_stderr(io.StringIO()):
+                record.pay_owed(a, record.State.load(self.out), "R measure")
+        st = record.State.load(self.out)
+        self.assertNotIn("owed", st)
+        self.assertEqual(record.served_shas(st)["tk"], "ck")
+
+    def test_a_write_over_a_server_that_did_not_say_what_it_served_is_read_back(self):
+        """R wrote a model while the server said nothing of what it served, before or after. With no load
+        from before and no content hash known, the wait returned at once and the model was taken as served.
+        R now sends a reload of its own, which says what the server read."""
+        self.R("begin", "--task", "improve-quality", "--target", TARGET)
+        st = record.State.load(self.out)
+        a = argparse.Namespace(out=self.out, set_dir=self.set, workdir=self.work)
+        self.loads = [{}]
+        reloads = []
+        self.reload_server(reloads)
+        self.reload_answer = ValueError("HTTP 503")
+        with mock.patch.object(record, "snapshot_tree", return_value="t1"), \
+                mock.patch.object(record, "write_tree", return_value=True), mock.patch("time.sleep"):
+            said = self.err_of(lambda: self.assertFalse(record.write_and_reload(a, st, "t2")))
+        self.assertEqual(len(reloads), 1)
+        self.assertIn("not served: the reload of", said)
+        self.assertEqual(st["unconfirmed_write"], {"tree": "t2"})
+
+    def test_a_new_load_is_taken_only_after_looks_in_a_row_see_it(self):
+        """A new load seen once, then an answer R could not read, then the same load again was taken at once:
+        the hold counted across the gap. Now an unreadable or other answer starts the hold again."""
+        self.R("begin", "--task", "improve-quality", "--target", TARGET)
+        st = record.State.load(self.out)
+        a = argparse.Namespace(out=self.out, set_dir=self.set, workdir=self.work)
+        old, new = {"sourceContentSha": "c1", "servedRevision": "r1"}, {"sourceContentSha": "c2",
+                                                                          "servedRevision": "r2"}
+        self.loads = [new, {}, new]
+        clock = [0.0]
+        with mock.patch("time.sleep", side_effect=lambda s_: clock.__setitem__(0, clock[0] + 0.6)) as slept, \
+                mock.patch("time.monotonic", side_effect=lambda: clock[0]):
+            self.assertIsNone(record.reload_target(a, st, "t2", old))
+        # Looks at 0 (new), 0.6 (unreadable), then 1.2, 1.8, 2.4 (new): taken at 2.4, a second after 1.2.
+        self.assertEqual(slept.call_count, 4)
+
+    def test_a_new_load_that_does_not_hold_the_model_r_wrote_is_not_taken(self):
+        """A new load proves the server loaded something, not that it read the model R asked for. A tree R saw
+        served before must come back with the content hash it had then; a tree new to R that comes back as
+        another tree's content is read again with a reload of R's own."""
+        self.R("begin", "--task", "improve-quality", "--target", TARGET)
+        st = record.State.load(self.out)
+        a = argparse.Namespace(out=self.out, set_dir=self.set, workdir=self.work)
+        base, cand = {"sourceContentSha": "c-base", "servedRevision": "r1"}, {"sourceContentSha": "c-cand",
+                                                                                 "servedRevision": "r2"}
+        # R serves the edit: the server's new load is learned as the edit's content.
+        self.loads = [base, cand]
+        with mock.patch("time.sleep"), mock.patch.object(record, "WATCH_SETTLE_S", 0):
+            self.assertIsNone(record.reload_target(a, st, "t-cand", base))
+        # And the base back: the server loads again, but the load still holds the edit (a second load of it).
+        # R does not learn the edit's content as the base's: its own reload reads the files R wrote.
+        reloads = []
+        self.reload_server(reloads)
+        self.reload_answer = {"sourceContentSha": "c-base"}
+        self.loads = [{"sourceContentSha": "c-cand", "servedRevision": "r3"}]
+        with mock.patch("time.sleep"), mock.patch.object(record, "WATCH_SETTLE_S", 0), \
+                mock.patch("time.monotonic", side_effect=itertools.count(0, 25)):
+            self.assertIsNone(record.reload_target(a, st, "t-base", cand))
+        self.assertEqual(len(reloads), 1)
+        self.assertEqual(record.served_shas(st)["t-base"], "c-base")
+        # Then the edit again must come back as its own content.
+        self.loads = [{"sourceContentSha": "c-other", "servedRevision": "r5"}]
+        with mock.patch("time.sleep"), mock.patch("time.monotonic", side_effect=itertools.count(0, 25)):
+            why = record.reload_target(a, st, "t-cand", base)
+        self.assertIn("and model tree t-cand was served as c-cand: it does not hold the model R wrote", why)
+        self.loads = [{"sourceContentSha": "c-cand", "servedRevision": "r6"}]
+        with mock.patch("time.sleep"):
+            self.assertIsNone(record.reload_target(a, st, "t-cand", base))
+
+    def test_a_tree_that_changes_no_served_file_is_taken_on_a_watched_server(self):
+        """Two model trees that differ only in a file the server does not hash (a data file, a README) are
+        served with one content hash. R refused the second, after waiting a minute, as "another tree's
+        content", while a server that does not watch took it. Now R asks the watching server to reload and
+        takes what that reload read."""
+        self.R("begin", "--task", "improve-quality", "--target", TARGET)
+        st = record.State.load(self.out)
+        a = argparse.Namespace(out=self.out, set_dir=self.set, workdir=self.work)
+        base = {"sourceContentSha": "c-base", "servedRevision": "r1"}
+        record.served_shas(st)["t-base"] = "c-base"
+        reloads = []
+        self.reload_server(reloads)
+        self.reload_answer = {"sourceContentSha": "c-base"}
+        self.loads = [base, {"sourceContentSha": "c-base", "servedRevision": "r2"}]
+        with mock.patch("time.sleep"), mock.patch("time.monotonic", side_effect=itertools.count(0, 25)):
+            self.assertIsNone(record.reload_target(a, st, "t-readme", base))
+        self.assertEqual(len(reloads), 1)
+        self.assertEqual(record.served_shas(st), {"t-base": "c-base", "t-readme": "c-base"})
+        # A reload that reads other content than a tree was served as is still refused.
+        self.reload_answer = {"sourceContentSha": "c-other"}
+        self.loads = [{"sourceContentSha": "c-other", "servedRevision": "r3"}]
+        self.watch = {"enabled": False, "environmentName": ""}
+        self.assertIn("model tree t-readme was served as c-base", record.reload_target(a, st, "t-readme", None))
+
+    def test_a_tree_that_changes_only_a_data_file_is_read_with_a_reload_on_a_watched_server(self):
+        """A write that changes only a data file makes a watching server announce the file but load nothing,
+        so it went on serving the load from before the write. R waited the whole minute and refused, as if
+        the save did not compile. Now, once the server has stayed on that load a short while, R sends a reload
+        of its own and takes the content it reads: here the same hash, as nothing the server hashes changed."""
+        self.R("begin", "--task", "improve-quality", "--target", TARGET)
+        st = record.State.load(self.out)
+        a = argparse.Namespace(out=self.out, set_dir=self.set, workdir=self.work)
+        before = {"sourceContentSha": "c-base", "servedRevision": "r1"}
+        record.served_shas(st)["t-base"] = "c-base"
+        reloads = []
+        self.reload_server(reloads)
+        self.reload_answer = {"sourceContentSha": "c-base"}
+        self.loads = [before]  # the watcher never loads again
+        clock = itertools.count(0, 1)
+        with mock.patch("time.sleep"), mock.patch("time.monotonic", side_effect=lambda: next(clock)):
+            self.assertIsNone(record.reload_target(a, st, "t-data", before))
+            self.assertLess(next(clock), record.WATCH_ADOPT_S, "R does not wait out the whole minute")
+        self.assertEqual(len(reloads), 1)
+        self.assertEqual(record.served_shas(st)["t-data"], "c-base")
+        # A reload that fails (a save that does not compile) is refused as before.
+        self.reload_answer = ValueError("HTTP 424: the save does not compile")
+        with mock.patch("time.sleep"), mock.patch("time.monotonic", side_effect=itertools.count(0, 1)):
+            why = record.reload_target(a, st, "t-other", before)
+        self.assertIn("still serves the load it had before", why)
+        self.assertIn("HTTP 424", why)
+        self.assertNotIn("t-other", record.served_shas(st))
 
     def err_of(self, f) -> str:
         err = io.StringIO()
@@ -8422,6 +9413,28 @@ class RepairTest(Base):
         self.assertEqual((c["caseRevision"], c["golden"]["repair"]["changed"], c["golden"]["value"]),
                          (2, "question", {"n": 1}))
         self.assertNotIn("questionSha", c)  # an unsealed set stays unsealed
+
+    def test_a_reworded_question_waits_for_the_kept_edits_to_be_served(self):
+        """The kept edits were not served again, so measurements refuse. A reworded question was still
+        answered again, on the model served then, and its answers read as the base's. Now the repair
+        serves the kept edits first, or refuses with nothing stored."""
+        st = record.State.load(self.out)
+        st.update({"candidates": {"1": {"id": "w_c1", "base_tree": "tb", "cand_tree": "tk", "last": "kept"}},
+                   "owed": {"side": "candidate", "id": "w_c1", "tree": "tk", "files": "tb",
+                            "what": "the model with the kept edits (w_c1)"}})
+        st.save()
+        before = (self.set / "cases.jsonl").read_text()
+        argv = ("repair", "--qid", "a", "--question", "How many real users, leaving out tests?",
+                "--reason", self.REASON, "--needs-unchanged")
+        with mock.patch.object(record, "snapshot_tree", return_value="tk"), \
+                mock.patch.object(record, "serve_as", return_value=False):
+            self.assertIn("the model with the kept edits (w_c1) is not served", self.refused(*argv))
+        self.assertEqual((self.set / "cases.jsonl").read_text(), before)
+        with mock.patch.object(record, "snapshot_tree", return_value="tk"), \
+                mock.patch.object(record, "serve_as", return_value=True):
+            self.assertEqual(self.R(*argv)[0], 0)
+        self.assertNotIn("owed", self.state())
+        self.assertEqual(self.cases()["a"]["golden"]["repair"]["changed"], "question")
 
     def test_a_reworded_sealed_question_moves_its_seal(self):
         import hashlib
@@ -11974,7 +12987,8 @@ class ReanswerServesKeptTest(unittest.TestCase):
         self.a = record.parser().parse_args(["show", "--out", str(self.out), "--set", str(self.tmp / "set"),
                                              "--workdir", str(self.work)])
         st = record.State.load(self.out)
-        st.update({"workflow": "w", "checks": {"2": {"a": ["k-a"], "b": ["k-b"]}}, "baseline_check": 2,
+        st.update({"workflow": "w", "step": {"seq": 1, "task": "improve-quality"}, "seq": 2,
+                   "checks": {"2": {"a": ["k-a"], "b": ["k-b"]}}, "baseline_check": 2,
                    "origin": {"a": ["o-a"], "b": []}, "base_candidate": "w_c1",
                    "candidates": {"1": {"id": "w_c1", "base_tree": "T0", "cand_tree": "T1", "last": "kept"}}})
         st.save()
@@ -11982,7 +12996,7 @@ class ReanswerServesKeptTest(unittest.TestCase):
             (self.work / "runs" / lab).mkdir(parents=True)
             (self.work / "runs" / lab / "run.json").write_text("{}")
             (self.work / "runs" / lab / "events.jsonl").write_text("")
-        self.served, self.serve_ok = [], True
+        self.served, self.serve_ok, self.after_answer = [], True, None
         self._serve, self._wait, self._call = record.serve_model, record.wait_for_index, record.call
         record.serve_model = self.serve
         record.call = self.answer
@@ -11995,6 +13009,9 @@ class ReanswerServesKeptTest(unittest.TestCase):
         d = pathlib.Path(words[words.index("--out") + 1])
         d.mkdir(parents=True)
         (d / "events.jsonl").write_text(json.dumps({"kind": "score", "qid": "q1", "verdict": "match"}) + "\n")
+        (d / "run.json").write_text("{}")
+        if self.after_answer:
+            self.after_answer(d)
         return 0, ""
 
     def serve(self, a, st, c, side):
@@ -12002,7 +13019,9 @@ class ReanswerServesKeptTest(unittest.TestCase):
         return self.serve_ok or side == "baseline"
 
     def index_refuses(self, a, st):
-        raise record.Refused("the model server cannot build the target's retrieval index.", "fix it")
+        # The served model's index is read for its own runs; the model before the kept edits' index refuses.
+        if self.served:
+            raise record.Refused("the model server cannot build the target's retrieval index.", "fix it")
 
     def test_an_index_refusal_still_serves_the_kept_edits_again(self):
         record.wait_for_index = self.index_refuses
@@ -12041,11 +13060,43 @@ class ReanswerServesKeptTest(unittest.TestCase):
         with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(record.Refused) as e:
             record.served_guards(self.a, st, "baseline")
         self.assertIn("w_c1", str(e.exception))
-        self.serve_ok = True
-        with contextlib.redirect_stderr(io.StringIO()):
-            record.served_guards(self.a, record.State.load(self.out), "baseline")
-        self.assertEqual(self.served[-1], ("w_c1", "candidate"))
-        self.assertNotIn("kept_unserved", record.State.load(self.out))
+        self.assertEqual(record.State.load(self.out)["owed"]["id"], "w_c1")
+
+    def test_an_answer_the_server_moved_under_is_set_aside_and_refused(self):
+        """A reworded question's re-answers called the runner directly, so a reload while one ran went unseen
+        and its answer was read as the run's. They now go through the check every measurement takes: that
+        answer is set aside, its run sets the question aside, and R refuses once the others are done."""
+        record.wait_for_index = lambda a, st: None
+        calls = []
+
+        def moved(a, st, mark=None):
+            calls.append(mark)
+            return "the server loaded the target again while it ran" if len(calls) == 1 else None
+        with mock.patch.object(record, "moved_during", moved), \
+                contextlib.redirect_stderr(io.StringIO()), self.assertRaises(record.Refused) as e:
+            record.reanswer_base(self.a, record.State.load(self.out), "q1", 1, "reworded")
+        self.assertEqual(len(calls), 3, "every re-answer is checked")
+        self.assertIn("k-a-rq1a is not recorded: the server loaded the target again while it ran", str(e.exception))
+        self.assertTrue((self.work / "set-aside" / "k-a-rq1a-1" / "run.json").is_file())
+        st = record.State.load(self.out)
+        self.assertEqual(st["rejudged"], {"k-b": "k-b-rq1", "o-a": "o-a-rq1"})
+        self.assertEqual(st["repairs"][-1]["base_runs"], 2)
+        self.assertEqual(self.served, [("w_c1", "baseline"), ("w_c1", "candidate")])
+
+    def test_a_run_whose_model_could_not_be_served_is_not_answered_on_another(self):
+        """The model before the kept edits could not be served, so R served the kept edits again. The
+        baseline check's run was then answered on the kept edits and its copy read as that run's answer.
+        Now that run is not answered again: it sets the question aside."""
+        record.wait_for_index = lambda a, st: None
+        record.serve_model = lambda a, st, c, side: self.served.append((c["id"], side)) or side == "candidate"
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            record.reanswer_base(self.a, record.State.load(self.out), "q1", 1, "reworded")
+        m = record.State.load(self.out)["rejudged"]
+        self.assertEqual(m, {"k-a": "k-a-rq1", "k-b": "k-b-rq1"})
+        self.assertFalse((self.work / "runs" / "o-a-rq1a").exists(), "nothing is answered on the wrong model")
+        self.assertIn("o-a: q1 not answered again: the model it measured could not be served", err.getvalue())
+        self.assertEqual(self.served, [("w_c1", "baseline"), ("w_c1", "candidate")])
+        self.assertNotIn("owed", record.State.load(self.out))
 
 
 class BaseServedTest(unittest.TestCase):
@@ -12061,7 +13112,7 @@ class BaseServedTest(unittest.TestCase):
         self.saved = record.write_tree, record.reload_target, record.serve_command, record.call
         self.wrote, self.ran = [], []
         record.write_tree = lambda a, tree: self.wrote.append(tree) or True
-        record.reload_target = lambda a, st: None
+        record.reload_target = lambda *_: None
         record.serve_command = lambda a: None
         record.call = lambda words, env_file, capture=False: self.ran.append(words[2]) or (0, "")
 
@@ -12131,7 +13182,9 @@ class KeptUnservedFilesTest(unittest.TestCase):
         self.m.write_text("origin\nkept edit\n")
         kept = record.snapshot_tree(self.a)
         st = record.State.load(self.out)
-        st.update({"workflow": "w", "base_candidate": "w_c1", "kept_unserved": "w_c1",
+        st.update({"workflow": "w", "base_candidate": "w_c1",
+                   "owed": {"side": "candidate", "id": "w_c1", "tree": kept, "files": origin,
+                            "what": "the model with the kept edits (w_c1)"},
                    "candidates": {"1": {"id": "w_c1", "base_tree": origin, "cand_tree": kept, "last": "kept"},
                                   "2": {"id": "w_c2", "last": "open", "base_tree": origin}}})
         st.save()
@@ -12145,25 +13198,56 @@ class KeptUnservedFilesTest(unittest.TestCase):
 
     def guard(self):
         with contextlib.redirect_stderr(io.StringIO()):
-            record.serve_kept_again(self.a, record.State.load(self.out))
+            record.pay_owed(self.a, record.State.load(self.out), "R measure")
 
     def test_over_the_model_the_repair_left_the_kept_edits_are_served(self):
         self.m.write_text("origin\n")
         self.guard()
         self.assertEqual(self.m.read_text(), "origin\nkept edit\n")
-        self.assertNotIn("kept_unserved", record.State.load(self.out))
+        self.assertNotIn("owed", record.State.load(self.out))
 
     def test_kept_edits_already_back_clear_the_block(self):
         self.guard()  # the files are the kept edits already
         self.assertEqual(self.m.read_text(), "origin\nkept edit\n")
-        self.assertNotIn("kept_unserved", record.State.load(self.out))
+        self.assertNotIn("owed", record.State.load(self.out))
 
     def test_an_edit_made_since_is_refused_never_overwritten(self):
         self.m.write_text("origin\nconductor's new edit\n")
-        with self.assertRaises(record.Refused):
+        with self.assertRaises(record.Refused) as stop:
             self.guard()
+        self.assertIn("the model's files have changed since", str(stop.exception))
         self.assertEqual(self.m.read_text(), "origin\nconductor's new edit\n")
-        self.assertIn("kept_unserved", record.State.load(self.out))
+        self.assertIn("owed", record.State.load(self.out))
+
+    def test_kept_edits_back_on_disk_are_not_cleared_until_the_server_is_seen_serving_them(self):
+        """R wrote the kept edits back and the server did not take them up. The files held them, so the next
+        guard cleared the debt on that alone. Now it asks the server to be seen serving them."""
+        record.reload_target = lambda *_: "the watching server still serves the load it had before"
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(record.Refused):
+            record.pay_owed(self.a, record.State.load(self.out), "R measure")
+        self.assertIn("owed", record.State.load(self.out))
+        record.reload_target = lambda *_: None
+        self.guard()
+        self.assertNotIn("owed", record.State.load(self.out))
+
+    def test_a_model_a_decision_could_not_serve_is_served_before_the_next_measurement_or_refused(self):
+        """R decided a candidate and the server did not take up the model the run goes on from. It used to be
+        recorded as served all the same; now it is owed, and nothing is measured until it is served."""
+        st = record.State.load(self.out)
+        st["owed"]["what"] = "the model the run goes on from after w_c1 was decided"
+        st.save()
+        self.m.write_text("origin\n")
+        record.reload_target = lambda *_: "the watching server still serves the load it had before"
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(record.Refused) as stop:
+            record.pay_owed(self.a, record.State.load(self.out), "R measure")
+        self.assertIn("after w_c1 was decided is not served", str(stop.exception))
+        self.assertIn("owed", record.State.load(self.out))
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(record.Refused):
+            record.served_guards(self.a, record.State.load(self.out), "baseline")
+        record.reload_target = lambda *_: None
+        self.guard()
+        self.assertEqual(self.m.read_text(), "origin\nkept edit\n")
+        self.assertNotIn("owed", record.State.load(self.out))
 
 
 class MeasurementRecordTest(Base):

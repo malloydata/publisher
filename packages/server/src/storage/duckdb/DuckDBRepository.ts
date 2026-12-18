@@ -260,9 +260,15 @@ export function createDuckDBRepository(
             () => materializations.update(id, updates),
             (run) => run,
          ),
-      updateMaterializationFrom: (id, updates, fromStatuses) =>
+      updateMaterializationFrom: (id, updates, fromStatuses, whileLatest) =>
          writing(
-            () => materializations.updateFrom(id, updates, fromStatuses),
+            () =>
+               materializations.updateFrom(
+                  id,
+                  updates,
+                  fromStatuses,
+                  whileLatest,
+               ),
             // Null: the status was another, and nothing was written.
             (run) => run ?? undefined,
          ),

@@ -1,9 +1,10 @@
 /* The optimize history app's own forms, on the kit's tokens: never a colour of its own. */
 
-/* Facts under a page's title: label and value pairs in one ruled row. */
+/* Facts under a page's title: label and value pairs in one ruled row. A 12px label is --muted, not --faint,
+   which is under 4.5:1 on paper in the light themes. */
 .facts { display: flex; flex-wrap: wrap; gap: 6px 28px; margin: 14px 0 0; padding: 0; }
 .facts div { min-width: 0; }
-.facts dt { font-size: 12px; color: var(--faint); margin: 0; }
+.facts dt { font-size: 12px; color: var(--muted); margin: 0; }
 .facts dd { margin: 2px 0 0; font-size: 14px; color: var(--ink); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .asked { margin: 12px 0 0; padding-left: 12px; border-left: 2px solid var(--rule-strong); color: var(--body); max-width: 80ch; }
 
@@ -40,7 +41,7 @@
 
 /* Chips that filter the table under them. */
 .chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 12px; align-items: center; }
-.chips__label { font-size: 12px; color: var(--faint); margin-right: 4px; }
+.chips__label { font-size: 12px; color: var(--muted); margin-right: 4px; }
 .chip { height: 28px; padding: 0 11px; border-radius: 14px; border: 1px solid var(--rule-strong); background: transparent; color: var(--body); font-size: 12.5px; font-weight: 500; cursor: pointer; }
 .chip:hover { background: var(--hover); color: var(--ink); }
 .chip[aria-pressed="true"] { background: var(--ink); border-color: var(--ink); color: var(--paper); }
@@ -48,7 +49,7 @@
 
 /* A pass rate with its 95% range: a mark on a 0 to 100% track, the range as a bar behind it. */
 .rates { display: grid; gap: 10px 22px; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); }
-.rate__name { font-size: 12px; color: var(--faint); }
+.rate__name { font-size: 12px; color: var(--muted); }
 .rate__value { font-size: 15px; color: var(--ink); font-weight: 500; font-variant-numeric: tabular-nums; }
 .rate__value span { color: var(--muted); font-weight: 400; font-size: 13px; }
 .rate__track { position: relative; height: 10px; margin: 7px 0 2px; background: var(--hover); border-radius: 5px; }
@@ -56,7 +57,7 @@
 .rate__mark { position: absolute; top: -2px; width: 3px; height: 14px; margin-left: -1px; background: var(--accent); border-radius: 2px; }
 
 /* The lead: two figures side by side, each over its trend. */
-.lead2 { display: grid; gap: 28px 40px; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); }
+.lead2 { display: grid; gap: 28px 40px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); }
 .lead2__say { margin: 8px 0 12px; color: var(--body); max-width: 60ch; }
 .lead2 .figure { --figure-size: 52px; }
 .lead2 .asked { margin: 0 0 16px; }
@@ -118,7 +119,7 @@
 .hist__n { color: var(--muted); font-variant-numeric: tabular-nums; }
 
 /* A key: the right answer and the two queries that derived it, side by side. */
-.pair { display: grid; gap: 14px 24px; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); margin-top: 6px; }
+.pair { display: grid; gap: 14px 24px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr)); margin-top: 6px; }
 .pair > div { min-width: 0; }
 .pair h4, .key h4 { margin: 0; font-size: 13px; font-weight: 500; color: var(--ink); }
 .more { margin: 14px 0 0; }
@@ -385,7 +386,7 @@ dfn.term:focus-visible::after { content: attr(data-plain); position: absolute; l
 /* The right answer, said as a value a person reads. */
 .right__value { margin: 6px 0 4px; font-size: 22px; font-weight: 500; color: var(--ink); }
 .right__value--text { font-size: 15px; font-weight: 400; }
-.pair--answer { grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 18px 40px; }
+.pair--answer { grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr)); gap: 18px 40px; }
 .pair--answer pre.text { max-height: 420px; overflow: auto; }
 /* What the answer needed: one row a thing, the found mark first. */
 .needs { list-style: none; margin: 6px 0 0; padding: 0; }
