@@ -250,21 +250,26 @@ and named in its upgrade guide, never a side effect of a refactor.
   different addresses and different tables. W1 never compares them, and a 0.28.0 bind declines the
   0.27 entry (`address_moved`), so the two never meet in one binding.
 
-## 7. Open questions
+## 7. Decided questions
 
-Listed, not decided.
+Decided by Kyle on 2026-12-18.
 
-1. **When a generation-less entry stops being accepted.** 0.28.0 accepts a stored entry without one
-   (§1). v1 requires `(address, generation)` on every entry (decided 2026-12-18 for the v1 slice);
-   the v0 release that refuses one is not named.
-2. **The standalone minter's crash gap in 0.28.0.** Until C4's write record, a build that swapped
-   its table but crashed before committing leaves a number the next run mints again. The plan puts C4
-   in 0.28.x; what remains is confirming the gap is accepted for 0.28.0. Its consequence is small: no
-   reader ever saw the reused number, since the crashed build never committed it, and standalone
-   Publisher is a single replica.
-3. **Ordering across addresses in C4.** A `name=` table that outlived an address has write records
-   under another address, which a generation cannot order. Keep the clock comparison for that case
-   only, or treat it as "rebuilt since" (safe, but a stale failed record forces reseeds until a newer
-   commit names the table)?
-4. **#2717's R4.** Whether runners are built before or after the v1 host slice (Credible's call,
-   before 0.28.0), which sets how long #2641's signed manifest links stay.
+1. **When a generation-less stored entry stops being accepted.** v0 accepts one through 0.28.x and
+   refuses it in 0.29.0, together with the W4 fence (a stored generation that is not newer is
+   refused): the two are one rule, that every stored entry carries a generation and an older one is
+   refused. 0.28.0 adds the deprecation-register entry `stored-entry-without-generation` (removed in
+   0.29.0) and an upgrade-guide row. The 0.28.0 flip rebuilds every stored table, so after a host's
+   first full rebuild on 0.28.0 it holds none. v1 requires `(address, generation)` on every entry
+   from its first release.
+2. **The standalone minter's crash gap.** Accepted for 0.28.0. A build that swapped its table but
+   crashed before committing leaves a number the next run mints again; no reader saw it, and
+   standalone Publisher is a single replica. C4's write record closes it, expected through the
+   run-durability workstream in 0.28.0 and at the latest in 0.28.x. It is not a release blocker.
+3. **Ordering across addresses in C4.** A `name=` table's write record under another address counts
+   as "rebuilt since" and forces a reseed. No clock comparison is kept anywhere. An address change
+   means the definition changed, so an incremental table reseeds then anyway; the one cost, a stale
+   failed record forcing reseeds until a successful build names the table, fails toward safety.
+4. **#2717's R4 (runners before or after the v1 host slice).** Not a 0.28.0 question. #2641's signed
+   manifest links stay through 0.28.0 whichever comes first. Their removal is tied to Credible's
+   runners adopting the v1 serving `PUT`, tracked by a deprecation-register entry whose `waitsOn`
+   names Credible.
