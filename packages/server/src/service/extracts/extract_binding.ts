@@ -87,7 +87,10 @@ import {
    type TableSourceDef,
 } from "@malloydata/malloy";
 import { AsyncLocalStorage } from "async_hooks";
-import { createEventLoopYielder } from "../event_loop_yield";
+import {
+   createEventLoopYielder,
+   type EventLoopYielder,
+} from "../event_loop_yield";
 import {
    pinnedExtractEntries,
    pinnedExtractInstant,
@@ -2757,6 +2760,46 @@ export class ExtractBoundConnection implements Connection {
  */
 const checkOpens = new AsyncLocalStorage<Map<string, Promise<Connection>>>();
 
+/** The translations one scan's compiles share ({@link translationScope}). */
+interface ScanTranslations {
+   /** Each extract's own text, and the definitions extracts share, by text. */
+   ownText: Map<string, ModelMaterializer>;
+   /** One runtime for the scan's declaring files, compiled as written, and each file's model. */
+   asWritten?: { runtime: Runtime; files: Map<string, ModelMaterializer> };
+}
+
+/**
+ * The translations shared within one binder operation (a scan, a re-root,
+ * a plan, a what-if check), by scan. They end with it: nothing a load or a
+ * served package does later holds them. A compile outside any operation (a
+ * query's prediction) translates on its own.
+ */
+const translationScope = new AsyncLocalStorage<{
+   open: boolean;
+   scans: Map<ExtractScan, ScanTranslations>;
+}>();
+
+/**
+ * Runs `fn` as one binder operation ({@link translationScope}), or within
+ * the operation already running. The scope is closed and emptied when `fn`
+ * ends: an async resource `fn` creates (a connection it opens, with its
+ * sockets and timers) keeps the context alive, and so the scope, but nothing
+ * in it.
+ */
+async function inOneOperation<T>(fn: () => Promise<T>): Promise<T> {
+   if (translationScope.getStore()?.open) return fn();
+   const scope = {
+      open: true,
+      scans: new Map<ExtractScan, ScanTranslations>(),
+   };
+   try {
+      return await translationScope.run(scope, fn);
+   } finally {
+      scope.open = false;
+      scope.scans.clear();
+   }
+}
+
 const whatIf = new AsyncLocalStorage<{
    binder: ExtractBinder;
    scan: ExtractScan;
@@ -3092,9 +3135,6 @@ export function extractBinderOf(
    return extractRerooterOf(config) as ExtractBinder | undefined;
 }
 
-/** Runs a describe's compile in its turn: after the compiles queued before it, and a budget check of its own. */
-type CompileInTurn = <T>(compile: () => Promise<T>) => Promise<T>;
-
 /**
  * `d`'s shared definitions and its own query statement, split where the
  * scan recorded the statement it appended; undefined, to translate the text
@@ -3118,68 +3158,23 @@ function ownTextParts(
 }
 
 /**
- * How long a scan's shared translations outlive their last use, once none
- * is still translating. A load's scan and re-root reuse them back to back;
- * past that they are dropped, so neither a served package nor an editor's
- * what-if checks keep translated models of its extracts, each of which holds
- * every definition its query reaches. A timer, not only a WeakMap keyed by
- * the scan as this file's other per-scan memos are: the served scan stays
- * referenced (`adopted`) for as long as its package is served, and those
- * memos are small, where these are whole translated models. A plan that runs after a long worker
- * compile may translate again: that costs time, not a held event loop.
+ * `make()`'s model, kept in `models` under `key` for the scan's later
+ * compiles; dropped again if its translation fails, so the next compile
+ * tries again rather than reading a failure that may have been passing.
  */
-const SCAN_TRANSLATIONS_IDLE_MS = 10_000;
-
-/**
- * A value per scan, dropped once it has gone {@link SCAN_TRANSLATIONS_IDLE_MS}
- * without a use and with no translation of its own still running: a single
- * translation can take longer than the window, and must not lose the memo
- * every later step of the load is waiting to read.
- */
-class IdlePerScan<V> {
-   private readonly held = new WeakMap<
-      ExtractScan,
-      { value: V; timer?: ReturnType<typeof setTimeout>; running: number }
-   >();
-
-   get(scan: ExtractScan, make: () => V): V {
-      let entry = this.held.get(scan);
-      if (!entry) {
-         entry = { value: make(), running: 0 };
-         this.held.set(scan, entry);
-      }
-      this.rearm(scan, entry);
-      return entry.value;
-   }
-
-   /** Holds `scan`'s value while `translation` runs, and restarts its window when it settles. */
-   running(scan: ExtractScan, translation: Promise<unknown>): void {
-      const entry = this.held.get(scan);
-      if (!entry) return;
-      entry.running++;
-      const settled = () => {
-         entry.running--;
-         if (this.held.get(scan) === entry) this.rearm(scan, entry);
-      };
-      translation.then(settled, settled);
-   }
-
-   private rearm(
-      scan: ExtractScan,
-      entry: {
-         value: V;
-         timer?: ReturnType<typeof setTimeout>;
-         running: number;
-      },
-   ): void {
-      if (entry.timer) clearTimeout(entry.timer);
-      entry.timer = setTimeout(() => {
-         if (this.held.get(scan) !== entry) return;
-         if (entry.running > 0) return this.rearm(scan, entry);
-         this.held.delete(scan);
-      }, SCAN_TRANSLATIONS_IDLE_MS);
-      entry.timer.unref?.();
-   }
+function keptModel(
+   models: Map<string, ModelMaterializer>,
+   key: string,
+   make: () => ModelMaterializer,
+): ModelMaterializer {
+   const known = models.get(key);
+   if (known) return known;
+   const model = make();
+   models.set(key, model);
+   model.getModel().catch(() => {
+      if (models.get(key) === model) models.delete(key);
+   });
+   return model;
 }
 
 /**
@@ -3535,117 +3530,86 @@ export class ExtractBinder {
    private readonly liveCalls = new WeakMap<ExtractDeclaration, LiveCall>();
 
    /**
-    * Each scan's extract models, by their own text (`compileText`): one
-    * translation per text per scan, which every compile of that text shares
-    * (its shape, build query, generated query and view reads). The text is
-    * each extract's query and every definition it reaches, so a large shared
-    * source is in every one of them, and translating it again for each use
-    * held the main thread for minutes on a package of many extracts.
+    * The translations `scan`'s compiles share in the current binder
+    * operation ({@link translationScope}): one translation per text for the
+    * operation, so a large source shared by many extracts, which is in every
+    * extract's own text, is translated once for all of their compiles. Outside
+    * an operation, a holder of its own: nothing is shared or kept.
     */
-   private readonly ownTextModels = new IdlePerScan<
-      Map<string, ModelMaterializer>
-   >();
+   private translationsOf(scan: ExtractScan): ScanTranslations {
+      const scope = translationScope.getStore();
+      let held = scope?.open ? scope.scans.get(scan) : undefined;
+      if (!held) {
+         held = { ownText: new Map() };
+         if (scope?.open) scope.scans.set(scan, held);
+      }
+      return held;
+   }
+
+   /** The shared translations whose translation finished: the ones a prediction may read. */
+   private readonly translated = new WeakSet<ModelMaterializer>();
 
    /**
-    * `text`'s model under `scan`'s connections, compiled from its own text
-    * (an import is refused), shared with every other compile of the same
-    * text in the scan. A translation that fails is dropped, so the next
-    * compile of the text tries again.
+    * `d`'s model, compiled from its own text under `scan`'s connections and
+    * shared with every compile of that text in the scan. Its text is its
+    * flags and the definitions its query reaches, then its query statement
+    * (`compileQuery`): extracts over one source share everything before that
+    * statement, so it is translated once and each extract's query extends it.
+    * Extending a model with a statement compiles the same model as translating
+    * the text with the statement in place.
     */
    private ownTextModel(
       d: Pick<ExtractDeclaration, "compileText" | "compileQuery">,
       scan: ExtractScan,
    ): ModelMaterializer {
-      const byText = this.ownTextModels.get(scan, () => new Map());
-      const known = byText.get(d.compileText);
-      if (known) return known;
-      // The text is its flags and the definitions its query reaches, then
-      // its query statement on the last line (extract_scan.ts, `compileText`,
-      // `compileQuery`). Extracts over one shared source share everything
-      // before that statement, so it is translated once and each extract's
-      // query extends it: one copy of the shared source in memory, not one
-      // per extract, and one translation of it. Extending a model with a
-      // statement compiles the same model as translating the text with the
-      // statement in place.
       const split = ownTextParts(d);
-      return this.rememberOwnText(
-         byText,
-         d.compileText,
+      return keptModel(this.translationsOf(scan).ownText, d.compileText, () =>
          split
             ? this.sharedDefinitions(split.definitions, scan).extendModel(
                  split.query,
               )
             : this.ownTextRuntime(scan).loadModel(d.compileText),
-         scan,
       );
    }
 
-   /** The flags and definitions extracts share, translated once per scan for each of them to extend. */
+   /** The definitions extracts share, translated once per operation for each of them to extend. */
    private sharedDefinitions(
       definitions: string,
       scan: ExtractScan,
    ): ModelMaterializer {
-      const byText = this.ownTextModels.get(scan, () => new Map());
-      return (
-         byText.get(definitions) ??
-         this.rememberOwnText(
-            byText,
-            definitions,
-            this.ownTextRuntime(scan).loadModel(definitions),
-            scan,
-         )
-      );
+      return keptModel(this.translationsOf(scan).ownText, definitions, () => {
+         const model = this.ownTextRuntime(scan).loadModel(definitions);
+         model.getModel().then(
+            () => this.translated.add(model),
+            () => undefined,
+         );
+         return model;
+      });
    }
 
    /**
-    * Keeps `model` as `text`'s translation in the scan, held while it runs,
-    * read by predictions once it finishes, and dropped if it fails so the
-    * next compile of the text tries again.
-    */
-   private rememberOwnText(
-      byText: Map<string, ModelMaterializer>,
-      text: string,
-      model: ModelMaterializer,
-      scan: ExtractScan,
-   ): ModelMaterializer {
-      byText.set(text, model);
-      const translation = model.getModel();
-      this.ownTextModels.running(scan, translation);
-      translation.then(
-         () => this.translated.add(model),
-         () => {
-            if (byText.get(text) === model) byText.delete(text);
-         },
-      );
-      return model;
-   }
-
-   /** The shared translations that have finished, which a prediction may read. */
-   private readonly translated = new WeakSet<ModelMaterializer>();
-
-   /**
-    * `d`'s model for a compile under a prediction, which must never wait on
-    * a shared translation still running, nor start one: a shared translation
-    * may read the target being predicted, and one waited on here, or started
-    * outside the prediction's own set of targets, lets two predictions wait
-    * on each other unseen. A finished one is read, or its query extends the
-    * finished shared definitions; otherwise it compiles on its own, which
-    * refuses a query that reads its own target as before. The shared
-    * translation starts at the first compile outside a prediction.
+    * `d`'s model for a compile under a prediction, which must never wait on a
+    * shared translation still running: that translation may be waiting on
+    * this very prediction (it reads the target being predicted, directly or
+    * through another extract), and neither would settle. So it extends the
+    * shared definitions only once their translation has finished (the scan
+    * translates them before its predictions, {@link translateSharedDefinitions}),
+    * and otherwise compiles on its own, which refuses a query that reads its
+    * own target as before.
     */
    private predictionModel(
       d: Pick<ExtractDeclaration, "compileText" | "compileQuery">,
       scan: ExtractScan,
    ): ModelMaterializer {
-      const byText = this.ownTextModels.get(scan, () => new Map());
-      const known = byText.get(d.compileText);
-      if (known && this.translated.has(known)) return known;
       const split = ownTextParts(d);
-      const base = split ? byText.get(split.definitions) : undefined;
-      if (split && base && this.translated.has(base)) {
-         return base.extendModel(split.query);
-      }
-      return this.ownTextRuntime(scan).loadModel(d.compileText);
+      const scope = translationScope.getStore();
+      const shared =
+         split && scope?.open
+            ? scope.scans.get(scan)?.ownText.get(split.definitions)
+            : undefined;
+      return split && shared && this.translated.has(shared)
+         ? shared.extendModel(split.query)
+         : this.ownTextRuntime(scan).loadModel(d.compileText);
    }
 
    /** A runtime for compiling an extract's own text under `scan`'s connections: an import is refused. */
@@ -3659,17 +3623,6 @@ export class ExtractBinder {
          connections: this.connectionsFor(scan),
       });
    }
-
-   /**
-    * Each scan's declaring files compiled as written ({@link
-    * outputsAsWritten}): one runtime per scan, whose model cache keeps each
-    * translated import so a source many files import is translated once, and
-    * one model per file, which every declaration in it queries.
-    */
-   private readonly asWrittenModels = new IdlePerScan<{
-      runtime: Runtime;
-      byPath: Map<string, ModelMaterializer>;
-   }>();
 
    /** Each scan's declarations' shapes, by declaration (extract_target_shape.ts). */
    private readonly shapes = new WeakMap<
@@ -4067,6 +4020,9 @@ export class ExtractBinder {
       if (whatIf && !checkOpens.getStore()) {
          return checkOpens.run(new Map(), () => this.scan(overlay, whatIf));
       }
+      if (!translationScope.getStore()?.open) {
+         return inOneOperation(() => this.scan(overlay, whatIf));
+      }
       if (this.env.entriesAtLoad) {
          this.entriesAtLoad = await this.env.entriesAtLoad.catch(() => []);
       }
@@ -4157,12 +4113,10 @@ export class ExtractBinder {
 
    /**
     * Translates each set of definitions `scan`'s extracts share, before their
-    * targets' predictions run: a prediction reads only a finished shared
-    * translation and never starts one ({@link predictionModel}), so without
-    * this each would compile the shared source on its own. One at a time and
-    * outside every prediction, as any compile outside one translates them: a
-    * target a definition reads is predicted within its own set, where a cycle
-    * is refused, and nothing else runs alongside it.
+    * targets' predictions run: one at a time and outside every prediction, so
+    * a target those definitions read is predicted within its own set, where a
+    * cycle is refused as before, and the predictions after it extend a
+    * finished translation ({@link predictionModel}).
     */
    private async translateSharedDefinitions(scan: ExtractScan): Promise<void> {
       const shared = new Set<string>();
@@ -4768,19 +4722,12 @@ export class ExtractBinder {
       into: ReadonlySet<string>,
       describes: Describes,
    ): Promise<(GeneratedDescription | undefined)[]> {
-      // Each describe compiles its query on this thread, and several run at
-      // once. Each compile starts after a budget check of its own, the checks
-      // taken in turn, so two never start back to back past the budget. The
-      // compiles themselves overlap: each reads its tables' schemas from its
-      // origin, and one waiting for another's would read them one at a time
-      // while its describe's deadline runs.
+      // Each describe compiles its query on this thread first, extending the
+      // definitions it shares: the first describe's compile translates them,
+      // and the others extend that one translation. Each checks the budget
+      // before its compile, and the compiles overlap, as the schema reads in
+      // them should.
       const yielder = createEventLoopYielder();
-      let checked: Promise<void> = Promise.resolve();
-      const inTurn: CompileInTurn = (compile) => {
-         const mine = checked.then(() => yielder.maybeYield());
-         checked = mine.catch(() => undefined);
-         return mine.then(compile);
-      };
       return runBounded(
          declarations.map(
             (declaration) => () =>
@@ -4789,7 +4736,7 @@ export class ExtractBinder {
                   scan,
                   into,
                   describes,
-                  inTurn,
+                  yielder,
                ),
          ),
          LOAD_DESCRIBE_CONCURRENCY,
@@ -4824,7 +4771,7 @@ export class ExtractBinder {
       scan: ExtractScan,
       into: ReadonlySet<string>,
       describes: Describes,
-      inTurn?: CompileInTurn,
+      yielder?: EventLoopYielder,
    ): Promise<GeneratedDescription | undefined> {
       if (!this.env.describe || d.readsConnections.some((c) => into.has(c))) {
          return undefined;
@@ -4895,9 +4842,8 @@ export class ExtractBinder {
       let query: PreparedQuery;
       let facts: ReturnType<typeof compileFactsNow>;
       try {
-         query = await (inTurn
-            ? inTurn(() => this.compileGenerated(d, scan))
-            : this.compileGenerated(d, scan));
+         await yielder?.maybeYield();
+         query = await this.compileGenerated(d, scan);
          facts = compileFactsNow(query);
       } catch (error) {
          return failed(error);
@@ -5493,12 +5439,14 @@ export class ExtractBinder {
       overlay: ReadonlyMap<string, string>,
       fn: () => Promise<T>,
    ): Promise<T> {
-      return checkOpens.run(new Map(), async () => {
-         const scan = await this.scan(overlay, true);
-         // A what-if's queries are checked against its own targets' copies.
-         await this.readShapes(scan);
-         return whatIf.run({ binder: this, scan }, fn);
-      });
+      return checkOpens.run(new Map(), () =>
+         inOneOperation(async () => {
+            const scan = await this.scan(overlay, true);
+            // A what-if's queries are checked against its own targets' copies.
+            await this.readShapes(scan);
+            return whatIf.run({ binder: this, scan }, fn);
+         }),
+      );
    }
 
    /**
@@ -5510,6 +5458,9 @@ export class ExtractBinder {
    async rerootedFiles(
       scan: ExtractScan,
    ): Promise<{ modelPath: string; source: string }[]> {
+      if (!translationScope.getStore()?.open) {
+         return inOneOperation(() => this.rerootedFiles(scan));
+      }
       // What each copy holds, for the checks a query's call of a target is
       // held to and the load's warnings.
       await this.readShapes(scan);
@@ -5599,6 +5550,9 @@ export class ExtractBinder {
     * on its own is left out: nothing could build it.
     */
    async planExtracts(): Promise<PlannedExtract[]> {
+      if (!translationScope.getStore()?.open) {
+         return inOneOperation(() => this.planExtracts());
+      }
       const scan = await this.current();
       const bound = await this.boundConnections(scan);
       const all: {
@@ -5951,7 +5905,8 @@ export class ExtractBinder {
               ? `run: ${identifier(d.sourceName!)} -> ${identifier(d.viewName!)}`
               : `run: ${identifier(d.sourceName!)} -> { select: * }`;
       const root = nodePath.resolve(this.pkg.packagePath);
-      const { runtime, byPath } = this.asWrittenModels.get(scan, () => ({
+      const held = this.translationsOf(scan);
+      held.asWritten ??= {
          runtime: new Runtime({
             urlReader: {
                readURL: async (url: URL) => {
@@ -5972,27 +5927,17 @@ export class ExtractBinder {
             connections: { lookupConnection: (name) => this.base(name) },
             // The scan's files cannot change under it, so an import
             // translated for one declaring file serves every other. Malloy's
-            // own cache, not the load pool's `ModelCacheView`: that one is
-            // built over a load job's files, and here a hit's re-validation
-            // re-reads the scan's texts from memory and hashes them, small
-            // beside the translation it saves. Its warnings are not read here.
+            // own cache, not the load pool's `ModelCacheView`, which is built
+            // over a load job's files; a hit re-reads the scan's texts from
+            // memory and hashes them, small beside the translation it saves.
             cacheManager: new CacheManager(new InMemoryModelCache()),
          }),
-         byPath: new Map(),
-      }));
-      let model = byPath.get(d.modelPath);
-      if (!model) {
-         const loaded = runtime.loadModel(
-            pathToFileURL(nodePath.join(root, d.modelPath)),
-         );
-         model = loaded;
-         byPath.set(d.modelPath, loaded);
-         const translation = loaded.getModel();
-         this.asWrittenModels.running(scan, translation);
-         translation.catch(() => {
-            if (byPath.get(d.modelPath) === loaded) byPath.delete(d.modelPath);
-         });
-      }
+         files: new Map(),
+      };
+      const { runtime, files } = held.asWritten;
+      const model = keptModel(files, d.modelPath, () =>
+         runtime.loadModel(pathToFileURL(nodePath.join(root, d.modelPath))),
+      );
       try {
          const prepared = await compileFacts(model.loadQuery(run));
          const fields = (

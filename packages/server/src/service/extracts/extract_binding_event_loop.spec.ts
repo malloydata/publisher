@@ -269,15 +269,24 @@ afterAll(async () => {
 });
 
 describe("a package of many extracts over one large source", () => {
-   it("translates the shared source a few times, not once per extract, and each declaring file once, per load", async () => {
+   it("translates the shared source once per binder operation, each declaring file once, and keeps none of it after", async () => {
       const { binder, dir } = binderOver("once");
-      let planned: Awaited<ReturnType<ExtractBinder["planExtracts"]>> = [];
+      const sourceTranslations = (of: Map<string, number>) =>
+         [...of.entries()]
+            .filter(([key]) => key.includes("source: spine is"))
+            .reduce((n, [, count]) => n + count, 0);
+      // A load's three operations, as the load pool and the package run them.
       let scan: Awaited<ReturnType<ExtractBinder["scan"]>> | undefined;
-      const loads = await loadsDuring(async () => {
+      const scanned = await loadsDuring(async () => {
          scan = await binder.scan();
-         await binder.rerootedFiles(scan);
-         binder.adopt(scan);
-         await binder.lookup("credible");
+      });
+      const rerooted = await loadsDuring(async () => {
+         await binder.rerootedFiles(scan!);
+      });
+      binder.adopt(scan!);
+      await binder.lookup("credible");
+      let planned: Awaited<ReturnType<ExtractBinder["planExtracts"]>> = [];
+      const plannedLoads = await loadsDuring(async () => {
          planned = await binder.planExtracts();
       });
 
@@ -312,22 +321,27 @@ describe("a package of many extracts over one large source", () => {
          expect(planned.find((p) => p.table === d.target)?.sql).toBe(expected);
       }
 
-      // The shared source, in every extract's own text: translated once for
-      // every compile of every extract to extend, not once per extract per
-      // use. A prediction that runs before that translation has finished
-      // compiles on its own (it must never wait on one), so the first few
-      // may translate it again.
-      const sourceTranslations = [...loads.entries()]
-         .filter(([key]) => key.includes("source: spine is"))
-         .reduce((n, [, count]) => n + count, 0);
-      expect(sourceTranslations).toBeLessThanOrEqual(3);
+      // The shared source, in every extract's own text: translated once per
+      // operation, for every compile of every extract in it to extend
+      // (predictions included), where every compile translated it before.
+      expect(sourceTranslations(scanned)).toBe(1);
+      expect(sourceTranslations(rerooted)).toBe(1);
+      expect(sourceTranslations(plannedLoads)).toBe(1);
 
       // Each declaring file, compiled as written for its outputs' notes: once,
       // whatever number of extracts it declares.
       for (let f = 0; f < FILES; f++) {
          const url = pathToFileURL(path.join(dir, `tiles_${f}.malloy`));
-         expect(loads.get(url.toString())).toBe(1);
+         expect(rerooted.get(url.toString())).toBe(1);
       }
+
+      // Nothing outlives an operation: a re-root after the plan (a reload, a
+      // served copy) translates again, and so does a second plan.
+      const later = await loadsDuring(async () => {
+         await binder.rerootedFiles(scan!);
+         await binder.planExtracts();
+      });
+      expect(sourceTranslations(later)).toBe(2);
    }, 120_000);
 
    it("hands the event loop a turn between one extract and the next", async () => {
@@ -365,22 +379,110 @@ describe("a package of many extracts over one large source", () => {
 });
 
 describe("a load's describes of many extracts at once", () => {
-   it("start each compile on a turn of its own", async () => {
-      // Several describes run at once; each compiles its query on this
-      // thread before it asks its origin, and those compiles take turns.
+   /**
+    * For each describe, the event-loop turns taken when it starts and when it
+    * starts compiling its query, keyed by the extract.
+    */
+   async function describeTurns(name: string) {
+      const { binder } = binderOver(name, {
+         ...env,
+         describe: async () => ({ columns: [], notices: [], findings: [] }),
+      });
+      const started = new Map<string, number>();
+      const compiled = new Map<string, number>();
+      let turns = 0;
+      let counting = true;
+      const tick = () => {
+         turns++;
+         if (counting) setImmediate(tick);
+      };
+      setImmediate(tick);
+      const marked = (method: string, into: Map<string, number>) => {
+         const original: unknown = Reflect.get(binder, method);
+         if (typeof original !== "function") {
+            throw new Error(`ExtractBinder has no method ${method}`);
+         }
+         Reflect.set(
+            binder,
+            method,
+            function (this: unknown, ...args: unknown[]) {
+               const d = args[0] as { queryName: string };
+               if (!into.has(d.queryName)) into.set(d.queryName, turns);
+               return Reflect.apply(original, this, args);
+            },
+         );
+      };
+      marked("describeAtOrigin", started);
+      marked("compileGenerated", compiled);
+      try {
+         await binder.scan().catch(() => undefined);
+      } finally {
+         counting = false;
+      }
+      return [...started].map(([name, at]) => ({
+         at,
+         compiledAt: compiled.get(name),
+      }));
+   }
+
+   it("start each compile at least a turn after their describe began", async () => {
+      // Several describe at once, and each compiles its query on this thread
+      // first: each takes a turn before its compile, past the budget.
       const budget = setEventLoopYieldBudgetMsForTesting(0);
       try {
-         const { binder } = binderOver("describe_turns", {
-            ...env,
-            describe: async () => ({ columns: [], notices: [], findings: [] }),
-         });
-         const marks = await turnsAtEachCall(binder, "compileGenerated", () =>
-            binder.scan().catch(() => undefined),
-         );
-         expect(marks.length).toBeGreaterThan(1);
-         expect(turnBetweenEach(marks)).toBe(true);
+         const yielding = await describeTurns("describe_turns");
+         expect(yielding.length).toBeGreaterThan(1);
+         for (const d of yielding) {
+            expect(d.compiledAt).toBeDefined();
+            expect(d.compiledAt!).toBeGreaterThan(d.at);
+         }
+         // Never yielding, a describe compiles in the turn it began.
+         setEventLoopYieldBudgetMsForTesting(Infinity);
+         const holding = await describeTurns("describe_no_turns");
+         expect(holding.some((d) => d.compiledAt === d.at)).toBe(true);
       } finally {
          setEventLoopYieldBudgetMsForTesting(budget);
+      }
+   }, 120_000);
+});
+
+describe("an operation that leaves an async resource running", () => {
+   it("keeps none of its translations: the resource keeps its context, which is emptied", async () => {
+      // A describe that leaves a timer running, as a connection's keep-alive
+      // would: the timer holds the operation's async context for its life.
+      let leaked: ReturnType<typeof setInterval> | undefined;
+      const { binder } = binderOver("leaked_context", {
+         ...env,
+         describe: async () => {
+            leaked ??= setInterval(() => undefined, 60_000);
+            return { columns: [], notices: [], findings: [] };
+         },
+      });
+      const translations: WeakRef<object>[] = [];
+      const original = Runtime.prototype.loadModel;
+      Runtime.prototype.loadModel = function (
+         this: Runtime,
+         ...args: Parameters<Runtime["loadModel"]>
+      ) {
+         const model = original.apply(this, args);
+         if (String(args[0]).includes("source: spine is")) {
+            translations.push(new WeakRef(model));
+         }
+         return model;
+      };
+      try {
+         binder.adopt(await binder.scan());
+         expect(translations.length).toBeGreaterThan(0);
+         for (let i = 0; i < 5; i++) {
+            Bun.gc(true);
+            await new Promise((resolve) => setTimeout(resolve, 20));
+         }
+         expect(translations.filter((t) => t.deref() !== undefined)).toEqual(
+            [],
+         );
+      } finally {
+         Runtime.prototype.loadModel = original;
+         clearInterval(leaked);
       }
    }, 120_000);
 });
