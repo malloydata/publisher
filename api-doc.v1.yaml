@@ -1378,12 +1378,12 @@ paths:
         `serving` and is strict, the default: it loads strictly, captures the input contract (read it with `GET
         …/versions/{versionId}/contract`) and answers the `Version`. A `PUT` with no `serving` keeps the serving state
         the version holds: it never unbinds, and unbinding is explicit, `serving: {entries: []}`. A host's placement
-        sends `?strict=false` and `serving`. A `serving` at the generation held, with the same state, changes nothing; at
-        a newer generation it is applied as a rebind applies it, with no reload of the package's files, so a host
-        re-sends the current state after a restart or an eviction in one call; an older one, or the held generation
-        with other state, is stale (`ServingState.servingGeneration` states the rule). That makes the `PUT` the same
-        operation as a rebind for every caller it admits, a runner included, which is allowed: it changes only this
-        server's copy of the version. A new version moves `latestVersionId` by `ServerStatus.versionPromotion`; a version
+        sends `?strict=false` and `serving`. The `PUT` never rebinds: on a version this server holds, `serving` must be absent
+        or equal the held serving state, a host's resend, which answers 200 and changes nothing. A newer
+        `servingGeneration`, or one for a held version that has none, answers 409 `SERVING_GENERATION_AHEAD` with
+        `details.servingGeneration` naming the held one, and applies nothing: rebinding is the host-only `PATCH`. An
+        older one, or the held generation with other state, is stale (`ServingState.servingGeneration` states the
+        rule). A new version moves `latestVersionId` by `ServerStatus.versionPromotion`; a version
         this server already holds never moves it, unless the package has no `latest`. A live package answers 409
         `PACKAGE_IS_LIVE`, and a fetched version whose declared id differs from a stored one only by letter case or
         leading zeros 409 `VERSION_CONFLICT`. Synchronous: it answers when the publish or placement commits and the version is
@@ -1401,8 +1401,8 @@ paths:
       responses:
         "200":
           description: "This server already held the version: nothing was fetched, the version is `ready` (loaded from
-            its stored content if it was not loaded), and it serves the serving state the request's `serving` names or,
-            with none, the state it held."
+            its stored content if it was not loaded), and it serves the serving state it held, which a `serving` in the
+            request equals."
           content:
             application/json:
               schema:
@@ -1438,7 +1438,7 @@ paths:
         "409":
           $ref: "#/components/responses/Conflict"
           description: "The request conflicts with the state of what it names. `reason`: `PACKAGE_IS_LIVE`, `VERSION_CONFLICT`,
-            `SERVING_GENERATION_STALE`."
+            `SERVING_GENERATION_STALE`, `SERVING_GENERATION_AHEAD`."
         "413":
           $ref: "#/components/responses/PayloadTooLarge"
           description: "The request body, or on a query or SQL operation the result, exceeds a size limit. Each operation names
@@ -1479,7 +1479,7 @@ paths:
         the stale rule `ServingState.servingGeneration` states. A rebind of a version this server holds but has not
         loaded records the serving state and applies it at the next load. A rebind of a version this server does not
         hold (has no record of) answers 404 `VERSION_NOT_FOUND`, so a `PATCH` never places a copy: the host sends the
-        `PUT`. Runners are not admitted to the `PATCH`, since it also writes `archived` and `pinned`."
+        `PUT`. Runners are not admitted to the `PATCH`: a runner never rebinds."
       parameters:
         - $ref: "#/components/parameters/ifMatch"
         - $ref: "#/components/parameters/requestId"
@@ -6257,7 +6257,7 @@ components:
             `REVISION_MISMATCH`: `RevisionMismatchDetails`. `INVALID_TRANSITION`: `InvalidTransitionDetails`.
             `INVALID_REQUEST`: `InvalidRequestDetails`, when one field is at fault. `TABLE_IN_USE`: `TableInUseDetails`. `CONFLICT`: `InvalidRequestDetails`,
             when one field's value is taken. `RESULT_TOO_LARGE`: `ResultTooLargeDetails`. `CONTENT_CHANGED`: `ContentChangedDetails`.
-            `SERVING_GENERATION_STALE`: `ServingGenerationStaleDetails`.
+            `SERVING_GENERATION_STALE`, `SERVING_GENERATION_AHEAD`: `ServingGenerationStaleDetails`.
             `SOURCE_REFUSED` for an extract's reader, `EXTRACT_REFINEMENT_REFUSED`, `EXTRACT_TIMEZONE_REFUSED`:
             `ExtractUnavailableDetails`.
             Any other reason, a new one included, carries no `details` a client should read. The schema is a plain
@@ -6304,7 +6304,9 @@ components:
         `packageLoad.jobTimeoutMs`, and was cancelled with nothing committed (save the input contract a published
         version's first load captured and stored before the deadline passed, which the message names); the message
         names the phase and the setting. SERVING_GENERATION_STALE (409): the stale rule
-        `ServingState.servingGeneration` states; nothing was applied. EXTRACT_DECLARATIONS_UNREADABLE (503, no `Retry-After`) means a
+        `ServingState.servingGeneration` states; nothing was applied. SERVING_GENERATION_AHEAD (409): a version
+        `PUT` named a newer serving generation than the one held, and a `PUT` never rebinds; nothing was applied,
+        and the host rebinds with the `PATCH`. EXTRACT_DECLARATIONS_UNREADABLE (503, no `Retry-After`) means a
         route on a managed connection was refused because the version's `#(extract)` declarations could not be read; a
         retry fails the same way until the version reloads (`:reload`) with models that load.
         BUILD_PLAN_UNAVAILABLE (409) means the version's build plan could not be derived, or it serves an older model
@@ -6394,6 +6396,7 @@ components:
         - RESOURCE_NOT_EMPTY
         - IDEMPOTENCY_KEY_REUSED
         - SERVING_GENERATION_STALE
+        - SERVING_GENERATION_AHEAD
         - MANIFEST_UNAVAILABLE
         - CONTRACT_UNREADABLE
         - VERSION_LOAD_FAILED
@@ -11515,7 +11518,8 @@ components:
     ServingState:
       type: object
       description: "What a host binds to a version on this server: one serving generation of its serving state, sent whole
-        on the version's `PUT` (a placement) or alone on its `PATCH` (a rebind), and replaced whole, never merged.
+        on the version's `PUT` (a placement, which never rebinds) or alone on its `PATCH` (a rebind, the one carrier
+        of one), and replaced whole, never merged.
         Write-only, and outside `revision` and `If-Match`: its fence is `servingGeneration`. The applied state is read
         on `VersionStatus.serving`. `entries: []` is the unbound state, in which the version serves live; there is no
         clear of its own."
@@ -11629,9 +11633,8 @@ components:
 
     ServingGenerationStaleDetails:
       type: object
-      description: "`details` of a `SERVING_GENERATION_STALE`: the serving generation this server holds for the version."
-      required:
-        - servingGeneration
+      description: "`details` of a `SERVING_GENERATION_STALE` or a `SERVING_GENERATION_AHEAD`: the serving generation
+        this server holds for the version, absent when it holds none."
       properties:
         servingGeneration:
           type: integer

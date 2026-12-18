@@ -198,11 +198,11 @@ not taken: (a) a command-line mode of the server, like the existing one-shot che
 another entry point.
 
 *Closed (publisher-v1.md, A82, 2026-12-17):* this was open while v1's draft put the manifest bind
-in `PATCH …/versions/{v}` beside `archived` and `pinned`. In v1 a host places a runner once: it gets the
+in `PATCH …/versions/{v}` beside `archived` and `pinned`. In v1 a runner never rebinds: it gets the
 version and its upstream entries in one placement `PUT …/versions/{v}`, a method and path of its own,
 so the v1 list above admits the `PUT` and no version `PATCH`, and `BUILD_ROUTES` stays method and path,
-kept by hand rather than derived from the spec's `x-audience` marks. A `PUT` at a newer serving
-generation rebinds only the runner's own copy, which is allowed.
+kept by hand rather than derived from the spec's `x-audience` marks. The `PUT` never rebinds either: a
+newer serving generation answers 409 `SERVING_GENERATION_AHEAD`. A restarted runner gets a new placement.
 
 **Shipped (#2641): installing from a signed link.** The `location` a host names on a publish may be a
 signed `https://` URL of a `.zip`, and the `manifestLocation` of a bind an `https://` URL, so a runner with no
