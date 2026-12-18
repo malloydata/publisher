@@ -22,7 +22,7 @@
  * not re-address it.
  */
 
-import { createHash } from "crypto";
+import { digest, short } from "./digest";
 
 /** Bumped only to re-address every extract on purpose. */
 const NAME_SCHEME = "publisher-extract/1";
@@ -52,27 +52,23 @@ export interface ExtractNameInput {
 /** `<target>__x<16 hex>`, lower case: the extract's table in its destination schema. */
 export function extractPhysicalName(input: ExtractNameInput): string {
    const d = input.declaration;
-   const hash = createHash("sha256")
-      .update(
-         JSON.stringify([
-            NAME_SCHEME,
-            input.environmentName,
-            input.packageName,
-            d.connection.toLowerCase(),
-            d.target.toLowerCase(),
-            d.queryText,
-            d.ancestors.map((a) => [a.name, a.text]),
-            d.readsConnections.map((c) => [
-               c,
-               input.connectionIdentities[c] ?? null,
-            ]),
-            // Only when it reads one, so no other address moves.
-            ...(input.files?.length
-               ? [["files", [...input.files].sort()]]
-               : []),
+   const hash = short(
+      digest([
+         NAME_SCHEME,
+         input.environmentName,
+         input.packageName,
+         d.connection.toLowerCase(),
+         d.target.toLowerCase(),
+         d.queryText,
+         d.ancestors.map((a) => [a.name, a.text]),
+         d.readsConnections.map((c) => [
+            c,
+            input.connectionIdentities[c] ?? null,
          ]),
-      )
-      .digest("hex")
-      .slice(0, 16);
+         // Only when it reads one, so no other address moves.
+         ...(input.files?.length ? [["files", [...input.files].sort()]] : []),
+      ]),
+      16,
+   );
    return `${d.target.toLowerCase()}__x${hash}`;
 }

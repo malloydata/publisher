@@ -75,7 +75,10 @@ import {
 } from "./materialization/domain/extract_resolution";
 import { describeExtractColumns } from "./extracts/describe_extract";
 import { extractRefinedLines } from "./extracts/extract_query_checks";
-import type { BoundTableContract } from "./materialization/domain/plan_input";
+import type {
+   BoundTableContract,
+   StoredAddressPort,
+} from "./materialization/domain/plan_input";
 import { quotedIdentifier, quotedPath, stringLiteral } from "./malloy_text";
 import { INCREMENTAL_NO_MERGE_KEY_CODE } from "./materialization/plan/incremental_policy";
 import { PACKAGE_SANDBOX_CONNECTION } from "./connection_config";
@@ -89,6 +92,8 @@ import {
    extractScopeOf,
    recordConnectionType,
 } from "./connection_type";
+import { UnknownConnectionKeys } from "./address/stored_identity";
+import { storedAddressPortOf } from "./stored_address_port";
 import {
    readTargetContainers,
    readUpstreamSchemas,
@@ -3212,6 +3217,31 @@ export class Package implements LoadGatedPackage {
       readonly ExtractReaderStoredSource[]
    > {
       return (await extractBinderOf(this.malloyConfig)?.readerStored()) ?? [];
+   }
+
+   /**
+    * The keys its connections carry that the Connection schema does not
+    * define, each logged once while the package lives.
+    */
+   private readonly unknownConnectionKeys = new UnknownConnectionKeys(
+      (message, fields) => logger.warn(message, fields),
+   );
+
+   /**
+    * See `BuildPlanPackage.storedAddressPort`: its definitions' texts, each
+    * connection's stored identity, and its files as a published version's
+    * hashes name them.
+    */
+   public storedAddressPort(): Promise<StoredAddressPort> {
+      return storedAddressPortOf({
+         packagePath: this.packagePath,
+         environmentName: this.environmentName,
+         packageName: this.packageName,
+         versionId: this.getVersionId(),
+         // No store keeps a version's file hashes yet: a published version
+         // folds its id wherever a source reads one of its files.
+         unknownKeys: this.unknownConnectionKeys,
+      });
    }
 
    /** See `BuildPlanPackage.plansProxiesAsHost`. */

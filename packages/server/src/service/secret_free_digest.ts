@@ -284,3 +284,30 @@ export function secretFreeDigest(connection: Connection): string | undefined {
 export function driverDigestOf(connection: Connection): string {
    return secretFreeDigest(connection) ?? connection.getDigest();
 }
+
+/** Where {@link recordDriverDigest} keeps a connection's driver digest: a field of the instance. */
+const DRIVER_DIGEST = Symbol("publisher.driverDigest");
+
+type DigestCarrier = Connection & { [DRIVER_DIGEST]?: string };
+
+/**
+ * Keep `connection`'s {@link driverDigestOf} on the instance, read now:
+ * called by `applyConnectionFingerprint` before it replaces `getDigest`.
+ * A connection already recorded keeps its first reading.
+ */
+export function recordDriverDigest(connection: Connection): void {
+   // Once: a second call, after the override, would read the fingerprint.
+   if ((connection as DigestCarrier)[DRIVER_DIGEST] !== undefined) return;
+   (connection as DigestCarrier)[DRIVER_DIGEST] = driverDigestOf(connection);
+}
+
+/**
+ * `connection`'s driver digest as {@link recordDriverDigest} kept it before
+ * any fingerprint replaced `getDigest`; for a connection never passed
+ * through it, whose `getDigest` is still its driver's, read now.
+ */
+export function recordedDriverDigest(connection: Connection): string {
+   return (
+      (connection as DigestCarrier)[DRIVER_DIGEST] ?? driverDigestOf(connection)
+   );
+}

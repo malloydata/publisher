@@ -38,6 +38,7 @@
  */
 
 import type { components } from "../../api";
+import { canonicalJson } from "./digest";
 import {
    CONNECTION_CLASSES,
    type ClassTable,
@@ -140,13 +141,11 @@ export function storedIdentity(
    ) {
       return `${DIGEST_IDENTITY_PREFIX}${inputs.driverDigest()}`;
    }
-   return JSON.stringify(
-      canonical([
-         STORED_IDENTITY_VERSION,
-         CONNECTION_DEFAULTS_VERSION,
-         fields ?? {},
-      ]),
-   );
+   return canonicalJson([
+      STORED_IDENTITY_VERSION,
+      CONNECTION_DEFAULTS_VERSION,
+      fields ?? {},
+   ]);
 }
 
 /**
@@ -537,17 +536,4 @@ function databricksHostName(host: string): string | undefined {
       .replace(/:443$/, "")
       .replace(/\.$/, "");
    return name === "" ? undefined : name;
-}
-
-/** `value` with every object's keys sorted, for a canonical JSON. */
-function canonical(value: unknown): unknown {
-   if (Array.isArray(value)) return value.map(canonical);
-   if (isPlainObject(value)) {
-      return Object.fromEntries(
-         Object.keys(value)
-            .sort()
-            .map((key) => [key, canonical(value[key])]),
-      );
-   }
-   return value;
 }
