@@ -14,14 +14,18 @@ import {
    hasDeterministicMarker,
    isConnectionFailure,
    isCredentialRejection,
+   isTransientDriverFailure,
    objectStoreRefusalUrl,
+   SQLSERVER_UNNUMBERED_SCHEMA_READ,
 } from "./driver_errors";
 import { redactSecrets, redactSecretsDeep } from "./redaction";
 import { RetrievalSettingsError } from "./settings/errors";
-// Circular (it reads this module's classes), and only called from a row, never at load.
-import { databaseFailureClass } from "./transient_database_errors";
 
-export { isConnectionFailure, isCredentialRejection };
+export {
+   isConnectionFailure,
+   isCredentialRejection,
+   SQLSERVER_UNNUMBERED_SCHEMA_READ,
+};
 
 // Client-facing bodies for internal failures. The specific message can carry a
 // filesystem path, an SQL fragment or an upstream host, so it is logged
@@ -3715,17 +3719,6 @@ const SESSION_CAP = new RegExp(
 );
 
 /**
- * SQL Server's table read (`Error fetching schema for table <path>: 0: `)
- * in front of this server's own session-cap refusal, which carries no SQL
- * Server error number. Only that refusal: a numbered server error keeps its
- * number. The path may hold a colon (`dbo."orders:archive"`), so it is read
- * up to the first `: 0: Connection '`, not the first colon, and across a line
- * break a quoted segment keeps.
- */
-export const SQLSERVER_UNNUMBERED_SCHEMA_READ =
-   /^Error fetching schema for table [\s\S]+?: 0: (?=Connection ')/;
-
-/**
  * What a schema read puts in front of the driver's message: Postgres's table
  * read (`Error fetching schema for <path>: `), a `.sql()` source's read
  * (`Invalid SQL, `), and the `Error: ` an error's string form starts with.
@@ -4460,13 +4453,29 @@ const NOT_FOUND = {
    mcp: { advice: "not_found" },
 } as const satisfies ErrorMapping<Error>;
 
+/**
+ * Whether a plain connection failure clears: a DuckDB instance being
+ * replaced, or a transport failure the driver's codes or messages call
+ * transient, does; a lost instance, or a statement the warehouse rejected,
+ * does not. The same reading `databaseFailureClass` gives such an error,
+ * from this module's classes and the driver rules (driver_errors.ts).
+ */
+function connectionRetry(error: ConnectionError): ErrorRetry {
+   const refusal = isDuckDBRefusal(error)
+      ? error
+      : duckDBRefusalOfMessage(error.message);
+   if (refusal) {
+      return refusal instanceof DuckDBInstanceUnrecoverableError
+         ? "none"
+         : "same_target";
+   }
+   return isTransientDriverFailure(error) ? "same_target" : "none";
+}
+
 /** A server-authored message is returned; a driver's is logged and generalized. */
 const CONNECTION = {
    status: 502,
-   // A transport failure the driver's codes call transient clears; a
-   // statement the warehouse rejected does not.
-   retry: (error: ConnectionError): ErrorRetry =>
-      databaseFailureClass(error) === "transient" ? "same_target" : "none",
+   retry: connectionRetry,
    scope: "all",
    // It can name an internal host, echo SQL, or act as a failure-mode oracle.
    // This also hides a statement the warehouse rejected (for every dialect but
