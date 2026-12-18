@@ -295,9 +295,7 @@ export interface RunDeprecation {
 }
 
 /** The codes of {@link RunDeprecation}. */
-export type RunDeprecationCode =
-   | "deprecated-build-instruction-destination"
-   | "deprecated-extract-generation-alias";
+export type RunDeprecationCode = "deprecated-build-instruction-destination";
 
 /**
  * Log `deprecations` once per lineage (environment, package, source and
@@ -312,15 +310,10 @@ function noteRunDeprecations(
    deprecations: readonly RunDeprecation[],
 ): void {
    for (const d of deprecations) {
-      noteDeprecated(
-         d.code === "deprecated-build-instruction-destination"
-            ? "build_instruction_destination"
-            : "extract_generation",
-         {
-            lineage: [environmentId, packageName, d.sourceEntityId],
-            fields: { packageName, sourceEntityId: d.sourceEntityId },
-         },
-      );
+      noteDeprecated("build_instruction_destination", {
+         lineage: [environmentId, packageName, d.sourceEntityId],
+         fields: { packageName, sourceEntityId: d.sourceEntityId },
+      });
    }
 }
 
@@ -1346,13 +1339,6 @@ export class MaterializationService {
          );
          if (split.problems.length > 0) {
             throw new BuildInstructionsInvalidError(split.problems.join("; "));
-         }
-         for (const sourceEntityId of split.generationAliases) {
-            deprecations.push({
-               code: "deprecated-extract-generation-alias",
-               sourceEntityId,
-               message: `An extract's build instruction for '${sourceEntityId}' names its generation as extract.generation. Deprecated in 0.26.0, refusal (400) planned for 0.27.0: send BuildInstruction.generation`,
-            });
          }
          // Before the plan's checks, which a run of extracts alone skips: no
          // run may carry a retired ledger entry past this point.

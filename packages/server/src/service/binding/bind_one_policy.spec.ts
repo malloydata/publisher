@@ -100,7 +100,6 @@ describe("one bind policy", () => {
          extract: {
             target: "m.orders",
             address: "orders__x0123456789abcdef",
-            generation: 1,
             snapshot: 1,
          },
       } as ManifestEntry,

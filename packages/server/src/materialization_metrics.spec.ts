@@ -1047,8 +1047,6 @@ const OTHER_WARNING_CODES: Readonly<Record<string, string>> = {
    // once per lineage and counted in publisher_deprecated_usage_total, and
    // a build instruction's also on the run's metadata.deprecations.
    "deprecated-build-instruction-destination": HOST_INPUT_DEPRECATION,
-   "deprecated-extract-generation-alias": HOST_INPUT_DEPRECATION,
-   "deprecated-extract-generation-entry": HOST_INPUT_DEPRECATION,
    "materialization-unreachable": SERVE_VERDICT,
    "materialization-connection-cannot-hold-table": SERVE_VERDICT,
    "materialization-contract-missing": SERVE_VERDICT,

@@ -602,7 +602,8 @@ source: order_rows is raw -> { select: id, name, amount }
             physicalTableName: `${address}__g1`,
             destination: "lake",
             dataAsOf: new Date().toISOString(),
-            extract: { target, address, generation: 1, snapshot: 1 },
+            generation: 1,
+            extract: { target, address, snapshot: 1 },
          },
       ];
       binder.setManifestEntries(() => entries);
@@ -988,7 +989,8 @@ source: report is activity extend { dimension: oops is no_such_field }
             physicalTableName: `${address}__g1`,
             destination: "lake",
             dataAsOf: new Date().toISOString(),
-            extract: { target, address, generation: 1, snapshot: 1 },
+            generation: 1,
+            extract: { target, address, snapshot: 1 },
          },
       ];
       /** Configured, and every read of it refused, as a server that is down refuses it. */
@@ -1073,7 +1075,8 @@ source: report is activity extend { }
                physicalTableName: `${address}__g1`,
                destination: "lake",
                dataAsOf: new Date().toISOString(),
-               extract: { target, address, generation: 1, snapshot: 1 },
+               generation: 1,
+               extract: { target, address, snapshot: 1 },
             },
          ],
       });
@@ -1227,7 +1230,8 @@ source: report is activity extend { }
             physicalTableName: `${address}__g1`,
             destination: "lake",
             dataAsOf: new Date().toISOString(),
-            extract: { target, address, generation: 1, snapshot },
+            generation: 1,
+            extract: { target, address, snapshot },
          },
       ];
       const stateOf = async (written: string, message = false) => {
@@ -1329,7 +1333,8 @@ source: report is activity extend { }
       entries[0] = {
          ...entries[0],
          physicalTableName: `${address}__g2`,
-         extract: { target, address, generation: 2, snapshot: second },
+         generation: 2,
+         extract: { target, address, snapshot: second },
       };
       expect(await stateOf(text())).toBe("EXTRACT_REFUSED");
    });
@@ -1368,7 +1373,8 @@ source: report is patients -> { select: id, full_name }
             physicalTableName: `${address}__g1`,
             destination: "lake",
             dataAsOf: new Date().toISOString(),
-            extract: { target, address, generation: 1, snapshot: 1 },
+            generation: 1,
+            extract: { target, address, snapshot: 1 },
          },
       ];
       // Unchanged: its bound generation keeps serving.

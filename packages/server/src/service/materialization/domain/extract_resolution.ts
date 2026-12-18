@@ -37,9 +37,11 @@ export interface ExtractManifestEntry {
    physicalTableName?: string;
    destination?: string;
    dataAsOf?: string;
+   generation?: number;
    extract?: {
       target?: string;
       address?: string;
+      /** No longer read: an entry that names its generation only here is refused. */
       generation?: number;
       /** The DuckLake snapshot the generation is read at. */
       snapshot?: number;

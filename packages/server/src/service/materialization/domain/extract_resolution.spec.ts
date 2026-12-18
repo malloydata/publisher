@@ -36,10 +36,10 @@ function resolve(dataAgeSeconds: number, expiresAt?: number) {
                physicalTableName: TABLE,
                destination: "lake",
                dataAsOf: new Date(NOW - dataAgeSeconds * 1000).toISOString(),
+               generation: 1,
                extract: {
                   target: "lake.x",
                   address: ADDRESS,
-                  generation: 1,
                   snapshot: 7,
                },
             },

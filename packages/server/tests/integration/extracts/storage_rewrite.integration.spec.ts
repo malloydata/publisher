@@ -163,7 +163,8 @@ interface Run {
 
 type Entry = Record<string, unknown> & {
    physicalTableName: string;
-   extract: { generation: number; address: string };
+   generation: number;
+   extract: { address: string };
 };
 
 describe.skipIf(!url)("retired storage= declarations, end to end", () => {
@@ -458,7 +459,8 @@ describe.skipIf(!url)("retired storage= declarations, end to end", () => {
                   materializedTableId: "g1",
                   physicalTableName: `${address}__g1`,
                   destination: "lake",
-                  extract: { generation: 1 },
+                  generation: 1,
+                  extract: {},
                },
             ],
          },
@@ -519,7 +521,8 @@ describe.skipIf(!url)("retired storage= declarations, end to end", () => {
                   materializedTableId: "o1",
                   physicalTableName: `${ordersAddress}__g1`,
                   destination: "lake",
-                  extract: { generation: 1 },
+                  generation: 1,
+                  extract: {},
                },
             ],
          },
@@ -588,8 +591,8 @@ describe.skipIf(!url)("retired storage= declarations, end to end", () => {
                      materializedTableId: `${name}-1`,
                      physicalTableName: `${address}__g1`,
                      destination: "lake",
+                     generation: 1,
                      extract: {
-                        generation: 1,
                         ...(upstream ? { upstreams: [upstream] } : {}),
                      },
                   },

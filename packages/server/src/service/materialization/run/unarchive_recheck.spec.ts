@@ -47,7 +47,8 @@ function generation(address: string): ManifestEntry {
       physicalTableName: `${address}__g1`,
       connectionName: "pg",
       storageDestinationName: "lake",
-      extract: { target: `credible.${address}`, address, generation: 1 },
+      generation: 1,
+      extract: { target: `credible.${address}`, address },
    } as ManifestEntry;
 }
 

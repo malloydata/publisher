@@ -139,15 +139,12 @@ export function checkExtractInstructions(
    extracts: ExtractBuildOrder[];
    others: BuildInstruction[];
    problems: string[];
-   /** The extracts whose instructions named their generation by the deprecated `extract.generation` alone, by sourceEntityId. */
-   generationAliases: string[];
 } {
    const byEntity = new Map(planned.map((p) => [p.sourceEntityId, p]));
    const extracts: ExtractBuildOrder[] = [];
    const others: BuildInstruction[] = [];
    const problems: string[] = [];
    const seen = new Set<string>();
-   const generationAliases: string[] = [];
    for (const instruction of instructions) {
       const p = byEntity.get(instruction.sourceEntityId);
       if (!p) {
@@ -178,12 +175,8 @@ export function checkExtractInstructions(
          continue;
       }
       extracts.push(checked);
-      const named = namedGeneration(instruction);
-      if (!("problem" in named) && named.viaAlias) {
-         generationAliases.push(instruction.sourceEntityId);
-      }
    }
-   return { extracts, others, problems, generationAliases };
+   return { extracts, others, problems };
 }
 
 /** One extract's instruction as an order, or what is wrong with it. */
@@ -195,19 +188,18 @@ function checkExtractInstruction(
    if (p.refusal) {
       return `name an extract refused when the package loaded (${p.refusal.code}): it is never built`;
    }
-   if (given.generation === undefined && given.extract === undefined) {
+   const named = namedGeneration(given);
+   if ("problem" in named) {
+      return "name their generation only as extract.generation, which is no longer read: an extract's instruction names the generation it builds as generation: <n>";
+   }
+   if (named.generation === undefined) {
       return "carry no generation: an extract's instruction names the generation it builds, as generation: <n>";
    }
-   const named = namedGeneration(given);
-   if ("problem" in named)
-      return `carry a generation that does not hold: ${named.problem}`;
    if (!isGeneration(named.generation)) {
       return `name generation ${String(named.generation)}, which is not an integer of 1 or more`;
    }
    const generation = named.generation;
-   // The instruction as the rest of the run reads it: its generation in
-   // both places, whichever the host sent.
-   const extract = { ...given.extract, generation };
+   const extract = { ...given.extract };
    const instruction: BuildInstruction = { ...given, generation, extract };
    const mode = extract.mode ?? "full";
    if (mode !== "full" && mode !== "incremental") {
@@ -297,8 +289,8 @@ function checkMode(
       return "ask for an incremental generation with no base generation: name the generation whose table it commits onto, as base: {generation: <n>}";
    }
    const base = extract.base!.generation;
-   if (base >= extract.generation!) {
-      return `name base generation ${base}, which is not before generation ${String(extract.generation)}`;
+   if (base >= instruction.generation!) {
+      return `name base generation ${base}, which is not before generation ${String(instruction.generation)}`;
    }
    return base;
 }

@@ -1559,30 +1559,6 @@ export class BindingLifecycle implements BoundTables {
    }
 
    /**
-    * Deprecated in 0.26.0, refusal planned for 0.27.0: a bound extract entry
-    * whose host sent its generation only as `extract.generation`. Still read;
-    * counted per bind (`extract_generation_entry`) and logged once per
-    * lineage (the package's files and the extract's address), so a reload
-    * or a host's next bind does not log it again.
-    */
-   private noteGenerationAliasEntries(): void {
-      for (const entry of Object.values(this.extractEntries)) {
-         const alias = (entry.extract as { generation?: unknown } | undefined)
-            ?.generation;
-         if (entry.generation !== undefined || alias === undefined) continue;
-         const address = entry.extract?.address ?? entry.sourceEntityId;
-         noteDeprecated("extract_generation_entry", {
-            lineage: [this.owner.packagePath(), address],
-            fields: {
-               packageName: this.owner.packageName(),
-               address,
-               target: entry.extract?.target,
-            },
-         });
-      }
-   }
-
-   /**
     * Count the deprecated fields a host still sends on the database entries
     * it binds, once per entry per bind, whether the entries come as given
     * (a host's manifest, through the package's reload or the store's
@@ -1642,7 +1618,6 @@ export class BindingLifecycle implements BoundTables {
       }
       if (update.extracts) {
          this.extractEntries = this.declineStorageTables(update.extracts);
-         this.noteGenerationAliasEntries();
          // An extract generation needs no served copy compiled over it: a
          // query pinned while an extract-only commit compiles reads the
          // generations bound now. A commit that moves the database tier

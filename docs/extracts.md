@@ -1212,11 +1212,8 @@ resolves to `refuse`, and so does every stored entry, planned or refused, whose 
 
 The host chooses each build's generation. An extract's `BuildInstruction` carries
 `generation` (an integer of 1 or more): required on an extract's instruction, refused (400) on any
-other. In v0, `extract.generation` (`ExtractInstruction`) is its deprecated alias, read when
-`generation` is absent: each use counts as `publisher_deprecated_usage_total{feature="extract_generation"}`,
-the server logs a warning once per extract (code `deprecated-extract-generation-alias`), and the run
-records it in its `metadata.deprecations`. When both are sent they must be equal, or the request
-answers 400. Deprecated in 0.26.0, refusal (400) planned for 0.27.0: send `generation`. The instruction's table name must be, for the plan's `address`, `<address>__g<generation>` for a full generation and `base.entry`'s table (`<address>__g<k>`) for an incremental one, **bare** (written in the destination's
+other. An instruction that names its generation only as `extract.generation`, a name no longer
+read (removed in 0.28.0), answers 400. The instruction's table name must be, for the plan's `address`, `<address>__g<generation>` for a full generation and `base.entry`'s table (`<address>__g<k>`) for an incremental one, **bare** (written in the destination's
 `destinationSchema`, as every storage build's table is), and its destination the storage
 destination over the target connection's catalog; otherwise the request answers 400.
 
@@ -1352,7 +1349,7 @@ and `upstreamTables` (v1) cannot hold, so they are a second way to pass upstream
 only.
 
 Each is checked. A 400 (v0 `reason` `BUILD_INSTRUCTIONS_INVALID`; v1 `INVALID_REQUEST`, its
-`InvalidRequestDetails` naming the field) answers a `base.entry` whose generation (`generation`, or its deprecated alias `extract.generation`) is not `base.generation`,
+`InvalidRequestDetails` naming the field) answers a `base.entry` whose generation `generation` is not `base.generation`,
 whose `extract.address` or `extract.target` is not this version's plan's, whose table name does not
 follow the name rule for that generation and its `base`, or whose destination is not the one over
 the target's catalog; and an `upstreams` entry whose `extract.target` is not one this extract reads,
@@ -1375,8 +1372,7 @@ version's included, as it does `ledger`.
 | `dataAsOf` | required, for an extract | the extract's age is now minus `dataAsOf`, and `freshness.max` is measured from it. The host echoes it with `extract`, unchanged, an external manifest included (v1's `manifestLocation` file carries both) |
 | `extract.target` | required | as `ExtractPlan.target` |
 | `extract.address` | required | as `ExtractPlan.address` |
-| `generation` | required | as the instruction chose it. Publisher orders nothing by it, so echoing an older generation's entry rolls back to it |
-| `extract.generation` | v0 only, deprecated | the same generation, written beside `generation`; read only when the entry has no `generation` (a host that sends only `extract.generation`), counted as `publisher_deprecated_usage_total{feature="extract_generation_entry"}` and logged once per extract (code `deprecated-extract-generation-entry`). An entry whose two differ is refused. Refusing an entry with it alone is planned for 0.27.0: a host sends the entry's generation as top-level `generation` |
+| `generation` | required | as the instruction chose it. Publisher orders nothing by it, so echoing an older generation's entry rolls back to it. An entry that names it only as `extract.generation` (removed in 0.28.0) names no generation: a bind serves nothing from it, and an echoed entry on a build instruction answers 400 |
 | `extract.snapshot` | required | the DuckLake snapshot readers read the generation at: for a full generation the snapshot that created its table, for an incremental one the snapshot holding its delta, either way the commit the build tagged with its address and generation ([Incremental extracts](#incremental-extracts)) |
 | `extract.base.generation` | exactly on an incremental generation | the generation it extends, whose table it shares |
 | `extract.watermark` | | the high-water mark an incremental extract reached, informational (the next delta starts from the boundary its generation recorded in its snapshot's tag): Publisher's own rendering, echoed unchanged and never parsed by a host |
