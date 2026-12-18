@@ -184,12 +184,20 @@ describe("Materialization REST API: single-call (E2E)", () => {
                200,
             );
 
-            // Cleanup: delete the record, as an older client does, with
-            // dropTables=false, which asks for what a delete does.
-            const deleteRes = await fetch(
+            // dropTables=false, accepted until 0.27.0, is refused too.
+            const refusedFalse = await fetch(
                url(`/materializations/${id}?dropTables=false`),
                { method: "DELETE" },
             );
+            expect(refusedFalse.status).toBe(400);
+            expect((await fetch(url(`/materializations/${id}`))).status).toBe(
+               200,
+            );
+
+            // Cleanup: delete the record.
+            const deleteRes = await fetch(url(`/materializations/${id}`), {
+               method: "DELETE",
+            });
             expect(deleteRes.status).toBe(204);
          },
          { timeout: 120_000 },

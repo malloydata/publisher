@@ -217,6 +217,42 @@ source: daily is orders2 -> {
       reader: "daily",
       reads: ["counts"],
    },
+   {
+      // The input is written in place, not named: its join to `counts` is
+      // read by `by_count`'s build as a named input's would be.
+      label: "a query source whose input, written in place, joins a stored source in its file",
+      files: {
+         "model.malloy": [
+            HEADER,
+            ORDERS,
+            COUNTS,
+            `#@ persist name="pe_by_count"
+source: by_count is orders extend { ${JOIN} } -> {
+  group_by: c.order_count
+  aggregate: total_amount is amount.sum()
+}`,
+         ].join("\n\n"),
+      },
+      reader: "by_count",
+      reads: ["counts"],
+   },
+   {
+      label: "a query source whose input, written in place, joins a stored source in another file",
+      files: {
+         "counts.malloy": [HEADER, ORDERS, COUNTS].join("\n\n"),
+         "model.malloy": [
+            HEADER,
+            `import "counts.malloy"`,
+            `#@ persist name="pe_by_count"
+source: by_count is orders extend { ${JOIN} } -> {
+  group_by: c.order_count
+  aggregate: total_amount is amount.sum()
+}`,
+         ].join("\n\n"),
+      },
+      reader: "by_count",
+      reads: ["counts"],
+   },
 ];
 
 for (const shape of SHAPES) {

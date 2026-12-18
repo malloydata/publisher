@@ -23,9 +23,11 @@ and neither resets nor adds to it: it is not a drop.
 """
 from __future__ import annotations
 
+import datetime
+import re
 from typing import Any, Iterable
 
-from boxes import compare_rules, decide_rules
+from boxes import compare_rules, decide_rules, measure_rules
 from boxes.propose_rules import ACTIONABLE_OWNERS
 
 # Candidates that cost an answer check one attended improve run
@@ -44,6 +46,11 @@ ROUTINE_MAX_DROPPED_IN_A_ROW = 3
 # item lost. It is reported; it does not end the search phase (search_phase).
 SEARCH = {"max_candidates": 10, "no_gain_in_a_row": 2, "gain_points": 5.0, "gain_items": 2}
 
+
+
+# The version of the rule below (whether the search loop reached its bar), to be stored beside each fact it
+# makes.
+SEARCH_GAIN_VERSION = 1
 
 
 def search_gain_reached(before_found: int, before_items: int, after_found: int, after_items: int, lost: int,
@@ -147,6 +154,11 @@ def no_gain_in_a_row(gains: Iterable[int | None]) -> int:
     return n
 
 
+# The version of the rule below (which phase a quality run is in, and why the search phase ended), to be
+# stored beside each fact it makes.
+SEARCH_PHASE_VERSION = 1
+
+
 def search_phase(*, open_loop: bool, next_step: str, next_why: str, not_found: int, not_left: int, ended: str,
                  reconfirm: int) -> tuple[str, str]:
     """(phase, why the search phase ended; "" while it is open).
@@ -242,3 +254,397 @@ def all_right(readings: dict[str, str | None]) -> bool:
     reading is one that is no failure (compare_rules.right_every_try). False
     with none."""
     return bool(readings) and all(compare_rules.right_every_try(r) for r in readings.values())
+
+
+# ---- The stack of kept edits a run's checks stand on ----
+# A run's state (record.py keeps it in state.json and a resume rebuilds it from the stored rows) holds its
+# candidates, its checks and the check of every question it started from (`origin`). These rules read that
+# state: which check is the base the next candidate is compared with, which check "answers right" is counted
+# on, which kept edits a candidate's base already holds, and which kept edits still wait for a check of
+# every question. One answer for every caller: R show, R candidate, R decide, the search loop and a resume.
+RUN_STACK_VERSION = 1
+
+
+def _cands(st: dict[str, Any]) -> dict[str, dict]:
+    return st.setdefault("candidates", {})
+
+
+def cand_n(cid: str) -> int | None:
+    m = re.search(r"_c(\d+)$", cid or "")
+    return int(m[1]) if m else None
+
+
+def kept_quality(st: dict[str, Any]) -> list[tuple[int, dict]]:
+    """This run's quality candidates the keep rule kept, oldest first."""
+    return sorted(((int(k), c) for k, c in _cands(st).items()
+                   if c.get("kind") == "quality" and c.get("last") == "kept"), key=lambda x: x[0])
+
+
+# How a kept candidate may have been screened before every question was
+# answered on it: a focus check, or the search check. Its edit then
+# waits for the confirm check.
+SCREENS = ("focus", "search")
+
+
+def base_check(st: dict[str, Any]) -> tuple[int, list[str]]:
+    """The newest valid check of the current base model, and its runs: what
+    the next quality candidate is compared with, and the runs to diagnose
+    (improve-quality.md, 2.1). A kept candidate screened on focus or at
+    search answered only some questions, so the base is then the check of
+    every question it stands on (concepts.md, "Selection")."""
+    kept = kept_quality(st)
+    if kept and kept[-1][1].get("selection") in SCREENS and st.get("origin"):
+        o = st["origin"]
+        return int(o["check"]), list(o["a"]) + list(o["b"])
+    n = int(st["baseline_check"])
+    ck = st["checks"][str(n)]
+    return n, list(st.get("base_labels") or ck["a"] + ck["b"])
+
+
+def current_check(st: dict[str, Any]) -> tuple[int, list[str]]:
+    """The newest check of the current model, and its runs: the confirm check
+    once it kept the edits it measured, else the base's (base_check). What
+    "right" is counted on: every try of it (compare_rules.series_reading)."""
+    cf = st.get("confirm") or {}
+    if cf.get("decided") == "kept" and cf.get("a") and cf.get("b"):
+        return int(cf["check"]), list(cf["a"]) + list(cf["b"])
+    return base_check(st)
+
+
+def confirm_due(st: dict[str, Any]) -> list[str]:
+    """The kept candidates a confirm check must still measure: every kept
+    edit no confirm check decided yet, once any candidate of this run was
+    screened (on `focus`, which left most dev questions unanswered, or by
+    the search check, which answered none). Empty when none was screened:
+    no confirm check. Empty too when the newest kept edit was kept on a check
+    of every question: that check measured every kept edit beneath it against
+    the baseline check of every question (base_is_origin), so it is their
+    confirm check."""
+    if not (st.get("focus_used") or st.get("search_screened")):
+        return []
+    cf = st.get("confirm") or {}
+    done = set(st.get("confirmed") or []) | (set(cf.get("cids") or []) if cf.get("decided") else set())
+    due = [c for _, c in kept_quality(st) if c["id"] not in done]
+    return [c["id"] for c in due] if due and due[-1].get("selection") in SCREENS else []
+
+
+def covered_edits(st: dict[str, Any], n: int | None) -> list[str]:
+    """The edits kept at search that open candidate `n` stands on and no
+    answer check covered yet: its check of every question covers them too,
+    so they need no check of their own. Empty for an edit reopened to be
+    confirmed again, which gets its own."""
+    if n is None or str(n) not in _cands(st) or not base_is_origin(st, n):
+        return []
+    due = set(confirm_due(st))
+    return [c["id"] for k, c in kept_quality(st) if k < n and c["id"] in due and c.get("selection") == "search"
+            and not c.get("reconfirm")]
+
+
+def base_is_origin(st: dict[str, Any], n: int) -> bool:
+    """Whether candidate `n`'s keep rule compares with the baseline check of
+    every question: true for the first candidate, and for one built on a
+    kept candidate screened on `focus`. False for one built on a candidate
+    kept on `all`, whose runs are its base, as before selections existed."""
+    c, origin = _cands(st)[str(n)], st.get("origin")
+    if not origin:
+        return False
+    if c.get("base_labels"):
+        return sorted(c["base_labels"]) == sorted(origin["a"] + origin["b"])
+    kept = [k for k, x in _cands(st).items() if int(k) < n and x.get("kind") == "quality"
+            and x.get("last") in decide_rules.KEPT_STATES]
+    return not kept or _cands(st)[max(kept, key=int)].get("selection") in SCREENS
+
+
+def origin_candidate(st: dict[str, Any]) -> dict | None:
+    """The kept candidate whose model the baseline check of every question
+    (st["origin"]) measured: after a confirm check kept the search edits, the
+    origin is that check's runs, which measured the newest of them with every
+    edit beneath it. None when the origin measured the model before any edit
+    of this workflow run."""
+    cid = (st.get("origin") or {}).get("candidate")
+    return next((c for c in _cands(st).values() if c["id"] == cid and c.get("last") in decide_rules.KEPT_STATES), None)
+
+
+def base_candidate_of(st: dict[str, Any], c: dict) -> dict | None:
+    """The kept candidate whose model candidate c's base runs measured: its
+    base holds that edit and every kept edit beneath it. None when the base
+    is the model before any edit of this workflow run. One answer for every
+    place that serves or names c's base."""
+    n = cand_n(c.get("id") or "")
+    if n is not None and str(n) in _cands(st) and base_is_origin(st, n):
+        return origin_candidate(st)
+    return next((x for x in _cands(st).values() if x["id"] == c.get("base_candidate")
+                 and x.get("last") in decide_rules.KEPT_STATES), None)
+
+
+def edit_stands_on(st: dict[str, Any], base, cand: dict | None) -> list[dict]:
+    """The model versions an edit stands on, nearest first: each quality edit this run kept whose model
+    version was measured (newest first), then the base. Each is {"model": its content hash, "subject":
+    its Subject's id}. The edit's routes start from the nearest that holds routes for a question."""
+    kept = [c for _, c in sorted(kept_quality(st), key=lambda x: -x[0])
+            if c is not cand and c.get("model") and c.get("subject")]
+    return [*({"model": c["model"], "subject": c["subject"]} for c in kept),
+            {"model": base.content_hash, "subject": base.id}]
+
+
+# ---- A step's status when it ends ----
+# What R stores on a step's `ended` row. A command ends done when it exited 0, else stopped with its exit
+# code. A workflow step ends as the conductor says, except: a held-out golden read, or an audit that could
+# not be made, stops it whatever was asked; and an end whose reason is a normal one is never a stop.
+STEP_STATUS_VERSION = 1
+# The reasons that end a run normally, never a stop: a latency run whose
+# fastest option is the model as it is ends with nothing_to_do (step 3.2).
+# R end stores such an end done, whatever --status says, so no page counts
+# it as a run that stopped early.
+NORMAL_END_REASONS = ("nothing_to_do",)
+
+
+def command_status(exit_code: int) -> tuple[str, str]:
+    """(status, reason) of a command's step from its exit code."""
+    return ("done", "") if exit_code == 0 else ("stopped", f"exit {exit_code}")
+
+
+def step_end(asked_status: str, asked_reason: str, held: bool, golden_read: bool, unaudited: bool,
+             audit_skipped: bool) -> tuple[str, str]:
+    """(status, reason) a workflow step ends with. `asked_status` and `asked_reason` are the conductor's;
+    `held` says a golden waits for a person; `golden_read` that the audit found a held-out golden read;
+    `unaudited` that the audit could not be made; `audit_skipped` that it was skipped on purpose."""
+    reason = asked_reason or ("needs_person" if held else "")
+    status = "stopped" if golden_read or unaudited else asked_status
+    reason = ("golden_read" if golden_read else "golden_audit_failed" if unaudited
+              else reason or ("golden_audit_skipped" if audit_skipped else ""))
+    if status == "stopped" and reason in NORMAL_END_REASONS:
+        status = "done"
+    return status, reason
+
+
+# ---- A step as a reader takes it ----
+# A stored step row says what happened: it started, and it ended done, stopped or skipped. How a reader
+# takes the step is this rule: a step with no end that the run went on past is done, one nobody ended is
+# running and then lost, and a command that stopped and was then done again is "retried" (the page's
+# "failed once, then passed when it was run again"). The stored status is never changed by it.
+STEP_READING_VERSION = 1
+LOST_AFTER_S = 2 * 60 * 60
+STEP_READINGS = ("done", "stopped", "skipped", "retried", "running", "lost", "voided")
+
+
+def step_readings(rows: Iterable[dict[str, Any]], now: str | None = None) -> dict[int, str]:
+    """Each step of one workflow run as a reader takes it (STEP_READINGS), by
+    its `seq`, from the run's stored `step` rows. `now` is the time to read
+    at (ISO, UTC): a step with no end and nothing after it is `lost` once its
+    last row is LOST_AFTER_S old, and `running` before that or with no `now`.
+
+    - `voided`: a person voided it.
+    - `retried`: a command that ended stopped, when a later command that was
+      not voided did the same thing and was done: the same label, or with no
+      label the same measurement.
+    - else the status it ended with; with no end, `done` when the run went on
+      past it (a command with any later step; a step when a later step began
+      a different task)."""
+    steps: dict[int, dict[str, Any]] = {}
+    for r in rows:
+        s = steps.setdefault(int(r["seq"]), {"task": None, "command": False, "ended": None, "label": None,
+                                             "run_id": None, "voided": False, "last": ""})
+        s["task"] = max(filter(None, [s["task"], r.get("task") or None]), default=None)
+        s["command"] = s["command"] or r.get("command") in (True, "true", "True", "1")
+        s["label"] = max(filter(None, [s["label"], r.get("label") or None]), default=None)
+        s["run_id"] = max(filter(None, [s["run_id"], r.get("run_id") or None]), default=None)
+        s["last"] = max(s["last"], str(r.get("at") or ""))
+        if r.get("event") == "ended":
+            s["ended"] = max(s["ended"] or "", r.get("status") or "")
+        s["voided"] = s["voided"] or r.get("event") == "voided"
+    if not steps:
+        return {}
+    tasked = sorted(q for q, s in steps.items() if s["task"])
+    last_task = steps[tasked[-1]]["task"] if tasked else None
+    other = max((q for q in tasked if steps[q]["task"] != last_task), default=-1)
+    last_seq = max(steps)
+    first: dict[int, str] = {}
+    for q, s in steps.items():
+        went_on = bool(s["task"]) and last_task is not None and (s["task"] != last_task or other > q)
+        if s["ended"] is not None:
+            first[q] = s["ended"]
+        elif (s["command"] and last_seq > q) or went_on:
+            first[q] = "done"
+        else:
+            first[q] = "lost" if now and _seconds_between(s["last"], now) > LOST_AFTER_S else "running"
+    done_label: dict[str, int] = {}
+    done_run: dict[str, int] = {}
+    for q, s in steps.items():
+        if s["command"] and first[q] == "done" and not s["voided"]:
+            if s["label"]:
+                done_label[s["label"]] = max(done_label.get(s["label"], -1), q)
+            if s["run_id"]:
+                done_run[s["run_id"]] = max(done_run.get(s["run_id"], -1), q)
+    out: dict[int, str] = {}
+    for q, s in steps.items():
+        again = (done_label.get(s["label"], -1) > q) if s["label"] else \
+            (bool(s["run_id"]) and done_run.get(s["run_id"], -1) > q)
+        out[q] = "voided" if s["voided"] else "retried" if s["command"] and first[q] == "stopped" and again \
+            else first[q]
+    return out
+
+
+STEP_DEADLINE_VERSION = 1
+
+
+def step_deadlines(rows: Iterable[dict[str, Any]]) -> dict[int, str]:
+    """When each step that reads `running` with no clock (step_readings) reads `lost` if nothing more is
+    stored for it: its last row's time plus LOST_AFTER_S, by its `seq`. Stored beside the reading, so a reader
+    can tell a step that was cut off without another write and without a second copy of LOST_AFTER_S."""
+    rows = list(rows)
+    last: dict[int, str] = {}
+    for r in rows:
+        q = int(r["seq"])
+        last[q] = max(last.get(q, ""), str(r.get("at") or ""))
+    return {q: (measure_rules.instant(last[q]) + datetime.timedelta(seconds=LOST_AFTER_S)).isoformat()
+            for q, x in step_readings(rows).items() if x == "running" and last.get(q)}
+
+
+def running_until(rows: Iterable[dict[str, Any]], now: str | None = None) -> str | None:
+    """When a workflow run stops having a step that reads `running`: the latest deadline (step_deadlines) of
+    the steps that read `running` at `now`. None when none does."""
+    rows = list(rows)
+    read = step_readings(rows, now)
+    return max((at for q, at in step_deadlines(rows).items() if read.get(q) == "running"), default=None)
+
+
+RUN_LAST_ACTIVITY_VERSION = 1
+
+
+def run_last_activity(rows: Iterable[dict[str, Any]]) -> str | None:
+    """When a workflow run last did anything, from its stored `step` rows: the newest start or end of any of
+    its steps. Unlike run_ended_at it is there while the run is unfinished. None with no step."""
+    return max((str(r.get("at") or "") for r in rows if r.get("event") in ("started", "ended")), default="") or None
+
+
+def _seconds_between(a: str, b: str) -> float:
+    return (measure_rules.instant(b) - measure_rules.instant(a)).total_seconds() if a and b else 0.0
+
+
+RUN_ENDED_VERSION = 2  # 2: a run whose own task step has not ended is still going, and has no end
+
+
+def run_ended_at(rows: Iterable[dict[str, Any]]) -> str | None:
+    """When a workflow run's last step ended, from its stored `step` rows: the
+    newest end, or start for a step that recorded no end. None with no step,
+    and None while the run is still going: a step of the run's own task (not a
+    command) started and has not ended. A command step ends many times in a
+    run; only `R end` ends the run's own."""
+    rows = list(rows)
+    own = {int(r["seq"]) for r in rows if str(r.get("command")).lower() in ("false", "", "none", "0")}
+    if any(not any(int(x["seq"]) == n and x.get("event") == "ended" for x in rows) for n in own):
+        return None
+    ends: dict[int, tuple[str, str]] = {}
+    for r in rows:
+        started, ended = ends.get(int(r["seq"]), ("", ""))
+        at = str(r.get("at") or "")
+        ends[int(r["seq"])] = (max(started, at) if r.get("event") == "started" else started,
+                               max(ended, at) if r.get("event") == "ended" else ended)
+    return max((e or s for s, e in ends.values()), default=None) or None
+
+
+# ---- A run's numbers ----
+RUN_STOP_VERSION = 1
+
+
+def run_stop_reason(steps: Iterable[dict[str, Any]]) -> str | None:
+    """Why a workflow run stopped: the reason code its last workflow step (not a command) was ended with
+    (`R end --reason`). A command's own exit is not that. None when that step stored no reason. `steps`: the
+    run's stored `step` rows (started, ended and voided rows of each step)."""
+    rows = list(steps)
+    command = {int(r["seq"]) for r in rows if r.get("command") in (True, "true", "True", "1")}
+    own = sorted({int(r["seq"]) for r in rows} - command)
+    if not own:
+        return None
+    reasons = [str(r.get("reason") or "") for r in rows if int(r["seq"]) == own[-1] and r.get("event") == "ended"]
+    return max(reasons, default="") or None
+
+
+RUN_NUMBERS_VERSION = 1
+
+
+def run_numbers(checks: Iterable[dict[str, Any]], replays: Iterable[dict[str, Any]],
+                steps: Iterable[dict[str, Any]], now: str | None = None) -> dict[str, Any]:
+    """The numbers of one workflow run that the list of runs shows, from what
+    the run stored.
+
+    `checks`: its checks that have no voided run, each with its `verdict`
+    (VALID, INVALID, unverified), `role`, `selection` (of its first run),
+    `cases`, `passed_a`, `passed_b`, and its questions right on every try
+    and on some (`right_every`, `right_some`). A quality number counts only
+    from a VALID check of every question; a focus check answered fewer. The
+    baseline check is carried whatever its verdict.
+    `replays`: its usable replays (measure_rules.usable_replay); its latency
+    is the newest.
+    `steps`: its stored `step` rows, read at `now` as step_readings reads them
+    (the step facts are read at the same time). A workflow step that stopped or
+    was lost counts as stopped; a command that failed inside a step that went
+    on does not."""
+    checks = list(checks)
+    counted = [c for c in checks if c.get("verdict") == "VALID" and (c.get("selection") or "all") == "all"]
+    base = [c for c in checks if c.get("role") == "baseline"]
+
+    def passes(rows: list[dict[str, Any]], pick: Any) -> int | None:
+        got = [pick(int(c["passed_a"]), int(c["passed_b"])) for c in rows
+               if c.get("passed_a") not in (None, "") and c.get("passed_b") not in (None, "")]
+        return pick(got) if got else None
+
+    def number(rows: list[dict[str, Any]], key: str, pick: Any) -> int | None:
+        got = [int(c[key]) for c in rows if c.get(key) not in (None, "")]
+        return pick(got) if got else None
+    rows = list(steps)
+    read = step_readings(rows, now)
+    command = {int(r["seq"]) for r in rows if r.get("command") in (True, "true", "True", "1")}
+    # The newest replay by its start; one that stored no start is never the newest (as the model ordered it).
+    timed = [r for r in replays if r.get("started_at")]
+    newest = max(timed, key=lambda r: measure_rules.instant(r["started_at"]), default=None)
+    return {
+        "quality_right_every": number(counted, "right_every", min), "quality_right_some": number(counted, "right_some", max),
+        "quality_low": passes(counted, min), "quality_high": passes(counted, max),
+        "quality_out_of": number(counted, "cases", max),
+        "baseline_right_every": number(base, "right_every", min), "baseline_right_some": number(base, "right_some", max),
+        "baseline_low": passes(base, min), "baseline_high": passes(base, max), "baseline_out_of": number(base, "cases", max),
+        "baseline_valid": sum(1 for c in base if c.get("verdict") == "VALID"), "baseline_checks": len(base),
+        "checks_valid": sum(1 for c in checks if c.get("verdict") == "VALID"),
+        "checks_invalid": sum(1 for c in checks if c.get("verdict") == "INVALID"),
+        "checks_unverified": sum(1 for c in checks if c.get("verdict") == "unverified"), "checks_total": len(checks),
+        "latency_run_id": newest and newest["run_id"], "latency_p50_ms": newest and newest.get("p50_ms"),
+        "latency_p95_ms": newest and newest.get("p95_ms"), "latency_total_ms": newest and newest.get("total_ms"),
+        "steps_stopped": sum(1 for q, s in read.items() if q not in command and s in ("stopped", "lost")),
+        "steps_running": sum(1 for s in read.values() if s == "running"),
+        "workflows_done": sum(1 for q, s in read.items() if q not in command and s == "done")}
+
+
+CHECK_VERDICTS = {"valid": "VALID", "invalid": "INVALID"}
+
+
+def check_verdict(result: str | None) -> str | None:
+    """A stored check's `result` as every reader says it: VALID, INVALID, or the result itself."""
+    return CHECK_VERDICTS.get(result or "", result)
+
+
+# ---- When each loop last ran on a target ----
+TARGET_LOOPS_VERSION = 1
+LOOP_STEP_KINDS = {"quality": ("measure_quality", "improve_quality"), "latency": ("measure_latency", "improve_latency")}
+
+
+def target_loops(steps: Iterable[dict[str, Any]]) -> dict[str, str | None]:
+    """When the quality loop and the latency loop last ran on one target,
+    from the stored `step` rows of every workflow run on it: the newest
+    start of a workflow step of that loop's kind (LOOP_STEP_KINDS). A command
+    inside a step is not a run of the loop. `last_run_at` is the later of the
+    two; None for a loop that never ran."""
+    started: dict[tuple[str, int], dict[str, Any]] = {}
+    for r in steps:
+        s = started.setdefault((str(r.get("workflow_run_id") or ""), int(r["seq"])), {"at": "", "kind": "", "command": False})
+        if r.get("event") == "started":
+            s["at"] = max(s["at"], str(r.get("at") or ""))
+        s["kind"] = max(s["kind"], str(r.get("kind") or ""))
+        s["command"] = s["command"] or r.get("command") in (True, "true", "True", "1")
+    out: dict[str, str | None] = {}
+    for loop, kinds in LOOP_STEP_KINDS.items():
+        ats = [s["at"] for s in started.values() if s["at"] and not s["command"] and s["kind"] in kinds]
+        out[f"last_{loop}_run_at"] = max(ats, key=measure_rules.instant) if ats else None
+    both = [v for v in out.values() if v]
+    return {**out, "last_run_at": max(both, key=measure_rules.instant) if both else None}

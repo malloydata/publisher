@@ -31,10 +31,10 @@ database is put back, those sources serve again, with no republish and no reload
 | Change after publish | Today | Under this design |
 | --- | --- | --- |
 | A column a model reads is dropped | every file that reads it fails to compile, and the version stops serving or keeps an old model | only the sources on that table, and what depends on them, answer `409 SOURCE_REFUSED` |
-| A column changes type | adopted silently | detected by the next check and refused; a widening warns (`load-type-field-widened`), as does a declared `number` over a bigint (`load-type-field-precision`) |
+| A column changes type | adopted silently | detected by the next check and refused (`load-type-field-mismatch`); a query the warehouse rejects with a type error starts that check. A widening warns (`load-type-field-widened`), as does a declared `number` over a bigint (`load-type-field-precision`) |
 | A column nothing in the version depends on changes | unaffected, until an ad-hoc query names it | not drift: nothing happens |
 | A column is added to a table or query the version reads | picked up by the next compile, if a source exposes it | outside the version's contract; reported as `load-input-columns-added` (info), naming the column: publish a new version to serve it. While the check observes, a load still compiles live, so a source that exposes every column may already answer for it |
-| The column comes back | a republish | the source serves again on the next passing check |
+| The column comes back | a republish | the source serves again on the next passing check, which Publisher's own timer runs (§4, "When it runs") |
 | An author's model | untouched | untouched: the contract is inferred and stored by Publisher, unless the author declares one |
 
 **A word on "binding".** In this page "binding" is prose only: the runtime's choice of a relation
@@ -530,12 +530,13 @@ no stored table satisfies. The freshness keys follow the annotation pass
 - **On a re-check:** `POST …/versions/{v}/checks`, with `mode: refused` to re-check refused
   handles, or `mode: gates` to read the collations gates compare.
 - **On Publisher's own timer** (0.25.1): a loaded version holding a refusal a missing table made
-  (`load-table-missing`) is re-checked by the same path as
+  (`load-table-missing`), or, since 0.27.0, a contract column dropped or retyped
+  (`load-type-field-missing`, `load-type-field-mismatch`), is re-checked by the same path as
   `mode: refused`, first about two minutes after the refusal, then backing off, doubling each time
   it is still refused, to every 30 minutes, each delay spread by a fifth either way; an environment
   runs at most two at once. The intervals are fixed, not settings. Each re-check takes the
   version's lock and is admitted by the memory governor like any load. When the table is back, the
-  version heals with no host action. The timer stops when the version heals or unloads; a version not loaded is re-checked
+  version heals with no host action, and so does a column restored or typed back. The timer stops when the version heals or unloads; a version not loaded is re-checked
   by its next load. The timer follows only a refusal this server's own check found: a refusal a host's
   binding record set (I13, I16) starts none, since the host owns it and a reload whose check does not
   finish keeps it, so the timer would only reload the version until the host heals it. A handle refused
@@ -546,9 +547,16 @@ no stored table satisfies. The freshness keys follow the annotation pass
   version with a gate for `mode: gates`, with caps per connection. Standalone, the timer above
   covers refused tables; a cron job that calls the re-check sweeps on a cadence of its own (below).
 - **When new data arrives** ([§6](#6-drift-and-recovery)): the affected handles are checked again.
-- **At query time:** a warehouse rejection ("column does not exist") makes Publisher re-check the
-  handles the query read, rate-limited per handle. A finding from this re-check carries
-  `phase: query`.
+- **At query time:** a warehouse rejection that says a table or column is not there ("column does
+  not exist"), or, since 0.27.0, a type error a retyped column makes (DuckDB's "No function
+  matches", "Cannot compare values of type" and "Conversion Error", Postgres's SQLSTATE 42883 and
+  42804, BigQuery's "No matching signature", Snowflake's "Numeric value … is not recognized"), makes
+  Publisher re-check the version's inputs, at most once a minute per version. A re-check that
+  refuses nothing the version did not already refuse backs that limit off, doubling to every 30
+  minutes, since the rejection was the query's own mistake (a typo, a cast of a literal) and not
+  drift. A query refused with 409 never
+  reaches the warehouse, so it starts none; the timer above heals what it refused. A finding from
+  this re-check carries `phase: query`.
 - **On the clock:** at `dataAsOf + freshness.max` of each bound stored table or extract generation,
   the binding expires ([§5](#5-serving-and-refusal), "Expiry is a contract break"). Every replica
   computes the same instant from the same binding record, so expiry needs no report between
@@ -622,14 +630,21 @@ it; a warning (`load-type-field-precision`, `load-contract-large`, and the packa
 reports today) is returned with the answer and never refuses. When to load strictly:
 
 - An explicit `strict=true` is always strict, on every load path that takes it.
-- A publish and its dry run with no `contractLocation` and no `strict` follow `strictPublish`
-  ([§8](#8-how-publisher-builds-it)), on by default. This includes a host's publish or re-publish
-  of a version without a contract: it answers 424 on drift unless it sends `strict=false`.
-- A **placement**, which here means a publish that carries a `contractLocation` and only that, is
-  not strict unless it sends `strict=true` (from 0.25.1). Its host captured the contract, so it
-  accepted the version, and the worker may simply hold no row for it yet. Before 0.25.1 a fresh or
-  replacement worker answered such a placement 424 over an input that had drifted since, while the
-  workers already holding the version served it degraded.
+- A publish and its dry run with no `contractLocation`, `manifestLocation` or `bindingRecord` and
+  no `strict` follow `strictPublish` ([§8](#8-how-publisher-builds-it)), on by default. This
+  includes a host's publish or re-publish of a version with none of them: it answers 424 on drift
+  unless it sends `strict=false`.
+- A **placement**, which here means a publish that carries a `contractLocation`, a
+  `manifestLocation` or a `bindingRecord`, is not strict unless it sends `strict=true` (from
+  0.25.1 for a `contractLocation`, from 0.27.0 for the other two). Its host accepted the version,
+  and the worker may simply hold no row for it yet. Before 0.25.1 a fresh or replacement worker
+  answered such a placement 424 over an input that had drifted since, while the workers already
+  holding the version served it degraded.
+- A publish with an explicit `strict=false`, and a placement with no `strict`, load the version as
+  accepted ([§5](#5-serving-and-refusal), "A file is refused only for a compile failure"), from
+  0.27.0: a model file that does not compile is refused, and the 200 lists every finding in
+  `inputFindings`. Before 0.27.0 a worker with no row for the version failed the whole publish
+  with 424.
 - A manifest bind and the reload of an accepted version are not strict: an accepted version
   degrades rather than failing.
 
@@ -647,7 +662,7 @@ every table read compiles against its stored contract, a change in a database ne
 
 | Answer | Meaning |
 | --- | --- |
-| 200 with findings | parts refused, the rest serves |
+| 200 with findings | parts refused, the rest serves; a publish's 200 lists them in `inputFindings` |
 | 200 with `load-nothing-servable` | every part refused; the version stays loaded, serving nothing |
 | 422 `VERSION_LOAD_REFUSED` | refused whole: its `index.malloy` is refused (`load-curation-refused`) |
 | 400 with findings | a strict publish refused because the package text is wrong: an annotation, or `publisher.json` |
@@ -718,8 +733,9 @@ it fails the load rather than refusing a handle.
 imports it, `load-import-refused`) applies only to a compile failure on a non-strict load of an
 accepted version with no previous model (a placement, a restart, a manifest bind's load; decided
 item 27): the compile error is the file's finding (`load-model-refused`), and the rest of the
-package serves. A failed `index.malloy` refuses the version whole (422 `VERSION_LOAD_REFUSED`,
-`load-curation-refused`). Only Malloy's diagnostics of the package's text count: a failure to read
+package serves. Every model file refused answers 200 with `load-nothing-servable`: the version
+stays loaded, serving nothing, as when every source is refused. A failed `index.malloy` refuses the
+version whole (422 `VERSION_LOAD_REFUSED`, `load-curation-refused`). Only Malloy's diagnostics of the package's text count: a failure to read
 what a file reads (a table's or a `.sql()` source's schema that could not be fetched, a connection
 that could not be found or answered, an error with no diagnostics) fails the load as before, so the
 next load tries again rather than serving a cached refusal. Built in 0.25.0. A

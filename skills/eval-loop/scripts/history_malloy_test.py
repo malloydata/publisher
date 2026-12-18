@@ -296,6 +296,9 @@ def setUpModule():
     for name, writers in FIXTURES.items():
         fixtures[name] = package(fixture(name, *writers), TMP / name)
     fixtures["types"] = package(fixture("types", typed_rows), TMP / "types")
+    # Records whose facts were filled as they were written, never again: stored as they are (no refill).
+    for name, writer in (("cut_off", cut_off), ("run_only", run_only), ("decided_elsewhere", decided_elsewhere)):
+        fixtures[name] = history_server.store(fixture(name, writer), TMP / name / "rows", refill=False)
     fixtures["pulled"] = package(fixture("pulled", pulled_set), TMP / "pulled")
     SERVER = history_server.Served(TMP / "server", fixtures)
 
@@ -590,6 +593,53 @@ def two_on_one_option(d: pathlib.Path) -> None:
         {"candidate_id": f"{LWF}_c2", "workflow_run_id": LWF, "at": "2026-12-10T02:00:00+00:00", "event": "kept"},
         {"candidate_id": f"{LWF}_c1", "workflow_run_id": LWF, "at": "2026-12-10T03:00:00+00:00", "event": "dropped",
          "reason": "slower"}])
+
+
+CUT_WF = "t_2612120000"
+
+
+def cut_off(d: pathlib.Path) -> None:
+    """A run whose own step started at midnight and never ended, its facts last filled half an hour later: then it
+    read running. Nothing more was ever written for it."""
+    w = history_model_test.write
+    w(d, "workflow", [{"workflow_run_id": CUT_WF, "started_at": "2026-12-12T00:00:00+00:00", "origin": "local"}])
+    w(d, "step", [{"workflow_run_id": CUT_WF, "seq": 1, "event": "started", "task": "improve-quality",
+                   "kind": "improve_quality", "command": False, "at": "2026-12-12T00:00:00+00:00"}])
+    with contextlib.redirect_stdout(io.StringIO()):
+        record.fill_facts(d, at="2026-12-12T00:30:00+00:00")
+
+
+def run_only(d: pathlib.Path) -> None:
+    """one_file_hash as a hosted run's own folder fills it: the kept changes' numbers span runs, so they wait for a fill
+    over the whole record (facts.within_run)."""
+    one_file_hash(d)
+    with contextlib.redirect_stdout(io.StringIO()):
+        record.fill_facts(d, whole=False)
+
+
+def decided_elsewhere(d: pathlib.Path) -> None:
+    """A latency change of one run, filled over the whole record while it waited; then another run's folder stored its
+    confirm's decision (a measure-latency run confirming a published change), with no fill over the whole record."""
+    w = history_model_test.write
+    cid = f"{LWF}_c1"
+    w(d, "candidate", [{"candidate_id": cid, "workflow_run_id": LWF, "kind": "latency", "n": 1, "title": "tables"}])
+    w(d, "candidate_event", [{"candidate_id": cid, "workflow_run_id": LWF, "at": "2026-12-10T01:00:00+00:00",
+                              "event": "predicted", "metric": "p95_ms", "before": 900.0, "after": 300.0}])
+    with contextlib.redirect_stdout(io.StringIO()):
+        record.fill_facts(d)
+    w(d, "candidate_event", [{"candidate_id": cid, "workflow_run_id": "t_2612130000", "at": "2026-12-13T01:00:00+00:00",
+                              "event": "kept"}])
+
+
+def search_after_run(d: pathlib.Path) -> None:
+    """A run that ended at 01:00 with one search check of its own, and one a box added at 03:00 under its id."""
+    w = history_model_test.write
+    w(d, "step", [{"workflow_run_id": LWF, "seq": 1, "event": e, "task": "improve-quality", "kind": "improve_quality",
+                   "command": False, "at": at, **({"status": "done"} if e == "ended" else {})}
+                  for e, at in (("started", "2026-12-10T00:00:00+00:00"), ("ended", "2026-12-10T01:00:00+00:00"))])
+    w(d, "measurement", [{"run_id": r, "measurement_id": f"m-{r}", "workflow_run_id": LWF, "kind": "quality",
+                          "instrument": "search", "status": "complete", "started_at": at}
+                         for r, at in (("s-own", "2026-12-10T00:30:00+00:00"), ("s-later", "2026-12-10T03:00:00+00:00"))])
 
 
 def _timed(run: str, q: str, ms, lo=None, hi=None, sha: str | None = None, **more) -> dict:
@@ -911,6 +961,9 @@ def page_later(d: pathlib.Path) -> None:
     from boxes.store import Store
     page_more(d)
     w, s, st = history_model_test.write, fixtures.SUBJECT, Store(d, "t")
+    # The routes of q2 written again for the second change's edit equal the Routes value the record already holds
+    # (answer_page stored it, under no run), so R stores none again: the change's run READS that value (its search
+    # checks' Scorecards name it), and pin_rules.change_routes takes it from there.
     w(d, "candidate", [
         {"candidate_id": "w1_c2", "workflow_run_id": "w1", "kind": "quality", "n": 2, "edit_kind": "define",
          "title": "Define the summer season", "gates": "search_unreached", "why": "the guide names the field",
@@ -1100,7 +1153,10 @@ def guides(d: pathlib.Path) -> None:
     # Each timed call of the kept change's replay names the table that answered it: what a change's page reads to
     # say which queries a stored table answered.
     w(d, "timing_call", [{"run_id": runs[1][0], "workflow_run_id": lw, "query_id": "slow", "seq": n, "role": "timed",
-                          "ms": 26.0, "table_id": "tbl_q1"} for n in (1, 2, 3)])
+                          "ms": 26.0, "table_id": "tbl_q1"} for n in (1, 2, 3)]
+      # The baseline replay's timed calls ran live: no table answered them.
+      + [{"run_id": runs[0][0], "workflow_run_id": lw, "query_id": "slow", "seq": n, "role": "timed", "ms": 709.0}
+         for n in (1, 2, 3)])
     w(d, "candidate_run", [{"candidate_id": lc, "run_id": runs[1][0], "workflow_run_id": lw, "role": "confirm"},
                            {"candidate_id": lc, "run_id": runs[0][0], "workflow_run_id": lw, "role": "baseline"}])
     history_model_test.write_confirms(d)
@@ -1117,7 +1173,7 @@ FIXTURES = {"answer_page": (answer_page,), "page_more": (page_more,), "page_late
             "option_two": (two_on_one_option,), "pairs_failed": (pairs_failed,), "pairs_unstable": (pairs_unstable,), "pairs_noise": (pairs_noise,),
             "pairs_band": (pairs_noise_band,), "beside": (confirms_beside,), "bytes": (replay_bytes,),
             "two_targets": (record_test.two_target_rows,), "noise_first": (latency_noise_first,),
-            "two_sims": (two_simulations,),
+            "two_sims": (two_simulations,), "search_after_run": (search_after_run,),
             # A record both guides can follow: a question wrong at first and right at the latest measurement, with a
             # kept change aimed at it, and a slow query a kept latency change's stored table made fast.
             "guides": (guides,)}
@@ -1417,7 +1473,7 @@ class AnswerFamily(Served):
         for r in got.values():
             for got_end, end in zip((r["low"], r["high"]), record.wilson(r["passed"], r["scored"])):
                 self.assertAlmostEqual(got_end, end, places=12)
-        # Try 1a of the baseline: two right and two wrong. Its old near match is wrong now (convert_record.py):
+        # Try 1a of the baseline: two right and two wrong. Its old near match is wrong now (fixture_values.py):
         # close is wrong, so it is scored.
         (a,) = self.run_view("three_checks", "measurement_splits", "by_split", "run_id = 'q-t_2612100000-1a' and split = 'all'", "t")
         self.assertEqual((a["passed"], a["scored"], a["questions"], a["not_scored"]), (2, 4, 4, 0))
@@ -1523,8 +1579,8 @@ class PageMore(Served):
     def test_a_change_is_placed_in_time_by_when_it_was_tried_and_says_what_it_states(self):
         (c,) = self.run_view("page_more", "candidates", "candidate_row", "candidate_id = 'w1_c1'", "t")
         self.assertEqual((c["tried_at"][:16], c["last_event_at"][:16]), ("2026-12-11T03:00", "2026-12-11T05:00"))
-        self.assertEqual((c["status"], c["reason"], c["reason_words"]),
-                         ("kept", "search_gain_held", record.decide_rules.REASON_WORDS["search_gain_held"]))
+        self.assertEqual(c["row_kind"], "change")  # the mark the app adds a change's words by (withWords)
+        self.assertEqual((c["status"], c["reason"]), ("kept", "search_gain_held"))
         # A define edit with no attested source: flagged by the gate its row stores, with the reason given.
         self.assertEqual((c["edit_kind"], c["attested_source"] or "", c["gates"], c["why"]),
                          ("define", "", "source_missing", "the owner is away"))
@@ -1619,9 +1675,6 @@ class PageMore(Served):
         (run,) = self.run_view("void_run", "workflows", "run_row", "workflow_run_id = 't_2612100000'", "t")
         (kind,) = run["kinds"]
         self.assertEqual((kind["kind"], kind["status"], kind["reason"]), ("improve_quality", "stopped", "golden_read"))
-        self.assertEqual(kind["reason_label"], record.STEP_REASON_LABEL["golden_read"])
-        self.assertEqual(kind["reason_label"], "the golden audit found a call that names a place a held-out golden "
-                                               "is kept")
         self.assertEqual(kind["reason_why"], AUDIT_FOUND)
 
     def test_answers_right_is_the_questions_right_on_every_try_never_an_average(self):
@@ -1702,7 +1755,7 @@ class PageMore(Served):
 # drawn from a query of its own comes after the check, and so does the glossary's marking of a term, which moves
 # line breaks. It prints {page: {text, errors, queries, ready}} as JSON: `queries` is the text of each query the
 # page sent, in the order sent, and `ready` is false for a page still loading when the check gave up on it, or
-# one whose words never settled (history_freeze.py reads both).
+# one whose words never settled.
 READ_PAGES = read_pages.READ_PAGES
 
 
@@ -2126,9 +2179,65 @@ class ChangeFamily(Served):
         self.assertEqual(c["why"], ENDED_WHY)
 
 
+class ChangeRows(Served):
+    """The app adds a change's words to a row by one mark, `row_kind` = 'change' (app.js withWords)."""
+
+    def test_a_runs_changes_carry_the_mark(self):
+        """The run page's table of the changes it tried read "undefined" for a status: run_row's nest had no mark."""
+        runs = SERVER.rows("done", f"run: workflows -> run_row + {{ where: workflow_run_id = '{WF}' }}")
+        got = [c for r in runs for c in r["candidates"] if c["candidate_id"]]
+        self.assertTrue(got)
+        self.assertEqual({c["row_kind"] for c in got}, {"change"})
+        named = SERVER.rows("done", "run: candidate_named -> { select: row_kind; limit: 5 }")
+        self.assertEqual({r["row_kind"] for r in named}, {"change"})
+
+
+class FactsAsTimePasses(Served):
+    """Facts filled once, read later with nothing written since: what a reader sees changes with the clock alone, or
+    says it is out of date."""
+
+    def test_a_step_nobody_ended_reads_lost_once_its_deadline_passed_with_no_other_write(self):
+        step = SERVER.rows("cut_off", "run: steps -> { where: target = 't'; select: seq, stored_reading, status }")
+        self.assertEqual([(r["seq"], r["stored_reading"], r["status"]) for r in step], [(1, "running", "lost")])
+        kinds = SERVER.rows("cut_off", "run: kind_status -> { where: target = 't'; select: kind, status }")
+        self.assertEqual([(r["kind"], r["status"]) for r in kinds], [("improve_quality", "lost")])
+        # The run's row: the count its fill stored, the deadline past which the app reads it as cut off
+        # (words.js stillRunning), and its last activity though it never ended.
+        run = self.run_view("cut_off", "workflows", "run_row", "", "t")
+        self.assertEqual([(r["steps_running"], str(r["running_until"])[:19], r["ended_at"], str(r["last_activity_at"])[:19])
+                          for r in run], [(1, "2026-12-12T02:00:00", None, "2026-12-12T00:00:00")])
+
+    def test_a_change_another_run_decided_after_its_facts_were_filled_says_so(self):
+        got = self.run_view("decided_elsewhere", "candidates", "candidate_row", "", "t")
+        self.assertEqual([(r["candidate_id"], r["status"], r["facts_pending"]) for r in got],
+                         [(f"{LWF}_c1", "predicted", True)])
+        # A record filled over the whole record never says so.
+        self.assertEqual({r["facts_pending"] for r in self.run_view("option_two", "candidates", "candidate_row", "", "t")},
+                         {False})
+
+    def test_a_search_check_added_after_the_run_is_not_in_the_runs_list_or_counts(self):
+        every = {r["run_id"] for r in self.run_view("search_after_run", "search_checks", "over_time", "", "t")}
+        self.assertEqual(every, {"s-own", "s-later"})
+        counts = self.run_view("search_after_run", "search_checks", "by_run", "", "t")
+        self.assertEqual([(r["workflow_run_id"], r["checks"]) for r in counts], [(LWF, 1)])
+        # The run page's list (app.js Q.runSearchChecks) reads the view of the run's own.
+        app = (history_model.TEMPLATE / "app.js").read_text()
+        self.assertIn("one('search_checks', 'run_own', 'workflow_run_id', id)", app)
+        own = self.run_view("search_after_run", "search_checks", "run_own", f"workflow_run_id = '{LWF}'", "t")
+        self.assertEqual([r["run_id"] for r in own], ["s-own"])
+
+
 class LatencyFamily(Served):
     """The latency pages and a latency candidate's effect, read from the replay's stored columns and the confirm's
     stored Comparison."""
+
+    def test_the_apps_tabled_query_lists_only_the_queries_a_table_answered(self):
+        """app.js Q.tabled groups only the timed calls a stored table answered, so its row limit is spent on those
+        alone: a replay's live calls (the baseline's here) take no row and cannot push a table's hit past the limit."""
+        app = (history_model.TEMPLATE / "app.js").read_text()
+        text = re.search(r"^  tabled: `(run: [^`]*)`", app, re.M)[1].replace("${S.lit(TARGET)}", "'t'")
+        got = SERVER.rows("guides", text)
+        self.assertEqual([(r["run_id"], r["query_id"], r["tabled"]) for r in got], [(f"l-{GUIDE_LWF}-2", "slow", 3)])
 
     def status(self, pkg: str, cols: str) -> list[dict]:
         return SERVER.rows(pkg, f"run: candidate_status -> {{ where: target = 't'; select: candidate_id, {cols}; "
@@ -2152,10 +2261,11 @@ class LatencyFamily(Served):
     def test_a_latency_change_kept_from_a_replay_with_its_tables_says_so(self):
         """A kept latency change whose result came from a replay a stored table answered was built and checked,
         as against one kept with no replay."""
-        got = [(r["candidate_id"], r["status"], r["status_label"]) for r in self.status("latency_kept3", "status, status_label")]
-        self.assertEqual(got, [
-            (f"{LWF}_c1", "dropped", "tried, not kept: " + record.decide_rules.REASON_WORDS["slower"]),
-            (f"{LWF}_c2", "kept", "kept, built and checked"), (f"{LWF}_c3", "kept", "kept")])
+        # The codes the app says it from (words.js candidateWords): a kept latency change with a confirm replay.
+        got = [(r["candidate_id"], r["status"], r["reason"], r["confirm_run_id"] is not None)
+               for r in self.status("latency_kept3", "status, reason, confirm_run_id")]
+        self.assertEqual(got, [(f"{LWF}_c1", "dropped", "slower", True), (f"{LWF}_c2", "kept", None, True),
+                               (f"{LWF}_c3", "kept", None, False)])
 
     def test_a_rejected_replay_is_never_on_the_models_line(self):
         """audit N-7: the 242 ms replay of a change that was not kept was a point on the line, and could be
@@ -2185,6 +2295,16 @@ class LatencyFamily(Served):
                      for r in self.run_view("option_two", "options", "by_option", "", "t"))
         self.assertEqual(got, [("baseline", False, None, 0), ("fastest", True, f"{LWF}_c2", 2)])
         self.assertEqual(len(self.run_view("option_two", "option_rows", "for_option", "", "t")), 2)
+
+    def test_an_option_carries_its_writers_status_codes(self):
+        """An option's page and a query's page say the status of the change that wrote it from the option's own row,
+        never from a list of the newest changes it may have dropped out of."""
+        cols = ("candidate_id", "candidate_status", "candidate_reason", "candidate_undecided", "candidate_confirm_run_id")
+        got = {r["option"]: tuple(r[c] for c in cols) for r in self.run_view("option_two", "options", "by_option", "", "t")}
+        self.assertEqual(got, {"baseline": (None, None, None, None, None),
+                               "fastest": (f"{LWF}_c2", "kept", None, False, None)})
+        rows = self.run_view("option_two", "option_rows", "for_row", "query_id = 'a'", "t")
+        self.assertEqual([tuple(r[c] for c in cols) for r in rows if r["chosen"]], [got["fastest"]])
 
     def test_a_query_that_failed_on_either_side_is_not_compared(self):
         got = sorted((r["query_id"], r["compared"], r["same_rows"])
@@ -2277,14 +2397,14 @@ class BeforeAndAfter(Served):
             (2, True, False, True, 3, 1, "4, 3", 4, 3, 0, 1, "With Quality change 1", f"q-{LWF}-2a"),
             (3, False, False, False, 1, 0, "1, 1", 4, 1, 0, 0, "Not kept: Quality change 2", f"q-{LWF}-3a")])
         # Each try adds up to its answers.
-        tries = self.run_view("rerun", "quality_tries", "outcomes", "", "t")
+        tries = SERVER.rows("rerun", "run: quality_try_rows -> { where: target = 't'; select: *; order_by: started_at, try_key; limit: 5000 }")
         self.assertTrue(all(r["right_answers"] + r["unsure_answers"] + r["wrong_answers"]
                             + r["no_verdict_answers"] == r["answers"] for r in tries))
         self.assertNotIn("rerun", {r["run_id"] for r in tries})
 
     def test_an_unsure_answer_is_its_own_count_and_decided_is_right_and_wrong(self):
         """The app's score line names unsure answers apart (score_rules.score_line), and its rate is right
-        over decided. The fixture's old near match is wrong now (convert_record.py): no near match is counted."""
+        over decided. The fixture's old near match is wrong now (fixture_values.py): no near match is counted."""
         got = SERVER.rows("unsure", "run: quality_history -> { where: target = 't'; select: check_n, right_total, "
                                     "decided_total, tries, unsure_total; order_by: check_n }")
         # Whole answers over its two tries: 3 right, 7 decided, 1 the judges were not sure of.
@@ -2296,7 +2416,7 @@ class BeforeAndAfter(Served):
         got = SERVER.rows("voided", "run: quality_history -> { where: target = 't'; select: check_n, is_latest; "
                                     "order_by: check_n }")
         self.assertEqual([(r["check_n"], r["is_latest"]) for r in got], [(1, True), (3, False)])
-        tries = self.run_view("voided", "quality_tries", "outcomes", "", "t")
+        tries = SERVER.rows("voided", "run: quality_try_rows -> { where: target = 't'; select: *; order_by: started_at, try_key; limit: 5000 }")
         self.assertNotIn(f"q-{LWF}-2b", {r["run_id"] for r in tries})
 
     def test_a_baseline_is_credited_with_the_change_its_model_hash_names(self):
@@ -2318,16 +2438,27 @@ class BeforeAndAfter(Served):
         self.assertEqual([(r["try_run_ids"], r["state_n"], r["state_label"], r["measured_again"]) for r in got], [
             ("q-1", None, "Before any change", False), ("q-2", 2, "With Quality change 2", False)])
 
+    def test_a_point_whose_change_number_is_not_filled_is_never_before_any_change(self):
+        """A hosted run's own folder leaves each kept change's number pending (it spans runs). Its points read that,
+        and none is a model measured again."""
+        got = SERVER.rows("run_only", "run: quality_history -> { where: target = 't'; select: started_at, try_run_ids, "
+                                      "state_n, state_label, measured_again; order_by: started_at }")
+        self.assertEqual([(r["try_run_ids"], r["state_n"], r["state_label"], r["measured_again"]) for r in got], [
+            ("q-1", None, "Not known yet: its facts are not filled", False),
+            ("q-2", None, "Not known yet: its facts are not filled", False)])
+
     def test_kept_changes_are_numbered_in_the_order_they_were_tried(self):
         """Change 1 was tried first and kept at search: it has no check of its own, and is marked kept at the
         same moment as change 2, whose check measured both. It is still change 1."""
         got = self.run_view("one_file", "kept_changes", "markers", "", "t")
         self.assertEqual([(r["change_n"], r["candidate_id"], r["measured_run_id"]) for r in got], [
             (1, f"{LWF}_c1", None), (2, f"{LWF}_c2", "q-2")])
+        # Each says it is a change's row: the app adds a change's words to a row by that mark alone (withWords).
+        self.assertEqual({r["row_kind"] for r in got}, {"change"})
 
     def test_a_full_measurement_is_the_stored_column_else_the_old_test(self):
         """plan C2: the writer's `full` decides; a row written before it existed falls back to the same test."""
-        got = self.run_view("full", "quality_tries", "outcomes", "", "t")
+        got = SERVER.rows("full", "run: quality_try_rows -> { where: target = 't'; select: *; order_by: started_at, try_key; limit: 5000 }")
         self.assertEqual(sorted(r["run_id"] for r in got), ["full", "old"])
 
 
@@ -2361,7 +2492,8 @@ class StoredRecord(Served):
     """The local record as the model reads it: typed Parquet in the package's rows/, merged by key."""
 
     def steps(self) -> list[dict]:
-        return SERVER.rows("types", "run: step -> { select: seq, command, `at`, event; order_by: event }",
+        return SERVER.rows("types", "run: workflow_event -> { where: from_table = 'step'; select: seq, command, `at`, event; "
+                           "order_by: event }",
                            model="record.malloy")
 
     def test_an_integer_a_boolean_and_a_timestamp_survive_a_write_and_a_read_through_the_model(self):
@@ -2383,13 +2515,13 @@ class StoredRecord(Served):
                 {"workflow_run_id": "w_typed", "target": "t", "seq": 3, "event": "ended", "task": "measure-quality",
                  "kind": "measure_quality", "command": False, "at": "2026-12-12T11:00:00+00:00", "status": "done"}])
         try:
-            record.local_load(SERVER.rows_dir("types"), [src / f"{record.PREFIX}step__again.csv"])
+            record.local_load(SERVER.rows_dir("types"), [src / f"{record.table_name('step', 'again')}.csv"])
             got = [(r["event"], r["command"]) for r in self.steps()]
             self.assertEqual(got, [("ended", False), ("started", False)])
         finally:
             # Put the first row back for the other test, whatever the order the tests run in.
             shutil.rmtree(SERVER.rows_dir("types"))
-            record.local_load(SERVER.rows_dir("types"), [TMP / "rows-types" / f"{record.PREFIX}step__typed.csv"])
+            record.local_load(SERVER.rows_dir("types"), [TMP / "rows-types" / f"{record.table_name('step', 'typed')}.csv"])
 
 
 def hosted_tables_sql() -> str:
@@ -2498,7 +2630,8 @@ class ReadersOfStoredRows(Served):
                 from_store, read = self.resumed(wf, SERVER.rows_dir(name))
                 self.assertEqual(from_queries, from_store)
                 # Every table the resume reads is one it prints a query for: a new read cannot be forgotten.
-                self.assertEqual(sorted(read - set(record.RESUME_TABLES)), [])
+                # A kind of a shared table is read from its table's query (record.RESUME_KINDS).
+                self.assertEqual(sorted(read - set(record.RESUME_TABLES) - set(record.RESUME_KINDS)), [])
                 if name == "probed":
                     # A resume after a search probe reads the subject the probe pinned, and rebuilds which
                     # run of tries the base's search check sent, how the server searched, and the next label.

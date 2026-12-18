@@ -67,6 +67,8 @@ function fakeEnv(
    name: string,
    pkgs: ReturnType<typeof fakePackage>[],
    versions: FakeVersion[] | null = null,
+   /** Each package's `latest`; a package not named has none. */
+   latest: Record<string, string> = {},
 ) {
    return {
       getEnvironmentName: () => name,
@@ -78,6 +80,8 @@ function fakeEnv(
             : {
                  activeVersions: async () =>
                     versions.filter((v) => !v.archived),
+                 latestOf: async (packageName: string) =>
+                    latest[packageName] ?? null,
                  publishedManifestOf: async (v: FakeVersion) => v.manifest,
               },
    };
@@ -668,6 +672,148 @@ describe("MaterializationScheduler: published versions", () => {
          "1.0.0",
          "1.10.0",
       ]);
+   });
+
+   it("fires a scope-package schedule for latest, not a newer version latest was moved back from", async () => {
+      // A run of the package's shared tables builds `latest` only: an
+      // auto-run of any other version is refused (VERSION_NOT_LATEST).
+      const service = fakeService();
+      const sched = new MaterializationScheduler(
+         fakeStore([
+            fakeEnv(
+               "env1",
+               [],
+               [
+                  fakeVersion("1.0.0", scheduled("package")),
+                  fakeVersion("2.0.0", scheduled("package")),
+               ],
+               { v: "1.0.0" },
+            ),
+         ]),
+         service,
+         CONFIG,
+         fakeCron(),
+      );
+      await sched.tick(t0);
+      await sched.tick(dueLater);
+      expect(service.calls.map((c) => c.opts.versionId)).toEqual(["1.0.0"]);
+   });
+
+   it("re-arms when latest moves: a sweep that read latest before the move fires nothing, and the next arms the new latest", async () => {
+      const service = fakeService();
+      const latest: Record<string, string> = { v: "1.0.0" };
+      const env = fakeEnv(
+         "env1",
+         [],
+         [
+            fakeVersion("1.0.0", scheduled("package")),
+            fakeVersion("2.0.0", scheduled("package")),
+         ],
+         latest,
+      );
+      const versions = env.getVersionService()!;
+      let moveDuringRead = false;
+      const sched = new MaterializationScheduler(
+         fakeStore([env]),
+         service,
+         CONFIG,
+         fakeCron(),
+      );
+      env.getVersionService = () => ({
+         ...versions,
+         latestOf: async (name: string) => latest[name] ?? null,
+         publishedManifestOf: async (v: FakeVersion) => {
+            if (moveDuringRead) {
+               // `PUT …/latest` lands while this sweep reads 1.0.0's
+               // schedule, after it read `latest`.
+               moveDuringRead = false;
+               latest.v = "2.0.0";
+               sched.latestMoved("env1", "v");
+            }
+            return v.manifest;
+         },
+      });
+      await sched.tick(t0);
+      moveDuringRead = true;
+      await sched.tick(dueLater);
+      expect(service.calls).toEqual([]);
+
+      // Armed afresh for the new latest: not due on the arming tick.
+      await sched.tick(dueLater + 1);
+      expect(service.calls).toEqual([]);
+      await sched.tick(dueLater + 60_002);
+      expect(service.calls.map((c) => c.opts.versionId)).toEqual(["2.0.0"]);
+   });
+
+   it("fires nothing for a version latest moved away from after the sweep read latest, though its fresh arming is due at once", async () => {
+      const latest: Record<string, string> = { v: "1.0.0" };
+      const env = fakeEnv(
+         "env1",
+         [],
+         [
+            fakeVersion("1.0.0", scheduled("package")),
+            fakeVersion("2.0.0", scheduled("package")),
+         ],
+         latest,
+      );
+      // Its last scheduled fire is long past: a fresh arming catches up at
+      // once.
+      const service = fakeService({ lastFireAt: new Date(t0 - 600_000) });
+      const sched = new MaterializationScheduler(
+         fakeStore([env]),
+         service,
+         CONFIG,
+         fakeCron(),
+      );
+      const anchor = service.getLatestScheduledFireAt.bind(service);
+      service.getLatestScheduledFireAt = async (...args) => {
+         // `PUT …/latest` lands while 1.0.0 is armed, after the sweep read
+         // `latest`: the arming is stored after the move dropped the old.
+         latest.v = "2.0.0";
+         sched.latestMoved("env1", "v");
+         return anchor(...args);
+      };
+      await sched.tick(t0);
+      expect(service.calls).toEqual([]);
+   });
+
+   it("compares a move against every sweep running, however they overlap", async () => {
+      const latest: Record<string, string> = { v: "1.0.0" };
+      const env = fakeEnv(
+         "env1",
+         [],
+         [fakeVersion("1.0.0", scheduled("package"))],
+         latest,
+      );
+      const service = fakeService({ lastFireAt: new Date(t0 - 600_000) });
+      const sched = new MaterializationScheduler(
+         fakeStore([env]),
+         service,
+         CONFIG,
+         fakeCron(),
+      );
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => (release = resolve));
+      let entered!: () => void;
+      const blocked = new Promise<void>((resolve) => (entered = resolve));
+      const anchor = service.getLatestScheduledFireAt.bind(service);
+      service.getLatestScheduledFireAt = async (...args) => {
+         entered();
+         await gate;
+         return anchor(...args);
+      };
+      // The first sweep read `latest` and waits while arming 1.0.0.
+      const first = sched.tick(t0);
+      await blocked;
+      sched.latestMoved("env1", "v");
+      // A second sweep, beside it, finishes first: the first's comparison
+      // still sees the move.
+      service.getLatestScheduledFireAt = anchor;
+      await sched.tick(t0 + 1);
+      const fired = service.calls.length;
+      release();
+      await first;
+      expect(service.calls.length).toBe(fired);
    });
 
    it("fires no older scope-package version when the newest is the host's: the host builds the shared tables", async () => {

@@ -137,13 +137,26 @@ def from_csv(dirs: list[pathlib.Path], tables=SOURCES) -> dict[str, list[dict]]:
     out: dict[str, list[dict]] = {t: [] for t in tables}
     for d in dirs:
         for t in tables:
-            # A local store's table, one Parquet file, then record.py's CSV batches.
-            if (d / f"{t}.parquet").is_file():
-                out[t] += record.parquet_rows(d / f"{t}.parquet")
-            for f in sorted(d.glob(f"{PREFIX}{t}__*.csv")):
-                with f.open(newline="") as fh:
-                    out[t] += list(csv.DictReader(fh))
+            if t in record.ROW_KINDS:
+                # A kind of a shared table (record.ROW_KINDS): that table's rows of the kind, as the kind holds them.
+                # A kind may share its table's name (`finding`), so the table is read as stored, never as a kind.
+                out[t] += [record.as_kind(t, r) for r in stored_table_rows(d, record.MERGED_INTO[t])
+                           if r.get(record.FROM_TABLE) == t]
+                continue
+            out[t] += stored_table_rows(d, t)
     return out
+
+
+def stored_table_rows(d: pathlib.Path, t: str) -> list[dict]:
+    """A stored table's rows in one folder as stored: a local store's table, one Parquet file, then record.py's
+    CSV batches."""
+    rows: list[dict] = []
+    if (d / f"{t}.parquet").is_file():
+        rows += record.parquet_rows(d / f"{t}.parquet")
+    for f in sorted(d.glob(f"{PREFIX}{t}__*.csv")):
+        with f.open(newline="") as fh:
+            rows += list(csv.DictReader(fh))
+    return rows
 
 
 def merge(*parts: dict[str, list[dict]]) -> dict[str, list[dict]]:

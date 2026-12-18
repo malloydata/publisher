@@ -5,6 +5,10 @@ description: 'Run the quality and latency loop on a Malloy package: score answer
 
 # The Evaluation Loop
 
+The eval skills and the record they write are experimental: the record's
+shape can change in any release, and an older record is refused, not
+converted.
+
 You conduct this loop. There is no batch orchestrator, no eval API, and no
 eval MCP tools. The ledger is plain files: the set in the model package's git
 repository, and each run in the set's workdir (`skill:eval-answer`'s

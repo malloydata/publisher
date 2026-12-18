@@ -918,6 +918,16 @@ def models_of_run(attempts) -> dict[str, Any]:
             "retrievalJudgeModel": one(found["judge_model"])}
 
 
+def ranking_fallback(attempts) -> int:
+    """How many of the run's get_context answers say their sources came back
+    in search's order because the model's ordering step did not answer
+    (`ranking: search`, measure_rules.ordered_by_search). A hosted answer
+    says this even when it names no retriever, so it is the one fallback a
+    hosted run can record."""
+    return sum(1 for att in attempts for c in att.get("calls") or []
+               if c.get("tool") == "get_context" and c.get("ranking") == "search")
+
+
 def cascade_lines(c: dict | None) -> list[str]:
     """The three metrics as a funnel: covered, retrieved, correct.
 
@@ -3163,6 +3173,7 @@ def main(argv: list[str] | None = None) -> int:
                       # is the eval's own judge, so the retrieval judge is
                       # `retrievalJudgeModel`.
                       **models_of_run(attempts.values()),
+                      rankingFallback=ranking_fallback(attempts.values()),
                       reExecution=reexecution_summary(
                           art, [c["qid"] for c in cases], judged=judged_qids),
                       # No `judge_doubt_note`: the conductor reads run.json, and

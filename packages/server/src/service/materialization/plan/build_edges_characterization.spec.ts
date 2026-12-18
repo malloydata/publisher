@@ -17,9 +17,12 @@
  * `#@ persist` on a source is `#(materialize)`'s synonym, so each `p*`
  * source here is a `#(materialize)` table. A stored source whose query
  * refines another inline in its own statement (`pc`, `pq`, `pr`) names no
- * source over it, so it builds from the warehouse: no edge. (A query over a
- * named query-shaped `#@ persist` source reads its table instead,
- * bare_persist_synonym.spec.ts.) An extension (`ma` over
+ * source over it, so it builds the refined source from the warehouse: no
+ * edge to it. (A query over a named query-shaped `#@ persist` source reads
+ * its table instead, bare_persist_synonym.spec.ts.) The joins that inline
+ * refinement adds are its input's joins, read by its build as a named
+ * input's are: each stored side's table is read and named (`pc <- pa`,
+ * `pq <- pz`, `pr <- pa, pz`). An extension (`ma` over
  * `pa`) builds over its parent's table, and so does an inlined join's
  * stored source (`pb` in `ma`): the build reads its table and names it,
  * after the parent (docs/inputs.md, Appendix D, I10); a join the build only
@@ -54,7 +57,7 @@ const SHAPES: { name: string; model: string; graphs: Graph[] }[] = [
       model: `${RAW}${PA}${PB}#@ persist name="pc"
 source: pc is pb extend { join_one: pa on pa.id = id } -> { group_by: id, c is pa.c, e }
 `,
-      graphs: [["pa <-", "pb <-", "pc <-"]],
+      graphs: [["pa <-", "pb <-", "pc <- pa"]],
    },
    {
       name: "a chain of persisted queries, each joining persisted sources",
@@ -65,7 +68,7 @@ source: pq is pa extend { join_one: pz on pz.id = id } -> { group_by: id, e is p
 #@ persist name="pr"
 source: pr is pq extend { join_one: pz on pz.id = id join_one: pa on pa.id = id } -> { group_by: id, c is pa.c, e2 is pz.e }
 `,
-      graphs: [["pa <-", "pq <-", "pr <-", "pz <-"]],
+      graphs: [["pa <-", "pz <-", "pq <- pz", "pr <- pa, pz"]],
    },
    {
       // current behaviour, not a requirement — see header
