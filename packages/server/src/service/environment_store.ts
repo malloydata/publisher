@@ -170,7 +170,11 @@ import {
    resolvePackageLocation,
 } from "./package_sources";
 import { sessionBroker } from "./sessions/instance";
-import { environmentKeyOf, type EnvironmentKey } from "./registry_keys";
+import {
+   environmentKeyOf,
+   type EnvironmentKey,
+   packageKeyOf,
+} from "./registry_keys";
 type ApiEnvironment = components["schemas"]["Environment"];
 type ApiConnection = components["schemas"]["Connection"];
 /** A load failure's `codes`, when its message carries any (`[code]` lines). */
@@ -682,6 +686,14 @@ interface EnvironmentHooks {
    packageRetiring:
       | ((environmentName: string, packageName: string) => Promise<void>)
       | null;
+   /**
+    * A package delete, holding the package's locks, before it removes
+    * anything: drops the tables its auto-runs built, and throws when any is
+    * left, so the delete fails closed. Takes the Environment itself.
+    */
+   packageReclaim:
+      | ((environment: Environment, packageName: string) => Promise<void>)
+      | null;
    versionArchived:
       | ((
            environmentName: string,
@@ -697,6 +709,21 @@ interface EnvironmentHooks {
         ) => void)
       | null;
    /**
+    * `latest` moved to `versionId`: one event for everything that follows a
+    * package's `latest`, fanned out to each listener added with
+    * {@link EnvironmentStore.addLatestMovedListener} (SD-F9(ii) stops the
+    * shared-table builds of every other version; SD-E6's scheduler re-arms
+    * the package-scoped schedule). A signal, called under the move's lock;
+    * never waits for a run to settle.
+    */
+   latestMoved:
+      | ((
+           environmentName: string,
+           packageName: string,
+           versionId: string,
+        ) => Promise<void>)
+      | null;
+   /**
     * An unarchive is about to put a version back in service. Takes the
     * Environment itself, as {@link owedReclaim} does.
     */
@@ -706,14 +733,6 @@ interface EnvironmentHooks {
            packageName: string,
            versionId: string,
         ) => Promise<void>)
-      | null;
-   /** A package's `latest` moved to `versionId`: the scheduler re-arms. */
-   latestMoved:
-      | ((
-           environmentName: string,
-           packageName: string,
-           versionId: string,
-        ) => void)
       | null;
    /**
     * Takes the Environment itself: a configured package publishes while the
@@ -771,6 +790,8 @@ const ATTACH_HOOK: {
       env.setPackageRetiringHook(
          hook && ((pkg) => hook(env.getEnvironmentName(), pkg)),
       ),
+   packageReclaim: (env, hook) =>
+      env.setPackageReclaimHook(hook && ((pkg) => hook(env, pkg))),
    versionArchived: (env, hook) =>
       env.setVersionArchivedHook(
          hook &&
@@ -802,14 +823,18 @@ const ATTACH_HOOK: {
 };
 
 /** Handed to every Environment when it is created. */
-const PACKAGE_HOOKS = ["packageLoaded", "packageRetiring"] as const;
+const PACKAGE_HOOKS = [
+   "packageLoaded",
+   "packageRetiring",
+   "packageReclaim",
+] as const;
 
 /** Picked up when an Environment's version registry is bound. */
 const VERSION_HOOKS = [
    "versionArchived",
    "versionDeleted",
-   "versionUnarchived",
    "latestMoved",
+   "versionUnarchived",
    "owedReclaim",
 ] as const;
 
@@ -938,10 +963,11 @@ export class EnvironmentStore
    private hooks: EnvironmentHooks = {
       packageLoaded: null,
       packageRetiring: null,
+      packageReclaim: null,
       versionArchived: null,
       versionDeleted: null,
-      versionUnarchived: null,
       latestMoved: null,
+      versionUnarchived: null,
       owedReclaim: null,
       packageDeleted: null,
       environmentDeleted: null,
@@ -1071,6 +1097,60 @@ export class EnvironmentStore
       this.setHook("packageRetiring", hook);
    }
 
+   /** What {@link addLatestMovedListener} added, in order. */
+   private readonly latestMovedListeners: Array<
+      (
+         environmentName: string,
+         packageName: string,
+         versionId: string,
+      ) => Promise<void> | void
+   > = [];
+
+   /**
+    * Run `listener` each time a package's `latest` moves, after the ones
+    * added before it: the one `latestMoved` event fans out to every
+    * listener, so adding one never replaces another. Each is a signal: it
+    * must not wait for runs to settle, and a listener that throws is logged
+    * and does not stop the rest.
+    */
+   public addLatestMovedListener(
+      listener: (
+         environmentName: string,
+         packageName: string,
+         versionId: string,
+      ) => Promise<void> | void,
+   ): void {
+      this.latestMovedListeners.push(listener);
+      if (this.latestMovedListeners.length > 1) return;
+      this.setHook(
+         "latestMoved",
+         async (environmentName, packageName, versionId) => {
+            for (const each of this.latestMovedListeners) {
+               try {
+                  await each(environmentName, packageName, versionId);
+               } catch (error) {
+                  logger.warn("A listener on a move of latest failed", {
+                     environmentName,
+                     packageName,
+                     code: errorCodeOf(error),
+                  });
+               }
+            }
+         },
+      );
+   }
+
+   /**
+    * Attach (or detach with `null`) the callback a package delete runs
+    * before it removes anything, which drops the tables the package's
+    * auto-runs built and throws, failing the delete, when any is left.
+    */
+   public setPackageReclaimHook(
+      hook: EnvironmentHooks["packageReclaim"],
+   ): void {
+      this.setHook("packageReclaim", hook);
+   }
+
    /**
     * Attach (or detach with `null`) the callback run when a version is
     * archived, which reclaims the tables that version alone owns.
@@ -1123,15 +1203,6 @@ export class EnvironmentStore
       hook: EnvironmentHooks["versionUnarchived"],
    ): void {
       this.setHook("versionUnarchived", hook);
-   }
-
-   /**
-    * Attach (or detach with `null`) the callback run after a package's
-    * `latest` moved, which re-arms the scheduler's package-scoped schedule.
-    * It must only schedule work.
-    */
-   public setLatestMovedHook(hook: EnvironmentHooks["latestMoved"]): void {
-      this.setHook("latestMoved", hook);
    }
 
    /**
@@ -2479,7 +2550,7 @@ export class EnvironmentStore
                path: aside,
                kind: "environment delete folder",
                reason: `the delete of environment '${name}' set its folder aside here; its row is gone, but publisher.db opened with no write-ahead log, so it may be a row it lost rather than the delete's commit`,
-               recovery: `${restore} if that delete had answered success, remove ${aside}; if it had not, move ${aside} out of ${data_}, start, create '${name}', and publish its packages again from the moved copy; then start again.`,
+               recovery: `${restore} if that delete had answered success, remove ${aside}; if it had not, remove ${aside}, start, and, to keep '${name}', create it again and publish its packages from their source location (the delete removed each package before it set the folder aside, so it holds none).`,
             });
          }
       }
@@ -3449,7 +3520,8 @@ export class EnvironmentStore
     * Never loads, so it cannot bring back an environment that was removed.
     */
    public peekEnvironment(name: string): Environment | undefined {
-      return this.environments.get(environmentKeyOf(name));
+      const environment = this.environments.get(environmentKeyOf(name));
+      return environment?.deleting ? undefined : environment;
    }
 
    public async getEnvironment(
@@ -3463,6 +3535,19 @@ export class EnvironmentStore
       const environment = this.environments.get(
          environmentKeyOf(environmentName),
       );
+      // Being deleted: not found from the delete's start (SD-F7).
+      if (environment?.deleting) {
+         throw new EnvironmentNotFoundError(
+            `Environment "${environmentName}" is being deleted.`,
+            {
+               environmentName,
+               availableEnvironments: [...this.environments.values()]
+                  .filter((e) => !e.deleting)
+                  .map((e) => e.getEnvironmentName())
+                  .sort(),
+            },
+         );
+      }
       // The built-in environment is not in the config to reload from: a
       // reload answers it as it is.
       if (
@@ -4030,6 +4115,26 @@ export class EnvironmentStore
       }
 
       const environmentPath = environment.metadata?.location;
+      // Before anything is removed: a folder another environment also
+      // serves from is refused, never shared in a delete.
+      await this.assertFolderNotShared(environment, environmentPath);
+      // Lookups answer 404 from here (composite 1, SD-F7). Then every
+      // package is deleted as `DELETE …/packages/{pkg}` deletes it: its
+      // runs aborted and settled, and its warehouse tables dropped before
+      // anything of it goes, failing closed. A package that cannot be
+      // reclaimed fails the environment's delete: the environment returns
+      // to live with whatever is left, and a retry finishes it.
+      environment.markDeleting(true);
+      try {
+         // No package write starts from here; one admitted before it (a
+         // publish that resolved the environment first) finishes before
+         // the packages are listed, so none lands after.
+         await environment.drainPackageWrites();
+         await this.deleteEveryPackage(environment);
+      } catch (error) {
+         environment.markDeleting(false);
+         throw error;
+      }
       // Its node dies once this, and whatever waits on its lock, is done.
       this.environmentNodes.markDeleting(environmentName);
 
@@ -4116,6 +4221,53 @@ export class EnvironmentStore
             });
          }
          return null;
+      }
+   }
+
+   /**
+    * Refuse the delete of an environment whose folder is also another
+    * registered environment's, or holds it, or lies inside it: 409
+    * `ENVIRONMENT_FOLDER_SHARED`. Environments are registered as spelled
+    * until 0.28 (SD-Q1), and config may load `Prod` and `prod`, which a
+    * case-insensitive file system (macOS's and Windows's defaults) gives one
+    * folder; a config `location` may also put one environment's folder
+    * inside another's. Deleting one would remove the other's files, its
+    * packages' folders included, and leave it registered with its folder
+    * gone, so the delete fails closed with nothing removed. Two folders are
+    * one when they are one directory on disk (device and inode, read as
+    * bigints, which Windows needs), which catches a case-insensitive file
+    * system and a symbolic link alike.
+    */
+   private async assertFolderNotShared(
+      environment: Environment,
+      environmentPath: string | undefined,
+   ): Promise<void> {
+      if (!environmentPath) return;
+      const own = await folderChain(environmentPath);
+      if (own.length === 0) return;
+      for (const other of this.environments.values()) {
+         if (other === environment) continue;
+         const otherPath = other.metadata?.location;
+         if (!otherPath) continue;
+         const theirs = await folderChain(otherPath);
+         if (theirs.length === 0) continue;
+         const how =
+            own[0] === theirs[0]
+               ? "is also"
+               : theirs.includes(own[0])
+                 ? "holds"
+                 : own.includes(theirs[0])
+                   ? "lies inside"
+                   : undefined;
+         if (!how) continue;
+         const otherName = other.getEnvironmentName();
+         throw new PackageVersionError(
+            "ENVIRONMENT_FOLDER_SHARED",
+            `Environment ${environment.getEnvironmentName()} was not deleted: its folder ${how} environment ` +
+               `${otherName}'s folder${how === "is also" ? " (their names differ only in letter case, and the file system does not tell them apart)" : ""}, ` +
+               `so deleting it would delete ${otherName}'s files. Nothing was removed. Remove one of the two from ` +
+               `publisher.config.json and restart, or give them folders apart.`,
+         );
       }
    }
 
@@ -4267,6 +4419,99 @@ export class EnvironmentStore
          }
          await removeSetAside(path.join(deleting, entry));
       }
+   }
+
+   /**
+    * An environment delete's step (c): delete each of its packages, fail
+    * closed, as a package delete does: every package registered, every
+    * package row, and every package a run record still names (the owed runs
+    * of a package deleted before), so nothing it owns outlives it. Throws
+    * `DELETE_INCOMPLETE` naming the environment when one cannot be.
+    */
+   private async deleteEveryPackage(environment: Environment): Promise<void> {
+      // Listed again until a listing finds no name not yet deleted: a
+      // package a listing missed is deleted by the next. A name listed
+      // again (an orchestrated run's record, which the reclaim keeps) is
+      // not deleted twice.
+      let done = new Set<string>();
+      for (;;) {
+         const deleted = await this.deleteEveryPackageOnce(environment, done);
+         if (deleted.size === 0) return;
+         done = new Set([...done, ...deleted]);
+      }
+   }
+
+   /**
+    * One listing of {@link deleteEveryPackage}: deletes each package found
+    * that `done` does not hold, and returns the names it deleted.
+    */
+   private async deleteEveryPackageOnce(
+      environment: Environment,
+      done: ReadonlySet<string>,
+   ): Promise<Set<string>> {
+      const deletedNow = new Set<string>();
+      const environmentName = environment.getEnvironmentName();
+      const repository = this.storageManager.getRepository();
+      const row = await repository.getEnvironmentByName(environmentName);
+      // One spelling per folded name (SD-A6): the registered one, else the
+      // row's, else the first run record's. Another spelling of it, which
+      // only a run record can hold (one written before 0.27), would fail
+      // the delete's spelling check on every retry, so its runs are
+      // reclaimed under that name, under the package's lock, instead.
+      const spelled = new Map<string, string>();
+      const variants: string[] = [];
+      const add = (name: string) => {
+         const key = packageKeyOf(name);
+         const held = spelled.get(key);
+         if (held === undefined) spelled.set(key, name);
+         else if (held !== name && !variants.includes(name)) {
+            variants.push(name);
+         }
+      };
+      environment.registeredPackageNames().forEach(add);
+      if (row) {
+         for (const pkg of await repository.listPackages(row.id)) {
+            add(pkg.name);
+         }
+         for (const run of await repository.listEnvironmentMaterializations(
+            row.id,
+         )) {
+            add(run.packageName);
+         }
+      }
+      const steps = [
+         ...[...spelled.values()].map((name) => ({ name, variant: false })),
+         ...variants.map((name) => ({ name, variant: true })),
+      ].sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+      for (const { name: packageName, variant } of steps) {
+         if (done.has(packageName)) continue;
+         deletedNow.add(packageName);
+         try {
+            if (variant) {
+               await environment.withPackageLock(packageName, async () => {
+                  await this.hooks.packageReclaim?.(environment, packageName);
+               });
+               continue;
+            }
+            await environment.deletePackage(packageName, {
+               removeRecords: () =>
+                  this.deletePackageFromDatabase(environmentName, packageName),
+            });
+         } catch (error) {
+            if (
+               error instanceof PackageVersionError &&
+               error.reason === "DELETE_INCOMPLETE"
+            ) {
+               throw new PackageVersionError(
+                  "DELETE_INCOMPLETE",
+                  `Environment ${environmentName} was not deleted: ${error.message} ` +
+                     `The packages deleted before it stay deleted; delete the environment again to finish.`,
+               );
+            }
+            throw error;
+         }
+      }
+      return deletedNow;
    }
 
    public static async reloadEnvironmentManifest(
@@ -4840,5 +5085,33 @@ function refuseCaseVariantPackageList(packages: { name?: string }[]): void {
          "PACKAGE_NAME_CASE_CONFLICT",
          `Packages ${pair[0]} and ${pair[1]} differ only in letter case, and the two would share a folder on a case-insensitive file system. Keep one of them, or rename one so the names differ in more than case.`,
       );
+   }
+}
+
+/**
+ * The on-disk identity (device and inode) of `folder` and of each folder
+ * above it, nearest first, so one folder lying inside another is found
+ * whatever the case or the links in its path. Empty when `folder` is not
+ * there.
+ */
+async function folderChain(folder: string): Promise<string[]> {
+   const chain: string[] = [];
+   let at: string;
+   try {
+      // Its real path, so the folders above it are the real ones.
+      at = await fs.promises.realpath(folder);
+   } catch {
+      return [];
+   }
+   for (;;) {
+      try {
+         const stat = await fs.promises.stat(at, { bigint: true });
+         chain.push(`${stat.dev}:${stat.ino}`);
+      } catch {
+         if (chain.length === 0) return [];
+      }
+      const parent = path.dirname(at);
+      if (parent === at) return chain;
+      at = parent;
    }
 }

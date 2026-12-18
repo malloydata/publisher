@@ -346,7 +346,7 @@ describe("the standalone scheduler at shutdown", () => {
             | null = null;
          const scheduler = startMaterializationSchedulerFromEnv(
             {
-               setLatestMovedHook: (hook: typeof latestMoved) =>
+               addLatestMovedListener: (hook: typeof latestMoved) =>
                   (latestMoved = hook),
             } as never,
             {} as never,

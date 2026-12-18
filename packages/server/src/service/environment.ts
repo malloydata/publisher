@@ -1118,6 +1118,20 @@ export class Environment {
    private packageRetiringHook:
       | ((packageName: string) => Promise<void>)
       | null = null;
+   // Called once `latest` moved, holding the move's lock: stops the
+   // package's shared-table builds of every other version (SD-F9(ii)) and
+   // re-arms the scheduler (SD-E6), each a listener of the store's. Set by
+   // EnvironmentStore (see setLatestMovedHook).
+   private latestMovedHook:
+      | ((packageName: string, versionId: string) => Promise<void>)
+      | null = null;
+   // Called by a package delete, holding the package's lock and every
+   // version's, before anything of the package is removed: drops the
+   // warehouse tables its auto-runs built, and throws when any is left, so
+   // the delete fails closed. Set by EnvironmentStore (see
+   // setPackageReclaimHook).
+   private packageReclaimHook: ((packageName: string) => Promise<void>) | null =
+      null;
    // Called before an unarchive puts a version back in service, to re-check
    // the destination tables its kept runs name. Set by EnvironmentStore (see
    // setVersionUnarchivedHook).
@@ -1129,12 +1143,6 @@ export class Environment {
    // setOwedReclaimHook).
    private owedReclaimHook:
       | ((packageName: string, versionId: string) => Promise<void>)
-      | null = null;
-   // Called after a package's `latest` moved, so the scheduler re-arms its
-   // package-scoped schedule. Set by EnvironmentStore (see
-   // setLatestMovedHook).
-   private latestMovedHook:
-      | ((packageName: string, versionId: string) => void)
       | null = null;
    public metadata: ApiEnvironment;
    /**
@@ -3748,6 +3756,30 @@ export class Environment {
    }
 
    /**
+    * Attach (or detach with `null`) the callback run once `latest` moves:
+    * the store's listeners, which stop the builds of the package's shared
+    * tables for every other version and re-arm the scheduler. A signal: it
+    * must not wait for runs to settle, nor throw.
+    */
+   public setLatestMovedHook(
+      hook: ((packageName: string, versionId: string) => Promise<void>) | null,
+   ): void {
+      this.latestMovedHook = hook;
+   }
+
+   /**
+    * Attach (or detach with `null`) the callback a package delete runs
+    * before it removes anything: it drops the tables the package's
+    * auto-runs built, and throws, failing the delete with the package
+    * intact, when any is left.
+    */
+   public setPackageReclaimHook(
+      hook: ((packageName: string) => Promise<void>) | null,
+   ): void {
+      this.packageReclaimHook = hook;
+   }
+
+   /**
     * Abort `packageName`'s running builds. Waited on, outside the package
     * lock (a run takes it to compile), when `settle` is set; a run the
     * waited abort missed, started before the lock was taken, is aborted
@@ -3778,17 +3810,6 @@ export class Environment {
       hook: ((packageName: string, versionId: string) => void) | null,
    ): void {
       this.versionDeletedHook = hook;
-   }
-
-   /**
-    * Attach (or detach with `null`) the callback run after a package's
-    * `latest` moved: the scheduler re-arms. It runs after the move, from a
-    * fresh context, holding no lock; it must only schedule work.
-    */
-   public setLatestMovedHook(
-      hook: ((packageName: string, versionId: string) => void) | null,
-   ): void {
-      this.latestMovedHook = hook;
    }
 
    /**
@@ -4954,6 +4975,9 @@ export class Environment {
                rowHooks().downloaderFor(packageName, location),
             admit: (packageName, reason) =>
                this.assertCanAdmitNewPackage(packageName, reason, false),
+            withPackageWrite: (fn) => this.withPackageWrite(fn),
+            assertAcceptingPackageWrites: () =>
+               this.assertAcceptingPackageWrites(),
             withPackageLock: (packageName, fn) =>
                this.withPackageLock(packageName, fn),
             versionSlotLock: (packageName, versionId, kind) =>
@@ -5169,23 +5193,8 @@ export class Environment {
                this.failuresBeforeLoad.delete(loaded);
                if (earlier) this.forgetVersionTransientFailures(earlier);
             },
-            latestMoved: (packageName, versionId) => {
-               // The move's own lock may still be held: the event runs
-               // after it, holding nothing.
-               const hook = this.latestMovedHook;
-               if (!hook) return;
-               locks.detach(async () => {
-                  try {
-                     hook(packageName, versionId);
-                  } catch (error) {
-                     logger.warn("Could not report a move of latest", {
-                        environmentName: this.environmentName,
-                        packageName,
-                        versionId,
-                        error: errMessage(error),
-                     });
-                  }
-               });
+            latestMoved: async (packageName, versionId) => {
+               await this.latestMovedHook?.(packageName, versionId);
             },
             onVersionLoaded: (packageName, loaded, isLatest) => {
                this.transition(packageName, { type: "versionServing" });
@@ -8494,9 +8503,11 @@ export class Environment {
       packageName: string,
       options: Parameters<Environment["addPackageToMemory"]>[1] = {},
    ) {
-      const added = await this.addPackageToMemory(packageName, options);
-      await this.packageRowHook?.(packageName);
-      return added;
+      return this.withPackageWrite(async () => {
+         const added = await this.addPackageToMemory(packageName, options);
+         await this.packageRowHook?.(packageName);
+         return added;
+      });
    }
 
    private async addPackageToMemory(
@@ -8553,6 +8564,8 @@ export class Environment {
       refreshSchemas: boolean,
       validate: ((pkg: Package) => string | undefined) | undefined,
    ): Promise<Package | undefined> {
+      // Under the lock: a delete that began while this waited refuses it.
+      this.assertAcceptingPackageWrites();
       const packagePath = safeJoinUnderRoot(this.environmentPath, packageName);
       const existingPackage = this.resident(packageName);
       if (existingPackage !== undefined) {
@@ -10858,14 +10871,16 @@ export class Environment {
       body: ApiPackage,
       options: Parameters<Environment["updatePackageInMemory"]>[2] = {},
    ) {
-      await this.assertPackageSpelling(packageName);
-      const updated = await this.updatePackageInMemory(
-         packageName,
-         body,
-         options,
-      );
-      await this.packageRowHook?.(packageName);
-      return updated;
+      return this.withPackageWrite(async () => {
+         await this.assertPackageSpelling(packageName);
+         const updated = await this.updatePackageInMemory(
+            packageName,
+            body,
+            options,
+         );
+         await this.packageRowHook?.(packageName);
+         return updated;
+      });
    }
 
    private async updatePackageInMemory(
@@ -11874,6 +11889,76 @@ export class Environment {
    }
 
    /**
+    * Whether the environment's delete is under way (composite 1, SD-F7):
+    * from its start every lookup of the environment answers 404, so no new
+    * request, run or write reaches it while its packages are reclaimed. A
+    * delete that fails closed returns it to live.
+    */
+   private deletingNow = false;
+
+   public get deleting(): boolean {
+      return this.deletingNow;
+   }
+
+   /** Mark the environment deleting, or (`false`) live again after a failed delete. */
+   public markDeleting(deleting: boolean): void {
+      this.deletingNow = deleting;
+   }
+
+   /** Package writes admitted and not yet finished (withPackageWrite). */
+   private packageWritesInFlight = 0;
+   private packageWritesDrained: (() => void)[] = [];
+
+   /**
+    * 404 when the environment is being deleted or is closed. Every package
+    * write checks it as it starts and again under the package's (or the
+    * version's) lock, so a request that resolved the environment just
+    * before its delete began never lands after it.
+    */
+   public assertAcceptingPackageWrites(): void {
+      if (this.deletingNow || this.closed) {
+         throw new EnvironmentNotFoundError(
+            `Environment ${this.environmentName} not found: it is being deleted`,
+         );
+      }
+   }
+
+   /**
+    * Run a package write (an add, an update, a publish): refused with 404
+    * once the delete has started, and counted while it runs, so the delete
+    * waits for every write admitted before it (drainPackageWrites) before
+    * it lists the packages to remove.
+    */
+   public async withPackageWrite<T>(fn: () => Promise<T>): Promise<T> {
+      this.assertAcceptingPackageWrites();
+      this.packageWritesInFlight++;
+      try {
+         return await fn();
+      } finally {
+         if (--this.packageWritesInFlight === 0) {
+            const drained = this.packageWritesDrained;
+            this.packageWritesDrained = [];
+            for (const resolve of drained) resolve();
+         }
+      }
+   }
+
+   /**
+    * Settles once no admitted package write is running. Called by the
+    * environment's delete after markDeleting, which admits no new one.
+    * Takes no lock: a write waits on no lock the delete holds then.
+    */
+   public drainPackageWrites(): Promise<void> {
+      if (this.packageWritesInFlight === 0) return Promise.resolve();
+      return new Promise((resolve) => this.packageWritesDrained.push(resolve));
+   }
+
+   /** Every package name registered here, loaded or not. */
+   public registeredPackageNames(): string[] {
+      return [...this.lifecycle.registeredNames()];
+   }
+
+   /**
     * Names whose delete is under way, with how many deletes of each are
     * running. See {@link isDeletingPackage}.
     */
@@ -11964,6 +12049,11 @@ export class Environment {
       await this.withPackageLock(packageName, () =>
          this.withEveryVersionLock(packageName, async () => {
             locks.detach(() => this.abortPackageRuns(packageName, false));
+            // Its warehouse tables first, before anything of it is removed:
+            // a drop that fails, or a build still running, fails the delete
+            // with the package intact, its load failure still reported, and
+            // a retry finishes it (SD-N7, SD-A7). Host-owned tables are left.
+            await this.packageReclaimHook?.(packageName);
             // Before the early return: a failed package is never in `packages`,
             // and a stale entry would report a loadError for an unconfigured one.
             this.clearPackageLoadFailure(packageName);

@@ -213,9 +213,11 @@ export function startMaterializationSchedulerFromEnv(
    }
    const scheduler = new MaterializationScheduler(store, service, config);
    // A move of a package's `latest` re-arms its package-scoped schedule.
-   store.setLatestMovedHook((environmentName, packageName) =>
-      scheduler.latestMoved(environmentName, packageName),
-   );
+   // Listeners run under the move's lock, so this one only marks the
+   // scheduler's in-memory state and returns (fire-and-forget).
+   store.addLatestMovedListener((environmentName, packageName) => {
+      scheduler.latestMoved(environmentName, packageName);
+   });
    scheduler.start();
    // No scheduled fire may start a build a shutdown would cut, whatever began
    // the shutdown: SIGTERM, shutdown(), or a stuck memory governor's exit.
@@ -554,6 +556,25 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
    // Deleting or unloading a package aborts its running builds first.
    environmentStore.setPackageRetiringHook((environmentName, packageName) =>
       materializationService.abortPackageRuns(environmentName, packageName),
+   );
+   // Deleting a package (or an environment, package by package) drops the
+   // tables its auto-runs built before anything of it goes, and fails the
+   // delete with the package intact when any is left (SD-N7, SD-A7).
+   environmentStore.setPackageReclaimHook((environment, packageName) =>
+      materializationService.reclaimer.reclaimDeletingPackage(
+         environment,
+         packageName,
+      ),
+   );
+   // Moving `latest` stops the builds of the package's shared tables for
+   // every other version (SD-F9(ii)).
+   environmentStore.addLatestMovedListener(
+      (environmentName, packageName, latest) =>
+         materializationService.abortNonLatestPackageBuilds(
+            environmentName,
+            packageName,
+            latest,
+         ),
    );
    // Deleting a version stops its builds and reclaims those tables, in the
    // background, once its row is gone.

@@ -616,8 +616,12 @@ describe("crash windows the next boot must not refuse (#2345)", () => {
       expect(fs.existsSync(environmentDir())).toBe(false);
 
       await expectNextBootServes();
-      // Its row was never deleted, so it is back, with its package.
-      expect(fs.existsSync(path.join(environmentDir(), "sales"))).toBe(true);
+      // Its row was never deleted, so it is back. Its package is not: an
+      // environment delete deletes each package first, row and folder,
+      // committed one by one and failing closed (SD-F7, #2688), before its
+      // own folder goes aside, so no package row is left without a folder.
+      expect(fs.existsSync(environmentDir())).toBe(true);
+      expect(fs.existsSync(path.join(environmentDir(), "sales"))).toBe(false);
       expect(
          store!.getLoadedEnvironments().map((e) => e.getEnvironmentName()),
       ).toContain(ENV);
