@@ -33,4 +33,21 @@ describe("the SDK's instrumentations", () => {
       );
       expect(http?.config.startOutgoingSpanHook).toBe(httpSpanAttributes);
    });
+
+   it("redact a location an incoming request's query names, with the instrumentation's own list kept", async () => {
+      const http = configured().find(
+         ({ name }) => name === "@opentelemetry/instrumentation-http",
+      );
+      const redacted = http?.config.redactedQueryParamsServer as string[];
+      for (const name of ["contractLocation", "manifestLocation", "location"]) {
+         expect(redacted).toContain(name);
+      }
+      // The package's own list, which naming one replaces.
+      const { DEFAULT_QUERY_STRINGS_TO_REDACT } = await import(
+         "@opentelemetry/instrumentation-http/build/src/internal-types"
+      );
+      expect(redacted).toEqual(
+         expect.arrayContaining([...DEFAULT_QUERY_STRINGS_TO_REDACT]),
+      );
+   });
 });

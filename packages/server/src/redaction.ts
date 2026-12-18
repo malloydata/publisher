@@ -801,11 +801,16 @@ export function initFailedLine(message: string): string {
    )}\n`;
 }
 
-/** `userinfoOnly` and `keepGitHubRef` cut the written text, since the parser's serialization percent-encodes a ref or directory that a clone and a restore read. */
+/** `userinfoOnly` and `recorded` cut the written text, since the parser's serialization percent-encodes a ref or directory that a clone and a restore read. */
 export interface LocationScope {
-   anyScheme?: boolean;
    userinfoOnly?: boolean;
-   keepGitHubRef?: boolean;
+   /**
+    * The form a version row records and a restore fetches again: a GitHub
+    * location keeps its ref, and a `gs://` or `s3://` location its whole key,
+    * since a `?` or `#` in one is part of the object's name (only a location
+    * that was fetched is recorded). Userinfo is dropped either way.
+    */
+   recorded?: boolean;
    /** Name text the parser rejects by its host and path, for a message the author reads (see {@link unparsedHostAndPath}); the default is its scheme alone. */
    showUnparsed?: boolean;
 }
@@ -832,13 +837,58 @@ function unparsedHostAndPath(text: string, opener: string): string {
    return opener + (cut >= 0 ? tail.slice(0, cut) : tail);
 }
 
-/** A location shown as the URL parser reads it (it skips extra `/` and `\` after a special scheme, and drops tabs and newlines), so a textual cut misses `https:///u:pw@h/`; unparsed text shows its scheme alone. */
+/** The schemes the URL parser treats as special: it skips extra `/` and `\\` after one and reads `\\` as `/`. */
+const SPECIAL_SCHEME = /^(?:https?|wss?|ftp|file)$/i;
+
+/**
+ * A URL of a scheme the parser does not treat as special (`gs://`, `s3://`,
+ * `abfss://`, `ssh://`), cut from the text as written so a bucket key the
+ * parser would percent-encode survives: the userinfo of a `scheme://`
+ * authority (up to its last `@`) is dropped, and so are the query and the
+ * fragment (a `gs://` or `s3://` key is kept whole in the `recorded` form).
+ * Any other form (`scheme:///…`, `scheme:…`) is cut as unparsed text is,
+ * past its last `@`.
+ */
+function nonSpecialLocation(
+   text: string,
+   scheme: string,
+   recorded: boolean,
+): string {
+   const lowered = scheme.toLowerCase();
+   const rest = text.slice(scheme.length + 1);
+   if (!/^\/\/[^/]/.test(rest)) {
+      const slashes = /^\/*/.exec(rest)![0];
+      return unparsedHostAndPath(`${lowered}:${rest}`, `${lowered}:${slashes}`);
+   }
+   const afterSlashes = rest.slice(2);
+   const authorityEnd = afterSlashes.search(/[/?#]/);
+   const authority =
+      authorityEnd < 0 ? afterSlashes : afterSlashes.slice(0, authorityEnd);
+   // The userinfo runs to the authority's last `@`.
+   const host = authority.replace(/^[^]*@/, "");
+   const tail = authorityEnd < 0 ? "" : afterSlashes.slice(authorityEnd);
+   if (recorded && /^(?:gs|s3)$/.test(lowered)) {
+      return `${lowered}://${host}${tail}`;
+   }
+   const pathEnd = tail.search(/[?#]/);
+   return `${lowered}://${host}${pathEnd < 0 ? tail : tail.slice(0, pathEnd)}`;
+}
+
+/**
+ * A location as an error, a log line, a stored row or an answer may name it:
+ * any URL without its userinfo, query and fragment. A special scheme's
+ * (`https:`, `file:`) is read as the URL parser reads it (it skips extra `/`
+ * and `\\` after one, and drops tabs and newlines), so a textual cut misses
+ * `https:///u:pw@h/`, and unparsed text shows its scheme alone; any other
+ * scheme's is cut from the text ({@link nonSpecialLocation}). A path, a
+ * Windows drive path and a scp-style git address (`git@host:o/r`) stay as
+ * written unless they could hold a credential.
+ */
 export function redactLocation(
    location: string,
    {
-      anyScheme = false,
       userinfoOnly = false,
-      keepGitHubRef = false,
+      recorded = false,
       showUnparsed = false,
    }: LocationScope = {},
 ): string {
@@ -847,12 +897,18 @@ export function redactLocation(
    // The parser also drops any leading C0 control or space.
    while (lead < unspaced.length && unspaced.charCodeAt(lead) <= 0x20) lead++;
    const text = unspaced.slice(lead);
-   const scheme = (
-      anyScheme ? /^[a-z][a-z0-9+.-]*(?=:)/i : /^https?(?=:)/i
-   ).exec(text)?.[0];
+   // Two letters at least: `D:\\pkgs` is a Windows drive path, not a URL.
+   const scheme = /^[a-z][a-z0-9+.-]+(?=:)/i.exec(text)?.[0];
+   if (scheme !== undefined && !SPECIAL_SCHEME.test(scheme)) {
+      return nonSpecialLocation(text, scheme, recorded);
+   }
    if (scheme === undefined) {
-      // A scheme of the right shape that is out of this scope stays as written.
-      if (/^[a-z][a-z0-9+.-]*:/i.test(text)) return location;
+      // A drive path holds a credential only where a URL would: past an `@`, `?` or `#`.
+      if (/^[a-z]:/i.test(text)) {
+         return /[@?#]/.test(text)
+            ? unparsedHostAndPath(text, text.slice(0, 2))
+            : location;
+      }
       // Text with no scheme at all but an authority (`ht!tp://u:p@h/x?s=1`, `//u:p@h/x?s=1`) is cut as unparsed text is.
       // A `://` after a `/`, `?`, `#` or `@` is inside a path, query or userinfo, not an opener.
       const opener = /^[^/?@#]*:\/\//.exec(text)?.[0];
@@ -873,7 +929,7 @@ export function redactLocation(
    const github = url.protocol === "https:" && url.hostname === "github.com";
    if (
       /^https?:$/.test(url.protocol) &&
-      (userinfoOnly || (keepGitHubRef && github))
+      (userinfoOnly || (recorded && github))
    ) {
       // The authority starts after the scheme and the slashes the parser skips; the path onward is kept as written.
       const open = /^[a-z][a-z0-9+.-]*:[/\\]*/i.exec(text)![0].length;
@@ -888,6 +944,43 @@ export function redactLocation(
    url.search = "";
    url.hash = "";
    return url.toString();
+}
+
+/** The fields and query parameters that hold a package, manifest or contract location. */
+export const LOCATION_FIELDS: ReadonlySet<string> = new Set([
+   "location",
+   "manifestLocation",
+   "sourceLocation",
+   "contractLocation",
+]);
+
+/**
+ * A request's target (`/path?query`) with each location-bearing query
+ * parameter ({@link LOCATION_FIELDS}) shown as {@link redactLocation} shows
+ * it; its path and any other parameter stay as written.
+ */
+export function redactRequestTarget(target: string): string {
+   const at = target.indexOf("?");
+   if (at < 0) return target;
+   const query = redactLocationParams(target.slice(at + 1));
+   return query === undefined ? target : `${target.slice(0, at + 1)}${query}`;
+}
+
+/** A query string (no leading `?`) with its location parameters redacted, or undefined when it holds none. */
+export function redactLocationParams(query: string): string | undefined {
+   const hash = query.indexOf("#");
+   const params = new URLSearchParams(hash < 0 ? query : query.slice(0, hash));
+   if (![...params.keys()].some((name) => LOCATION_FIELDS.has(name))) {
+      return undefined;
+   }
+   const out = new URLSearchParams();
+   for (const [name, value] of params) {
+      out.append(
+         name,
+         LOCATION_FIELDS.has(name) ? redactLocation(value) : value,
+      );
+   }
+   return out.toString();
 }
 
 /** The passes {@link redactSecrets} composes, for their specs only. */

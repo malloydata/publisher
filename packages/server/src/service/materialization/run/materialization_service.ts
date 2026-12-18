@@ -36,6 +36,7 @@ import {
 import { TablePath, UnquotableIdentifierError } from "../../quoting";
 import { isUsableTableName } from "./manifest_loader";
 import { logger } from "../../../logger";
+import { redactLocation } from "../../../redaction";
 import type { MaterializationMode } from "../../../materialization_metrics";
 import { Materialization } from "../../../storage/DatabaseInterface";
 import { DuplicateActiveMaterializationError } from "../../../storage/duckdb/MaterializationRepository";
@@ -287,7 +288,7 @@ interface RunScope {
 /**
  * A deprecated input a run accepted and still honours, recorded on its
  * metadata (`deprecations`) and logged once per lineage. Refusing each is
- * planned for 0.27.0.
+ * planned for 0.28.0.
  */
 export interface RunDeprecation {
    code: RunDeprecationCode;
@@ -326,7 +327,7 @@ function noteRunDeprecations(
 }
 
 /**
- * Deprecated in 0.26.0, refusal planned for 0.27.0: a host fleet mixing releases
+ * Deprecated in 0.26.0, refusal planned for 0.28.0: a host fleet mixing releases
  * that placed a managed connection's stored table in a storage destination
  * with releases that build it in the connection sends one instruction
  * carrying `destination`. On an instruction for a stored (non-extract)
@@ -365,7 +366,7 @@ function ignoringManagedDestinations(
       deprecations.push({
          code: "deprecated-build-instruction-destination",
          sourceEntityId: instruction.sourceEntityId,
-         message: `BuildInstruction.destination '${instruction.destination}' on a stored table of managed connection '${planned.connectionName}' is ignored: the table is built in the connection. Deprecated in 0.26.0, refusal (400) planned for 0.27.0: omit destination for a stored table`,
+         message: `BuildInstruction.destination '${instruction.destination}' on a stored table of managed connection '${planned.connectionName}' is ignored: the table is built in the connection. Deprecated in 0.26.0, refusal (400) planned for 0.28.0: omit destination for a stored table`,
       });
       const { destination: _ignored, ...rest } = instruction;
       return rest;
@@ -1150,7 +1151,7 @@ export class MaterializationService {
          sourceNames: options.sourceNames ?? null,
          mode: orchestrated ? "orchestrated" : "auto",
          trigger,
-         // Deprecated inputs the run accepted; refusing each is planned for 0.27.0.
+         // Deprecated inputs the run accepted; refusing each is planned for 0.28.0.
          ...(deprecations.length > 0 ? { deprecations } : {}),
          // The wire Materialization has no version field, so the version a
          // run built rides its metadata, beside the scope that decided whose
@@ -1288,8 +1289,8 @@ export class MaterializationService {
          throw new MaterializationConflictError(
             manifestLocation
                ? version !== null
-                  ? `${target} is bound to a host manifest (${manifestLocation}): its tables are served from a host manifest, so a local run would build tables it cannot serve. Pass buildInstructions to build into tables the host names.`
-                  : `${target} is bound to a host manifest (${manifestLocation}): its tables are served from a host manifest, so a local run would build tables it cannot serve. Clear its manifestLocation to build here, or pass buildInstructions to build into tables the host names.`
+                  ? `${target} is bound to a host manifest (${redactLocation(manifestLocation)}): its tables are served from a host manifest, so a local run would build tables it cannot serve. Pass buildInstructions to build into tables the host names.`
+                  : `${target} is bound to a host manifest (${redactLocation(manifestLocation)}): its tables are served from a host manifest, so a local run would build tables it cannot serve. Clear its manifestLocation to build here, or pass buildInstructions to build into tables the host names.`
                : `${target} has been bound or built by a host: it serves the host's manifest or live, never a local run's tables, so a local run would build tables it cannot serve. Pass buildInstructions to build into tables the host names.`,
             undefined,
             // Lasts until the binding is cleared: a retry fails the same way.
@@ -1367,7 +1368,7 @@ export class MaterializationService {
             deprecations.push({
                code: "deprecated-extract-generation-alias",
                sourceEntityId,
-               message: `An extract's build instruction for '${sourceEntityId}' names its generation as extract.generation. Deprecated in 0.26.0, refusal (400) planned for 0.27.0: send BuildInstruction.generation`,
+               message: `An extract's build instruction for '${sourceEntityId}' names its generation as extract.generation. Deprecated in 0.26.0, refusal (400) planned for 0.28.0: send BuildInstruction.generation`,
             });
          }
          // Before the plan's checks, which a run of extracts alone skips: no
