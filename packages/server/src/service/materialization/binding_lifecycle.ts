@@ -1588,9 +1588,7 @@ export class BindingLifecycle implements BoundTables {
     * (a host's manifest, through the package's reload or the store's
     * rebind) or are admitted here (deprecations/registry.ts): an ignored
     * `freshnessWindowSeconds` or `freshnessFallback`
-    * (`entry_freshness_fields`, deprecation:entry-freshness-fields), and
-    * `origin: preaggregate` (`entry_origin_preaggregate`,
-    * deprecation:preaggregate-origin). Read before the bind stamps each
+    * (`entry_freshness_fields`, deprecation:entry-freshness-fields). Read before the bind stamps each
     * table's declared freshness over the entry.
     */
    private noteDeprecatedDatabaseFields(entries: FreshnessManifest): void {
@@ -1598,16 +1596,12 @@ export class BindingLifecycle implements BoundTables {
          const sent = entry as {
             freshnessWindowSeconds?: unknown;
             freshnessFallback?: unknown;
-            origin?: unknown;
          };
          if (
             sent.freshnessWindowSeconds !== undefined ||
             sent.freshnessFallback !== undefined
          ) {
             noteDeprecated("entry_freshness_fields");
-         }
-         if (sent.origin === "preaggregate") {
-            noteDeprecated("entry_origin_preaggregate");
          }
       }
    }

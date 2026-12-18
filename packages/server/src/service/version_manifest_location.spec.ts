@@ -699,8 +699,9 @@ describe("a host manifest that still carries retired values", () => {
    // A host's stored entries, echoed back by a control plane that predates
    // 0.25.0: the freshness trio with any value (a stored table's freshness is
    // its declaration's alone, so these are neither read nor refused), and an
-   // entry under the deprecated `origin: "preaggregate"`, which still binds
-   // (tier_vocabulary.spec.ts pins that it is read as `rollup`).
+   // entry under the removed `origin: "preaggregate"`, an origin nothing
+   // reads: it still binds by its address, as its plan says
+   // (tier_vocabulary.spec.ts pins that it is no longer a rollup).
    const RETIRED: Record<string, unknown>[] = [
       { freshnessWindowSeconds: 3600, freshnessFallback: "refuse" },
       { freshnessFallback: "bogus", freshnessMaxSeconds: null },

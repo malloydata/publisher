@@ -86,35 +86,6 @@ export const DEPRECATIONS = [
       docs: "docs/materialization.md",
    },
    {
-      id: "preaggregate-origin",
-      kind: "deprecation",
-      surface: "api-value",
-      oldForm: "`origin: preaggregate` on a manifest entry",
-      replacement: "`rollup`",
-      stage: "accepted",
-      deprecatedIn: "0.15.0",
-      removeIn: "0.28.0",
-      waitsOn: {
-         party: SERVICE,
-         note: "Credible redistributes the manifests stored before 2026-12-14, the last to carry it (the service has sent `rollup` since); removed once `entry_origin_preaggregate` reads zero",
-         slips: [
-            {
-               ...SLIP_TO_0_28,
-               reason:
-                  "manifests stored before 2026-12-14 still carry `preaggregate`, and Credible asked that 0.27.0 keep reading it until their redistribution",
-            },
-         ],
-      },
-      uses: [
-         {
-            feature: "entry_origin_preaggregate",
-            countedAt:
-               "each bound database entry with that origin, per bind, a host's manifest bind and a rebind included (service/materialization/binding_lifecycle.ts)",
-         },
-      ],
-      docs: "docs/preaggregation.md",
-   },
-   {
       id: "extract-generation",
       kind: "deprecation",
       surface: "api-field",
