@@ -3092,7 +3092,13 @@ export class Reclaimer {
                     reader.versionId,
                  )
                : null;
-         if (!bound || versionRow?.hostOwned) {
+         // A host's by its row, or by a mark this server holds in memory
+         // that the row lacks (Environment.isVersionHostOwned).
+         const hostOwns = (row: typeof versionRow) =>
+            row !== null &&
+            row !== undefined &&
+            (environment.isVersionHostOwned?.(row) ?? row.hostOwned);
+         if (!bound || hostOwns(versionRow)) {
             logger.info(
                "Not reclaiming superseded extract generations: the package does not serve this run's store, so they are its host's to reclaim",
                {
@@ -3135,13 +3141,13 @@ export class Reclaimer {
                // since it was read: then its generations are the host's.
                if (
                   reader.versionId !== undefined &&
-                  (
+                  hostOwns(
                      await this.repository.getVersion(
                         environmentId,
                         packageName,
                         reader.versionId,
-                     )
-                  )?.hostOwned
+                     ),
+                  )
                ) {
                   logger.info(
                      "Not reclaiming superseded extract generations: a host took the version over while they were read",

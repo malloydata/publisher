@@ -126,8 +126,23 @@ export interface VersionHost<P> {
    bindVersionManifest(
       loaded: P,
       manifestPath: string | null,
-      options?: { refuseOnFailure?: boolean; withoutFetch?: boolean },
+      options?: {
+         refuseOnFailure?: boolean;
+         withoutFetch?: boolean;
+         /**
+          * Adopt the version for its host strictly once the manifest binds:
+          * a store that cannot record it fails the bind, which is undone.
+          */
+         strictOwner?: boolean;
+      },
    ): Promise<void>;
+   /**
+    * Record, strictly, that a host owns the version `loaded` is a copy of,
+    * when it does not say so yet (a load's bind marks it leniently).
+    */
+   adoptBoundVersion?(loaded: P): Promise<void>;
+   /** Whether `error` is the store refusing such a record. */
+   isHostMarkFailure?(error: unknown): boolean;
    /** The downloader for a location, writing into a staging folder. */
    downloaderFor(
       packageName: string,
@@ -1491,7 +1506,15 @@ export class VersionService<P = unknown> {
                      );
                      const resident = this.cache.peek(packageName, versionId);
                      if (resident !== undefined) {
-                        await host.bindVersionManifest(resident, newManifest);
+                        await this.adoptingOrUndone(
+                           packageName,
+                           existing,
+                           undefined,
+                           () =>
+                              host.bindVersionManifest(resident, newManifest, {
+                                 strictOwner: true,
+                              }),
+                        );
                         boundResident = resident;
                      }
                   }
@@ -1527,7 +1550,24 @@ export class VersionService<P = unknown> {
                      (host.boundManifestOf(loaded) !== newManifest ||
                         options.manifestPreread)
                   ) {
-                     await host.bindVersionManifest(loaded, newManifest);
+                     await this.adoptingOrUndone(
+                        packageName,
+                        existing,
+                        undefined,
+                        () =>
+                           host.bindVersionManifest(loaded, newManifest, {
+                              strictOwner: true,
+                           }),
+                     );
+                  } else if (newManifest && host.adoptBoundVersion) {
+                     // Bound as it loaded, which marks leniently: the host's
+                     // placement adopts it strictly, as a bind it names does.
+                     await this.adoptingOrUndone(
+                        packageName,
+                        existing,
+                        loaded,
+                        () => host.adoptBoundVersion!(loaded),
+                     );
                   }
                   // The placement's binding record, on the copy it serves.
                   if (options.bindingRecord) {
@@ -1603,6 +1643,52 @@ export class VersionService<P = unknown> {
             this.cache.peek(packageName, versionId) === loaded
          ) {
             this.cache.evict(packageName, versionId);
+         }
+         throw error;
+      }
+   }
+
+   /**
+    * `fn`, a re-publish's bind of the manifest it names or its adopt of the
+    * version for the host. When the store cannot record that the host owns
+    * the version, nothing of the manifest stands: the row names the manifest
+    * it named before (a bind already put its copy back), and a copy that
+    * loaded bound to the new one leaves the cache, so the next load reads
+    * the row restored.
+    */
+   private async adoptingOrUndone(
+      packageName: string,
+      existing: Version,
+      loadedBound: P | undefined,
+      fn: () => Promise<void>,
+   ): Promise<void> {
+      try {
+         await fn();
+      } catch (error) {
+         if (this.requireHost().isHostMarkFailure?.(error)) {
+            await this.registry
+               .setVersionManifestPath(
+                  this.environmentId,
+                  packageName,
+                  existing.versionId,
+                  existing.manifestPath,
+               )
+               .catch((restoreError) =>
+                  logger.error(
+                     "Could not restore a version's manifest after its host mark failed",
+                     {
+                        packageName,
+                        versionId: existing.versionId,
+                        error: restoreError,
+                     },
+                  ),
+               );
+            if (
+               loadedBound !== undefined &&
+               this.cache.peek(packageName, existing.versionId) === loadedBound
+            ) {
+               this.cache.evict(packageName, existing.versionId);
+            }
          }
          throw error;
       }

@@ -355,6 +355,18 @@ export interface MaterializationEnvironment {
     * package's tables are the host's to build and bind.
     */
    isHostOwned(pkg: MaterializationPackage): boolean;
+   /**
+    * Whether a host owns a version, read from its row, or from what this
+    * server holds in memory when that says a host does and the row does not
+    * (a host mark whose row write failed). For a version that may not be
+    * loaded, such as the scheduler's.
+    */
+   isVersionHostOwned?(
+      version: Pick<
+         Version,
+         "packageName" | "versionId" | "hostOwned" | "owner"
+      >,
+   ): boolean;
    /** A host's instructed run of the version committed (see isHostOwned). */
    markVersionHostOwned(packageName: string, versionId: string): Promise<void>;
    peekVersion(
