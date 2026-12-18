@@ -37,6 +37,7 @@
  * a refused path {@link BadRequestError}; only an error's code is logged.
  */
 
+import { inMetadataLane } from "../../sessions/scope";
 import type { Connection } from "@malloydata/malloy";
 import type { components } from "../../../api";
 import { errorCodeOf } from "../../../error_code";
@@ -598,11 +599,15 @@ async function catalogRows(
    sql: string,
    signal?: AbortSignal,
 ): Promise<Row[]> {
-   const result = await runAsInternalStatement(sql, () =>
-      connection.runSQL(sql, {
-         ...(signal ? { abortSignal: signal } : {}),
-         rowLimit: NATIVE_SCHEMA_ROW_LIMIT,
-      }),
+   // A read of committed tables: on the connection's catalog connection,
+   // never a query or build session (docs/database-sessions.md §4).
+   const result = await inMetadataLane("table-stats", () =>
+      runAsInternalStatement(sql, () =>
+         connection.runSQL(sql, {
+            ...(signal ? { abortSignal: signal } : {}),
+            rowLimit: NATIVE_SCHEMA_ROW_LIMIT,
+         }),
+      ),
    );
    return (result.rows ?? []) as Row[];
 }

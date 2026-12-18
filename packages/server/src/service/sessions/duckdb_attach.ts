@@ -2,18 +2,20 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * The sessions a DuckDB attach to Postgres opens itself, counted against its
- * database's cap in the session broker (docs/database-sessions.md §3): the
- * attach reserves them for as long as it lasts, and DuckDB's own pool for it
- * is capped at the same number (`capPostgresAttachPool`).
+ * The sessions a DuckDB attach to Postgres opens itself, counted in the
+ * session broker (docs/database-sessions.md §6): a build's or an extract's
+ * attach reserves from the `build` pool of the Postgres connection it reads,
+ * with a slot for the build's own statement beside it; a DuckDB connection's
+ * long-lived attach takes a reservation of the DuckDB connection's own,
+ * held to `sessions.total` only. DuckDB's own pool for the attach is capped
+ * at what it reserves (`capPostgresAttachPool`).
  */
 
-import { attachReservation } from "./lanes";
 import { sessionBroker } from "./instance";
 import { pgConninfoParams } from "../postgres_conninfo";
 import { postgresDatabaseKey, postgresTarget } from "./postgres_sessions";
 import type { SessionDriver } from "./broker";
-import { currentSessionScope, type ReservationGrant } from "./scope";
+import { currentSessionScope } from "./scope";
 
 /** A group no statement is lent from: an attach opens its sessions itself. */
 const ATTACH_GROUP = "duckdb-attach";
@@ -37,12 +39,13 @@ export interface AttachReservation {
 }
 
 /**
- * Reserve what one attach of `kind` to the Postgres database at `target`
- * (behind a tunnel, its far end) may open, for `connectionName`: a
- * long-lived one 1 from `query`, a build's or an extract's 1 from `build`
- * ({@link attachReservation}), waiting like any other borrower, then
- * answering `CONNECTION_POOL_EXHAUSTED`. A build's own statements on the
- * database then run under its reservation.
+ * Reserve what one attach of `kind` may open, for `connectionName`: a
+ * build's from the `build` pool of the Postgres connection of that name in
+ * the build's environment, waiting like any other borrower, then answering
+ * `CONNECTION_POOL_EXHAUSTED` (refused at once when that pool is under 2);
+ * a long-lived one under the DuckDB connection `connectionName`, one
+ * session per host the attach may reach. A build's own statements on the
+ * connection then run under its reservation.
  */
 export async function reservePostgresAttach(args: {
    connectionName: string;
@@ -55,76 +58,57 @@ export async function reservePostgresAttach(args: {
       connectionString?: string;
    };
    kind: "long-lived" | "build";
-   sessionLimit?: number;
-   /** The environment the attaching connection belongs to, for /status. */
+   /** The environment of the attaching connection: the DuckDB connection's, or the build's. */
    environment?: string;
+   /** The Postgres connection's own pool sizes, for a build's attach. */
+   poolSizes?: { query?: number; build?: number };
 }): Promise<AttachReservation> {
-   // Taken in one order, so two connections that list the same hosts in a
-   // different order cannot each hold one and wait on the other.
-   const keys = [...attachDatabaseKeys(args.target)].sort();
-   const { lane, k } = attachReservation(args.kind);
-   const reservations =
-      args.kind === "build" ? currentSessionScope()?.reservations : undefined;
-   // One slot on every host the attach may reach, so no host's cap is
-   // exceeded whichever libpq dials; all or none.
-   const held: {
-      key: string;
-      release: () => void;
-      close: () => Promise<void>;
-   }[] = [];
+   const scope = currentSessionScope();
+   const environment =
+      args.environment ??
+      (args.kind === "build" ? scope?.environment : undefined);
+   // One session per host libpq may dial, so a long-lived attach holds what
+   // DuckDB may open whichever it reaches.
+   const k =
+      args.kind === "long-lived" ? attachDatabaseKeys(args.target).length : 1;
+   const member = sessionBroker().register<never>({
+      groupKey: ATTACH_GROUP,
+      connectionName: args.connectionName,
+      ...(environment !== undefined ? { environment } : {}),
+      ...(args.poolSizes ? { poolSizes: args.poolSizes } : {}),
+      reuse: false,
+      driver: NO_SESSIONS,
+      attach: args.kind,
+   });
+   let held;
    try {
-      for (const databaseKey of keys) {
-         const member = sessionBroker().register<never>({
-            databaseKey,
-            groupKey: ATTACH_GROUP,
-            connectionName: args.connectionName,
-            ...(args.environment !== undefined
-               ? { environment: args.environment }
-               : {}),
-            ...(args.sessionLimit !== undefined
-               ? { sessionLimit: args.sessionLimit }
-               : {}),
-            reuse: false,
-            driver: NO_SESSIONS,
-            ...(args.kind === "long-lived"
-               ? { longLivedAttach: true as const }
-               : {}),
-         });
-         try {
-            const release = await member.reserve(lane, k, "attach");
-            held.push({
-               key: databaseKey,
-               release,
-               close: () => member.close(),
-            });
-         } catch (err) {
-            void member.close();
-            throw err;
-         }
-      }
+      held = await member.reserve(
+         args.kind === "build" ? "build" : "query",
+         k,
+         "attach",
+      );
    } catch (err) {
-      for (const h of held) {
-         h.release();
-         void h.close();
-      }
+      void member.close();
       throw err;
    }
-   // A build's reservation: its own statements on this database run under
+   // A build's reservation: its own statements on this connection run under
    // it (the broker reads the grant from the build's scope), so the build
    // never waits behind its own attach.
-   const grant: ReservationGrant = { k, active: 0 };
-   for (const h of held) reservations?.set(h.key, grant);
+   const reservations = args.kind === "build" ? scope?.reservations : undefined;
+   reservations?.set(held.key, held.grant);
    let released = false;
+   const reservation = held;
    return {
+      // What DuckDB may open for the attach: what it reserves.
       sessions: k,
       release: () => {
          if (released) return;
          released = true;
-         for (const h of held) {
-            if (reservations?.get(h.key) === grant) reservations.delete(h.key);
-            h.release();
-            void h.close();
+         if (reservations?.get(reservation.key) === reservation.grant) {
+            reservations.delete(reservation.key);
          }
+         reservation.release();
+         void member.close();
       },
    };
 }

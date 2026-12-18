@@ -13,13 +13,16 @@ import {
 import { assertGoogleCredentialsIsNotADirectory } from "../google_credentials";
 import {
    asFetchFailure,
+   folderKeyPrefix,
    loggedLocation,
    nothingAt,
+   pathInFolder,
    settledOrThrow,
    unlessAborted,
    type PackageFetchOptions,
    type PackageSource,
 } from "./types";
+import { assertDistinctLocalNames } from "./local_names";
 import { downloadAndUnzip } from "./zip";
 
 /** A `gs://bucket/prefix` location (a `.zip` key is one archive). */
@@ -44,12 +47,22 @@ export class GcsPackageSource implements PackageSource {
       const trimmedPath = gcsPath.slice(5);
       const [bucketName, ...prefixParts] = trimmedPath.split("/");
       const prefix = prefixParts.join("/");
+      // An archive is the one object its key names; a folder is every object
+      // under its path's whole segments.
+      const folder = folderKeyPrefix(prefix);
       // The client takes no signal: a cancelled fetch stops waiting on it.
       const failed = asFetchFailure(gcsPath, signal);
-      const [files] = await unlessAborted(
-         this.client().bucket(bucketName).getFiles({ prefix }),
+      const [listed] = await unlessAborted(
+         this.client()
+            .bucket(bucketName)
+            .getFiles({ prefix: isCompressedFile ? prefix : folder }),
          signal,
       ).catch(failed);
+      const files = listed.filter((file) =>
+         isCompressedFile
+            ? file.name === prefix
+            : pathInFolder(file.name, folder) !== undefined,
+      );
       if (files.length === 0) throw nothingAt(gcsPath);
       if (isCompressedFile) {
          // One archive, extracted beside itself into the target, then removed.
@@ -60,21 +73,15 @@ export class GcsPackageSource implements PackageSource {
                await fs.promises.mkdir(path.dirname(archivePath), {
                   recursive: true,
                });
-               await settledOrThrow(
-                  files.filter((file) => !file.name.endsWith("/")),
-                  signal,
-                  async (file, group) => {
-                     // Not started once cancelled: only a download already
-                     // running is left to finish unwaited.
-                     group.throwIfAborted();
-                     return fs.promises.writeFile(
-                        archivePath,
-                        await unlessAborted(file.download(), group).catch(
-                           failed,
-                        ),
-                     );
-                  },
-               );
+               await settledOrThrow(files, signal, async (file, group) => {
+                  // Not started once cancelled: only a download already
+                  // running is left to finish unwaited.
+                  group.throwIfAborted();
+                  return fs.promises.writeFile(
+                     archivePath,
+                     await unlessAborted(file.download(), group).catch(failed),
+                  );
+               });
             },
             redactLocation(gcsPath),
             // Stops the extract too, as it stops the download.
@@ -90,31 +97,31 @@ export class GcsPackageSource implements PackageSource {
          force: true,
       });
       await fs.promises.mkdir(absoluteDirPath, { recursive: true });
-      // Every file's directory work settles before a failure is answered,
-      // and the first failure stops the others' downloads being waited on
-      // (see settledOrThrow).
-      await settledOrThrow(files, signal, async (file, group) => {
-         // Strip a leading `/` (prefix without trailing slash), which
-         // `safeJoinUnderRoot` would reject as absolute.
-         const relativeFilePath = file.name
-            .replace(prefix, "")
-            .replace(/^\/+/, "");
-         const absoluteFilePath = safeJoinUnderRoot(
-            absoluteDirPath,
-            relativeFilePath,
-         );
-         if (file.name.endsWith("/")) {
-            return;
-         }
-         await fs.promises.mkdir(path.dirname(absoluteFilePath), {
+      const entries = files
+         .filter((file) => !file.name.endsWith("/"))
+         .map((file) => {
+            const relativePath = pathInFolder(file.name, folder)!;
+            return {
+               file,
+               name: file.name,
+               relativePath,
+               absolutePath: safeJoinUnderRoot(absoluteDirPath, relativePath),
+            };
+         });
+      await assertDistinctLocalNames(absoluteDirPath, entries, gcsPath);
+      // Every started file's directory work settles before a failure is
+      // answered, and the first failure stops the others' downloads being
+      // waited on (see settledOrThrow).
+      await settledOrThrow(entries, signal, async (entry, group) => {
+         await fs.promises.mkdir(path.dirname(entry.absolutePath), {
             recursive: true,
          });
          // Not started once cancelled: only a download already running is
          // left to finish unwaited.
          group.throwIfAborted();
          return fs.promises.writeFile(
-            absoluteFilePath,
-            await unlessAborted(file.download(), group).catch(failed),
+            entry.absolutePath,
+            await unlessAborted(entry.file.download(), group).catch(failed),
          );
       });
       logger.info(

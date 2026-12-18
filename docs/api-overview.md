@@ -158,7 +158,8 @@ A query that fails tells you whose problem it is. Branch on `reason`, not on the
 - **503 with `reason: CONNECTION_POOL_EXHAUSTED` and `Retry-After: 5`:** every session this server may open to
   one connection's database stayed busy for the whole wait. The message names the connection; the server's other
   connections are unaffected, so a router retries elsewhere without cooling the whole server. A package load
-  whose schema read waited out that cap answers it too.
+  whose catalog read was refused at once answers it too; one that waited until the load's deadline answers
+  `504 PACKAGE_LOAD_TIMEOUT`.
 - **503 with `reason: DATABASE_BUSY` and `Retry-After: 5`:** a package load's schema read found one connection's
   database itself out of room (too many connections, out of memory, starting up or shutting down, a statement
   timeout) or lost its session. The message names the connection. Another server meets the same database, so
@@ -318,6 +319,8 @@ read a value you do not know as the status's generic case. Every value the serve
 | `VERSION_IS_LAST_ACTIVE`          | 409                | The version is the package's last in service, so it cannot be archived, or deleted while archived ones remain. |
 | `VERSION_BUILDING`                | 409                | A materialization of the version is running, so it cannot be archived or deleted yet. |
 | `VERSION_NOT_LATEST`              | 409                | An auto-run of a version other than `latest` in a package whose versions share their tables. |
+| `DELETE_INCOMPLETE`               | 503                | A package or environment delete could not reclaim what it owns: a build still running, or a warehouse table whose drop failed or whose ownership could not be read. Nothing was removed; send the delete again to finish it (since 0.27.0). |
+| `ENVIRONMENT_FOLDER_SHARED`       | 409                | An environment delete whose folder is also another registered environment's (their names differ only in letter case, on a case-insensitive file system), or holds it, or lies inside it. Deleting it would delete the other's files, so nothing was removed (since 0.27.0). |
 | `VERSION_ARCHIVED`                | 410                | The version is archived. |
 | `VERSION_REGISTRY_UNBOUND`        | 409                | The environment's version registry is not bound yet, so it cannot publish a version. Retry once the environment is added. |
 

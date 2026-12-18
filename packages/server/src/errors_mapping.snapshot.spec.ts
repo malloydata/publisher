@@ -193,6 +193,8 @@ const VERSION_REASONS: Record<PackageVersionErrorReason, true> = {
    VERSION_ARCHIVED: true,
    INVALID_REQUEST: true,
    PACKAGE_NAME_CASE_CONFLICT: true,
+   DELETE_INCOMPLETE: true,
+   ENVIRONMENT_FOLDER_SHARED: true,
 };
 
 const CASES: Array<[string, () => unknown]> = [
@@ -423,6 +425,35 @@ const CASES: Array<[string, () => unknown]> = [
    [
       "ConnectionPoolExhaustedError",
       () => new ConnectionPoolExhaustedError("The connection pool is full."),
+   ],
+   [
+      "ConnectionPoolExhaustedError (a catalog read's pool)",
+      () =>
+         ConnectionPoolExhaustedError.forSessions({
+            connection: "pg",
+            lane: "metadata",
+            class: "query",
+            catalogConnection: true,
+            cap: 4,
+            inUse: 4,
+            waiting: 2,
+            waitedMs: 10_000,
+            cause: "cap",
+         }),
+   ],
+   [
+      "ConnectionPoolExhaustedError (a build's pool)",
+      () =>
+         ConnectionPoolExhaustedError.forSessions({
+            connection: "pg",
+            lane: "build",
+            class: "build",
+            cap: 2,
+            inUse: 2,
+            waiting: 1,
+            waitedMs: 10_000,
+            cause: "queue_full",
+         }),
    ],
    [
       "DuckDBInstanceUnrecoverableError",

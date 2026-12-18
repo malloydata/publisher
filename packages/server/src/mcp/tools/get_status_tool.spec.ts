@@ -43,6 +43,7 @@ describe("get_status", () => {
                frozenConfig: false,
                operationalState: "serving",
                version: "9.9.9",
+               bootId: "boot-1",
                environments: [
                   {
                      name: "local",
@@ -66,6 +67,7 @@ describe("get_status", () => {
          operationalState: "serving",
          initialized: true,
          version: "9.9.9",
+         bootId: "boot-1",
          environments: [{ name: "local", packages: ["spotify"] }],
          loadErrors: [
             {
