@@ -15320,8 +15320,11 @@ components:
             `manifest.failures`: `false` when every source failed
             deterministically or was refused, `true` when any failure was
             transient, with the same rules as `SourceFailure.retryable`.
-            Absent when unclassified, for a cancelled run, and from a
-            Publisher that predates it.
+            It is also `true` on a run that was interrupted (see
+            `errorCode`). Absent when unclassified, for a cancelled run, and
+            from a Publisher that predates it.
+            `errorCode` (string) names why a FAILED run failed, where
+            Publisher has a code for it (see the property below).
             `errorAtCancel` (string) is set on a CANCELLED run whose last
             error was not the cancellation itself: the message of the failure
             the cancel raced, which `error` reports only as "Cancelled".
@@ -15337,6 +15340,22 @@ components:
             0.27.0.
           additionalProperties: true
           properties:
+            errorCode:
+              x-audience: [host, public]
+              type: string
+              description: >-
+                Why a FAILED run failed, as a code, where Publisher has one;
+                absent otherwise, and from a Publisher that predates it. An
+                open set: a client treats a code it does not know as a
+                generic failure. `RUN_INTERRUPTED`: the process running the
+                run went away mid-run, so its failure says nothing of its
+                inputs and building it again can succeed (`errorRetryable`
+                is `true`). Its process's shutdown interrupted it (`error`
+                "Interrupted: the server shut down"), a later boot found it
+                unsettled ("Interrupted: the server restarted during this
+                run"), or its lease lapsed. A host retries it, or lets its
+                next scheduled run rebuild it. It is FAILED, never
+                CANCELLED, which says someone asked for the run to stop.
             keptTables:
               type: array
               description: >-

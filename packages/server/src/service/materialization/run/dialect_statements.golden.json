@@ -1502,5 +1502,8 @@
       "sql": "SELECT * FROM snowflake_query('SHOW PARAMETERS LIKE ''WEEK_START'' IN SESSION', 'sec''ret')"
     }
   ],
+  "snowflakeBuildSessionSQL": [
+    "SELECT * FROM snowflake_query('ALTER SESSION SET ABORT_DETACHED_QUERY = TRUE', 'sec''ret')"
+  ],
   "bigQueryQueryLabelValue": "team:a_b_s,run:r1"
 }

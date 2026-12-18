@@ -124,6 +124,7 @@
       "lunr": "^2.3.6",
       "mssql": "^12.8.1",
       "pg": "8.23.1",
+      "pg-connection-string": "2.14.1",
       "recursive-readdir": "^2.2.3",
       "simple-git": "^4.0.2",
       "tedious": "^20.3.7",

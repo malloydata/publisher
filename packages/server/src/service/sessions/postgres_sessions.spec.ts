@@ -29,7 +29,7 @@ import {
    type PgSession,
 } from "./postgres_sessions";
 import { withSessionScope } from "./scope";
-import { laneSettingsSQL } from "./postgres_sessions";
+import { BUILD_CLIENT_CHECK_SQL, laneSettingsSQL } from "./postgres_sessions";
 import { PooledPostgresConnection } from "@malloydata/db-postgres";
 import {
    buildEnvironmentMalloyConfig,
@@ -214,6 +214,66 @@ describe("a build statement's timeout", () => {
       expect(
          laneSettingsSQL("build", "b", undefined, undefined, 0),
       ).not.toContain("statement_timeout");
+   });
+});
+
+describe("a build session's client check", () => {
+   let restoreDefaults: (() => void) | undefined;
+   beforeEach(() => {
+      restoreDefaults = installSettings({ env: {} }).restore;
+   });
+   afterEach(() => restoreDefaults?.());
+
+   /** A client that records what it is sent, and refuses the client check with `refusal`. */
+   function recordingClient(refusal?: string) {
+      const sent: string[] = [];
+      const client = {
+         query: async (sql: string) => {
+            sent.push(sql);
+            if (refusal && sql === BUILD_CLIENT_CHECK_SQL) {
+               throw Object.assign(new Error("refused"), { code: refusal });
+            }
+            return { rows: [] };
+         },
+      } as unknown as Client;
+      return { sent, session: { client, broken: false, closed: false } };
+   }
+
+   const driver = () =>
+      postgresSessionDriver({ clientConfig: {}, setup: async () => undefined });
+
+   it("is set on a session lent to the build lane, after its settings, and on no other lane", async () => {
+      const d = driver();
+      const build = recordingClient();
+      await d.lend(build.session, "build", "build/run-1");
+      expect(build.sent).toEqual([
+         laneSettingsSQL("build", "build/run-1", undefined),
+         "SET client_connection_check_interval = 10000",
+      ]);
+      for (const lane of ["query", "metadata"] as const) {
+         const other = recordingClient();
+         await d.lend(other.session, lane, "p");
+         expect(other.sent).not.toContain(BUILD_CLIENT_CHECK_SQL);
+      }
+   });
+
+   it("is not asked again once the database refuses it, and its refusal costs the build nothing", async () => {
+      const d = driver();
+      const old = recordingClient("42704");
+      await d.lend(old.session, "build", "b");
+      const next = recordingClient();
+      await d.lend(next.session, "build", "b");
+      expect(old.sent).toContain(BUILD_CLIENT_CHECK_SQL);
+      expect(next.sent).toEqual([laneSettingsSQL("build", "b", undefined)]);
+   });
+
+   it("is asked again after a failure that is not a refusal", async () => {
+      const d = driver();
+      const dropped = recordingClient("57P01");
+      await d.lend(dropped.session, "build", "b");
+      const next = recordingClient();
+      await d.lend(next.session, "build", "b");
+      expect(next.sent).toContain(BUILD_CLIENT_CHECK_SQL);
    });
 });
 
@@ -430,6 +490,30 @@ describe.skipIf(!url)("a brokered Postgres statement", () => {
       restoreDefaults = installSettings({ env: {} }).restore;
    });
    afterEach(() => restoreDefaults?.());
+
+   it("checks for a gone client on a build session, and not on a query session", async () => {
+      const d = postgresSessionDriver({
+         clientConfig: { connectionString: url },
+         setup: async () => undefined,
+      });
+      const build = await d.open();
+      const query = await d.open();
+      try {
+         await d.lend(build, "build", "build/run-1");
+         await d.lend(query, "query", "q");
+         const shown = async (session: PgSession) =>
+            (
+               await session.client.query(
+                  "SHOW client_connection_check_interval",
+               )
+            ).rows[0].client_connection_check_interval;
+         expect(await shown(build)).toBe("10s");
+         expect(await shown(query)).toBe("0");
+      } finally {
+         d.close(build);
+         d.close(query);
+      }
+   });
 
    it("is cancelled on the database when its scope aborts, and its session destroyed", async () => {
       const broker = new SessionBroker(() => ({

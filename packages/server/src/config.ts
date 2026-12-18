@@ -216,6 +216,18 @@ export interface MemoryGovernorConfig {
 }
 
 /**
+ * How long a shutdown waits for the materialization runs in this process:
+ * to finish on their own (`shutdown.runDrainSeconds`), then, once
+ * interrupted, to unwind (`shutdown.runCancelSeconds`).
+ */
+export function runShutdownWaits(): { drainMs: number; cancelMs: number } {
+   return {
+      drainMs: settings.get("shutdown.runDrainSeconds") * 1000,
+      cancelMs: settings.get("shutdown.runCancelSeconds") * 1000,
+   };
+}
+
+/**
  * Memory-governor settings, or `null` when `memory.maxBytes` is `0` (its
  * default). The fractions and interval are read only with a ceiling set, so a
  * bad one fails then rather than while the governor is off.

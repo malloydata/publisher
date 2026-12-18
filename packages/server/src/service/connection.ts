@@ -113,7 +113,7 @@ import {
    buildPostgresConnectionString,
    postgresStatementTimeoutMs,
 } from "./postgres_conninfo";
-import { secretFreeDigest } from "./secret_free_digest";
+import { recordDriverDigest, secretFreeDigest } from "./secret_free_digest";
 import { recordSessionCapConnections } from "./sessions/cap_findings";
 import {
    attachEnvironmentOf,
@@ -1765,6 +1765,9 @@ export function applyConnectionFingerprint(
    connection: Connection,
    metadata: EnvironmentConnectionMetadata | undefined,
 ): Connection {
+   // Before the override below: a stored identity's D3 digest is the
+   // driver's, never the fingerprint.
+   recordDriverDigest(connection);
    const digest =
       metadata?.apiConnection.fingerprint || secretFreeDigest(connection);
    if (digest) {
