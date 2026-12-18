@@ -139,6 +139,28 @@ async function rawSql(catalog: string, statements: string[]): Promise<void> {
    }
 }
 
+/**
+ * Put back a method a spec replaced on a prototype. One the prototype only
+ * inherited is deleted, not assigned: an own copy would shadow a later
+ * spec's spy on the class that defines it (DuckDBConnection's runSQL).
+ */
+function restoreOn<T extends object>(
+   proto: T,
+   method: keyof T,
+   original: unknown,
+): void {
+   const owned = Object.getPrototypeOf(proto) as T | null;
+   if (
+      owned &&
+      (owned as Record<PropertyKey, unknown>)[method as PropertyKey] ===
+         original
+   ) {
+      delete (proto as Record<PropertyKey, unknown>)[method as PropertyKey];
+   } else {
+      (proto as Record<PropertyKey, unknown>)[method as PropertyKey] = original;
+   }
+}
+
 async function refusal(p: Promise<unknown>): Promise<CatalogAdminError> {
    const error = await p.then(
       () => undefined,
@@ -1251,7 +1273,7 @@ describe.skipIf(!SUPERUSER)(
                      .catch((e) => errors.push(e));
                }
             } finally {
-               proto.runSQL = real;
+               restoreOn(proto, "runSQL", real);
             }
             expect(errors).toHaveLength(2);
             for (const error of errors) {
@@ -1296,7 +1318,7 @@ describe.skipIf(!SUPERUSER)(
                .createCatalog({ name, dataPath: join(root, name) })
                .catch((e) => (error = e));
          } finally {
-            proto.metadata = real;
+            restoreOn(proto, "metadata", real);
          }
          expect(String(error)).toContain("injected: metadata read failed");
          expect(await catalogLeft(name)).toBe(true);
@@ -1331,7 +1353,7 @@ describe.skipIf(!SUPERUSER)(
                })
                .catch((e) => (error = e));
          } finally {
-            proto.runSQL = real;
+            restoreOn(proto, "runSQL", real);
          }
          expect(String(error)).toContain("injected: schema create failed");
          expect(await catalogLeft(name)).toBe(true);
