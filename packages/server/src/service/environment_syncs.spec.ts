@@ -582,6 +582,36 @@ describe("syncs on an environment push", () => {
             "pair holding a list",
          );
          await refused(
+            { header: ["X-Api-Key", `${SECRET}-m`] },
+            "header[1]",
+            "hyphenated pair outside a list",
+         );
+         await refused(
+            { auth_header: ["Authorization", `${SECRET}-n`] },
+            "auth_header[1]",
+            "pair outside a list",
+         );
+         await refused(
+            { x: { header_name: "X-Api-Key", header_value: `${SECRET}-o` } },
+            "x.header_value",
+            "header_name and header_value",
+         );
+         await refused(
+            { x: { param: "api_key", value: `${SECRET}-p` } },
+            "x.value",
+            "param and value",
+         );
+         await refused(
+            { x: { name: "X-Api-Key", val: `${SECRET}-q` } },
+            "x.val",
+            "name and val",
+         );
+         await refused(
+            { x: { Field: "api_key", VALUE: `${SECRET}-r` } },
+            "x.VALUE",
+            "field and value in capitals",
+         );
+         await refused(
             { header_value: `Basic ${SECRET}` },
             "header_value",
             "basic scheme",
@@ -618,6 +648,14 @@ describe("syncs on an environment push", () => {
                ...twilio(),
                settings: {
                   exclude_columns: ["password_hash", "email"],
+                  drop: ["password", "email"],
+                  columns: {
+                     password_hash: { data_type: "text" },
+                     token_count: { data_type: "bigint" },
+                  },
+                  token_url: "https://example.test/oauth/token",
+                  access_token_url: "https://example.test/oauth/access",
+                  sasl_mechanisms: "PLAIN",
                   endpoints: ["tokens", "users"],
                   resources: ["passengers", "flights"],
                   plan: "Basic annually",
@@ -743,7 +781,7 @@ describe("syncs on an environment push", () => {
             "a slash in the password",
          );
          await refused(
-            { host: `admin:${SECRET}@db.example.com?next=http://x` },
+            { host: `admin:${SECRET}@db.example.com/x,https://y` },
             "host",
             "a scheme later in the value",
          );
@@ -754,13 +792,22 @@ describe("syncs on an environment push", () => {
          );
       });
 
+      it("refuses a column hint that is itself a credential's name", async () => {
+         await refused(
+            { columns: { api_key: "x" } },
+            "columns.api_key",
+            "column named api_key",
+         );
+      });
+
       it("refuses an Authorization scheme value that looks like a token, trimmed", async () => {
          await refused(
-            { note: ` Bearer ${SECRET}abcdEfgh ` },
+            { note: ` Basic ${SECRET}abcdEfgh ` },
             "note",
-            "padded bearer",
+            "padded basic",
          );
-         await refused({ note: "Bearer abcdEfghij" }, "note", "mixed case");
+         await refused({ note: `Token ${SECRET}` }, "note", "token scheme");
+         await refused({ note: "Digest abcdEfghij" }, "note", "mixed case");
       });
 
       it("allows ordinary strings, a plain URL and a storage location", async () => {
@@ -776,6 +823,7 @@ describe("syncs on an environment push", () => {
                   filter: "status: open",
                   contact: "mailto:ops@example.com",
                   image: "postgres:16@sha256:abcdef0123",
+                  path: "C:/exports/orders@2024-01.csv",
                },
             },
          ]);

@@ -100,18 +100,32 @@ export function refuseNestedSyncs(
    }
 }
 
-/** The keys of a name/value object (`{name: "X-Api-Key", value: …}`) that say what its `value` is, as {@link normalizeSettingKey} writes them. */
-const NAMING_KEYS: ReadonlySet<string> = new Set(["name", "key", "header"]);
+/** The keys of a name/value object (`{name: "X-Api-Key", value: …}`) that say what its value is, and the keys that hold that value, as {@link normalizeSettingKey} writes them. */
+const NAMING_KEYS: ReadonlySet<string> = new Set([
+   "name",
+   "key",
+   "header",
+   "headername",
+   "param",
+   "field",
+]);
+const VALUE_KEYS: ReadonlySet<string> = new Set([
+   "value",
+   "headervalue",
+   "val",
+]);
 
-/** The slots of `value`'s entries that sit under a credential's name given beside them: an object's `value` next to a naming key, or the second of a `[name, value]` pair that is itself a list item. */
+/** The slots of `value`'s entries that sit under a credential's name given beside them: an object's value next to a naming key, or the second of a `[name, value]` pair. */
 function slotsNamedByCredential(
    value: unknown,
    inList: boolean,
+   parentKey: string,
 ): readonly (string | number)[] {
    if (Array.isArray(value)) {
-      return inList &&
-         value.length === 2 &&
+      // A bare two-item list is usually two names (`["password_hash", "email"]`); a list item, a hyphenated header name or a `header` key's value is a pair.
+      return value.length === 2 &&
          typeof value[0] === "string" &&
+         (inList || value[0].includes("-") || parentKey.endsWith("header")) &&
          holdsCredentialKey(value[0])
          ? [1]
          : [];
@@ -124,7 +138,7 @@ function slotsNamedByCredential(
          typeof value[k] === "string" &&
          holdsCredentialKey(value[k]),
    )
-      ? keys.filter((k) => normalizeSettingKey(k) === "value")
+      ? keys.filter((k) => VALUE_KEYS.has(normalizeSettingKey(k)))
       : [];
 }
 
@@ -142,8 +156,9 @@ function findInSettings(
    path = "",
    below = false,
    inList = false,
+   parentKey = "",
 ): string | undefined {
-   const slotsBelow = slotsNamedByCredential(value, inList);
+   const slotsBelow = slotsNamedByCredential(value, inList, parentKey);
    const entries = Array.isArray(value)
       ? value.map((inner, i) => [`${path}[${i}]`, undefined, inner, i] as const)
       : isPlainObject(value)
@@ -159,8 +174,10 @@ function findInSettings(
          inner,
          matches,
          at,
-         under || holdsCredentialKey(key),
+         // A dlt `columns` hint is keyed by column name, which is data and not a setting's name.
+         under || (parentKey !== "columns" && holdsCredentialKey(key)),
          Array.isArray(value),
+         key === undefined ? "" : normalizeSettingKey(key),
       );
       if (found !== undefined) return found;
    }
@@ -168,7 +185,7 @@ function findInSettings(
 }
 
 /** `user:password@host`, which `new URL` reads as scheme `user:`, so its userinfo goes unseen; `mailto:` and an image digest (`postgres:16@sha256:…`) are not one. */
-const SCHEMELESS_USERINFO = /^(?!mailto:)[^\s/@:]+:[^\s@]+@(?!sha\d+:)\S/i;
+const SCHEMELESS_USERINFO = /^(?!mailto:)[^\s/@:]{2,}:[^\s@]+@(?!sha\d+:)\S/i;
 
 /** A scheme and `://`, which the URL parse reads whole. */
 const URL_SCHEME = /^[a-z][a-z0-9+.-]*:\/\//i;
@@ -201,6 +218,9 @@ function isUrlWithCredential(value: string): boolean {
 const HARMLESS_KEYS: ReadonlySet<string> = new Set([
    // A flag, in the name of which "pass" is "bypass".
    "bypasscache",
+   // An OAuth endpoint, whose query or userinfo the URL check still refuses.
+   "tokenurl",
+   "accesstokenurl",
    // The scheme of a token, `bearer`, not the token.
    "tokentype",
    // A count of tokens, as a string.
@@ -209,6 +229,8 @@ const HARMLESS_KEYS: ReadonlySet<string> = new Set([
    "tokenizer",
    // SASL's mechanism name, `PLAIN`.
    "saslmechanism",
+   // confluent-kafka's plural.
+   "saslmechanisms",
    // Where a cookie applies, not its value.
    "cookiedomain",
    "cookiepath",
