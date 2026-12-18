@@ -249,13 +249,9 @@ export const INCREMENTAL_STEP_REASONS = [
    "table_emptied",
    "shape_mismatch",
    "ledger_entry_malformed",
-   // Retired in 0.27.0 with the per-process ledger (a boundary is read off a
-   // committed manifest): never counted, kept for one release so a query on
-   // them reads zero rather than an unknown value.
-   // deprecation:incremental-step-ledger-reasons (removeIn 0.28.0)
-   "ledger_unreadable",
-   "ledger_unheld",
+   // The delta could not be planned.
    "plan_error",
+   // A merge's delta held one `merge_key=` value twice, so it was rolled back.
    "merge_key_not_unique",
    // An incremental extension that could not prove it last read its
    // incremental parent's immediately prior table, so it rebuilds.
