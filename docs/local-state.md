@@ -298,6 +298,19 @@ A run holds a lease in `publisher.db` (`materializations.lease_owner`, `<hostnam
 
 The lease guards only its own renewal: a run's status writes are conditional on its status, not on `lease_owner`. That is safe while one process opens a store (DuckDB's file lock). A reconciler in another process, as the v1 plan describes, first needs every status write to check the lease.
 
+## A run and a shutdown
+
+A graceful shutdown (SIGTERM, the memory governor's stuck exit, or the composition root's `shutdown()`) stops the runs in flight in this process before it closes `publisher.db`:
+
+1. As the shutdown begins, the scheduler stops, so no scheduled build starts.
+2. With `shutdown.runDrainSeconds` above `0`, the shutdown waits up to that long for the runs to finish on their own. A run that finishes commits as usual. The default, `0`, skips the wait.
+3. Every run still in flight is aborted, as a stop aborts one, so its in-process cancel fires: a BigQuery job's cancel, a Postgres cancel, a DuckDB interrupt. The shutdown waits up to `shutdown.runCancelSeconds` (10 seconds by default) for each to unwind. A run that unwinds records `FAILED` with `Interrupted: the server shut down`, never `CANCELLED`, which says someone asked for it to stop. A build that begins after the abort, and a create whose run had not started, record the same.
+4. The listeners, the worker pool and the store then close as before.
+
+A run still unwinding when the wait ends (a statement whose driver ignores its cancel, such as MySQL or Trino) is left active, and the next boot fails it with `Interrupted: the server restarted during this run`. The tables a run interrupted either way wrote are dropped the next time its package's build plan is derived, under the keep rules above.
+
+Give the process time to do this: Kubernetes' `terminationGracePeriodSeconds`, or Docker's `--stop-timeout`, above `shutdown.drainDurationSeconds`, `shutdown.runDrainSeconds` plus `shutdown.runCancelSeconds`, and `shutdown.gracefulCloseTimeoutSeconds`. A SIGKILL leaves every run for the next boot, as a crash does.
+
 ## A catalog on Postgres
 
 With `store.backend=postgres` (`PUBLISHER_STORE_BACKEND`) and `store.postgresUrl` (`PUBLISHER_STORE_POSTGRES_URL`) set to a

@@ -1530,6 +1530,14 @@ export class MaterializationService {
          retired.aborted ||
          (version === null && !environment.hasLoadedPackage(packageName))
       ) {
+         // Aborted by the server's shutdown: interrupted, not cancelled.
+         if (retired.aborted && this.lifecycle.interrupting) {
+            return this.lifecycle.transition(
+               created.id,
+               "FAILED",
+               this.lifecycle.interruptedSettle(),
+            );
+         }
          return this.lifecycle.transition(created.id, "CANCELLED", {
             completedAt: new Date(),
             error: "Cancelled",
@@ -3161,6 +3169,19 @@ export class MaterializationService {
          packageName,
          settleWithinMs,
       );
+   }
+
+   /**
+    * What the server's shutdown does with the runs in this process before
+    * the store closes: wait up to `drainMs` for them to finish, then abort
+    * the rest and wait up to `cancelMs` for them to unwind, each recording
+    * FAILED as interrupted (RunLifecycle.stopForShutdown).
+    */
+   stopRunsForShutdown(options: {
+      drainMs: number;
+      cancelMs: number;
+   }): Promise<void> {
+      return this.lifecycle.stopForShutdown(options);
    }
 
    /** Cancel a non-terminal materialization. */
