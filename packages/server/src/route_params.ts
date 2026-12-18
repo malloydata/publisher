@@ -6,7 +6,6 @@
  * import-free), shared so the modern and legacy route sets cannot drift.
  */
 
-import { recordDeprecatedUsage } from "./deprecated_usage_metrics";
 import type { Request } from "express";
 import { BadRequestError, PackageVersionError } from "./errors";
 import {
@@ -143,41 +142,41 @@ export function assertNoEnvironmentReload(req: Pick<Request, "query">): void {
 }
 
 /**
- * Refuse `dropTables=true` on a materialization delete. A delete is
+ * Refuse `dropTables` on a materialization delete, in any value. A delete is
  * record-only: it never drops a table, and the caller drops the tables it
- * wants gone through the connection. Ignoring `true` would answer 204 to a
- * caller who believes its tables went with the record. Absent and `false`
- * (which older clients send on every delete) ask for exactly what a delete
- * does, and pass. Any other value is refused with a 400 of its own, whose
- * fix is to omit the parameter: the malformed-boolean message would suggest
- * `dropTables=true`, which is refused too, and a client following it would
- * loop.
+ * wants gone through the connection. `true` gets its own message, since
+ * ignoring it would answer 204 to a caller who believes its tables went with
+ * the record. Any other value, `false` included (removed in 0.27.0), is
+ * refused with a fix that omits the parameter: the malformed-boolean message
+ * would suggest `dropTables=true`, which is refused too, and a client
+ * following it would loop.
  */
 export function assertNoDropTables(
    req: Pick<Request, "query" | "path" | "method">,
 ): void {
    const raw = req.query.dropTables;
+   if (raw === undefined) return;
    const parsed = parseBooleanParam(raw);
-   if (!parsed.ok) {
+   if (parsed.ok && parsed.value) {
       throw new BadRequestError(
-         `Invalid dropTables value ${JSON.stringify(raw)}: a materialization ` +
-            `delete is record-only and takes no dropTables. Fix: ` +
-            `${req.method} ${req.path} (omit dropTables, or send ` +
-            `dropTables=false).`,
+         "dropTables=true is no longer supported: deleting a materialization " +
+            "is record-only and never drops a table. Delete without dropTables, " +
+            "and drop any table you want gone yourself through its connection, " +
+            "after checking that no remaining run, of any version, names a table " +
+            "with that name in any place.",
       );
    }
-   if (!parsed.value) {
-      // `dropTables=false`, accepted and ignored.
-      // deprecation:drop-tables-false
-      if (raw !== undefined) recordDeprecatedUsage("drop_tables_false");
-      return;
+   if (parsed.ok) {
+      throw new BadRequestError(
+         `dropTables=false was removed in 0.27.0: a materialization delete is ` +
+            `record-only and takes no dropTables. Fix: ${req.method} ${req.path} ` +
+            `(omit dropTables).`,
+      );
    }
    throw new BadRequestError(
-      "dropTables=true is no longer supported: deleting a materialization " +
-         "is record-only and never drops a table. Delete without dropTables, " +
-         "and drop any table you want gone yourself through its connection, " +
-         "after checking that no remaining run, of any version, names a table " +
-         "with that name in any place.",
+      `Invalid dropTables value ${JSON.stringify(raw)}: a materialization ` +
+         `delete is record-only and takes no dropTables. Fix: ` +
+         `${req.method} ${req.path} (omit dropTables).`,
    );
 }
 

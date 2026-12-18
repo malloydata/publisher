@@ -199,7 +199,7 @@ describe("MaterializationController.createMaterialization validation", () => {
       expect(await parse({ buildInstructions: null })).toEqual({});
    });
 
-   it("parses referenceManifest alongside sources, and drops the deprecated strictUpstreams", async () => {
+   it("parses referenceManifest alongside sources", async () => {
       const parsed = await parse({
          buildInstructions: {
             sources: [
@@ -213,7 +213,6 @@ describe("MaterializationController.createMaterialization validation", () => {
             referenceManifest: [
                { sourceEntityId: "b1", physicalTableName: "upstream_table" },
             ],
-            strictUpstreams: true,
          },
       });
       expect(parsed).toEqual({
@@ -925,44 +924,37 @@ describe("MaterializationController.createMaterialization validation", () => {
             expect("warehouseReach" in parsed).toBe(false);
          }
       });
-
-      it("still accepts strictUpstreams, ignores it, and warns once per request", async () => {
-         const warn = spyOn(logger, "warn");
-         try {
-            const parsed = await parse({
-               buildInstructions: { sources: [SOURCE], strictUpstreams: true },
-            });
-            expect("strictUpstreams" in parsed).toBe(false);
-            const deprecations = warn.mock.calls.filter((c) =>
-               String(c[0]).includes("deprecated and ignored"),
-            );
-            expect(deprecations).toHaveLength(1);
-            expect((deprecations[0] as unknown[])[1]).toMatchObject({
-               options: ["strictUpstreams"],
-            });
-         } finally {
-            warn.mockRestore();
-         }
-      });
    });
 
-   it("rejects a non-boolean strictUpstreams", async () => {
-      const { controller } = build();
-      await expect(
-         controller.createMaterialization("env", "pkg", {
-            buildInstructions: {
-               sources: [
-                  {
-                     sourceEntityId: "b2",
-                     materializedTableId: "mt-2",
-                     physicalTableName: "downstream_v1",
-                     realization: "COPY",
-                  },
-               ],
-               strictUpstreams: "yes",
-            },
-         }),
-      ).rejects.toThrow(BadRequestError);
+   // Removed in 0.27.0, after Credible's service stopped sending it.
+   describe("strictUpstreams", () => {
+      const SOURCE = {
+         sourceEntityId: "b2",
+         materializedTableId: "mt-2",
+         physicalTableName: "downstream_v1",
+         realization: "COPY",
+      };
+
+      it("refuses any value by name with a 400: the option was removed", async () => {
+         for (const strictUpstreams of [true, false, "yes"]) {
+            const { controller } = build();
+            const created = controller.createMaterialization("env", "pkg", {
+               buildInstructions: { sources: [SOURCE], strictUpstreams },
+            });
+            await expect(created).rejects.toThrow(BadRequestError);
+            await expect(created).rejects.toThrow(
+               /buildInstructions\.strictUpstreams was removed/,
+            );
+         }
+      });
+
+      it("reads null and absent alike, as absent", async () => {
+         const parsed = await parse({
+            buildInstructions: { sources: [SOURCE], strictUpstreams: null },
+         });
+         expect("strictUpstreams" in parsed).toBe(false);
+         expect(parsed.buildInstructions).toHaveLength(1);
+      });
    });
 
    it("rejects buildInstructions without a non-empty sources array", async () => {

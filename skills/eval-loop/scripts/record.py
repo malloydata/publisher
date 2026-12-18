@@ -2064,22 +2064,36 @@ def watch_guard(a) -> None:
         return
     base, env = cfg.model_publisher(), cfg.get("model", "environment")
     try:
-        status = publisher_rest.get_json(base, "api/v0/watch-mode/status")
+        watched = watched_environment(base)
     except (OSError, ValueError) as exc:
         print(f"# cannot read {base}'s watch mode ({exc}): check that it watches {env} before the "
               f"first edit", file=sys.stderr)
         return
-    status = status if isinstance(status, dict) else {}
-    if status.get("enabled") and status.get("environmentName") == env:
+    if watched == env:
         return
-    now_ = (f"it watches {status.get('environmentName')}" if status.get("enabled")
-            else "it is not in watch mode")
+    now_ = f"it watches {watched}" if watched else "it is not in watch mode"
     raise Refused(f"the model server at {base} does not watch {env} ({now_}). An improve loop edits the "
                   f"target's files and reloads them; a published version never changes, so a reload "
                   f"answers it unchanged and every candidate would measure the base.",
                   f"stop it, then start it watching: python3 eval.py serve model --set {a.set_dir} "
                   f"--watch-env {env} --reinit (--reinit, once, when the package was first loaded "
                   f"without watching). See reference/optimizing-locally.md")
+
+
+def watched_environment(base: str) -> str | None:
+    """The environment the Publisher at `base` watches, or None when it watches none. `GET /status`
+    names it as `watchedEnvironment`; a server older than 0.27.0 leaves that out and answers
+    `GET /watch-mode/status` instead, a route 0.27.0 removed. Raises when `/status` cannot be read."""
+    status = publisher_rest.get_json(base, "api/v0/status")
+    if isinstance(status, dict) and status.get("watchedEnvironment"):
+        return status["watchedEnvironment"]
+    try:
+        old = publisher_rest.get_json(base, "api/v0/watch-mode/status")
+    except (OSError, ValueError):  # 0.27.0 or newer: nothing is watched
+        return None
+    if isinstance(old, dict) and old.get("enabled"):
+        return old.get("environmentName") or None
+    return None
 
 
 def repo_guard(a) -> None:
@@ -11530,10 +11544,10 @@ def reload_target(a, st: State, was: dict | None = None) -> None:
             return
         base, env = cfg.model_publisher(), cfg.get("model", "environment")
         try:
-            watch = publisher_rest.get_json(base, "api/v0/watch-mode/status")
+            watched = watched_environment(base)
         except (OSError, ValueError):
-            watch = None
-        if isinstance(watch, dict) and watch.get("enabled") and watch.get("environmentName") == env:
+            watched = None
+        if watched == env:
             if was:
                 deadline = time.monotonic() + WATCH_ADOPT_S
                 while True:

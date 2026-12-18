@@ -18,7 +18,6 @@ import {
    MODEL_READ_INCLUDES,
    type ModelReadInclude,
 } from "../controller/model.controller";
-import { markDeprecated } from "../deprecation_notes";
 import {
    liveReloadEventData,
    type WatchedChange,
@@ -61,7 +60,6 @@ import { refuseListedDestinationSchema } from "../service/destination_overlap";
 import {
    apiRoute,
    disconnectSignal,
-   legacyErrorBody,
    logRefusal,
    sendRouteError,
    wildcardParam,
@@ -97,7 +95,7 @@ export function registerApiRoutes(
    const pkg = `${env}/packages/:packageName`;
 
    registerStatusAndThemeRoutes(app, apiPrefix, c);
-   registerWatchModeRoutes(app, apiPrefix, pkg, c);
+   registerPackageEventRoutes(app, pkg, c);
    registerEnvironmentRoutes(app, apiPrefix, env, c);
    registerConnectionRoutes(app, apiPrefix, env, pkg, c);
    registerPackageRoutes(app, apiPrefix, env, pkg, c);
@@ -166,34 +164,11 @@ function registerStatusAndThemeRoutes(
    );
 }
 
-function registerWatchModeRoutes(
+function registerPackageEventRoutes(
    app: express.Express,
-   apiPrefix: string,
    pkg: string,
    { environmentStore, watchModeController }: AppServices,
 ): void {
-   // Deprecated here: the admin API serves watch mode, an operator's control.
-   // These keep their `{ error }` failure body and empty success body.
-   const watchRoute = (run: (req: express.Request) => Promise<unknown>) =>
-      apiRoute(run, { errorBody: legacyErrorBody });
-   app.get(
-      `${apiPrefix}/watch-mode/status`,
-      markDeprecated("watch_mode_routes"),
-      watchRoute(async () => watchModeController.current()),
-   );
-   app.post(
-      `${apiPrefix}/watch-mode/start`,
-      markDeprecated("watch_mode_routes"),
-      watchRoute(async (req) => {
-         await watchModeController.watch(req.body.environmentName ?? "");
-      }),
-   );
-   app.post(
-      `${apiPrefix}/watch-mode/stop`,
-      markDeprecated("watch_mode_routes"),
-      watchRoute(() => watchModeController.unwatch()),
-   );
-
    // Live-reload SSE for in-package HTML dashboards. It never starts watch
    // mode, so an arbitrary fetch cannot mutate global watch state; it reports
    // the env's watch state in a `mode` event and fans out change events. Names

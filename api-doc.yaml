@@ -17,7 +17,7 @@ info:
     - **Data Apps**: In-package HTML data apps served from a package's `public/` directory
     - **Materializations**: Persist Malloy sources as tables, on a schedule or on demand
     - **Connection Management**: Configure and test warehouse connections, and browse their schemas and tables
-    - **Watch Mode**: File watching, and a change-event stream for development workflows
+    - **Watch Mode**: A change-event stream for development workflows (the admin API starts and stops watching)
 
     ## Resource Hierarchy
 
@@ -26,7 +26,6 @@ info:
     Server
     ├── /status, /theme               server state, and the UI theme
     ├── /connections/test             validate a connection config
-    ├── /watch-mode/…                 development file watching
     └── Environments
         ├── Connections               schemas, tables, and ad-hoc SQL
         └── Packages
@@ -107,7 +106,7 @@ tags:
   - name: databases
     description: Embedded database management and access
   - name: watch-mode
-    description: Real-time file watching for development workflows
+    description: A package's change-event stream, for development workflows; the admin API's `watch-mode` resource starts and stops watching
   - name: materializations
     description: Package-level materializations for persisting Malloy sources
   - name: versions
@@ -4950,121 +4949,6 @@ paths:
         "503":
           $ref: "#/components/responses/ServiceUnavailable"
 
-  /watch-mode/status:
-    get:
-      tags:
-        - watch-mode
-      operationId: get-watch-status
-      deprecated: true
-      summary: Get watch mode status
-      description: |
-        **DEPRECATED**: use the admin API's `GET /watch-mode` (`admin-api-doc.yaml`); watch
-        mode is an operator's control, not part of serving. This route is removed in a
-        later release.
-
-        Retrieves the current status of the file watching system. This includes whether watch mode
-        is enabled, which environment is being watched, and the path being monitored. Useful for
-        monitoring the development workflow and ensuring file changes are being detected.
-      responses:
-        "200":
-          description: The current watch mode status.
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/WatchStatus"
-        "401":
-          $ref: "#/components/responses/Unauthorized"
-        "500":
-          $ref: "#/components/responses/InternalServerError"
-        "503":
-          $ref: "#/components/responses/ServiceUnavailable"
-
-  /watch-mode/start:
-    post:
-      tags:
-        - watch-mode
-      operationId: start-watching
-      deprecated: true
-      summary: Start file watching
-      description: |
-        **DEPRECATED**: use the admin API's `PUT /watch-mode` (`admin-api-doc.yaml`); watch
-        mode is an operator's control, not part of serving. This route is removed in a
-        later release.
-
-        Initiates file watching for the specified environment. This enables real-time monitoring of
-        file changes within the environment directory, allowing for automatic reloading and updates
-        during development. Only one environment can be watched at a time.
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/StartWatchRequest"
-      responses:
-        "200":
-          description: Watch mode started successfully.
-        "401":
-          $ref: "#/components/responses/Unauthorized"
-        "409":
-          description: >-
-            Simulated materialization is on (`PUBLISHER_MATERIALIZE_SIMULATE`),
-            which refuses a watch-mode change until the server restarts without
-            it. Like this deprecated route's other failures, the body is the
-            legacy `{ "error": "<message>" }`, not `Error`, so it carries no
-            `reason`.
-          content:
-            application/json:
-              schema:
-                type: object
-                required: [error]
-                properties:
-                  error:
-                    type: string
-        "500":
-          $ref: "#/components/responses/InternalServerError"
-        "503":
-          $ref: "#/components/responses/ServiceUnavailable"
-
-  /watch-mode/stop:
-    post:
-      tags:
-        - watch-mode
-      operationId: stop-watching
-      deprecated: true
-      summary: Stop file watching
-      description: |
-        **DEPRECATED**: use the admin API's `DELETE /watch-mode` (`admin-api-doc.yaml`); watch
-        mode is an operator's control, not part of serving. This route is removed in a
-        later release.
-
-        Stops the current file watching session. This disables real-time monitoring of file changes
-        and releases system resources. Use this when development is complete or when switching
-        to a different environment.
-      responses:
-        "200":
-          description: Watch mode stopped successfully.
-        "401":
-          $ref: "#/components/responses/Unauthorized"
-        "409":
-          description: >-
-            Simulated materialization is on (`PUBLISHER_MATERIALIZE_SIMULATE`),
-            which refuses a watch-mode change until the server restarts without
-            it. Like this deprecated route's other failures, the body is the
-            legacy `{ "error": "<message>" }`, not `Error`, so it carries no
-            `reason`.
-          content:
-            application/json:
-              schema:
-                type: object
-                required: [error]
-                properties:
-                  error:
-                    type: string
-        "500":
-          $ref: "#/components/responses/InternalServerError"
-        "503":
-          $ref: "#/components/responses/ServiceUnavailable"
-
   /environments/{environmentName}/packages/{packageName}/materializations:
     post:
       tags:
@@ -5304,9 +5188,9 @@ paths:
         checks that no remaining run, of any version, names a table with that
         name in any place; a table built before 0.16.0 carries no ownership
         mark, so drop it first, passing this run's id, then delete the run.
-        `dropTables=true` is refused with 400 and deletes nothing, as is any
-        value other than `true` or `false` (the fix is to omit it);
-        `dropTables=false`, which older clients send, is accepted and ignored.
+        `dropTables` is refused with 400 in any value, and deletes nothing:
+        `true`, and anything else, `false` included (accepted and ignored
+        until 0.27.0); the fix is to omit it.
       parameters:
         - $ref: "#/components/parameters/environmentName"
         - $ref: "#/components/parameters/packageName"
@@ -6157,8 +6041,7 @@ components:
         (`GET /api/v0/status` `databases`), its catalog connection's counted
         in. Kept for the deprecation window as a per-connection list; read
         `connections[].sessions` instead, which reports each pool.
-      required:
-        [connections, open, inUse, waiting, cap, capEffective, breaker]
+      required: [connections, open, inUse, waiting, cap, capEffective, breaker]
       properties:
         connections:
           type: array
@@ -6449,7 +6332,15 @@ components:
             refusal and sends it to every replica.
           items:
             type: object
-            required: [environment, package, versionId, refused, hiddenRefused, refusedInputs]
+            required:
+              [
+                environment,
+                package,
+                versionId,
+                refused,
+                hiddenRefused,
+                refusedInputs,
+              ]
             properties:
               environment:
                 type: string
@@ -7519,7 +7410,15 @@ components:
                 enum: [bound, refused]
               reason:
                 type: string
-                enum: [fixture, provider, environment, runtime-default, refused, healed]
+                enum:
+                  [
+                    fixture,
+                    provider,
+                    environment,
+                    runtime-default,
+                    refused,
+                    healed,
+                  ]
                 description: >-
                   `refused` with `verdict: refused`. With `bound`, only
                   `runtime-default` or `healed` in this release: the runtime
@@ -7548,7 +7447,8 @@ components:
         format with `scope`, `cause`, `phase`, `detectedAt` and `id` added.
         `message` names sources as the model writes them; physical names are
         only in the operator-only `detail`.
-      required: [id, scope, cause, code, severity, message, why, phase, detectedAt]
+      required:
+        [id, scope, cause, code, severity, message, why, phase, detectedAt]
       properties:
         id:
           type: string
@@ -8343,21 +8243,16 @@ components:
         bind whose response the orchestrator did not get, and what tells a
         manifest rewritten in place from the one bound. The rest of the
         package's serving state is at `GET …/packages/{packageName}/status`.
-
-        While `PUBLISHER_PACKAGE_INLINE_FIELDS` is on (it is off by default),
-        an entry is the package's whole response, so it is declared as a
-        `Package`: every field beyond the ones below is deprecated on this entry
-        and absent once the setting is off; a later release removes them.
+        Until 0.27.0, `PUBLISHER_PACKAGE_INLINE_FIELDS=on` made an entry the
+        package's whole response; 0.27.0 removed that setting, and an entry
+        carries only the fields below.
       allOf:
-        - $ref: "#/components/schemas/Package"
         - $ref: "#/components/schemas/PackageStatusEntryFields"
 
     PackageStatusEntryFields:
       type: object
       description: >-
-        What a `GET /status` entry carries with `PUBLISHER_PACKAGE_INLINE_FIELDS`
-        off. Each field is declared `deprecated: false` so it overrides the
-        deprecated `Package` field of the same name the `allOf` brings in.
+        What a `GET /status` entry carries.
       required: [name]
       properties:
         resource:
@@ -8381,7 +8276,6 @@ components:
             The package's `latest` version; null while none of its versions is
             `latest`. Absent for a package without versions.
         loaded:
-          deprecated: false
           type: boolean
           description: >-
             Set only on a version's entry: whether this server holds the version
@@ -8398,7 +8292,6 @@ components:
             `includeLoading`, with `loaded: false`, no `archived`, no
             `notLoadedReason`, and `status.loading`.
         archived:
-          deprecated: false
           type: boolean
           description: >-
             Set only on a version's entry, except one still being published:
@@ -8422,10 +8315,8 @@ components:
             present, with its binding unknown, rather than as gone. The
             server log has the detail.
         status:
-          deprecated: false
           $ref: "#/components/schemas/PackageStatus"
         manifestBindingStatus:
-          deprecated: false
           type: string
           enum:
             - unbound
@@ -8436,7 +8327,6 @@ components:
             See `PackageServingState.manifestBindingStatus`, including the
             invariant a caller reclaiming superseded tables has to hold.
         boundManifestUri:
-          deprecated: false
           type: ["string", "null"]
           description: >-
             The manifest URI actually bound to the served models; null when
@@ -8549,20 +8439,6 @@ components:
             The package's `latest` version. Absent for a package that has no
             published versions, and null while none of its versions is `latest`.
             Equal to `versionId` unless the request named another one.
-        loaded:
-          x-audience: host
-          deprecated: true
-          type: boolean
-          readOnly: true
-          description: >-
-            **Moved** to `GET …/packages/{packageName}/status` (`PackageServingState.loaded`) and the version's entry in `GET /status`. Present on a package response only while `PUBLISHER_PACKAGE_INLINE_FIELDS` is on (it is off by default); a later release removes it.
-        archived:
-          x-audience: host
-          deprecated: true
-          type: boolean
-          readOnly: true
-          description: >-
-            **Moved** to `GET …/packages/{packageName}/status` (`PackageServingState.archived`) and the version's entry in `GET /status`. Present on a package response only while `PUBLISHER_PACKAGE_INLINE_FIELDS` is on (it is off by default); a later release removes it.
         description:
           type: string
           description: Package description
@@ -8963,45 +8839,17 @@ components:
             authoritative manifest policy. Null/absent only when package
             metadata is unavailable for this request (not loaded), which the
             caller must treat as "unknown", not as a removal.
-        manifestBindingStatus:
-          x-audience: host
-          deprecated: true
-          type: string
-          readOnly: true
-          enum:
-            - unbound
-            - bound
-            - bind_failed
-          description: >-
-            **Moved** to `GET …/packages/{packageName}/status` (`PackageServingState.manifestBindingStatus`) and the package's entry in `GET /status`. Present on a package response only while `PUBLISHER_PACKAGE_INLINE_FIELDS` is on (it is off by default); a later release removes it.
-        manifestEntryCount:
-          x-audience: host
-          deprecated: true
-          type: integer
-          readOnly: true
-          description: >-
-            **Moved** to `GET …/packages/{packageName}/status` (`PackageServingState.manifestEntryCount`). Present on a package response only while `PUBLISHER_PACKAGE_INLINE_FIELDS` is on (it is off by default); a later release removes it.
-        boundManifestUri:
-          x-audience: host
-          deprecated: true
-          type: ["string", "null"]
-          readOnly: true
-          description: >-
-            **Moved** to `GET …/packages/{packageName}/status` (`PackageServingState.boundManifestUri`) and the package's entry in `GET /status`. Present on a package response only while `PUBLISHER_PACKAGE_INLINE_FIELDS` is on (it is off by default); a later release removes it.
-        boundManifestDigest:
-          x-audience: host
-          type: ["string", "null"]
-          readOnly: true
-          description: >-
-            The sha256 (hex) of the bound manifest's bytes. Read it from `GET …/packages/{packageName}/status` (`PackageServingState.boundManifestDigest`) or the package's entry in `GET /status`; present on a package response only while `PUBLISHER_PACKAGE_INLINE_FIELDS` is on.
         status:
           x-audience: host
-          deprecated: true
           allOf:
             - $ref: "#/components/schemas/PackageStatus"
           readOnly: true
           description: >-
-            **Moved** to `GET …/packages/{packageName}/status` (`PackageServingState.status`) and the package's entry in `GET /status`. Present on a package response only while `PUBLISHER_PACKAGE_INLINE_FIELDS` is on (it is off by default); a later release removes it.
+            On a package listing's entry for a package that is not loaded:
+            whether it is serving or loading. A single-package read does not
+            carry it (0.27.0 removed it there, with the other fields that
+            moved): read `GET …/packages/{packageName}/status`
+            (`PackageServingState.status`).
         contractLocation:
           x-audience: host
           type: string
@@ -9091,6 +8939,14 @@ components:
             as a table path, until environment bindings exist.
           items:
             $ref: "#/components/schemas/PackageInput"
+        buildPlan:
+          $ref: "#/components/schemas/BuildPlan"
+          readOnly: true
+          description: >-
+            Present only on the answer to `POST …/packages?dryRun=true`, and
+            only when the package plans a table: the build plan a publish
+            would produce. A served package reports its plan at
+            `GET …/packages/{packageName}/build-plan`.
         inputFindings:
           type: array
           readOnly: true
@@ -9125,49 +8981,6 @@ components:
             `GET …/packages/{packageName}/status`.
           items:
             $ref: "#/components/schemas/ServeVerdict"
-        buildPlan:
-          x-audience: host
-          deprecated: true
-          oneOf:
-            - $ref: "#/components/schemas/BuildPlan"
-            - type: "null"
-          readOnly: true
-          description: >-
-            **Moved** to `GET …/packages/{packageName}/build-plan`. Present here only while `PUBLISHER_PACKAGE_INLINE_FIELDS` is on (it is off by default); a later release removes it.
-
-            Server-computed, read-only: the persist build plan for this package
-            version (per-source sourceEntityId, output columns, build SQL,
-            dependency graphs), exposed as a deterministic property of the
-            compiled package.
-            A caller reads it at `GET …/packages/{packageName}/build-plan` (a dry
-            run's response still carries its preview here), assigns physical
-            names/identity per source, and issues a single build call (see
-            `CreateMaterializationRequest.buildInstructions`). The plan is a pure
-            function of the compiled model + connection config (no warehouse
-            access), so it is stable for a given (package version, connection
-            config). Null only when the package declares no persist source.
-        embeddingIndex:
-          x-audience: host
-          deprecated: true
-          oneOf:
-            - $ref: "#/components/schemas/PackageEmbeddingIndex"
-            - type: "null"
-          readOnly: true
-          description: >-
-            **Moved** to `GET …/packages/{packageName}/embedding-index`. Present here only while `PUBLISHER_PACKAGE_INLINE_FIELDS` is on (it is off by default); a later release removes it.
-        classification:
-          x-audience: host
-          deprecated: true
-          allOf:
-            - $ref: "#/components/schemas/ClassificationSummary"
-          readOnly: true
-          description: >-
-            **Moved** to `GET …/packages/{packageName}/classification`. On the single-package read only (never a listing or `GET /status`), absent when nothing published is classified, and only while `PUBLISHER_PACKAGE_INLINE_FIELDS` is on (it is off by default); a later release removes it.
-
-            Server-computed, read-only: the state of this package's semantic
-            discovery index, which is what `get_context` ranks against
-            when an embedding provider is configured. `status: lexical` when
-            the server has no provider, because there is no index to describe.
         reloadMode:
           x-audience: host
           type: string
@@ -9182,53 +8995,20 @@ components:
             recompiled or fetched and an edit on disk was not applied.
         servedRevision:
           x-audience: host
-          deprecated: true
           type: string
           readOnly: true
           description: >-
-            **Moved** to `GET …/packages/{packageName}/status` (`PackageServingState.servedRevision`). Always present on a `?reload=true` response, as that reload's receipt. Otherwise present only while `PUBLISHER_PACKAGE_INLINE_FIELDS` is on (it is off by default); a later release removes it from all but the reload response.
+            Only on a `?reload=true` response, as that reload's receipt. Read
+            it otherwise from `GET …/packages/{packageName}/status`
+            (`PackageServingState.servedRevision`).
         sourceContentSha:
           x-audience: host
-          deprecated: true
           type: string
           readOnly: true
           description: >-
-            **Moved** to `GET …/packages/{packageName}/status` (`PackageServingState.sourceContentSha`). Always present on a `?reload=true` response, as that reload's receipt. Otherwise present only while `PUBLISHER_PACKAGE_INLINE_FIELDS` is on (it is off by default); a later release removes it from all but the reload response.
-        secureGivens:
-          x-audience: host
-          deprecated: true
-          type: array
-          readOnly: true
-          description: >-
-            **Moved** to `GET …/packages/{packageName}/entities`, where each model's `givens` carries `secure` (`.malloy` models only). Present here only while `PUBLISHER_PACKAGE_INLINE_FIELDS` is on (it is off by default); a later release removes it.
-
-            Server-computed, read-only: every `#(secure)` given the package's
-            compiled models surface, so a host that sets those values learns
-            which ones to set from the load response without compiling the
-            package itself.
-
-
-            Collected from every `.malloy` model and `.malloynb` notebook in
-            the package, files outside `explores` included. A model's givens
-            are the ones its `CompiledModel.givens` reports, so a given
-            declared in one file and imported by another is listed under both;
-            a notebook's are those of the model its cells build up to. One
-            entry per distinct `name` and `type`, sorted by `name` then `type`;
-            a name declared with two types is two entries. It always describes
-            the models the package is serving now, so a reload that changes
-            them changes it.
-
-
-            Present, possibly empty, on a loaded package whose every model and
-            notebook compiled, so `[]` means the package declares no secure
-            given. Absent when the list cannot be known to be complete: when
-            any model or notebook in the package failed to compile (a reload
-            keeps serving the files that did), or when the server does not
-            report it, as on a listing entry for a package that is not loaded.
-            Treat absent as unknown, never as none. It cannot be set: a PATCH
-            body carrying it is ignored.
-          items:
-            $ref: "#/components/schemas/SecureGivenSummary"
+            Only on a `?reload=true` response, as that reload's receipt. Read
+            it otherwise from `GET …/packages/{packageName}/status`
+            (`PackageServingState.sourceContentSha`).
     PackageWarning:
       type: object
       description: >-
@@ -11017,33 +10797,6 @@ components:
             Malloy data type of the dimension (e.g. string, number, boolean,
             date, timestamp)
 
-    SecureGivenSummary:
-      type: object
-      readOnly: true
-      description: >-
-        One `#(secure)` given in a package's `secureGivens`: a given whose
-        value the host sets, and the model files that surface it.
-      required:
-        - name
-        - type
-        - modelPaths
-      properties:
-        name:
-          type: string
-          description: Name as declared in the model.
-        type:
-          type: string
-          description: >-
-            The given's type, rendered exactly as `Given.type` renders it
-            (e.g. `string`, `number`, `string[]`, `filter<string>`).
-        modelPaths:
-          type: array
-          description: >-
-            Package-relative paths of the `.malloy` models and `.malloynb`
-            notebooks whose compiled givens include this given, the declaring
-            file and every file that imports it alike. Sorted, no duplicates.
-          items:
-            type: string
     ClassificationSummary:
       type: object
       readOnly: true
@@ -11312,7 +11065,6 @@ components:
         - modelPath
         - name
         - joinOnly
-        - agentHidden
         - queryable
       properties:
         modelPath:
@@ -11332,12 +11084,6 @@ components:
         doc:
           type: string
           description: The source's own `#(doc)` text, when it has any.
-        agentHidden:
-          type: boolean
-          deprecated: true
-          description: >-
-            Always false since 0.23.0, when `#(agent-hidden)` stopped having
-            any effect; removed no earlier than 0.24.0.
         queryable:
           type: boolean
           description: >-
@@ -14917,36 +14663,6 @@ components:
           items:
             $ref: "#/components/schemas/Column"
 
-    WatchStatus:
-      type: object
-      description: Current file watching status and configuration
-      properties:
-        enabled:
-          type: boolean
-          description: Whether file watching is currently active
-        environmentName:
-          type: string
-          description: Name of the environment being watched for file changes
-        watchingPath:
-          type: string
-          description:
-            The file system path being monitored for changes, null if not
-            watching
-      required:
-        - enabled
-        - environmentName
-        - watchingPath
-
-    StartWatchRequest:
-      type: object
-      description: Request to start file watching for an environment
-      properties:
-        environmentName:
-          type: string
-          description: Name of the environment to start watching for file changes
-      required:
-        - environmentName
-
     ConnectionStatus:
       type: object
       description: Result of testing a database connection
@@ -16682,7 +16398,15 @@ components:
 
     BuildInstructions:
       type: object
-      description: Build input. Per-source instructions assigned by the caller.
+      description: >-
+        Build input. Per-source instructions assigned by the caller. Every
+        build is strict: a stored upstream that is neither built here nor
+        present in referenceManifest (nor carried by a standalone run, which
+        builds the upstreams a named source reads when it cannot carry them)
+        fails the build, and a downstream is never built by recomputing its
+        upstreams from raw. `strictUpstreams` and `warehouseReach` were
+        removed: a request that sends either, with any value but null, is a
+        400 that names it.
       required: [sources]
       properties:
         sources:
@@ -16701,17 +16425,6 @@ components:
             the most-recent manifest.
           items:
             $ref: "#/components/schemas/ManifestReference"
-        strictUpstreams:
-          type: boolean
-          default: false
-          deprecated: true
-          description: >-
-            Deprecated: accepted and ignored. Every build is strict: a persist
-            upstream that is neither built here nor present in
-            referenceManifest (nor carried by a standalone run, which builds
-            the upstreams a named source reads when it cannot carry them)
-            fails the build, and a downstream is never built by recomputing
-            its upstreams from raw.
         ledger:
           type: array
           items:
@@ -17010,8 +16723,7 @@ components:
             `string`).
         markRule:
           type: string
-          enum:
-            [zoned_clock, zoneless_clock_minus_12h, newest_value, unknown]
+          enum: [zoned_clock, zoneless_clock_minus_12h, newest_value, unknown]
           description: >-
             Which rule placed `coveredThrough`, so an operator can tell why it
             sits where it does: `zoneless_clock_minus_12h`, a date or

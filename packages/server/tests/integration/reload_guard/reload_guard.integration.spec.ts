@@ -200,29 +200,32 @@ describe("collection routes refuse ?reload", () => {
          );
       });
 
-      it("refuses a malformed dropTables with a fix that omits it", async () => {
+      it("refuses any other dropTables, false included, with a fix that omits it", async () => {
          // The malformed-boolean fix would suggest dropTables=true, which is
-         // refused too; an old client following it would loop.
-         for (const value of ["1", "yes"]) {
+         // refused too; an old client following it would loop. dropTables=false
+         // was accepted and ignored until 0.27.0, and says so.
+         for (const value of ["1", "yes", "false"]) {
             const path = `/api/v0/environments/${MISSING_ENV}/packages/nope/materializations/m1`;
             const res = await fetch(`${baseUrl}${path}?dropTables=${value}`, {
                method: "DELETE",
             });
             expect(res.status).toBe(400);
             const json = (await res.json()) as { message: string };
+            const lead =
+               value === "false"
+                  ? `dropTables=false was removed in 0.27.0`
+                  : `Invalid dropTables value "${value}"`;
             expect(json.message).toBe(
-               `Invalid dropTables value "${value}": a materialization delete ` +
+               `${lead}: a materialization delete ` +
                   `is record-only and takes no dropTables. Fix: DELETE ${path} ` +
-                  `(omit dropTables, or send dropTables=false).`,
+                  `(omit dropTables).`,
             );
          }
       });
 
-      it("accepts dropTables=false, which older clients send on every delete", async () => {
-         // It asks for exactly what a delete does, so it passes the guard to
-         // the real lookup (404 on a nonexistent environment).
+      it("passes a delete without dropTables to the lookup", async () => {
          const res = await fetch(
-            `${baseUrl}/api/v0/environments/${MISSING_ENV}/packages/nope/materializations/m1?dropTables=false`,
+            `${baseUrl}/api/v0/environments/${MISSING_ENV}/packages/nope/materializations/m1`,
             { method: "DELETE" },
          );
          expect(res.status).toBe(404);
