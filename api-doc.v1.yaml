@@ -4685,16 +4685,25 @@ components:
             generation is written into (see `ExtractInstruction`). On any other instruction it is refused (400
             `INVALID_REQUEST`, naming `destinationName`); a stored table builds only in its source's own connection.
         generation:
+          x-audience: host
           type: integer
           format: int64
           minimum: 1
           description: >-
-            The generation this build writes, for a table built in
-            generations (today an extract's): the suffix of its table's name
-            for a full generation, the next number of the address's one
-            sequence for an incremental one. Required on an extract's
-            instruction, and refused (400) on any other. It is the only place
-            v1 names the generation: `ExtractInstruction` carries none.
+            The generation this build writes. On an extract's instruction:
+            the suffix of its table's name for a full generation, the next
+            number of the address's one sequence for an incremental one;
+            required. On a stored table's instruction: the host's number for
+            this build of the table, written back, as it came, as the
+            `generation` of the manifest entry the build produces; optional
+            in 0.27.x, required from 0.28.0, and not checked against an
+            earlier generation of the table (a later release may refuse one
+            that is not newer than the newest committed for its address).
+            An entry's generation is the build that last wrote its table; a
+            refresh that applied nothing carries none here, and from 0.28.0
+            keeps the previous one. A value that is not an integer of 1 or
+            more is refused (400). It is the only place v1 names the
+            generation: `ExtractInstruction` carries none.
         extract:
           $ref: "#/components/schemas/ExtractInstruction"
           description: >-
@@ -6804,6 +6813,17 @@ components:
           description: >-
             Its manifest entry's `builtAt`: which build of the table the
             extract read.
+        generation:
+          x-audience: host
+          type: integer
+          format: int64
+          minimum: 1
+          description: >-
+            Its manifest entry's `generation`: which build of the table the
+            extract read. Accepted from 0.27.2 beside `builtAt` on an entry a
+            host echoes, and kept as it came; 0.27.x does not write it and
+            reads nothing from it. From 0.28.0 it is written and required,
+            and `builtAt` becomes optional.
 
     ExtractStatus:
       type: object
@@ -7943,14 +7963,19 @@ components:
             - sourceName
           properties:
             generation:
+              x-audience: host
               type: integer
               format: int64
               minimum: 1
               description: >-
-                The generation of a table built in generations (today an
-                extract's), as the build instruction chose it: required on an
-                extract's entry, which `ExtractManifestFields` names no
-                generation in. Publisher orders nothing by it: a host may bind
+                The generation of the build that wrote the entry's table, as
+                its build instruction named it: required on an extract's
+                entry, which `ExtractManifestFields` names no generation in.
+                On a stored table's entry, written when the instruction named
+                one (required from 0.28.0); an entry without it stays valid.
+                An entry's generation is the build that last wrote its table;
+                a refresh that applied nothing carries none here, and from
+                0.28.0 keeps the previous one. Publisher orders nothing by it: a host may bind
                 an older generation again (a rollback to the last good table)
                 by echoing its entry.
             extract:
@@ -11468,6 +11493,17 @@ components:
               type: string
               description: The table's stable identity, the `tableId` of the manifest entry that built it, when the
                 caller has it.
+            generation:
+              x-audience: host
+              type: integer
+              format: int64
+              minimum: 1
+              description: >-
+                The upstream entry's `generation`, sent back as it came, when
+                its entry carries one. Carried with the reference and read
+                for nothing else; a value that is not an integer of 1 or more
+                is dropped, never refused. Echoed on every reference whose
+                entry carries one from 0.28.0.
 
     Version:
       type: object

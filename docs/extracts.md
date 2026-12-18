@@ -1211,8 +1211,9 @@ resolves to `refuse`, and so does every stored entry, planned or refused, whose 
 ### Building a generation
 
 The host chooses each build's generation. An extract's `BuildInstruction` carries
-`generation` (an integer of 1 or more): required on an extract's instruction, refused (400) on any
-other. In v0, `extract.generation` (`ExtractInstruction`) is its deprecated alias, read when
+`generation` (an integer of 1 or more): required on an extract's instruction. A stored table's
+instruction may carry one too, from 0.27.2: it is written back on the table's manifest entry and
+decides nothing (required from 0.28.0; see `BuildInstruction.generation`). In v0, `extract.generation` (`ExtractInstruction`) is its deprecated alias, read when
 `generation` is absent: each use counts as `publisher_deprecated_usage_total{feature="extract_generation"}`,
 the server logs a warning once per extract (code `deprecated-extract-generation-alias`), and the run
 records it in its `metadata.deprecations`. When both are sent they must be equal, or the request
