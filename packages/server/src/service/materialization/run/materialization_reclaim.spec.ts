@@ -1445,6 +1445,50 @@ describe("reclaiming an archived version's tables", () => {
          held.release();
          await settledRun(repo, service, held.id);
       });
+
+      for (const trigger of ["on_demand", "scheduler"] as const) {
+         it(`a move of latest between a run's latest check and its record stops the run, and leaves latest's table as latest built it (${trigger})`, async () => {
+            wireLatestMoved();
+            await publish("1.0.0", 1, "package");
+            await publish("2.0.0", 2, "package");
+            await build({ versionId: VersionRef.parse("2.0.0") });
+            const [table] = await tablesIn(env);
+            // Told apart from a rebuild by either definition.
+            await tamper(table, 22);
+            await env.getVersionService()!.setLatest(PKG, "1.0.0");
+
+            // The run reads latest (1.0.0), then latest moves back to
+            // 2.0.0 before the run's record is written.
+            const versions = env.getVersionService()!;
+            const realLatestOf = versions.latestOf.bind(versions);
+            let moved = false;
+            const latestOf = spyOn(versions, "latestOf").mockImplementation(
+               async (name: string) => {
+                  const latest = await realLatestOf(name);
+                  if (!moved) {
+                     moved = true;
+                     await versions.setLatest(PKG, "2.0.0");
+                  }
+                  return latest;
+               },
+            );
+            let run: Materialization;
+            try {
+               run = await build({
+                  versionId: VersionRef.parse("1.0.0"),
+                  forceRefresh: true,
+                  trigger,
+               });
+            } finally {
+               latestOf.mockRestore();
+            }
+            expect(moved).toBe(true);
+            expect(await versions.latestOf(PKG)).toBe("2.0.0");
+            expect(run.status).toBe("CANCELLED");
+            expect(await tablesIn(env)).toEqual([table]);
+            expect(await answerOf("2.0.0")).toBe(22);
+         });
+      }
    });
 
    it("the startup pass finishes a deleted package's cleanup that a crash cut short", async () => {

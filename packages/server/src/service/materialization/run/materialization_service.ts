@@ -1175,6 +1175,15 @@ export class MaterializationService {
             reseed,
             trigger,
             retired,
+            // Only `latest` builds a `scope: package` package's shared tables
+            // (resolveRunTarget), so its auto-run checks again once recorded.
+            latestOf:
+               version !== null &&
+               versions &&
+               !orchestrated &&
+               scope === "package"
+                  ? () => versions.latestOf(packageName)
+                  : undefined,
          });
 
       // An unversioned package's run is created under the package's lock,
@@ -1423,6 +1432,11 @@ export class MaterializationService {
       trigger: "on_demand" | "scheduler";
       /** Aborted when the package retired while this create ran. */
       retired: AbortSignal;
+      /**
+       * The package's `latest`, read again once the record is written, for
+       * a run only `latest` may make.
+       */
+      latestOf?: () => Promise<string | null>;
    }): Promise<Materialization> {
       const {
          environmentId,
@@ -1439,6 +1453,7 @@ export class MaterializationService {
          reseed,
          trigger,
          retired,
+         latestOf,
       } = args;
       const active = await this.repository.getActiveMaterialization(
          environmentId,
@@ -1504,6 +1519,36 @@ export class MaterializationService {
             completedAt: new Date(),
             error: "Cancelled",
          });
+      }
+      // `latest` was read before this record existed, and a move stops only
+      // the runs it finds recorded (abortNonLatestPackageBuilds). Read again
+      // now: either the move's stop finds this record, or this read finds the
+      // move. A read that fails starts nothing either.
+      if (latestOf !== undefined) {
+         const latest = await latestOf().catch((error: unknown) => {
+            logger.warn(
+               "Could not read the package's latest version once a build of it was recorded; the build does not start",
+               {
+                  environmentName,
+                  packageName,
+                  versionId: version,
+                  code: errorCodeOf(error),
+               },
+            );
+            return undefined;
+         });
+         if (latest === undefined || (latest !== null && latest !== version)) {
+            if (latest !== undefined) {
+               logger.info(
+                  "Not starting a build of a version that is no longer latest: latest moved while the build was being created",
+                  { environmentName, packageName, versionId: version, latest },
+               );
+            }
+            return this.lifecycle.transition(created.id, "CANCELLED", {
+               completedAt: new Date(),
+               error: "Cancelled",
+            });
+         }
       }
 
       // Registered before the version's lock is released (see below), and
