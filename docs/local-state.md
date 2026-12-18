@@ -140,7 +140,7 @@ the run may have been killed before its ownership check, so the name may hold a 
 Two more keeps apply to every interrupted run. An orchestrated run's tables are its host's, and are
 never dropped. A table whose name any loaded copy of any package in the environment is bound to is
 kept, whatever connection that copy's table is on: a name does not say where its table is, so the
-reclaim keeps by name alone. Such a table stays recorded on the run, and its version's archive or delete drops it once nothing binds the name.
+reclaim keeps by name alone. Such a table stays recorded on the run, and the reclaim of swept runs does not try it again. A `scope: version` version's archive or delete drops it once nothing binds the name. A table at an author's exact `name=` belongs to a `scope: package` version, and only the delete of the package, or of its last version, drops it. Until then it stays, unless a later build writes that name again or an operator drops it.
 
 The durability specs under `packages/server/tests/integration/durability/` (and a few unit specs) pin
 known gaps: each asserts the fixed behaviour, names its issue, and is skipped unless
