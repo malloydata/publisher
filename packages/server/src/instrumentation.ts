@@ -21,6 +21,7 @@ import {
 } from "@opentelemetry/semantic-conventions";
 import type { Request, Response } from "express";
 import { logger } from "./logger";
+import { httpSpanAttributes, undiciSpanAttributes } from "./otel_url_redaction";
 import { logStoreExporter } from "./service/logs/log_store_exporter";
 import { publisherMeter } from "./telemetry";
 import { SERVER_VERSION } from "./version";
@@ -68,6 +69,25 @@ const DISCARD_SPANS: SpanProcessor = {
    shutdown: () => Promise.resolve(),
 };
 
+/** The instrumentations the SDK registers: the auto set (which already includes Express; a second instance would patch it twice), with a download's signed URL kept out of its spans. */
+export function autoInstrumentations() {
+   return [
+      getNodeAutoInstrumentations({
+         "@opentelemetry/instrumentation-express": {
+            ignoreLayersType: [ExpressLayerType.MIDDLEWARE],
+            ignoreLayers: [/\/health/, /\/metrics/],
+         },
+         // A download by location can carry a signed URL: its query is not exported.
+         "@opentelemetry/instrumentation-undici": {
+            startSpanHook: undiciSpanAttributes,
+         },
+         "@opentelemetry/instrumentation-http": {
+            startOutgoingSpanHook: httpSpanAttributes,
+         },
+      }),
+   ];
+}
+
 function instrument() {
    if (slot[SDK_SLOT]) return;
    const otelCollectorUrl = externalEnv("OTEL_EXPORTER_OTLP_ENDPOINT");
@@ -76,15 +96,7 @@ function instrument() {
       preventServerStart: true,
    });
 
-   // The auto set already includes Express; a second instance would patch it twice.
-   const instrumentations = [
-      getNodeAutoInstrumentations({
-         "@opentelemetry/instrumentation-express": {
-            ignoreLayersType: [ExpressLayerType.MIDDLEWARE],
-            ignoreLayers: [/\/health/, /\/metrics/],
-         },
-      }),
-   ];
+   const instrumentations = autoInstrumentations();
 
    // Both lists are always passed, empty or not: given none, the SDK builds
    // its own OTLP exporters, aimed at localhost:4318. The span list is never

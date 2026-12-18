@@ -20,6 +20,7 @@ import {
 } from "../../test_helpers/temp_storage";
 import { writePackageFiles } from "../../test_helpers/temp_package";
 import { Environment } from "../environment";
+import { MANIFEST_HTTPS_FOR_TESTS } from "../materialization/run/manifest_loader";
 import { Package } from "../package";
 import type { BindingRecord } from "./binding_record";
 import {
@@ -330,6 +331,74 @@ describe("a manifest bind naming a contract location", () => {
          );
       } finally {
          creates.mockRestore();
+      }
+   });
+
+   it("reads the bare location of a credentialed manifest when a bind names it with another contract, once", async () => {
+      const env = await newEnvironment();
+      const location = "https://h.example.test/m.json";
+      let reads = 0;
+      const dir = source();
+      const first = (
+         await env.getVersionService()!.publish(
+            PKG,
+            async (stagingPath) => {
+               await fs.promises.cp(dir, stagingPath, { recursive: true });
+            },
+            {
+               sourceLocation: dir,
+               promotion: "on-publish",
+               manifestLocation: location,
+               manifestPreread: {
+                  location,
+                  read: async () => {
+                     reads++;
+                     return {
+                        tableNameManifest: {},
+                        extractEntries: {},
+                        digest: "d1",
+                     };
+                  },
+               },
+            },
+         )
+      ).loaded;
+      expect(reads).toBe(1);
+      // A host's version holds no capture of its own, so the contract comes from a plain copy.
+      const plain = (
+         await env.getVersionService()!.publish(
+            "plain",
+            async (stagingPath) => {
+               await fs.promises.cp(dir, stagingPath, { recursive: true });
+            },
+            { sourceLocation: dir, promotion: "on-publish" },
+         )
+      ).loaded;
+      const hosted = hostContract(
+         plain,
+         "other-with-manifest.json",
+         otherInputs,
+      );
+      // The same recorded location, no credential, and a contract that makes
+      // the version load again: the PUT reads the bare location, as it does
+      // alone, and binds what it holds now, not the kept copy of the signed read.
+      let bareReads = 0;
+      const originalFetch = MANIFEST_HTTPS_FOR_TESTS.fetch;
+      MANIFEST_HTTPS_FOR_TESTS.fetch = (async () => {
+         bareReads++;
+         return Response.json({ entries: {} });
+      }) as never;
+      try {
+         const bound = await env
+            .getVersionService()!
+            .setManifest(PKG, V, location, hosted);
+         expect(bound).not.toBe(first);
+         expect(env.boundManifestSnapshot(bound)).toBeDefined();
+         expect(env.boundManifestSnapshot(bound)?.digest).not.toBe("d1");
+         expect(bareReads).toBe(1);
+         expect(reads).toBe(1);
+      } finally {
+         MANIFEST_HTTPS_FOR_TESTS.fetch = originalFetch;
       }
    });
 

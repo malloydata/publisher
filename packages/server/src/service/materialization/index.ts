@@ -42,12 +42,14 @@ export { gateReadsOfSource, queryFilterReadsOfQuery } from "./reads/gate_reads";
 // The package supplies the describe a staged extract build reads.
 export type { OriginDescribe } from "./host";
 export {
+   fetchManifestEntries,
    isUsableTableName,
    LocationNotAFileError,
    LocationTooLargeError,
    readLocationBounded,
    readManifestBytes,
 } from "./run/manifest_loader";
+export type { FetchedManifest, ManifestPreread } from "./domain/types";
 // The admin API refuses a write into a table a build marked as its own.
 export { parseOwnedTableComment } from "./run/table_mark_sql";
 export { MaterializationScheduler } from "./run/materialization_scheduler";
@@ -88,4 +90,3 @@ export {
 export { unfinalizedPostgresSQL } from "./domain/collation";
 export { typeDeclaration } from "./serve/served_copy";
 export type { ServedColumn } from "./serve/served_copy";
-export type { FetchedManifest } from "./run/manifest_loader";
