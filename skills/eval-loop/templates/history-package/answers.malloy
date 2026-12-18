@@ -400,7 +400,8 @@ source: run_subject is measurement -> {
 #(doc) What was found without scoring an answer's value. An agent's read of the model before any answer run (instrument `model_reader`): two definitions or two descriptions of one thing, a default that is not stated, a wrong route left reachable, a description that teaches something that fails. And what a script flagged from an answer run's record alone (instrument `answer`, code `STALE-ROUTES`, diagnose_answer.CAUSES): routes of a golden that are stale on that model version. No other finding of an answer run is here: a flip or an unstable question is not a stale route. Each has its failure group (`failure_group`, diagnose_rules.FAILURE_GROUPS), who owns the fix, the fields it names (`need`) and, in `items_json`, what a script checked of the agent's claim.
 source: model_findings is finding extend {
   where: from_table = 'finding'
-  // `run_id` is an issue's (the diagnose agent's Finding); a script's Finding names its answer run below.
+  // `run_id` is an issue's (the diagnose agent's Finding); a script's Finding names its answer run below, as
+  // `answer_run_id`. The views still call it run_id.
   except: run_id
   // Of an answer run's findings only the stale routes: a flip and an unstable question are findings of the
   // answer instrument too, with pages of their own, and neither says a route is stale.
@@ -412,11 +413,11 @@ source: model_findings is finding extend {
     #(doc) The model version it was read on (the package's content hash); empty for a finding of an answer run.
     model_version is s.content_hash ?? ''
     #(doc) The answer measurement a script read it from; null for a read of the model.
-    run_id is m.run_id
+    answer_run_id is m.run_id
   #(doc) Every such finding of a target, newest first.
   view: every is {
     select: finding_id, instrument, code, owner, failure_group, cause, need, qids, items, items_json,
-      workflow_run_id, run_id, model_version, `at`
+      workflow_run_id, run_id is answer_run_id, model_version, `at`
     order_by: `at` desc, finding_id
     limit: 500
   }
@@ -427,7 +428,7 @@ source: run_model_findings is model_findings extend {
   join_many: rs is run_subject on rs.subject_id = subject_id
 } -> {
   group_by: finding_id, in_run is workflow_run_id ?? rs.workflow_run_id, target, instrument, code, owner,
-    failure_group, cause, need, qids, items, items_json, run_id, model_version, found_at is `at`
+    failure_group, cause, need, qids, items, items_json, run_id is answer_run_id, model_version, found_at is `at`
 } -> {
   where: in_run is not null
   select: finding_id, workflow_run_id is in_run, target, instrument, code, owner, failure_group, cause, need,

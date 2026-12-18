@@ -882,8 +882,8 @@
                "size": 7638
             },
             "templates/history-package/answers.malloy": {
-               "digest": "sha256:784bc91c6d1dfb39cd912d4f8f7f6d44dc587c6b81e5eab3144c2c1b3644187d",
-               "size": 36042
+               "digest": "sha256:b9fe75d03aa9dc93bb9029d6b99da741c554680be94b315eb0cdde90f2cca7f7",
+               "size": 36140
             },
             "templates/history-package/boxes.malloy": {
                "digest": "sha256:73079557b652832d51bf5548d9cfc1d8dc5d74bd80fa7bc9774366f3a6e1acba",
@@ -970,8 +970,8 @@
                "size": 27626
             },
             "templates/history-package/search.malloy": {
-               "digest": "sha256:29fb3e88936a13303d7c278ecd269ca9b9131529239ff4d74a3bb47d73998968",
-               "size": 32222
+               "digest": "sha256:1d75e82e9d750be89ada20e89578a0c9330ddc6c549aebc8849fd6e4955d02bb",
+               "size": 32244
             },
             "templates/history-package/set.malloy": {
                "digest": "sha256:c4e4b73bfad56fd1cb0c668bdc25ab697c0142f283f826baa9831194fb4f8286",

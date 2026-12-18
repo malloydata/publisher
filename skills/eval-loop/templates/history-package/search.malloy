@@ -317,7 +317,7 @@ source: try_fields is search_try extend {
     model_version is k.model_version
   measure: fields is count()
   #(doc) Fields a listing delivered and no search did.
-  measure: by_listing is count() { where: delivery = 'listing' }
+  measure: listing_fields is count() { where: delivery = 'listing' }
   #(doc) Fields a later search delivered and the first did not.
   measure: by_later_search is count() { where: delivery = 'later_search' }
   #(doc) Fields the final query read that no call returned: read off a description, or known another way.
@@ -325,7 +325,7 @@ source: try_fields is search_try extend {
   #(doc) Per run: how many fields of the final queries each kind of call delivered.
   view: by_run is {
     group_by: run_id, model_version
-    aggregate: fields, by_first_search is count() { where: delivery = 'first_search' }, by_later_search, by_listing, by_no_call
+    aggregate: fields, by_first_search is count() { where: delivery = 'first_search' }, by_later_search, by_listing is listing_fields, by_no_call
     order_by: run_id
     limit: 5000
   }
