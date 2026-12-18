@@ -7887,8 +7887,15 @@ export class Environment {
                         { strictOwner: options.strictOwner },
                      );
                   } catch (error) {
-                     // Bound, but not recorded as the host's: undone.
+                     // Bound, but not recorded as the host's: undone. The
+                     // previous location goes back first, as a refused
+                     // bind's does: a restore reading the refused one would
+                     // take it for a host's manifest and skip this server's
+                     // own store.
                      if (this.isHostMarkFailure(error)) {
+                        loaded.updateStoredMetadata({
+                           manifestLocation: previous,
+                        });
                         await this.restoreBinding(loaded, before);
                      }
                      throw error;
