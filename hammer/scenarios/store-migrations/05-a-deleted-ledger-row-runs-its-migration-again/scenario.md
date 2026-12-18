@@ -67,4 +67,5 @@ Expect:
 | ------- | ---------------------------- | ------------ |
 | 27      | run_control_columns          | this release |
 | 28      | settings_and_secrets         | this release |
-| 29      | syncs                        | this release |
+| 29      | versions_owner               | this release |
+| 30      | syncs                        | this release |
