@@ -223,6 +223,11 @@ test('what a run found is one plain sentence', async () => {
   assert.equal(runOutcome({ kinds: kinds(['improve_quality', 'lost']), checks_total: 1, baseline_low: 19, baseline_high: 19, baseline_right_every: 19, baseline_out_of: 20, baseline_valid: 1, candidates: [] }),
     'Nothing kept: before its change: 19 of 20 right; no change was tried. Then it was cut off: improve quality never recorded an end.')
   assert.equal(stoppedEarly(lost), true)
+  // A run its last fill counted as running is still running only until its stored deadline: past it, the step reads
+  // lost (steps.malloy) and the run says so, with no other write.
+  const cut = { kinds: kinds(['improve_quality', 'lost']), steps_running: 1, running_until: '2026-01-01T02:00:00Z', candidates: [] }
+  assert.equal(runOutcome(cut), 'Stopped early: it was cut off before it recorded anything.')
+  assert.equal(runOutcome({ ...cut, kinds: kinds(['improve_quality', 'running']), running_until: '2999-01-01T00:00:00Z' }), 'Still running: nothing is recorded yet.')
   assert.equal(runOutcome({ kinds: kinds(['measure_quality', 'stopped', 'the logs could not be read']), candidates: [] }), 'Stopped early: the logs could not be read.')
   // A quick measurement (one try, so its check is unverified) is no number over time. Live FeederWatch run: the page
   // said "Measure quality. ." with nothing between.
@@ -496,10 +501,10 @@ test('a candidate status never reads Rejected, Void or Refused', async () => {
   assert.match(block, /\*\*decide_rules\.OUTCOME_WORDS/)
   const outcomes = read('../../../scripts/boxes/decide_rules.py').match(/^OUTCOME_WORDS = (\{.*\})$/m)?.[1]
   assert.equal(outcomes, '{"kept": "kept", "dropped": "tried, not kept", "undecided": "undecided"}')
-  // The run timeline (runs.malloy): "Quality change 1 tried, not kept".
-  const timeline = read('../runs.malloy').match(/label is concat\(cn\.name \?\? 'A change', ' ',[\s\S]*?else event\)/)?.[0]
-  assert.ok(timeline, 'runs.malloy writes a candidate line into the run timeline')
-  for (const m of timeline.matchAll(/pick '([^']*)'/g)) assert.doesNotMatch(m[1], banned, `timeline: ${m[1]}`)
+  // The run timeline (words.js candidateEventLabel): "Quality change 1 tried, not kept".
+  const timeline = read('words.js').match(/^function candidateEventLabel\(e\) \{[\s\S]*?^\}$/m)?.[0]
+  assert.ok(timeline, 'words.js writes a candidate line into the run timeline')
+  for (const m of timeline.replace(/\/\/.*$/gm, '').matchAll(/'([^']*)'|`([^`]*)`/g)) assert.doesNotMatch(m[1] ?? m[2], banned, `timeline: ${m[1] ?? m[2]}`)
   // The app's own words: a word shown, capitalised, as a status or the start of a sentence.
   for (const file of ['app.js', 'words.js', 'guide.js']) {
     const shown = [...read(file).replace(/\/\/.*$/gm, '').matchAll(/'([^'\n]*)'|`([^`]*)`/g)].map((m) => m[1] ?? m[2])
@@ -1283,7 +1288,7 @@ test('a measurement is titled from its label, and its answers add up', async () 
   assert.equal(addsUpLine(v), '81 right + 1 left for a person + 6 wrong = 88')
   // A part with none is left out; right is always said.
   assert.equal(addsUpLine(verdictParts([{ outcome: 'wrong' }, { outcome: 'no verdict' }])), '0 right + 1 wrong + 1 with no verdict = 2')
-  // An old near match converts to wrong (convert_record.py); one the record still calls a near match has no part of its own.
+  // An old near match converts to wrong (an older loop's converter); one the record still calls a near match has no part of its own.
   const h = verdictParts([{ outcome: 'right' }, { outcome: 'left for a person', verdict: 'needs_human' }, { outcome: 'wrong', verdict: 'no_match' }])
   assert.equal(addsUpLine(h), '1 right + 1 left for a person + 1 wrong = 3')
   // Votes that agreed but were not sure are not a disagreement.
@@ -2684,4 +2689,44 @@ test('a question page offers each search check that holds a trace, named by how 
   assert.equal(traceCheckName({ search_mode: 'lexical+model-in-part' }), 'Lexical, the server’s model picked the fields of some answers and not of others'.replace('’', "'"))
   assert.equal(traceCheckName({ search_mode: null, picking: 'judged' }), 'Fields picked by the server’s model'.replace('’', "'"))
   assert.deepEqual(traceChecks([]), [])
+})
+
+test("a change's status, reason, kind and stop are said from its stored codes, in rules.json's words", async () => {
+  const { candidateWords } = await import('./words.js')
+  const dropped = candidateWords({ status: 'dropped', reason: 'score_rises', kind: 'quality', undecided: false })
+  assert.equal(dropped.status_words, RULES_FILE.status_words.dropped)
+  assert.equal(dropped.reason_words, RULES_FILE.reasons.score_rises.words)
+  assert.equal(dropped.status_label, `${RULES_FILE.status_words.dropped}: ${RULES_FILE.reasons.score_rises.words}`)
+  assert.equal(dropped.kind_label, 'Improve quality')
+  assert.equal(dropped.stop_reason_label, null)
+  assert.equal(candidateWords({ status: 'kept', kind: 'latency', confirm_run_id: 'r1', undecided: false }).status_label, RULES_FILE.kept_replayed)
+  assert.equal(candidateWords({ status: 'kept', kind: 'latency', undecided: false }).status_label, RULES_FILE.status_words.kept)
+  const stopped = candidateWords({ status: 'open', kind: 'quality', undecided: true, stop_reason: 'check_invalid' })
+  assert.equal(stopped.status_label, 'stopped before it was decided')
+  assert.equal(stopped.stop_reason_label, RULES_FILE.stop_reasons.check_invalid)
+  assert.equal(candidateWords({ status: 'open', kind: 'quality', undecided: true, stop_reason: 'exit 2' }).stop_reason_label, 'its command failed (exit 2)')
+  assert.equal(candidateWords({ status: 'open', kind: 'quality', undecided: true, stop_reason: 'new_code' }).stop_reason_label, 'new code')
+})
+
+test("a step, a run's kinds, its title, a measurement's selection and a timeline row are said from their codes", async () => {
+  const { kindStatusWords, runTitle, selectionWords, timelineWords } = await import('./words.js')
+  assert.deepEqual(kindStatusWords({ kind: 'improve_quality', status: 'lost', reason: 'budget_reached' }),
+    { kind_label: 'Improve quality', status_label: RULES_FILE.status_words.lost, reason_label: RULES_FILE.stop_reasons.budget_reached })
+  assert.equal(kindStatusWords({ kind: 'report', status: 'stopped', reason: 'exit 3' }).reason_label, 'its command failed (exit 3)')
+  assert.equal(runTitle('improve-quality,measure-latency'), 'Improve quality, then measure latency')
+  assert.equal(runTitle(null), 'Run')
+  assert.deepEqual(selectionWords({ selection: 'all', selection_reason: 'few_targets' }),
+    { selection_label: RULES_FILE.selections.all, selection_reason_label: RULES_FILE.fallbacks.few_targets })
+  // A workflow step with no label says its task; a voided step says why it was voided.
+  assert.deepEqual(timelineWords({ what: 'stage', label: null, task: 'review-set', status: 'stopped', reason_code: 'needs_person' }),
+    { label: 'Review the set', status_label: 'stopped', reason: RULES_FILE.stop_reasons.needs_person })
+  assert.equal(timelineWords({ what: 'step', label: 'x', status: 'voided', void_why: null }).reason, 'no reason was given')
+  assert.equal(timelineWords({ what: 'check', status: 'INVALID', detail: '3 and 4 of 9 right', failed_test: 'unscored,quick' }).detail,
+    `3 and 4 of 9 right; not a valid number: ${RULES_FILE.check_tests.unscored}; ${RULES_FILE.check_tests.quick}`)
+  const over = timelineWords({ what: 'candidate', status: 'kept', name: 'Quality change 1', overturned: true, next_hhmm: '16:23', next_reason: 'lost_at_confirm' })
+  assert.equal(over.label, `Quality change 1 kept at first; set aside at 16:23 when a later check said ${RULES_FILE.reasons.lost_at_confirm.words}`)
+  assert.equal(over.status_label, 'kept at first, then set aside')
+  const set = timelineWords({ what: 'candidate', status: 'dropped', name: null, prev_outcome: 'kept', reason_code: 'score_rises' })
+  assert.equal(set.label, `A change set aside, not kept: ${RULES_FILE.reasons.score_rises.words}`)
+  assert.equal(timelineWords({ what: 'candidate', status: 'kept', name: 'Latency change 1', candidate_kind: 'latency' }).label, 'Latency change 1 kept, built and checked by a replay')
 })

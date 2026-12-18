@@ -26,10 +26,12 @@ stdlib only), so any script, in any of the eval skills, can import it.
 """
 from __future__ import annotations
 
+import datetime
 import json
 import math
 from typing import Any, Iterable
 
+from boxes import collect_rules  # Collect's: the groups whose goldens are held out
 from boxes import golden_rules  # Golden's: whether a golden can be scored, the one number comparison
 from boxes import measure_rules  # Measure's: the figure an answer leads with, and what a result holds
 
@@ -733,7 +735,7 @@ SEARCH_SENTENCE_UNDECIDED = " {undecided} could not be judged."
 # Said only when some question was found so (`found_on`): the field was on the own card of a joined source.
 SEARCH_SENTENCE_BY_JOIN = (" For {by_join} of the {first_search}, a field was on the card of a source the route "
                            "joins, and the route's own source listed the join.")
-# Said beside the sentence of a check convert_record.py made from one stored before this measure.
+# Said beside the sentence of a check an older loop's converter made from one stored before this measure.
 SEARCH_CONVERTED = ("converted from an older record: one merged request a question, so it cannot show a second "
                     "search or a listing")
 SEARCH_SENTENCE_RANKED = " Searches were ranked by: {ranked}{picked}."
@@ -998,6 +1000,11 @@ def search_outcome(calls: Iterable[dict[str, Any]], routes: dict[str, Any] | Non
     return {**base, **got}
 
 
+# The version of the rule below (a question's search outcome over its tries), to be stored beside each fact
+# it makes.
+SEARCH_OUTCOME_VERSION = 1
+
+
 def question_search_outcome(outcomes: Iterable[str]) -> str:
     """A question's status over its tries: the worst search outcome of any try,
     so a question has a search outcome when every try did at least that well. Not
@@ -1019,6 +1026,11 @@ def search_outcome_score(outcomes: Iterable[str]) -> float | None:
     return sum(on) / len(on) if on else None
 
 
+# The version of the rule below (the counts of the one sentence search is said in), to be stored beside each
+# fact it makes.
+SEARCH_COUNTS_VERSION = 1
+
+
 def search_counts(readings: Iterable[dict[str, Any]]) -> dict[str, Any]:
     """The headline's numbers over one reading per question (`search_outcome`,
     or a stored row with `search_outcome`, `rank` and `ranked_by`): how many questions
@@ -1032,7 +1044,7 @@ def search_counts(readings: Iterable[dict[str, Any]]) -> dict[str, Any]:
     return {**n, "of": sum(n[k] for k in SEARCH_OUTCOMES),
             # Of the `never`: the tries a description that came back named the missing field to.
             "named": sum(1 for r in rows if r.get("search_outcome") == "never" and (r.get("named") or r.get("named_in_docs"))),
-            # A stored try convert_record.py made from a check stored before this measure (SEARCH_CONVERTED).
+            # A stored try an older loop's converter made from a check stored before this measure (SEARCH_CONVERTED).
             "converted": any(r.get("converted") in (True, "true") for r in rows),
             "rank1": sum(1 for r in rows if r.get("search_outcome") == "first_search" and r.get("rank") == 1),
             # Of the `first_search`: those with a field on the own card of a source the route joins (`by_join`).
@@ -1156,6 +1168,10 @@ def search_group(recall: float | None, answer_outcome: str | None) -> str:
     return ("found_" if recall >= 1.0 else "missed_") + SEARCH_GROUP_ANSWER[answer_outcome]
 
 
+# The version of the rule below (an answer's search group), to be stored beside each fact it makes.
+SEARCH_GROUP_VERSION = 1
+
+
 def answer_search_group(retrieval: str | None, outcome: str | None) -> str:
     """`search_group` from what the record stores of an answer: its retrieval
     state (`complete`: every need delivered, `short`: one missed, anything
@@ -1244,3 +1260,150 @@ def canon_coarse(v: Any) -> Any:
     if isinstance(v, list):
         return [canon_coarse(x) for x in v]
     return v
+
+
+# ---- An answer run's passed and scored, by split ----
+SPLIT_COUNTS_VERSION = 1
+
+
+def split_counts(rows: list[dict]) -> dict[str, dict[str, int]]:
+    """passed and scored per split, and `all` for the whole set. Scored is
+    the pass rate's denominator (score_rules.pass_rate): passed plus failed,
+    over the answers that count, so "judges not sure" and an
+    answer whose golden the judge says is wrong are in neither. `passed` on a
+    row is already None for those. A case with no split is counted under
+    `none`."""
+    out: dict[str, dict[str, int]] = {}
+    for r in rows:
+        for k in ("all", r.get("split") or "none"):
+            c = out.setdefault(k, {"passed": 0, "scored": 0})
+            c["scored"] += r.get("passed") is not None
+            c["passed"] += r.get("passed") is True
+    return out
+
+
+# ---- An answer after a person's override ----
+OUTCOME_NOW_VERSION = 1
+OVERRIDE_SCORER = "person"
+
+
+def outcome_now(answer: dict[str, Any], override: dict[str, Any] | None = None) -> dict[str, Any]:
+    """One stored answer as every count reads it. A person's override
+    (record.py's `answer_override` row: its `outcome`, `search_group`,
+    `reviewer` and `reason`) replaces the judges' outcome and search group,
+    and its scorer reads OVERRIDE_SCORER; the judges' own outcome stays
+    beside it as `judge_outcome`. With no override the answer is as stored,
+    and an answer whose golden does not count (`counts` False) has not passed
+    or failed."""
+    said = (override or {}).get("outcome") or None
+    outcome = said or answer.get("outcome")
+    passed = (said == "pass") if said else None if answer.get("counts") is False else \
+        {"pass": True, "fail": False}.get(answer.get("outcome"))
+    return {"outcome": outcome, "passed": passed, "scorer": OVERRIDE_SCORER if said else answer.get("scorer"),
+            "search_group": ((override or {}).get("search_group") if said else None) or answer.get("search_group"),
+            "judge_outcome": answer.get("outcome"),
+            "overridden_by": (override or {}).get("reviewer") if said else None,
+            "override_reason": (override or {}).get("reason") if said else None}
+
+
+# ---- The search split of one try ----
+SEARCH_SPLIT_VERSION = 1
+SEARCH_SPLIT_GROUPS = ("found_right", "found_wrong", "found_neither", "missed_right", "missed_wrong",
+                       "missed_neither")
+NOTHING_TO_FIND = "nothing_to_find"
+
+
+def search_split(answers: Iterable[dict[str, Any]]) -> dict[str, int]:
+    """One try's answers counted by search group (`search_group`, stored on
+    the verdict): each of the six groups; `checked` (the six) and `found` (the
+    three found); `not_checkable` and `not_scored`; and, of the answers not
+    checkable because their golden needs nothing from search (`retrieval` is
+    NOTHING_TO_FIND), how many were right, wrong and neither. Each answer:
+    its `outcome` now (`outcome_now`), `search_group` and `retrieval`."""
+    rows = list(answers)
+    n = {g: sum(1 for a in rows if a.get("search_group") == g) for g in (*SEARCH_SPLIT_GROUPS, NOT_CHECKABLE, NOT_SCORED)}
+    nothing = [a for a in rows if a.get("search_group") == NOT_CHECKABLE and a.get("retrieval") == NOTHING_TO_FIND]
+    return {**n, "checked": sum(n[g] for g in SEARCH_SPLIT_GROUPS),
+            "found": sum(n[g] for g in SEARCH_SPLIT_GROUPS if g.startswith("found_")),
+            "nothing_right": sum(1 for a in nothing if a.get("outcome") == "pass"),
+            "nothing_wrong": sum(1 for a in nothing if a.get("outcome") == "fail"),
+            "nothing_neither": sum(1 for a in nothing if a.get("outcome") == "unsure"),
+            "answers": len(rows), "passed": sum(1 for a in rows if a.get("outcome") == "pass"),
+            "scored": sum(1 for a in rows if a.get("outcome") in ("pass", "fail")),
+            "unsure": sum(1 for a in rows if a.get("outcome") == "unsure")}
+
+
+# ---- The range a pass rate is consistent with ----
+WILSON_VERSION = 1
+# 95%, two sided. A caller that wants another level passes its own z (a prediction's 90% is 1.645).
+WILSON_Z = 1.959963984540054
+
+
+def wilson(passed: int, n: int, z: float = WILSON_Z) -> tuple[float, float] | None:
+    """The Wilson score interval for `passed` of `n`, as fractions: 95% unless
+    `z` says otherwise.
+
+    None when nothing was scored: there is no rate to put a range around.
+    Wilson, not the plain normal range, because a small split is often all
+    pass, where the normal range shrinks to a single point."""
+    if n <= 0:
+        return None
+    p, z2 = passed / n, z ** 2
+    centre = (p + z2 / (2 * n)) / (1 + z2 / n)
+    half = z * math.sqrt(p * (1 - p) / n + z2 / (4 * n * n)) / (1 + z2 / n)
+    # At 0 of n and n of n the bound is exactly 0 or 1; say so, not 0.9999999999999999.
+    low = 0.0 if passed == 0 else max(0.0, centre - half)
+    high = 1.0 if passed == n else min(1.0, centre + half)
+    return low, high
+
+
+# ---- Recently asked ----
+RECENTLY_ASKED_VERSION = 1
+RECENT_DAYS = 7
+
+
+def recently_asked(at: str, asks: Iterable[dict[str, Any]], results: dict[str, dict[str, Any]],
+                   samples: Iterable[dict[str, Any]]) -> dict[str, Any]:
+    """One check on the questions people asked in the RECENT_DAYS before it
+    (`at`, when the check was made).
+
+    `asks`: the target's stored `case_ask` rows (`qid`, `first_seen`,
+    `last_seen`, `asks`, `users`); one is in the window when it was last seen
+    in it and first seen by `at`. `results`: each question the check scored,
+    with its `split` and its `fails` (scored tries that did not pass): a
+    question passed when every try passed. `samples`: the target's
+    `log_sample` rows; the reads of the logs for questions that overlap the
+    window give `window_asks`.
+
+    The headline (`n`, `passed`, and its 95% range `low` to `high`) is over
+    collect_rules.HELD_OUT only, the questions no edit was chosen from. Beside it:
+    the same over every split (`all_`) and over test (`test_`), the asks the
+    headline's questions hold and their share of the window's, and
+    `users_rate`, a pass rate weighted by how many people asked each
+    question (a point estimate, no range)."""
+    end = measure_rules.instant(at)
+    start = end - datetime.timedelta(days=RECENT_DAYS)
+    asked: dict[str, dict[str, int]] = {}
+    for a in asks:
+        # An ask that stored no first or last time is in no window.
+        if (a.get("qid") and a.get("last_seen") and a.get("first_seen")
+                and measure_rules.instant(a["last_seen"]) >= start and measure_rules.instant(a["first_seen"]) <= end):
+            x = asked.setdefault(str(a["qid"]), {"asks": 0, "users": 0})
+            x["asks"] += int(a.get("asks") or 0)
+            x["users"] = max(x["users"], int(a.get("users") or 0))
+    rows = [{**asked[q], **r, "passed": not r.get("fails")} for q, r in results.items() if q in asked]
+    held = [r for r in rows if r.get("split") in collect_rules.HELD_OUT]
+    test = [r for r in rows if r.get("split") == "test"]
+    windows = [s for s in samples if s.get("log_kind") == "questions" and s.get("window_end") and s.get("window_start")
+               and measure_rules.instant(s["window_end"]) >= start and measure_rules.instant(s["window_start"]) <= end]
+    out: dict[str, Any] = {}
+    for name, part in (("", held), ("all_", rows), ("test_", test)):
+        n, passed = len(part), sum(1 for r in part if r["passed"])
+        low, high = wilson(passed, n) or (None, None)
+        out.update({f"{name}n": n, f"{name}passed": passed, f"{name}low": low, f"{name}high": high})
+    covered = sum(r["asks"] for r in held) if held else None
+    window_asks = sum(int(s.get("asks") or 0) for s in windows) if windows else None
+    users = sum(r["users"] for r in held)
+    return {**out, "asks_covered": covered, "window_asks": window_asks,
+            "share_of_window_asks": covered / window_asks if covered is not None and window_asks else None,
+            "users_rate": sum(r["users"] for r in held if r["passed"]) / users if users else None}
