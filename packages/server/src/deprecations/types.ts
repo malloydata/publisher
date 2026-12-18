@@ -27,9 +27,12 @@ export interface Slip {
    readonly approvedBy: string;
 }
 
-/** Who must change first before the old form can go. */
+/**
+ * Who must change first before the old form can go: a host, or Publisher
+ * itself when the removal needs work of its own that has not landed.
+ */
 export interface WaitsOn {
-   readonly party: "service" | "db-publisher";
+   readonly party: "service" | "db-publisher" | "publisher";
    /** What has to change over there, naming a file or a PR. */
    readonly note: string;
    readonly slips?: readonly Slip[];

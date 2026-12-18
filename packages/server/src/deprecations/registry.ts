@@ -405,10 +405,24 @@ export const DEPRECATIONS = [
       oldForm:
          "`manifestLocation` in the `publisher.json` of a package with no versions, read from the content and bound at every load",
       replacement:
-         "`PUT …/versions/{version}/manifest`, on a published version: a request to this server names the manifest. Removal waits on Publisher's install record, which keeps a location a request named apart from content: an unversioned `PATCH` writes `manifestLocation` into `publisher.json` and is kept until 1.0.0, so removing the content read first would stop binding what a request named. If the record has not landed by 0.28.0, edit `removeIn`",
+         "`PUT …/versions/{version}/manifest`, on a published version: a request to this server names the manifest",
       stage: "accepted",
       deprecatedIn: "0.27.0",
-      removeIn: "0.28.0",
+      removeIn: "0.29.0",
+      waitsOn: {
+         party: "publisher",
+         note: "the install record, which keeps a location a request named apart from content: an unversioned `PATCH` writes `manifestLocation` into `publisher.json` and is kept until 1.0.0, so removing the content read first would stop binding what a request named. The record holds only `location` today",
+         slips: [
+            {
+               from: "0.28.0",
+               to: "0.29.0",
+               date: "2026-12-18",
+               reason:
+                  "the install record does not yet hold a request-named `manifestLocation`",
+               approvedBy: "Kyle Nesbit",
+            },
+         ],
+      },
       uses: [],
       uncountedBecause:
          "read as a stored value (a PATCH writes it there too), so a load cannot tell content from a request",

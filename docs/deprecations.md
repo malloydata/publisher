@@ -42,7 +42,8 @@ minor removes does not turn `main` red before that release is cut. To change an 
 
 | Removed in | Entries |
 |---|---|
-| 0.28.0 | [`persist-origin`](#persist-origin), [`persist-directive`](#persist-directive), [`freshness-check-warnings`](#freshness-check-warnings), [`content-manifest-location`](#content-manifest-location) |
+| 0.28.0 | [`persist-origin`](#persist-origin), [`persist-directive`](#persist-directive), [`freshness-check-warnings`](#freshness-check-warnings) |
+| 0.29.0 | [`content-manifest-location`](#content-manifest-location) |
 | 1.0.0 | [`filter-annotation`](#filter-annotation), [`package-patch`](#package-patch), [`combined-package-name`](#combined-package-name), [`setting-aliases`](#setting-aliases), [`retired-settings`](#retired-settings), [`explores-keys`](#explores-keys), [`malloynb`](#malloynb), [`agents-and-skills-dir`](#agents-and-skills-dir), [`agent-hidden-and-filters-annotations`](#agent-hidden-and-filters-annotations), [`old-report-forms`](#old-report-forms), [`fail-tombstones`](#fail-tombstones), [`frozen-config-and-environments-block`](#frozen-config-and-environments-block), [`preaggregate-annotation`](#preaggregate-annotation), [`permanent-guards`](#permanent-guards) |
 | v0-retirement | [`projects-routes`](#projects-routes) |
 
@@ -50,9 +51,9 @@ minor removes does not turn `main` red before that release is cut. To change an 
 
 | Status | Entries | Meaning |
 |---|---|---|
-| due | 2 | due: removed in the release named |
+| due | 1 | due: removed in the release named |
 | waits-on-service | 1 | waits on a host: removed in the release named once the host has moved, or slipped |
-| slipped | 1 | slipped: moved to a later release by a dated slip |
+| slipped | 2 | slipped: moved to a later release by a dated slip |
 | kept | 13 | kept until 1.0.0 or the v0 retirement |
 | guard | 2 | a guard: refused permanently, never removed |
 
@@ -60,10 +61,10 @@ minor removes does not turn `main` red before that release is cut. To change an 
 
 | Entry | Old form | Replacement | Kind | Today | Deprecated in | Removed in | Waits on | Counted |
 |---|---|---|---|---|---|---|---|---|
-| <a id="content-manifest-location"></a>`content-manifest-location` | `manifestLocation` in the `publisher.json` of a package with no versions, read from the content and bound at every load | `PUT …/versions/{version}/manifest`, on a published version: a request to this server names the manifest. Removal waits on Publisher's install record, which keeps a location a request named apart from content: an unversioned `PATCH` writes `manifestLocation` into `publisher.json` and is kept until 1.0.0, so removing the content read first would stop binding what a request named. If the record has not landed by 0.28.0, edit `removeIn` ([security-posture.md](security-posture.md)) | deprecation | accepted | 0.27.0 | 0.28.0 | none | not counted: read as a stored value (a PATCH writes it there too), so a load cannot tell content from a request |
 | <a id="freshness-check-warnings"></a>`freshness-check-warnings` | the freshness checks that warn for one release (`freshness-max-below-window` and the other `freshness-*` checks of plan/freshness_checks.ts and package_manifest.ts) | a load failure, from 0.28.0, when freshness is enforced ([freshness.md](freshness.md)) | deprecation | warns | 0.26.0 | 0.28.0 | none | not counted: each is a coded package warning, which names its source on the package's `warnings` |
 | <a id="persist-directive"></a>`persist-directive` | a positive `#@ persist` an author writes: on a source, a view or a named query | `#(materialize)` (`#@ -persist` stays valid) ([materialization-migration.md](materialization-migration.md)) | deprecation | warns | 0.27.0 | 0.28.0 | service: customer packages, and the app's detectors (docAnnotations.ts, sourceMaterializationState.ts) | `persist_directive`: each `deprecated-persist` or `deprecated-persist-keys` package warning, per package load accepted for serving, logs `deprecated-persist` |
 | <a id="persist-origin"></a>`persist-origin` | `origin`/`kind` `persist` on plans, entries and bindings | `materialize` ([materialization.md](materialization.md)) | deprecation | accepted | 0.27.0 | 0.28.0 | service: the app's `"persist"` kind checks (17 files, RerunScopeDialog.tsx among them). slipped 0.27.0 → 0.28.0 on 2026-12-17 (deprecated with the register in 0.27.0; removal follows the #@ persist refusal in 0.28.0 (Kyle approved option A on 2026-12-17; the plan had targeted removal in 0.27.0); Kyle Nesbit) | not counted: a value the server writes: it cannot see whether a client reads it |
+| <a id="content-manifest-location"></a>`content-manifest-location` | `manifestLocation` in the `publisher.json` of a package with no versions, read from the content and bound at every load | `PUT …/versions/{version}/manifest`, on a published version: a request to this server names the manifest ([security-posture.md](security-posture.md)) | deprecation | accepted | 0.27.0 | 0.29.0 | publisher: the install record, which keeps a location a request named apart from content: an unversioned `PATCH` writes `manifestLocation` into `publisher.json` and is kept until 1.0.0, so removing the content read first would stop binding what a request named. The record holds only `location` today. slipped 0.28.0 → 0.29.0 on 2026-12-18 (the install record does not yet hold a request-named `manifestLocation`; Kyle Nesbit) | not counted: read as a stored value (a PATCH writes it there too), so a load cannot tell content from a request |
 | <a id="agent-hidden-and-filters-annotations"></a>`agent-hidden-and-filters-annotations` | `#(agent-hidden)` and `##(filters)` | `index.malloy` curation; `given:` ([annotation-reference.md](annotation-reference.md)) | tombstone | ignored | 0.23.0 | 1.0.0 | none | not counted: a package warning names each use on the package's `warnings` |
 | <a id="agents-and-skills-dir"></a>`agents-and-skills-dir` | the `agents` key, and a root `skills/` no declared skill set reads | `workflows`, and `skillSets.default` ([packages.md](packages.md)) | tombstone | ignored | 0.18.9 | 1.0.0 | none | `agents`: each package load that declares it; `skills_dir`: each package load with such a directory |
 | <a id="combined-package-name"></a>`combined-package-name` | a version named in the package name, `<pkg>___<version>` | `versionId` ([package-versions.md](package-versions.md)) | deprecation | accepted | 0.11.2 | 1.0.0 | service: orchestrators that predate versions (#2142 item 5) | `legacy_package_name`: each request whose package name is read as a package and version (legacy_package_name.ts) |
