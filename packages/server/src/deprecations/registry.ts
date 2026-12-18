@@ -145,33 +145,6 @@ export const DEPRECATIONS = [
       docs: "docs/freshness.md",
    },
    {
-      id: "build-instruction-destination",
-      kind: "deprecation",
-      surface: "api-field",
-      oldForm:
-         "`BuildInstruction.destination` on a managed connection's stored table, ignored",
-      replacement: "omit it",
-      stage: "warns",
-      deprecatedIn: "0.26.0",
-      removeIn: "0.28.0",
-      waitsOn: {
-         party: SERVICE,
-         note: "the counter is the evidence; no send was found in CreateRequests.java",
-         slips: [SLIP_TO_0_28],
-      },
-      uses: [
-         {
-            feature: "build_instruction_destination",
-            countedAt: "each such build instruction, at the run's create",
-            warning: {
-               code: "deprecated-build-instruction-destination",
-               text: "A build instruction names a destination for a stored table of a managed connection, which is ignored: the table is built in the connection. Deprecated in 0.26.0, refusal (400) planned for 0.27.0: omit destination for a stored table",
-            },
-         },
-      ],
-      docs: "docs/materialization.md",
-   },
-   {
       id: "entry-freshness-fields",
       kind: "deprecation",
       surface: "api-field",

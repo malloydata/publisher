@@ -1030,8 +1030,6 @@ const RUN_CHECK = "an incremental build's check, found by a run";
 const BOUND = "a warning on what is bound, found by a build or a bind";
 const PLAN_WARNING =
    "a planner's package warning, listed beside the findings, not one of them";
-const HOST_INPUT_DEPRECATION =
-   "a deprecated host input's log and run-metadata code, not a package warning";
 const FRESHNESS_CHECK =
    "a freshness check's package warning (plan/freshness_checks.ts), about how settings fit together";
 
@@ -1043,10 +1041,6 @@ const FRESHNESS_CHECK =
 const OTHER_WARNING_CODES: Readonly<Record<string, string>> = {
    "incremental-shared-address": SET_ASIDE,
    "deprecated-malloynb-notebook": DEPRECATION,
-   // A deprecated host input (0.26.0, refusal planned for 0.27.0): logged
-   // once per lineage and counted in publisher_deprecated_usage_total, and
-   // a build instruction's also on the run's metadata.deprecations.
-   "deprecated-build-instruction-destination": HOST_INPUT_DEPRECATION,
    "materialization-unreachable": SERVE_VERDICT,
    "materialization-connection-cannot-hold-table": SERVE_VERDICT,
    "materialization-contract-missing": SERVE_VERDICT,

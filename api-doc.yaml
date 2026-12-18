@@ -15177,12 +15177,7 @@ components:
             the cancel raced, which `error` reports only as "Cancelled".
             `keptTables` (array) is set on an auto-run that lists the tables
             a rename or move left and Publisher keeps rather than drops (see
-            the `table-kept` warning). `deprecations` (array) is set on a run
-            whose instructions used a deprecated input it still honours, one
-            `{code, sourceEntityId, message}` per use: `code`
-            `deprecated-build-instruction-destination` (a destination on a
-            managed connection's stored table, ignored). Refusing it is
-            planned for 0.27.0.
+            the `table-kept` warning).
           additionalProperties: true
           properties:
             keptTables:

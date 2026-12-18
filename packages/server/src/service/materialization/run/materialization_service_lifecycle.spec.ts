@@ -35,7 +35,6 @@ import { logger } from "../../../logger";
 import { reportSourceBuilt } from "./run_telemetry";
 import { resetMaterializationTelemetryForTesting } from "../../../materialization_metrics";
 import { startMetricsHarness } from "../../../test_helpers/metrics_harness";
-import { resetDeprecatedUsageMetricsForTest } from "../../../deprecated_usage_metrics";
 
 /**
  * The run lifecycle of MaterializationService: create (auto-run and
@@ -448,7 +447,7 @@ describe("MaterializationService", () => {
          expect(ctx.repository.createMaterialization.called).toBe(false);
       });
 
-      it("builds a managed connection's stored table in the connection, warning once per lineage and recording the ignored destination", async () => {
+      it("refuses (400) a destination on a managed connection's stored table, which builds only in the connection", async () => {
          setPackage(ctx.environmentStore, {
             getBuildPlan: () => makeBuildPlan(),
          });
@@ -464,49 +463,14 @@ describe("MaterializationService", () => {
             }),
          });
          ctx.repository.getActiveMaterialization.resolves(null);
-         ctx.repository.createMaterialization.resolves(
-            makeMaterialization({ status: "PENDING" }),
+         await expect(
+            ctx.service.createMaterialization("my-env", "pkg", {
+               buildInstructions: [makeInstruction({ destination: "lake" })],
+            }),
+         ).rejects.toThrow(
+            "BuildInstruction.destination is retired for a stored table",
          );
-         const runBuild = sinon.stub().resolves();
-         const service = serviceWith(ctx, { runBuild });
-         resetDeprecatedUsageMetricsForTest();
-         const warn = sinon.spy(logger, "warn");
-         try {
-            const instruction = makeInstruction({ destination: "lake" });
-            for (let i = 0; i < 2; i++) {
-               await service.createMaterialization("my-env", "pkg", {
-                  buildInstructions: [instruction],
-               });
-            }
-            // Built as before, with no destination.
-            expect(
-               (runBuild.firstCall.args[3] as RunBuildOptions)
-                  .buildInstructions?.[0],
-            ).not.toHaveProperty("destination");
-            const code = "deprecated-build-instruction-destination";
-            const warned = warn
-               .getCalls()
-               .filter(
-                  (c) =>
-                     ((c.args as unknown[])[1] as { code?: string } | undefined)
-                        ?.code === code,
-               );
-            expect(warned).toHaveLength(1);
-            expect(String((warned[0].args as unknown[])[0])).toContain(
-               "Deprecated in 0.26.0, refusal (400) planned for 0.27.0: omit destination for a stored table",
-            );
-            for (const call of [0, 1]) {
-               const metadata = ctx.repository.createMaterialization.getCall(
-                  call,
-               ).args[3] as { deprecations?: { code: string }[] };
-               expect(metadata.deprecations?.map((d) => d.code)).toEqual([
-                  code,
-               ]);
-            }
-         } finally {
-            warn.restore();
-            resetDeprecatedUsageMetricsForTest();
-         }
+         expect(ctx.repository.createMaterialization.called).toBe(false);
       });
 
       it("rejects SNAPSHOT realization", async () => {
