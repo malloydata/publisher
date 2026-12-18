@@ -329,7 +329,12 @@ export class MaterializationScheduler {
       /** Whether it is its package's newest active version. */
       newest: boolean,
    ): Promise<string | null> {
-      if (version.manifestPath || version.hostOwned) return null;
+      if (
+         version.manifestPath ||
+         (env.isVersionHostOwned?.(version) ?? version.hostOwned)
+      ) {
+         return null;
+      }
       const loaded = env.peekVersion(version.packageName, version.versionId);
       if (loaded) {
          const cron = this.schedulableCron(loaded);

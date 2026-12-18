@@ -126,8 +126,23 @@ export interface VersionHost<P> {
    bindVersionManifest(
       loaded: P,
       manifestPath: string | null,
-      options?: { refuseOnFailure?: boolean; withoutFetch?: boolean },
+      options?: {
+         refuseOnFailure?: boolean;
+         withoutFetch?: boolean;
+         /**
+          * Adopt the version for its host strictly once the manifest binds:
+          * a store that cannot record it fails the bind, which is undone.
+          */
+         strictOwner?: boolean;
+      },
    ): Promise<void>;
+   /**
+    * Record, strictly, that a host owns the version `loaded` is a copy of,
+    * when it does not say so yet (a load's bind marks it leniently).
+    */
+   adoptBoundVersion?(loaded: P): Promise<void>;
+   /** Whether `error` is the store refusing such a record. */
+   isHostMarkFailure?(error: unknown): boolean;
    /** The downloader for a location, writing into a staging folder. */
    downloaderFor(
       packageName: string,
@@ -135,6 +150,14 @@ export interface VersionHost<P> {
    ): (stagingPath: string) => Promise<PackageFetched | void>;
    /** Refuse new work under memory pressure (503). */
    admit(packageName: string, reason: string): void;
+   /**
+    * Run one whole publish as a package write of the environment: refused
+    * with 404 once the environment's delete has started, which waits for it
+    * otherwise (Environment.withPackageWrite).
+    */
+   withPackageWrite?<T>(fn: () => Promise<T>): Promise<T>;
+   /** 404 once the environment's delete has started; checked under a lock. */
+   assertAcceptingPackageWrites?(): void;
    /**
     * Run `fn`, one whole publish, with the package reported as loading: from
     * the download until it settles or rolls back, as an install is. A read
@@ -253,6 +276,13 @@ export interface VersionHost<P> {
    hostMarked?(loaded: P): boolean;
    /** A version became served; `isLatest` says whether it is `latest`. */
    onVersionLoaded?(packageName: string, loaded: P, isLatest: boolean): void;
+   /**
+    * `latest` moved to `versionId` (composite 7, any move): stop the
+    * package's builds of the shared tables for every other version
+    * (SD-F9(ii)). Called holding the lock the move holds; a signal only,
+    * it never waits for a run to settle, and never throws.
+    */
+   latestMoved?(packageName: string, versionId: string): Promise<void>;
    /**
     * A copy of a version was cached, the moment it was: what failed for the
     * version before that copy loaded is over.
@@ -954,8 +984,10 @@ export class VersionService<P = unknown> {
          host.trackPublish
             ? host.trackPublish(packageName, publish)
             : publish();
-      // One deadline from the fetch to the commit (package_load_deadline.ts).
-      return withPackageLoadDeadline(packageName, tracked);
+      // One deadline from the fetch to the commit (package_load_deadline.ts),
+      // admitted as a package write (withPackageWrite).
+      const timed = () => withPackageLoadDeadline(packageName, tracked);
+      return host.withPackageWrite ? host.withPackageWrite(timed) : timed();
    }
 
    /**
@@ -1088,6 +1120,9 @@ export class VersionService<P = unknown> {
       const { packageName, versionId, dirName } = staged;
       return this.withVersionWrite(packageName, versionId, async () => {
          const host = this.requireHost();
+         // Under the version's lock: an environment delete that began while
+         // this waited refuses it.
+         host.assertAcceptingPackageWrites?.();
          const store = this.requireStore();
          const existing = await this.registry.getVersion(
             this.environmentId,
@@ -1323,6 +1358,7 @@ export class VersionService<P = unknown> {
          if (committed.promoted) {
             this.latestSeen.set(packageName, versionId);
             this.noteLatestWritten(packageName, versionId);
+            await host.latestMoved?.(packageName, versionId);
          }
          if (held) {
             await store.dropLegacy(held);
@@ -1515,7 +1551,15 @@ export class VersionService<P = unknown> {
                      );
                      const resident = this.cache.peek(packageName, versionId);
                      if (resident !== undefined) {
-                        await host.bindVersionManifest(resident, newManifest);
+                        await this.adoptingOrUndone(
+                           packageName,
+                           existing,
+                           undefined,
+                           () =>
+                              host.bindVersionManifest(resident, newManifest, {
+                                 strictOwner: true,
+                              }),
+                        );
                         boundResident = resident;
                      }
                   }
@@ -1551,7 +1595,24 @@ export class VersionService<P = unknown> {
                      (host.boundManifestOf(loaded) !== newManifest ||
                         options.manifestPreread)
                   ) {
-                     await host.bindVersionManifest(loaded, newManifest);
+                     await this.adoptingOrUndone(
+                        packageName,
+                        existing,
+                        undefined,
+                        () =>
+                           host.bindVersionManifest(loaded, newManifest, {
+                              strictOwner: true,
+                           }),
+                     );
+                  } else if (newManifest && host.adoptBoundVersion) {
+                     // Bound as it loaded, which marks leniently: the host's
+                     // placement adopts it strictly, as a bind it names does.
+                     await this.adoptingOrUndone(
+                        packageName,
+                        existing,
+                        loaded,
+                        () => host.adoptBoundVersion!(loaded),
+                     );
                   }
                   // The placement's binding record, on the copy it serves.
                   if (options.bindingRecord) {
@@ -1603,6 +1664,7 @@ export class VersionService<P = unknown> {
             if (moved) {
                this.latestSeen.set(packageName, versionId);
                this.noteLatestWritten(packageName, versionId);
+               await host.latestMoved?.(packageName, versionId);
                host.onVersionLoaded?.(packageName, loaded, true);
             }
          }
@@ -1626,6 +1688,52 @@ export class VersionService<P = unknown> {
             this.cache.peek(packageName, versionId) === loaded
          ) {
             this.cache.evict(packageName, versionId);
+         }
+         throw error;
+      }
+   }
+
+   /**
+    * `fn`, a re-publish's bind of the manifest it names or its adopt of the
+    * version for the host. When the store cannot record that the host owns
+    * the version, nothing of the manifest stands: the row names the manifest
+    * it named before (a bind already put its copy back), and a copy that
+    * loaded bound to the new one leaves the cache, so the next load reads
+    * the row restored.
+    */
+   private async adoptingOrUndone(
+      packageName: string,
+      existing: Version,
+      loadedBound: P | undefined,
+      fn: () => Promise<void>,
+   ): Promise<void> {
+      try {
+         await fn();
+      } catch (error) {
+         if (this.requireHost().isHostMarkFailure?.(error)) {
+            await this.registry
+               .setVersionManifestPath(
+                  this.environmentId,
+                  packageName,
+                  existing.versionId,
+                  existing.manifestPath,
+               )
+               .catch((restoreError) =>
+                  logger.error(
+                     "Could not restore a version's manifest after its host mark failed",
+                     {
+                        packageName,
+                        versionId: existing.versionId,
+                        error: restoreError,
+                     },
+                  ),
+               );
+            if (
+               loadedBound !== undefined &&
+               this.cache.peek(packageName, existing.versionId) === loadedBound
+            ) {
+               this.cache.evict(packageName, existing.versionId);
+            }
          }
          throw error;
       }
@@ -3020,6 +3128,7 @@ export class VersionService<P = unknown> {
             this.latestSeen.set(packageName, versionId);
             this.noteLatestWritten(packageName, versionId);
             await this.notePackageScope(target);
+            await this.requireHost().latestMoved?.(packageName, versionId);
             // The copy that serves now: one a re-check swapped in while this
             // waited for the lock, not the one loaded before it; none when it
             // was unloaded meanwhile (its next load reports it).

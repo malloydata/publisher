@@ -103,18 +103,14 @@ export type VersionCleanupEvent =
     * re-check's cooldown.
     */
    | { type: "packageRetired" }
-   /**
-    * The package's input state reset (a package delete, forgetInputState):
-    * the verdicts kept, the query re-check's cooldown and backoff, and the
-    * timed re-check's carried attempt.
-    */
-   | { type: "inputsReset" }
    /** The host mark forgotten (forgetHostMark, forgetPackageHostMarks). */
    | { type: "hostMarkCleared" }
    /**
-    * The version's row was deleted (onVersionDeleted): its host mark, its
-    * binding record, the query re-check's cooldown and backoff and the
-    * timed re-check's carried attempt.
+    * The version was deleted, alone (onVersionDeleted) or with its package
+    * (deletePackage): everything it held goes, timers included: its owner,
+    * its binding record and verdicts, the query re-check's cooldown and
+    * backoff, the timed re-check and its carried attempt, its bind attempts
+    * and its transient retries.
     */
    | { type: "delete" }
    /**
@@ -332,21 +328,22 @@ export class VersionSlot<C extends object = object> {
             this.discardRecord();
             this.clearQueryRecheckAt();
             return;
-         case "inputsReset":
-            this.inputs.lastVerdicts = undefined;
-            this.inputs.queryRecheck = undefined;
-            this.inputs.refusedCarried = undefined;
-            return;
          case "hostMarkCleared":
             this.owner = STANDALONE;
             this.ownerUnrecorded = false;
             return;
          case "delete":
+            // Everything, timers included: nothing of the deleted version
+            // runs or is reported after it, and one published again under
+            // its id starts afresh.
             this.owner = STANDALONE;
             this.ownerUnrecorded = false;
             this.discardRecord();
             this.inputs.queryRecheck = undefined;
             this.inputs.refusedCarried = undefined;
+            this.forgetTimers();
+            this.bindAttempts.clear();
+            if (this.inputs.recheck) this.inputs.recheck.previous = undefined;
             return;
          case "closed":
             this.forgetTimers();
