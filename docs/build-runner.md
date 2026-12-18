@@ -118,18 +118,25 @@ Decision 4:
 ## 7. Database sessions
 
 From the [database-sessions design](database-sessions.md) (#2456, merged; the Postgres broker it
-describes is built, #2461):
+describes is built, #2461), as changed in 0.27.0: the connection is the unit of isolation, and
+nothing is kept per database.
 
-- **A runner has its own session broker.** A runner is its own Publisher process, so it has its
-  own broker, with the same caps as a serving Publisher and a small default per database: 3
-  sessions.
-- **The host budgets runners against the database.** Each runner may hold up to its cap, so the
-  host budgets `runner cap × concurrent runners per connection` against what the database allows.
-  Admitting runners per connection is the host's decision (Decision 8).
-- **A runner may run a whole run's plan with internal parallelism,** within its broker's cap.
-  Whether a runner runs one source or a whole plan stays open (Decision 6).
-- **A DuckDB attach to Postgres reserves 1 session.** A build whose DuckDB session attaches to a
-  Postgres origin reserves 1 session from the runner's broker for that attach.
+- **A runner has its own session broker, with per-connection pools.** A runner is its own Publisher
+  process, so it has its own broker and the same pools a serving Publisher has: for each
+  connection it uses, a `query` pool and a `build` pool (`sessions.queryPoolSize`,
+  `sessions.buildPoolSize`, or the connection's own `queryPoolSize` and `buildPoolSize`), and a
+  catalog connection whose `query` pool carries its catalog reads. The per-database runner cap once
+  planned (`sessions.runnerPerDatabase`, 3 per database) is retired before it was built.
+- **The host budgets runners per connection.** Admitting runners per connection is the host's
+  decision (Decision 8), and so is each runner's share: the host budgets
+  `(query + build + catalog query) × concurrent runners` for each connection, beside the serving
+  servers' own, against what the database allows. A database's total follows from connections ×
+  processes × pool sizes; Publisher makes no database-wide check.
+- **A runner may run a whole run's plan with internal parallelism,** within its connections'
+  pools. Whether a runner runs one source or a whole plan stays open (Decision 6).
+- **A DuckDB attach to Postgres reserves from the build pool.** A build whose DuckDB session
+  attaches to a Postgres origin reserves two slots of that connection's `build` pool, the attach's
+  session and its own statement's, so the default `build` pool of 2 holds one federated build.
 
 ## 8. Which builds move here
 

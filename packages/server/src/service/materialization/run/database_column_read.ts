@@ -41,7 +41,12 @@ import { dialectReadsCollations, spelledType } from "../domain/column_contract";
 import { diffColumns } from "../domain/column_diff";
 import { NATIVE_SCHEMA_ROW_LIMIT } from "./database_native_types";
 import { redactConnectionSecrets } from "./connection_redaction";
-import { inMetadataLane, withStatementDeadline } from "../../sessions/scope";
+import {
+   inMetadataLane,
+   WAIT_DEADLINE_GRACE_MS,
+   withSessionWaitDeadline,
+   withStatementDeadline,
+} from "../../sessions/scope";
 import { type TableCollations } from "../domain/collation";
 import {
    type CatalogBatch,
@@ -854,7 +859,12 @@ export class CatalogReadTimeout extends Error {
 function withTimeout<T>(read: () => Promise<T>, ms: number): Promise<T> {
    return withStatementDeadline(
       ms,
-      () => inMetadataLane("bind", read),
+      () =>
+         withSessionWaitDeadline(
+            ms,
+            () => inMetadataLane("bind", read),
+            WAIT_DEADLINE_GRACE_MS,
+         ),
       (waitingForSession) => new CatalogReadTimeout(ms, waitingForSession),
    );
 }

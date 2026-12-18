@@ -425,6 +425,35 @@ const CASES: Array<[string, () => unknown]> = [
       () => new ConnectionPoolExhaustedError("The connection pool is full."),
    ],
    [
+      "ConnectionPoolExhaustedError (a catalog read's pool)",
+      () =>
+         ConnectionPoolExhaustedError.forSessions({
+            connection: "pg",
+            lane: "metadata",
+            class: "query",
+            catalogConnection: true,
+            cap: 4,
+            inUse: 4,
+            waiting: 2,
+            waitedMs: 10_000,
+            cause: "cap",
+         }),
+   ],
+   [
+      "ConnectionPoolExhaustedError (a build's pool)",
+      () =>
+         ConnectionPoolExhaustedError.forSessions({
+            connection: "pg",
+            lane: "build",
+            class: "build",
+            cap: 2,
+            inUse: 2,
+            waiting: 1,
+            waitedMs: 10_000,
+            cause: "queue_full",
+         }),
+   ],
+   [
       "DuckDBInstanceUnrecoverableError",
       () => new DuckDBInstanceUnrecoverableError(),
    ],

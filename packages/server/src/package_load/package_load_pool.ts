@@ -136,7 +136,11 @@ import {
    type RetryPolicy,
 } from "../service/http_retry";
 import { sqlKey } from "@malloydata/malloy";
-import { inMetadataLane, withSessionScope } from "../service/sessions/scope";
+import {
+   inMetadataLane,
+   WAIT_DEADLINE_GRACE_MS,
+   withSessionScope,
+} from "../service/sessions/scope";
 import {
    loadDispatchHandle,
    loadPhaseSetter,
@@ -225,6 +229,8 @@ interface JobContext {
    unrecordedDigests?: Map<string, string>;
    jobId: string;
    pw: PoolWorker;
+   /** When the job is cut off, on `performance.now()`: its reads wait for a session until then. */
+   cutoffAt?: number;
    connections: LookupConnection<InfoConnection>;
    urlReader: PackageLoadUrlReader;
    /** Settles the job with its result message, checked by kind. */
@@ -931,6 +937,7 @@ export class PackageLoadPool {
          this.jobs.set(jobId, {
             jobId,
             pw,
+            cutoffAt: cutoff.at,
             signal,
             cancel,
             connections: qj.request.malloyConfig.connections,
@@ -975,6 +982,7 @@ export class PackageLoadPool {
       this.jobs.set(jobId, {
          jobId,
          pw,
+         cutoffAt: cutoff.at,
          signal,
          cancel,
          connections: qj.connections,
@@ -1389,8 +1397,24 @@ export class PackageLoadPool {
     * is cancelled with the load. Set even when the job has none, so a
     * signal of the context the worker was made in never applies.
     */
+   /**
+    * `fn` in its job's scope: its cancel signal, and its cutoff (the
+    * compile budget or the load's deadline, the earlier) as the time its
+    * catalog reads wait for a session, never sessions.waitMs.
+    */
    private inJobScope<T>(jobId: string, fn: () => Promise<T>): Promise<T> {
-      return withSessionScope({ signal: this.jobs.get(jobId)?.signal }, fn);
+      const job = this.jobs.get(jobId);
+      return withSessionScope(
+         {
+            signal: job?.signal,
+            // Past the cutoff by a grace, so the job's own timeout answers
+            // first rather than a race with the broker's wait.
+            ...(job?.cutoffAt !== undefined
+               ? { waitUntil: job.cutoffAt + WAIT_DEADLINE_GRACE_MS }
+               : {}),
+         },
+         fn,
+      );
    }
 
    private completeJob(
