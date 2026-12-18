@@ -8,7 +8,8 @@ import {
    MaterializationRepository,
 } from "./MaterializationRepository";
 import type { CatalogDriver } from "../catalog_driver";
-import { openSpecCatalog } from "../../test_helpers/spec_catalog";
+import { Client } from "pg";
+import { openSpecCatalog, SPEC_BACKEND } from "../../test_helpers/spec_catalog";
 
 // Capture the SQL + params of reads (all) and writes (run) without touching a
 // real DuckDB.
@@ -412,4 +413,97 @@ describe("MaterializationRepository edges (real DuckDB)", () => {
          DuplicateActiveMaterializationError,
       );
    });
+});
+
+describe("MaterializationRepository.updateFrom while latest (both backends)", () => {
+   const ENV_ID = "env-l";
+   const PKG = "pkg-l";
+   const dbs: { close: () => Promise<void> }[] = [];
+
+   afterEach(async () => {
+      while (dbs.length) await dbs.pop()!.close();
+   });
+
+   /** A package whose `latest` is `latest`, and a run of 1.0.0 at its commit. */
+   async function committing(latest: string | null) {
+      // On this run's backend (PUBLISHER_TEST_CATALOG): DuckDB, or Postgres.
+      const catalog = await openSpecCatalog();
+      dbs.push(catalog);
+      const db = catalog.db;
+      await db.run(
+         `INSERT INTO environments (id, name, path, created_at, updated_at)
+          VALUES (?, 'l-env', '/tmp/l-env', now(), now())`,
+         [ENV_ID],
+      );
+      await db.run(
+         `INSERT INTO packages (id, environment_id, name, manifest_path, latest_version, created_at, updated_at)
+          VALUES ('p-l', ?, ?, '/tmp/l-env/pkg', ?, now(), now())`,
+         [ENV_ID, PKG, latest],
+      );
+      const repo = new MaterializationRepository(db);
+      const run = await repo.create(ENV_ID, PKG, "MANIFEST_ROWS_READY", null, {
+         version: "1.0.0",
+      });
+      return { db, repo, run };
+   }
+
+   const commit = (repo: MaterializationRepository, id: string) =>
+      repo.updateFrom(
+         id,
+         { status: "MANIFEST_FILE_READY" },
+         ["MANIFEST_ROWS_READY"],
+         "1.0.0",
+      );
+
+   it("writes while the package's latest is the run's version, or unset", async () => {
+      for (const latest of ["1.0.0", null]) {
+         const { repo, run } = await committing(latest);
+         expect((await commit(repo, run.id))?.status).toBe(
+            "MANIFEST_FILE_READY",
+         );
+      }
+   });
+
+   it("writes nothing once latest has moved off the run's version", async () => {
+      const { repo, run } = await committing("2.0.0");
+      expect(await commit(repo, run.id)).toBeNull();
+      expect((await repo.getById(run.id))?.status).toBe("MANIFEST_ROWS_READY");
+   });
+
+   it.skipIf(SPEC_BACKEND !== "postgres")(
+      "on Postgres, waits for a move of latest not yet committed, and writes nothing once it commits",
+      async () => {
+         const { db, repo, run } = await committing("1.0.0");
+         const schema = (await db.get<{ schema: string }>(
+            "SELECT current_schema() AS schema",
+         ))!.schema;
+         const mover = new Client({
+            connectionString: process.env.PUBLISHER_TEST_POSTGRES_URL,
+         });
+         await mover.connect();
+         try {
+            await mover.query(`SET search_path TO "${schema}"`);
+            await mover.query("BEGIN");
+            await mover.query(
+               "UPDATE packages SET latest_version = '2.0.0' WHERE environment_id = $1 AND name = $2",
+               [ENV_ID, PKG],
+            );
+            let settled = false;
+            const writing = commit(repo, run.id).finally(() => {
+               settled = true;
+            });
+            await new Promise((resolve) => setTimeout(resolve, 300));
+            // Held by the move's row lock, not answered from the value
+            // before it.
+            expect(settled).toBe(false);
+            await mover.query("COMMIT");
+            expect(await writing).toBeNull();
+         } finally {
+            await mover.end();
+         }
+         expect((await repo.getById(run.id))?.status).toBe(
+            "MANIFEST_ROWS_READY",
+         );
+      },
+   );
 });

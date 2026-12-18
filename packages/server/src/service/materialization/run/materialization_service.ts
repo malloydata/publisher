@@ -2831,51 +2831,48 @@ export class MaterializationService {
                        ),
                  ),
          undefined,
-         this.latestCommitCheck(run, target, state),
+         this.latestCommitGuard(run, target, state),
       );
       return { served, failures, sourcesFailed };
    }
 
    /**
-    * For a `scope: package` version's auto-run, the check its commit runs
-    * under the package's table lock before it records the run committed:
-    * once `latest` has moved off the run's version, the run's tables are no
-    * longer its to serve, so it settles CANCELLED instead, as a move's stop
-    * says (abortNonLatestPackageBuilds), however late that stop reached it.
-    * A stop for any other reason does not cut a commit short.
+    * For a `scope: package` version's auto-run, the condition its commit's
+    * final write lands under: the package's `latest` is still the run's
+    * version (or unset), read in the same statement as the write, so no
+    * move of `latest` lands between the two. Once `latest` has moved off it,
+    * the run's tables are no longer its to serve, so it settles CANCELLED
+    * instead, as a move's stop says (abortNonLatestPackageBuilds), however
+    * late that stop reached it. A stop for any other reason does not cut a
+    * commit short.
     */
-   private latestCommitCheck(
+   private latestCommitGuard(
       run: RunScope,
       target: RunTarget,
       state: RunState,
-   ): (() => Promise<void>) | undefined {
+   ): { version: string; moved: () => Promise<never> } | undefined {
       const { id, environmentName, packageName, orchestrated } = run;
-      const { environment, versionId, pkg } = target;
-      const versions = environment.getVersionService();
+      const { versionId, pkg } = target;
       if (
          orchestrated ||
          versionId === undefined ||
-         !versions ||
          (pkg.getPackageMetadata().scope ?? "package") !== "package"
       ) {
          return undefined;
       }
-      return async () => {
-         // From the registry itself, not the records a request reads: those
-         // are forgotten only after a move's write has landed.
-         const latest = versions.versionRecords
-            ? (await versions.versionRecords(packageName)).latest
-            : await versions.latestOf(packageName);
-         if (latest === null || latest === versionId) return;
-         logger.info(
-            "Not committing a build of a version that is no longer latest: latest moved while it was committing",
-            { environmentName, packageName, runId: id, versionId, latest },
-         );
-         state.latestMovedAtCommit = true;
-         // Settled CANCELLED, as a stop is, whether or not the move's stop
-         // has reached the run yet.
-         await this.lifecycle.cancel(id);
-         throw new BuildCancelledError();
+      return {
+         version: versionId,
+         moved: async () => {
+            logger.info(
+               "Not committing a build of a version that is no longer latest: latest moved while it was committing",
+               { environmentName, packageName, runId: id, versionId },
+            );
+            state.latestMovedAtCommit = true;
+            // Settled CANCELLED, as a stop is, whether or not the move's
+            // stop has reached the run yet.
+            await this.lifecycle.cancel(id);
+            throw new BuildCancelledError();
+         },
       };
    }
 

@@ -174,5 +174,13 @@ if (boundary) {
       "run-file-ready",
       (a) => a[1] === "MANIFEST_FILE_READY",
    );
+   // The same write, for a `scope: package` version's run: it lands only
+   // while the version is still latest (null when it is not).
+   after(
+      RunLifecycle.prototype,
+      "transitionWhileLatest",
+      "run-file-ready",
+      (a, r) => a[1] === "MANIFEST_FILE_READY" && r !== null,
+   );
    process.stderr.write(`CRASH_HOLD armed for ${boundary}\n`);
 }
