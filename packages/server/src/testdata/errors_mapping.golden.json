@@ -2129,13 +2129,135 @@
       "message": "The connection pool is full.",
       "suggestions": [
         "Retry shortly; this clears as other queries on the connection finish.",
-        "If it persists, run fewer queries at once on that database, or ask the operator to raise the limit that binds: the cap for one database is the lowest of PUBLISHER_SESSIONS_PER_DATABASE and every sessionLimit of the connections that reach it, and PUBLISHER_SESSIONS_TOTAL caps the server; raising one that is not the lowest changes nothing."
+        "If it persists, run fewer queries at once on that connection, or ask the operator to raise the pool that is full: each connection's query and build pools are PUBLISHER_SESSIONS_QUERY_POOL_SIZE and PUBLISHER_SESSIONS_BUILD_POOL_SIZE (or the connection's own queryPoolSize and buildPoolSize), and PUBLISHER_SESSIONS_TOTAL caps the server."
       ],
       "reason": "CONNECTION_POOL_EXHAUSTED",
       "logs": []
     },
     "mcpSetup": {
       "message": "An unexpected internal error occurred during executeQuery (Setup).: The connection pool is full.",
+      "suggestions": [
+        "Try the request again later.",
+        "If the problem persists, check server logs or contact support."
+      ],
+      "logs": [
+        [
+          "error",
+          "[MCP Server Error] Error accessing package/model for query"
+        ]
+      ]
+    }
+  },
+  "ConnectionPoolExhaustedError (a catalog read's pool)": {
+    "class": "ConnectionPoolExhaustedError",
+    "http": {
+      "status": 503,
+      "json": {
+        "code": 503,
+        "message": "Connection 'pg' has no free database session for a catalog read on its catalog connection: this server holds at most 4 in that pool of the connection, and none came free within 10 s. Retry once fewer statements are running on that connection.",
+        "reason": "CONNECTION_POOL_EXHAUSTED",
+        "pool": {
+          "connection": "pg",
+          "lane": "metadata",
+          "class": "query",
+          "catalogConnection": true,
+          "cap": 4,
+          "inUse": 4,
+          "waiting": 2,
+          "waitedMs": 10000,
+          "cause": "cap"
+        }
+      },
+      "headers": {
+        "Retry-After": "5"
+      },
+      "logged": false,
+      "logs": []
+    },
+    "mcp": {
+      "message": "Connection 'pg' has no free database session for a catalog read on its catalog connection: this server holds at most 4 in that pool of the connection, and none came free within 10 s. Retry once fewer statements are running on that connection.",
+      "suggestions": [
+        "Retry shortly; this clears as other queries on the connection finish.",
+        "If it persists, run fewer queries at once on that connection, or ask the operator to raise the pool that is full: each connection's query and build pools are PUBLISHER_SESSIONS_QUERY_POOL_SIZE and PUBLISHER_SESSIONS_BUILD_POOL_SIZE (or the connection's own queryPoolSize and buildPoolSize), and PUBLISHER_SESSIONS_TOTAL caps the server."
+      ],
+      "reason": "CONNECTION_POOL_EXHAUSTED",
+      "details": {
+        "pool": {
+          "connection": "pg",
+          "lane": "metadata",
+          "class": "query",
+          "catalogConnection": true,
+          "cap": 4,
+          "inUse": 4,
+          "waiting": 2,
+          "waitedMs": 10000,
+          "cause": "cap"
+        }
+      },
+      "logs": []
+    },
+    "mcpSetup": {
+      "message": "An unexpected internal error occurred during executeQuery (Setup).: Connection 'pg' has no free database session for a catalog read on its catalog connection: this server holds at most 4 in that pool of the connection, and none came free within 10 s. Retry once fewer statements are running on that connection.",
+      "suggestions": [
+        "Try the request again later.",
+        "If the problem persists, check server logs or contact support."
+      ],
+      "logs": [
+        [
+          "error",
+          "[MCP Server Error] Error accessing package/model for query"
+        ]
+      ]
+    }
+  },
+  "ConnectionPoolExhaustedError (a build's pool)": {
+    "class": "ConnectionPoolExhaustedError",
+    "http": {
+      "status": 503,
+      "json": {
+        "code": 503,
+        "message": "Connection 'pg' has no free database session for its build pool: this server holds at most 2 in that pool of the connection, and 1 statements were already waiting for one. Retry once fewer statements are running on that connection.",
+        "reason": "CONNECTION_POOL_EXHAUSTED",
+        "pool": {
+          "connection": "pg",
+          "lane": "build",
+          "class": "build",
+          "cap": 2,
+          "inUse": 2,
+          "waiting": 1,
+          "waitedMs": 10000,
+          "cause": "queue_full"
+        }
+      },
+      "headers": {
+        "Retry-After": "5"
+      },
+      "logged": false,
+      "logs": []
+    },
+    "mcp": {
+      "message": "Connection 'pg' has no free database session for its build pool: this server holds at most 2 in that pool of the connection, and 1 statements were already waiting for one. Retry once fewer statements are running on that connection.",
+      "suggestions": [
+        "Retry shortly; this clears as other queries on the connection finish.",
+        "If it persists, run fewer queries at once on that connection, or ask the operator to raise the pool that is full: each connection's query and build pools are PUBLISHER_SESSIONS_QUERY_POOL_SIZE and PUBLISHER_SESSIONS_BUILD_POOL_SIZE (or the connection's own queryPoolSize and buildPoolSize), and PUBLISHER_SESSIONS_TOTAL caps the server."
+      ],
+      "reason": "CONNECTION_POOL_EXHAUSTED",
+      "details": {
+        "pool": {
+          "connection": "pg",
+          "lane": "build",
+          "class": "build",
+          "cap": 2,
+          "inUse": 2,
+          "waiting": 1,
+          "waitedMs": 10000,
+          "cause": "queue_full"
+        }
+      },
+      "logs": []
+    },
+    "mcpSetup": {
+      "message": "An unexpected internal error occurred during executeQuery (Setup).: Connection 'pg' has no free database session for its build pool: this server holds at most 2 in that pool of the connection, and 1 statements were already waiting for one. Retry once fewer statements are running on that connection.",
       "suggestions": [
         "Try the request again later.",
         "If the problem persists, check server logs or contact support."
@@ -5943,7 +6065,7 @@
       "message": "Connection 'pg' could not serve a schema read while this package loaded, so the load stopped instead of compiling without it: Connection 'pg' has no free database session: this server opens at most 10 at a time for it, and none came free within 30 s. Retry once fewer queries are running on this connection.",
       "suggestions": [
         "Retry in a minute or two: the package's database was busy, and the package itself may be fine.",
-        "If this persists, reduce the load on that database. When the message says this server opened all the sessions it may, the cap is the lowest of PUBLISHER_SESSIONS_PER_DATABASE and every sessionLimit of the connections that reach the database, within PUBLISHER_SESSIONS_TOTAL: raise the one that binds."
+        "If this persists, reduce the load on that connection. When the message says this server opened all the sessions it may, the connection's pools are PUBLISHER_SESSIONS_QUERY_POOL_SIZE and PUBLISHER_SESSIONS_BUILD_POOL_SIZE (or its own queryPoolSize and buildPoolSize), within PUBLISHER_SESSIONS_TOTAL: raise the one that binds."
       ],
       "reason": "CONNECTION_POOL_EXHAUSTED",
       "logs": []
@@ -5952,7 +6074,7 @@
       "message": "Connection 'pg' could not serve a schema read while this package loaded, so the load stopped instead of compiling without it: Connection 'pg' has no free database session: this server opens at most 10 at a time for it, and none came free within 30 s. Retry once fewer queries are running on this connection.",
       "suggestions": [
         "Retry in a minute or two: the package's database was busy, and the package itself may be fine.",
-        "If this persists, reduce the load on that database. When the message says this server opened all the sessions it may, the cap is the lowest of PUBLISHER_SESSIONS_PER_DATABASE and every sessionLimit of the connections that reach the database, within PUBLISHER_SESSIONS_TOTAL: raise the one that binds."
+        "If this persists, reduce the load on that connection. When the message says this server opened all the sessions it may, the connection's pools are PUBLISHER_SESSIONS_QUERY_POOL_SIZE and PUBLISHER_SESSIONS_BUILD_POOL_SIZE (or its own queryPoolSize and buildPoolSize), within PUBLISHER_SESSIONS_TOTAL: raise the one that binds."
       ],
       "reason": "CONNECTION_POOL_EXHAUSTED",
       "logs": [

@@ -69,6 +69,7 @@ describe("internalErrorToHttpError", () => {
             const message = noFreeDatabaseSessionMessage({
                connection: "pg",
                lane: "query",
+               class: "query",
                cap: 5,
                inUse: 5,
                waiting: 1,
@@ -84,10 +85,38 @@ describe("internalErrorToHttpError", () => {
       }
    });
 
+   it("words a login-rate or breaker refusal without a pool size, which its cap is not", () => {
+      // A connection test's cap is the login burst, not a pool's size.
+      const pool = {
+         connection: "pg",
+         lane: "metadata" as const,
+         class: "query" as const,
+         catalogConnection: true as const,
+         cap: 1,
+         inUse: 0,
+         waiting: 0,
+         waitedMs: 0,
+      };
+      const rate = noFreeDatabaseSessionMessage({
+         ...pool,
+         cause: "login_rate",
+      });
+      expect(rate).toContain("login rate (sessions.loginsPerSecond");
+      expect(rate).not.toContain("holds at most");
+      const breaker = noFreeDatabaseSessionMessage({
+         ...pool,
+         cause: "breaker",
+      });
+      expect(breaker).toContain("cool-down");
+      expect(breaker).not.toContain("holds at most");
+   });
+
    it("answers the session broker's refusal 503 with Retry-After and its account of the wait", () => {
       const pool = {
          connection: "pg",
          lane: "metadata" as const,
+         class: "query" as const,
+         catalogConnection: true as const,
          cap: 5,
          inUse: 5,
          waiting: 3,
@@ -103,7 +132,7 @@ describe("internalErrorToHttpError", () => {
       expect(answer.json.reason).toBe("CONNECTION_POOL_EXHAUSTED");
       expect(answer.json.pool).toEqual(pool);
       expect(answer.json.message).toContain(
-         "Connection 'pg' has no free database session for its metadata lane",
+         "Connection 'pg' has no free database session for a catalog read on its catalog connection",
       );
    });
 
@@ -1467,7 +1496,7 @@ describe("databaseBusyMarker", () => {
          // (the GRANT … WITH MAX_USER_CONNECTIONS form).
          "User 'reader' has exceeded the 'max_user_connections' resource (current value: 10)",
          // This server's session cap, built by the code the connection uses.
-         `Error fetching schema for etl.persons: ${noFreeDatabaseSessionMessage({ connection: "pg", lane: "metadata", cap: 10, inUse: 10, waiting: 1, waitedMs: 10000, cause: "cap" })}`,
+         `Error fetching schema for etl.persons: ${noFreeDatabaseSessionMessage({ connection: "pg", lane: "metadata", class: "query", catalogConnection: true, cap: 10, inUse: 10, waiting: 1, waitedMs: 10000, cause: "cap" })}`,
          // An error's string form, as a driver that keeps only the text gives it.
          "Error: Too many connections",
          "Error fetching schema for etl.persons: Error: out of shared memory",
@@ -1514,6 +1543,8 @@ describe("databaseRefusedRead", () => {
          noFreeDatabaseSessionMessage({
             connection: "pg",
             lane: "metadata",
+            class: "query",
+            catalogConnection: true,
             cap: 10,
             inUse: 10,
             waiting: 1,
