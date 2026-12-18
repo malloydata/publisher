@@ -148,9 +148,9 @@ A query that fails tells you whose problem it is. Branch on `reason`, not on the
 - **503 with `reason: ADMISSION_REFUSED` and a `Retry-After` from 5 to 10 seconds:** this server has no room for the request now:
   its memory limit or its query concurrency or dry-run slots. The request is fine; retry it later, here or on
   another server. A model query (`POST …/models/{path}/query`, and MCP `execute_query`) is checked against
-  the memory limit before anything is looked up, but takes its concurrency slot only once its model resolves
-  (0.27.0): at the cap, a malformed request still answers its 400 and an unknown environment, package or model
-  its 404, and only a request whose model resolves gets this 503. Every 503 carries a `reason`, the drain's below included,
+  the memory limit once its environment resolves, before its package or model is looked up, and takes its
+  concurrency slot only once its model resolves (0.27.0): at the cap, a malformed request still answers its 400
+  and an unknown environment, package or model its 404, and only a request whose model resolves gets this 503. Every 503 carries a `reason`, the drain's below included,
   except `/health/readiness`, a Kubernetes probe: it answers `503 {"status":"DOWN"}` (with `loadErrors` under
   `?strict=true`) and no `reason`, and keeps that shape, except `POSTGRES_STORE_UNREACHABLE` while the
   store's Postgres database (`store.postgresUrl`) cannot be reached, and `MEMORY_STUCK` while the memory

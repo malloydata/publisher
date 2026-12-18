@@ -371,8 +371,10 @@ or refused.
 
 - **Publisher returns its resolution** in the publish load's answer, as an `inputs` array with the
   rows `GET …/versions/{v}/inputs` serves ([§7](#7-the-read)).
-- **Behind a host,** the host keeps the record and sends it to every replica of the version.
-  I13 ([Appendix D](#appendix-d-publisher-work-and-malloy-asks)) applies refuse, heal and a
+- **Behind a host,** keeping the record and sending it to every replica of the version is the
+  host's job in the protocol; Publisher applies what it is sent. A host that does not fan a refusal
+  out leaves each replica refusing only on its own check: the query-time trigger, its own timer
+  (below), or its next load. I13 ([Appendix D](#appendix-d-publisher-work-and-malloy-asks)) applies refuse, heal and a
   binding-target change without a reload; a target change then starts the recompile
   ([below](#refusal-is-a-flag-a-rebind-is-treated-like-a-republish)), which the host coordinates.
   Later writes come from a replica's reported refusal or heal, and from an admin's
@@ -558,10 +560,13 @@ no stored table satisfies. The freshness keys follow the annotation pass
   Snowflake each is a `DESCRIBE`, which can resume a suspended warehouse and bill for it, so an
   interval shorter than the warehouse's auto-suspend keeps it running. The interval is at most
   1,700,000 seconds (about 19.7 days). Behind a host that runs its own sweep, leave it off.
-- **On a periodic sweep,** behind a host: the host runs it over degraded versions, and over every
-  version with a gate for `mode: gates`, with caps per connection. Standalone, the timer above
-  covers refused tables, and the opt-in sweep above every loaded version; a cron job that calls the
-  re-check sweeps on a cadence of its own (below).
+- **On a periodic sweep,** behind a host: running it over degraded versions, and over every
+  version with a gate for `mode: gates`, with caps per connection, is the host's job in the
+  protocol; Publisher's own sweep above is opt-in and off by default. A host that runs none, with
+  that sweep off, leaves each replica refusing only on its own check: the query-time trigger, the
+  timer above, or its next load. Standalone, the timer above covers refused tables, and the opt-in
+  sweep above every loaded version; a cron job that calls the re-check sweeps on a cadence of its
+  own (below).
 - **When new data arrives** ([§6](#6-drift-and-recovery)): the affected handles are checked again.
 - **At query time:** a warehouse rejection that says a table or column is not there ("column does
   not exist"), or, since 0.27.0, a type error a retyped column makes (DuckDB's "No function
