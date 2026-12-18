@@ -406,6 +406,11 @@ Each session gets limits set when it is lent and reset when it comes back (§3):
 - on a catalog lend, `lock_timeout` 5 s and `default_transaction_read_only` (§4);
 - on every lend, `idle_in_transaction_session_timeout` 60 s, so a session a client abandoned
   mid-transaction is ended by the database;
+- on a build lend, `client_connection_check_interval` 10 s, so a build statement whose Publisher
+  process died (a SIGKILL, a crash, a node lost) is cancelled by the database within 10 s instead
+  of running on as an orphan. Postgres 14 and later; a database that refuses it (an older release,
+  a Postgres-compatible engine without it, a platform that cannot detect a closed socket) builds
+  without it and is not asked again. Query and catalog lends do not set it;
 - on every lend, `application_name` naming the class and path (`malloy-publisher/query/...`,
   `malloy-publisher/catalog/collation`, say).
 
