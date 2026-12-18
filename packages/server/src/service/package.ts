@@ -738,8 +738,23 @@ function contractLoadRequest(
 }
 
 /** See {@link Package.reloadAllModels}. */
+/** A reload's extract tier, as {@link BindingLifecycle.bindCompiled} takes it. */
+function extractsOf(options: ReloadAllModelsOptions): {
+   extracts?: Record<string, ManifestEntry>;
+} {
+   return options.extracts !== undefined ? { extracts: options.extracts } : {};
+}
+
 interface ReloadAllModelsOptions {
    ifChanged?: boolean;
+   /**
+    * The extract tier to bind with the database tier, in the same commit:
+    * both move or neither ({@link BindingLifecycle.bindCompiled}). Absent,
+    * the extract tier is left as it is.
+    */
+   extracts?: Record<string, ManifestEntry>;
+   /** Told when the recompile is done and the bind's commit begins. */
+   onCommit?: () => void;
    /**
     * A manifest bind over a binding that serves: a table at an address
     * served from a stored table now whose read failed on a transient
@@ -5183,7 +5198,11 @@ export class Package implements LoadGatedPackage {
       options: ReloadAllModelsOptions,
       ownLoad: boolean,
    ): Promise<boolean> {
-      const commit = () => (ownLoad ? commitLoad() : throwIfLoadAborted());
+      const commit = () => {
+         // The compile is done: what follows is the bind's commit.
+         options.onCommit?.();
+         return ownLoad ? commitLoad() : throwIfLoadAborted();
+      };
       const requested = JSON.stringify(entries);
       const compiledFor = Package.compileKeyOf(entries);
       if (options.ifChanged && this.isCompiledFor(compiledFor)) {
@@ -5200,6 +5219,11 @@ export class Package implements LoadGatedPackage {
                   packageName: this.packageName,
                },
             );
+            // The database tier stands; the extract tier still binds.
+            if (options.extracts !== undefined) {
+               commit();
+               await this.mz.bindCompiled({ extracts: options.extracts });
+            }
             return false;
          }
          // The same tables, with other freshness or schemas (or not bound
@@ -5220,6 +5244,7 @@ export class Package implements LoadGatedPackage {
             database: quoted,
             databaseAsGiven: true,
             observed,
+            ...extractsOf(options),
             // The first bind over a load's models publishes to them, as the
             // reload it stands in for would have.
             ...(last.bound === undefined ? { models: "installed" } : {}),
@@ -5289,6 +5314,7 @@ export class Package implements LoadGatedPackage {
                entries,
                observed,
                commit,
+               options.extracts,
             ))
          ) {
             return false;
@@ -5301,7 +5327,7 @@ export class Package implements LoadGatedPackage {
       assertServingIdentityShipped(outcome);
       if (!this.readsGatedText(outcome)) {
          commit();
-         await this.bindOverGatedModels(entries, observed);
+         await this.bindOverGatedModels(entries, observed, options.extracts);
          return false;
       }
 
@@ -5335,91 +5361,110 @@ export class Package implements LoadGatedPackage {
       // Nothing has changed yet: a cancelled reload stops here, and one that
       // passes installs.
       commit();
-      // The extract binding the new models compiled under serves with them,
-      // and only with them: a reload stopped before here, or one that binds
-      // over the models served (bindOverGatedModels), keeps the binding the
-      // served models were compiled under.
-      adoptOutcomeExtracts(outcome);
-      this.models = nextModels;
-      // A kept model was hydrated under the policy being replaced.
-      this.modelPolicy.handOffTo(nextModelPolicy);
-      this.modelPolicy = nextModelPolicy;
-      this.recompileFailedWarnings = kept.map(recompileFailedWarning);
-      // A kept model keeps the digests of the compile it came from.
-      const compiledFrom = this.compiledFromOf(nextModels, outcome.fileDigests);
-      for (const { modelPath } of kept) {
-         const prior = this.compiledFrom.get(modelPath);
-         if (prior) compiledFrom.set(modelPath, prior);
-      }
-      this.compiledFrom = compiledFrom;
-      this.keptModelStaleness =
-         kept.length > 0
-            ? {
-                 message: this.recompileFailedWarnings
-                    .map((w) => w.message)
-                    .join(" "),
-                 failedAt: new Date().toISOString(),
-              }
-            : undefined;
-      // Moves the identity as soon as the new models are installed.
-      this.adoptOutcomeMetadata(outcome);
-      // The bind's check of the version's inputs: its findings replace the
-      // last check's, and its verdicts follow them; a check that did not
-      // finish keeps each verdict it had.
-      if (outcome.inputs?.findings !== undefined) {
-         const at = new Date();
-         // A bind's check is a load's, whatever check made this copy.
-         this.findingPhase = "load";
-         // A model file still refused (kept by keepLastGoodModels) keeps
-         // its finding; the worker's check reports none for it.
-         const stillRefused = [...this.models.values()].flatMap((m) => {
-            const error = m.getCompilationError();
-            return error instanceof ModelRefusedError ? [error.finding] : [];
-         });
-         this.inputFindings = [
-            ...stillRefused,
-            // The inputs the contract left out still compile live: the
-            // bind's check never covered them either.
-            ...(this.skippedInputsFinding ? [this.skippedInputsFinding] : []),
-            ...outcome.inputs.findings.map((draft) =>
-               finishFinding(
-                  draft,
-                  {
-                     environment: this.environmentName,
-                     package: this.packageName,
-                     versionId: this.getVersionId(),
-                  },
-                  at,
-                  this.findingPhase,
+      // The new models are installed at the instant the bind's commit swaps
+      // in the tables they compiled over, both tiers with them: until then
+      // the models before serve the tables before, and a commit that fails
+      // installs nothing. The extract binding the new models compiled under
+      // serves with them, and only with them: a reload stopped before here,
+      // or one that binds over the models served (bindOverGatedModels),
+      // keeps the binding the served models were compiled under.
+      const install = () => {
+         // The extract binding the new models compiled under serves with them,
+         // and only with them: a reload stopped before here, or one that binds
+         // over the models served (bindOverGatedModels), keeps the binding the
+         // served models were compiled under.
+         adoptOutcomeExtracts(outcome);
+         this.models = nextModels;
+         // A kept model was hydrated under the policy being replaced.
+         this.modelPolicy.handOffTo(nextModelPolicy);
+         this.modelPolicy = nextModelPolicy;
+         this.recompileFailedWarnings = kept.map(recompileFailedWarning);
+         // A kept model keeps the digests of the compile it came from.
+         const compiledFrom = this.compiledFromOf(
+            nextModels,
+            outcome.fileDigests,
+         );
+         for (const { modelPath } of kept) {
+            const prior = this.compiledFrom.get(modelPath);
+            if (prior) compiledFrom.set(modelPath, prior);
+         }
+         this.compiledFrom = compiledFrom;
+         this.keptModelStaleness =
+            kept.length > 0
+               ? {
+                    message: this.recompileFailedWarnings
+                       .map((w) => w.message)
+                       .join(" "),
+                    failedAt: new Date().toISOString(),
+                 }
+               : undefined;
+         // Moves the identity as soon as the new models are installed.
+         this.adoptOutcomeMetadata(outcome);
+         // The bind's check of the version's inputs: its findings replace the
+         // last check's, and its verdicts follow them; a check that did not
+         // finish keeps each verdict it had.
+         if (outcome.inputs?.findings !== undefined) {
+            const at = new Date();
+            // A bind's check is a load's, whatever check made this copy.
+            this.findingPhase = "load";
+            // A model file still refused (kept by keepLastGoodModels) keeps
+            // its finding; the worker's check reports none for it.
+            const stillRefused = [...this.models.values()].flatMap((m) => {
+               const error = m.getCompilationError();
+               return error instanceof ModelRefusedError ? [error.finding] : [];
+            });
+            this.inputFindings = [
+               ...stillRefused,
+               // The inputs the contract left out still compile live: the
+               // bind's check never covered them either.
+               ...(this.skippedInputsFinding
+                  ? [this.skippedInputsFinding]
+                  : []),
+               ...outcome.inputs.findings.map((draft) =>
+                  finishFinding(
+                     draft,
+                     {
+                        environment: this.environmentName,
+                        package: this.packageName,
+                        versionId: this.getVersionId(),
+                     },
+                     at,
+                     this.findingPhase,
+                  ),
                ),
-            ),
-         ];
-         recordInputCheckIncomplete(incompleteInputCount(this.inputFindings));
-         this.inputsChecked = true;
-         this.checkedInputs = checkedInputsOf(outcome.inputs.checked);
-         this.applyInputVerdicts(undefined, at);
-         this.inputVerdictsChanged?.(this.inputVerdicts);
-      }
-      // A version's binding is serving state on its registry row, which a
-      // reload keeps; its publisher.json is immutable content. Only a package
-      // with no versions keeps its `manifestLocation` in publisher.json.
-      if (this.getVersionId() === undefined) {
-         this.packageMetadata.manifestLocation =
-            outcome.packageMetadata.manifestLocation ?? null;
-      }
-      this.applyDiscoveryPolicyToModels();
-      this.applySiblingModelResolverToModels();
-      this.applyInputRefusalsToModels();
-      // Applies the query boundary too, against the refreshed explore set.
-      this.installReports(discovery);
-      // New models read the snapshot through their new policy; compile
-      // their served copies over it now, once.
-      this.mz.wireServingResolvers();
+            ];
+            recordInputCheckIncomplete(
+               incompleteInputCount(this.inputFindings),
+            );
+            this.inputsChecked = true;
+            this.checkedInputs = checkedInputsOf(outcome.inputs.checked);
+            this.applyInputVerdicts(undefined, at);
+            this.inputVerdictsChanged?.(this.inputVerdicts);
+         }
+         // A version's binding is serving state on its registry row, which a
+         // reload keeps; its publisher.json is immutable content. Only a package
+         // with no versions keeps its `manifestLocation` in publisher.json.
+         if (this.getVersionId() === undefined) {
+            this.packageMetadata.manifestLocation =
+               outcome.packageMetadata.manifestLocation ?? null;
+         }
+         this.applyDiscoveryPolicyToModels();
+         this.applySiblingModelResolverToModels();
+         this.applyInputRefusalsToModels();
+         // Applies the query boundary too, against the refreshed explore set.
+         this.installReports(discovery);
+         // New models read the snapshot through their new policy.
+         this.mz.wireServingResolvers();
+      };
+      // Their served copies compile over the new tables before the swap.
+      this.mz.wireServingResolvers(nextModelPolicy);
       await this.mz.bindCompiled({
          database: entries,
          databaseAsGiven: true,
          observed,
+         ...extractsOf(options),
          models: "installed",
+         staged: { models: nextModels, install },
       });
       this.reloadedFor = this.reloadKey(compiledFor, requested, {
          from: requested,
@@ -5485,6 +5530,7 @@ export class Package implements LoadGatedPackage {
       observed: Awaited<
          ReturnType<PackageMaterialization["binding"]["readDatabaseColumns"]>
       >,
+      extracts: Record<string, ManifestEntry> | undefined,
    ): Promise<void> {
       logger.warn(
          "The package's files changed since it loaded; binding the manifest to the models that load checked until the package is reloaded",
@@ -5494,6 +5540,7 @@ export class Package implements LoadGatedPackage {
          database: entries,
          databaseAsGiven: true,
          observed,
+         ...(extracts !== undefined ? { extracts } : {}),
          models: "installed",
       });
    }
@@ -5523,6 +5570,7 @@ export class Package implements LoadGatedPackage {
       >,
       /** The reload's commit check: throws, changing nothing more, when it was cancelled. */
       commit: () => void,
+      extracts: Record<string, ManifestEntry> | undefined,
    ): Promise<boolean> {
       const compiled = [...this.models].filter(
          ([modelPath, model]) =>
@@ -5569,6 +5617,7 @@ export class Package implements LoadGatedPackage {
          database: entries,
          databaseAsGiven: true,
          observed,
+         ...(extracts !== undefined ? { extracts } : {}),
          models: "installed",
       });
       // Not compiled for these entries: the next reload compiles again.

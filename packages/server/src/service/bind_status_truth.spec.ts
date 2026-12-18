@@ -3,10 +3,9 @@
 
 /**
  * What a package's binding status reports is what serves. A manifest bind
- * whose extract bind fails after its recompile bound the new database tables
- * puts the tables before back, so `bind_failed` holds; one that cannot is
- * reported `bind_failed`, never bound or live, and is bound again after a
- * transient failure. A version a host takes over is reported live only
+ * whose extract bind fails binds neither tier (its commit moves both or
+ * neither), so `bind_failed` holds over the tables before, and it is bound
+ * again after a transient failure. A version a host takes over is reported live only
  * once it serves live.
  */
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
@@ -57,7 +56,7 @@ function entityIdOf(pkg: Package): string {
    return Object.values(pkg.getBuildPlan()?.sources ?? {})[0]!.sourceEntityId!;
 }
 
-describe("a manifest bind whose extracts fail after its recompile", () => {
+describe("a manifest bind whose extracts fail", () => {
    let rootDir: string;
    let env: Environment;
    let pkg: Package;
@@ -141,7 +140,7 @@ describe("a manifest bind whose extracts fail after its recompile", () => {
       expect(await total(pkg)).toBe(1);
    });
 
-   it("reports bind_failed when the tables before cannot be put back, and binds again after a transient failure", async () => {
+   it("reports bind_failed over the tables before, and binds again after a transient failure", async () => {
       setTransientRetryPolicyForTesting({ firstDelayMs: 20, maxDelayMs: 20 });
       try {
          // The extract bind fails once, transiently; the retry binds it.
@@ -158,24 +157,12 @@ describe("a manifest bind whose extracts fail after its recompile", () => {
                return bindCompiled(update);
             },
          );
-         // The put-back fails, once.
-         const reload = pkg.reloadAllModels.bind(pkg);
-         let putBackFailures = 0;
-         spyOn(pkg, "reloadAllModels").mockImplementation(
-            async (entries: Parameters<typeof reload>[0], options) => {
-               if (Object.keys(entries).length === 0 && putBackFailures === 0) {
-                  putBackFailures++;
-                  throw new Error("injected: the put-back recompile failed");
-               }
-               return reload(entries, options);
-            },
-         );
          // The retry binds only the manifest the package still names.
          spyOn(pkg, "getManifestLocation").mockReturnValue(manifest);
          await bind();
-         // The manifest's tables serve, but its extracts did not bind:
-         // never reported bound, nor live.
-         expect(await total(pkg)).toBe(7);
+         // Neither tier bound: the tables before serve, reported
+         // bind_failed, never bound.
+         expect(await total(pkg)).toBe(1);
          expect(pkg.getOperationalFields().manifestBindingStatus).toBe(
             "bind_failed",
          );

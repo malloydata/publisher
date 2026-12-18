@@ -277,6 +277,5 @@ export function setPackage(
       getPackage: sinon.stub().resolves(pkg),
       withPackageLock: async (_name: string, fn: () => Promise<unknown>) =>
          fn(),
-      reloadAllModelsForPackage: sinon.stub().resolves(),
    });
 }
