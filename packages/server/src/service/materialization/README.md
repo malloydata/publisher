@@ -97,7 +97,8 @@ names: `readRoute`, `declares` and `storageOf`). Through `index.ts` it would be 
 cycle: `index.ts` loads modules that load `service/extracts`, which would
 then read `index.ts` before it has initialized. In the other direction,
 this module reaches `service/extracts` only through an allowlisted set of
-modules. Rule R12 checks both directions.
+modules. R10 checks the way in (its exception included) and R12 the way
+out, from materialization to `service/extracts`.
 
 ```mermaid
 flowchart BT
@@ -134,8 +135,8 @@ flowchart BT
   Q --> G
 ```
 
-The rules are checked mechanically: rows R5 to R11, H5 and H7 of the
-import-direction lint (`eslint.config.mjs`), the module-header and
+The rules are checked mechanically: rows R5 to R12, R17, H5, H6 and H7 of
+the import-direction lint (`eslint.config.mjs`), the module-header and
 history-comment rules H1 and H2, `layer_rules.spec.ts` (H3: each README
 lists its directory's modules; H4: every export has an importer; and five
 ratchets), and the rule specs beside it (`*_rule.spec.ts`): among them, no
