@@ -233,23 +233,23 @@ The `publisher_db_session*` instruments (the session rows below) keep their name
 | `publisher_deprecated_usage_total{feature="package_inline_fields"}`                                  | Gone: the inline fields are removed                                                                                                                                                                                                                                                                       | Drop it from dashboards and alerts; read it on 0.26.x first (section 4)                                              |
 | `publisher_deprecated_usage_total{feature="watch_mode_routes"}`                                      | Gone: the routes are removed                                                                                                                                                                                                                                                                              | Drop it from dashboards and alerts; read it on 0.26.x first (section 4)                                              |
 
-### Store migration
+### Store migration (0.27.3)
 
 | Migration | What it does | Compatibility | PR |
 | --- | --- | --- | --- |
-| `0030_syncs` | Adds a `syncs` table: an environment's dlt sources, keyed by environment id and name, with their settings. A sync's secrets are rows of `secrets` (under `syncs/<environment id>/<name>`), named by `secret_ref`. It applies on the first boot of 0.27.0 with no action; nothing is dropped, renamed or retyped. | `compatibleWithPrior: true`: 0.26.x never reads the table. | #2687 |
+| `0030_syncs` | Adds a `syncs` table: an environment's dlt sources, keyed by environment id and name, with their settings. A sync's secrets are rows of `secrets` (under `syncs/<environment id>/<name>`), named by `secret_ref`. It applies on the first boot of 0.27.3 with no action; nothing is dropped, renamed or retyped. | `compatibleWithPrior: true`: 0.27.2 and earlier never read the table. | #2687 |
 
-Rolling back to 0.26.x opens the store as is and serves; its environments' syncs are simply not
-read there. An environment deleted on 0.26.x leaves its syncs and their secrets behind (the table has
-no foreign key to `environments`, so 0.26.x can delete the row); the next open of 0.27.0 removes
-them.
+Rolling back to 0.27.2 or earlier opens the store as is and serves; its environments' syncs are simply
+not read there. An environment deleted there leaves its syncs and their secrets behind (the table has
+no foreign key to `environments`, so the earlier release can delete the row); the next open of 0.27.3
+removes them.
 
-Rolling back to 0.27.x from a later release that encrypts stored secrets would leave a sync's secret
-under a key 0.27.x cannot read. Boot reads sync names only and still works. An environment `GET` and
+Rolling back from a later release that encrypts stored secrets would leave a sync's secret under a key
+this release cannot read. Boot reads sync names only and still works. An environment `GET` and
 every push's response read each sync's secret values to name its `withheldFields`, and a push that
 carries `syncs` (or a reload of a file that declares them) reads them to merge. So until the key is
 readable, the `GET` answers 500, a push without `syncs` commits and then answers 500, and a push with
-`syncs`, even one sending `secrets: null`, answers 500 having written nothing. 0.27.0 writes no
+`syncs`, even one sending `secrets: null`, answers 500 having written nothing. 0.27.3 writes no
 encrypted secret.
 
 ## 4. Check before you upgrade
