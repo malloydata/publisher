@@ -192,6 +192,9 @@ const EXPLORER_PACKAGE_IMPORTS_BUT_STYLESHEET = {
 //       package specifier, by its package's name (a subpath included). The
 //       other half of SD-R17, "or builds a promise-chain lock", is not an
 //       import and no lint sees it: such a lock is held by review alone.
+//   R20 service/address/digest.ts, the hash primitives, imports nothing
+//       from src/, not even a type: R5 and R11 let the layers that import
+//       almost nothing import it, which holds only while it is a leaf.
 //
 // A local rule rather than `no-restricted-imports`: the core rule matches the
 // specifier text, so `../mcp/x` and `../../mcp/x` need a pattern per directory
@@ -540,6 +543,14 @@ const IMPORT_DIRECTION_RULES = [
       to: (m) => m === "async-mutex",
       allowTypeImports: false,
       message: "only service/locks/ makes a mutex: take a lock from there",
+   },
+   {
+      id: "R20",
+      from: (f) => f === `${HASH_PRIMITIVES}.ts`,
+      to: () => true,
+      allowTypeImports: false,
+      message:
+         "service/address/digest.ts, the hash primitives, is a leaf: it imports nothing from src/, so every layer may import it",
    },
 ];
 // Today's violations of R15 to R19, each tagged with the server-domain phase
