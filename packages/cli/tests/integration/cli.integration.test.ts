@@ -238,8 +238,10 @@ describe("CLI integration (real server)", () => {
     expect(r.output).toContain("publisher.json");
     // The error is logged as JSON, so its quotes arrive escaped.
     expect(r.output).toMatch(
-      /materialization\\*": \{ \\*"scope\\*": \\*"version/,
+      /materialization\\*": \{ \\*"schedule\\*": \\*"<cron>\\*" \}/,
     );
+    expect(r.output).toContain("keep the package's scope");
+    expect(r.output).not.toMatch(/\\*"scope\\*": \\*"version/);
 
     const view = await runCli(["schedule", "view", ...SCOPE], baseUrl);
     expect(view.code).toBe(0);

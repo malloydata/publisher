@@ -1723,7 +1723,21 @@ export class SessionBroker {
             this.requeue(waiter, err);
          } else {
             this.untake(waiter);
-            waiter.settle({ error: err });
+            // A login that outlived its own bound (a connect, then a setup
+            // that never answers) is the database being slow to log in,
+            // answered as one whatever the caller's wait: a load's, publish's
+            // or bind's deadline outlasts the bound, and the caller retries
+            // a login timeout as transient.
+            waiter.settle({
+               error:
+                  err instanceof SessionRoundTripTimeout
+                     ? new SessionLoginTimeoutError(
+                          conn.connectionName,
+                          this.timings.loginMs,
+                          "its login timeout",
+                       )
+                     : err,
+            });
          }
          this.retireIfUnused(gen);
          this.forget(conn);

@@ -71,6 +71,8 @@ describe("an append-scope compile the re-root refuses", () => {
                code: 424,
                message:
                   "m.malloy is not the text its extracts were bound from, so its extract targets cannot be answered from their copies here, and are never answered live: reload the package",
+               retry: "none",
+               scope: "all",
             },
          });
       } finally {

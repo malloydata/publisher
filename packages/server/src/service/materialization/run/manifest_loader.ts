@@ -616,10 +616,12 @@ export function splitManifestEntries(
    const tableNameManifest: FreshnessManifest = {};
    const extractEntries: Record<string, ManifestEntry> = {};
    const skippedEntries: string[] = [];
+   const skippedReasons: Record<string, "no_table_name" | "unusable_name"> = {};
    for (const [sourceEntityId, entry] of Object.entries(entries)) {
       const physicalTableName = entry?.physicalTableName;
       if (!physicalTableName) {
          skippedEntries.push(sourceEntityId);
+         skippedReasons[sourceEntityId] = "no_table_name";
          if (!quiet) {
             logger.warn("Manifest entry has no physicalTableName; skipping", {
                sourceName: source,
@@ -634,6 +636,7 @@ export function splitManifestEntries(
       // manifest, or a legacy one) is kept.
       if (!isUsableTableName(physicalTableName)) {
          skippedEntries.push(sourceEntityId);
+         skippedReasons[sourceEntityId] = "unusable_name";
          if (!quiet) {
             logger.warn(
                "Manifest entry names a table this server cannot read safely (a backslash or control character, quotes that do not parse, or an empty part); skipping, so its source answers live",
@@ -676,6 +679,6 @@ export function splitManifestEntries(
    return {
       tableNameManifest,
       extractEntries,
-      ...(skippedEntries.length > 0 ? { skippedEntries } : {}),
+      ...(skippedEntries.length > 0 ? { skippedEntries, skippedReasons } : {}),
    };
 }

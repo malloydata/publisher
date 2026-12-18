@@ -6,6 +6,9 @@
   "host": null,
   "rateLimit": 0,
   "refuseOnDrift": true,
+  "inputs": {
+    "recheckSweepSeconds": 0
+  },
   "strictPublish": true,
   "contractLargeColumns": 5000,
   "contractLocationRoots": [],
