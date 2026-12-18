@@ -89,7 +89,7 @@ describe.skipIf(!PG_URL)(
          // One connection attaches the test database twice (as fields and as
          // a URI): room for both long-lived attaches above the query floor.
          restoreSettings = installSettings({
-            env: { PUBLISHER_SESSIONS_PER_DATABASE: "10" },
+            env: { PUBLISHER_SESSIONS_QUERY_POOL_SIZE: "10" },
          }).restore;
          const u = new URL(PG_URL!);
          password = decodeURIComponent(u.password);

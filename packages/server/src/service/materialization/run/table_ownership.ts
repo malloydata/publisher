@@ -55,7 +55,7 @@
  * they act only on a name this package's own records or `name=` hold.
  *
  * A drop (deleting a run's tables, reclaiming a version's) skips a table
- * marked as another package's (see ownedElsewhere): a table this package
+ * marked as another package's (see markedElsewhere): a table this package
  * once wrote that another package has built since is no longer this
  * package's to drop.
  *
@@ -67,6 +67,7 @@
  * the same names write the same mark.
  */
 
+import { inMetadataLane } from "../../sessions/scope";
 import { errorCodeOf } from "../../../error_code";
 import { leafKey } from "../domain/physical_table";
 import { AsyncLocalStorage } from "node:async_hooks";
@@ -398,6 +399,19 @@ export function packageRecordsName(
    );
 }
 
+/**
+ * Run an ownership probe at `site`: a read of committed catalog state on a
+ * fresh lease, so on a brokered connection it runs on its catalog
+ * connection (docs/database-sessions.md §4). The mark itself is a write and
+ * stays on `site.run` in its caller's lane.
+ */
+export function probeAt(
+   site: Pick<TableSite, "run">,
+   sql: string,
+): Promise<Record<string, unknown>[]> {
+   return inMetadataLane("ownership", () => site.run(sql));
+}
+
 /** What holds `physicalTableName` at `site`, as `owner` sees it. */
 export async function probeTableHolder(
    site: Pick<TableSite, "dialect" | "segments" | "run">,
@@ -405,7 +419,8 @@ export async function probeTableHolder(
    owner: string,
 ): Promise<TableHolder> {
    return tableHolderOf(
-      await site.run(
+      await probeAt(
+         site,
          ownedTableProbeSql(site.segments(physicalTableName), site.dialect),
       ),
       owner,
@@ -495,9 +510,10 @@ export async function markOwnedTable(
       // nothing to a caller's drop.
       let location: string | undefined;
       if (tableOwnershipDialectSupported(site.dialect)) {
-         location = await site
-            .run(ownedTableProbeSql(segments, site.dialect))
-            .then(tableLocationOf, () => undefined);
+         location = await probeAt(
+            site,
+            ownedTableProbeSql(segments, site.dialect),
+         ).then(tableLocationOf, () => undefined);
       }
       await site.run(
          ownedTableMarkSql(segments, owner, site.dialect, location),
@@ -512,31 +528,33 @@ export async function markOwnedTable(
 
 /**
  * The package other than `owner` whose mark the table `physicalTableName`
- * names at `site` carries, or undefined (no such mark, no table, or the
- * probe cannot run). Never throws: a drop that cannot tell goes ahead as
- * before, since the table is in this package's records.
+ * names at `site` carries (`markedBy`), or why the probe could not tell
+ * (`unread`). Neither for no such mark, no table, or a dialect that cannot
+ * be asked. Never throws.
  */
-export async function ownedElsewhere(
+export async function markedElsewhere(
    site: Pick<TableSite, "dialect" | "segments" | "run">,
    physicalTableName: string,
    owner: string,
-): Promise<string | undefined> {
-   if (!tableOwnershipDialectSupported(site.dialect)) return undefined;
+): Promise<{ markedBy?: string; unread?: string }> {
+   if (!tableOwnershipDialectSupported(site.dialect)) return {};
+   let rows: Record<string, unknown>[];
    try {
-      const rows = await site.run(
+      rows = await probeAt(
+         site,
          ownedTableProbeSql(site.segments(physicalTableName), site.dialect),
       );
-      for (const row of rows) {
-         if (String(field(row, "kind") ?? "").toUpperCase() === "VIEW") {
-            continue;
-         }
-         const marked = parseOwnedTableComment(field(row, "comment"));
-         if (marked !== undefined && marked !== owner) return marked;
-      }
-   } catch {
-      // Unknown: the caller drops.
+   } catch (err) {
+      return { unread: errMessage(err) };
    }
-   return undefined;
+   for (const row of rows) {
+      if (String(field(row, "kind") ?? "").toUpperCase() === "VIEW") {
+         continue;
+      }
+      const marked = parseOwnedTableComment(field(row, "comment"));
+      if (marked !== undefined && marked !== owner) return { markedBy: marked };
+   }
+   return {};
 }
 
 /**
@@ -550,7 +568,8 @@ export async function tableExistsAt(
 ): Promise<boolean | undefined> {
    if (!tableOwnershipDialectSupported(site.dialect)) return undefined;
    try {
-      const rows = await site.run(
+      const rows = await probeAt(
+         site,
          ownedTableProbeSql(site.segments(physicalTableName), site.dialect),
       );
       return rows.some(

@@ -1730,8 +1730,9 @@ export class ConnectionFailedError extends ConnectionError {
 }
 
 /**
- * A caller's own login to its database did not finish within
- * `sessions.waitMs`: the database is slow or unreachable, not short of
+ * A caller's own login to its database did not finish within the caller's
+ * wait (`sessions.waitMs`, or a load's, publish's or bind's own deadline):
+ * the database is slow or unreachable, not short of
  * sessions, so it is answered as the database being unreachable
  * (`CONNECTION_FAILED`), with this server-authored message, rather than as
  * `CONNECTION_POOL_EXHAUSTED`. The login carries on; its session goes to the
@@ -1742,9 +1743,14 @@ export class SessionLoginTimeoutError extends ConnectionError {
       return "session_login_timeout";
    }
 
-   constructor(connectionName: string, waitMs: number) {
+   /** `limit` names the wait that ran out. */
+   constructor(
+      connectionName: string,
+      waitMs: number,
+      limit = "sessions.waitMs",
+   ) {
       super(
-         `Connection '${connectionName}' did not finish logging in to its database within ${waitMs / 1000} s (sessions.waitMs)`,
+         `Connection '${connectionName}' did not finish logging in to its database within ${waitMs / 1000} s (${limit})`,
          { callerSafe: true },
       );
       this.name = "SessionLoginTimeoutError";
@@ -1876,16 +1882,23 @@ export function sessionBrokerRefusal(
 
 /**
  * Why the session broker had no session for a statement
- * (docs/database-sessions.md §5): the connection and lane it asked for, its
- * database's cap now, the sessions in use and the statements waiting there,
- * how long it waited, and what it was waiting on (`cause`): `queue_full`,
- * `cap`, `breaker` (the cap lowered after a refused login), `lane` (its
- * lane's ceiling, or another lane's floor), `statements`, `login_rate` or
- * `total` (the server-wide cap).
+ * (docs/database-sessions.md §5): the connection and lane it asked for
+ * (`metadata` for a catalog read, on the connection's catalog connection),
+ * that pool's size in force (`cap`), the sessions in use and the statements
+ * waiting in it, how long it waited, and what it was waiting on (`cause`):
+ * `queue_full`, `cap` (the pool full), `breaker` (the pools lowered after a
+ * refused login), `login_rate` or `total` (the server-wide cap). `lane` and
+ * `statements` stay in the type for the deprecation window and are never
+ * produced.
  */
 export interface SessionPoolExhaustion {
    connection: string;
+   /** Kept for the deprecation window beside `class`: `metadata` for a catalog read. */
    lane: "query" | "metadata" | "build";
+   /** The pool the statement asked: `query` or `build`; a catalog read's is `query`. */
+   class: "query" | "build";
+   /** Present, true, for a catalog read: refused by the connection's catalog connection. */
+   catalogConnection?: true;
    cap: number;
    inUse: number;
    waiting: number;
@@ -2055,19 +2068,29 @@ const NO_FREE_DATABASE_SESSION = "has no free database session";
 export function noFreeDatabaseSessionMessage(
    pool: SessionPoolExhaustion,
 ): string {
-   const head = `Connection '${pool.connection}' ${NO_FREE_DATABASE_SESSION} for its ${pool.lane} lane`;
+   const head =
+      pool.lane === "metadata"
+         ? `Connection '${pool.connection}' ${NO_FREE_DATABASE_SESSION} for a catalog read on its catalog connection`
+         : `Connection '${pool.connection}' ${NO_FREE_DATABASE_SESSION} for its ${pool.lane} pool`;
    const why =
       pool.cause === "queue_full"
          ? `${pool.waiting} statements were already waiting for one`
          : pool.cause === "breaker" && pool.waitedMs === 0
            ? "the database refused this server's last login for lack of connections, so no other is tried until its cool-down ends"
            : `none came free within ${pool.waitedMs / 1000} s`;
+   if (pool.cause === "login_rate") {
+      // A login token, not a pool slot, ran out: the pool may have room.
+      return `${head}: no login to the database was left in the connection's login rate (sessions.loginsPerSecond, sessions.loginBurst). Retry after the Retry-After, once a login token is free.`;
+   }
+   if (pool.cause === "breaker") {
+      return `${head}: ${why}. Retry after the Retry-After.`;
+   }
    if (pool.cause === "total") {
       // Other databases hold this server's sessions: fewer statements on
       // this one would not help.
       return `${head}: this server's sessions across every database (sessions.total, PUBLISHER_SESSIONS_TOTAL) are all in use, and ${why}. Retry once other databases' work finishes, or ask the operator to raise PUBLISHER_SESSIONS_TOTAL.`;
    }
-   return `${head}: this server opens at most ${pool.cap} on its database, across every connection that reaches it, and ${why}. Retry once fewer statements are running on that database.`;
+   return `${head}: this server holds at most ${pool.cap} in that pool of the connection, and ${why}. Retry once fewer statements are running on that connection.`;
 }
 
 /**
@@ -5059,7 +5082,7 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
          advice: "fixed",
          suggestions: [
             "Retry shortly; this clears as other queries on the connection finish.",
-            "If it persists, run fewer queries at once on that database, or ask the operator to raise the limit that binds: the cap for one database is the lowest of PUBLISHER_SESSIONS_PER_DATABASE and every sessionLimit of the connections that reach it, and PUBLISHER_SESSIONS_TOTAL caps the server; raising one that is not the lowest changes nothing.",
+            "If it persists, run fewer queries at once on that connection, or ask the operator to raise the pool that is full: each connection's query and build pools are PUBLISHER_SESSIONS_QUERY_POOL_SIZE and PUBLISHER_SESSIONS_BUILD_POOL_SIZE (or the connection's own queryPoolSize and buildPoolSize), and PUBLISHER_SESSIONS_TOTAL caps the server.",
          ],
       },
    },
@@ -5366,7 +5389,7 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
          advice: "fixed",
          suggestions: [
             "Retry in a minute or two: the package's database was busy, and the package itself may be fine.",
-            "If this persists, reduce the load on that database. When the message says this server opened all the sessions it may, the cap is the lowest of PUBLISHER_SESSIONS_PER_DATABASE and every sessionLimit of the connections that reach the database, within PUBLISHER_SESSIONS_TOTAL: raise the one that binds.",
+            "If this persists, reduce the load on that connection. When the message says this server opened all the sessions it may, the connection's pools are PUBLISHER_SESSIONS_QUERY_POOL_SIZE and PUBLISHER_SESSIONS_BUILD_POOL_SIZE (or its own queryPoolSize and buildPoolSize), within PUBLISHER_SESSIONS_TOTAL: raise the one that binds.",
          ],
       },
       mcpSetup: "resource",

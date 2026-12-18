@@ -189,7 +189,7 @@ const TRANSIENT_MESSAGES = [
    /^timeout exceeded when trying to connect$/,
    // This server's own per-connection session cap (noFreeDatabaseSessionMessage).
    /^Connection '[^']*' has no free database session/,
-   // A login of this server's that did not finish in sessions.waitMs
+   // A login of this server's that did not finish in its caller's wait
    // (SessionLoginTimeoutError).
    /^Connection '.*' did not finish logging in to its database/,
    // A Node socket error as a driver words it with the code dropped.
