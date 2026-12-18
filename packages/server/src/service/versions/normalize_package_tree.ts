@@ -1,0 +1,289 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+/**
+ * A staged version's tree, made plain before it is placed: from here a
+ * published version holds only regular files and directories, so nothing
+ * that reads it (the file manifest, the package's sandbox, an extract's file
+ * identity, the data-app route) ever follows a link.
+ *
+ * - A link that resolves inside the package, to a file or a directory,
+ *   becomes a copy of its target. A copied directory's own links are judged
+ *   the same way, each resolved from where it is in the tree as fetched,
+ *   never from where its copy lands; a link back into a directory the copy
+ *   is inside is a loop.
+ * - A link out of the package, a dangling one, a loop, and any special file
+ *   (a FIFO, a socket, a device) are removed, each reported by path, never
+ *   its target. None was usable before: a compile, DuckDB and the listing
+ *   already refuse them.
+ *
+ * Runs after the content hash is taken, so a version republished from the
+ * same source keeps its hash. `.git` is left as it is: no reader reads it.
+ */
+
+import * as fs from "fs";
+import * as path from "path";
+import { PackageVersionError } from "../../errors";
+
+/** Why an entry was removed from a staged tree. */
+export type DroppedReason =
+   | "link-out-of-package"
+   | "link-dangling"
+   | "link-loop"
+   | "special-file";
+
+export interface DroppedEntry {
+   /** Package-relative, `/`-separated. */
+   path: string;
+   reason: DroppedReason;
+}
+
+/** Directories never normalized: repository state, not package content. */
+const SKIPPED = new Set([".git"]);
+
+/** Each link and special file under `root`, by its package-relative path, sorted. */
+async function linksAndSpecials(
+   root: string,
+): Promise<{ links: string[]; specials: string[] }> {
+   const links: string[] = [];
+   const specials: string[] = [];
+   const visit = async (relative: string): Promise<void> => {
+      const dir = relative === "" ? root : path.join(root, relative);
+      let entries: fs.Dirent[];
+      try {
+         entries = await fs.promises.readdir(dir, { withFileTypes: true });
+      } catch {
+         return;
+      }
+      for (const entry of entries) {
+         const at = relative === "" ? entry.name : `${relative}/${entry.name}`;
+         if (entry.isSymbolicLink()) links.push(at);
+         else if (entry.isDirectory()) {
+            if (!SKIPPED.has(entry.name)) await visit(at);
+         } else if (!entry.isFile()) specials.push(at);
+      }
+   };
+   await visit("");
+   return { links: links.sort(), specials: specials.sort() };
+}
+
+/** A regular file as it was when resolved: copied only while it still is that file. */
+export interface ResolvedFile {
+   file: string;
+   dev: number;
+   ino: number;
+}
+
+/**
+ * A staged tree changed while it was being made plain: the publish is
+ * refused, `PACKAGE_TREE_CHANGED` (409).
+ */
+export class PackageTreeChangedError extends PackageVersionError {
+   constructor(detail?: string) {
+      super(
+         "PACKAGE_TREE_CHANGED",
+         `The package's files changed while its version was being published${detail ? ` (${detail})` : ""}; nothing was placed. Publish again.`,
+      );
+   }
+}
+
+/**
+ * Copy `source` to `target`, only while it is still the regular file
+ * resolved: opened without following a link, and its device and inode those
+ * recorded. A file swapped for a link, or for another file, after it was
+ * resolved refuses the publish rather than copy something else.
+ */
+export async function copyResolvedFile(
+   source: ResolvedFile,
+   target: string,
+): Promise<void> {
+   // Never through a link, and never waiting on a FIFO swapped in.
+   const noFollow = fs.constants.O_NOFOLLOW ?? 0;
+   const noBlock = fs.constants.O_NONBLOCK ?? 0;
+   let handle: fs.promises.FileHandle;
+   try {
+      handle = await fs.promises.open(
+         source.file,
+         fs.constants.O_RDONLY | noFollow | noBlock,
+      );
+   } catch (error) {
+      throw new PackageTreeChangedError(
+         (error as NodeJS.ErrnoException).code ?? "unreadable",
+      );
+   }
+   try {
+      const stats = await handle.stat();
+      if (
+         !stats.isFile() ||
+         stats.dev !== source.dev ||
+         stats.ino !== source.ino
+      ) {
+         throw new PackageTreeChangedError();
+      }
+      const out = await fs.promises.open(target, "w");
+      try {
+         const buffer = Buffer.alloc(1 << 20);
+         for (let position = 0; ; ) {
+            const { bytesRead } = await handle.read(
+               buffer,
+               0,
+               buffer.length,
+               position,
+            );
+            if (bytesRead === 0) break;
+            await out.write(buffer, 0, bytesRead);
+            position += bytesRead;
+         }
+      } finally {
+         await out.close();
+      }
+   } finally {
+      await handle.close();
+   }
+}
+
+/** Whether `child` is `parent` or under it. */
+const within = (parent: string, child: string) =>
+   child === parent || child.startsWith(parent + path.sep);
+
+/**
+ * Make the staged tree at `root` plain, in place. Returns each entry it
+ * removed, sorted by path. Never throws for an entry it cannot read: that
+ * entry is removed and reported.
+ */
+export async function normalizePackageTree(
+   root: string,
+): Promise<DroppedEntry[]> {
+   const realRoot = await fs.promises.realpath(root);
+   const dropped = new Map<string, DroppedReason>();
+
+   /**
+    * Where the link at `source` (an absolute path in the tree as it was)
+    * leads: a file or a directory inside the package, by its real path; or
+    * why it is dropped. Resolved from where the link IS, never from where a
+    * copy of it will be.
+    */
+   const resolve = async (
+      source: string,
+   ): Promise<ResolvedFile | { dir: string } | { drop: DroppedReason }> => {
+      let real: string;
+      try {
+         real = await fs.promises.realpath(source);
+      } catch (error) {
+         const code = (error as NodeJS.ErrnoException).code;
+         return { drop: code === "ELOOP" ? "link-loop" : "link-dangling" };
+      }
+      if (!within(realRoot, real)) return { drop: "link-out-of-package" };
+      try {
+         const stats = await fs.promises.stat(real);
+         if (stats.isFile()) {
+            return { file: real, dev: stats.dev, ino: stats.ino };
+         }
+         if (stats.isDirectory()) return { dir: real };
+         return { drop: "special-file" };
+      } catch {
+         return { drop: "link-dangling" };
+      }
+   };
+
+   /**
+    * Copy the directory `from` (a real path inside the package) to `to`
+    * (`relative` in the tree), plain: each link in it resolved from its own
+    * location in `from`, a file copied, a directory copied the same way, and
+    * anything else dropped. `holding` is the real directories the copy is
+    * inside, so a link back into one is a loop, never an endless copy.
+    */
+   const copyPlain = async (
+      from: string,
+      to: string,
+      relative: string,
+      holding: ReadonlySet<string>,
+   ): Promise<void> => {
+      await fs.promises.mkdir(to, { recursive: true });
+      let entries: fs.Dirent[];
+      try {
+         entries = await fs.promises.readdir(from, { withFileTypes: true });
+      } catch {
+         return;
+      }
+      for (const entry of entries) {
+         const source = path.join(from, entry.name);
+         const target = path.join(to, entry.name);
+         const at = `${relative}/${entry.name}`;
+         let kind: ResolvedFile | { dir: string } | { drop: DroppedReason };
+         if (entry.isSymbolicLink()) kind = await resolve(source);
+         else if (entry.isDirectory()) kind = { dir: source };
+         else if (entry.isFile()) {
+            const stats = await fs.promises.lstat(source);
+            kind = { file: source, dev: stats.dev, ino: stats.ino };
+         } else kind = { drop: "special-file" };
+         if ("drop" in kind) {
+            dropped.set(at, kind.drop);
+         } else if ("file" in kind) {
+            await copyResolvedFile(kind, target);
+         } else {
+            const real = await fs.promises.realpath(kind.dir);
+            if (holding.has(real)) {
+               dropped.set(at, "link-loop");
+               continue;
+            }
+            await copyPlain(real, target, at, new Set([...holding, real]));
+         }
+      }
+   };
+
+   const { links, specials } = await linksAndSpecials(root);
+   for (const special of specials) {
+      await fs.promises.rm(path.join(root, special), { force: true });
+      dropped.set(special, "special-file");
+   }
+   // Each link resolved against the tree as fetched, before any is
+   // replaced: a copy reads its target's own links from where they are.
+   const resolved = await Promise.all(
+      links.map(async (link) => ({
+         link,
+         to: await resolve(path.join(root, link)),
+      })),
+   );
+   // A copy of a directory reads the original tree, so it is made from a
+   // snapshot: copy each into a staging spot first, then put it in place.
+   const scratch = await fs.promises.mkdtemp(
+      path.join(path.dirname(root), ".normalize-"),
+   );
+   try {
+      const placed: { link: string; from: string }[] = [];
+      for (const [index, { link, to }] of resolved.entries()) {
+         if ("drop" in to) {
+            dropped.set(link, to.drop);
+            continue;
+         }
+         const spot = path.join(scratch, String(index));
+         if ("file" in to) {
+            await copyResolvedFile(to, spot);
+         } else {
+            // A link to a directory that holds it would copy without end.
+            const linkReal = path.join(
+               await fs.promises.realpath(path.dirname(path.join(root, link))),
+               path.basename(link),
+            );
+            if (within(to.dir, linkReal)) {
+               dropped.set(link, "link-loop");
+               continue;
+            }
+            await copyPlain(to.dir, spot, link, new Set([to.dir]));
+         }
+         placed.push({ link, from: spot });
+      }
+      for (const { link } of resolved) {
+         await fs.promises.rm(path.join(root, link), { force: true });
+      }
+      for (const { link, from } of placed) {
+         await fs.promises.rename(from, path.join(root, link));
+      }
+   } finally {
+      await fs.promises.rm(scratch, { recursive: true, force: true });
+   }
+   return [...dropped]
+      .map(([p, reason]) => ({ path: p, reason }))
+      .sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+}

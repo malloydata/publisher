@@ -311,6 +311,25 @@ A package cannot declare its own warehouse connection. Connections to BigQuery, 
 Postgres, and the rest are defined per environment, in the server's config; the name `duckdb` is
 reserved for the per-package sandbox. See [connections.md](connections.md).
 
+### Symbolic links in a package
+
+A published version holds only regular files and directories. When a version is published (or
+its files are fetched again after they went missing), Publisher makes its tree plain before it
+places it:
+
+- a link that leads to a file or a directory inside the package becomes a copy of what it points
+  at, so the version serves the file itself;
+- a link that leads out of the package, a link to nothing, a link that leads back into itself,
+  and any special file (a socket, a FIFO) are removed. Each one is reported as a
+  `package-link-dropped` package warning naming its path, never where it pointed.
+
+Nothing removed this way was usable before either: a compile, the DuckDB sandbox and the package
+listing already refused it. To serve such a file, put the file itself in the package.
+
+The version's content hash is taken before the tree is made plain, so publishing the same source
+again is the same version. A package served from a directory in place (not a published version)
+is read as it is on disk, links included.
+
 ## Serving a package
 
 There is no directory scan: a package on disk serves only once it is registered. Two main ways:

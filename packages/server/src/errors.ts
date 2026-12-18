@@ -380,7 +380,11 @@ export type PackageVersionErrorReason =
    // An environment delete whose folder is also another registered
    // environment's (`Prod` and `prod` on a case-insensitive file system):
    // removing it would remove the other's files.
-   | "ENVIRONMENT_FOLDER_SHARED";
+   | "ENVIRONMENT_FOLDER_SHARED"
+   // A publish whose package files changed while the version was made
+   // plain (a file swapped for a link or another file): nothing was placed,
+   // and publishing again reads the files as they are then.
+   | "PACKAGE_TREE_CHANGED";
 
 const PACKAGE_VERSION_ERROR_STATUS: Record<PackageVersionErrorReason, number> =
    {
@@ -400,6 +404,7 @@ const PACKAGE_VERSION_ERROR_STATUS: Record<PackageVersionErrorReason, number> =
       PACKAGE_NAME_CASE_CONFLICT: 409,
       DELETE_INCOMPLETE: 503,
       ENVIRONMENT_FOLDER_SHARED: 409,
+      PACKAGE_TREE_CHANGED: 409,
    };
 
 /** A package-version request refused for `reason`, which decides its status. */
@@ -4671,7 +4676,10 @@ const CONNECTION = {
 export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
    package_version: {
       retry: (error) =>
-         error.reason === "VERSION_BUILDING"
+         error.reason === "VERSION_BUILDING" ||
+         // The package's files changed under the publish: once they stop
+         // changing, the same publish succeeds.
+         error.reason === "PACKAGE_TREE_CHANGED"
             ? "same_target"
             : error.reason === "VERSION_NOT_FOUND"
               ? // A copy may not have loaded the version yet.
@@ -4684,10 +4692,15 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
          // An unknown, archived or malformed version, or no `latest` yet.
          // Not transient and not the model's fault; the message says which.
          advice: "fixed",
-         suggestions: [
-            "This is not transient: retrying fails the same way until the package's versions change.",
-            "The MCP tools serve the package's latest version. A package whose versions have no latest yet must have one made latest (PUT .../packages/{package}/latest) before these tools can read it.",
-         ],
+         suggestions: (error) =>
+            error.reason === "PACKAGE_TREE_CHANGED"
+               ? [
+                    "This is transient: the package's files changed while the version was being published. Publish it again once its files stop changing.",
+                 ]
+               : [
+                    "This is not transient: retrying fails the same way until the package's versions change.",
+                    "The MCP tools serve the package's latest version. A package whose versions have no latest yet must have one made latest (PUT .../packages/{package}/latest) before these tools can read it.",
+                 ],
       },
       // A package with versions and no `latest` yet: its own message.
       mcpSetup: "package",

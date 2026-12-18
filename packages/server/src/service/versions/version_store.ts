@@ -19,7 +19,12 @@ import {
    hashPackageTreeWithFiles,
    type VersionFiles,
 } from "./package_content_hash";
-import { decodeVersionFiles, versionFilesDiffer } from "./version_file_hashes";
+import { normalizePackageTree } from "./normalize_package_tree";
+import {
+   decodeVersionFiles,
+   versionFilesDiffer,
+   withDropped,
+} from "./version_file_hashes";
 import { isSemver, versionDirName } from "../../semver";
 import {
    type PackageManifestRead,
@@ -166,9 +171,20 @@ export class VersionStore {
       try {
          const fetched = await downloader(stagingPath);
          const manifest = await readManifestVersion(stagingPath);
-         // One read of every file for both.
-         const { contentHash, files } =
-            await hashPackageTreeWithFiles(stagingPath);
+         // The content hash of the tree as fetched: a version republished
+         // from the same source keeps it, whatever normalizing changes.
+         const walked = await hashPackageTreeWithFiles(stagingPath);
+         const { contentHash } = walked;
+         // Then plain: every link copied or removed, before it is placed.
+         const dropped = await normalizePackageTree(stagingPath);
+         // The manifest is of the plain tree; read again only when
+         // normalizing changed it.
+         const files = withDropped(
+            walked.files.refused.size > 0 || dropped.length > 0
+               ? (await hashPackageTreeWithFiles(stagingPath)).files
+               : walked.files,
+            dropped,
+         );
          return {
             packageName,
             stagingPath,

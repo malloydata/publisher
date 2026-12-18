@@ -13,7 +13,65 @@
 
 import type { FileEntry } from "../address/digest";
 import { globRe } from "../extracts/extract_binding";
+import type { DroppedEntry } from "./normalize_package_tree";
 import type { VersionFiles } from "./package_content_hash";
+
+/** How a manifest records an entry its publish removed. */
+const DROPPED_PREFIX = "dropped: ";
+
+/** What a link the manifest's own walk found is recorded as (never followed). */
+const A_LINK = "is a link";
+
+/**
+ * `files` (a plain tree's manifest) with each entry its publish removed
+ * (`normalizePackageTree`) recorded as refused, by path and reason.
+ */
+export function withDropped(
+   files: VersionFiles,
+   dropped: readonly DroppedEntry[],
+): VersionFiles {
+   if (dropped.length === 0 || files.overCaps) return files;
+   const refused = new Map(files.refused);
+   for (const d of dropped) {
+      if (d.path.split("/").some((part) => part.startsWith("."))) continue;
+      refused.set(d.path, `${DROPPED_PREFIX}${d.reason}`);
+   }
+   return {
+      ...files,
+      refused: new Map(
+         [...refused].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)),
+      ),
+   };
+}
+
+/**
+ * A package warning per entry `files`' publish removed: a link out of the
+ * package, a dangling link, a loop, or a special file
+ * (`package-link-dropped`), by path, never its target.
+ */
+export function droppedEntryWarnings(
+   files: VersionFiles | undefined,
+): { code: string; subject: string; message: string; severity: "warn" }[] {
+   return [...(files?.refused ?? [])]
+      .filter(([, reason]) => reason.startsWith(DROPPED_PREFIX))
+      .map(([file, reason]) => {
+         const why = reason.slice(DROPPED_PREFIX.length);
+         const what =
+            why === "link-out-of-package"
+               ? "it is a link that leads out of the package"
+               : why === "link-dangling"
+                 ? "it is a link to nothing"
+                 : why === "link-loop"
+                   ? "it is a link that leads back into itself"
+                   : "it is not a regular file";
+         return {
+            code: "package-link-dropped",
+            subject: file,
+            message: `${file} was removed when this version was published: ${what}. A published version holds only regular files and directories, and a link inside the package is published as a copy of its target. Fix: put the file itself in the package.`,
+            severity: "warn" as const,
+         };
+      });
+}
 
 /** Where a published version's file manifest is kept. */
 export interface VersionFileStore {
@@ -111,6 +169,15 @@ export function versionFilesDiffer(
 ): string[] {
    if (Boolean(kept.overCaps) !== Boolean(now.overCaps)) return ["(the caps)"];
    const differ = new Set<string>();
+   // A link an earlier manifest recorded unfollowed is what normalizing
+   // copies or removes: any entry at its path, or none, is the same.
+   // A directory link stands for every path beneath it too.
+   const keptLink = (file: string) => {
+      const parts = file.split("/");
+      return parts.some(
+         (_, i) => kept.refused.get(parts.slice(0, i + 1).join("/")) === A_LINK,
+      );
+   };
    for (const [file, entry] of kept.files) {
       const other = now.files.get(file);
       if (
@@ -122,12 +189,13 @@ export function versionFilesDiffer(
       }
    }
    for (const file of now.files.keys()) {
-      if (!kept.files.has(file)) differ.add(file);
+      if (!kept.files.has(file) && !keptLink(file)) differ.add(file);
    }
    for (const file of new Set([
       ...kept.refused.keys(),
       ...now.refused.keys(),
    ])) {
+      if (keptLink(file)) continue;
       if (kept.refused.get(file) !== now.refused.get(file)) differ.add(file);
    }
    return [...differ].sort();

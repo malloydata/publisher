@@ -17,8 +17,9 @@ the full note for each change.
 
 ## 1. Package authors (models)
 
-| Situation | 0.27.x | 0.28.0 | What to do |
-| --------- | ------ | ------ | ---------- |
+| Situation                                              | 0.27.x                                                                                                                                       | 0.28.0                                                                                                                                                                               | What to do                                                   |
+| ------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------ |
+| A package published as a version holds a symbolic link | A link inside the package served through the link; a link out of it, or dangling, read as nothing, and a dangling one could fail the publish | A link inside the package is published as a copy of its target; a link out of it, a dangling link, a link loop and a special file are removed, each a `package-link-dropped` warning | Put the file itself in the package where a warning names one |
 
 ## 2. API clients and hosts
 

@@ -5,9 +5,11 @@ import { describe, expect, it } from "bun:test";
 import type { VersionFiles } from "./package_content_hash";
 import {
    decodeVersionFiles,
+   droppedEntryWarnings,
    encodeVersionFiles,
    selectFiles,
    versionFilesDiffer,
+   withDropped,
 } from "./version_file_hashes";
 
 const MANIFEST: VersionFiles = {
@@ -77,5 +79,69 @@ describe("a kept manifest", () => {
          "data/sub/b.csv",
          "new.csv",
       ]);
+   });
+});
+
+describe("a manifest across normalizing", () => {
+   const plainNow: VersionFiles = {
+      files: new Map([
+         ["in.csv", { size: 1, sha256: "aa" }],
+         ["o.csv", { size: 1, sha256: "aa" }],
+      ]),
+      refused: new Map([["out.csv", "dropped: link-out-of-package"]]),
+   };
+
+   it("records each dropped entry by path, a dot path left out", () => {
+      const files = withDropped({ files: new Map(), refused: new Map() }, [
+         { path: "out.csv", reason: "link-out-of-package" },
+         { path: ".hidden/x", reason: "link-dangling" },
+      ]);
+      expect([...files.refused]).toEqual([
+         ["out.csv", "dropped: link-out-of-package"],
+      ]);
+      expect(droppedEntryWarnings(files)).toEqual([
+         expect.objectContaining({
+            code: "package-link-dropped",
+            subject: "out.csv",
+         }),
+      ]);
+   });
+
+   it("holds a link an earlier manifest left unfollowed equal to its plain form", () => {
+      const unfollowed: VersionFiles = {
+         files: new Map([["o.csv", { size: 1, sha256: "aa" }]]),
+         refused: new Map([
+            ["in.csv", "is a link"],
+            ["out.csv", "is a link"],
+            ["gone.csv", "is a link"],
+         ]),
+      };
+      expect(versionFilesDiffer(unfollowed, plainNow)).toEqual([]);
+   });
+
+   it("holds a directory link an earlier manifest left unfollowed equal to its copy", () => {
+      const unfollowed: VersionFiles = {
+         files: new Map(),
+         refused: new Map([["d", "is a link"]]),
+      };
+      const copied: VersionFiles = {
+         files: new Map([
+            ["d/x.csv", { size: 1, sha256: "aa" }],
+            ["d/sub/y.csv", { size: 1, sha256: "bb" }],
+         ]),
+         refused: new Map([["d/out.csv", "dropped: link-out-of-package"]]),
+      };
+      expect(versionFilesDiffer(unfollowed, copied)).toEqual([]);
+   });
+
+   it("still names a file whose content differs", () => {
+      const changed: VersionFiles = {
+         ...plainNow,
+         files: new Map([
+            ...plainNow.files,
+            ["o.csv", { size: 1, sha256: "bb" }],
+         ]),
+      };
+      expect(versionFilesDiffer(plainNow, changed)).toEqual(["o.csv"]);
    });
 });

@@ -15,7 +15,11 @@ import { DuckDBConnection } from "../../storage/duckdb/DuckDBConnection";
 import type { ResourceRepository } from "../../storage/DatabaseInterface";
 import { VersionHost, VersionService } from "./version_service";
 import { VersionStore } from "./version_store";
-import { decodeVersionFiles, encodeVersionFiles } from "./version_file_hashes";
+import {
+   decodeVersionFiles,
+   droppedEntryWarnings,
+   encodeVersionFiles,
+} from "./version_file_hashes";
 import { writePackageFiles } from "../../test_helpers/temp_package";
 import {
    openTempStorage,
@@ -108,7 +112,11 @@ function source(
 
 function copyFrom(location: string) {
    return async (stagingPath: string) => {
-      await fs.promises.cp(location, stagingPath, { recursive: true });
+      // A link stays one, as an archive or a clone keeps it.
+      await fs.promises.cp(location, stagingPath, {
+         recursive: true,
+         verbatimSymlinks: true,
+      });
    };
 }
 
@@ -665,5 +673,78 @@ describe("a version's file manifest", () => {
       fs.rmSync(path.join(envPath, PKG, "1.0.0"), { recursive: true });
       await service().getLoaded(PKG, "1.0.0");
       expect(await kept()).toEqual(before);
+   });
+});
+
+describe("a published version holds no link", () => {
+   const OUTSIDE = () => path.join(root, "outside.csv");
+
+   /** A source with a link inside it, one out of it, and a dangling one. */
+   function linked(name: string): string {
+      const location = source(name, { version: "1.0.0" });
+      fs.writeFileSync(path.join(location, "data.csv"), "id\n1\n");
+      fs.writeFileSync(OUTSIDE(), "x\n");
+      fs.symlinkSync("data.csv", path.join(location, "in.csv"));
+      fs.symlinkSync(OUTSIDE(), path.join(location, "out.csv"));
+      fs.symlinkSync("missing.csv", path.join(location, "gone.csv"));
+      return location;
+   }
+
+   const placed = (file: string) => path.join(envPath, PKG, "1.0.0", file);
+
+   const kept = async () =>
+      decodeVersionFiles(
+         (await repo.getVersion(ENV_ID, PKG, "1.0.0"))?.fileManifest,
+      );
+
+   it("serves a link inside the package as a file, and drops one out of it or dangling", async () => {
+      await publish(service(), linked("v1"));
+      expect(fs.lstatSync(placed("in.csv")).isFile()).toBe(true);
+      expect(fs.readFileSync(placed("in.csv"), "utf8")).toBe("id\n1\n");
+      expect(fs.existsSync(placed("out.csv"))).toBe(false);
+      expect(fs.existsSync(placed("gone.csv"))).toBe(false);
+      const files = await kept();
+      expect(files?.files.has("in.csv")).toBe(true);
+      expect([...(files?.refused ?? [])]).toEqual([
+         ["gone.csv", "dropped: link-dangling"],
+         ["out.csv", "dropped: link-out-of-package"],
+      ]);
+      expect(
+         droppedEntryWarnings(files).map((w) => [w.code, w.subject]),
+      ).toEqual([
+         ["package-link-dropped", "gone.csv"],
+         ["package-link-dropped", "out.csv"],
+      ]);
+   });
+
+   it("keeps the content hash of the tree as fetched, so a republish is the same version", async () => {
+      const location = linked("v1");
+      const first = await publish(service(), location);
+      const again = await publish(service(), location);
+      expect(again.created).toBe(false);
+      expect(again.version.contentHash).toBe(first.version.contentHash);
+   });
+
+   it("republishes a version published before its manifest was kept, and keeps one", async () => {
+      const location = linked("v1");
+      const first = await publish(service(), location);
+      const published = await kept();
+      await db.run(
+         "UPDATE versions SET files = NULL WHERE environment_id = ? AND package_name = ?",
+         [ENV_ID, PKG],
+      );
+      const again = await publish(service(), location);
+      expect(again.created).toBe(false);
+      expect(again.version.contentHash).toBe(first.version.contentHash);
+      expect(await kept()).toEqual(published);
+   });
+
+   it("puts a missing folder back plain, from a source that holds links", async () => {
+      const location = linked("v1");
+      await publish(service(), location);
+      fs.rmSync(path.join(envPath, PKG, "1.0.0"), { recursive: true });
+      await service().getLoaded(PKG, "1.0.0");
+      expect(fs.lstatSync(placed("in.csv")).isFile()).toBe(true);
+      expect(fs.existsSync(placed("out.csv"))).toBe(false);
    });
 });

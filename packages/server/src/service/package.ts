@@ -95,6 +95,7 @@ import {
 import { UnknownConnectionKeys } from "./address/stored_identity";
 import { storedAddressPortOf } from "./stored_address_port";
 import type { VersionFiles } from "./versions/package_content_hash";
+import { droppedEntryWarnings } from "./versions/version_file_hashes";
 import {
    readTargetContainers,
    readUpstreamSchemas,
@@ -3958,6 +3959,9 @@ export class Package implements LoadGatedPackage {
             ) ?? []),
          ...(this.workflows.skillsDirNotRead ? [SKILLS_DIR_NOT_READ] : []),
          ...(this.locationRefWarning ? [this.locationRefWarning] : []),
+         // What its publish removed from its tree: a link out of it,
+         // dangling or looping, or a special file.
+         ...droppedEntryWarnings(this.versionFiles),
          ...this.workflows.warnings,
          // A long-lived DuckDB attach on a database too small for one.
          ...sessionCapFindingsOf(this.malloyConfig).map(

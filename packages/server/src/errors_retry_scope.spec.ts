@@ -94,6 +94,10 @@ describe("retry and scope", () => {
       expect(
          errorRetry(new PackageVersionError("VERSION_NOT_LATEST", "not")),
       ).toBe("none");
+      // A tree that changed under its publish settles: publish again.
+      expect(
+         errorRetry(new PackageVersionError("PACKAGE_TREE_CHANGED", "changed")),
+      ).toBe("same_target");
       const pool = (cause: "breaker" | "cap") =>
          new ConnectionPoolExhaustedError("pool", {
             connection: "pg",
