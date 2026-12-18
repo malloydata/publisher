@@ -10,6 +10,7 @@ import {
    BadRequestError,
    internalErrorToHttpError,
    PackageFetchFailedError,
+   PayloadTooLargeError,
 } from "../../errors";
 import { logger } from "../../logger";
 import { storedZip } from "../../test_helpers/stored_zip";
@@ -891,5 +892,46 @@ describe("S3PackageSource folder matching (#2644)", () => {
       });
       expect(prefixes).toEqual(["sales/"]);
       expect(fs.readdirSync(target)).toEqual(["model.malloy"]);
+   });
+});
+
+describe("S3PackageSource download size", () => {
+   it("refuses a .zip over the archive limit with a 413, and leaves nothing behind", async () => {
+      const zip = storedZip([{ name: "publisher.json", content: "{}" }]);
+      const s3 = () =>
+         ({
+            send: async () => ({
+               Body: {
+                  transformToWebStream: () =>
+                     new ReadableStream<Uint8Array>({
+                        start(controller) {
+                           controller.enqueue(new Uint8Array(zip));
+                           controller.close();
+                        },
+                     }),
+               },
+            }),
+         }) as unknown as S3;
+      const target = path.join(root, "pkg");
+      const error = await new S3PackageSource(s3, 10)
+         .fetch("s3://bucket/pkgs/sales.zip", target, {
+            environmentName: "env",
+            packageName: "pkg",
+         })
+         .catch((e: Error) => e);
+      expect(error).toBeInstanceOf(PayloadTooLargeError);
+      expect((error as Error).message).toContain("s3://bucket/pkgs/sales.zip");
+      expect(fs.existsSync(target)).toBe(false);
+      expect(fs.existsSync(`${target}.zip`)).toBe(false);
+      // The default limit passes it.
+      await new S3PackageSource(s3).fetch(
+         "s3://bucket/pkgs/sales.zip",
+         target,
+         {
+            environmentName: "env",
+            packageName: "pkg",
+         },
+      );
+      expect(fs.existsSync(path.join(target, "publisher.json"))).toBe(true);
    });
 });
