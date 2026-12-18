@@ -418,7 +418,11 @@ paths:
         table from the same object again. `201` when the table is new,
         `200` when it replaced one; with `If-None-Match: *` an existing table is
         refused with `412 TABLE_EXISTS`, which finds the table by its name
-        whatever the case. Synchronous: it answers when the table is written.
+        whatever the case. A replace that names an existing table in another
+        letter case (`Orders` for `orders`) is refused with
+        `409 TABLE_NAME_CASE_CONFLICT`, because the engine resolves the name
+        whatever its case and the write would rename the table; `detail.storedName`
+        is the name to send. Synchronous: it answers when the table is written.
         The snapshot that writes the table carries a copy record
         (`{"publisherTable":1,"kind":"copy",…}`), which is no load and which
         the Load resource never lists.
@@ -518,7 +522,7 @@ paths:
           $ref: "#/components/responses/NotFound"
         "409":
           description: |
-            The schema is the one a storage destination of an environment on this server builds into in this catalog (`SCHEMA_IS_DESTINATION`). Or the PUT would replace a table that carries the ownership mark of a materialization build (`TABLE_OWNED_ELSEWHERE`); nothing was written, so write another table. A create-only PUT answers `TABLE_EXISTS` first. Or the `Idempotency-Key` was used for a different request to this table, a different `source` or a load (`IDEMPOTENCY_KEY_REUSED`). Or the key is held by a copy still running after the 30-second wait, or by an earlier write of the table that has not ended (`LOAD_IN_PROGRESS`, with `Retry-After`): resend the same request: it replays that write if the first send committed, and otherwise runs. Or a define's commit was refused because another request changed the schema or table while it ran (`LOAD_CONFLICT`); nothing was written, retry. Or the server runs simulated materialization, which refuses every catalog write (`SIMULATION_ACTIVE`). Or the catalog's owner role is not a plain name, so no session can act as it (`CATALOG_OWNER_UNSUPPORTED`)
+            The schema is the one a storage destination of an environment on this server builds into in this catalog (`SCHEMA_IS_DESTINATION`). Or the PUT would replace a table that carries the ownership mark of a materialization build (`TABLE_OWNED_ELSEWHERE`); nothing was written, so write another table. A create-only PUT answers `TABLE_EXISTS` first. Or a replace names an existing table in another letter case, which the write would rename (`TABLE_NAME_CASE_CONFLICT`, with `detail.storedName`); nothing was written, so send the stored name. Or the `Idempotency-Key` was used for a different request to this table, a different `source` or a load (`IDEMPOTENCY_KEY_REUSED`). Or the key is held by a copy still running after the 30-second wait, or by an earlier write of the table that has not ended (`LOAD_IN_PROGRESS`, with `Retry-After`): resend the same request: it replays that write if the first send committed, and otherwise runs. Or a define's commit was refused because another request changed the schema or table while it ran (`LOAD_CONFLICT`); nothing was written, retry. Or the server runs simulated materialization, which refuses every catalog write (`SIMULATION_ACTIVE`). Or the catalog's owner role is not a plain name, so no session can act as it (`CATALOG_OWNER_UNSUPPORTED`)
           headers:
             Retry-After:
               description: Seconds to wait before resending, on `LOAD_IN_PROGRESS`
@@ -1136,7 +1140,7 @@ paths:
         "403":
           $ref: "#/components/responses/Forbidden"
         "404":
-          description: No such environment, or one with no packages
+          description: No such environment, or one with no packages (`ENVIRONMENT_NOT_FOUND`)
           content:
             application/json:
               schema:
@@ -1833,13 +1837,14 @@ components:
             Machine-readable: CATALOG_NOT_FOUND, CATALOG_EXISTS,
             CATALOG_DATABASE_NOT_CONFIGURED, CATALOG_OWNER_UNSUPPORTED,
             CATALOG_SETTING_UNREADABLE, SCHEMA_NOT_FOUND, TABLE_NOT_FOUND,
-            TABLE_EXISTS, OBJECT_OUTSIDE_DATA_PATH,
+            TABLE_EXISTS, TABLE_NAME_CASE_CONFLICT, OBJECT_OUTSIDE_DATA_PATH,
             INVALID_REQUEST, SCHEMA_EXISTS, SCHEMA_RESERVED,
             SCHEMA_IS_DESTINATION, LOAD_BUSY, LOAD_IN_PROGRESS,
             LOAD_CONFLICT, LOAD_COLUMN_MISMATCH, LOAD_DELETE_LIMIT_EXCEEDED,
             LOAD_REPLACE_LIMIT_EXCEEDED, LOAD_TOO_LARGE, OBJECT_UNREADABLE, LOAD_NOT_FOUND,
             IDEMPOTENCY_KEY_REUSED, LOAD_FILES_LOST, SIMULATION_ACTIVE,
-            TABLE_OWNED_ELSEWHERE, HOST_NOT_ALLOWED, CROSS_ORIGIN_REFUSED.
+            TABLE_OWNED_ELSEWHERE, HOST_NOT_ALLOWED, CROSS_ORIGIN_REFUSED,
+            ENVIRONMENT_NOT_FOUND.
             `HOST_NOT_ALLOWED` (403): the `Host` header is empty (or absent
             on HTTP/1.0) or names a host that is not loopback and not in
             `PUBLISHER_ADMIN_ALLOWED_HOSTS`; the message is fixed text and
@@ -1849,6 +1854,8 @@ components:
             `CROSS_ORIGIN_REFUSED` (403): the request carries an `Origin` that
             is not the listener's own, or a `Sec-Fetch-Site` other than
             `same-origin` or `none`, as a browser sends from another page.
+            `ENVIRONMENT_NOT_FOUND` (404): `PUT /watch-mode` names an
+            environment that is not configured or has no packages.
             `SIMULATION_ACTIVE` (409): the server runs simulated
             materialization (`PUBLISHER_MATERIALIZE_SIMULATE`), which makes no
             materialization write, so every catalog write and every watch-mode
@@ -1879,8 +1886,9 @@ components:
             write leaves the package serving the new rows. The message names
             the package that built the table, because this API is the
             operator's surface; the serving API's reason of the same name does
-            not. It does not cover an extract's generation tables, which carry
-            no mark, a build whose mark write failed, or a compaction or a
+            not. It does not cover an extract generation or head table an
+            earlier release built, which carries no mark until a build writes
+            one, a build whose mark write failed, or a compaction or a
             schema DELETE. It is not atomic with the write, in two ways: the
             check is its own query before the write's transaction begins, with
             the session's setup between them, so a build that replaces the table

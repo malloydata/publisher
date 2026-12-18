@@ -772,7 +772,7 @@ class OptimizeTest(OptimizeBase):
         self.assertIn("could not start", self.err)
         self.assertFalse((self.out / record.LOCK_NAME).exists())
 
-    def test_a_failed_push_is_said(self):
+    def test_a_failed_push_is_said_and_exits_nonzero(self):
         old = record.local_load, record.storage
         record.storage = lambda a: {"kind": "local", "dir": self.tmp / "store"}
 
@@ -780,10 +780,38 @@ class OptimizeTest(OptimizeBase):
             raise OSError("DuckDB failed: disk full")  # every store fails
         record.local_load = fails
         try:
-            self.assertEqual(self.optimize(), optimize.EXIT_DONE, self.err)
+            # The run reached its end, but its rows are not all pushed: the caller is told, so it retries.
+            self.assertEqual(self.optimize(), optimize.EXIT_REFUSED, self.err)
         finally:
             record.local_load, record.storage = old
-        self.assertIn("R push: exit 1", json.loads((self.out / "optimize.json").read_text())["log"])
+        summary = json.loads((self.out / "optimize.json").read_text())
+        self.assertIn("R push: exit 1", summary["log"])
+        self.assertEqual((summary["exit"], summary["reason"]), (optimize.EXIT_REFUSED, "push_failed"))
+
+    def test_a_set_audit_skip_reason_is_passed_to_begin(self):
+        seen = []
+
+        def gaps(a):
+            seen.append(a.skip_set_audit)
+            if not a.skip_set_audit:
+                raise record.Refused("the set audit found gaps.", "fix each gap")
+            return None
+        record.run_set_audit = gaps
+        self.assertEqual(self.optimize("--skip-set-audit", "a pilot on a small set"), optimize.EXIT_DONE, self.err)
+        self.assertEqual(seen, ["a pilot on a small set"])
+
+    def test_a_failed_diagnose_stops_before_the_conductor_is_asked(self):
+        world = self.fake
+
+        def call(words, env_file, capture=False):
+            if words[:2] == ["EVAL", "diagnose"]:
+                return 2, ""
+            return world(words, env_file, capture)
+        record.call = call
+        self.assertEqual(self.optimize(), optimize.EXIT_REFUSED, self.err)
+        summary = json.loads((self.out / "optimize.json").read_text())
+        self.assertEqual(summary["reason"], "diagnose_failed")
+        self.assertFalse([r for r in self.agent_calls if r.get("task") == "candidate"])
 
     def test_a_run_stopped_for_the_turn_is_measured_again(self):
         world, stopped = self.fake, []

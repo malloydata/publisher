@@ -6,7 +6,9 @@
       "json": {
         "code": 400,
         "message": "version refused: PACKAGE_VERSION_MISSING",
-        "reason": "PACKAGE_VERSION_MISSING"
+        "reason": "PACKAGE_VERSION_MISSING",
+        "retry": "none",
+        "scope": "all"
       },
       "logged": false,
       "logs": []
@@ -18,6 +20,8 @@
         "The MCP tools serve the package's latest version. A package whose versions have no latest yet must have one made latest (PUT .../packages/{package}/latest) before these tools can read it."
       ],
       "reason": "PACKAGE_VERSION_MISSING",
+      "retry": "none",
+      "scope": "all",
       "logs": []
     },
     "mcpSetup": {
@@ -27,6 +31,8 @@
         "The MCP tools serve the package's latest version. A package whose versions have no latest yet must have one made latest (PUT .../packages/{package}/latest) before these tools can read it."
       ],
       "reason": "PACKAGE_VERSION_MISSING",
+      "retry": "none",
+      "scope": "all",
       "logs": [
         [
           "warn",
@@ -42,7 +48,9 @@
       "json": {
         "code": 400,
         "message": "version refused: PACKAGE_VERSION_INVALID",
-        "reason": "PACKAGE_VERSION_INVALID"
+        "reason": "PACKAGE_VERSION_INVALID",
+        "retry": "none",
+        "scope": "all"
       },
       "logged": false,
       "logs": []
@@ -54,6 +62,8 @@
         "The MCP tools serve the package's latest version. A package whose versions have no latest yet must have one made latest (PUT .../packages/{package}/latest) before these tools can read it."
       ],
       "reason": "PACKAGE_VERSION_INVALID",
+      "retry": "none",
+      "scope": "all",
       "logs": []
     },
     "mcpSetup": {
@@ -63,6 +73,8 @@
         "The MCP tools serve the package's latest version. A package whose versions have no latest yet must have one made latest (PUT .../packages/{package}/latest) before these tools can read it."
       ],
       "reason": "PACKAGE_VERSION_INVALID",
+      "retry": "none",
+      "scope": "all",
       "logs": [
         [
           "warn",
@@ -78,7 +90,9 @@
       "json": {
         "code": 400,
         "message": "version refused: VERSION_ID_INVALID",
-        "reason": "VERSION_ID_INVALID"
+        "reason": "VERSION_ID_INVALID",
+        "retry": "none",
+        "scope": "all"
       },
       "logged": false,
       "logs": []
@@ -90,6 +104,8 @@
         "The MCP tools serve the package's latest version. A package whose versions have no latest yet must have one made latest (PUT .../packages/{package}/latest) before these tools can read it."
       ],
       "reason": "VERSION_ID_INVALID",
+      "retry": "none",
+      "scope": "all",
       "logs": []
     },
     "mcpSetup": {
@@ -99,6 +115,8 @@
         "The MCP tools serve the package's latest version. A package whose versions have no latest yet must have one made latest (PUT .../packages/{package}/latest) before these tools can read it."
       ],
       "reason": "VERSION_ID_INVALID",
+      "retry": "none",
+      "scope": "all",
       "logs": [
         [
           "warn",
@@ -114,7 +132,9 @@
       "json": {
         "code": 404,
         "message": "version refused: VERSION_NOT_FOUND",
-        "reason": "VERSION_NOT_FOUND"
+        "reason": "VERSION_NOT_FOUND",
+        "retry": "other_replica",
+        "scope": "copy"
       },
       "logged": false,
       "logs": []
@@ -126,6 +146,8 @@
         "The MCP tools serve the package's latest version. A package whose versions have no latest yet must have one made latest (PUT .../packages/{package}/latest) before these tools can read it."
       ],
       "reason": "VERSION_NOT_FOUND",
+      "retry": "other_replica",
+      "scope": "copy",
       "logs": []
     },
     "mcpSetup": {
@@ -135,6 +157,8 @@
         "The MCP tools serve the package's latest version. A package whose versions have no latest yet must have one made latest (PUT .../packages/{package}/latest) before these tools can read it."
       ],
       "reason": "VERSION_NOT_FOUND",
+      "retry": "other_replica",
+      "scope": "copy",
       "logs": [
         [
           "warn",
@@ -150,7 +174,9 @@
       "json": {
         "code": 409,
         "message": "version refused: VERSION_CONFLICT",
-        "reason": "VERSION_CONFLICT"
+        "reason": "VERSION_CONFLICT",
+        "retry": "none",
+        "scope": "all"
       },
       "logged": false,
       "logs": []
@@ -162,6 +188,8 @@
         "The MCP tools serve the package's latest version. A package whose versions have no latest yet must have one made latest (PUT .../packages/{package}/latest) before these tools can read it."
       ],
       "reason": "VERSION_CONFLICT",
+      "retry": "none",
+      "scope": "all",
       "logs": []
     },
     "mcpSetup": {
@@ -171,6 +199,8 @@
         "The MCP tools serve the package's latest version. A package whose versions have no latest yet must have one made latest (PUT .../packages/{package}/latest) before these tools can read it."
       ],
       "reason": "VERSION_CONFLICT",
+      "retry": "none",
+      "scope": "all",
       "logs": [
         [
           "warn",
@@ -186,7 +216,9 @@
       "json": {
         "code": 409,
         "message": "version refused: PACKAGE_IS_VERSIONED",
-        "reason": "PACKAGE_IS_VERSIONED"
+        "reason": "PACKAGE_IS_VERSIONED",
+        "retry": "none",
+        "scope": "all"
       },
       "logged": false,
       "logs": []
@@ -198,6 +230,8 @@
         "The MCP tools serve the package's latest version. A package whose versions have no latest yet must have one made latest (PUT .../packages/{package}/latest) before these tools can read it."
       ],
       "reason": "PACKAGE_IS_VERSIONED",
+      "retry": "none",
+      "scope": "all",
       "logs": []
     },
     "mcpSetup": {
@@ -207,6 +241,8 @@
         "The MCP tools serve the package's latest version. A package whose versions have no latest yet must have one made latest (PUT .../packages/{package}/latest) before these tools can read it."
       ],
       "reason": "PACKAGE_IS_VERSIONED",
+      "retry": "none",
+      "scope": "all",
       "logs": [
         [
           "warn",
@@ -222,7 +258,9 @@
       "json": {
         "code": 409,
         "message": "version refused: PACKAGE_NOT_VERSIONED",
-        "reason": "PACKAGE_NOT_VERSIONED"
+        "reason": "PACKAGE_NOT_VERSIONED",
+        "retry": "none",
+        "scope": "all"
       },
       "logged": false,
       "logs": []
@@ -234,6 +272,8 @@
         "The MCP tools serve the package's latest version. A package whose versions have no latest yet must have one made latest (PUT .../packages/{package}/latest) before these tools can read it."
       ],
       "reason": "PACKAGE_NOT_VERSIONED",
+      "retry": "none",
+      "scope": "all",
       "logs": []
     },
     "mcpSetup": {
@@ -243,6 +283,8 @@
         "The MCP tools serve the package's latest version. A package whose versions have no latest yet must have one made latest (PUT .../packages/{package}/latest) before these tools can read it."
       ],
       "reason": "PACKAGE_NOT_VERSIONED",
+      "retry": "none",
+      "scope": "all",
       "logs": [
         [
           "warn",
@@ -258,7 +300,9 @@
       "json": {
         "code": 409,
         "message": "version refused: VERSION_IS_LATEST",
-        "reason": "VERSION_IS_LATEST"
+        "reason": "VERSION_IS_LATEST",
+        "retry": "none",
+        "scope": "all"
       },
       "logged": false,
       "logs": []
@@ -270,6 +314,8 @@
         "The MCP tools serve the package's latest version. A package whose versions have no latest yet must have one made latest (PUT .../packages/{package}/latest) before these tools can read it."
       ],
       "reason": "VERSION_IS_LATEST",
+      "retry": "none",
+      "scope": "all",
       "logs": []
     },
     "mcpSetup": {
@@ -279,6 +325,8 @@
         "The MCP tools serve the package's latest version. A package whose versions have no latest yet must have one made latest (PUT .../packages/{package}/latest) before these tools can read it."
       ],
       "reason": "VERSION_IS_LATEST",
+      "retry": "none",
+      "scope": "all",
       "logs": [
         [
           "warn",
@@ -294,7 +342,9 @@
       "json": {
         "code": 409,
         "message": "version refused: VERSION_IS_LAST_ACTIVE",
-        "reason": "VERSION_IS_LAST_ACTIVE"
+        "reason": "VERSION_IS_LAST_ACTIVE",
+        "retry": "none",
+        "scope": "all"
       },
       "logged": false,
       "logs": []
@@ -306,6 +356,8 @@
         "The MCP tools serve the package's latest version. A package whose versions have no latest yet must have one made latest (PUT .../packages/{package}/latest) before these tools can read it."
       ],
       "reason": "VERSION_IS_LAST_ACTIVE",
+      "retry": "none",
+      "scope": "all",
       "logs": []
     },
     "mcpSetup": {
@@ -315,6 +367,8 @@
         "The MCP tools serve the package's latest version. A package whose versions have no latest yet must have one made latest (PUT .../packages/{package}/latest) before these tools can read it."
       ],
       "reason": "VERSION_IS_LAST_ACTIVE",
+      "retry": "none",
+      "scope": "all",
       "logs": [
         [
           "warn",
@@ -330,7 +384,9 @@
       "json": {
         "code": 409,
         "message": "version refused: VERSION_BUILDING",
-        "reason": "VERSION_BUILDING"
+        "reason": "VERSION_BUILDING",
+        "retry": "same_target",
+        "scope": "all"
       },
       "logged": false,
       "logs": []
@@ -342,6 +398,8 @@
         "The MCP tools serve the package's latest version. A package whose versions have no latest yet must have one made latest (PUT .../packages/{package}/latest) before these tools can read it."
       ],
       "reason": "VERSION_BUILDING",
+      "retry": "same_target",
+      "scope": "all",
       "logs": []
     },
     "mcpSetup": {
@@ -351,6 +409,8 @@
         "The MCP tools serve the package's latest version. A package whose versions have no latest yet must have one made latest (PUT .../packages/{package}/latest) before these tools can read it."
       ],
       "reason": "VERSION_BUILDING",
+      "retry": "same_target",
+      "scope": "all",
       "logs": [
         [
           "warn",
@@ -366,7 +426,9 @@
       "json": {
         "code": 409,
         "message": "version refused: VERSION_NOT_LATEST",
-        "reason": "VERSION_NOT_LATEST"
+        "reason": "VERSION_NOT_LATEST",
+        "retry": "none",
+        "scope": "all"
       },
       "logged": false,
       "logs": []
@@ -378,6 +440,8 @@
         "The MCP tools serve the package's latest version. A package whose versions have no latest yet must have one made latest (PUT .../packages/{package}/latest) before these tools can read it."
       ],
       "reason": "VERSION_NOT_LATEST",
+      "retry": "none",
+      "scope": "all",
       "logs": []
     },
     "mcpSetup": {
@@ -387,6 +451,8 @@
         "The MCP tools serve the package's latest version. A package whose versions have no latest yet must have one made latest (PUT .../packages/{package}/latest) before these tools can read it."
       ],
       "reason": "VERSION_NOT_LATEST",
+      "retry": "none",
+      "scope": "all",
       "logs": [
         [
           "warn",
@@ -402,7 +468,9 @@
       "json": {
         "code": 410,
         "message": "version refused: VERSION_ARCHIVED",
-        "reason": "VERSION_ARCHIVED"
+        "reason": "VERSION_ARCHIVED",
+        "retry": "none",
+        "scope": "all"
       },
       "logged": false,
       "logs": []
@@ -414,6 +482,8 @@
         "The MCP tools serve the package's latest version. A package whose versions have no latest yet must have one made latest (PUT .../packages/{package}/latest) before these tools can read it."
       ],
       "reason": "VERSION_ARCHIVED",
+      "retry": "none",
+      "scope": "all",
       "logs": []
     },
     "mcpSetup": {
@@ -423,6 +493,50 @@
         "The MCP tools serve the package's latest version. A package whose versions have no latest yet must have one made latest (PUT .../packages/{package}/latest) before these tools can read it."
       ],
       "reason": "VERSION_ARCHIVED",
+      "retry": "none",
+      "scope": "all",
+      "logs": [
+        [
+          "warn",
+          "[MCP Tool executeQuery] model setup refused"
+        ]
+      ]
+    }
+  },
+  "PackageVersionError INVALID_REQUEST": {
+    "class": "PackageVersionError",
+    "http": {
+      "status": 400,
+      "json": {
+        "code": 400,
+        "message": "version refused: INVALID_REQUEST",
+        "reason": "INVALID_REQUEST",
+        "retry": "none",
+        "scope": "all"
+      },
+      "logged": false,
+      "logs": []
+    },
+    "mcp": {
+      "message": "version refused: INVALID_REQUEST",
+      "suggestions": [
+        "This is not transient: retrying fails the same way until the package's versions change.",
+        "The MCP tools serve the package's latest version. A package whose versions have no latest yet must have one made latest (PUT .../packages/{package}/latest) before these tools can read it."
+      ],
+      "reason": "INVALID_REQUEST",
+      "retry": "none",
+      "scope": "all",
+      "logs": []
+    },
+    "mcpSetup": {
+      "message": "version refused: INVALID_REQUEST",
+      "suggestions": [
+        "This is not transient: retrying fails the same way until the package's versions change.",
+        "The MCP tools serve the package's latest version. A package whose versions have no latest yet must have one made latest (PUT .../packages/{package}/latest) before these tools can read it."
+      ],
+      "reason": "INVALID_REQUEST",
+      "retry": "none",
+      "scope": "all",
       "logs": [
         [
           "warn",
@@ -438,7 +552,9 @@
       "json": {
         "code": 409,
         "message": "version refused: PACKAGE_NAME_CASE_CONFLICT",
-        "reason": "PACKAGE_NAME_CASE_CONFLICT"
+        "reason": "PACKAGE_NAME_CASE_CONFLICT",
+        "retry": "none",
+        "scope": "all"
       },
       "logged": false,
       "logs": []
@@ -450,6 +566,8 @@
         "The MCP tools serve the package's latest version. A package whose versions have no latest yet must have one made latest (PUT .../packages/{package}/latest) before these tools can read it."
       ],
       "reason": "PACKAGE_NAME_CASE_CONFLICT",
+      "retry": "none",
+      "scope": "all",
       "logs": []
     },
     "mcpSetup": {
@@ -459,10 +577,140 @@
         "The MCP tools serve the package's latest version. A package whose versions have no latest yet must have one made latest (PUT .../packages/{package}/latest) before these tools can read it."
       ],
       "reason": "PACKAGE_NAME_CASE_CONFLICT",
+      "retry": "none",
+      "scope": "all",
       "logs": [
         [
           "warn",
           "[MCP Tool executeQuery] model setup refused"
+        ]
+      ]
+    }
+  },
+  "PackageVersionError DELETE_INCOMPLETE": {
+    "class": "PackageVersionError",
+    "http": {
+      "status": 503,
+      "json": {
+        "code": 503,
+        "message": "version refused: DELETE_INCOMPLETE",
+        "reason": "DELETE_INCOMPLETE",
+        "retry": "none",
+        "scope": "all"
+      },
+      "logged": false,
+      "logs": []
+    },
+    "mcp": {
+      "message": "version refused: DELETE_INCOMPLETE",
+      "suggestions": [
+        "This is not transient: retrying fails the same way until the package's versions change.",
+        "The MCP tools serve the package's latest version. A package whose versions have no latest yet must have one made latest (PUT .../packages/{package}/latest) before these tools can read it."
+      ],
+      "reason": "DELETE_INCOMPLETE",
+      "retry": "none",
+      "scope": "all",
+      "logs": []
+    },
+    "mcpSetup": {
+      "message": "version refused: DELETE_INCOMPLETE",
+      "suggestions": [
+        "This is not transient: retrying fails the same way until the package's versions change.",
+        "The MCP tools serve the package's latest version. A package whose versions have no latest yet must have one made latest (PUT .../packages/{package}/latest) before these tools can read it."
+      ],
+      "reason": "DELETE_INCOMPLETE",
+      "retry": "none",
+      "scope": "all",
+      "logs": [
+        [
+          "warn",
+          "[MCP Tool executeQuery] model setup refused"
+        ]
+      ]
+    }
+  },
+  "PackageVersionError ENVIRONMENT_FOLDER_SHARED": {
+    "class": "PackageVersionError",
+    "http": {
+      "status": 409,
+      "json": {
+        "code": 409,
+        "message": "version refused: ENVIRONMENT_FOLDER_SHARED",
+        "reason": "ENVIRONMENT_FOLDER_SHARED",
+        "retry": "none",
+        "scope": "all"
+      },
+      "logged": false,
+      "logs": []
+    },
+    "mcp": {
+      "message": "version refused: ENVIRONMENT_FOLDER_SHARED",
+      "suggestions": [
+        "This is not transient: retrying fails the same way until the package's versions change.",
+        "The MCP tools serve the package's latest version. A package whose versions have no latest yet must have one made latest (PUT .../packages/{package}/latest) before these tools can read it."
+      ],
+      "reason": "ENVIRONMENT_FOLDER_SHARED",
+      "retry": "none",
+      "scope": "all",
+      "logs": []
+    },
+    "mcpSetup": {
+      "message": "version refused: ENVIRONMENT_FOLDER_SHARED",
+      "suggestions": [
+        "This is not transient: retrying fails the same way until the package's versions change.",
+        "The MCP tools serve the package's latest version. A package whose versions have no latest yet must have one made latest (PUT .../packages/{package}/latest) before these tools can read it."
+      ],
+      "reason": "ENVIRONMENT_FOLDER_SHARED",
+      "retry": "none",
+      "scope": "all",
+      "logs": [
+        [
+          "warn",
+          "[MCP Tool executeQuery] model setup refused"
+        ]
+      ]
+    }
+  },
+  "PackageScopeConflictError": {
+    "class": "PackageScopeConflictError",
+    "http": {
+      "status": 409,
+      "json": {
+        "code": 409,
+        "message": "version 2.0.0 declares another scope",
+        "reason": "PACKAGE_SCOPE_CONFLICT",
+        "retry": "none",
+        "scope": "all",
+        "packageScope": "package",
+        "requestedScope": "version"
+      },
+      "logged": false,
+      "logs": []
+    },
+    "mcp": {
+      "message": "version 2.0.0 declares another scope",
+      "suggestions": [
+        "This is not transient: the version's materialization scope differs from the package's latest version, and a retry fails the same way."
+      ],
+      "reason": "PACKAGE_SCOPE_CONFLICT",
+      "retry": "none",
+      "scope": "all",
+      "details": {
+        "packageScope": "package",
+        "requestedScope": "version"
+      },
+      "logs": []
+    },
+    "mcpSetup": {
+      "message": "An unexpected internal error occurred during executeQuery (Setup).: version 2.0.0 declares another scope",
+      "suggestions": [
+        "Try the request again later.",
+        "If the problem persists, check server logs or contact support."
+      ],
+      "logs": [
+        [
+          "error",
+          "[MCP Server Error] Error accessing package/model for query"
         ]
       ]
     }
@@ -474,7 +722,9 @@
       "json": {
         "code": 409,
         "message": "build plan could not be derived",
-        "reason": "BUILD_PLAN_UNAVAILABLE"
+        "reason": "BUILD_PLAN_UNAVAILABLE",
+        "retry": "other_replica",
+        "scope": "copy"
       },
       "logged": false,
       "logs": []
@@ -486,6 +736,8 @@
         "If the problem persists, check server logs or contact support."
       ],
       "reason": "BUILD_PLAN_UNAVAILABLE",
+      "retry": "other_replica",
+      "scope": "copy",
       "logs": []
     },
     "mcpSetup": {
@@ -509,7 +761,9 @@
       "json": {
         "code": 409,
         "message": "Skill sets and workflows are unavailable: skill set directory 'sets/a' cannot be read (EACCES)",
-        "reason": "SKILL_SETS_UNAVAILABLE"
+        "reason": "SKILL_SETS_UNAVAILABLE",
+        "retry": "other_replica",
+        "scope": "copy"
       },
       "logged": false,
       "logs": []
@@ -520,6 +774,8 @@
         "Fix the cause named above, then reload the package: its skill sets are read at load, so a retry before then fails the same way."
       ],
       "reason": "SKILL_SETS_UNAVAILABLE",
+      "retry": "other_replica",
+      "scope": "copy",
       "logs": []
     },
     "mcpSetup": {
@@ -543,7 +799,9 @@
       "json": {
         "code": 503,
         "message": "build plan is being re-derived",
-        "reason": "BUILD_PLAN_REFRESHING"
+        "reason": "BUILD_PLAN_REFRESHING",
+        "retry": "same_target",
+        "scope": "copy"
       },
       "headers": {
         "Retry-After": "5"
@@ -557,6 +815,8 @@
         "Retry in a few seconds: the build plan is being re-derived after a connection change."
       ],
       "reason": "BUILD_PLAN_REFRESHING",
+      "retry": "same_target",
+      "scope": "copy",
       "logs": []
     },
     "mcpSetup": {
@@ -565,6 +825,8 @@
         "Retry in a few seconds: the build plan is being re-derived after a connection change."
       ],
       "reason": "BUILD_PLAN_REFRESHING",
+      "retry": "same_target",
+      "scope": "copy",
       "logs": [
         [
           "warn",
@@ -580,7 +842,9 @@
       "json": {
         "code": 409,
         "message": "Environment acme has no version registry bound yet, so it cannot publish a package version. Retry once the environment is added; if it persists, check the server log for why its database row was not written.",
-        "reason": "VERSION_REGISTRY_UNBOUND"
+        "reason": "VERSION_REGISTRY_UNBOUND",
+        "retry": "same_target",
+        "scope": "copy"
       },
       "logged": false,
       "logs": []
@@ -591,6 +855,8 @@
         "Retry once the environment is added; if it persists, the server log says why its database row was not written."
       ],
       "reason": "VERSION_REGISTRY_UNBOUND",
+      "retry": "same_target",
+      "scope": "copy",
       "logs": []
     },
     "mcpSetup": {
@@ -599,6 +865,8 @@
         "Retry once the environment is added; if it persists, the server log says why its database row was not written."
       ],
       "reason": "VERSION_REGISTRY_UNBOUND",
+      "retry": "same_target",
+      "scope": "copy",
       "logs": [
         [
           "warn",
@@ -613,7 +881,9 @@
       "status": 400,
       "json": {
         "code": 400,
-        "message": "bad request"
+        "message": "bad request",
+        "retry": "none",
+        "scope": "all"
       },
       "logged": false,
       "logs": []
@@ -626,6 +896,8 @@
         "Check the database connection configuration used by the model, if applicable.",
         "Consult the Malloy language documentation for syntax rules: https://docs.malloydata.dev/documentation/"
       ],
+      "retry": "none",
+      "scope": "all",
       "logs": []
     },
     "mcpSetup": {
@@ -648,7 +920,9 @@
       "status": 400,
       "json": {
         "code": 400,
-        "message": "View 'by_month' not found in source 'orders'"
+        "message": "View 'by_month' not found in source 'orders'",
+        "retry": "none",
+        "scope": "all"
       },
       "logged": false,
       "logs": []
@@ -662,6 +936,8 @@
         "Check the database connection configuration used by the model, if applicable.",
         "Consult the Malloy language documentation for syntax rules: https://docs.malloydata.dev/documentation/"
       ],
+      "retry": "none",
+      "scope": "all",
       "logs": []
     },
     "mcpSetup": {
@@ -684,7 +960,9 @@
       "status": 400,
       "json": {
         "code": 400,
-        "message": "Source 'orderz' not found"
+        "message": "Source 'orderz' not found",
+        "retry": "none",
+        "scope": "all"
       },
       "logged": false,
       "logs": []
@@ -699,6 +977,8 @@
         "Check the database connection configuration used by the model, if applicable.",
         "Consult the Malloy language documentation for syntax rules: https://docs.malloydata.dev/documentation/"
       ],
+      "retry": "none",
+      "scope": "all",
       "logs": []
     },
     "mcpSetup": {
@@ -721,7 +1001,9 @@
       "status": 400,
       "json": {
         "code": 400,
-        "message": "Query 'top_ten' not found"
+        "message": "Query 'top_ten' not found",
+        "retry": "none",
+        "scope": "all"
       },
       "logged": false,
       "logs": []
@@ -736,6 +1018,8 @@
         "Check the database connection configuration used by the model, if applicable.",
         "Consult the Malloy language documentation for syntax rules: https://docs.malloydata.dev/documentation/"
       ],
+      "retry": "none",
+      "scope": "all",
       "logs": []
     },
     "mcpSetup": {
@@ -758,7 +1042,9 @@
       "status": 400,
       "json": {
         "code": 400,
-        "message": "Field 'revenu' not found in source 'orders'"
+        "message": "Field 'revenu' not found in source 'orders'",
+        "retry": "none",
+        "scope": "all"
       },
       "logged": false,
       "logs": []
@@ -773,6 +1059,8 @@
         "Check the database connection configuration used by the model, if applicable.",
         "Consult the Malloy language documentation for syntax rules: https://docs.malloydata.dev/documentation/"
       ],
+      "retry": "none",
+      "scope": "all",
       "logs": []
     },
     "mcpSetup": {
@@ -795,7 +1083,9 @@
       "status": 400,
       "json": {
         "code": 400,
-        "message": "Reference to undefined object 'revenu'"
+        "message": "Reference to undefined object 'revenu'",
+        "retry": "none",
+        "scope": "all"
       },
       "logged": false,
       "logs": []
@@ -809,6 +1099,8 @@
         "Check the database connection configuration used by the model, if applicable.",
         "Consult the Malloy language documentation for syntax rules: https://docs.malloydata.dev/documentation/"
       ],
+      "retry": "none",
+      "scope": "all",
       "logs": []
     },
     "mcpSetup": {
@@ -831,7 +1123,9 @@
       "status": 400,
       "json": {
         "code": 400,
-        "message": "no viable alternative at input 'run: ->'"
+        "message": "no viable alternative at input 'run: ->'",
+        "retry": "none",
+        "scope": "all"
       },
       "logged": false,
       "logs": []
@@ -845,6 +1139,8 @@
         "Check the database connection configuration used by the model, if applicable.",
         "Consult the Malloy language documentation for syntax rules: https://docs.malloydata.dev/documentation/"
       ],
+      "retry": "none",
+      "scope": "all",
       "logs": []
     },
     "mcpSetup": {
@@ -867,7 +1163,9 @@
       "status": 400,
       "json": {
         "code": 400,
-        "message": "Cannot connect to database duckdb"
+        "message": "Cannot connect to database duckdb",
+        "retry": "none",
+        "scope": "all"
       },
       "logged": false,
       "logs": []
@@ -882,6 +1180,8 @@
         "Consult the Malloy language documentation for syntax rules: https://docs.malloydata.dev/documentation/",
         "Ensure the database server is running and accessible from the publisher server."
       ],
+      "retry": "none",
+      "scope": "all",
       "logs": []
     },
     "mcpSetup": {
@@ -904,7 +1204,9 @@
       "status": 400,
       "json": {
         "code": 400,
-        "message": "Invalid query request. Query OR queryName must be defined"
+        "message": "Invalid query request. Query OR queryName must be defined",
+        "retry": "none",
+        "scope": "all"
       },
       "logged": false,
       "logs": []
@@ -918,6 +1220,8 @@
         "Check the database connection configuration used by the model, if applicable.",
         "Consult the Malloy language documentation for syntax rules: https://docs.malloydata.dev/documentation/"
       ],
+      "retry": "none",
+      "scope": "all",
       "logs": []
     },
     "mcpSetup": {
@@ -940,7 +1244,9 @@
       "status": 400,
       "json": {
         "code": 400,
-        "message": "import statements cannot be used in a restricted query"
+        "message": "import statements cannot be used in a restricted query",
+        "retry": "none",
+        "scope": "all"
       },
       "logged": false,
       "logs": []
@@ -950,6 +1256,8 @@
       "suggestions": [
         "Suggestion: This query ran in restricted mode: ad-hoc query text may not use raw SQL (duckdb.sql(...) / connection.sql(...)), direct SQL function calls (name!type(...)), the sql_* function family (sql_number, sql_string, sql_date, sql_timestamp, sql_boolean), import statements, ##! flags, or new sources from connection.table(...). These constructs ARE allowed in the package's model files (.malloy): add the definition to a model file, validate it with compile_model, save, call reload_package, then query the new source or view by name. Any other diagnostics this compile produced are fallout from the refused construct, not separate problems."
       ],
+      "retry": "none",
+      "scope": "all",
       "logs": []
     },
     "mcpSetup": {
@@ -972,7 +1280,9 @@
       "status": 400,
       "json": {
         "code": 400,
-        "message": "givens must be an object"
+        "message": "givens must be an object",
+        "retry": "none",
+        "scope": "all"
       },
       "logged": false,
       "logs": []
@@ -983,6 +1293,8 @@
         "This is not transient. The same arguments will fail the same way, so change them rather than retrying.",
         "The message above names what was wrong. If it names an expected format, use that format exactly."
       ],
+      "retry": "none",
+      "scope": "all",
       "logs": []
     },
     "mcpSetup": {
@@ -1005,7 +1317,9 @@
       "status": 400,
       "json": {
         "code": 400,
-        "message": "append text may not declare a given"
+        "message": "append text may not declare a given",
+        "retry": "none",
+        "scope": "all"
       },
       "logged": false,
       "logs": []
@@ -1018,6 +1332,8 @@
         "Check the database connection configuration used by the model, if applicable.",
         "Consult the Malloy language documentation for syntax rules: https://docs.malloydata.dev/documentation/"
       ],
+      "retry": "none",
+      "scope": "all",
       "logs": []
     },
     "mcpSetup": {
@@ -1040,7 +1356,9 @@
       "status": 400,
       "json": {
         "code": 400,
-        "message": "model path escapes the package"
+        "message": "model path escapes the package",
+        "retry": "none",
+        "scope": "all"
       },
       "logged": false,
       "logs": []
@@ -1053,6 +1371,8 @@
         "Check the database connection configuration used by the model, if applicable.",
         "Consult the Malloy language documentation for syntax rules: https://docs.malloydata.dev/documentation/"
       ],
+      "retry": "none",
+      "scope": "all",
       "logs": []
     },
     "mcpSetup": {
@@ -1075,7 +1395,9 @@
       "status": 400,
       "json": {
         "code": 400,
-        "message": "# link is refused in a document"
+        "message": "# link is refused in a document",
+        "retry": "none",
+        "scope": "all"
       },
       "logged": false,
       "logs": []
@@ -1088,6 +1410,8 @@
         "Check the database connection configuration used by the model, if applicable.",
         "Consult the Malloy language documentation for syntax rules: https://docs.malloydata.dev/documentation/"
       ],
+      "retry": "none",
+      "scope": "all",
       "logs": []
     },
     "mcpSetup": {
@@ -1110,7 +1434,9 @@
       "status": 400,
       "json": {
         "code": 400,
-        "message": "the text could not be parsed"
+        "message": "the text could not be parsed",
+        "retry": "none",
+        "scope": "all"
       },
       "logged": false,
       "logs": []
@@ -1123,6 +1449,8 @@
         "Check the database connection configuration used by the model, if applicable.",
         "Consult the Malloy language documentation for syntax rules: https://docs.malloydata.dev/documentation/"
       ],
+      "retry": "none",
+      "scope": "all",
       "logs": []
     },
     "mcpSetup": {
@@ -1145,7 +1473,10 @@
       "status": 404,
       "json": {
         "code": 404,
-        "message": "Environment env not found"
+        "message": "Environment env not found",
+        "reason": "ENVIRONMENT_NOT_FOUND",
+        "retry": "other_replica",
+        "scope": "copy"
       },
       "logged": false,
       "logs": []
@@ -1156,6 +1487,9 @@
         "Verify the identifier (env/pkg/m.malloy) is spelled correctly and exists. Check capitalization and path separators.",
         "Check if the resource exists and is correctly named in your Malloy environment structure or the specific model file."
       ],
+      "reason": "ENVIRONMENT_NOT_FOUND",
+      "retry": "other_replica",
+      "scope": "copy",
       "logs": []
     },
     "mcpSetup": {
@@ -1164,6 +1498,9 @@
         "Verify the identifier (environment 'env') is spelled correctly and exists. Check capitalization and path separators.",
         "Check if the resource exists and is correctly named in your Malloy environment structure or the specific model file."
       ],
+      "reason": "ENVIRONMENT_NOT_FOUND",
+      "retry": "other_replica",
+      "scope": "copy",
       "logs": [
         [
           "warn",
@@ -1178,7 +1515,10 @@
       "status": 404,
       "json": {
         "code": 404,
-        "message": "Environment env not found"
+        "message": "Environment env not found",
+        "reason": "ENVIRONMENT_NOT_FOUND",
+        "retry": "other_replica",
+        "scope": "copy"
       },
       "logged": false,
       "logs": []
@@ -1188,6 +1528,9 @@
       "suggestions": [
         "Environment names must match exactly, including case. Retrying with the same name fails the same way."
       ],
+      "reason": "ENVIRONMENT_NOT_FOUND",
+      "retry": "other_replica",
+      "scope": "copy",
       "logs": []
     },
     "mcpSetup": {
@@ -1195,6 +1538,9 @@
       "suggestions": [
         "Environment names must match exactly, including case. Retrying with the same name fails the same way."
       ],
+      "reason": "ENVIRONMENT_NOT_FOUND",
+      "retry": "other_replica",
+      "scope": "copy",
       "logs": [
         [
           "warn",
@@ -1209,7 +1555,10 @@
       "status": 404,
       "json": {
         "code": 404,
-        "message": "Environment env not found"
+        "message": "Environment env not found",
+        "reason": "ENVIRONMENT_NOT_FOUND",
+        "retry": "other_replica",
+        "scope": "copy"
       },
       "logged": false,
       "logs": []
@@ -1219,6 +1568,9 @@
       "suggestions": [
         "Environment names must match exactly, including case. Retrying with the same name fails the same way."
       ],
+      "reason": "ENVIRONMENT_NOT_FOUND",
+      "retry": "other_replica",
+      "scope": "copy",
       "logs": []
     },
     "mcpSetup": {
@@ -1226,6 +1578,9 @@
       "suggestions": [
         "Environment names must match exactly, including case. Retrying with the same name fails the same way."
       ],
+      "reason": "ENVIRONMENT_NOT_FOUND",
+      "retry": "other_replica",
+      "scope": "copy",
       "logs": [
         [
           "warn",
@@ -1240,7 +1595,10 @@
       "status": 404,
       "json": {
         "code": 404,
-        "message": "Package pkg not found"
+        "message": "Package pkg not found",
+        "reason": "PACKAGE_NOT_FOUND",
+        "retry": "other_replica",
+        "scope": "copy"
       },
       "logged": false,
       "logs": []
@@ -1251,6 +1609,9 @@
         "Verify the identifier (env/pkg/m.malloy) is spelled correctly and exists. Check capitalization and path separators.",
         "Check if the resource exists and is correctly named in your Malloy environment structure or the specific model file."
       ],
+      "reason": "PACKAGE_NOT_FOUND",
+      "retry": "other_replica",
+      "scope": "copy",
       "logs": []
     },
     "mcpSetup": {
@@ -1259,6 +1620,9 @@
         "Verify the identifier (package 'pkg' in environment 'env') is spelled correctly and exists. Check capitalization and path separators.",
         "Check if the resource exists and is correctly named in your Malloy environment structure or the specific model file."
       ],
+      "reason": "PACKAGE_NOT_FOUND",
+      "retry": "other_replica",
+      "scope": "copy",
       "logs": [
         [
           "warn",
@@ -1273,7 +1637,9 @@
       "status": 500,
       "json": {
         "code": 500,
-        "message": "The server cannot access a path it needs (EACCES: permission denied, open '/srv/publisher_data/env/pkg'). Give the user the server runs as access to it."
+        "message": "The server cannot access a path it needs (EACCES: permission denied, open '/srv/publisher_data/env/pkg'). Give the user the server runs as access to it.",
+        "retry": "other_replica",
+        "scope": "copy"
       },
       "logged": true,
       "logs": [
@@ -1289,6 +1655,8 @@
         "Try the request again later.",
         "If the problem persists, check server logs or contact support."
       ],
+      "retry": "other_replica",
+      "scope": "copy",
       "logs": [
         [
           "warn",
@@ -1310,13 +1678,138 @@
       ]
     }
   },
+  "PackageFetchFailedError (refused)": {
+    "class": "PackageFetchFailedError",
+    "http": {
+      "status": 424,
+      "json": {
+        "code": 424,
+        "message": "the location did not serve it",
+        "reason": "PACKAGE_FETCH_FAILED",
+        "retry": "none",
+        "scope": "all"
+      },
+      "logged": false,
+      "logs": []
+    },
+    "mcp": {
+      "message": "the location did not serve it",
+      "suggestions": [
+        "The package's location could not be fetched. When the message says the location did not serve it, fix the location or its credential (a signed URL may have expired) and send again; when it says the location could not be reached, send it again shortly."
+      ],
+      "reason": "PACKAGE_FETCH_FAILED",
+      "retry": "none",
+      "scope": "all",
+      "logs": []
+    },
+    "mcpSetup": {
+      "message": "the location did not serve it",
+      "suggestions": [
+        "The package's location could not be fetched. When the message says the location did not serve it, fix the location or its credential (a signed URL may have expired) and send again; when it says the location could not be reached, send it again shortly."
+      ],
+      "reason": "PACKAGE_FETCH_FAILED",
+      "retry": "none",
+      "scope": "all",
+      "logs": [
+        [
+          "warn",
+          "[MCP Tool executeQuery] model setup refused"
+        ]
+      ]
+    }
+  },
+  "PackageFetchFailedError (unreachable)": {
+    "class": "PackageFetchFailedError",
+    "http": {
+      "status": 502,
+      "json": {
+        "code": 502,
+        "message": "the location could not be reached",
+        "reason": "PACKAGE_FETCH_FAILED",
+        "retry": "same_target",
+        "scope": "all"
+      },
+      "headers": {
+        "Retry-After": "5"
+      },
+      "logged": false,
+      "logs": []
+    },
+    "mcp": {
+      "message": "the location could not be reached",
+      "suggestions": [
+        "The package's location could not be fetched. When the message says the location did not serve it, fix the location or its credential (a signed URL may have expired) and send again; when it says the location could not be reached, send it again shortly."
+      ],
+      "reason": "PACKAGE_FETCH_FAILED",
+      "retry": "same_target",
+      "scope": "all",
+      "logs": []
+    },
+    "mcpSetup": {
+      "message": "the location could not be reached",
+      "suggestions": [
+        "The package's location could not be fetched. When the message says the location did not serve it, fix the location or its credential (a signed URL may have expired) and send again; when it says the location could not be reached, send it again shortly."
+      ],
+      "reason": "PACKAGE_FETCH_FAILED",
+      "retry": "same_target",
+      "scope": "all",
+      "logs": [
+        [
+          "warn",
+          "[MCP Tool executeQuery] model setup refused"
+        ]
+      ]
+    }
+  },
+  "PackageArchiveInvalidError": {
+    "class": "PackageArchiveInvalidError",
+    "http": {
+      "status": 400,
+      "json": {
+        "code": 400,
+        "message": "not a readable zip archive",
+        "reason": "PACKAGE_ARCHIVE_INVALID",
+        "retry": "none",
+        "scope": "all"
+      },
+      "logged": false,
+      "logs": []
+    },
+    "mcp": {
+      "message": "not a readable zip archive",
+      "suggestions": [
+        "This is not transient: the archive at the location is not a zip this server will extract (it is not a zip, is corrupt, or holds a symbolic link). Publish a valid archive."
+      ],
+      "reason": "PACKAGE_ARCHIVE_INVALID",
+      "retry": "none",
+      "scope": "all",
+      "logs": []
+    },
+    "mcpSetup": {
+      "message": "not a readable zip archive",
+      "suggestions": [
+        "This is not transient: the archive at the location is not a zip this server will extract (it is not a zip, is corrupt, or holds a symbolic link). Publish a valid archive."
+      ],
+      "reason": "PACKAGE_ARCHIVE_INVALID",
+      "retry": "none",
+      "scope": "all",
+      "logs": [
+        [
+          "warn",
+          "[MCP Tool executeQuery] model setup refused"
+        ]
+      ]
+    }
+  },
   "ModelNotFoundError": {
     "class": "ModelNotFoundError",
     "http": {
       "status": 404,
       "json": {
         "code": 404,
-        "message": "Model not found"
+        "message": "Model not found",
+        "retry": "none",
+        "scope": "all"
       },
       "logged": false,
       "logs": []
@@ -1327,6 +1820,8 @@
         "Verify the identifier (env/pkg/m.malloy) is spelled correctly and exists. Check capitalization and path separators.",
         "Check if the resource exists and is correctly named in your Malloy environment structure or the specific model file."
       ],
+      "retry": "none",
+      "scope": "all",
       "logs": []
     },
     "mcpSetup": {
@@ -1335,6 +1830,8 @@
         "Verify the identifier (model 'm.malloy' in package 'pkg' for environment 'env') is spelled correctly and exists. Check capitalization and path separators.",
         "Check if the resource exists and is correctly named in your Malloy environment structure or the specific model file."
       ],
+      "retry": "none",
+      "scope": "all",
       "logs": [
         [
           "warn",
@@ -1349,7 +1846,9 @@
       "status": 404,
       "json": {
         "code": 404,
-        "message": "Report not found"
+        "message": "Report not found",
+        "retry": "none",
+        "scope": "all"
       },
       "logged": false,
       "logs": []
@@ -1360,6 +1859,8 @@
         "Try the request again later.",
         "If the problem persists, check server logs or contact support."
       ],
+      "retry": "none",
+      "scope": "all",
       "logs": []
     },
     "mcpSetup": {
@@ -1382,7 +1883,9 @@
       "status": 404,
       "json": {
         "code": 404,
-        "message": "Skill not found"
+        "message": "Skill not found",
+        "retry": "none",
+        "scope": "all"
       },
       "logged": false,
       "logs": []
@@ -1393,6 +1896,8 @@
         "Try the request again later.",
         "If the problem persists, check server logs or contact support."
       ],
+      "retry": "none",
+      "scope": "all",
       "logs": []
     },
     "mcpSetup": {
@@ -1415,7 +1920,9 @@
       "status": 404,
       "json": {
         "code": 404,
-        "message": "Workflow not found"
+        "message": "Workflow not found",
+        "retry": "none",
+        "scope": "all"
       },
       "logged": false,
       "logs": []
@@ -1426,6 +1933,8 @@
         "This is not transient: the package serves no such workflow until the package reloads with it fixed.",
         "Use a name from get_workflow's availableWorkflows, and read the package's warnings for why a declared workflow is refused."
       ],
+      "retry": "none",
+      "scope": "all",
       "logs": []
     },
     "mcpSetup": {
@@ -1449,7 +1958,9 @@
       "json": {
         "code": 404,
         "message": "Workflow 'w' is not served: a reason. Fix: correct it.",
-        "reason": "WORKFLOW_NOT_SERVED"
+        "reason": "WORKFLOW_NOT_SERVED",
+        "retry": "none",
+        "scope": "all"
       },
       "logged": false,
       "logs": []
@@ -1461,6 +1972,8 @@
         "Use a name from get_workflow's availableWorkflows, and read the package's warnings for why a declared workflow is refused."
       ],
       "reason": "WORKFLOW_NOT_SERVED",
+      "retry": "none",
+      "scope": "all",
       "logs": []
     },
     "mcpSetup": {
@@ -1484,7 +1997,9 @@
       "json": {
         "code": 404,
         "message": "No workflow named 'w' is declared in package 'pkg'.",
-        "reason": "WORKFLOW_NOT_DECLARED"
+        "reason": "WORKFLOW_NOT_DECLARED",
+        "retry": "none",
+        "scope": "all"
       },
       "logged": false,
       "logs": []
@@ -1496,6 +2011,8 @@
         "Use a name from get_workflow's availableWorkflows, and read the package's warnings for why a declared workflow is refused."
       ],
       "reason": "WORKFLOW_NOT_DECLARED",
+      "retry": "none",
+      "scope": "all",
       "logs": []
     },
     "mcpSetup": {
@@ -1518,7 +2035,9 @@
       "status": 404,
       "json": {
         "code": 404,
-        "message": "Skill file 'a/SKILL.md' not found in skill set 's' in package 'pkg'."
+        "message": "Skill file 'a/SKILL.md' not found in skill set 's' in package 'pkg'.",
+        "retry": "none",
+        "scope": "all"
       },
       "logged": false,
       "logs": []
@@ -1529,6 +2048,8 @@
         "This is not transient: the package serves no such skill set or file until the package reloads with it fixed.",
         "Use a name from get_skill_set's availableSkillSets, and read the package's warnings for why a declared set is refused."
       ],
+      "retry": "none",
+      "scope": "all",
       "logs": []
     },
     "mcpSetup": {
@@ -1552,7 +2073,9 @@
       "json": {
         "code": 404,
         "message": "Skill set 's' is not served: a reason. Fix: correct it.",
-        "reason": "SKILL_SET_NOT_SERVED"
+        "reason": "SKILL_SET_NOT_SERVED",
+        "retry": "none",
+        "scope": "all"
       },
       "logged": false,
       "logs": []
@@ -1564,6 +2087,8 @@
         "Use a name from get_skill_set's availableSkillSets, and read the package's warnings for why a declared set is refused."
       ],
       "reason": "SKILL_SET_NOT_SERVED",
+      "retry": "none",
+      "scope": "all",
       "logs": []
     },
     "mcpSetup": {
@@ -1587,7 +2112,9 @@
       "json": {
         "code": 404,
         "message": "No skill set named 's' is declared in package 'pkg'.",
-        "reason": "SKILL_SET_NOT_DECLARED"
+        "reason": "SKILL_SET_NOT_DECLARED",
+        "retry": "none",
+        "scope": "all"
       },
       "logged": false,
       "logs": []
@@ -1599,6 +2126,8 @@
         "Use a name from get_skill_set's availableSkillSets, and read the package's warnings for why a declared set is refused."
       ],
       "reason": "SKILL_SET_NOT_DECLARED",
+      "retry": "none",
+      "scope": "all",
       "logs": []
     },
     "mcpSetup": {
@@ -1621,7 +2150,9 @@
       "status": 409,
       "json": {
         "code": 409,
-        "message": "already exists"
+        "message": "already exists",
+        "retry": "none",
+        "scope": "all"
       },
       "logged": false,
       "logs": []
@@ -1632,6 +2163,8 @@
         "Try the request again later.",
         "If the problem persists, check server logs or contact support."
       ],
+      "retry": "none",
+      "scope": "all",
       "logs": []
     },
     "mcpSetup": {
@@ -1654,7 +2187,9 @@
       "status": 404,
       "json": {
         "code": 404,
-        "message": "Connection pg not found"
+        "message": "Connection pg not found",
+        "retry": "other_replica",
+        "scope": "copy"
       },
       "logged": false,
       "logs": []
@@ -1665,6 +2200,8 @@
         "Verify the identifier (env/pkg/m.malloy) is spelled correctly and exists. Check capitalization and path separators.",
         "Check if the resource exists and is correctly named in your Malloy environment structure or the specific model file."
       ],
+      "retry": "other_replica",
+      "scope": "copy",
       "logs": []
     },
     "mcpSetup": {
@@ -1688,7 +2225,9 @@
       "json": {
         "code": 404,
         "message": "relation \"orders\" does not exist",
-        "reason": "TABLE_NOT_FOUND"
+        "reason": "TABLE_NOT_FOUND",
+        "retry": "none",
+        "scope": "all"
       },
       "logged": false,
       "logs": []
@@ -1700,6 +2239,8 @@
         "If the problem persists, check server logs or contact support."
       ],
       "reason": "TABLE_NOT_FOUND",
+      "retry": "none",
+      "scope": "all",
       "logs": []
     },
     "mcpSetup": {
@@ -1722,7 +2263,9 @@
       "status": 502,
       "json": {
         "code": 502,
-        "message": "Upstream connection error."
+        "message": "Upstream connection error.",
+        "retry": "same_target",
+        "scope": "all"
       },
       "logged": true,
       "logs": [
@@ -1738,6 +2281,8 @@
         "Try the request again later.",
         "If the problem persists, check server logs or contact support."
       ],
+      "retry": "same_target",
+      "scope": "all",
       "logs": [
         [
           "warn",
@@ -1765,7 +2310,9 @@
       "status": 502,
       "json": {
         "code": 502,
-        "message": "The connection is read-only."
+        "message": "The connection is read-only.",
+        "retry": "none",
+        "scope": "all"
       },
       "logged": false,
       "logs": []
@@ -1776,6 +2323,8 @@
         "Try the request again later.",
         "If the problem persists, check server logs or contact support."
       ],
+      "retry": "none",
+      "scope": "all",
       "logs": []
     },
     "mcpSetup": {
@@ -1799,7 +2348,9 @@
       "json": {
         "code": 502,
         "message": "The database connection is down: the database could not be reached, so the query did not run.",
-        "reason": "CONNECTION_FAILED"
+        "reason": "CONNECTION_FAILED",
+        "retry": "same_target",
+        "scope": "all"
       },
       "logged": true,
       "logs": [
@@ -1816,6 +2367,8 @@
         "Retry once. If it fails again, report that the database connection is down rather than changing the query."
       ],
       "reason": "CONNECTION_FAILED",
+      "retry": "same_target",
+      "scope": "all",
       "logs": [
         [
           "warn",
@@ -1844,7 +2397,9 @@
       "json": {
         "code": 502,
         "message": "Connection 'pg' did not finish logging in to its database within 10 s (sessions.waitMs)",
-        "reason": "CONNECTION_FAILED"
+        "reason": "CONNECTION_FAILED",
+        "retry": "same_target",
+        "scope": "all"
       },
       "logged": true,
       "logs": [
@@ -1861,6 +2416,8 @@
         "Retry once. If it fails again, report that the database is not accepting logins in time rather than changing the query."
       ],
       "reason": "CONNECTION_FAILED",
+      "retry": "same_target",
+      "scope": "all",
       "logs": [
         [
           "warn",
@@ -1889,7 +2446,9 @@
       "json": {
         "code": 424,
         "message": "No connection named \"pg\" found in config",
-        "reason": "CONNECTION_NOT_FOUND"
+        "reason": "CONNECTION_NOT_FOUND",
+        "retry": "none",
+        "scope": "all"
       },
       "logged": false,
       "logs": []
@@ -1901,6 +2460,8 @@
         "Report that the environment is missing this connection; it was likely deleted or renamed."
       ],
       "reason": "CONNECTION_NOT_FOUND",
+      "retry": "none",
+      "scope": "all",
       "logs": []
     },
     "mcpSetup": {
@@ -1924,7 +2485,9 @@
       "json": {
         "code": 503,
         "message": "The connection pool is full.",
-        "reason": "CONNECTION_POOL_EXHAUSTED"
+        "reason": "CONNECTION_POOL_EXHAUSTED",
+        "retry": "same_target",
+        "scope": "copy"
       },
       "headers": {
         "Retry-After": "5"
@@ -1936,13 +2499,145 @@
       "message": "The connection pool is full.",
       "suggestions": [
         "Retry shortly; this clears as other queries on the connection finish.",
-        "If it persists, run fewer queries at once on that database, or ask the operator to raise the limit that binds: the cap for one database is the lowest of PUBLISHER_SESSIONS_PER_DATABASE and every sessionLimit of the connections that reach it, and PUBLISHER_SESSIONS_TOTAL caps the server; raising one that is not the lowest changes nothing."
+        "If it persists, run fewer queries at once on that connection, or ask the operator to raise the pool that is full: each connection's query and build pools are PUBLISHER_SESSIONS_QUERY_POOL_SIZE and PUBLISHER_SESSIONS_BUILD_POOL_SIZE (or the connection's own queryPoolSize and buildPoolSize), and PUBLISHER_SESSIONS_TOTAL caps the server."
       ],
       "reason": "CONNECTION_POOL_EXHAUSTED",
+      "retry": "same_target",
+      "scope": "copy",
       "logs": []
     },
     "mcpSetup": {
       "message": "An unexpected internal error occurred during executeQuery (Setup).: The connection pool is full.",
+      "suggestions": [
+        "Try the request again later.",
+        "If the problem persists, check server logs or contact support."
+      ],
+      "logs": [
+        [
+          "error",
+          "[MCP Server Error] Error accessing package/model for query"
+        ]
+      ]
+    }
+  },
+  "ConnectionPoolExhaustedError (a catalog read's pool)": {
+    "class": "ConnectionPoolExhaustedError",
+    "http": {
+      "status": 503,
+      "json": {
+        "code": 503,
+        "message": "Connection 'pg' has no free database session for a catalog read on its catalog connection: this server holds at most 4 in that pool of the connection, and none came free within 10 s. Retry once fewer statements are running on that connection.",
+        "reason": "CONNECTION_POOL_EXHAUSTED",
+        "retry": "same_target",
+        "scope": "copy",
+        "pool": {
+          "connection": "pg",
+          "lane": "metadata",
+          "class": "query",
+          "catalogConnection": true,
+          "cap": 4,
+          "inUse": 4,
+          "waiting": 2,
+          "waitedMs": 10000,
+          "cause": "cap"
+        }
+      },
+      "headers": {
+        "Retry-After": "5"
+      },
+      "logged": false,
+      "logs": []
+    },
+    "mcp": {
+      "message": "Connection 'pg' has no free database session for a catalog read on its catalog connection: this server holds at most 4 in that pool of the connection, and none came free within 10 s. Retry once fewer statements are running on that connection.",
+      "suggestions": [
+        "Retry shortly; this clears as other queries on the connection finish.",
+        "If it persists, run fewer queries at once on that connection, or ask the operator to raise the pool that is full: each connection's query and build pools are PUBLISHER_SESSIONS_QUERY_POOL_SIZE and PUBLISHER_SESSIONS_BUILD_POOL_SIZE (or the connection's own queryPoolSize and buildPoolSize), and PUBLISHER_SESSIONS_TOTAL caps the server."
+      ],
+      "reason": "CONNECTION_POOL_EXHAUSTED",
+      "retry": "same_target",
+      "scope": "copy",
+      "details": {
+        "pool": {
+          "connection": "pg",
+          "lane": "metadata",
+          "class": "query",
+          "catalogConnection": true,
+          "cap": 4,
+          "inUse": 4,
+          "waiting": 2,
+          "waitedMs": 10000,
+          "cause": "cap"
+        }
+      },
+      "logs": []
+    },
+    "mcpSetup": {
+      "message": "An unexpected internal error occurred during executeQuery (Setup).: Connection 'pg' has no free database session for a catalog read on its catalog connection: this server holds at most 4 in that pool of the connection, and none came free within 10 s. Retry once fewer statements are running on that connection.",
+      "suggestions": [
+        "Try the request again later.",
+        "If the problem persists, check server logs or contact support."
+      ],
+      "logs": [
+        [
+          "error",
+          "[MCP Server Error] Error accessing package/model for query"
+        ]
+      ]
+    }
+  },
+  "ConnectionPoolExhaustedError (a build's pool)": {
+    "class": "ConnectionPoolExhaustedError",
+    "http": {
+      "status": 503,
+      "json": {
+        "code": 503,
+        "message": "Connection 'pg' has no free database session for its build pool: this server holds at most 2 in that pool of the connection, and 1 statements were already waiting for one. Retry once fewer statements are running on that connection.",
+        "reason": "CONNECTION_POOL_EXHAUSTED",
+        "retry": "same_target",
+        "scope": "copy",
+        "pool": {
+          "connection": "pg",
+          "lane": "build",
+          "class": "build",
+          "cap": 2,
+          "inUse": 2,
+          "waiting": 1,
+          "waitedMs": 10000,
+          "cause": "queue_full"
+        }
+      },
+      "headers": {
+        "Retry-After": "5"
+      },
+      "logged": false,
+      "logs": []
+    },
+    "mcp": {
+      "message": "Connection 'pg' has no free database session for its build pool: this server holds at most 2 in that pool of the connection, and 1 statements were already waiting for one. Retry once fewer statements are running on that connection.",
+      "suggestions": [
+        "Retry shortly; this clears as other queries on the connection finish.",
+        "If it persists, run fewer queries at once on that connection, or ask the operator to raise the pool that is full: each connection's query and build pools are PUBLISHER_SESSIONS_QUERY_POOL_SIZE and PUBLISHER_SESSIONS_BUILD_POOL_SIZE (or the connection's own queryPoolSize and buildPoolSize), and PUBLISHER_SESSIONS_TOTAL caps the server."
+      ],
+      "reason": "CONNECTION_POOL_EXHAUSTED",
+      "retry": "same_target",
+      "scope": "copy",
+      "details": {
+        "pool": {
+          "connection": "pg",
+          "lane": "build",
+          "class": "build",
+          "cap": 2,
+          "inUse": 2,
+          "waiting": 1,
+          "waitedMs": 10000,
+          "cause": "queue_full"
+        }
+      },
+      "logs": []
+    },
+    "mcpSetup": {
+      "message": "An unexpected internal error occurred during executeQuery (Setup).: Connection 'pg' has no free database session for its build pool: this server holds at most 2 in that pool of the connection, and 1 statements were already waiting for one. Retry once fewer statements are running on that connection.",
       "suggestions": [
         "Try the request again later.",
         "If the problem persists, check server logs or contact support."
@@ -1962,7 +2657,9 @@
       "json": {
         "code": 503,
         "message": "This connection's DuckDB instance was invalidated by an internal error and cannot be recovered without a server restart.",
-        "reason": "CONNECTION_UNRECOVERABLE"
+        "reason": "CONNECTION_UNRECOVERABLE",
+        "retry": "other_replica",
+        "scope": "copy"
       },
       "logged": false,
       "logs": []
@@ -1974,6 +2671,8 @@
         "Other connections on this server are unaffected. A server supervised on /health/liveness?strict=true restarts on its own; a local or npx server must be restarted by hand, so ask the user to restart it."
       ],
       "reason": "CONNECTION_UNRECOVERABLE",
+      "retry": "other_replica",
+      "scope": "copy",
       "logs": []
     },
     "mcpSetup": {
@@ -1983,6 +2682,8 @@
         "Other connections on this server are unaffected. A server supervised on /health/liveness?strict=true restarts on its own; a local or npx server must be restarted by hand, so ask the user to restart it."
       ],
       "reason": "CONNECTION_UNRECOVERABLE",
+      "retry": "other_replica",
+      "scope": "copy",
       "logs": [
         [
           "warn",
@@ -1998,7 +2699,9 @@
       "json": {
         "code": 503,
         "message": "This server's own database could not be reopened after an internal error, so its liveness probe now fails. A supervised server restarts on its own; retry in a minute.",
-        "reason": "STORE_UNRECOVERABLE"
+        "reason": "STORE_UNRECOVERABLE",
+        "retry": "other_replica",
+        "scope": "copy"
       },
       "headers": {
         "Retry-After": "30"
@@ -2013,6 +2716,8 @@
         "A local or npx server must be restarted by hand, so ask the user to restart it."
       ],
       "reason": "STORE_UNRECOVERABLE",
+      "retry": "other_replica",
+      "scope": "copy",
       "logs": []
     },
     "mcpSetup": {
@@ -2022,6 +2727,8 @@
         "A local or npx server must be restarted by hand, so ask the user to restart it."
       ],
       "reason": "STORE_UNRECOVERABLE",
+      "retry": "other_replica",
+      "scope": "copy",
       "logs": [
         [
           "warn",
@@ -2037,7 +2744,9 @@
       "json": {
         "code": 502,
         "message": "The database returned 50000 of the 99000 rows it reported, and no row limit cut them: BigQuery returns one results page of about 10 MB, and the rest of the answer was not read. The query was refused rather than answered short. Project fewer columns or return fewer rows so the answer fits in one page.",
-        "reason": "RESULT_TRUNCATED"
+        "reason": "RESULT_TRUNCATED",
+        "retry": "none",
+        "scope": "all"
       },
       "logged": true,
       "logs": [
@@ -2054,6 +2763,8 @@
         "Shrink the answer so it fits in one results page of about 10 MB: select fewer columns, aggregate, or add a LIMIT."
       ],
       "reason": "RESULT_TRUNCATED",
+      "retry": "none",
+      "scope": "all",
       "logs": []
     },
     "mcpSetup": {
@@ -2078,6 +2789,8 @@
         "code": 503,
         "message": "Query execution failed: this query needed more memory than the server allows.",
         "reason": "QUERY_RESOURCES_EXHAUSTED",
+        "retry": "same_target",
+        "scope": "copy",
         "cause": "spill_refused"
       },
       "logged": true,
@@ -2095,6 +2808,8 @@
         "Narrow the query (fewer groups, a tighter filter), or ask the operator to raise the memory limit the message names (PUBLISHER_DUCKDB_MEMORY_LIMIT, or PUBLISHER_DUCKDB_DESTINATION_MEMORY_LIMIT for a stored table's reads). Retrying unchanged may fail the same way: it succeeds only if other queries were holding the memory."
       ],
       "reason": "QUERY_RESOURCES_EXHAUSTED",
+      "retry": "same_target",
+      "scope": "copy",
       "details": {
         "cause": "spill_refused"
       },
@@ -2122,6 +2837,8 @@
         "code": 503,
         "message": "Query execution failed: this query needed more memory than the server allows. Raise PUBLISHER_DUCKDB_MEMORY_LIMIT, or narrow the query.",
         "reason": "QUERY_RESOURCES_EXHAUSTED",
+        "retry": "same_target",
+        "scope": "copy",
         "cause": "memory"
       },
       "logged": true,
@@ -2139,6 +2856,8 @@
         "Narrow the query (fewer groups, a tighter filter), or ask the operator to raise the memory limit the message names (PUBLISHER_DUCKDB_MEMORY_LIMIT, or PUBLISHER_DUCKDB_DESTINATION_MEMORY_LIMIT for a stored table's reads). Retrying unchanged may fail the same way: it succeeds only if other queries were holding the memory."
       ],
       "reason": "QUERY_RESOURCES_EXHAUSTED",
+      "retry": "same_target",
+      "scope": "copy",
       "details": {
         "cause": "memory"
       },
@@ -2165,7 +2884,9 @@
       "json": {
         "code": 502,
         "message": "The database returned a row that does not fit the result's schema, so the result could not be built.",
-        "reason": "RESULT_SHAPE_MISMATCH"
+        "reason": "RESULT_SHAPE_MISMATCH",
+        "retry": "none",
+        "scope": "all"
       },
       "logged": true,
       "logs": [
@@ -2182,6 +2903,8 @@
         "If the problem persists, check server logs or contact support."
       ],
       "reason": "RESULT_SHAPE_MISMATCH",
+      "retry": "none",
+      "scope": "all",
       "logs": [
         [
           "error",
@@ -2209,7 +2932,9 @@
       "status": 422,
       "json": {
         "code": 422,
-        "message": "No destination named warehouse"
+        "message": "No destination named warehouse",
+        "retry": "none",
+        "scope": "all"
       },
       "logged": false,
       "logs": []
@@ -2220,6 +2945,8 @@
         "Try the request again later.",
         "If the problem persists, check server logs or contact support."
       ],
+      "retry": "none",
+      "scope": "all",
       "logs": []
     },
     "mcpSetup": {
@@ -2242,7 +2969,9 @@
       "status": 422,
       "json": {
         "code": 422,
-        "message": "No dataset named analytics"
+        "message": "No dataset named analytics",
+        "retry": "none",
+        "scope": "all"
       },
       "logged": false,
       "logs": []
@@ -2253,6 +2982,8 @@
         "Try the request again later.",
         "If the problem persists, check server logs or contact support."
       ],
+      "retry": "none",
+      "scope": "all",
       "logs": []
     },
     "mcpSetup": {
@@ -2275,7 +3006,9 @@
       "status": 404,
       "json": {
         "code": 404,
-        "message": "No storage destination"
+        "message": "No storage destination",
+        "retry": "none",
+        "scope": "all"
       },
       "logged": false,
       "logs": []
@@ -2286,6 +3019,8 @@
         "Try the request again later.",
         "If the problem persists, check server logs or contact support."
       ],
+      "retry": "none",
+      "scope": "all",
       "logs": []
     },
     "mcpSetup": {
@@ -2308,7 +3043,9 @@
       "status": 404,
       "json": {
         "code": 404,
-        "message": "No storage catalog"
+        "message": "No storage catalog",
+        "retry": "none",
+        "scope": "all"
       },
       "logged": false,
       "logs": []
@@ -2319,6 +3056,8 @@
         "Try the request again later.",
         "If the problem persists, check server logs or contact support."
       ],
+      "retry": "none",
+      "scope": "all",
       "logs": []
     },
     "mcpSetup": {
@@ -2342,7 +3081,9 @@
       "json": {
         "code": 424,
         "message": "The database rejected the connection's credentials. Check the connection's user, password, key or token.",
-        "reason": "CONNECTION_AUTH_FAILED"
+        "reason": "CONNECTION_AUTH_FAILED",
+        "retry": "none",
+        "scope": "all"
       },
       "logged": true,
       "logs": [
@@ -2359,6 +3100,8 @@
         "Report that the connection's user, password, key or token needs updating."
       ],
       "reason": "CONNECTION_AUTH_FAILED",
+      "retry": "none",
+      "scope": "all",
       "logs": [
         [
           "warn",
@@ -2387,7 +3130,9 @@
       "json": {
         "code": 403,
         "message": "The storage at a path source \"trips\" reads refused access (HTTP 403).",
-        "reason": "PATH_ACCESS_DENIED"
+        "reason": "PATH_ACCESS_DENIED",
+        "retry": "none",
+        "scope": "all"
       },
       "logged": true,
       "logs": [
@@ -2403,6 +3148,8 @@
         "Check the path the query or the model reads (a file or table URL) and that the database may read it. Retrying unchanged fails the same way."
       ],
       "reason": "PATH_ACCESS_DENIED",
+      "retry": "none",
+      "scope": "all",
       "logs": [
         [
           "warn",
@@ -2431,7 +3178,9 @@
       "json": {
         "code": 409,
         "message": "A data file of the stored table source \"orders\" reads is missing from its database's storage, so it cannot answer until the table is rebuilt. The query and the model are fine.",
-        "reason": "STORED_DATA_MISSING"
+        "reason": "STORED_DATA_MISSING",
+        "retry": "none",
+        "scope": "all"
       },
       "logged": true,
       "logs": [
@@ -2448,6 +3197,8 @@
         "Report that a stored table's data is missing from its database's storage, so the operator rebuilds it (a materialization run)."
       ],
       "reason": "STORED_DATA_MISSING",
+      "retry": "none",
+      "scope": "all",
       "logs": [
         [
           "warn",
@@ -2475,7 +3226,9 @@
       "status": 422,
       "json": {
         "code": 422,
-        "message": "iceberg is not supported"
+        "message": "iceberg is not supported",
+        "retry": "none",
+        "scope": "all"
       },
       "logged": false,
       "logs": []
@@ -2486,6 +3239,8 @@
         "Try the request again later.",
         "If the problem persists, check server logs or contact support."
       ],
+      "retry": "none",
+      "scope": "all",
       "logs": []
     },
     "mcpSetup": {
@@ -2508,7 +3263,9 @@
       "status": 424,
       "json": {
         "code": 424,
-        "message": "model does not compile"
+        "message": "model does not compile",
+        "retry": "none",
+        "scope": "all"
       },
       "logged": false,
       "logs": []
@@ -2521,6 +3278,8 @@
         "Check the database connection configuration used by the model, if applicable.",
         "Consult the Malloy language documentation for syntax rules: https://docs.malloydata.dev/documentation/"
       ],
+      "retry": "none",
+      "scope": "all",
       "logs": []
     },
     "mcpSetup": {
@@ -2531,6 +3290,8 @@
         "Check the database connection configuration used by the model, if applicable.",
         "Consult the Malloy language documentation for syntax rules: https://docs.malloydata.dev/documentation/"
       ],
+      "retry": "none",
+      "scope": "all",
       "logs": [
         [
           "warn",
@@ -2545,7 +3306,9 @@
       "status": 424,
       "json": {
         "code": 424,
-        "message": "version files are missing"
+        "message": "version files are missing",
+        "retry": "other_replica",
+        "scope": "copy"
       },
       "logged": false,
       "logs": []
@@ -2556,10 +3319,48 @@
         "Try the request again later.",
         "If the problem persists, check server logs or contact support."
       ],
+      "retry": "other_replica",
+      "scope": "copy",
       "logs": []
     },
     "mcpSetup": {
       "message": "An unexpected internal error occurred during executeQuery (Setup).: version files are missing",
+      "suggestions": [
+        "Try the request again later.",
+        "If the problem persists, check server logs or contact support."
+      ],
+      "logs": [
+        [
+          "error",
+          "[MCP Server Error] Error accessing package/model for query"
+        ]
+      ]
+    }
+  },
+  "ArchiveTooLargeError": {
+    "class": "ArchiveTooLargeError",
+    "http": {
+      "status": 413,
+      "json": {
+        "code": 413,
+        "message": "past a fixed limit",
+        "retry": "none",
+        "scope": "all"
+      },
+      "logged": false,
+      "logs": []
+    },
+    "mcp": {
+      "message": "past a fixed limit",
+      "suggestions": [
+        "This is not transient, and the limit is fixed: no setting changes it, so send less (the message names the limit)."
+      ],
+      "retry": "none",
+      "scope": "all",
+      "logs": []
+    },
+    "mcpSetup": {
+      "message": "An unexpected internal error occurred during executeQuery (Setup).: past a fixed limit",
       "suggestions": [
         "Try the request again later.",
         "If the problem persists, check server logs or contact support."
@@ -2578,7 +3379,9 @@
       "status": 424,
       "json": {
         "code": 424,
-        "message": "publisher.json: version is not semver"
+        "message": "publisher.json: version is not semver",
+        "retry": "none",
+        "scope": "all"
       },
       "logged": false,
       "logs": []
@@ -2589,6 +3392,8 @@
         "This is not transient. The package's publisher.json is invalid, so retrying fails the same way until the file is fixed.",
         "Fix the field the message names in publisher.json, then call reload_package."
       ],
+      "retry": "none",
+      "scope": "all",
       "logs": []
     },
     "mcpSetup": {
@@ -2597,6 +3402,8 @@
         "This is not transient. The package's publisher.json is invalid, so retrying fails the same way until the file is fixed.",
         "Fix the field the message names in publisher.json, then call reload_package."
       ],
+      "retry": "none",
+      "scope": "all",
       "logs": [
         [
           "warn",
@@ -2613,6 +3420,8 @@
         "code": 422,
         "message": "source reads a given",
         "reason": "MATERIALIZATION_REFUSED",
+        "retry": "none",
+        "scope": "all",
         "refusalReason": "reads_given"
       },
       "logged": false,
@@ -2625,6 +3434,8 @@
         "If the problem persists, check server logs or contact support."
       ],
       "reason": "MATERIALIZATION_REFUSED",
+      "retry": "none",
+      "scope": "all",
       "details": {
         "refusalReason": "reads_given"
       },
@@ -2650,7 +3461,9 @@
       "status": 500,
       "json": {
         "code": 500,
-        "message": "Internal server error."
+        "message": "Internal server error.",
+        "retry": "same_target",
+        "scope": "copy"
       },
       "logged": true,
       "logs": [
@@ -2666,6 +3479,8 @@
         "Try the request again later.",
         "If the problem persists, check server logs or contact support."
       ],
+      "retry": "same_target",
+      "scope": "copy",
       "logs": [
         [
           "error",
@@ -2693,7 +3508,9 @@
       "status": 500,
       "json": {
         "code": 500,
-        "message": "Internal server error."
+        "message": "Internal server error.",
+        "retry": "same_target",
+        "scope": "copy"
       },
       "logged": true,
       "logs": [
@@ -2709,6 +3526,8 @@
         "Try the request again later.",
         "If the problem persists, check server logs or contact support."
       ],
+      "retry": "same_target",
+      "scope": "copy",
       "logs": [
         [
           "error",
@@ -2736,7 +3555,9 @@
       "status": 500,
       "json": {
         "code": 500,
-        "message": "Internal server error."
+        "message": "Internal server error.",
+        "retry": "same_target",
+        "scope": "copy"
       },
       "logged": true,
       "logs": [
@@ -2752,6 +3573,8 @@
         "Try the request again later.",
         "If the problem persists, check server logs or contact support."
       ],
+      "retry": "same_target",
+      "scope": "copy",
       "logs": [
         [
           "error",
@@ -2779,7 +3602,9 @@
       "status": 500,
       "json": {
         "code": 500,
-        "message": "Internal server error."
+        "message": "Internal server error.",
+        "retry": "same_target",
+        "scope": "copy"
       },
       "logged": true,
       "logs": [
@@ -2795,6 +3620,8 @@
         "Try the request again later.",
         "If the problem persists, check server logs or contact support."
       ],
+      "retry": "same_target",
+      "scope": "copy",
       "logs": [
         [
           "error",
@@ -2822,7 +3649,9 @@
       "status": 500,
       "json": {
         "code": 500,
-        "message": "Internal server error."
+        "message": "Internal server error.",
+        "retry": "same_target",
+        "scope": "copy"
       },
       "logged": true,
       "logs": [
@@ -2838,6 +3667,8 @@
         "Try the request again later.",
         "If the problem persists, check server logs or contact support."
       ],
+      "retry": "same_target",
+      "scope": "copy",
       "logs": [
         [
           "error",
@@ -2865,7 +3696,9 @@
       "status": 500,
       "json": {
         "code": 500,
-        "message": "Internal server error."
+        "message": "Internal server error.",
+        "retry": "same_target",
+        "scope": "copy"
       },
       "logged": true,
       "logs": [
@@ -2881,6 +3714,8 @@
         "Try the request again later.",
         "If the problem persists, check server logs or contact support."
       ],
+      "retry": "same_target",
+      "scope": "copy",
       "logs": [
         [
           "error",
@@ -2908,7 +3743,9 @@
       "status": 500,
       "json": {
         "code": 500,
-        "message": "Internal server error."
+        "message": "Internal server error.",
+        "retry": "same_target",
+        "scope": "copy"
       },
       "logged": true,
       "logs": [
@@ -2924,6 +3761,8 @@
         "Try the request again later.",
         "If the problem persists, check server logs or contact support."
       ],
+      "retry": "same_target",
+      "scope": "copy",
       "logs": [
         [
           "error",
@@ -2951,7 +3790,9 @@
       "status": 500,
       "json": {
         "code": 500,
-        "message": "credentials path is a directory"
+        "message": "credentials path is a directory",
+        "retry": "none",
+        "scope": "all"
       },
       "logged": true,
       "logs": [
@@ -2967,6 +3808,8 @@
         "Try the request again later.",
         "If the problem persists, check server logs or contact support."
       ],
+      "retry": "none",
+      "scope": "all",
       "logs": [
         [
           "warn",
@@ -2994,7 +3837,9 @@
       "status": 403,
       "json": {
         "code": 403,
-        "message": "Publisher config can't be updated when publisher.config.json has { \"frozenConfig\": true }"
+        "message": "Publisher config can't be updated when publisher.config.json has { \"frozenConfig\": true }",
+        "retry": "none",
+        "scope": "all"
       },
       "logged": false,
       "logs": []
@@ -3005,6 +3850,8 @@
         "Try the request again later.",
         "If the problem persists, check server logs or contact support."
       ],
+      "retry": "none",
+      "scope": "all",
       "logs": []
     },
     "mcpSetup": {
@@ -3027,7 +3874,9 @@
       "status": 403,
       "json": {
         "code": 403,
-        "message": "The 'logs' environment is built into Publisher and cannot be changed: deleting it is refused. Its store is written only by the server; read it through the 'logs' package."
+        "message": "The 'logs' environment is built into Publisher and cannot be changed: deleting it is refused. Its store is written only by the server; read it through the 'logs' package.",
+        "retry": "none",
+        "scope": "all"
       },
       "logged": false,
       "logs": []
@@ -3038,6 +3887,8 @@
         "This is not transient: the logs environment is built into Publisher and is never written or queried with raw SQL, so retrying fails the same way.",
         "Read it through the `logs` package (for example execute_query on its `queries` source), and make the change in another environment."
       ],
+      "retry": "none",
+      "scope": "all",
       "logs": []
     },
     "mcpSetup": {
@@ -3061,7 +3912,9 @@
       "json": {
         "code": 409,
         "message": "Creating a materialization is refused while simulated materialization is on (PUBLISHER_MATERIALIZE_SIMULATE): this server makes no materialization write. To make it, restart the server with --no-materialize-simulate.",
-        "reason": "SIMULATION_ACTIVE"
+        "reason": "SIMULATION_ACTIVE",
+        "retry": "none",
+        "scope": "all"
       },
       "logged": false,
       "logs": []
@@ -3073,6 +3926,8 @@
         "Simulation is for authoring; a real build, drop or manifest binding needs a server started without it (--no-materialize-simulate)."
       ],
       "reason": "SIMULATION_ACTIVE",
+      "retry": "none",
+      "scope": "all",
       "logs": []
     },
     "mcpSetup": {
@@ -3096,7 +3951,9 @@
       "json": {
         "code": 403,
         "message": "GET /api/v0/environments is refused: this process runs with role \"build\", which serves no queries and only the routes a host drives. Send it to a process with role \"serve\".",
-        "reason": "ROLE_NOT_SERVING"
+        "reason": "ROLE_NOT_SERVING",
+        "retry": "other_replica",
+        "scope": "copy"
       },
       "logged": false,
       "logs": []
@@ -3108,6 +3965,8 @@
         "Send the request to a process started with role serve."
       ],
       "reason": "ROLE_NOT_SERVING",
+      "retry": "other_replica",
+      "scope": "copy",
       "logs": []
     },
     "mcpSetup": {
@@ -3131,7 +3990,9 @@
       "json": {
         "code": 403,
         "message": "access refused",
-        "reason": "ACCESS_DENIED"
+        "reason": "ACCESS_DENIED",
+        "retry": "none",
+        "scope": "all"
       },
       "logged": false,
       "logs": []
@@ -3145,6 +4006,8 @@
         "Consult the Malloy language documentation for syntax rules: https://docs.malloydata.dev/documentation/"
       ],
       "reason": "ACCESS_DENIED",
+      "retry": "none",
+      "scope": "all",
       "logs": []
     },
     "mcpSetup": {
@@ -3156,6 +4019,8 @@
         "Consult the Malloy language documentation for syntax rules: https://docs.malloydata.dev/documentation/"
       ],
       "reason": "ACCESS_DENIED",
+      "retry": "none",
+      "scope": "all",
       "logs": [
         [
           "warn",
@@ -3171,7 +4036,9 @@
       "json": {
         "code": 403,
         "message": "Access denied for source \"orders\".",
-        "reason": "ACCESS_DENIED"
+        "reason": "ACCESS_DENIED",
+        "retry": "none",
+        "scope": "all"
       },
       "logged": false,
       "logs": []
@@ -3182,6 +4049,8 @@
         "Suggestion: Access to source 'orders' is restricted by a gate (#(authorize) or #(access_filter)). Supply the givens the gate reads (e.g. a role/region given; get_context lists them under the source's authorize and givens) and retry. This is an authorization denial, not a syntax error."
       ],
       "reason": "ACCESS_DENIED",
+      "retry": "none",
+      "scope": "all",
       "logs": []
     },
     "mcpSetup": {
@@ -3190,6 +4059,8 @@
         "Suggestion: Access to source 'orders' is restricted by a gate (#(authorize) or #(access_filter)). Supply the givens the gate reads (e.g. a role/region given; get_context lists them under the source's authorize and givens) and retry. This is an authorization denial, not a syntax error."
       ],
       "reason": "ACCESS_DENIED",
+      "retry": "none",
+      "scope": "all",
       "logs": [
         [
           "warn",
@@ -3205,7 +4076,9 @@
       "json": {
         "code": 400,
         "message": "Instruction references unknown sourceEntityId 'e9'",
-        "reason": "BUILD_INSTRUCTIONS_INVALID"
+        "reason": "BUILD_INSTRUCTIONS_INVALID",
+        "retry": "none",
+        "scope": "all"
       },
       "logged": false,
       "logs": []
@@ -3216,6 +4089,8 @@
         "This is not transient. The request's build instructions or body fail the same way until they change; the message names what is wrong."
       ],
       "reason": "BUILD_INSTRUCTIONS_INVALID",
+      "retry": "none",
+      "scope": "all",
       "logs": []
     },
     "mcpSetup": {
@@ -3239,7 +4114,9 @@
       "json": {
         "code": 400,
         "message": "No contract at <storage path>.",
-        "reason": "CONTRACT_UNREADABLE"
+        "reason": "CONTRACT_UNREADABLE",
+        "retry": "none",
+        "scope": "all"
       },
       "logged": false,
       "logs": []
@@ -3251,6 +4128,8 @@
         "Nothing the request named was recorded: fix the location so it holds a contract a publish or capture load returned, and send again. When the version's recorded location can no longer be read either, run the capture load (reload=true&strict=true) and name the location of the contract it returns."
       ],
       "reason": "CONTRACT_UNREADABLE",
+      "retry": "none",
+      "scope": "all",
       "logs": []
     },
     "mcpSetup": {
@@ -3260,6 +4139,8 @@
         "Nothing the request named was recorded: fix the location so it holds a contract a publish or capture load returned, and send again. When the version's recorded location can no longer be read either, run the capture load (reload=true&strict=true) and name the location of the contract it returns."
       ],
       "reason": "CONTRACT_UNREADABLE",
+      "retry": "none",
+      "scope": "all",
       "logs": [
         [
           "warn",
@@ -3275,7 +4156,9 @@
       "json": {
         "code": 400,
         "message": "`contractLocation` is in no configured object-store root: it must be under this server's package storage or a configured contractLocationRoots root.",
-        "reason": "CONTRACT_LOCATION_NOT_ALLOWED"
+        "reason": "CONTRACT_LOCATION_NOT_ALLOWED",
+        "retry": "none",
+        "scope": "all"
       },
       "logged": false,
       "logs": []
@@ -3287,6 +4170,8 @@
         "Name a location under this server's package storage or a contractLocationRoots root, with no . or .. segment, percent-encoding or control character. Nothing the request named was recorded."
       ],
       "reason": "CONTRACT_LOCATION_NOT_ALLOWED",
+      "retry": "none",
+      "scope": "all",
       "logs": []
     },
     "mcpSetup": {
@@ -3296,6 +4181,8 @@
         "Name a location under this server's package storage or a contractLocationRoots root, with no . or .. segment, percent-encoding or control character. Nothing the request named was recorded."
       ],
       "reason": "CONTRACT_LOCATION_NOT_ALLOWED",
+      "retry": "none",
+      "scope": "all",
       "logs": [
         [
           "warn",
@@ -3311,7 +4198,9 @@
       "json": {
         "code": 400,
         "message": "'lake' is a DuckDB connection, which can read files when it describes a query: an extract's origin through a publisher proxy is never a DuckDB, DuckLake or MotherDuck connection",
-        "reason": "EXTRACT_DESCRIBE_ORIGIN_REFUSED"
+        "reason": "EXTRACT_DESCRIBE_ORIGIN_REFUSED",
+        "retry": "none",
+        "scope": "all"
       },
       "logged": false,
       "logs": []
@@ -3322,6 +4211,8 @@
         "This is not transient. A publisher proxy's extract origin is never a DuckDB, DuckLake or MotherDuck connection: DuckDB reads files when it describes a query."
       ],
       "reason": "EXTRACT_DESCRIBE_ORIGIN_REFUSED",
+      "retry": "none",
+      "scope": "all",
       "logs": []
     },
     "mcpSetup": {
@@ -3345,7 +4236,9 @@
       "json": {
         "code": 503,
         "message": "credible.orders cannot be read now: the destination's catalog could not be read: metadata read timed out. Retry shortly",
-        "reason": "EXTRACT_CATALOG_UNREADABLE"
+        "reason": "EXTRACT_CATALOG_UNREADABLE",
+        "retry": "same_target",
+        "scope": "all"
       },
       "headers": {
         "Retry-After": "5"
@@ -3359,6 +4252,8 @@
         "Retry in a few seconds. The query itself is fine: the extract's destination catalog could not be read on this server just now."
       ],
       "reason": "EXTRACT_CATALOG_UNREADABLE",
+      "retry": "same_target",
+      "scope": "all",
       "logs": []
     },
     "mcpSetup": {
@@ -3367,6 +4262,8 @@
         "Retry in a few seconds. The query itself is fine: the extract's destination catalog could not be read on this server just now."
       ],
       "reason": "EXTRACT_CATALOG_UNREADABLE",
+      "retry": "same_target",
+      "scope": "all",
       "logs": [
         [
           "warn",
@@ -3382,7 +4279,9 @@
       "json": {
         "code": 503,
         "message": "The package's #(extract) declarations could not be read, so its routes on credible are refused until they can: reload the package once its models load.",
-        "reason": "EXTRACT_DECLARATIONS_UNREADABLE"
+        "reason": "EXTRACT_DECLARATIONS_UNREADABLE",
+        "retry": "other_replica",
+        "scope": "copy"
       },
       "logged": false,
       "logs": []
@@ -3393,6 +4292,8 @@
         "Do not retry: this fails the same way until the package reloads. The package's #(extract) declarations could not be read; fix the models that failed to load and reload the package."
       ],
       "reason": "EXTRACT_DECLARATIONS_UNREADABLE",
+      "retry": "other_replica",
+      "scope": "copy",
       "logs": []
     },
     "mcpSetup": {
@@ -3401,6 +4302,8 @@
         "Do not retry: this fails the same way until the package reloads. The package's #(extract) declarations could not be read; fix the models that failed to load and reload the package."
       ],
       "reason": "EXTRACT_DECLARATIONS_UNREADABLE",
+      "retry": "other_replica",
+      "scope": "copy",
       "logs": [
         [
           "warn",
@@ -3416,6 +4319,8 @@
       "json": {
         "code": 400,
         "message": "The package's #(extract) declarations cannot be bound:\nm.malloy:2: [extract-destination-unconfigured] lake.orders: lake is not a connection this environment configures",
+        "retry": "none",
+        "scope": "all",
         "extractFindings": [
           {
             "code": "extract-destination-unconfigured",
@@ -3437,6 +4342,8 @@
         "Check the database connection configuration used by the model, if applicable.",
         "Consult the Malloy language documentation for syntax rules: https://docs.malloydata.dev/documentation/"
       ],
+      "retry": "none",
+      "scope": "all",
       "details": {
         "extractFindings": [
           {
@@ -3471,7 +4378,9 @@
       "json": {
         "code": 424,
         "message": "The setup of connection \"lake\" crashed its database engine (a DuckDB INTERNAL error), so every request that needs it fails. Fix the connection's configuration (for a package's own sandbox, reload the package). A retry fails the same way, and a restart reruns the same setup, so a restart helps only when the cause was outside the configuration, such as a file the setup reads.",
-        "reason": "CONNECTION_SETUP_CRASHED"
+        "reason": "CONNECTION_SETUP_CRASHED",
+        "retry": "none",
+        "scope": "all"
       },
       "logged": false,
       "logs": []
@@ -3483,6 +4392,8 @@
         "A server restart reruns the same setup, so a restart helps only when the cause was outside the connection's configuration (a file the setup reads, say). Report that the connection's own setup (its attached databases, setup SQL, DuckLake attach, or a package's sandbox session setup) crashes DuckDB, so the operator can fix the connection; for a package's sandbox, reloading the package tries it again."
       ],
       "reason": "CONNECTION_SETUP_CRASHED",
+      "retry": "none",
+      "scope": "all",
       "logs": []
     },
     "mcpSetup": {
@@ -3492,6 +4403,8 @@
         "A server restart reruns the same setup, so a restart helps only when the cause was outside the connection's configuration (a file the setup reads, say). Report that the connection's own setup (its attached databases, setup SQL, DuckLake attach, or a package's sandbox session setup) crashes DuckDB, so the operator can fix the connection; for a package's sandbox, reloading the package tries it again."
       ],
       "reason": "CONNECTION_SETUP_CRASHED",
+      "retry": "none",
+      "scope": "all",
       "logs": [
         [
           "warn",
@@ -3507,7 +4420,9 @@
       "json": {
         "code": 400,
         "message": "Query execution failed: this request crashed the connection's database engine (a DuckDB INTERNAL error); do not resend it unchanged.",
-        "reason": "CONNECTION_CRASHED_BY_QUERY"
+        "reason": "CONNECTION_CRASHED_BY_QUERY",
+        "retry": "none",
+        "scope": "all"
       },
       "logged": false,
       "logs": []
@@ -3519,6 +4434,8 @@
         "Report it to the operator with the request."
       ],
       "reason": "CONNECTION_CRASHED_BY_QUERY",
+      "retry": "none",
+      "scope": "all",
       "logs": []
     },
     "mcpSetup": {
@@ -3542,7 +4459,9 @@
       "json": {
         "code": 409,
         "message": "another package holds analytics.orders",
-        "reason": "TABLE_OWNED_ELSEWHERE"
+        "reason": "TABLE_OWNED_ELSEWHERE",
+        "retry": "none",
+        "scope": "all"
       },
       "logged": false,
       "logs": []
@@ -3554,6 +4473,8 @@
         "Choose a name= no other package or table uses, or have the table's holder release it."
       ],
       "reason": "TABLE_OWNED_ELSEWHERE",
+      "retry": "none",
+      "scope": "all",
       "logs": []
     },
     "mcpSetup": {
@@ -3577,7 +4498,9 @@
       "json": {
         "code": 409,
         "message": "who holds analytics.orders could not be read",
-        "reason": "TABLE_OWNERSHIP_UNVERIFIED"
+        "reason": "TABLE_OWNERSHIP_UNVERIFIED",
+        "retry": "none",
+        "scope": "all"
       },
       "logged": false,
       "logs": []
@@ -3589,6 +4512,8 @@
         "Choose a name= no other package or table uses, or have the table's holder release it."
       ],
       "reason": "TABLE_OWNERSHIP_UNVERIFIED",
+      "retry": "none",
+      "scope": "all",
       "logs": []
     },
     "mcpSetup": {
@@ -3612,7 +4537,9 @@
       "json": {
         "code": 403,
         "message": "Access denied for source \"orders\": its authorize gate was not satisfied.",
-        "reason": "ACCESS_DENIED"
+        "reason": "ACCESS_DENIED",
+        "retry": "none",
+        "scope": "all"
       },
       "logged": false,
       "logs": []
@@ -3623,6 +4550,8 @@
         "Suggestion: Access to source 'orders' is restricted by a gate (#(authorize) or #(access_filter)). Supply the givens the gate reads (e.g. a role/region given; get_context lists them under the source's authorize and givens) and retry. This is an authorization denial, not a syntax error."
       ],
       "reason": "ACCESS_DENIED",
+      "retry": "none",
+      "scope": "all",
       "logs": []
     },
     "mcpSetup": {
@@ -3631,6 +4560,8 @@
         "Suggestion: Access to source 'orders' is restricted by a gate (#(authorize) or #(access_filter)). Supply the givens the gate reads (e.g. a role/region given; get_context lists them under the source's authorize and givens) and retry. This is an authorization denial, not a syntax error."
       ],
       "reason": "ACCESS_DENIED",
+      "retry": "none",
+      "scope": "all",
       "logs": [
         [
           "warn",
@@ -3646,6 +4577,8 @@
       "json": {
         "code": 400,
         "message": "query does not compile",
+        "retry": "none",
+        "scope": "all",
         "problems": [
           {
             "message": "'revenu' is not defined",
@@ -3677,6 +4610,8 @@
         "Check the database connection configuration used by the model, if applicable.",
         "Consult the Malloy language documentation for syntax rules: https://docs.malloydata.dev/documentation/"
       ],
+      "retry": "none",
+      "scope": "all",
       "details": {
         "problems": [
           {
@@ -3721,6 +4656,8 @@
       "json": {
         "code": 400,
         "message": "query does not compile",
+        "retry": "none",
+        "scope": "all",
         "problems": [
           {
             "message": "import statements cannot be used in a restricted query",
@@ -3766,6 +4703,8 @@
       "suggestions": [
         "Suggestion: This query ran in restricted mode: ad-hoc query text may not use raw SQL (duckdb.sql(...) / connection.sql(...)), direct SQL function calls (name!type(...)), the sql_* function family (sql_number, sql_string, sql_date, sql_timestamp, sql_boolean), import statements, ##! flags, or new sources from connection.table(...). These constructs ARE allowed in the package's model files (.malloy): add the definition to a model file, validate it with compile_model, save, call reload_package, then query the new source or view by name. Any other diagnostics this compile produced are fallout from the refused construct, not separate problems."
       ],
+      "retry": "none",
+      "scope": "all",
       "details": {
         "problems": [
           {
@@ -3826,7 +4765,9 @@
       "status": 404,
       "json": {
         "code": 404,
-        "message": "No queryable source named orders"
+        "message": "No queryable source named orders",
+        "retry": "none",
+        "scope": "all"
       },
       "logged": false,
       "logs": []
@@ -3837,6 +4778,8 @@
         "This is not transient: the same query is refused the same way.",
         "Call get_context for this package and use the source names and model_path it returns, verbatim."
       ],
+      "retry": "none",
+      "scope": "all",
       "logs": []
     },
     "mcpSetup": {
@@ -3859,7 +4802,9 @@
       "status": 404,
       "json": {
         "code": 404,
-        "message": "Model staging.malloy is not published by this package."
+        "message": "Model staging.malloy is not published by this package.",
+        "retry": "none",
+        "scope": "all"
       },
       "logged": false,
       "logs": []
@@ -3870,6 +4815,8 @@
         "This is curation, not a typo: the name is real and the package does not publish it. Retrying with a different spelling will not help.",
         "To query what IS published, call get_context for this package and use the model_path it returns, verbatim."
       ],
+      "retry": "none",
+      "scope": "all",
       "logs": []
     },
     "mcpSetup": {
@@ -3878,6 +4825,8 @@
         "This is curation, not a typo: the name is real and the package does not publish it. Retrying with a different spelling will not help.",
         "To query what IS published, call get_context for this package and use the model_path it returns, verbatim."
       ],
+      "retry": "none",
+      "scope": "all",
       "logs": [
         [
           "warn",
@@ -3892,7 +4841,9 @@
       "status": 404,
       "json": {
         "code": 404,
-        "message": "No materialization m1"
+        "message": "No materialization m1",
+        "retry": "none",
+        "scope": "all"
       },
       "logged": false,
       "logs": []
@@ -3903,6 +4854,8 @@
         "Try the request again later.",
         "If the problem persists, check server logs or contact support."
       ],
+      "retry": "none",
+      "scope": "all",
       "logs": []
     },
     "mcpSetup": {
@@ -3926,7 +4879,9 @@
       "json": {
         "code": 409,
         "message": "a build is running",
-        "reason": "MATERIALIZATION_CONFLICT"
+        "reason": "MATERIALIZATION_CONFLICT",
+        "retry": "same_target",
+        "scope": "all"
       },
       "logged": false,
       "logs": []
@@ -3938,6 +4893,8 @@
         "If the problem persists, check server logs or contact support."
       ],
       "reason": "MATERIALIZATION_CONFLICT",
+      "retry": "same_target",
+      "scope": "all",
       "logs": []
     },
     "mcpSetup": {
@@ -3962,6 +4919,8 @@
         "code": 409,
         "message": "Source \"orders\" declares a stored table, and index queries on it are answered only from that table, which is not ready: it has not been built yet, or is not bound to this version. The query was not run against the warehouse. Retry once the table is built.",
         "reason": "INDEX_SOURCE_UNBUILT",
+        "retry": "same_target",
+        "scope": "all",
         "unbuiltReason": "awaiting_build"
       },
       "logged": false,
@@ -3974,6 +4933,8 @@
         "Retry once the source's table is built."
       ],
       "reason": "INDEX_SOURCE_UNBUILT",
+      "retry": "same_target",
+      "scope": "all",
       "details": {
         "unbuiltReason": "awaiting_build"
       },
@@ -4001,6 +4962,8 @@
         "code": 409,
         "message": "Source \"orders\" declares a stored table, and index queries on it are answered only from that table, which is not ready: this server's build plan refuses to build it (the package's refusedSources says why). The query was not run against the warehouse. It is answered once a change to the package or the server's settings lets the table be built.",
         "reason": "INDEX_SOURCE_UNBUILT",
+        "retry": "none",
+        "scope": "all",
         "unbuiltReason": "refused"
       },
       "logged": false,
@@ -4013,6 +4976,8 @@
         "The package's build plan refuses to build that table (its refusedSources says why), so a retry fails the same way until the package or the server's settings change."
       ],
       "reason": "INDEX_SOURCE_UNBUILT",
+      "retry": "none",
+      "scope": "all",
       "details": {
         "unbuiltReason": "refused"
       },
@@ -4040,6 +5005,8 @@
         "code": 409,
         "message": "EXTRACT_AWAITING_BUILD: the extract into credible.orders (query orders_extract in sales.malloy) cannot answer: it has no built table here yet. Its readers are answered only from its own table, never from its origin or from another table of credible.",
         "reason": "SOURCE_REFUSED",
+        "retry": "same_target",
+        "scope": "all",
         "extract": {
           "target": "credible.orders",
           "queryName": "orders_extract",
@@ -4067,6 +5034,8 @@
         "Retry once the extract is built."
       ],
       "reason": "SOURCE_REFUSED",
+      "retry": "same_target",
+      "scope": "all",
       "details": {
         "extract": {
           "target": "credible.orders",
@@ -4094,6 +5063,8 @@
         "Retry once the extract is built."
       ],
       "reason": "SOURCE_REFUSED",
+      "retry": "same_target",
+      "scope": "all",
       "details": {
         "extract": {
           "target": "credible.orders",
@@ -4128,6 +5099,8 @@
         "code": 409,
         "message": "EXTRACT_REFUSED: the extract into credible.orders (query orders_extract in sales.malloy) cannot answer: it was refused when the package loaded (extract-type-unmapped: orders_extract.tags is array on pg; no DuckDB type holds it exactly). Its readers are answered only from its own table, never from its origin or from another table of credible.",
         "reason": "SOURCE_REFUSED",
+        "retry": "none",
+        "scope": "all",
         "extract": {
           "target": "credible.orders",
           "queryName": "orders_extract",
@@ -4156,6 +5129,8 @@
         "The extract was refused when the package loaded; the message says why, and it answers once the package or its origin is fixed."
       ],
       "reason": "SOURCE_REFUSED",
+      "retry": "none",
+      "scope": "all",
       "details": {
         "extract": {
           "target": "credible.orders",
@@ -4184,6 +5159,8 @@
         "The extract was refused when the package loaded; the message says why, and it answers once the package or its origin is fixed."
       ],
       "reason": "SOURCE_REFUSED",
+      "retry": "none",
+      "scope": "all",
       "details": {
         "extract": {
           "target": "credible.orders",
@@ -4219,6 +5196,8 @@
         "code": 424,
         "message": "The version's inputs fail their binding check (1 error): The input of source a source does not exist. Fix the tables it reads, or publish without strict.",
         "reason": "INPUTS_REFUSED",
+        "retry": "none",
+        "scope": "all",
         "inputFindings": [
           {
             "id": "3f8966d3fcfcbad3",
@@ -4243,6 +5222,8 @@
         "Fix those tables, or publish without strict to accept the version with those sources refused."
       ],
       "reason": "INPUTS_REFUSED",
+      "retry": "none",
+      "scope": "all",
       "details": {
         "inputFindings": [
           {
@@ -4282,6 +5263,8 @@
         "code": 409,
         "message": "The binding record's generation 6 is not newer than the generation this version has applied, 7; nothing was applied. Send the record as it now stands, with a newer generation.",
         "reason": "INPUTS_GENERATION_STALE",
+        "retry": "none",
+        "scope": "all",
         "appliedGeneration": 7
       },
       "logged": false,
@@ -4293,6 +5276,8 @@
         "This is a host's write, not a query: the version has applied a newer binding record. Send the record as it now stands, with a newer generation."
       ],
       "reason": "INPUTS_GENERATION_STALE",
+      "retry": "none",
+      "scope": "all",
       "details": {
         "appliedGeneration": 7
       },
@@ -4304,6 +5289,8 @@
         "This is a host's write, not a query: the version has applied a newer binding record. Send the record as it now stands, with a newer generation."
       ],
       "reason": "INPUTS_GENERATION_STALE",
+      "retry": "none",
+      "scope": "all",
       "details": {
         "appliedGeneration": 7
       },
@@ -4322,7 +5309,9 @@
       "json": {
         "code": 409,
         "message": "Version 1.0.0 of package p was sent newer binding records while it compiled, 3 times; send the request again.",
-        "reason": "COMPILE_SUPERSEDED"
+        "reason": "COMPILE_SUPERSEDED",
+        "retry": "same_target",
+        "scope": "copy"
       },
       "logged": false,
       "logs": []
@@ -4333,6 +5322,8 @@
         "The version's host sent newer binding records while it compiled, several times in a row. Nothing is wrong with the request: send it again."
       ],
       "reason": "COMPILE_SUPERSEDED",
+      "retry": "same_target",
+      "scope": "copy",
       "logs": []
     },
     "mcpSetup": {
@@ -4341,6 +5332,8 @@
         "The version's host sent newer binding records while it compiled, several times in a row. Nothing is wrong with the request: send it again."
       ],
       "reason": "COMPILE_SUPERSEDED",
+      "retry": "same_target",
+      "scope": "copy",
       "logs": [
         [
           "warn",
@@ -4357,6 +5350,8 @@
         "code": 409,
         "message": "Source orders is refused: Source a source reads a column its input no longer has. A column in the version's contract is absent from the table it is bound to.",
         "reason": "SOURCE_REFUSED",
+        "retry": "none",
+        "scope": "all",
         "finding": {
           "id": "3f8966d3fcfcbad3",
           "scope": "source",
@@ -4379,6 +5374,8 @@
         "It answers again once the table is restored and the version's inputs are checked again (`POST …/versions/{v}/checks` with `{\"mode\":\"refused\"}`), with no republish; or republish the package to adopt the change. The rest of the package still answers."
       ],
       "reason": "SOURCE_REFUSED",
+      "retry": "none",
+      "scope": "all",
       "details": {
         "finding": {
           "id": "3f8966d3fcfcbad3",
@@ -4401,6 +5398,8 @@
         "It answers again once the table is restored and the version's inputs are checked again (`POST …/versions/{v}/checks` with `{\"mode\":\"refused\"}`), with no republish; or republish the package to adopt the change. The rest of the package still answers."
       ],
       "reason": "SOURCE_REFUSED",
+      "retry": "none",
+      "scope": "all",
       "details": {
         "finding": {
           "id": "3f8966d3fcfcbad3",
@@ -4430,6 +5429,8 @@
         "code": 409,
         "message": "Model broken.malloy is refused: Model file broken.malloy did not compile, so it is refused. 'no_such_field' is not defined",
         "reason": "MODEL_REFUSED",
+        "retry": "none",
+        "scope": "all",
         "finding": {
           "id": "5b1e0c2a9d4f7e31",
           "scope": "model",
@@ -4455,6 +5456,8 @@
         "Query another model of the package: the rest of the version still answers. The file answers once a version that compiles is published."
       ],
       "reason": "MODEL_REFUSED",
+      "retry": "none",
+      "scope": "all",
       "details": {
         "finding": {
           "id": "5b1e0c2a9d4f7e31",
@@ -4480,6 +5483,8 @@
         "Query another model of the package: the rest of the version still answers. The file answers once a version that compiles is published."
       ],
       "reason": "MODEL_REFUSED",
+      "retry": "none",
+      "scope": "all",
       "details": {
         "finding": {
           "id": "5b1e0c2a9d4f7e31",
@@ -4512,6 +5517,8 @@
         "code": 422,
         "message": "The version is refused: The version's curation file index.malloy did not compile, so the version is refused. 'no_such_field' is not defined",
         "reason": "VERSION_LOAD_REFUSED",
+        "retry": "none",
+        "scope": "all",
         "inputFindings": [
           {
             "id": "9a0c3d1e2b4f5a67",
@@ -4539,6 +5546,8 @@
         "Publish a version whose index.malloy compiles."
       ],
       "reason": "VERSION_LOAD_REFUSED",
+      "retry": "none",
+      "scope": "all",
       "details": {
         "inputFindings": [
           {
@@ -4566,6 +5575,8 @@
         "Publish a version whose index.malloy compiles."
       ],
       "reason": "VERSION_LOAD_REFUSED",
+      "retry": "none",
+      "scope": "all",
       "details": {
         "inputFindings": [
           {
@@ -4600,6 +5611,8 @@
         "code": 400,
         "message": "EXTRACT_REFINEMENT_REFUSED: the extract into credible.by_name (view orders.by_name in sales.malloy) cannot answer: a refinement of it cannot be answered from its stored copy (it does not compile against orders -> by_name's outputs: 'no_such_field' is not defined). Its readers are answered only from its own table, never from its origin or from another table of credible.",
         "reason": "EXTRACT_REFINEMENT_REFUSED",
+        "retry": "none",
+        "scope": "all",
         "extract": {
           "target": "credible.by_name",
           "sourceName": "orders",
@@ -4616,6 +5629,8 @@
         "This is not transient. The query calls an extract's target, answered only from its stored copy, in a way the copy cannot answer; the message names what it needs. Call the target as written, refine only what it outputs, or query its source another way."
       ],
       "reason": "EXTRACT_REFINEMENT_REFUSED",
+      "retry": "none",
+      "scope": "all",
       "details": {
         "extract": {
           "target": "credible.by_name",
@@ -4632,6 +5647,8 @@
         "This is not transient. The query calls an extract's target, answered only from its stored copy, in a way the copy cannot answer; the message names what it needs. Call the target as written, refine only what it outputs, or query its source another way."
       ],
       "reason": "EXTRACT_REFINEMENT_REFUSED",
+      "retry": "none",
+      "scope": "all",
       "details": {
         "extract": {
           "target": "credible.by_name",
@@ -4656,6 +5673,8 @@
         "code": 400,
         "message": "EXTRACT_REFINEMENT_REFUSED: the extract into credible.orders_q (query orders_q in sales.malloy) cannot answer: a refinement of it cannot be answered from its stored copy (its where: names revenue, which orders_q outputs as something other than orders's revenue (a measure, its own definition, or another value under that name), so it would filter the stored output where live filters orders's rows; filter in a later stage (orders_q -> { where: … }) instead). Its readers are answered only from its own table, never from its origin or from another table of credible.",
         "reason": "EXTRACT_REFINEMENT_REFUSED",
+        "retry": "none",
+        "scope": "all",
         "extract": {
           "target": "credible.orders_q",
           "queryName": "orders_q",
@@ -4671,6 +5690,8 @@
         "This is not transient. The query calls an extract's target, answered only from its stored copy, in a way the copy cannot answer; the message names what it needs. Call the target as written, refine only what it outputs, or query its source another way."
       ],
       "reason": "EXTRACT_REFINEMENT_REFUSED",
+      "retry": "none",
+      "scope": "all",
       "details": {
         "extract": {
           "target": "credible.orders_q",
@@ -4686,6 +5707,8 @@
         "This is not transient. The query calls an extract's target, answered only from its stored copy, in a way the copy cannot answer; the message names what it needs. Call the target as written, refine only what it outputs, or query its source another way."
       ],
       "reason": "EXTRACT_REFINEMENT_REFUSED",
+      "retry": "none",
+      "scope": "all",
       "details": {
         "extract": {
           "target": "credible.orders_q",
@@ -4708,7 +5731,9 @@
       "json": {
         "code": 400,
         "message": "A query may not name __publisher_x…: those names are the extracts compile's own",
-        "reason": "EXTRACT_REFINEMENT_REFUSED"
+        "reason": "EXTRACT_REFINEMENT_REFUSED",
+        "retry": "none",
+        "scope": "all"
       },
       "logged": false,
       "logs": []
@@ -4719,6 +5744,8 @@
         "This is not transient. The query calls an extract's target, answered only from its stored copy, in a way the copy cannot answer; the message names what it needs. Call the target as written, refine only what it outputs, or query its source another way."
       ],
       "reason": "EXTRACT_REFINEMENT_REFUSED",
+      "retry": "none",
+      "scope": "all",
       "logs": []
     },
     "mcpSetup": {
@@ -4727,6 +5754,8 @@
         "This is not transient. The query calls an extract's target, answered only from its stored copy, in a way the copy cannot answer; the message names what it needs. Call the target as written, refine only what it outputs, or query its source another way."
       ],
       "reason": "EXTRACT_REFINEMENT_REFUSED",
+      "retry": "none",
+      "scope": "all",
       "logs": [
         [
           "warn",
@@ -4743,6 +5772,8 @@
         "code": 400,
         "message": "EXTRACT_TIMEZONE_REFUSED: the extract into credible.daily (source daily in sales.malloy) cannot answer: a timezone: query reads a stored truncation its copy holds in the build's zone (day). Its readers are answered only from its own table, never from its origin or from another table of credible.",
         "reason": "EXTRACT_TIMEZONE_REFUSED",
+        "retry": "none",
+        "scope": "all",
         "extract": {
           "target": "credible.daily",
           "sourceName": "daily",
@@ -4759,6 +5790,8 @@
         "This is not transient. The query sets timezone: and reads a time truncation an extract's copy stored in its build's zone, which no time zone can be applied to afterwards; the message names the field. Run it without timezone:, or read the field another way."
       ],
       "reason": "EXTRACT_TIMEZONE_REFUSED",
+      "retry": "none",
+      "scope": "all",
       "details": {
         "extract": {
           "target": "credible.daily",
@@ -4775,6 +5808,8 @@
         "This is not transient. The query sets timezone: and reads a time truncation an extract's copy stored in its build's zone, which no time zone can be applied to afterwards; the message names the field. Run it without timezone:, or read the field another way."
       ],
       "reason": "EXTRACT_TIMEZONE_REFUSED",
+      "retry": "none",
+      "scope": "all",
       "details": {
         "extract": {
           "target": "credible.daily",
@@ -4798,7 +5833,9 @@
       "json": {
         "code": 400,
         "message": "extract-target-introspection: credible table credible.main.orders is refused in package sales, which declares it an extract target: the package reads it only from its extract, and the database's own table of that name is not the extract.",
-        "reason": "EXTRACT_TARGET_REFUSED"
+        "reason": "EXTRACT_TARGET_REFUSED",
+        "retry": "none",
+        "scope": "all"
       },
       "logged": false,
       "logs": []
@@ -4809,6 +5846,8 @@
         "This is not transient. This table is the database's own, not the package's extract, which the package reads only through its models: query a source over the target's .table() instead, or read the table on the environment's connection, which reads the database as it is."
       ],
       "reason": "EXTRACT_TARGET_REFUSED",
+      "retry": "none",
+      "scope": "all",
       "logs": []
     },
     "mcpSetup": {
@@ -4817,6 +5856,8 @@
         "This is not transient. This table is the database's own, not the package's extract, which the package reads only through its models: query a source over the target's .table() instead, or read the table on the environment's connection, which reads the database as it is."
       ],
       "reason": "EXTRACT_TARGET_REFUSED",
+      "retry": "none",
+      "scope": "all",
       "logs": [
         [
           "warn",
@@ -4833,6 +5874,8 @@
         "code": 409,
         "message": "Source credible.orders is refused: The stored table of a source is past its freshness bound. Its table is older than its freshness.max= (or twice its freshness window when it declares none), and the source does not answer live: it is an extract, its freshness.fallback is refuse, or its upstream input is refused. It answers again once a build lands and passes its check.",
         "reason": "SOURCE_REFUSED",
+        "retry": "none",
+        "scope": "all",
         "extract": {
           "target": "credible.orders",
           "queryName": "orders_extract",
@@ -4860,6 +5903,8 @@
         "The extract's bound build is past its freshness bound. It answers again once a newer build of the extract is bound; a retry before that fails the same way."
       ],
       "reason": "SOURCE_REFUSED",
+      "retry": "none",
+      "scope": "all",
       "details": {
         "extract": {
           "target": "credible.orders",
@@ -4887,6 +5932,8 @@
         "The extract's bound build is past its freshness bound. It answers again once a newer build of the extract is bound; a retry before that fails the same way."
       ],
       "reason": "SOURCE_REFUSED",
+      "retry": "none",
+      "scope": "all",
       "details": {
         "extract": {
           "target": "credible.orders",
@@ -4921,6 +5968,8 @@
         "code": 409,
         "message": "Source orders is refused: The stored table of a source is past its freshness bound. Its table is older than its freshness.max= (or twice its freshness window when it declares none), and the source does not answer live: it is an extract, its freshness.fallback is refuse, or its upstream input is refused. It answers again once a build lands and passes its check.",
         "reason": "SOURCE_REFUSED",
+        "retry": "none",
+        "scope": "all",
         "finding": {
           "id": "4720d3800db9e391",
           "scope": "source",
@@ -4943,6 +5992,8 @@
         "It answers again once a build of the table is bound. The rest of the package still answers."
       ],
       "reason": "SOURCE_REFUSED",
+      "retry": "none",
+      "scope": "all",
       "details": {
         "finding": {
           "id": "4720d3800db9e391",
@@ -4965,6 +6016,8 @@
         "It answers again once a build of the table is bound. The rest of the package still answers."
       ],
       "reason": "SOURCE_REFUSED",
+      "retry": "none",
+      "scope": "all",
       "details": {
         "finding": {
           "id": "4720d3800db9e391",
@@ -4993,7 +6046,9 @@
       "json": {
         "code": 409,
         "message": "a committed run names analytics.orders",
-        "reason": "TABLE_IN_USE"
+        "reason": "TABLE_IN_USE",
+        "retry": "none",
+        "scope": "all"
       },
       "logged": false,
       "logs": []
@@ -5005,6 +6060,8 @@
         "If the problem persists, check server logs or contact support."
       ],
       "reason": "TABLE_IN_USE",
+      "retry": "none",
+      "scope": "all",
       "logs": []
     },
     "mcpSetup": {
@@ -5028,7 +6085,9 @@
       "json": {
         "code": 409,
         "message": "another package marked analytics.orders",
-        "reason": "TABLE_OWNED_ELSEWHERE"
+        "reason": "TABLE_OWNED_ELSEWHERE",
+        "retry": "none",
+        "scope": "all"
       },
       "logged": false,
       "logs": []
@@ -5040,6 +6099,8 @@
         "If the problem persists, check server logs or contact support."
       ],
       "reason": "TABLE_OWNED_ELSEWHERE",
+      "retry": "none",
+      "scope": "all",
       "logs": []
     },
     "mcpSetup": {
@@ -5063,7 +6124,9 @@
       "json": {
         "code": 409,
         "message": "nothing proves analytics.orders is this package's",
-        "reason": "TABLE_OWNERSHIP_UNVERIFIED"
+        "reason": "TABLE_OWNERSHIP_UNVERIFIED",
+        "retry": "none",
+        "scope": "all"
       },
       "logged": false,
       "logs": []
@@ -5075,6 +6138,8 @@
         "If the problem persists, check server logs or contact support."
       ],
       "reason": "TABLE_OWNERSHIP_UNVERIFIED",
+      "retry": "none",
+      "scope": "all",
       "logs": []
     },
     "mcpSetup": {
@@ -5097,7 +6162,9 @@
       "status": 409,
       "json": {
         "code": 409,
-        "message": "file changed"
+        "message": "file changed",
+        "retry": "none",
+        "scope": "all"
       },
       "logged": false,
       "logs": []
@@ -5108,6 +6175,8 @@
         "Try the request again later.",
         "If the problem persists, check server logs or contact support."
       ],
+      "retry": "none",
+      "scope": "all",
       "logs": []
     },
     "mcpSetup": {
@@ -5131,7 +6200,9 @@
       "json": {
         "code": 409,
         "message": "file exists",
-        "reason": "FILE_EXISTS"
+        "reason": "FILE_EXISTS",
+        "retry": "none",
+        "scope": "all"
       },
       "logged": false,
       "logs": []
@@ -5143,6 +6214,8 @@
         "If the problem persists, check server logs or contact support."
       ],
       "reason": "FILE_EXISTS",
+      "retry": "none",
+      "scope": "all",
       "logs": []
     },
     "mcpSetup": {
@@ -5166,7 +6239,9 @@
       "json": {
         "code": 409,
         "message": "installed from <storage path>; a reload would discard the change",
-        "reason": "PACKAGE_INSTALLED_FROM_LOCATION"
+        "reason": "PACKAGE_INSTALLED_FROM_LOCATION",
+        "retry": "none",
+        "scope": "all"
       },
       "logged": false,
       "logs": []
@@ -5178,6 +6253,8 @@
         "Make the change in the package's source at that location and reload the package, or publish it as a version."
       ],
       "reason": "PACKAGE_INSTALLED_FROM_LOCATION",
+      "retry": "none",
+      "scope": "all",
       "logs": []
     },
     "mcpSetup": {
@@ -5200,7 +6277,9 @@
       "status": 500,
       "json": {
         "code": 500,
-        "message": "the reload failed; restored"
+        "message": "the reload failed; restored",
+        "retry": "none",
+        "scope": "all"
       },
       "logged": false,
       "logs": []
@@ -5211,6 +6290,8 @@
         "Try the request again later.",
         "If the problem persists, check server logs or contact support."
       ],
+      "retry": "none",
+      "scope": "all",
       "logs": []
     },
     "mcpSetup": {
@@ -5234,7 +6315,9 @@
       "json": {
         "code": 500,
         "message": "The build manifest <storage path> could not be bound (fetch failed), so it was not applied: the package serves what it served before.",
-        "reason": "MANIFEST_UNAVAILABLE"
+        "reason": "MANIFEST_UNAVAILABLE",
+        "retry": "same_target",
+        "scope": "copy"
       },
       "logged": false,
       "logs": []
@@ -5246,6 +6329,8 @@
         "If the problem persists, check server logs or contact support."
       ],
       "reason": "MANIFEST_UNAVAILABLE",
+      "retry": "same_target",
+      "scope": "copy",
       "logs": []
     },
     "mcpSetup": {
@@ -5268,23 +6353,108 @@
       "status": 400,
       "json": {
         "code": 400,
-        "message": "The build manifest <storage path> could not be bound (No build manifest at <storage path>), so it was not applied: the package serves what it served before.",
-        "reason": "MANIFEST_UNAVAILABLE"
+        "message": "The build manifest <storage path> could not be bound (the location did not serve it: nothing is there, or the request or its credential was refused), so it was not applied: the package serves what it served before.",
+        "reason": "MANIFEST_UNAVAILABLE",
+        "retry": "none",
+        "scope": "all"
       },
       "logged": false,
       "logs": []
     },
     "mcp": {
-      "message": "An unexpected internal error occurred during executeQuery.: The build manifest <storage path> could not be bound (No build manifest at <storage path>), so it was not applied: the package serves what it served before.",
+      "message": "An unexpected internal error occurred during executeQuery.: The build manifest <storage path> could not be bound (the location did not serve it: nothing is there, or the request or its credential was refused), so it was not applied: the package serves what it served before.",
       "suggestions": [
         "Try the request again later.",
         "If the problem persists, check server logs or contact support."
       ],
       "reason": "MANIFEST_UNAVAILABLE",
+      "retry": "none",
+      "scope": "all",
       "logs": []
     },
     "mcpSetup": {
-      "message": "An unexpected internal error occurred during executeQuery (Setup).: The build manifest <storage path> could not be bound (No build manifest at <storage path>), so it was not applied: the package serves what it served before.",
+      "message": "An unexpected internal error occurred during executeQuery (Setup).: The build manifest <storage path> could not be bound (the location did not serve it: nothing is there, or the request or its credential was refused), so it was not applied: the package serves what it served before.",
+      "suggestions": [
+        "Try the request again later.",
+        "If the problem persists, check server logs or contact support."
+      ],
+      "logs": [
+        [
+          "error",
+          "[MCP Server Error] Error accessing package/model for query"
+        ]
+      ]
+    }
+  },
+  "ManifestBindFailedError (refused fetch)": {
+    "class": "ManifestBindFailedError",
+    "http": {
+      "status": 400,
+      "json": {
+        "code": 400,
+        "message": "The build manifest <storage path> could not be bound (the location did not serve it: nothing is there, or the request or its credential was refused), so it was not applied: the package serves what it served before.",
+        "reason": "MANIFEST_UNAVAILABLE",
+        "retry": "same_target",
+        "scope": "copy"
+      },
+      "logged": false,
+      "logs": []
+    },
+    "mcp": {
+      "message": "An unexpected internal error occurred during executeQuery.: The build manifest <storage path> could not be bound (the location did not serve it: nothing is there, or the request or its credential was refused), so it was not applied: the package serves what it served before.",
+      "suggestions": [
+        "Try the request again later.",
+        "If the problem persists, check server logs or contact support."
+      ],
+      "reason": "MANIFEST_UNAVAILABLE",
+      "retry": "same_target",
+      "scope": "copy",
+      "logs": []
+    },
+    "mcpSetup": {
+      "message": "An unexpected internal error occurred during executeQuery (Setup).: The build manifest <storage path> could not be bound (the location did not serve it: nothing is there, or the request or its credential was refused), so it was not applied: the package serves what it served before.",
+      "suggestions": [
+        "Try the request again later.",
+        "If the problem persists, check server logs or contact support."
+      ],
+      "logs": [
+        [
+          "error",
+          "[MCP Server Error] Error accessing package/model for query"
+        ]
+      ]
+    }
+  },
+  "ManifestBindFailedError (unreachable fetch)": {
+    "class": "ManifestBindFailedError",
+    "http": {
+      "status": 503,
+      "json": {
+        "code": 503,
+        "message": "The build manifest <storage path> could not be bound (the location could not be reached, so it may serve it on a retry), so it was not applied: the package serves what it served before.",
+        "reason": "MANIFEST_UNAVAILABLE",
+        "retry": "same_target",
+        "scope": "copy"
+      },
+      "headers": {
+        "Retry-After": "5"
+      },
+      "logged": false,
+      "logs": []
+    },
+    "mcp": {
+      "message": "An unexpected internal error occurred during executeQuery.: The build manifest <storage path> could not be bound (the location could not be reached, so it may serve it on a retry), so it was not applied: the package serves what it served before.",
+      "suggestions": [
+        "Try the request again later.",
+        "If the problem persists, check server logs or contact support."
+      ],
+      "reason": "MANIFEST_UNAVAILABLE",
+      "retry": "same_target",
+      "scope": "copy",
+      "logs": []
+    },
+    "mcpSetup": {
+      "message": "An unexpected internal error occurred during executeQuery (Setup).: The build manifest <storage path> could not be bound (the location could not be reached, so it may serve it on a retry), so it was not applied: the package serves what it served before.",
       "suggestions": [
         "Try the request again later.",
         "If the problem persists, check server logs or contact support."
@@ -5304,7 +6474,9 @@
       "json": {
         "code": 503,
         "message": "The build manifest <storage path> could not be bound (sorry, too many clients already), so it was not applied: the package serves what it served before.",
-        "reason": "MANIFEST_UNAVAILABLE"
+        "reason": "MANIFEST_UNAVAILABLE",
+        "retry": "same_target",
+        "scope": "all"
       },
       "headers": {
         "Retry-After": "5"
@@ -5319,6 +6491,8 @@
         "If the problem persists, check server logs or contact support."
       ],
       "reason": "MANIFEST_UNAVAILABLE",
+      "retry": "same_target",
+      "scope": "all",
       "logs": []
     },
     "mcpSetup": {
@@ -5342,7 +6516,9 @@
       "json": {
         "code": 422,
         "message": "The build manifest <storage path> could not be bound (not a JSON object), so it was not applied: the package serves what it served before.",
-        "reason": "MANIFEST_UNAVAILABLE"
+        "reason": "MANIFEST_UNAVAILABLE",
+        "retry": "none",
+        "scope": "all"
       },
       "logged": false,
       "logs": []
@@ -5354,6 +6530,8 @@
         "If the problem persists, check server logs or contact support."
       ],
       "reason": "MANIFEST_UNAVAILABLE",
+      "retry": "none",
+      "scope": "all",
       "logs": []
     },
     "mcpSetup": {
@@ -5376,7 +6554,9 @@
       "status": 500,
       "json": {
         "code": 500,
-        "message": "the restore failed"
+        "message": "the restore failed",
+        "retry": "none",
+        "scope": "copy"
       },
       "logged": false,
       "logs": []
@@ -5387,6 +6567,8 @@
         "Try the request again later.",
         "If the problem persists, check server logs or contact support."
       ],
+      "retry": "none",
+      "scope": "copy",
       "logs": []
     },
     "mcpSetup": {
@@ -5409,7 +6591,9 @@
       "status": 500,
       "json": {
         "code": 500,
-        "message": "Environment \"env\" was updated, but the server could not save connection(s) \"pg\"."
+        "message": "Environment \"env\" was updated, but the server could not save connection(s) \"pg\".",
+        "retry": "none",
+        "scope": "copy"
       },
       "logged": false,
       "logs": []
@@ -5420,6 +6604,8 @@
         "Try the request again later.",
         "If the problem persists, check server logs or contact support."
       ],
+      "retry": "none",
+      "scope": "copy",
       "logs": []
     },
     "mcpSetup": {
@@ -5442,7 +6628,9 @@
       "status": 500,
       "json": {
         "code": 500,
-        "message": "Internal server error."
+        "message": "Internal server error.",
+        "retry": "same_target",
+        "scope": "copy"
       },
       "logged": true,
       "logs": [
@@ -5458,6 +6646,8 @@
         "Try the request again later.",
         "If the problem persists, check server logs or contact support."
       ],
+      "retry": "same_target",
+      "scope": "copy",
       "logs": [
         [
           "error",
@@ -5485,7 +6675,9 @@
       "status": 409,
       "json": {
         "code": 409,
-        "message": "cannot go from built to pending"
+        "message": "cannot go from built to pending",
+        "retry": "none",
+        "scope": "all"
       },
       "logged": false,
       "logs": []
@@ -5496,6 +6688,8 @@
         "Try the request again later.",
         "If the problem persists, check server logs or contact support."
       ],
+      "retry": "none",
+      "scope": "all",
       "logs": []
     },
     "mcpSetup": {
@@ -5519,7 +6713,9 @@
       "json": {
         "code": 503,
         "message": "Theme storage is still initializing. Retry shortly.",
-        "reason": "UNAVAILABLE"
+        "reason": "UNAVAILABLE",
+        "retry": "same_target",
+        "scope": "copy"
       },
       "logged": false,
       "logs": []
@@ -5531,6 +6727,8 @@
         "Retry shortly. If it persists, the operator should check the server's log."
       ],
       "reason": "UNAVAILABLE",
+      "retry": "same_target",
+      "scope": "copy",
       "logs": []
     },
     "mcpSetup": {
@@ -5540,6 +6738,8 @@
         "Retry shortly. If it persists, the operator should check the server's log."
       ],
       "reason": "UNAVAILABLE",
+      "retry": "same_target",
+      "scope": "copy",
       "logs": [
         [
           "warn",
@@ -5555,7 +6755,9 @@
       "json": {
         "code": 503,
         "message": "memory limit reached",
-        "reason": "ADMISSION_REFUSED"
+        "reason": "ADMISSION_REFUSED",
+        "retry": "same_target",
+        "scope": "copy"
       },
       "headers": {
         "Retry-After": "5"
@@ -5570,6 +6772,8 @@
         "If this persists, raise the limit or scale up the pod."
       ],
       "reason": "ADMISSION_REFUSED",
+      "retry": "same_target",
+      "scope": "copy",
       "logs": []
     },
     "mcpSetup": {
@@ -5579,6 +6783,8 @@
         "If this persists, raise the limit or scale up the pod."
       ],
       "reason": "ADMISSION_REFUSED",
+      "retry": "same_target",
+      "scope": "copy",
       "logs": [
         [
           "warn",
@@ -5594,7 +6800,9 @@
       "json": {
         "code": 503,
         "message": "package load refused",
-        "reason": "ADMISSION_REFUSED"
+        "reason": "ADMISSION_REFUSED",
+        "retry": "same_target",
+        "scope": "copy"
       },
       "headers": {
         "Retry-After": "5"
@@ -5609,6 +6817,8 @@
         "If this persists, raise the limit or scale up the pod."
       ],
       "reason": "ADMISSION_REFUSED",
+      "retry": "same_target",
+      "scope": "copy",
       "logs": []
     },
     "mcpSetup": {
@@ -5618,6 +6828,8 @@
         "If this persists, raise the limit or scale up the pod."
       ],
       "reason": "ADMISSION_REFUSED",
+      "retry": "same_target",
+      "scope": "copy",
       "logs": [
         [
           "warn",
@@ -5633,7 +6845,9 @@
       "json": {
         "code": 503,
         "message": "Connection 'pg' could not serve a schema read while this package loaded, so the load stopped instead of compiling without it: Connection 'pg' has no free database session: this server opens at most 10 at a time for it, and none came free within 30 s. Retry once fewer queries are running on this connection.",
-        "reason": "CONNECTION_POOL_EXHAUSTED"
+        "reason": "CONNECTION_POOL_EXHAUSTED",
+        "retry": "same_target",
+        "scope": "copy"
       },
       "headers": {
         "Retry-After": "5"
@@ -5645,18 +6859,22 @@
       "message": "Connection 'pg' could not serve a schema read while this package loaded, so the load stopped instead of compiling without it: Connection 'pg' has no free database session: this server opens at most 10 at a time for it, and none came free within 30 s. Retry once fewer queries are running on this connection.",
       "suggestions": [
         "Retry in a minute or two: the package's database was busy, and the package itself may be fine.",
-        "If this persists, reduce the load on that database. When the message says this server opened all the sessions it may, the cap is the lowest of PUBLISHER_SESSIONS_PER_DATABASE and every sessionLimit of the connections that reach the database, within PUBLISHER_SESSIONS_TOTAL: raise the one that binds."
+        "If this persists, reduce the load on that connection. When the message says this server opened all the sessions it may, the connection's pools are PUBLISHER_SESSIONS_QUERY_POOL_SIZE and PUBLISHER_SESSIONS_BUILD_POOL_SIZE (or its own queryPoolSize and buildPoolSize), within PUBLISHER_SESSIONS_TOTAL: raise the one that binds."
       ],
       "reason": "CONNECTION_POOL_EXHAUSTED",
+      "retry": "same_target",
+      "scope": "copy",
       "logs": []
     },
     "mcpSetup": {
       "message": "Connection 'pg' could not serve a schema read while this package loaded, so the load stopped instead of compiling without it: Connection 'pg' has no free database session: this server opens at most 10 at a time for it, and none came free within 30 s. Retry once fewer queries are running on this connection.",
       "suggestions": [
         "Retry in a minute or two: the package's database was busy, and the package itself may be fine.",
-        "If this persists, reduce the load on that database. When the message says this server opened all the sessions it may, the cap is the lowest of PUBLISHER_SESSIONS_PER_DATABASE and every sessionLimit of the connections that reach the database, within PUBLISHER_SESSIONS_TOTAL: raise the one that binds."
+        "If this persists, reduce the load on that connection. When the message says this server opened all the sessions it may, the connection's pools are PUBLISHER_SESSIONS_QUERY_POOL_SIZE and PUBLISHER_SESSIONS_BUILD_POOL_SIZE (or its own queryPoolSize and buildPoolSize), within PUBLISHER_SESSIONS_TOTAL: raise the one that binds."
       ],
       "reason": "CONNECTION_POOL_EXHAUSTED",
+      "retry": "same_target",
+      "scope": "copy",
       "logs": [
         [
           "warn",
@@ -5672,7 +6890,9 @@
       "json": {
         "code": 503,
         "message": "This connection's DuckDB instance is temporarily unavailable: it is being replaced after an internal error. Retry shortly.",
-        "reason": "CONNECTION_REPLACING"
+        "reason": "CONNECTION_REPLACING",
+        "retry": "same_target",
+        "scope": "copy"
       },
       "headers": {
         "Retry-After": "5"
@@ -5686,6 +6906,8 @@
         "Retry in a few seconds. The query itself is fine: the connection's DuckDB instance is being replaced after an internal error."
       ],
       "reason": "CONNECTION_REPLACING",
+      "retry": "same_target",
+      "scope": "copy",
       "logs": []
     },
     "mcpSetup": {
@@ -5694,6 +6916,8 @@
         "Retry in a few seconds. The query itself is fine: the connection's DuckDB instance is being replaced after an internal error."
       ],
       "reason": "CONNECTION_REPLACING",
+      "retry": "same_target",
+      "scope": "copy",
       "logs": [
         [
           "warn",
@@ -5709,7 +6933,9 @@
       "json": {
         "code": 503,
         "message": "A DuckDB stream returned no rows for 600 s, so its statement was interrupted. Retry it; if this repeats, a slow read is outlasting duckdb.streamStallTimeoutMs, which the operator can raise or turn off.",
-        "reason": "DUCKDB_STREAM_STALLED"
+        "reason": "DUCKDB_STREAM_STALLED",
+        "retry": "same_target",
+        "scope": "copy"
       },
       "headers": {
         "Retry-After": "5"
@@ -5724,6 +6950,8 @@
         "If it repeats, a slow read (a selective scan of a large remote table) is outlasting duckdb.streamStallTimeoutMs: ask the operator to raise PUBLISHER_DUCKDB_STREAM_STALL_TIMEOUT_MS, or set it to 0 to turn the watchdog off."
       ],
       "reason": "DUCKDB_STREAM_STALLED",
+      "retry": "same_target",
+      "scope": "copy",
       "logs": []
     },
     "mcpSetup": {
@@ -5747,7 +6975,9 @@
       "json": {
         "code": 503,
         "message": "DuckLake catalog \"lake\" is not attached on its DuckDB instance; the connection is reopened on the next lookup",
-        "reason": "CONNECTION_REPLACING"
+        "reason": "CONNECTION_REPLACING",
+        "retry": "same_target",
+        "scope": "copy"
       },
       "headers": {
         "Retry-After": "5"
@@ -5761,6 +6991,8 @@
         "Retry in a few seconds. The query itself is fine: the connection's DuckLake catalog is not attached on its DuckDB instance, and the next lookup opens a fresh one."
       ],
       "reason": "CONNECTION_REPLACING",
+      "retry": "same_target",
+      "scope": "copy",
       "logs": []
     },
     "mcpSetup": {
@@ -5769,6 +7001,8 @@
         "Retry in a few seconds. The query itself is fine: the connection's DuckLake catalog is not attached on its DuckDB instance, and the next lookup opens a fresh one."
       ],
       "reason": "CONNECTION_REPLACING",
+      "retry": "same_target",
+      "scope": "copy",
       "logs": [
         [
           "warn",
@@ -5784,7 +7018,9 @@
       "json": {
         "code": 503,
         "message": "dry-run capacity reached",
-        "reason": "ADMISSION_REFUSED"
+        "reason": "ADMISSION_REFUSED",
+        "retry": "same_target",
+        "scope": "copy"
       },
       "headers": {
         "Retry-After": "5"
@@ -5799,6 +7035,8 @@
         "If this persists, raise the limit or scale up the pod."
       ],
       "reason": "ADMISSION_REFUSED",
+      "retry": "same_target",
+      "scope": "copy",
       "logs": []
     },
     "mcpSetup": {
@@ -5808,6 +7046,8 @@
         "If this persists, raise the limit or scale up the pod."
       ],
       "reason": "ADMISSION_REFUSED",
+      "retry": "same_target",
+      "scope": "copy",
       "logs": [
         [
           "warn",
@@ -5823,6 +7063,8 @@
       "json": {
         "code": 413,
         "message": "result exceeds the byte cap",
+        "retry": "none",
+        "scope": "all",
         "capType": "bytes"
       },
       "logged": false,
@@ -5834,6 +7076,8 @@
         "This is not transient. The same query will fail the same way, so change the query rather than retrying it.",
         "If it is already minimal, raise the configured cap named in the message."
       ],
+      "retry": "none",
+      "scope": "all",
       "details": {
         "capType": "bytes"
       },
@@ -5859,7 +7103,9 @@
       "status": 413,
       "json": {
         "code": 413,
-        "message": "`files` holds 501 files"
+        "message": "`files` holds 501 files",
+        "retry": "none",
+        "scope": "all"
       },
       "logged": false,
       "logs": []
@@ -5870,6 +7116,8 @@
         "This is not transient. The same query will fail the same way, so change the query rather than retrying it.",
         "If it is already minimal, raise the configured cap named in the message."
       ],
+      "retry": "none",
+      "scope": "all",
       "logs": []
     },
     "mcpSetup": {
@@ -5893,6 +7141,8 @@
       "json": {
         "code": 413,
         "message": "result cannot be serialized",
+        "retry": "none",
+        "scope": "all",
         "capType": "unserializable"
       },
       "logged": false,
@@ -5904,6 +7154,8 @@
         "This is not transient. The same query will fail the same way, so change the query rather than retrying it.",
         "Raising the byte cap will not help, because the response cannot be serialized at any cap. Shrink it instead: project fewer columns, add a LIMIT, or filter out the wide values."
       ],
+      "retry": "none",
+      "scope": "all",
       "details": {
         "capType": "unserializable"
       },
@@ -5929,7 +7181,9 @@
       "status": 504,
       "json": {
         "code": 504,
-        "message": "query timed out"
+        "message": "query timed out",
+        "retry": "none",
+        "scope": "all"
       },
       "logged": false,
       "logs": []
@@ -5940,6 +7194,8 @@
         "This is not transient. The same query will fail the same way, so change the query rather than retrying it.",
         "If it is already minimal, raise the configured cap named in the message."
       ],
+      "retry": "none",
+      "scope": "all",
       "logs": []
     },
     "mcpSetup": {
@@ -5962,7 +7218,9 @@
       "status": 499,
       "json": {
         "code": 499,
-        "message": "Query cancelled: client disconnected"
+        "message": "Query cancelled: client disconnected",
+        "retry": "none",
+        "scope": "all"
       },
       "logged": false,
       "logs": []
@@ -5973,6 +7231,8 @@
         "Try the request again later.",
         "If the problem persists, check server logs or contact support."
       ],
+      "retry": "none",
+      "scope": "all",
       "logs": []
     },
     "mcpSetup": {
@@ -5996,7 +7256,9 @@
       "json": {
         "code": 504,
         "message": "Package sales did not load within packageLoad.timeoutMs (240000 ms): it was waiting for a package-load worker when the deadline passed, so the load was cancelled and nothing was committed. Raise PUBLISHER_PACKAGE_LOAD_TIMEOUT_MS if the package needs longer. [package-load-timeout]",
-        "reason": "PACKAGE_LOAD_TIMEOUT"
+        "reason": "PACKAGE_LOAD_TIMEOUT",
+        "retry": "same_target",
+        "scope": "copy"
       },
       "logged": false,
       "logs": []
@@ -6008,6 +7270,8 @@
         "Do not retry at once in a loop: the same load usually meets the same bound. A retry later can succeed when the time went to waiting (another operation holding the package, a slow database); otherwise ask the operator to raise the setting the message names."
       ],
       "reason": "PACKAGE_LOAD_TIMEOUT",
+      "retry": "same_target",
+      "scope": "copy",
       "logs": []
     },
     "mcpSetup": {
@@ -6017,6 +7281,8 @@
         "Do not retry at once in a loop: the same load usually meets the same bound. A retry later can succeed when the time went to waiting (another operation holding the package, a slow database); otherwise ask the operator to raise the setting the message names."
       ],
       "reason": "PACKAGE_LOAD_TIMEOUT",
+      "retry": "same_target",
+      "scope": "copy",
       "logs": [
         [
           "warn",
@@ -6032,7 +7298,9 @@
       "json": {
         "code": 504,
         "message": "Package sales did not load: its compile ran past twice packageLoad.jobTimeoutMs (240000 ms in all), so its package-load worker was stopped, the load was cancelled and nothing else was committed, but version 1.0.0's manifest location <storage path> was recorded before the load, and stays. Raise PUBLISHER_PACKAGE_LOAD_JOB_TIMEOUT_MS if the package needs longer to compile. [package-load-timeout]",
-        "reason": "PACKAGE_LOAD_TIMEOUT"
+        "reason": "PACKAGE_LOAD_TIMEOUT",
+        "retry": "none",
+        "scope": "all"
       },
       "logged": false,
       "logs": []
@@ -6041,18 +7309,22 @@
       "message": "Package sales did not load: its compile ran past twice packageLoad.jobTimeoutMs (240000 ms in all), so its package-load worker was stopped, the load was cancelled and nothing else was committed, but version 1.0.0's manifest location gs://b/m.json was recorded before the load, and stays. Raise PUBLISHER_PACKAGE_LOAD_JOB_TIMEOUT_MS if the package needs longer to compile. [package-load-timeout]",
       "suggestions": [
         "The package serves what it served before, but what the message says the request recorded stays recorded.",
-        "Do not retry at once in a loop: the same load usually meets the same bound. A retry later can succeed when the time went to waiting (another operation holding the package, a slow database); otherwise ask the operator to raise the setting the message names."
+        "Do not retry: the package's compile itself ran past the bound, so the same load meets it again on any server. Ask the operator to raise the setting the message names."
       ],
       "reason": "PACKAGE_LOAD_TIMEOUT",
+      "retry": "none",
+      "scope": "all",
       "logs": []
     },
     "mcpSetup": {
       "message": "Package sales did not load: its compile ran past twice packageLoad.jobTimeoutMs (240000 ms in all), so its package-load worker was stopped, the load was cancelled and nothing else was committed, but version 1.0.0's manifest location gs://b/m.json was recorded before the load, and stays. Raise PUBLISHER_PACKAGE_LOAD_JOB_TIMEOUT_MS if the package needs longer to compile. [package-load-timeout]",
       "suggestions": [
         "The package serves what it served before, but what the message says the request recorded stays recorded.",
-        "Do not retry at once in a loop: the same load usually meets the same bound. A retry later can succeed when the time went to waiting (another operation holding the package, a slow database); otherwise ask the operator to raise the setting the message names."
+        "Do not retry: the package's compile itself ran past the bound, so the same load meets it again on any server. Ask the operator to raise the setting the message names."
       ],
       "reason": "PACKAGE_LOAD_TIMEOUT",
+      "retry": "none",
+      "scope": "all",
       "logs": [
         [
           "warn",
@@ -6068,7 +7340,9 @@
       "json": {
         "code": 504,
         "message": "Package sales did not load: its compile ran past twice packageLoad.jobTimeoutMs (240000 ms in all), so its package-load worker was stopped, the load was cancelled and nothing was committed. Raise PUBLISHER_PACKAGE_LOAD_JOB_TIMEOUT_MS if the package needs longer to compile. [package-load-timeout]",
-        "reason": "PACKAGE_LOAD_TIMEOUT"
+        "reason": "PACKAGE_LOAD_TIMEOUT",
+        "retry": "none",
+        "scope": "all"
       },
       "logged": false,
       "logs": []
@@ -6077,18 +7351,22 @@
       "message": "Package sales did not load: its compile ran past twice packageLoad.jobTimeoutMs (240000 ms in all), so its package-load worker was stopped, the load was cancelled and nothing was committed. Raise PUBLISHER_PACKAGE_LOAD_JOB_TIMEOUT_MS if the package needs longer to compile. [package-load-timeout]",
       "suggestions": [
         "Nothing was committed: a package that was serving keeps serving what it served before the load.",
-        "Do not retry at once in a loop: the same load usually meets the same bound. A retry later can succeed when the time went to waiting (another operation holding the package, a slow database); otherwise ask the operator to raise the setting the message names."
+        "Do not retry: the package's compile itself ran past the bound, so the same load meets it again on any server. Ask the operator to raise the setting the message names."
       ],
       "reason": "PACKAGE_LOAD_TIMEOUT",
+      "retry": "none",
+      "scope": "all",
       "logs": []
     },
     "mcpSetup": {
       "message": "Package sales did not load: its compile ran past twice packageLoad.jobTimeoutMs (240000 ms in all), so its package-load worker was stopped, the load was cancelled and nothing was committed. Raise PUBLISHER_PACKAGE_LOAD_JOB_TIMEOUT_MS if the package needs longer to compile. [package-load-timeout]",
       "suggestions": [
         "Nothing was committed: a package that was serving keeps serving what it served before the load.",
-        "Do not retry at once in a loop: the same load usually meets the same bound. A retry later can succeed when the time went to waiting (another operation holding the package, a slow database); otherwise ask the operator to raise the setting the message names."
+        "Do not retry: the package's compile itself ran past the bound, so the same load meets it again on any server. Ask the operator to raise the setting the message names."
       ],
       "reason": "PACKAGE_LOAD_TIMEOUT",
+      "retry": "none",
+      "scope": "all",
       "logs": [
         [
           "warn",
@@ -6103,7 +7381,9 @@
       "status": 424,
       "json": {
         "code": 424,
-        "message": "authorize: or"
+        "message": "authorize: or",
+        "retry": "none",
+        "scope": "all"
       },
       "logged": false,
       "logs": []
@@ -6116,6 +7396,8 @@
         "Check the database connection configuration used by the model, if applicable.",
         "Consult the Malloy language documentation for syntax rules: https://docs.malloydata.dev/documentation/"
       ],
+      "retry": "none",
+      "scope": "all",
       "logs": []
     },
     "mcpSetup": {
@@ -6126,6 +7408,8 @@
         "Check the database connection configuration used by the model, if applicable.",
         "Consult the Malloy language documentation for syntax rules: https://docs.malloydata.dev/documentation/"
       ],
+      "retry": "none",
+      "scope": "all",
       "logs": [
         [
           "warn",
@@ -6140,7 +7424,9 @@
       "status": 400,
       "json": {
         "code": 400,
-        "message": "model error"
+        "message": "model error",
+        "retry": "none",
+        "scope": "all"
       },
       "logged": false,
       "logs": []
@@ -6153,6 +7439,8 @@
         "Check the database connection configuration used by the model, if applicable.",
         "Consult the Malloy language documentation for syntax rules: https://docs.malloydata.dev/documentation/"
       ],
+      "retry": "none",
+      "scope": "all",
       "logs": []
     },
     "mcpSetup": {
@@ -6175,7 +7463,9 @@
       "status": 500,
       "json": {
         "code": 500,
-        "message": "Internal server error."
+        "message": "Internal server error.",
+        "retry": "same_target",
+        "scope": "copy"
       },
       "logged": true,
       "logs": [
@@ -6191,6 +7481,8 @@
         "Try the request again later.",
         "If the problem persists, check server logs or contact support."
       ],
+      "retry": "same_target",
+      "scope": "copy",
       "logs": [
         [
           "error",
@@ -6218,7 +7510,9 @@
       "status": 500,
       "json": {
         "code": 500,
-        "message": "The server cannot access a path it needs (EACCES: permission denied, mkdir '/srv/publisher_data/env'). Give the user the server runs as access to it."
+        "message": "The server cannot access a path it needs (EACCES: permission denied, mkdir '/srv/publisher_data/env'). Give the user the server runs as access to it.",
+        "retry": "other_replica",
+        "scope": "copy"
       },
       "logged": true,
       "logs": [
@@ -6234,6 +7528,8 @@
         "Try the request again later.",
         "If the problem persists, check server logs or contact support."
       ],
+      "retry": "other_replica",
+      "scope": "copy",
       "logs": [
         [
           "warn",
@@ -6261,7 +7557,9 @@
       "status": 413,
       "json": {
         "code": 413,
-        "message": "request entity too large"
+        "message": "request entity too large",
+        "retry": "none",
+        "scope": "all"
       },
       "logged": false,
       "logs": []
@@ -6272,6 +7570,8 @@
         "Try the request again later.",
         "If the problem persists, check server logs or contact support."
       ],
+      "retry": "none",
+      "scope": "all",
       "logs": []
     },
     "mcpSetup": {
@@ -6297,6 +7597,8 @@
         "Try the request again later.",
         "If the problem persists, check server logs or contact support."
       ],
+      "retry": "same_target",
+      "scope": "copy",
       "logs": [
         [
           "error",

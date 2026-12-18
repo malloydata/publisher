@@ -3100,13 +3100,13 @@ function joinedStoredSides(
 
 /**
  * The joins `plan`'s build reads. A query source's build runs its query, so
- * it reads the joins of the source its query reads from (its input), and
- * of the joins its trailing `extend` adds only those it stores (`inline=`)
- * or its own `where:` reads, since a query over its table reads the rest; an input written in place is
- * not read for joins, and its joined sides stay on their origins. Any other source's build reads the
- * joins its stored columns read through (`inline=`) and those its `where:`
- * reads, or all of its joins when the compiler did not record what its
- * `where:` reads.
+ * it reads the joins of the source its query reads from (its input), named
+ * or written in place (`t extend { join_one: s … } -> { … }`), and of the
+ * joins its trailing `extend` adds only those it stores (`inline=`) or its
+ * own `where:` reads, since a query over its table reads the rest. Any other
+ * source's build reads the joins its stored columns read through (`inline=`)
+ * and those its `where:` reads, or all of its joins when the compiler did not
+ * record what its `where:` reads.
  */
 function joinsTheBuildReads(
    plan: MaterializePlan,
@@ -3122,12 +3122,11 @@ function joinsTheBuildReads(
    const node = map.node(plan.sourceID);
    const filtered = map.filterJoinsOf(plan.sourceID);
    if (node?.base?.hop === "query") {
-      const input = node.base.sourceID;
       // The build runs the source's own `where:` too, so a join it reads is
       // read by the build.
       const read = new Set([...(filtered?.joins ?? []), ...stored]);
       return [
-         ...(input !== undefined && map.node(input) ? map.joinsOf(input) : []),
+         ...map.queryInputJoinsOf(plan.sourceID),
          ...joins.filter((j) => read.has(j.name)),
       ];
    }

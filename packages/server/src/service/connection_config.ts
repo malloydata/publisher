@@ -445,21 +445,62 @@ function validateProxyShape(
    }
 }
 
+/** A connection's own pool sizes (`queryPoolSize`, `buildPoolSize`), the ones it sets. */
+export function connectionPoolSizes(api: {
+   queryPoolSize?: number | null;
+   buildPoolSize?: number | null;
+}): { query?: number; build?: number } | undefined {
+   const query =
+      typeof api.queryPoolSize === "number" ? api.queryPoolSize : undefined;
+   const build =
+      typeof api.buildPoolSize === "number" ? api.buildPoolSize : undefined;
+   if (query === undefined && build === undefined) return undefined;
+   return {
+      ...(query !== undefined ? { query } : {}),
+      ...(build !== undefined ? { build } : {}),
+   };
+}
+
+/** The warning a connection that sets `sessionLimit` gets: it no longer sizes anything. */
+export function sessionLimitIgnoredMessage(name: string | undefined): string {
+   return `Connection '${name}' sets sessionLimit, which is ignored: pools are per connection now. Size this connection with queryPoolSize and buildPoolSize, or every connection with sessions.queryPoolSize and sessions.buildPoolSize. sessionLimit is refused in a later release.`;
+}
+
 /**
- * A connection's session fields (docs/database-sessions.md): `sessionLimit`,
- * a whole number of sessions of at least 1, and `pooler`, `none` or
- * `transaction`.
+ * A connection's session fields (docs/database-sessions.md): `queryPoolSize`
+ * and `buildPoolSize`, whole numbers of sessions of at least 1;
+ * `sessionLimit`, retired (a whole number of at least 1, then ignored, with
+ * a warning at each load); and
+ * `pooler`, `none` or `transaction`.
  */
 function validateSessionFields(connection: ApiConnection): void {
+   for (const field of ["queryPoolSize", "buildPoolSize"] as const) {
+      const size: unknown = connection[field];
+      if (
+         size !== undefined &&
+         size !== null &&
+         !(typeof size === "number" && Number.isInteger(size) && size >= 1)
+      ) {
+         throw new BadRequestError(
+            `Connection '${connection.name}' has ${field} ${JSON.stringify(size)}: expected a whole number of sessions, at least 1.`,
+         );
+      }
+   }
    const limit: unknown = connection.sessionLimit;
-   if (
-      limit !== undefined &&
-      limit !== null &&
-      !(typeof limit === "number" && Number.isInteger(limit) && limit >= 1)
-   ) {
-      throw new BadRequestError(
-         `Connection '${connection.name}' has sessionLimit ${JSON.stringify(limit)}: expected a whole number of sessions, at least 1.`,
-      );
+   if (limit !== undefined && limit !== null) {
+      // Ignored, but still held to the schema's minimum, as it was before.
+      if (
+         !(typeof limit === "number" && Number.isInteger(limit) && limit >= 1)
+      ) {
+         throw new BadRequestError(
+            `Connection '${connection.name}' has sessionLimit ${JSON.stringify(limit)}: expected a whole number of sessions, at least 1.`,
+         );
+      }
+      // Warned at each load of the connection, as the other config
+      // warnings here are: no module state remembers it.
+      logger.warn(sessionLimitIgnoredMessage(connection.name), {
+         connection: connection.name,
+      });
    }
    const build: unknown = connection.buildStatementTimeoutMs;
    if (

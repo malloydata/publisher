@@ -267,8 +267,9 @@ export interface ResourceRepository extends Partial<VersionContractStore> {
    ): Promise<Version>;
    /**
     * Mark a version host-owned (`Version.hostOwned`): a host bound it to a
-    * manifest that bound, or built it. Never cleared. A version with no row
-    * (yet) is left alone.
+    * manifest that bound, or built it. Writes its owner `host:legacy` (v0's
+    * implicit adopt) unless a host owns it already, and `host_owned` beside
+    * it. Never cleared on v0. A version with no row (yet) is left alone.
     */
    markVersionHostOwned(
       environmentId: string,
@@ -501,6 +502,15 @@ export interface Materialization {
    leaseOwner?: string | null;
    leaseExpiresAt?: Date | null;
 }
+
+/**
+ * Set (`true`) in the metadata of a deleted version's run that still owes
+ * the drop of a table when a publish of the same version id begins
+ * (Reclaimer.reclaimOwedNow): the publish keeps that run rather than clear
+ * it with the deleted version's other runs, so a later reclaim of the
+ * version drops the table, and it is never left with no record naming it.
+ */
+export const OWES_DROPS_KEY = "owesDrops";
 
 /** The error a run the store's open sweep settles is FAILED with. */
 export const INTERRUPTED_RUN_ERROR =

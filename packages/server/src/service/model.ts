@@ -246,6 +246,7 @@ import {
    parseContract,
 } from "./materialization/domain/column_contract";
 import { type AnnotationFinding, routeGroup } from "./annotation_reader";
+import { isTooLargeToSerialize } from "./model_limits";
 export { QueryPrivileges } from "./model_query_request";
 export type { QueryRequest } from "./model_query_request";
 
@@ -414,6 +415,20 @@ function withViewNamed(
       ) as ModelQueryResults["result"],
       serializedResult: rename(results.serializedResult),
    };
+}
+
+/**
+ * `JSON.stringify(value)`, or undefined when the runtime cannot build the
+ * text (`RangeError`: longer than its string limit, or nested past its
+ * stack). Any other error is thrown as before.
+ */
+export function stringifyOrUndefined(value: unknown): string | undefined {
+   try {
+      return JSON.stringify(value);
+   } catch (error) {
+      if (isTooLargeToSerialize(error)) return undefined;
+      throw error;
+   }
 }
 
 export class Model {
@@ -4225,14 +4240,37 @@ export class Model {
     * the names the file publishes, this package's extracts named by their
     * targets. For a read that did not build it but must filter by it (the
     * lock's run filter, model.controller.ts), never to be returned there.
+    *
+    * Undefined when the runtime cannot write it. Written as JSON, every
+    * source repeats in full each source it joins or is built from, so a
+    * model of deeply layered sources (a few MB in memory) can come to more
+    * than a string may hold, which failed the whole route with a 500.
     */
    public servedModelDefText(
       published: Set<string> | undefined = this.publishedNames(),
    ): string | undefined {
-      return this.withoutExtractInternals(
-         JSON.stringify(this.publishedModelDef(published)),
-      );
+      // A model whose definition was too large once is too large every time:
+      // each try builds up to the runtime's string limit (hundreds of MB)
+      // before it fails, so a failure is remembered per published set.
+      const key = published ? [...published].sort().join("\u0000") : "";
+      if (this.unwritableModelDefs.has(key)) return undefined;
+      const text = stringifyOrUndefined(this.publishedModelDef(published));
+      if (text === undefined) {
+         this.unwritableModelDefs.add(key);
+         logger.warn(
+            "The model's definition is too large to write as JSON: the model GET leaves out modelDef",
+            { packageName: this.packageName, modelPath: this.modelPath },
+         );
+         return undefined;
+      }
+      return this.withoutExtractInternals(text);
    }
+
+   /**
+    * The published sets whose `modelDef` was too large to write
+    * ({@link servedModelDefText}), by their sorted names.
+    */
+   private readonly unwritableModelDefs = new Set<string>();
 
    private getStandardModel(parts: ModelReadParts): ApiCompiledModel {
       const published = this.publishedNames();

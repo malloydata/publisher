@@ -25,6 +25,7 @@ function serverRecordingBinds() {
    /** Each contract location a bind named (undefined: none). */
    const contracts: (string | undefined)[] = [];
    const versions = {
+      getVersion: async () => ({ versionId: "1.0.0", manifestPath: null }),
       setManifest: async (
          _pkg: string,
          _version: string,
@@ -101,6 +102,17 @@ describe("PUT …/versions/{v}/manifest body", () => {
       const none = await request(app).put(URL);
       expect(none.status).toBe(400);
       expect(bound).toEqual([]);
+   });
+
+   it("binds a signed https manifest as its location without userinfo, query and fragment", async () => {
+      const { app, bound } = serverRecordingBinds();
+      const res = await request(app).put(URL).send({
+         manifestLocation:
+            "https://storage.example.com/pkg/manifest.json?sig=s3cr3t#f",
+      });
+      expect(res.status).toBe(200);
+      expect(bound).toEqual(["https://storage.example.com/pkg/manifest.json"]);
+      expect(JSON.stringify(res.body)).not.toContain("s3cr3t");
    });
 
    it("binds a location the loader reads", async () => {

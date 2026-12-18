@@ -18,6 +18,7 @@ import {
    DRIVELESS_FILE_URL_BASELINE,
    isDrivelessFileURL,
 } from "./driveless_file_url_baseline.mjs";
+import { MODULE_STATE_ALLOWLIST } from "./module_state_allowlist.mjs";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -546,28 +547,6 @@ const SERVER_DOMAIN_IMPORT_ALLOWLIST = {
    "main_server.ts -> service/environment": "SD-P7",
    "mcp/handler_utils.ts -> service/environment": "SD-P7",
    "usecases/query.ts -> service/environment": "SD-P7",
-   // R19 (SD-R17): today's locks (section 2.1), each a mutex of its own.
-   // SD-P2a makes every lock a field taken through service/locks/, with the
-   // mutex-import lint. SD-L0 on the store; SD-L2 and SD-L1 on the
-   // environment; SD-L3 and SD-L3' on the version service; SD-L4 and SD-L5
-   // in the run's KeyedLock; SD-L8 (themeStore, rank 85) on the theme store.
-   // Section 5.2 names no phase for the theme store's own lock; SD-P2a's
-   // "every lock a field (section 2.1)" covers it, since 2.1 ranks it.
-   "service/environment.ts -> async-mutex": "SD-P2a",
-   "service/environment_store.ts -> async-mutex": "SD-P2a",
-   "service/materialization/run/keyed_lock.ts -> async-mutex": "SD-P2a",
-   "service/theme_store.ts -> async-mutex": "SD-P2a",
-   "service/versions/version_service.ts -> async-mutex": "SD-P2a",
-   // R19 (SD-R17): the process-resource locks below the domain, which
-   // section 2.1 ranks too: SD-L7 (statementGate, the DuckDB statement gate)
-   // and SD-L6 (storeConn, the store's own connection, DuckDB's and
-   // Postgres'). They move into service/locks/ with the rest.
-   "service/duckdb_statement_gate.ts -> async-mutex": "SD-P2a",
-   "storage/duckdb/DuckDBConnection.ts -> async-mutex": "SD-P2a",
-   "storage/postgres/PostgresCatalogDriver.ts -> async-mutex": "SD-P2a",
-   // R19 (SD-R17): the admission slots' semaphore, which section 2.1 leaves
-   // unranked; it moves into service/locks/ with the rest.
-   "query_concurrency.ts -> async-mutex": "SD-P2a",
 };
 export const IMPORT_DIRECTION_ALLOWLIST = {
    ...MATERIALIZATION_IMPORT_ALLOWLIST,
@@ -831,12 +810,88 @@ const noDrivelessFileUrlRule = {
    },
 };
 
+// No module-level domain state (docs/design/server-domain.md §1.2, SD-K-D2,
+// and §2.2's lint): state lives as a field of its aggregate, and the only
+// maps are each parent's registry of its children. The rule reports, at a
+// module's top level or as a static class field (private `static #x`
+// included), a Map, Set, WeakMap or WeakSet made empty (with no argument or
+// an empty array literal; one built from content is a constant table) and any
+// Lock or KeyedLock. MODULE_STATE_ALLOWLIST (module_state_allowlist.mjs) names
+// today's, each tagged with what removes or keeps it; it only shrinks
+// (src/module_state.spec.ts).
+const MODULE_STATE_COLLECTIONS = new Set(["Map", "Set", "WeakMap", "WeakSet"]);
+const MODULE_STATE_LOCKS = new Set(["Lock", "KeyedLock"]);
+const moduleStateRule = {
+   meta: {
+      type: "problem",
+      docs: {
+         description:
+            "No module-level domain state: a map, set or lock belongs to an aggregate",
+      },
+      schema: [
+         {
+            type: "object",
+            properties: { allow: { type: "object" } },
+            additionalProperties: false,
+         },
+      ],
+   },
+   create(context) {
+      const allow = context.options[0]?.allow ?? {};
+      const filename = context.filename ?? context.getFilename();
+      const from = toPosix(path.relative(SERVER_SRC, filename));
+      if (from.startsWith("..") || path.isAbsolute(from)) return {};
+      const isState = (init) => {
+         if (init?.type !== "NewExpression") return false;
+         if (init.callee.type !== "Identifier") return false;
+         const made = init.callee.name;
+         if (MODULE_STATE_LOCKS.has(made)) return true;
+         if (!MODULE_STATE_COLLECTIONS.has(made)) return false;
+         const [arg, ...rest] = init.arguments;
+         return (
+            arg === undefined ||
+            (rest.length === 0 &&
+               arg.type === "ArrayExpression" &&
+               arg.elements.length === 0)
+         );
+      };
+      const check = (node, name, init) => {
+         if (!isState(init)) return;
+         const key = `${from} -> ${name}`;
+         if (Object.hasOwn(allow, key)) return;
+         context.report({
+            node,
+            message: `Module state: ${init.callee.name} at a module's top level is state no aggregate owns; make it a field of the object it belongs to (docs/design/server-domain.md §1.2). (${key})`,
+         });
+      };
+      const declarators = (node) => {
+         for (const d of node.declarations) {
+            if (d.id.type === "Identifier") check(d, d.id.name, d.init);
+         }
+      };
+      return {
+         "Program > VariableDeclaration": declarators,
+         "Program > ExportNamedDeclaration > VariableDeclaration": declarators,
+         "PropertyDefinition[static=true]"(node) {
+            const key = node.key;
+            let name;
+            if (key.type === "Identifier") name = key.name;
+            else if (key.type === "PrivateIdentifier") name = `#${key.name}`;
+            else return;
+            const owner = node.parent?.parent?.id?.name ?? "<class>";
+            check(node, `${owner}.${name}`, node.value);
+         },
+      };
+   },
+};
+
 const publisherPlugin = {
    rules: {
       "import-direction": importDirectionRule,
       "module-header": moduleHeaderRule,
       "no-history-comments": noHistoryCommentsRule,
       "no-driveless-file-url": noDrivelessFileUrlRule,
+      "module-state": moduleStateRule,
    },
 };
 
@@ -1114,6 +1169,20 @@ export default [
             "error",
             { allow: IMPORT_DIRECTION_ALLOWLIST },
          ],
+      },
+   },
+   {
+      // No module-level domain state (see moduleStateRule). Specs, test
+      // helpers and the load worker's test fixtures are exempt.
+      files: ["src/**/*.ts"],
+      ignores: [
+         "src/**/*.spec.ts",
+         "src/test_helpers/**",
+         "src/package_load/test_fixtures/**",
+      ],
+      plugins: { publisher: publisherPlugin },
+      rules: {
+         "publisher/module-state": ["error", { allow: MODULE_STATE_ALLOWLIST }],
       },
    },
    {

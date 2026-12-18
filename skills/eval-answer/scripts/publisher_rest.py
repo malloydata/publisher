@@ -42,14 +42,20 @@ an answerer's query is evidence-gathering, and a query the ANSWERER wrote
 failing is a fact about the attempt, not a harness fault. Same request, same
 parse, different contract, so neither caller has to remember which exception to
 swallow.
+
+One raise crosses both: InsecureToken, from auth_headers, before any request is
+sent. A token that would travel in the clear is a setup fault, not a fact about
+an attempt, so the query functions (`try_query`, `timed_query`, `compiled_sql`
+included) let it stop the run. A helper that answers None on any failure, such
+as `server_version`, answers None; either way the token is never sent.
 """
 from __future__ import annotations
 
 import datetime as dt
+import ipaddress
 import json
 import os
 import pathlib
-import sys
 import time
 import urllib.error
 import urllib.parse
@@ -63,7 +69,23 @@ SCALAR_KEYS = ("number_value", "string_value", "boolean_value", "date_value",
                "timestamp_value", "json_value")
 
 
-_WARNED_PLAIN_HTTP: set[str] = set()
+# Set to 1 to send EVAL_PUBLISHER_TOKEN over plain http to a host other than
+# this machine anyway (a private network you trust). Read by auth_headers.
+ALLOW_INSECURE_TOKEN = "EVAL_PUBLISHER_ALLOW_INSECURE_TOKEN"
+
+
+class InsecureToken(RuntimeError):
+    """EVAL_PUBLISHER_TOKEN would go over plain http to another host."""
+
+
+def _is_loopback(host: str) -> bool:
+    """localhost, 127.0.0.0/8 or ::1: a request that never leaves this machine."""
+    if host == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
 
 
 def auth_headers(url: str | None = None) -> dict[str, str]:
@@ -71,18 +93,22 @@ def auth_headers(url: str | None = None) -> dict[str, str]:
 
     A local Publisher takes none, so it is unset there. A hosted one answers
     401 without it; your host's setup says how to get one and export it. The
-    token is read from the environment and never printed or written. Sent
-    over plain http to a host other than this machine, it can be read on the
-    way: that is warned once per host, and still sent."""
+    token is read from the environment and never printed or written.
+
+    Sent over plain http to a host other than this machine, anyone on the way
+    can read it, so that raises InsecureToken instead, naming the host. Name
+    the server with https://, or set EVAL_PUBLISHER_ALLOW_INSECURE_TOKEN=1 to
+    send it anyway. http to localhost, 127.0.0.0/8 or ::1 never leaves the
+    machine, and is sent."""
     tok = os.environ.get("EVAL_PUBLISHER_TOKEN")
     if tok and url:
         u = urllib.parse.urlsplit(url)
         host = u.hostname or ""
-        if u.scheme == "http" and host not in ("localhost", "127.0.0.1", "::1") \
-                and host not in _WARNED_PLAIN_HTTP:
-            _WARNED_PLAIN_HTTP.add(host)
-            print(f"warning: EVAL_PUBLISHER_TOKEN is sent to {host} over plain http, where it can be read "
-                  f"on the way. Fix: name the server with https:// in [model] publisher", file=sys.stderr)
+        if u.scheme == "http" and not _is_loopback(host) and os.environ.get(ALLOW_INSECURE_TOKEN) != "1":
+            raise InsecureToken(
+                f"refusing to send EVAL_PUBLISHER_TOKEN to {host} over plain http, where it can be read "
+                f"on the way. Fix: name the server with https:// in [model] publisher, or set "
+                f"{ALLOW_INSECURE_TOKEN}=1 to send it anyway")
     return {"Authorization": f"Bearer {tok}"} if tok else {}
 
 
@@ -218,6 +244,8 @@ def try_query_cut(base: str, environment: str, package: str, model: str,
                      timeout=timeout, givens=givens, version=version), None, None
     except RowCapped as exc:
         return exc.rows, None, exc.cap
+    except InsecureToken:
+        raise
     except urllib.error.HTTPError as exc:
         return [], f"HTTP {exc.code}: {exc.read().decode()[:300]}", None
     except Exception as exc:                        # noqa: BLE001

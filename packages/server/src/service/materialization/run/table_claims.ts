@@ -28,7 +28,7 @@ import {
 } from "../domain/serving_line";
 import { BuildInstruction } from "../domain/types";
 import { isActiveRun } from "./run_status";
-import { KeyedLock } from "./keyed_lock";
+import { KeyedLock } from "../../locks";
 import { assertNoOwnedNameHeld } from "./table_ownership";
 import { readRunHistory } from "./run_history";
 
@@ -39,7 +39,7 @@ import { readRunHistory } from "./run_history";
  * package, in-process: one publisher owns its store.
  */
 export class TableClaims {
-   private readonly tableLock = new KeyedLock();
+   private readonly tableLock = new KeyedLock("tableSet");
    /**
     * The tables a version reclaim is dropping, per package (`env|package`),
     * by {@link leafKey}, counted: registered and cleared under the table
@@ -174,6 +174,9 @@ export class TableClaims {
       if (clash !== undefined) {
          throw new MaterializationConflictError(
             `Table ${clash} is one the versions of package ${packageName} share, which only an auto-run of its latest version rebuilds; name tables of your own in buildInstructions.`,
+            undefined,
+            // Lasts until the request names tables of its own.
+            false,
          );
       }
    }
@@ -225,7 +228,7 @@ export class TableClaims {
 
    /**
     * Record, on run `id`, that it rebuilt `physicalTableName` in full
-    * (RESEEDED_TABLES_KEY, materialization_scope.ts), just before the
+    * (RESEEDED_TABLES_KEY, domain/serving_line.ts), just before the
     * rebuild's swap writes the served name. Not under the package's table
     * lock: it is written from inside a build, which may hold an owned-name
     * lock, and that lock comes after the table lock (run/README.md). While a

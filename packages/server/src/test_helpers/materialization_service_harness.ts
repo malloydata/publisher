@@ -261,8 +261,9 @@ export function setPackage(
       getPackagePath: () => "/test",
       getMalloyConfig: () => ({}),
       getMalloyConnection: async () => ({}),
-      // No bound manifestLocation by default, so seedFromBoundManifest no-ops.
+      // No manifest to read by default, so seedFromBoundManifest no-ops.
       getPackageMetadata: () => ({}),
+      getReadableManifestLocation: () => null,
       getVersionId: () => undefined,
       getMaterializationConfig: () => null,
       whenBuildPlanCurrent: async () => undefined,
@@ -276,6 +277,5 @@ export function setPackage(
       getPackage: sinon.stub().resolves(pkg),
       withPackageLock: async (_name: string, fn: () => Promise<unknown>) =>
          fn(),
-      reloadAllModelsForPackage: sinon.stub().resolves(),
    });
 }

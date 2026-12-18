@@ -3,45 +3,33 @@
 import "record.malloy"
 
 #(doc) When each candidate was last reopened: no decision before that stands.
-source: candidate_reopened is candidate_event -> {
+source: candidate_reopened is workflow_event -> {
+  where: from_table = 'candidate_event'
   where: event = 'reopened'
   group_by: candidate_id
   aggregate: reopened_at is max(`at`)
 }
 
 #(doc) Each candidate's events that still stand: every event since its last reopening, and its `open`.
-source: candidate_standing_event is candidate_event extend {
+source: candidate_standing_event is workflow_event extend {
+  where: from_table = 'candidate_event'
   join_one: ro is candidate_reopened on ro.candidate_id = candidate_id
   // serve_owed and owed_served say whether R served the model after a decision (record.py SERVE_EVENTS),
   // not where the candidate got to.
   where: event != 'reopened' and event != 'serve_owed' and event != 'owed_served' and (ro.reopened_at is null or `at` >= ro.reopened_at or event = 'open')
 }
 
-#(doc) Each candidate's newest outcome (kept, dropped or undecided) since its last reopening, and its reason code.
-source: candidate_outcome is candidate_standing_event -> {
-  where: event = 'kept' | 'dropped' | 'undecided'
-  group_by: candidate_id, event, `at`, reason
-  calculate: nth is row_number() { partition_by: candidate_id; order_by: `at` desc }
-} -> {
-  where: nth = 1
-  select: candidate_id, outcome is event, decided_at is `at`, outcome_reason is reason
-}
-
-#(doc) Whether each candidate was kept: its newest outcome is kept, or it was never decided and a release step (a pull request, a merge, a publish) followed it.
-source: candidate_kept is candidate_standing_event -> {
-  group_by: candidate_id
-  aggregate: releases is count() { where: event = 'pr_opened' | 'merged' | 'published' }
-} extend {
-  primary_key: candidate_id
-  join_one: o is candidate_outcome on o.candidate_id = candidate_id
-  #(doc) Its change is in the model people use.
-  dimension: kept is o.outcome = 'kept' or (o.outcome is null and releases > 0)
-}
-
-#(doc) Each candidate the history shows: one the boxes recorded (it names its base Subject) only once a full measurement of it exists.
+#(doc) Each candidate the history shows: one the boxes recorded (it names its base Subject) only once a full measurement of it exists. `facts_pending`: an event of it is stored that is newer than its stored facts (its last_event_at): another run's folder decided it (a confirm of a published change, written on a machine that holds that run only), and its facts are filled only over the whole record (fill_facts.py).
 source: candidate_shown is candidate extend {
-  join_one: cr is candidate_run -> { group_by: candidate_id } on cr.candidate_id = candidate_id
-  where: (base_subject_id ?? '') = '' or cr.candidate_id is not null
+  join_one: cr is workflow_event -> {
+    where: from_table = 'candidate_run' | 'candidate_event'
+    group_by: candidate_id
+    aggregate:
+      runs is count() { where: from_table = 'candidate_run' }
+      newest_event_at is max(`at`) { where: from_table = 'candidate_event' and event != 'serve_owed' and event != 'owed_served' }
+  } on cr.candidate_id = candidate_id
+  where: (base_subject_id ?? '') = '' or cr.runs > 0
+  dimension: facts_pending is (cr.newest_event_at > last_event_at) ?? false
 }
 
 #(doc) The candidates the history shows, with the stored number and title under stored names (`stored_n`, `stored_title`). The source that reports a candidate's status declares `n` and `title` for what a page shows. The rename is here and not beside those declarations because Publisher refuses a document that moves a column aside and declares its old name in one text.
@@ -50,14 +38,15 @@ source: candidate_as_stored is candidate_shown extend {
   rename: stored_title is title
 }
 
-#(doc) What the app calls each candidate: its kind and its place among the target's candidates of that kind, in the order they were tried (a candidate id starts with its run's start time): "Quality change 2". Numbered within the target, so two runs' first candidates have different names.
+#(doc) What the app calls each candidate: its kind and its place among the target's candidates of that kind, in the order they were tried (the stored kind_n, decide_rules.kind_numbers): "Quality change 2". Numbered within the target, so two runs' first candidates have different names.
 source: candidate_named is candidate_shown -> {
-  group_by: candidate_id, target, kind, workflow_run_id, own_title is title
-  calculate: n is row_number() { partition_by: target, kind; order_by: candidate_id }
+  // `row_kind`: a change's row, so the app adds its words to any query that returns this one (withWords)
+  select: row_kind is 'change', candidate_id, target, kind, workflow_run_id, kind_n, own_title is title, status,
+    outcome_reason, undecided, confirm_run_id
 } extend {
   primary_key: candidate_id
   #(doc) "Quality change 2", "Latency change 1".
-  dimension: name is concat(pick 'Latency change ' when kind = 'latency' else 'Quality change ', n::string)
+  dimension: name is concat(pick 'Latency change ' when kind = 'latency' else 'Quality change ', kind_n::string)
   #(doc) Its name with its own title, when it has one: "Latency change 2: store checklists".
   dimension: full_title is concat(name, pick concat(': ', own_title) when (own_title ?? '') != '' else '')
 }
@@ -72,7 +61,8 @@ source: first_change is candidate_named -> {
 }
 
 #(doc) Each event of a candidate's life (record.py EVENTS): its outcome's reason code (rules.json reasons has its words), a prediction's numbers, its pull request and version.
-source: candidate_events is candidate_event extend {
+source: candidate_events is workflow_event extend {
+  where: from_table = 'candidate_event'
   primary_key: `key`
   where: event != 'serve_owed' and event != 'owed_served'
   #(doc) One candidate's life, oldest first, filtered by candidate_id.
@@ -99,43 +89,12 @@ source: decisions is decision extend {
   }
 }
 
-#(doc) Each time the confirm check decided on a kept edit: every kept edit measured together on every question against the baseline check (`R decide` after the confirm check), or an edit kept at search that a later candidate's answer check measured beneath it. One row for each edit and each time, kept, dropped or undecided, with the reason and the rule's own words. An undecided one says what evidence is missing.
-source: confirm_decisions is decision extend {
-  where: rule = 'confirm_check'
-  primary_key: `key`
-  #(doc) One candidate's confirm decisions, oldest first, filtered by candidate_id.
-  view: by_candidate is {
-    select: `round`, `at`, rule_version, result, reason, detail, gained, lost, net, comparison_id
-    order_by: `round`
-  }
-}
-
-#(doc) Each time a candidate was dropped or left undecided with no keep rule applied: a person or the agent running the loop dropped it (`R reject`), nobody could serve each model for its reruns, or a held-out golden was read. One row each, with the reason code and its words. Never kept: nothing is kept without a rule.
-source: stated_decisions is decision extend {
-  where: rule = 'stated'
-  primary_key: `key`
-  #(doc) One candidate's stated decisions, oldest first, filtered by candidate_id.
-  view: by_candidate is {
-    select: `round`, `at`, instrument, result, reason, detail
-    order_by: `round`
-  }
-}
-
-#(doc) The edit that undoes each earlier edit: the first candidate whose edit names it in `undoes`.
-source: edit_undone_by is model_edit -> {
-  where: undoes is not null
-  group_by: undoes, target
-  aggregate: undone_by is min(candidate_id)
-}
-
-#(doc) Each change to the model's files (record.py model_edit): a candidate's edit, or a change the run did not make (a flaw planted for a demo), with the candidate whose change undoes it (`undone_by`). A box candidate's edit is left out until the history shows that candidate (candidate_shown).
+#(doc) Each change to the model's files (record.py model_edit): a candidate's edit, or a change the run did not make (a flaw planted for a demo), with the candidate whose change undoes it (`undone_by`, stored: propose_rules.undone_by). A box candidate's edit is left out until the history shows that candidate (candidate_shown).
 source: model_edits is model_edit extend {
   primary_key: edit_id
-  join_one: u is edit_undone_by on u.undoes = edit_id and u.target = target
   join_one: stored is candidate on stored.candidate_id = candidate_id
   join_one: shown is candidate_shown on shown.candidate_id = candidate_id
   where: stored.candidate_id is null or shown.candidate_id is not null
-  dimension: undone_by is u.undone_by
   #(doc) Filtered by candidate_id (with undone_by, the change it undoes), or by workflow_run_id. One row a candidate: small enough to read whole.
   view: every is {
     select: edit_id, candidate_id, workflow_run_id, kind, `at`, base_commit, `commit`, branch, pr_url, undoes,

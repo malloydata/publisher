@@ -43,6 +43,7 @@ import {
    type Site,
    confirmedWithRowCount,
    fullGenerationCommit,
+   type GenerationWriter,
 } from "./extract_catalog";
 import {
    commitDelta,
@@ -68,7 +69,7 @@ export async function buildStagedGeneration(
    site: Site,
    origin: StagedOrigin,
    type: string,
-   nonce: string,
+   writer: GenerationWriter,
    describe: OriginDescribe,
    options: {
       signal?: AbortSignal;
@@ -134,7 +135,7 @@ export async function buildStagedGeneration(
                planned.sql,
                read,
                async (deltaSQL) => (await stage(deltaSQL)).select,
-               nonce,
+               writer,
             ),
          );
          return await confirmDelta(site, order, committed);
@@ -142,7 +143,7 @@ export async function buildStagedGeneration(
       const readStarted = new Date();
       const { select } = await stage(read.wrap(planned.sql));
       const schema = await onSession((session) =>
-         writeFull(order, site, session, select, read, nonce, readStarted),
+         writeFull(order, site, session, select, read, writer, readStarted),
       );
       return { ...(await confirmedWithRowCount(site, order)), schema };
    } finally {
@@ -161,10 +162,10 @@ async function writeFull(
    session: Parameters<typeof createTableAndDescribe>[0],
    select: string,
    read: ExtractOriginRead,
-   nonce: string,
+   writer: GenerationWriter,
    readStarted: Date,
 ): Promise<{ name: string; type: string }[]> {
-   const commit = fullGenerationCommit(order, site, nonce, read, readStarted);
+   const commit = fullGenerationCommit(order, site, writer, read, readStarted);
    const schema = await createTableAndDescribe(session, commit.target, select, {
       writeOnce: true,
       beforeCommit: () => commit.beforeCommit(session),

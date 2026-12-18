@@ -2,7 +2,9 @@
 // SPDX-License-Identifier: MIT
 
 import { gitHubTreeRef } from "./package_sources/github_url";
+import type { FetchedManifest } from "./materialization";
 import { rawTableFacts } from "./raw_table_facts";
+import { readableManifestLocation } from "./package_sources/https_fetch";
 import { recordInputCheckIncomplete } from "./inputs/inputs_metrics";
 import { inputKey } from "./governance/ir/column_reads";
 import { coverVerdict } from "./inputs/verdict";
@@ -12,6 +14,7 @@ import {
    contractAbsent,
    contractUnreadable,
    storedTableWidened,
+   tableEntryMissing,
    finishFinding,
    modelRefused,
    incompleteInputCount,
@@ -278,7 +281,6 @@ import {
    recordCompiledTexts,
 } from "../utils";
 import { packageResource } from "../api_resource";
-import { isPackageInlineFieldsEnabled } from "../config";
 import type {
    DatabaseSourceEligibility,
    PersistNameProblem,
@@ -386,10 +388,6 @@ import {
    type OffSurfaceContext,
    type QueryBoundaryPolicy,
 } from "./model_policy";
-import {
-   type ApiSecureGivenSummary,
-   summarizeSecureGivens,
-} from "./secure_givens";
 import { persistNameProblems } from "./materialization/plan/persist_annotation_validation";
 import {
    applyLoadGates,
@@ -464,6 +462,7 @@ interface ReportDiscovery {
 }
 
 export type ApiPackage = components["schemas"]["Package"];
+type ApiPackageServingState = components["schemas"]["PackageServingState"];
 type ApiModelEntities = components["schemas"]["ModelEntities"];
 type ApiPackageWarning = NonNullable<ApiPackage["warnings"]>[number];
 
@@ -570,15 +569,14 @@ export function packageLoadFailureStatus(error: unknown): PackageLoadStatus {
 }
 
 /**
- * The fields `Package.getPackageMetadata` computes and overlays on what the
- * package declares: what this server holds now (the load, its manifest
- * binding, the sources it serves from storage), the build plan, the secure
- * givens, and the warnings. Never stored, so a caller that
- * round-trips a response (a version load, a manifest rebind) cannot freeze
- * them: the next read computes them again, and omits the inline ones while
- * PUBLISHER_PACKAGE_INLINE_FIELDS is off.
+ * The fields a package response computes rather than stores: the warnings,
+ * a reload's receipt, a dry run's verdicts, and the serving, binding, build
+ * plan and secure-givens fields 0.27.0 removed from the response, which a
+ * client of an older server may still send back. Never stored, so a caller
+ * that round-trips a response (a version load, a manifest rebind) cannot
+ * freeze them: the next read computes them again.
  */
-const COMPUTED_PACKAGE_FIELDS = [
+const COMPUTED_PACKAGE_FIELDS: readonly string[] = [
    "manifestBindingStatus",
    "manifestEntryCount",
    "boundManifestUri",
@@ -590,7 +588,7 @@ const COMPUTED_PACKAGE_FIELDS = [
    "secureGivens",
    "exploresWarnings",
    "warnings",
-] as const satisfies readonly (keyof ApiPackage)[];
+];
 
 /** Why a join-bypass finding is a warning and not a refusal (docs/authorize.md, "Gates are edge controls"). */
 const JOIN_BYPASS_NOTE =
@@ -741,8 +739,23 @@ function contractLoadRequest(
 }
 
 /** See {@link Package.reloadAllModels}. */
+/** A reload's extract tier, as {@link BindingLifecycle.bindCompiled} takes it. */
+function extractsOf(options: ReloadAllModelsOptions): {
+   extracts?: Record<string, ManifestEntry>;
+} {
+   return options.extracts !== undefined ? { extracts: options.extracts } : {};
+}
+
 interface ReloadAllModelsOptions {
    ifChanged?: boolean;
+   /**
+    * The extract tier to bind with the database tier, in the same commit:
+    * both move or neither ({@link BindingLifecycle.bindCompiled}). Absent,
+    * the extract tier is left as it is.
+    */
+   extracts?: Record<string, ManifestEntry>;
+   /** Told when the recompile is done and the bind's commit begins. */
+   onCommit?: () => void;
    /**
     * A manifest bind over a binding that serves: a table at an address
     * served from a stored table now whose read failed on a transient
@@ -753,7 +766,41 @@ interface ReloadAllModelsOptions {
    refuseTransientlyUnread?: ReadonlySet<string>;
 }
 
+/**
+ * What the environment knows of one copy's binding while the binding is split
+ * per copy (docs/design/server-domain.md §1.5): mutable fields of the copy,
+ * written by the environment under the version slot's lock, that live and die
+ * with it. They replace the environment's side tables keyed by the copy, and
+ * move to the VersionSlot's Binding with SD-P6.
+ */
+export interface CopyBindingFacts {
+   /**
+    * The manifest it last bound, as fetched: what a refused bind's restore
+    * binds again (restoreBinding), since the URI may hold another build by
+    * then.
+    */
+   boundManifest?: { uri: string; manifest: FetchedManifest };
+   /**
+    * The signature of what it last bound from the store, so a settle
+    * rebinds only when the store moved since (settleSharedBindings).
+    */
+   storeBindingRead?: string;
+   /** A loaded version already settled once it became findable. */
+   settled: boolean;
+   /**
+    * It loaded unchecked because the contract store could not be read: it is
+    * re-checked on the timer, as a missing table's refusal is, until a load
+    * reads the store.
+    */
+   storeUnread: boolean;
+}
+
 export class Package implements LoadGatedPackage {
+   /** See {@link CopyBindingFacts}. */
+   readonly bindingFacts: CopyBindingFacts = {
+      settled: false,
+      storeUnread: false,
+   };
    private readonly environmentName: string;
    private packageName: string;
    private packageMetadata: ApiPackage;
@@ -765,18 +812,6 @@ export class Package implements LoadGatedPackage {
     * resolution and freshness. Replaced together with `models` on a reload.
     */
    private modelPolicy: PackageModelPolicy;
-   /**
-    * {@link summarizeSecureGivens} over the `models` map it was computed for.
-    * Keyed on that map's identity, so whatever replaces `models` gets a fresh
-    * summary on the next read; a `Model`'s givens and compile error are fixed
-    * at construction, so the same map always yields the same answer.
-    */
-   private secureGivensMemo:
-      | {
-           forModels: Map<string, Model>;
-           value: readonly ApiSecureGivenSummary[] | undefined;
-        }
-      | undefined;
    /**
     * The classification walks over the `models` map and the listing metadata
     * they were computed for: `explores` and `queryableSources` are all
@@ -2334,13 +2369,16 @@ export class Package implements LoadGatedPackage {
               key: string;
               requested: string;
               quoted: FreshnessManifest;
+              declined: Map<string, string>;
            }
          | undefined;
       if (databaseEntries && Object.keys(databaseEntries).length > 0) {
          enterLoadPhase("quoting the bound table names");
+         const declined = new Map<string, string>();
          compiledFor = {
             key: Package.compileKeyOf(databaseEntries),
             requested: JSON.stringify(databaseEntries),
+            declined,
             quoted: await Package.quoteTableNames(
                packageName,
                (connectionName) =>
@@ -2357,6 +2395,7 @@ export class Package implements LoadGatedPackage {
                      : undefined,
                ),
                await digestSharedConnections(malloyConfig),
+               declined,
             ),
          };
       }
@@ -2651,6 +2690,7 @@ export class Package implements LoadGatedPackage {
                from: compiledFor.requested,
                quoted: compiledFor.quoted,
             });
+            pkg.quoteDeclines.set(compiledFor.quoted, compiledFor.declined);
          }
       } catch (err) {
          if (!dryRun) {
@@ -2792,10 +2832,88 @@ export class Package implements LoadGatedPackage {
 
    /** The binding check's findings at this load (docs/inputs.md, §4); reported only. */
    public getInputFindings(): readonly LoadFinding[] {
-      const widened = this.storedWidenedFindings();
-      return widened.length > 0
-         ? [...this.inputFindings, ...widened]
+      const bound = [
+         ...this.storedWidenedFindings(),
+         ...this.entryMissingFindings(),
+      ];
+      return bound.length > 0
+         ? [...this.inputFindings, ...bound]
          : this.inputFindings;
+   }
+
+   /**
+    * When each finding {@link entryMissingFindings} reports was first found
+    * on this copy, by its kind and address: its `detectedAt` holds across
+    * reads, and the entry goes once the table is bound.
+    */
+   private entryMissingSince = new Map<string, Date>();
+
+   /**
+    * `load-table-entry-missing` for each stored table the build plan holds
+    * that a host's bound manifest binds no table for (its serve verdict is
+    * `awaiting_build`), or `load-table-entry-declined` when the manifest
+    * holds an entry for it the bind declined: its source answers by its
+    * `freshness.fallback`, and this is the one place `/status` says so. None
+    * while no host's manifest is bound: a standalone server's run store
+    * binds what it has built. `detectedAt` holds for this copy; `/status`
+    * holds it across copies (`Environment.inputFindingsForStatus`).
+    */
+   private entryMissingFindings(): LoadFinding[] {
+      const state = this.mz.binding.bindingState();
+      if (
+         state.manifestBindingStatus !== "bound" ||
+         state.boundManifestUri === null
+      ) {
+         this.entryMissingSince.clear();
+         return [];
+      }
+      const sources = this.mz.plan.buildPlan?.sources ?? {};
+      // Declined by the bind's admission, or left out by the quoting a bind
+      // taken as given was made from.
+      const given = this.mz.binding.givenDatabase();
+      const declined = new Map([
+         // Left out by the manifest's split, before any bind saw them.
+         ...this.mz.binding.manifestHeldEntries(),
+         ...((given && this.quoteDeclines.get(given)) ?? []),
+         ...this.mz.binding.declinedDatabaseEntries(),
+      ]);
+      const since = new Map<string, Date>();
+      const findings: LoadFinding[] = [];
+      for (const verdict of this.mz.verdicts.verdicts()) {
+         if (
+            verdict.tier !== "database" ||
+            verdict.verdict !== "awaiting_build"
+         )
+            continue;
+         const planned = sources[verdict.sourceID];
+         if (!planned?.sourceEntityId) continue;
+         const declineReason = declined.get(planned.sourceEntityId);
+         // Missing and declined are two findings, each found at its own time.
+         const key = `${declineReason === undefined ? "missing" : "declined"}\u0000${planned.sourceEntityId}`;
+         const at = this.entryMissingSince.get(key) ?? new Date();
+         since.set(key, at);
+         findings.push(
+            finishFinding(
+               tableEntryMissing({
+                  sourceName: verdict.sourceName,
+                  sourceEntityId: planned.sourceEntityId,
+                  connectionName: planned.connectionName,
+                  ...(planned.authorTableName
+                     ? { tableName: planned.authorTableName }
+                     : {}),
+                  ...(declineReason !== undefined ? { declineReason } : {}),
+               }),
+               {
+                  environment: this.environmentName,
+                  package: this.packageName,
+                  versionId: this.getVersionId(),
+               },
+               at,
+            ),
+         );
+      }
+      this.entryMissingSince = since;
+      return findings;
    }
 
    /**
@@ -2834,6 +2952,7 @@ export class Package implements LoadGatedPackage {
       const contract = this.inputs?.contract;
       if (!contract || !this.inputsChecked || inputCheckMode() !== "enforce") {
          this.inputVerdicts = undefined;
+         this.noteNothingServable(at);
          return;
       }
       this.inputVerdicts = verdictsOf(
@@ -2857,25 +2976,7 @@ export class Package implements LoadGatedPackage {
       const refused = [...this.inputVerdicts.values()].filter(
          (v) => v.verdict === "refused",
       );
-      // Every source refused: the version stays loaded, serving nothing
-      // (load-nothing-servable, Appendix A).
-      this.inputFindings = this.inputFindings.filter(
-         (f) => f.code !== "load-nothing-servable",
-      );
-      if (refused.length > 0 && this.servesNothing()) {
-         this.inputFindings.push(
-            finishFinding(
-               nothingServable(),
-               {
-                  environment: this.environmentName,
-                  package: this.packageName,
-                  versionId: this.getVersionId(),
-               },
-               at,
-               this.findingPhase,
-            ),
-         );
-      }
+      this.noteNothingServable(at);
       if (refused.length > 0) {
          logger.warn(
             "A published version refuses the sources of inputs that fail their check",
@@ -2938,10 +3039,27 @@ export class Package implements LoadGatedPackage {
          next.set(key, coverVerdict(verdict, next.get(key)));
       }
       this.inputVerdicts = next;
+      this.noteNothingServable(at, "load");
+      return true;
+   }
+
+   /**
+    * `load-nothing-servable` (Appendix A), in place of any earlier one, when
+    * something is refused (an input, or a model file an accepted version's
+    * load refused) and every part is: the version stays loaded, serving
+    * nothing. `phase` defaults to this copy's finding phase.
+    */
+   private noteNothingServable(
+      at: Date,
+      phase: "load" | "query" = this.findingPhase,
+   ): void {
       this.inputFindings = this.inputFindings.filter(
          (f) => f.code !== "load-nothing-servable",
       );
-      if (this.refusedInputCount() > 0 && this.servesNothing()) {
+      if (
+         (this.refusedInputCount() > 0 || this.refusedModelCount() > 0) &&
+         this.servesNothing()
+      ) {
          this.inputFindings.push(
             finishFinding(
                nothingServable(),
@@ -2951,13 +3069,26 @@ export class Package implements LoadGatedPackage {
                   versionId: this.getVersionId(),
                },
                at,
+               phase,
             ),
          );
       }
-      return true;
    }
 
-   /** Whether every source and named query of this copy's models is refused. */
+   /** The model files an accepted version's load refused (`MODEL_REFUSED`). */
+   private refusedModelCount(): number {
+      let n = 0;
+      for (const model of this.models.values()) {
+         if (model.getCompilationError() instanceof ModelRefusedError) n++;
+      }
+      return n;
+   }
+
+   /**
+    * Whether every source and named query of this copy's models is refused:
+    * by its input, or with its model file. A copy whose every model file
+    * that compiled declares none serves nothing once a file is refused.
+    */
    private servesNothing(): boolean {
       let total = 0;
       for (const model of this.models.values()) {
@@ -2976,7 +3107,8 @@ export class Package implements LoadGatedPackage {
             }
          }
       }
-      return total > 0 && this.refusedSources().length >= total;
+      if (total === 0) return this.refusedModelCount() > 0;
+      return this.refusedSources().length >= total;
    }
 
    /** Each input's verdict (docs/inputs.md, §3), by handle key; undefined when nothing is refused here. */
@@ -3185,6 +3317,14 @@ export class Package implements LoadGatedPackage {
     */
    public getManifestLocation(): string | null | undefined {
       return this.packageMetadata.manifestLocation;
+   }
+
+   /** {@link getManifestLocation}, where this server may read it ({@link readableManifestLocation}). */
+   public getReadableManifestLocation(): string | null {
+      return readableManifestLocation(
+         this.getVersionId(),
+         this.packageMetadata.manifestLocation,
+      );
    }
 
    public getPackageName(): string {
@@ -3559,9 +3699,7 @@ export class Package implements LoadGatedPackage {
     * For each published entry point, its `#(carries)` and its field count by
     * class, or `undefined` when nothing published is classified. Walks every
     * published field, so it is memoized with the classification walks and served by
-    * `GET …/classification` (and, deprecated, inline on the single-package
-    * read while PUBLISHER_PACKAGE_INLINE_FIELDS is on), never on a listing or
-    * the `/status` poll path.
+    * `GET …/classification`, never on a listing or the `/status` poll path.
     */
    public getClassificationSummary(): ApiClassificationSummary | undefined {
       const memo = this.currentClassificationMemo();
@@ -3798,28 +3936,6 @@ export class Package implements LoadGatedPackage {
    }
 
    /**
-    * The `#(secure)` givens of the models and notebooks now installed, or
-    * `undefined` when that is unknown (see {@link summarizeSecureGivens}).
-    * Computed on first read after `models` is replaced and then returned by
-    * reference: the array is frozen, so callers share it.
-    */
-   private currentSecureGivens(): readonly ApiSecureGivenSummary[] | undefined {
-      const memo = this.secureGivensMemo;
-      if (memo?.forModels === this.models) return memo.value;
-      const forModels = this.models;
-      const value = summarizeSecureGivens(
-         [...forModels.entries()].map(([modelPath, model]) => ({
-            modelPath,
-            givens: model.getGivens(),
-            compiled: model.getCompilationError() === undefined,
-         })),
-         { packageName: this.packageName },
-      );
-      this.secureGivensMemo = { forModels, value };
-      return value;
-   }
-
-   /**
    /** {@link classificationWarnings}, memoized: it runs on every `/status` poll. */
    private classificationWarningsMemoized(): ApiPackageWarning[] {
       const memo = this.currentClassificationMemo();
@@ -3856,25 +3972,6 @@ export class Package implements LoadGatedPackage {
          ...this.packageMetadata,
          name: this.packageName,
       };
-      if (isPackageInlineFieldsEnabled()) {
-         // The deprecated inline fields, added while
-         // PUBLISHER_PACKAGE_INLINE_FIELDS is on: the serving and binding
-         // fields (getOperationalFields, also at `GET …/packages/{pkg}/status`)
-         // and the build plan (also at its own route). That plan is its
-         // stored entries alone, as it always was: a metadata read must not
-         // wait on, or fail for, an extract plan still being made. The one
-         // plan, extracts included, is at `GET …/build-plan`.
-         Object.assign(metadata, this.getOperationalFields(), {
-            buildPlan: this.getBuildPlan({ mechanism: "stored" }),
-         });
-         // Never stored in `packageMetadata` (see storableMetadata): memoized
-         // per models map and frozen, so it is returned by reference. Left
-         // off, not `[]`, when it is unknown.
-         const secureGivens = this.currentSecureGivens();
-         if (secureGivens !== undefined) {
-            metadata.secureGivens = secureGivens;
-         }
-      }
       const warnings = this.exploreWarnings();
       if (warnings.length > 0) {
          metadata.exploresWarnings = warnings;
@@ -3951,12 +4048,11 @@ export class Package implements LoadGatedPackage {
     * What this server is serving for the package right now: the load's
     * identity, its manifest binding and the sources it serves from storage.
     * Served at `GET …/packages/{pkg}/status`, which is where an orchestrator
-    * reads them, and on a package response only while
-    * PUBLISHER_PACKAGE_INLINE_FIELDS is on. Cheap: every field is a value the
-    * load or the last bind recorded.
+    * reads them. Cheap: every field is a value the load or the last bind
+    * recorded.
     */
    public getOperationalFields(): Pick<
-      ApiPackage,
+      ApiPackageServingState,
       | "manifestBindingStatus"
       | "manifestEntryCount"
       | "boundManifestUri"
@@ -3987,7 +4083,9 @@ export class Package implements LoadGatedPackage {
     * recompile stays off the main thread, at background priority.
     * `retryFailed` re-derives a plan a failed re-derivation left unavailable.
     * `refreshSchemas` refetches every schema the load reads, as a reload
-    * does. Resolves true when it was derived.
+    * does. `install` installs the plan derived, under the caller's lock and
+    * only if it is still current (see {@link PlanLifecycle.refresh}).
+    * Resolves true when it was derived and installed.
     */
    public refreshBuildPlan(
       options: {
@@ -3995,6 +4093,7 @@ export class Package implements LoadGatedPackage {
          isStale?: () => boolean;
          keepOnFailure?: boolean;
          refreshSchemas?: boolean;
+         install?: (apply: () => void) => Promise<boolean>;
       } = {},
    ): Promise<boolean> {
       const { refreshSchemas = false, ...refresh } = options;
@@ -4985,7 +5084,8 @@ export class Package implements LoadGatedPackage {
    private async quoteBoundTableNames(
       entries: FreshnessManifest,
    ): Promise<FreshnessManifest> {
-      return Package.quoteTableNames(
+      const declined = new Map<string, string>();
+      const quoted = await Package.quoteTableNames(
          this.packageName,
          (connectionName) => this.getMalloyConnection(connectionName),
          entries,
@@ -4994,8 +5094,21 @@ export class Package implements LoadGatedPackage {
          Package.planConnectionsOf(this.getBuildPlan({ mechanism: "stored" })),
          this.mz.plan.withheldKeys,
          await digestSharedConnections(this.malloyConfig),
+         declined,
       );
+      this.quoteDeclines.set(quoted, declined);
+      return quoted;
    }
+
+   /**
+    * The entries each quoting left out ({@link quoteBoundTableNames}), by
+    * the quoted manifest it made: a bind of that manifest, taken as given,
+    * reports them `load-table-entry-declined`.
+    */
+   private readonly quoteDeclines = new WeakMap<
+      FreshnessManifest,
+      ReadonlyMap<string, string>
+   >();
 
    /** The planned sources' connections, by content address. */
    private static planConnectionsOf(
@@ -5014,6 +5127,8 @@ export class Package implements LoadGatedPackage {
       withheld: ReadonlySet<string> = new Set(),
       /** Connections that may share a digest (connection_digest_peers.ts). */
       digestShared: DigestPeers = ALL_PEERS,
+      /** Filled with each entry left out, by address, with its reason code. */
+      declined?: Map<string, string>,
    ): Promise<FreshnessManifest> {
       const out: FreshnessManifest = {};
       for (const [sourceEntityId, entry] of Object.entries(entries)) {
@@ -5026,7 +5141,16 @@ export class Package implements LoadGatedPackage {
          // Never inlined as given: a name with no dialect to quote it in, or
          // one its dialect cannot read or quote, is not bound, and its
          // source answers live.
-         const leaveOut = (problem: string, error?: string) => {
+         const leaveOut = (
+            reason:
+               | "connection_mismatch"
+               | "address_moved"
+               | "connection_unresolved"
+               | "unquotable_name",
+            problem: string,
+            error?: string,
+         ) => {
+            declined?.set(sourceEntityId, reason);
             recordManifestBindDegraded();
             logger.error(
                `Manifest entry '${sourceEntityId}' ${problem}, so it is not ` +
@@ -5060,7 +5184,10 @@ export class Package implements LoadGatedPackage {
                 : undefined;
          if (mismatch !== undefined) {
             recordSourceDeclined("connection_mismatch");
-            leaveOut(`is not this package's table: ${mismatch}`);
+            leaveOut(
+               "connection_mismatch",
+               `is not this package's table: ${mismatch}`,
+            );
             continue;
          }
          // Built for another definition than the one at its key (a host
@@ -5071,11 +5198,12 @@ export class Package implements LoadGatedPackage {
          const moved = addressMoved(sourceEntityId, entry);
          if (moved !== undefined) {
             recordSourceDeclined("address_moved");
-            leaveOut(`is not this package's table: ${moved}`);
+            leaveOut("address_moved", `is not this package's table: ${moved}`);
             continue;
          }
          if (!connectionName) {
             leaveOut(
+               "connection_unresolved",
                "names no connection, and the build plan has no source at its " +
                   "address to name one, so no dialect quotes its table. Fix: " +
                   "rebuild the manifest, which records each entry's connection",
@@ -5087,6 +5215,7 @@ export class Package implements LoadGatedPackage {
             connection = await lookupConnection(connectionName);
          } catch (err) {
             leaveOut(
+               "connection_unresolved",
                `names connection '${connectionName}', which this package ` +
                   `cannot resolve. Fix: ensure a connection named ` +
                   `'${connectionName}' exists in this package's config, or ` +
@@ -5104,6 +5233,7 @@ export class Package implements LoadGatedPackage {
          } catch (err) {
             if (!(err instanceof UnquotableIdentifierError)) throw err;
             leaveOut(
+               "unquotable_name",
                "names a table its connection's dialect cannot read or quote. " +
                   "Fix: rebuild the manifest, or correct the entry's table name",
                err.message,
@@ -5183,7 +5313,11 @@ export class Package implements LoadGatedPackage {
       options: ReloadAllModelsOptions,
       ownLoad: boolean,
    ): Promise<boolean> {
-      const commit = () => (ownLoad ? commitLoad() : throwIfLoadAborted());
+      const commit = () => {
+         // The compile is done: what follows is the bind's commit.
+         options.onCommit?.();
+         return ownLoad ? commitLoad() : throwIfLoadAborted();
+      };
       const requested = JSON.stringify(entries);
       const compiledFor = Package.compileKeyOf(entries);
       if (options.ifChanged && this.isCompiledFor(compiledFor)) {
@@ -5200,6 +5334,11 @@ export class Package implements LoadGatedPackage {
                   packageName: this.packageName,
                },
             );
+            // The database tier stands; the extract tier still binds.
+            if (options.extracts !== undefined) {
+               commit();
+               await this.mz.bindCompiled({ extracts: options.extracts });
+            }
             return false;
          }
          // The same tables, with other freshness or schemas (or not bound
@@ -5220,6 +5359,7 @@ export class Package implements LoadGatedPackage {
             database: quoted,
             databaseAsGiven: true,
             observed,
+            ...extractsOf(options),
             // The first bind over a load's models publishes to them, as the
             // reload it stands in for would have.
             ...(last.bound === undefined ? { models: "installed" } : {}),
@@ -5289,6 +5429,7 @@ export class Package implements LoadGatedPackage {
                entries,
                observed,
                commit,
+               options.extracts,
             ))
          ) {
             return false;
@@ -5301,7 +5442,7 @@ export class Package implements LoadGatedPackage {
       assertServingIdentityShipped(outcome);
       if (!this.readsGatedText(outcome)) {
          commit();
-         await this.bindOverGatedModels(entries, observed);
+         await this.bindOverGatedModels(entries, observed, options.extracts);
          return false;
       }
 
@@ -5335,91 +5476,110 @@ export class Package implements LoadGatedPackage {
       // Nothing has changed yet: a cancelled reload stops here, and one that
       // passes installs.
       commit();
-      // The extract binding the new models compiled under serves with them,
-      // and only with them: a reload stopped before here, or one that binds
-      // over the models served (bindOverGatedModels), keeps the binding the
-      // served models were compiled under.
-      adoptOutcomeExtracts(outcome);
-      this.models = nextModels;
-      // A kept model was hydrated under the policy being replaced.
-      this.modelPolicy.handOffTo(nextModelPolicy);
-      this.modelPolicy = nextModelPolicy;
-      this.recompileFailedWarnings = kept.map(recompileFailedWarning);
-      // A kept model keeps the digests of the compile it came from.
-      const compiledFrom = this.compiledFromOf(nextModels, outcome.fileDigests);
-      for (const { modelPath } of kept) {
-         const prior = this.compiledFrom.get(modelPath);
-         if (prior) compiledFrom.set(modelPath, prior);
-      }
-      this.compiledFrom = compiledFrom;
-      this.keptModelStaleness =
-         kept.length > 0
-            ? {
-                 message: this.recompileFailedWarnings
-                    .map((w) => w.message)
-                    .join(" "),
-                 failedAt: new Date().toISOString(),
-              }
-            : undefined;
-      // Moves the identity as soon as the new models are installed.
-      this.adoptOutcomeMetadata(outcome);
-      // The bind's check of the version's inputs: its findings replace the
-      // last check's, and its verdicts follow them; a check that did not
-      // finish keeps each verdict it had.
-      if (outcome.inputs?.findings !== undefined) {
-         const at = new Date();
-         // A bind's check is a load's, whatever check made this copy.
-         this.findingPhase = "load";
-         // A model file still refused (kept by keepLastGoodModels) keeps
-         // its finding; the worker's check reports none for it.
-         const stillRefused = [...this.models.values()].flatMap((m) => {
-            const error = m.getCompilationError();
-            return error instanceof ModelRefusedError ? [error.finding] : [];
-         });
-         this.inputFindings = [
-            ...stillRefused,
-            // The inputs the contract left out still compile live: the
-            // bind's check never covered them either.
-            ...(this.skippedInputsFinding ? [this.skippedInputsFinding] : []),
-            ...outcome.inputs.findings.map((draft) =>
-               finishFinding(
-                  draft,
-                  {
-                     environment: this.environmentName,
-                     package: this.packageName,
-                     versionId: this.getVersionId(),
-                  },
-                  at,
-                  this.findingPhase,
+      // The new models are installed at the instant the bind's commit swaps
+      // in the tables they compiled over, both tiers with them: until then
+      // the models before serve the tables before, and a commit that fails
+      // installs nothing. The extract binding the new models compiled under
+      // serves with them, and only with them: a reload stopped before here,
+      // or one that binds over the models served (bindOverGatedModels),
+      // keeps the binding the served models were compiled under.
+      const install = () => {
+         // The extract binding the new models compiled under serves with them,
+         // and only with them: a reload stopped before here, or one that binds
+         // over the models served (bindOverGatedModels), keeps the binding the
+         // served models were compiled under.
+         adoptOutcomeExtracts(outcome);
+         this.models = nextModels;
+         // A kept model was hydrated under the policy being replaced.
+         this.modelPolicy.handOffTo(nextModelPolicy);
+         this.modelPolicy = nextModelPolicy;
+         this.recompileFailedWarnings = kept.map(recompileFailedWarning);
+         // A kept model keeps the digests of the compile it came from.
+         const compiledFrom = this.compiledFromOf(
+            nextModels,
+            outcome.fileDigests,
+         );
+         for (const { modelPath } of kept) {
+            const prior = this.compiledFrom.get(modelPath);
+            if (prior) compiledFrom.set(modelPath, prior);
+         }
+         this.compiledFrom = compiledFrom;
+         this.keptModelStaleness =
+            kept.length > 0
+               ? {
+                    message: this.recompileFailedWarnings
+                       .map((w) => w.message)
+                       .join(" "),
+                    failedAt: new Date().toISOString(),
+                 }
+               : undefined;
+         // Moves the identity as soon as the new models are installed.
+         this.adoptOutcomeMetadata(outcome);
+         // The bind's check of the version's inputs: its findings replace the
+         // last check's, and its verdicts follow them; a check that did not
+         // finish keeps each verdict it had.
+         if (outcome.inputs?.findings !== undefined) {
+            const at = new Date();
+            // A bind's check is a load's, whatever check made this copy.
+            this.findingPhase = "load";
+            // A model file still refused (kept by keepLastGoodModels) keeps
+            // its finding; the worker's check reports none for it.
+            const stillRefused = [...this.models.values()].flatMap((m) => {
+               const error = m.getCompilationError();
+               return error instanceof ModelRefusedError ? [error.finding] : [];
+            });
+            this.inputFindings = [
+               ...stillRefused,
+               // The inputs the contract left out still compile live: the
+               // bind's check never covered them either.
+               ...(this.skippedInputsFinding
+                  ? [this.skippedInputsFinding]
+                  : []),
+               ...outcome.inputs.findings.map((draft) =>
+                  finishFinding(
+                     draft,
+                     {
+                        environment: this.environmentName,
+                        package: this.packageName,
+                        versionId: this.getVersionId(),
+                     },
+                     at,
+                     this.findingPhase,
+                  ),
                ),
-            ),
-         ];
-         recordInputCheckIncomplete(incompleteInputCount(this.inputFindings));
-         this.inputsChecked = true;
-         this.checkedInputs = checkedInputsOf(outcome.inputs.checked);
-         this.applyInputVerdicts(undefined, at);
-         this.inputVerdictsChanged?.(this.inputVerdicts);
-      }
-      // A version's binding is serving state on its registry row, which a
-      // reload keeps; its publisher.json is immutable content. Only a package
-      // with no versions keeps its `manifestLocation` in publisher.json.
-      if (this.getVersionId() === undefined) {
-         this.packageMetadata.manifestLocation =
-            outcome.packageMetadata.manifestLocation ?? null;
-      }
-      this.applyDiscoveryPolicyToModels();
-      this.applySiblingModelResolverToModels();
-      this.applyInputRefusalsToModels();
-      // Applies the query boundary too, against the refreshed explore set.
-      this.installReports(discovery);
-      // New models read the snapshot through their new policy; compile
-      // their served copies over it now, once.
-      this.mz.wireServingResolvers();
+            ];
+            recordInputCheckIncomplete(
+               incompleteInputCount(this.inputFindings),
+            );
+            this.inputsChecked = true;
+            this.checkedInputs = checkedInputsOf(outcome.inputs.checked);
+            this.applyInputVerdicts(undefined, at);
+            this.inputVerdictsChanged?.(this.inputVerdicts);
+         }
+         // A version's binding is serving state on its registry row, which a
+         // reload keeps; its publisher.json is immutable content. Only a package
+         // with no versions keeps its `manifestLocation` in publisher.json.
+         if (this.getVersionId() === undefined) {
+            this.packageMetadata.manifestLocation =
+               outcome.packageMetadata.manifestLocation ?? null;
+         }
+         this.applyDiscoveryPolicyToModels();
+         this.applySiblingModelResolverToModels();
+         this.applyInputRefusalsToModels();
+         // Applies the query boundary too, against the refreshed explore set.
+         this.installReports(discovery);
+         // New models read the snapshot through their new policy.
+         this.mz.wireServingResolvers();
+      };
+      // Their served copies compile over the new tables before the swap.
+      this.mz.wireServingResolvers(nextModelPolicy);
       await this.mz.bindCompiled({
          database: entries,
          databaseAsGiven: true,
          observed,
+         ...extractsOf(options),
          models: "installed",
+         staged: { models: nextModels, install },
       });
       this.reloadedFor = this.reloadKey(compiledFor, requested, {
          from: requested,
@@ -5485,6 +5645,7 @@ export class Package implements LoadGatedPackage {
       observed: Awaited<
          ReturnType<PackageMaterialization["binding"]["readDatabaseColumns"]>
       >,
+      extracts: Record<string, ManifestEntry> | undefined,
    ): Promise<void> {
       logger.warn(
          "The package's files changed since it loaded; binding the manifest to the models that load checked until the package is reloaded",
@@ -5494,6 +5655,7 @@ export class Package implements LoadGatedPackage {
          database: entries,
          databaseAsGiven: true,
          observed,
+         ...(extracts !== undefined ? { extracts } : {}),
          models: "installed",
       });
    }
@@ -5523,6 +5685,7 @@ export class Package implements LoadGatedPackage {
       >,
       /** The reload's commit check: throws, changing nothing more, when it was cancelled. */
       commit: () => void,
+      extracts: Record<string, ManifestEntry> | undefined,
    ): Promise<boolean> {
       const compiled = [...this.models].filter(
          ([modelPath, model]) =>
@@ -5569,6 +5732,7 @@ export class Package implements LoadGatedPackage {
          database: entries,
          databaseAsGiven: true,
          observed,
+         ...(extracts !== undefined ? { extracts } : {}),
          models: "installed",
       });
       // Not compiled for these entries: the next reload compiles again.
@@ -7134,7 +7298,16 @@ export class Package implements LoadGatedPackage {
          await fs.realpath(packagePath);
       } catch (error) {
          const code = (error as NodeJS.ErrnoException).code;
-         if (code === "ENOENT" || code === "ENOTDIR") throw notThere();
+         if (code === "ENOENT" || code === "ENOTDIR") {
+            // The server's own copy is gone: the environment does not hold the package, which a router places again.
+            logger.error(`Can't find ${packagePath}`);
+            throw new PackageNotFoundError(
+               callerVisibleText(
+                  `The directory of package ${packagePath} is gone.`,
+                  packagePath,
+               ),
+            );
+         }
          throw error;
       }
       let real: string;

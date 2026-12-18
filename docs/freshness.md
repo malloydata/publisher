@@ -258,7 +258,10 @@ was last built, so a missed fire shows as past due, and it is absent when this s
 the schedule (its scheduler is off, a host owns the binding, or the policy disarms it). A
 `scope: "package"` schedule fires once, for the package's newest active version, since its versions
 share their tables; a `scope: "version"` schedule fires for each version. See
-[upgrading to 0.26.0](upgrading-to-0.26.md).
+[upgrading to 0.26.0](upgrading-to-0.26.md). Since 0.27.0 a `scope: "package"` schedule fires for the
+package's `latest`, the only version a package-scoped auto run may build (the newest active version
+only while the package has no `latest`), and a move of `latest` re-arms it. See
+[upgrading to 0.27](upgrading-to-0.27.md#3-operators).
 
 **The skip in 0.26.0 is narrow.** A run checks its inputs before anything else. Every stored table
 it reads that is past the reader's window is rebuilt first, and then the reader is rebuilt too: a

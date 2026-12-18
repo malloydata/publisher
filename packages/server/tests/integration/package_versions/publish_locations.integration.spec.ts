@@ -55,6 +55,9 @@ let clones = 0;
 const fakeSimpleGit = (options?: Partial<SimpleGitOptions>) => {
    const real = simpleGit(options ?? {});
    return {
+      env() {
+         return this;
+      },
       clone: (
          repoUrl: string,
          dir: string,

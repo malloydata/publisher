@@ -6,7 +6,16 @@ import type { S3 } from "@aws-sdk/client-s3";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
+import {
+   BadRequestError,
+   internalErrorToHttpError,
+   PackageFetchFailedError,
+} from "../../errors";
+import { logger } from "../../logger";
+import { storedZip } from "../../test_helpers/stored_zip";
+import { PackageSources } from "./index";
 import { S3PackageSource } from "./s3_source";
+import { FOLDER_DOWNLOAD_CONCURRENCY } from "./types";
 
 /**
  * An S3 download streams each object's body to disk. An error mid-transfer
@@ -134,6 +143,162 @@ describe("S3PackageSource", () => {
       expect(unhandled).toEqual([]);
    });
 
+   it("answers a prefix that holds nothing as a refused fetch, 424 PACKAGE_FETCH_FAILED, on a publish", async () => {
+      const empty = (() => ({
+         listObjectsV2: async () => ({ Contents: [] }),
+      })) as unknown as () => S3;
+      const sources = new PackageSources(
+         { s3Client: empty() },
+         (location) => location,
+      );
+      const error = await sources
+         .fetchForPublish("env", "pkg", "s3://bucket/pkg", path.join(root, "p"))
+         .then(
+            () => undefined,
+            (e: Error) => e,
+         );
+      expect(error).toBeInstanceOf(PackageFetchFailedError);
+      const answer = internalErrorToHttpError(error!, { log: false });
+      expect(answer.status).toBe(424);
+      expect(answer.json).toMatchObject({ reason: "PACKAGE_FETCH_FAILED" });
+      expect(error!.message).toContain("s3://bucket/pkg");
+   });
+
+   it("names an unreadable credentials file in the answer, rather than a generic 500", async () => {
+      const failing = {
+         listObjectsV2: async () => {
+            throw Object.assign(
+               new Error("EACCES: permission denied, open '/root/.aws/config'"),
+               { code: "EACCES", syscall: "open", path: "/root/.aws/config" },
+            );
+         },
+      } as unknown as S3;
+      const error = await new PackageSources(
+         { s3Client: failing },
+         (location) => location,
+      )
+         .fetchForPublish("env", "pkg", "s3://bucket/pkg", path.join(root, "p"))
+         .then(
+            () => undefined,
+            (e: Error) => e,
+         );
+      const answer = internalErrorToHttpError(error!, { log: false });
+      expect(JSON.stringify(answer.json)).toMatch(/EACCES/);
+      expect(answer.json).not.toMatchObject({
+         message: "Internal server error.",
+      });
+   });
+
+   it.each([
+      ["a 403", { $metadata: { httpStatusCode: 403 } }, 424],
+      ["a 400, ExpiredToken", { $metadata: { httpStatusCode: 400 } }, 424],
+      ["a 503", { $metadata: { httpStatusCode: 503 } }, 502],
+      ["a reset", { code: "ECONNRESET" }, 502],
+   ])(
+      "answers a listing that fails with %s as PACKAGE_FETCH_FAILED, naming no status",
+      async (_label, fields, status) => {
+         const failing = {
+            listObjectsV2: async () => {
+               throw Object.assign(
+                  new Error("SDK text, 403 Forbidden"),
+                  fields,
+               );
+            },
+         } as unknown as S3;
+         const sources = new PackageSources(
+            { s3Client: failing },
+            (location) => location,
+         );
+         const error = await sources
+            .fetchForPublish(
+               "env",
+               "pkg",
+               "s3://bucket/pkg",
+               path.join(root, "p"),
+            )
+            .then(
+               () => undefined,
+               (e: Error) => e,
+            );
+         const answer = internalErrorToHttpError(error!, { log: false });
+         expect(answer.status).toBe(status);
+         expect(answer.json).toMatchObject({ reason: "PACKAGE_FETCH_FAILED" });
+         expect(error!.message).not.toMatch(/40\d|50\d|ECONN|SDK text/);
+      },
+   );
+
+   it("logs the numeric status and the SDK's error name of a failed listing, and no code when it has none", async () => {
+      const warn = spyOn(logger, "warn").mockImplementation(
+         (() => logger) as never,
+      );
+      try {
+         const failing = {
+            listObjectsV2: async () => {
+               throw Object.assign(new Error("SDK text"), {
+                  name: "ServiceUnavailable",
+                  $metadata: { httpStatusCode: 503 },
+               });
+            },
+         } as unknown as S3;
+         await new PackageSources({ s3Client: failing }, (l) => l)
+            .fetchForPublish(
+               "env",
+               "pkg",
+               "s3://bucket/pkg",
+               path.join(root, "p"),
+            )
+            .catch(() => undefined);
+         const calls = warn.mock.calls as unknown as [
+            string,
+            Record<string, unknown>,
+         ][];
+         const logged = calls.find(([message]) =>
+            message.startsWith("Failed to download the package"),
+         )![1];
+         expect(logged).toMatchObject({
+            failure: "unreachable",
+            status: 503,
+            errorName: "ServiceUnavailable",
+         });
+         expect(logged.code).toBeUndefined();
+      } finally {
+         warn.mockRestore();
+      }
+   });
+
+   it("answers a reset mid-body as 502 PACKAGE_FETCH_FAILED, and a disk failure not at all as one", async () => {
+      const body = (error: Error) => ({
+         transformToWebStream: () =>
+            new ReadableStream<Uint8Array>({
+               start(controller) {
+                  controller.error(error);
+               },
+            }),
+      });
+      const answerFor = async (error: Error) => {
+         const s3 = {
+            send: async () => ({ Body: body(error) }),
+         } as unknown as S3;
+         const target = path.join(root, `p-${Math.random()}`);
+         const failure = await new S3PackageSource(() => s3)
+            .fetch("s3://bucket/pkg.zip", target, {} as never)
+            .then(
+               () => undefined,
+               (e: Error) => e,
+            );
+         return failure!;
+      };
+      const reset = await answerFor(
+         Object.assign(new Error("connection reset mid-stream"), {
+            code: "ECONNRESET",
+         }),
+      );
+      expect(reset).toBeInstanceOf(PackageFetchFailedError);
+      expect(internalErrorToHttpError(reset, { log: false }).status).toBe(502);
+      const plain = await answerFor(new Error("something local"));
+      expect(plain).not.toBeInstanceOf(PackageFetchFailedError);
+   });
+
    it("rejects a zip download whose body errors mid-stream", async () => {
       const target = path.join(root, "pkg");
       await expect(
@@ -148,7 +313,83 @@ describe("S3PackageSource", () => {
    });
 });
 
+describe("S3PackageSource logging", () => {
+   it("logs a location without a query or fragment", async () => {
+      const s3 = () =>
+         ({
+            // Answers under the prefix it is asked for, as S3 does.
+            listObjectsV2: async ({ Prefix }: { Prefix: string }) => ({
+               Contents: [{ Key: `${Prefix}model.malloy` }],
+            }),
+            send: async () => ({ Body: body("source: x\n", false) }),
+         }) as unknown as S3;
+      const info = spyOn(logger, "info").mockImplementation(
+         (() => logger) as never,
+      );
+      try {
+         await new S3PackageSource(s3).fetch(
+            "s3://bucket/pkg?token=s3cr3t#frag",
+            path.join(root, "pkg"),
+            { environmentName: "env", packageName: "pkg" },
+         );
+         const logged = JSON.stringify(info.mock.calls);
+         expect(logged).toContain("s3://bucket/pkg");
+         expect(logged).not.toContain("s3cr3t");
+      } finally {
+         info.mockRestore();
+      }
+   });
+});
+
 describe("S3PackageSource cancellation", () => {
+   it("stops a .zip's extract when the load is cancelled during it, removing the partial extract", async () => {
+      const controller = new AbortController();
+      const why = new Error("the load's deadline passed");
+      const zip = storedZip(
+         [1, 2, 3, 4, 5].map((n) => ({ name: `f${n}`, content: "x" })),
+      );
+      const s3 = () =>
+         ({
+            send: async () => ({
+               Body: {
+                  transformToWebStream: () =>
+                     new ReadableStream<Uint8Array>({
+                        start(c) {
+                           c.enqueue(new Uint8Array(zip));
+                           c.close();
+                        },
+                     }),
+               },
+            }),
+         }) as unknown as S3;
+      let created = 0;
+      const create = fs.createWriteStream;
+      const spy = spyOn(fs, "createWriteStream").mockImplementation(((
+         ...args: Parameters<typeof fs.createWriteStream>
+      ) => {
+         created += 1;
+         if (created === 2) controller.abort(why);
+         return create(...args);
+      }) as never);
+      try {
+         await expect(
+            new S3PackageSource(s3).fetch(
+               "s3://bucket/pkg.zip",
+               path.join(root, "pkg"),
+               {
+                  environmentName: "env",
+                  packageName: "pkg",
+                  signal: controller.signal,
+               },
+            ),
+         ).rejects.toBe(why);
+         expect(created).toBe(2);
+         expect(fs.existsSync(path.join(root, "pkg"))).toBe(false);
+      } finally {
+         spy.mockRestore();
+      }
+   });
+
    it("aborts each request with the load's signal", async () => {
       const options: unknown[] = [];
       const s3 = () =>
@@ -225,6 +466,68 @@ describe("S3PackageSource cancellation", () => {
       ]);
       expect(outcome).toBe(failure);
       expect(siblings.map((signal) => signal.aborted)).toEqual([true]);
+   });
+
+   it("logs one failure when a sibling's body is cut by the group's abort and fails as a reset", async () => {
+      const warn = spyOn(logger, "warn").mockImplementation(
+         (() => logger) as never,
+      );
+      let slowStarted!: () => void;
+      const slowInFlight = new Promise<void>((r) => (slowStarted = r));
+      const s3 = () =>
+         ({
+            listObjectsV2: async () => ({
+               Contents: [
+                  { Key: "pkg/slow.malloy" },
+                  { Key: "pkg/bad.malloy" },
+               ],
+            }),
+            send: async (
+               command: { input: { Key: string } },
+               opts: { abortSignal: AbortSignal },
+            ) => {
+               if (command.input.Key === "pkg/bad.malloy") {
+                  await slowInFlight;
+                  throw Object.assign(new Error("SDK text"), {
+                     $metadata: { httpStatusCode: 503 },
+                  });
+               }
+               // A body being read when the abort lands fails as the network does.
+               slowStarted();
+               return {
+                  Body: {
+                     transformToWebStream: () =>
+                        new ReadableStream<Uint8Array>({
+                           start(controller) {
+                              opts.abortSignal.addEventListener("abort", () =>
+                                 controller.error(
+                                    Object.assign(new Error("socket closed"), {
+                                       code: "ECONNRESET",
+                                    }),
+                                 ),
+                              );
+                           },
+                        }),
+                  },
+               };
+            },
+         }) as unknown as S3;
+      try {
+         const error = await new S3PackageSource(s3)
+            .fetch("s3://bucket/pkg", path.join(root, "pkg"), {
+               environmentName: "env",
+               packageName: "pkg",
+            })
+            .catch((err: unknown) => err);
+         expect(error).toBeInstanceOf(PackageFetchFailedError);
+         expect(
+            warn.mock.calls.filter(([message]) =>
+               String(message).startsWith("Failed to download the package"),
+            ),
+         ).toHaveLength(1);
+      } finally {
+         warn.mockRestore();
+      }
    });
 
    it("stops waiting on a request that ignores the abort (credentials still resolving)", async () => {
@@ -364,5 +667,200 @@ describe("S3PackageSource cancellation", () => {
       } finally {
          mkdir.mockRestore();
       }
+   });
+});
+
+describe("S3PackageSource folder downloads (#2643)", () => {
+   it("transfers no more than a bounded number of objects at once, and writes them all", async () => {
+      const keys = Array.from({ length: 40 }, (_, i) => `pkg/m${i}.malloy`);
+      let active = 0;
+      let peak = 0;
+      const s3 = () =>
+         ({
+            listObjectsV2: async () => ({
+               Contents: keys.map((Key) => ({ Key })),
+            }),
+            send: async (command: { input: { Key: string } }) => {
+               active += 1;
+               peak = Math.max(peak, active);
+               const key = command.input.Key;
+               return {
+                  Body: {
+                     transformToWebStream: () =>
+                        new ReadableStream<Uint8Array>({
+                           async pull(controller) {
+                              // Held open a while, as a real transfer is.
+                              await new Promise((r) => setTimeout(r, 5));
+                              controller.enqueue(encoder.encode(key));
+                              controller.close();
+                              active -= 1;
+                           },
+                        }),
+                  },
+               };
+            },
+         }) as unknown as S3;
+      const target = path.join(root, "pkg");
+      await new S3PackageSource(s3).fetch("s3://bucket/pkg", target, {
+         environmentName: "env",
+         packageName: "pkg",
+      });
+      expect(peak).toBeGreaterThan(1);
+      expect(peak).toBeLessThanOrEqual(FOLDER_DOWNLOAD_CONCURRENCY);
+      expect(fs.readdirSync(target).length).toBe(keys.length);
+   });
+
+   it("starts no further object after the first failure", async () => {
+      const keys = Array.from({ length: 40 }, (_, i) => `pkg/m${i}.malloy`);
+      let sent = 0;
+      const s3 = () =>
+         ({
+            listObjectsV2: async () => ({
+               Contents: keys.map((Key) => ({ Key })),
+            }),
+            send: async () => {
+               sent += 1;
+               throw new Error("object read failed");
+            },
+         }) as unknown as S3;
+      await expect(
+         new S3PackageSource(s3).fetch(
+            "s3://bucket/pkg",
+            path.join(root, "pkg"),
+            { environmentName: "env", packageName: "pkg" },
+         ),
+      ).rejects.toThrow("object read failed");
+      expect(sent).toBeGreaterThan(0);
+      expect(sent).toBeLessThanOrEqual(FOLDER_DOWNLOAD_CONCURRENCY);
+   });
+});
+
+describe("S3PackageSource folder listing (#2644)", () => {
+   it("follows the listing past its first page of 1,000 keys", async () => {
+      const pages = [
+         Array.from({ length: 1000 }, (_, i) => `pkg/a/m${i}.malloy`),
+         Array.from({ length: 3 }, (_, i) => `pkg/b/m${i}.malloy`),
+      ];
+      const inputs: Record<string, unknown>[] = [];
+      const s3 = () =>
+         ({
+            listObjectsV2: async (input: Record<string, unknown>) => {
+               inputs.push(input);
+               const page = input.ContinuationToken === "page-2" ? 1 : 0;
+               return {
+                  Contents: pages[page].map((Key) => ({ Key })),
+                  IsTruncated: page === 0,
+                  NextContinuationToken: page === 0 ? "page-2" : undefined,
+               };
+            },
+            send: async () => ({ Body: body("x", false) }),
+         }) as unknown as S3;
+      const target = path.join(root, "pkg");
+      await new S3PackageSource(s3).fetch("s3://bucket/pkg", target, {
+         environmentName: "env",
+         packageName: "pkg",
+      });
+      expect(inputs).toEqual([
+         { Bucket: "bucket", Prefix: "pkg/" },
+         { Bucket: "bucket", Prefix: "pkg/", ContinuationToken: "page-2" },
+      ]);
+      expect(fs.readdirSync(path.join(target, "a")).length).toBe(1000);
+      expect(fs.readdirSync(path.join(target, "b")).length).toBe(3);
+   });
+});
+
+/** Whether the volume holding `dir` stores `A` and `a` as one file. */
+function caseInsensitiveVolume(dir: string): boolean {
+   const probe = path.join(dir, "case-probe");
+   fs.writeFileSync(probe, "");
+   try {
+      return fs.existsSync(path.join(dir, "CASE-PROBE"));
+   } finally {
+      fs.rmSync(probe, { force: true });
+   }
+}
+
+describe("S3PackageSource local names (#2643)", () => {
+   it("refuses, before any download, two objects written to one local file", async () => {
+      let sent = 0;
+      const s3 = () =>
+         ({
+            listObjectsV2: async () => ({
+               Contents: [{ Key: "pkg/a.malloy" }, { Key: "pkg//a.malloy" }],
+            }),
+            send: async () => {
+               sent += 1;
+               return { Body: body("x", false) };
+            },
+         }) as unknown as S3;
+      const attempt = new S3PackageSource(s3).fetch(
+         "s3://bucket/pkg",
+         path.join(root, "pkg"),
+         { environmentName: "env", packageName: "pkg" },
+      );
+      await expect(attempt).rejects.toBeInstanceOf(BadRequestError);
+      await expect(attempt).rejects.toThrow(
+         /"pkg\/a\.malloy" and "pkg\/\/a\.malloy" would be written to one local file/,
+      );
+      expect(sent).toBe(0);
+   });
+
+   it("refuses names that differ only in case on a case-insensitive volume, and keeps both on a case-sensitive one", async () => {
+      const s3 = () =>
+         ({
+            listObjectsV2: async () => ({
+               Contents: [
+                  { Key: "pkg/Model.malloy" },
+                  { Key: "pkg/model.malloy" },
+               ],
+            }),
+            send: async (command: { input: { Key: string } }) => ({
+               Body: body(command.input.Key, false),
+            }),
+         }) as unknown as S3;
+      const target = path.join(root, "pkg");
+      const attempt = new S3PackageSource(s3).fetch("s3://bucket/pkg", target, {
+         environmentName: "env",
+         packageName: "pkg",
+      });
+      if (caseInsensitiveVolume(root)) {
+         await expect(attempt).rejects.toBeInstanceOf(BadRequestError);
+      } else {
+         await attempt;
+         expect(fs.readdirSync(target).sort()).toEqual([
+            "Model.malloy",
+            "model.malloy",
+         ]);
+      }
+   });
+});
+
+describe("S3PackageSource folder matching (#2644)", () => {
+   it("lists the folder by whole path segments, never a sibling that shares its characters", async () => {
+      const prefixes: unknown[] = [];
+      const s3 = () =>
+         ({
+            // A listing that answers more than the prefix asked for, as a
+            // raw-prefix match of `sales` would.
+            listObjectsV2: async (input: { Prefix: string }) => {
+               prefixes.push(input.Prefix);
+               return {
+                  Contents: [
+                     { Key: "sales/model.malloy" },
+                     { Key: "sales-old/stale.malloy" },
+                  ],
+               };
+            },
+            send: async (command: { input: { Key: string } }) => ({
+               Body: body(command.input.Key, false),
+            }),
+         }) as unknown as S3;
+      const target = path.join(root, "pkg");
+      await new S3PackageSource(s3).fetch("s3://bucket/sales", target, {
+         environmentName: "env",
+         packageName: "pkg",
+      });
+      expect(prefixes).toEqual(["sales/"]);
+      expect(fs.readdirSync(target)).toEqual(["model.malloy"]);
    });
 });
