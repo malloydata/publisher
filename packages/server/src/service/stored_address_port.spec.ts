@@ -9,29 +9,24 @@
  */
 
 import { PostgresConnection } from "@malloydata/db-postgres";
-import { DuckDBConnection } from "@malloydata/db-duckdb";
-import {
-   type Connection,
-   FixedConnectionMap,
-   MalloyConfig,
-} from "@malloydata/malloy";
-import * as fs from "fs/promises";
-import * as path from "path";
+import type { Connection } from "@malloydata/malloy";
 import { afterEach, describe, expect, it } from "bun:test";
 import {
    DIGEST_IDENTITY_PREFIX,
    UnknownConnectionKeys,
 } from "./address/stored_identity";
 import { applyConnectionFingerprint } from "./connection";
-import { recordConnectionType } from "./connection_type";
-import type { BuildPlanPackage } from "./materialization/domain/plan_input";
 import { compilePackageBuildPlan } from "./materialization/plan/build_plan_compile";
 import { recordedDriverDigest, secretFreeDigest } from "./secret_free_digest";
 import {
    connectionStoredIdentity,
    storedAddressPortOf,
 } from "./stored_address_port";
-import { tempBuildPlanPackages } from "../test_helpers/incremental_test_harness";
+import {
+   ROWS,
+   textAddressesOf,
+   textAddressPackages,
+} from "../test_helpers/text_address_packages";
 import {
    hashPackageTree,
    hashPackageTreeWithFiles,
@@ -39,79 +34,13 @@ import {
 } from "./versions/package_content_hash";
 import { packageFilesIdentity } from "./extracts/extract_binding";
 
-const packages = tempBuildPlanPackages();
-const opened: DuckDBConnection[] = [];
+const packages = textAddressPackages();
 afterEach(async () => {
-   for (const c of opened.splice(0)) await c.close().catch(() => {});
    await packages.cleanup();
 });
 
-const ROWS = `duckdb.sql("SELECT 1 AS id, 10 AS amount, 'A' AS category")`;
-
-/** A package of `files`, its build plan's port the real one. */
-async function packageOf(
-   files: Record<string, string>,
-   versionId?: string,
-   /** The version's kept manifest: `true` reads its tree as a publish does. */
-   kept?: VersionFiles | true,
-): Promise<BuildPlanPackage> {
-   const models = Object.fromEntries(
-      Object.entries(files).filter(([f]) => f.endsWith(".malloy")),
-   );
-   const pkg = await packages.create(models);
-   const dir = pkg.getPackagePath();
-   for (const [file, text] of Object.entries(files)) {
-      if (file.endsWith(".malloy")) continue;
-      await fs.mkdir(path.dirname(path.join(dir, file)), { recursive: true });
-      await fs.writeFile(path.join(dir, file), text);
-   }
-   // A sandbox over the package's root, recorded as a package's is.
-   const duckdb = recordConnectionType(
-      new DuckDBConnection("duckdb", ":memory:", dir),
-      "duckdb",
-   );
-   opened.push(duckdb);
-   const malloyConfig = new MalloyConfig({ connections: {} });
-   malloyConfig.wrapConnections(
-      () => new FixedConnectionMap(new Map([["duckdb", duckdb]]), "duckdb"),
-   );
-   const unknownKeys = new UnknownConnectionKeys(() => {});
-   const manifest =
-      kept === true ? (await hashPackageTreeWithFiles(dir)).files : kept;
-   return {
-      ...pkg,
-      getMalloyConfig: () => malloyConfig,
-      getMalloyConnection: async () => duckdb,
-      getVersionId: () => versionId,
-      storedAddressPort: () =>
-         storedAddressPortOf({
-            packagePath: dir,
-            environmentName: "env",
-            packageName: "pkg",
-            versionId,
-            ...(manifest ? { files: manifest } : {}),
-            unknownKeys,
-         }),
-   };
-}
-
-/** Each planned table's text address, by the source's name. */
-async function textAddresses(
-   pkg: BuildPlanPackage,
-): Promise<Record<string, string>> {
-   const compiled = await compilePackageBuildPlan(pkg);
-   const out: Record<string, string> = {};
-   for (const [sourceID, address] of Object.entries(
-      compiled.textAddresses ?? {},
-   )) {
-      const name = compiled.tables[sourceID].source.name;
-      if (typeof address !== "string") {
-         throw new Error(`${name}: ${address.untextable}`);
-      }
-      out[name] = address;
-   }
-   return out;
-}
+const packageOf = packages.create;
+const textAddresses = textAddressesOf;
 
 const MODEL = `
 source: base is ${ROWS} extend {
