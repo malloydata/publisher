@@ -19,7 +19,6 @@ import {
    type BrokerLimits,
    NestedSessionLeaseError,
    SessionBroker,
-   SessionRoundTripTimeout,
    SessionsCapTooSmallError,
    type SessionDriver,
    breakerSplit,
@@ -855,7 +854,7 @@ describe("SessionBroker", () => {
          );
          const m = member(broker, driver);
          const err = await m.acquire("query", "q").catch((e) => e);
-         expect(err).toBeInstanceOf(SessionRoundTripTimeout);
+         expect(err).toBeInstanceOf(SessionLoginTimeoutError);
          expect(broker.status()[0]).toMatchObject({ open: 0, inUse: 0 });
          // The slot is really back: at a cap of 1 the next login gets it
          // while the hung one has still not answered.
@@ -2013,6 +2012,33 @@ describe("a catalog read's wait (phase 2)", () => {
       expect(err).toBeInstanceOf(SessionLoginTimeoutError);
       expect((err as Error).message).toMatch(/\(its caller's deadline\)$/);
       expect(isTransientDatabaseMessage((err as Error).message)).toBe(true);
+      await catalog.close();
+   });
+
+   it("answers a login that outlasts its own bound before the caller's deadline as a login timeout", async () => {
+      // The connect answers, then a setup that never does: the login's own
+      // bound ends it, long before the bind's deadline.
+      const f = fakeDriver();
+      const driver: SessionDriver<FakeSession> = {
+         ...f.driver,
+         open: () => new Promise<FakeSession>(() => undefined),
+      };
+      const broker = new SessionBroker(
+         limits({ waitMs: 20 }),
+         "throw",
+         undefined,
+         { loginMs: 40 },
+      );
+      const catalog = member(broker, driver, { role: "catalog" });
+      const err = await withSessionWaitDeadline(5_000, () =>
+         catalog.acquire("metadata", "bind"),
+      ).catch((e) => e);
+      expect(err).toBeInstanceOf(SessionLoginTimeoutError);
+      expect((err as Error).message).toMatch(/\(its login timeout\)$/);
+      expect(isTransientDatabaseMessage((err as Error).message)).toBe(true);
+      const answer = internalErrorToHttpError(err, { log: false });
+      expect(answer.status).toBe(502);
+      expect(answer.json.reason).toBe("CONNECTION_FAILED");
       await catalog.close();
    });
 

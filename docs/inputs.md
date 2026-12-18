@@ -545,11 +545,27 @@ no stored table satisfies. The freshness keys follow the annotation pass
   by both keeps its timer while the server's own finding stands, and a host's heal stops it. A check
   that finishes and passes heals a handle refused by both, clearing the host's refusal too, as any
   finished check does.
+- **On Publisher's own sweep** (opt-in, 0.27.1): with `inputs.recheckSweepSeconds`
+  (`PUBLISHER_INPUTS_RECHECK_SWEEP_SECONDS`, `--inputs-recheck-sweep-seconds`) set above 0, every
+  loaded version is re-checked by the same path as `mode: refused`, every that many seconds, so
+  drift no query hit (a column retyped or dropped under a version nobody queried) is found and
+  refused, and heals on a later pass. Each delay is spread by a fifth either way; an environment runs
+  at most two timed re-checks at once, the sweep's and the timer's above together, and the sweep
+  takes at most one of them, so it never holds a refused version's re-check back; each takes the
+  version's lock and is admitted by the memory governor like any load. A version holding a refusal
+  the timer above follows keeps the timer's shorter backoff instead, and returns to the sweep once it
+  heals. The sweep stops for a version when it unloads, and for every version when the server
+  closes; a version not loaded is not swept. **It is off by default**, because each pass costs a
+  schema read of every table the version reads, uncached, per version, on every interval: on
+  Snowflake each is a `DESCRIBE`, which can resume a suspended warehouse and bill for it, so an
+  interval shorter than the warehouse's auto-suspend keeps it running. The interval is at most
+  1,700,000 seconds (about 19.7 days). Behind a host that runs its own sweep, leave it off.
 - **On a periodic sweep,** behind a host: running it over degraded versions, and over every
   version with a gate for `mode: gates`, with caps per connection, is the host's job in the
-  protocol; Publisher runs no sweep of its own. A host that runs none leaves each replica refusing
-  only on its own check: the query-time trigger, the timer above, or its next load. Standalone, the
-  timer above covers refused tables; a cron job that calls the re-check sweeps on a cadence of its
+  protocol; Publisher's own sweep above is opt-in and off by default. A host that runs none, with
+  that sweep off, leaves each replica refusing only on its own check: the query-time trigger, the
+  timer above, or its next load. Standalone, the timer above covers refused tables, and the opt-in
+  sweep above every loaded version; a cron job that calls the re-check sweeps on a cadence of its
   own (below).
 - **When new data arrives** ([§6](#6-drift-and-recovery)): the affected handles are checked again.
 - **At query time:** a warehouse rejection that says a table or column is not there ("column does
@@ -1291,6 +1307,8 @@ code upper-cased.
 | `load-table-unbuilt` | error | a stored table whose `freshness.fallback` is `refuse` has never been built here, so no stored table satisfies its source's contract | the source, with dependents, and a query a `refuse` rollup, persisted view or named query covers, until a build lands and passes the check: never answered live ([§5](#5-serving-and-refusal)) |
 | `load-table-withdrawn` | error | a stored table whose `freshness.fallback` is `refuse` was built here but taken out of serving for drift or an incompatibility (its table no longer holds what its contract records, or could not be read) | the source, with dependents, and a query a `refuse` rollup, persisted view or named query covers, until a build lands and passes the check, or a read finds it unchanged: never answered live ([§5](#5-serving-and-refusal)) |
 | `load-table-key-conflict` | error | two stored sources with the same SQL share one Malloy build key, and the bound manifest gives them different tables (or binds one and refuses the other), so a query that reads the key would read one source's table for the other. New in 0.26.0. Both tables may be healthy, and a build alone does not clear it: the host must send one, binding a manifest in which a single entry claims the key | a query whose compile reads the key, other than through its own answer's table, until the host binds such a manifest; never answered live |
+| `load-table-entry-missing` | warn | a host's manifest is bound to the version and has no entry for a stored table its build plan holds (the table's serve verdict is `awaiting_build`). New in 0.27.1. On `/status` `inputFindings` with the host-only `manifestEntry` naming the source (`sourceName`), its address (`sourceEntityId`), its connection, and a rollup's authored `name=` (`tableName`); `message` and `why` name nothing. Its `detectedAt` on `/status` is the first read that found it, held across the copies a re-check or sweep loads. Clears once a bound manifest holds an entry for it that this server binds, or the manifest is cleared. Never on a standalone server's own run store, which binds what it has built | nothing itself: the source answers by its `freshness.fallback`, live, or `load-table-unbuilt` under `refuse` |
+| `load-table-entry-declined` | warn | as `load-table-entry-missing`, but the bound manifest does hold an entry for the table and this server declined it; `manifestEntry.declineReason` says why (`no_table_name`, `unusable_name`, `storage_destination`, `refused`, `address_moved`, `connection_mismatch`, `connection_unresolved`, `unquotable_name`, `build_plan_unavailable`). New in 0.27.1. Sending the same entry again does not clear it: correct the entry, or what the reason names | the same |
 | `load-table-expired` | error | the bound stored table or extract generation is past its freshness bound (`dataAsOf + freshness.max`), on the clock | an extract or ingest source, with dependents, until a new build lands and passes the check; a warehouse-backed source answers live under `live` with a healthy upstream, and is refused under `refuse` or with a broken upstream ([§5](#5-serving-and-refusal)) |
 | `load-gate-collation-unsafe` (not built yet) | error | a column a gate compares has a non-deterministic collation | the gated source, with dependents |
 | `load-virtual-source-bound-twice` (not built yet) | error | the package provides the handle and the environment binds it too | the load |

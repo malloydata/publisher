@@ -30,6 +30,7 @@ export interface BindableBinding {
    servedTableIds(): ReadonlySet<string>;
    readDatabaseColumns(entries: BindEntries): Promise<unknown>;
    markServingLive(): void;
+   markStoreBound(): void;
    markManifestBindFailed(): void;
    recordManifestBound(key: string): void;
 }
@@ -43,7 +44,11 @@ export interface BindableMaterialization {
       boundExtractEntries(): readonly BoundExtractEntry[];
    };
    bindCompiled(update: BindableUpdate): Promise<void>;
-   markManifestBound(uri: string, digest?: string): void;
+   markManifestBound(
+      uri: string,
+      digest?: string,
+      held?: ReadonlyMap<string, string>,
+   ): void;
    markManifestSkippedUnderSimulation(): void;
 }
 

@@ -435,20 +435,62 @@ class Auth(unittest.TestCase):
         with mock.patch.dict(os.environ, {"EVAL_PUBLISHER_TOKEN": "t0k"}):
             self.assertEqual(publisher_rest.auth_headers(), {"Authorization": "Bearer t0k"})
 
-    def test_a_token_over_plain_http_to_another_host_is_warned_once_and_still_sent(self):
-        import contextlib
-        import io
+    def _env(self, **extra):
         import os
         from unittest import mock
-        err = io.StringIO()
-        with mock.patch.dict(os.environ, {"EVAL_PUBLISHER_TOKEN": "t0k"}), contextlib.redirect_stderr(err):
-            for url in ("http://box.example/api", "http://box.example/x", "http://localhost:4000/x",
-                        "https://host.example/x"):
-                self.assertEqual(publisher_rest.auth_headers(url), {"Authorization": "Bearer t0k"})
-        self.assertEqual(err.getvalue().count("over plain http"), 1)
-        self.assertIn("box.example", err.getvalue())
-        self.assertNotIn("t0k", err.getvalue())
+        patch = mock.patch.dict(os.environ, {"EVAL_PUBLISHER_TOKEN": "t0k", **extra})
+        patch.start()
+        self.addCleanup(patch.stop)
+        if "EVAL_PUBLISHER_ALLOW_INSECURE_TOKEN" not in extra:
+            os.environ.pop("EVAL_PUBLISHER_ALLOW_INSECURE_TOKEN", None)
 
+    def test_a_token_over_plain_http_to_another_host_is_refused_naming_the_host_and_the_override(self):
+        self._env()
+        for url in ("http://box.example/api", "http://10.0.0.7:4000/x", "http://[2001:db8::1]/x",
+                    "http://localhost.example/x", "http://128.0.0.1/x"):
+            with self.assertRaises(publisher_rest.InsecureToken) as cm:
+                publisher_rest.auth_headers(url)
+            msg = str(cm.exception)
+            self.assertIn(publisher_rest.urllib.parse.urlsplit(url).hostname, msg)
+            self.assertIn("EVAL_PUBLISHER_ALLOW_INSECURE_TOKEN=1", msg)
+            self.assertNotIn("t0k", msg)
+
+    def test_a_refused_token_stops_a_query_before_anything_is_sent(self):
+        from unittest import mock
+        self._env()
+        with mock.patch.object(publisher_rest.urllib.request, "urlopen") as opened:
+            with self.assertRaises(publisher_rest.InsecureToken):
+                publisher_rest.try_query("http://box.example", "e", "p", "m.malloy", "run: x -> y")
+        opened.assert_not_called()
+
+    def test_a_token_over_plain_http_to_this_machine_is_sent(self):
+        self._env()
+        for url in ("http://localhost:4000/x", "http://LOCALHOST/x", "http://127.0.0.1:4000/x",
+                    "http://127.5.6.7/x", "http://[::1]:4000/x"):
+            self.assertEqual(publisher_rest.auth_headers(url), {"Authorization": "Bearer t0k"}, url)
+
+    def test_a_token_over_https_is_sent_to_any_host(self):
+        self._env()
+        for url in ("https://box.example/x", "https://10.0.0.7/x"):
+            self.assertEqual(publisher_rest.auth_headers(url), {"Authorization": "Bearer t0k"}, url)
+
+    def test_the_override_sends_it_over_plain_http_anyway(self):
+        self._env(**{publisher_rest.ALLOW_INSECURE_TOKEN: "1"})
+        self.assertEqual(publisher_rest.auth_headers("http://box.example/x"),
+                         {"Authorization": "Bearer t0k"})
+
+    def test_only_1_turns_the_override_on(self):
+        for value in ("", "0", "true", "yes"):
+            self._env(EVAL_PUBLISHER_ALLOW_INSECURE_TOKEN=value)
+            with self.assertRaises(publisher_rest.InsecureToken, msg=value):
+                publisher_rest.auth_headers("http://box.example/x")
+
+    def test_no_token_is_never_refused(self):
+        import os
+        from unittest import mock
+        with mock.patch.dict(os.environ, {}):
+            os.environ.pop("EVAL_PUBLISHER_TOKEN", None)
+            self.assertEqual(publisher_rest.auth_headers("http://box.example/x"), {})
 
 if __name__ == "__main__":
     os.chdir(os.path.dirname(__file__))

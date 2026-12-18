@@ -93,6 +93,26 @@ jobs:
             Cross Platform Tests / Linux: server integration
             Cross Platform Tests / Linux: SDK, Console, skills, examples, scripts, CLI, scaffolder
 
+  # The checks over the docs themselves (scripts/ci): the upgrading guides'
+  # repeated rows and the docs-only gate's own rules. Not gated, so a
+  # documentation-only change, which skips every suite, still runs them; they
+  # read files and git only, so there is no install.
+  docs_checks:
+    name: Docs checks
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+      - name: Run the docs checks
+        run: bun test ./scripts/ci/upgrading-guides.spec.ts ./scripts/ci/docs-only.spec.ts ./scripts/ci/checked-docs.spec.ts
+
   lint:
     name: Typecheck
     needs: test_gate

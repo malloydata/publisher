@@ -1894,6 +1894,7 @@ export const SERVER_VALUE_FLAGS = new Set([
    "--host",
    "--rate-limit",
    "--contract-large-columns",
+   "--inputs-recheck-sweep-seconds",
    "--contract-location-roots",
    "--frame-ancestors",
    "--caller-header",

@@ -283,6 +283,16 @@ function wording(
             message: `Two manifest entries claim the compiler key of the stored table of ${source}.`,
             why: "Two stored sources with the same SQL share one Malloy build key, and the bound manifest gives them different tables (or binds one and refuses the other), so the key names neither, and a query that reads it is refused rather than read one source's table for the other. Both tables may be healthy, and a build alone does not clear it: the host must send one, binding a manifest in which a single entry claims the key.",
          };
+      case "load-table-entry-missing":
+         return {
+            message: `The manifest bound to the version binds no table for the stored table of ${source}.`,
+            why: "The host's bound manifest has no entry for a table the version's build plan holds, so the source answers by its freshness.fallback: live, or refused with load-table-unbuilt when it is refuse. It clears once a bound manifest holds an entry for it that this server binds. The host-only manifestEntry names the source and its address.",
+         };
+      case "load-table-entry-declined":
+         return {
+            message: `The manifest bound to the version holds an entry for the stored table of ${source} that this server did not bind.`,
+            why: "The entry is declined (the host-only manifestEntry.declineReason says why: it has no table name or one this server does not put in SQL, it names a table in a storage destination, the plan refuses the source here, the entry's address or connection is not the planned source's, its connection cannot be resolved, or its table name cannot be quoted in the source's dialect), so the source answers by its freshness.fallback: live, or refused with load-table-unbuilt when it is refuse. Sending the same entry again does not change it: correct the entry, or what the reason names, and bind again.",
+         };
       case "load-table-unbuilt":
          return {
             message: `No stored table of ${source} is built yet.`,
@@ -881,6 +891,38 @@ export function storedTableWidened(
 }
 
 /**
+ * `load-table-entry-missing` for a stored table the version's build plan
+ * holds and the host's bound manifest has no entry for, or
+ * `load-table-entry-declined` when it has one the bind declined: a warning,
+ * since the source answers by its `freshness.fallback`. The source and its
+ * address are in the host-only `manifestEntry`, which `/status` keeps.
+ */
+export function tableEntryMissing(entry: {
+   sourceName: string;
+   sourceEntityId: string;
+   connectionName?: string;
+   tableName?: string;
+   /** Set when the manifest holds an entry the bind declined: `load-table-entry-declined`. */
+   declineReason?: string;
+}): FindingDraft {
+   const code =
+      entry.declineReason === undefined
+         ? "load-table-entry-missing"
+         : "load-table-entry-declined";
+   const words = wording(code, entry.sourceName);
+   return {
+      scope: "source",
+      location: { sourceName: entry.sourceName },
+      cause: "origin",
+      code,
+      severity: "warn",
+      message: words.message,
+      why: words.why,
+      manifestEntry: { ...entry },
+   } as FindingDraft;
+}
+
+/**
  * `load-input-type-unchecked` for a declared input whose type holds columns
  * the check cannot declare (docs/inputs.md, decided 2026-12-12): its contract
  * is refused, so the version runs unchecked. A warning, naming the input and
@@ -1295,7 +1337,9 @@ export function tableExpiredFinding(
 /**
  * `finding` as `/status` reports it: no operator `detail` and no model
  * names (a source a curated package hides included), as MCP `get_status`
- * reports a package; the operator's detail stays in the logs.
+ * reports a package; the operator's detail stays in the logs. The one
+ * exception is the host-only `manifestEntry`, which names what a host's
+ * manifest left out and which a gateway strips.
  */
 export function statusFinding(finding: LoadFinding): LoadFinding {
    const words = wording(finding.code, "a source");
@@ -1312,6 +1356,10 @@ export function statusFinding(finding: LoadFinding): LoadFinding {
       why: finding.code === "load-contract-large" ? finding.why : words.why,
       phase: finding.phase,
       detectedAt: finding.detectedAt,
+      // Host-only (x-audience: host): a gateway strips it from its callers.
+      ...(finding.manifestEntry
+         ? { manifestEntry: finding.manifestEntry }
+         : {}),
    };
 }
 

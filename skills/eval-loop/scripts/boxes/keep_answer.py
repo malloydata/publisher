@@ -33,8 +33,12 @@ from boxes import decide_rules as dr
 # rule fails on its own (aimed_not_compared); and a lot of movement is kept
 # only with a reason that names each lost question (decide_rules.reason_missing);
 # and a target never judged before the edit, with nothing lost, leaves it
-# undecided after the last round, not dropped.
-KEEP_RULE_VERSION = 5
+# undecided after the last round, not dropped. 6: a golden doubted only with
+# the edit is never rerun as a target short of tries; a working question that
+# passed every base try and fails with the edit on a doubted golden is an
+# easy loss the conductor explains; and one with no verdict on any try with
+# the edit halts the decision until the golden is repaired.
+KEEP_RULE_VERSION = 6
 
 # A case is critical when its `tags` hold this: a loss on it makes the
 # conductor explain the edit.
@@ -130,8 +134,11 @@ def keep(split: dict[str, str | None], base: dict[str, Tally], cand: dict[str, T
     # pooled pass rate is reported, and does not decide by itself: the score
     # over every dev question does ("score rises", below).
     need = one_target if len(targets) == 1 else min_attempts
-    short_base = [q for q in targets if tally(base, q)[2] < need]
-    short_cand = [q for q in targets if tally(cand, q)[2] < need]
+    # A target whose golden the judge doubted only with the edit is never
+    # rerun (a rerun against a doubted golden measures nothing): it counts by
+    # the tries it has, and the doubt decides through the halt below.
+    short_base = [q for q in targets if tally(base, q)[2] < need and q not in doubted_]
+    short_cand = [q for q in targets if tally(cand, q)[2] < need and q not in doubted_]
     pb, db, eb = rate_words([tally(base, q) for q in targets])
     pc, dc, ec = rate_words([tally(cand, q) for q in targets])
     rate_b, rate_c = rate_of(pb, db), rate_of(pc, dc)
@@ -205,6 +212,7 @@ def keep(split: dict[str, str | None], base: dict[str, Tally], cand: dict[str, T
     short_tries: dict[str, int] = {}
     went_neither: list[str] = []
     regressed: set[str] = set()
+    doubted_void: list[str] = []
     for q in answered:
         if q in targets or q in set_aside or q in held:
             continue
@@ -214,8 +222,17 @@ def keep(split: dict[str, str | None], base: dict[str, Tally], cand: dict[str, T
         if q in doubted_:
             # Worst case, decided now: a rerun against a doubted golden measures
             # nothing. A holdout one that passed every base try counts as a
-            # holdout regression; a dev one counts in the score by its results.
-            if split.get(q) == "holdout" and every and cf:
+            # holdout regression; a dev one counts in the score by its results,
+            # and when it was a stable pass that failed it is also an easy loss
+            # the conductor explains. One that passed every base try and got no
+            # verdict with the edit cannot be counted either way: the decision
+            # waits on its golden.
+            if every and not cn:
+                doubted_void.append(q)
+            elif split.get(q) == "holdout" and every and cf:
+                regressions.append(f"{q} ({cf} of {cn} candidate attempts failed, key doubted)")
+                regressed.add(q)
+            elif split.get(q) != "holdout" and stable(q) and cf >= regression_fails:
                 regressions.append(f"{q} ({cf} of {cn} candidate attempts failed, key doubted)")
                 regressed.add(q)
             continue
@@ -412,11 +429,19 @@ def keep(split: dict[str, str | None], base: dict[str, Tally], cand: dict[str, T
         halt_why.append("net would be above 0 without the doubted question(s), and is not with them "
                         "counted as the edit's losses")
         rules["score rises"] = {"ok": None, "detail": "hinges on a doubted golden; " + score_words}
+    if doubted_void:
+        halt_why.append("no try with the edit got a verdict on the doubted question(s) "
+                        + ", ".join(doubted_void) + ", which passed every try before")
     doubted_holdout = [r for r in holdout_regressions if r.split(" (")[0] in doubted_]
     if doubted_holdout and len(doubted_holdout) == len(holdout_regressions):
         halt_why.append("the holdout drops only on the doubted question(s)")
         rules[HOLDOUT_RULE] = {"ok": None, "detail": "hinges on a doubted golden: " + ", ".join(doubted_holdout)}
     halted = doubted_ if halt_why else []
+    if halted and triggers.get("easy_lost"):
+        # A loss on a golden the decision waits on is not explained yet: the golden is repaired first.
+        triggers["easy_lost"] = [q for q in triggers["easy_lost"] if q not in halted]
+        if not triggers["easy_lost"]:
+            del triggers["easy_lost"]
     doubted_with_edit = [q for q in doubted_ if q not in halted]
     held_why = {**{q: "doubted before this edit too" for q in held},
                 **{q: "doubted only with the edit" for q in doubted_with_edit}}
