@@ -310,6 +310,17 @@ describe("storedIdentity/1", () => {
       ).toBe(identityOf(CONFIGS.bigquery));
    });
 
+   it("reads a DuckLake connection's managed, which sets its search_path", () => {
+      const lake = (managed?: boolean) =>
+         identityOf({
+            ...CONFIGS.ducklake,
+            ...(managed === undefined ? {} : { managed }),
+         });
+      expect(lake(true)).not.toBe(lake());
+      // At its default it is dropped.
+      expect(lake(false)).toBe(lake());
+   });
+
    it("reads a BigQuery billing project only where it is not the data project", () => {
       // An unqualified `dataset.table` resolves in the billing project, and
       // an unqualified build writes there.

@@ -258,7 +258,10 @@ export const CONNECTION_CLASSES: ClassTable = Object.freeze({
    name: "metadata",
    resource: "metadata",
    withheldFields: "metadata",
-   managed: "metadata",
+   // A managed DuckLake connection's session sets `search_path` to its
+   // catalog, which decides the table an unqualified name reads. Refused on
+   // any other type (connection_config.ts).
+   managed: "session",
    fingerprint: "metadata",
    configEtag: "metadata",
    queryMetadata: "metadata",

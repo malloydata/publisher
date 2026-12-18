@@ -320,7 +320,8 @@ function leaves(
 
 /**
  * Fields whose mutation answers otherwise than their class, each with why:
- * the D3 rule, which a class alone does not say.
+ * the D3 rule, which a class alone does not say. A key `<type> <path>`
+ * holds for that type alone.
  */
 const D3: Record<string, string> = {
    "duckdbConnection.setupSQL":
@@ -328,6 +329,8 @@ const D3: Record<string, string> = {
    "databricksConnection.setupSQL":
       "a Databricks connection with setupSQL has no identity of its own: it takes the driver's digest",
    "motherduckConnection.database":
+      "a MotherDuck connection always takes the driver's digest: its organization is its token's",
+   "motherduck managed":
       "a MotherDuck connection always takes the driver's digest: its organization is its token's",
 };
 
@@ -361,7 +364,8 @@ describe("each Connection field moves the stored identity by its class", () => {
             );
             const moved = identity(config) !== before;
             const hashed = leaf.cls === "identity" || leaf.cls === "session";
-            const expected = D3[leaf.path] !== undefined ? !hashed : hashed;
+            const d3 = D3[leaf.path] ?? D3[`${type} ${leaf.path}`];
+            const expected = d3 !== undefined ? !hashed : hashed;
             if (moved !== expected) {
                wrong.push(
                   `${leaf.path} (${leaf.cls}): ${moved ? "moved" : "did not move"}`,
