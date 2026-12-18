@@ -136,6 +136,14 @@ export interface VersionHost<P> {
    /** Refuse new work under memory pressure (503). */
    admit(packageName: string, reason: string): void;
    /**
+    * Run one whole publish as a package write of the environment: refused
+    * with 404 once the environment's delete has started, which waits for it
+    * otherwise (Environment.withPackageWrite).
+    */
+   withPackageWrite?<T>(fn: () => Promise<T>): Promise<T>;
+   /** 404 once the environment's delete has started; checked under a lock. */
+   assertAcceptingPackageWrites?(): void;
+   /**
     * Run `fn`, one whole publish, with the package reported as loading: from
     * the download until it settles or rolls back, as an install is. A read
     * that finds the publish between its compile and its commit then sees a
@@ -239,6 +247,13 @@ export interface VersionHost<P> {
    hostMarked?(loaded: P): boolean;
    /** A version became served; `isLatest` says whether it is `latest`. */
    onVersionLoaded?(packageName: string, loaded: P, isLatest: boolean): void;
+   /**
+    * `latest` moved to `versionId` (composite 7, any move): stop the
+    * package's builds of the shared tables for every other version
+    * (SD-F9(ii)). Called holding the lock the move holds; a signal only,
+    * it never waits for a run to settle, and never throws.
+    */
+   latestMoved?(packageName: string, versionId: string): Promise<void>;
    /**
     * A copy of a version was cached, the moment it was: what failed for the
     * version before that copy loaded is over.
@@ -909,8 +924,10 @@ export class VersionService<P = unknown> {
          host.trackPublish
             ? host.trackPublish(packageName, publish)
             : publish();
-      // One deadline from the fetch to the commit (package_load_deadline.ts).
-      return withPackageLoadDeadline(packageName, tracked);
+      // One deadline from the fetch to the commit (package_load_deadline.ts),
+      // admitted as a package write (withPackageWrite).
+      const timed = () => withPackageLoadDeadline(packageName, tracked);
+      return host.withPackageWrite ? host.withPackageWrite(timed) : timed();
    }
 
    /**
@@ -1043,6 +1060,9 @@ export class VersionService<P = unknown> {
       const { packageName, versionId, dirName } = staged;
       return this.withVersionWrite(packageName, versionId, async () => {
          const host = this.requireHost();
+         // Under the version's lock: an environment delete that began while
+         // this waited refuses it.
+         host.assertAcceptingPackageWrites?.();
          const store = this.requireStore();
          const existing = await this.registry.getVersion(
             this.environmentId,
@@ -1278,6 +1298,7 @@ export class VersionService<P = unknown> {
          if (committed.promoted) {
             this.latestSeen.set(packageName, versionId);
             this.noteLatestWritten(packageName, versionId);
+            await host.latestMoved?.(packageName, versionId);
          }
          if (held) {
             await store.dropLegacy(held);
@@ -1558,6 +1579,7 @@ export class VersionService<P = unknown> {
             if (moved) {
                this.latestSeen.set(packageName, versionId);
                this.noteLatestWritten(packageName, versionId);
+               await host.latestMoved?.(packageName, versionId);
                host.onVersionLoaded?.(packageName, loaded, true);
             }
          }
@@ -2757,6 +2779,7 @@ export class VersionService<P = unknown> {
             this.latestSeen.set(packageName, versionId);
             this.noteLatestWritten(packageName, versionId);
             await this.notePackageScope(target);
+            await this.requireHost().latestMoved?.(packageName, versionId);
             // The copy that serves now: one a re-check swapped in while this
             // waited for the lock, not the one loaded before it; none when it
             // was unloaded meanwhile (its next load reports it).
