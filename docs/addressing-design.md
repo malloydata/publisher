@@ -190,20 +190,22 @@ regression.
     for those sources, never correctness.
 - **Where the manifest lives (D6-storage).** A column of the version's row in publisher.db,
   `versions.files`, added by migration 0030
-  (`packages/server/src/storage/migrations/0030_version_files.ts`, on `feat/0280-address-2`). The database records what was published, and the files on disk are held
-  to it.
-  - The files are verified against it each time they are written to disk: at publish of an id that
-    already exists, at restore, and at re-fetch (`verifyFiles`, `versions/version_service.ts`
-    l.3580; `fetchForRestore`, `versions/version_store.ts` l.365; both on `feat/0280-address-2`).
-    No load re-reads the files.
+  (`packages/server/src/storage/migrations/0030_version_files.ts`, on `feat/0280-address-2`). The
+  database records what was published, and the files are held to it.
+  - A version's files are verified against it each time they are fetched again: at a re-publish of
+    an id that already exists, which compares the fetched tree and places no files, and at a
+    restore or re-fetch, which place them (`verifyFiles`, `versions/version_service.ts` l.3580;
+    `fetchForRestore`, `versions/version_store.ts` l.365; both on `feat/0280-address-2`). No load
+    re-reads the files.
   - **A mismatch fails closed.** A publish answers `VERSION_CONFLICT`; a restore or re-fetch leaves
     the version missing.
   - **Older versions are backfilled on first verify.** A version published before migration 0030
-    has no manifest, and its sources fold its version id. The first time its files are written to
-    disk again, the manifest of the tree just fetched, normalized (D16), is kept, once.
-    - A backfill compares nothing, so it never answers `VERSION_CONFLICT`. Once a manifest is kept,
-      a link it recorded as refused against the plain file normalization made of it is not a
-      difference.
+    has no manifest, and its sources fold its version id. The first time its files are fetched
+    again (a re-publish of its id, a restore or a re-fetch), the manifest of the fetched tree,
+    normalized (D16), is kept, once.
+    - A backfill compares nothing, so it never answers `VERSION_CONFLICT`. Every kept manifest is
+      taken after normalization, so none records a link, and a verification compares plain files
+      with plain files.
     - **A backfill moves that version's addresses once**, from its version id to its files' content:
       one more rebuild for each of its sources that reads a package file. A version never
       re-published, restored or re-fetched keeps folding its id, and so never shares tables with
@@ -220,10 +222,12 @@ regression.
     a link keeps its hash and never answers `VERSION_CONFLICT`;
   - the manifest is taken **after**, so it sees plain files only, and its verification runs over
     the normalized tree;
-  - a version placed before 0.28.0 keeps its links on disk; only a later write to disk normalizes
-    it. Until then a link out of its package still serves through the link, while a backfilled
-    manifest, taken from the normalized tree, does not name it, so that read folds only its path
-    (R13's residual).
+  - a version placed before 0.28.0 keeps its links on disk until a restore or re-fetch places its
+    files again. **R13's residual:** before any backfill, a read through a link out of its package
+    folds the version id. A re-publish of its id backfills the normalized manifest but places no
+    files, so from then until a restore or re-fetch re-places the version, the link still serves
+    and the read folds only its path. On a server that keeps the version placed, that can last
+    indefinitely.
 - **Unversioned, watch-mode and local-directory packages keep path hashing.** Their files are mutable
   and may be large. A data change there is freshness's job, as it is for any stored source over
   changing data. Path hashing loses nothing there, because such a package has one live copy and no
@@ -1045,7 +1049,7 @@ The adoption design (revisions 2–5) was roughly 1,500 lines more source. All o
 | R8 | A rollback doubles the cost, or binds a stale A1 entry | Stated plainly. The flip is planned as one-way. Hosts delete A1 entries after each commit |
 | R9 | A Malloy change to field usage moves addresses | The address capture fails on the bump. Epoch bump |
 | R10 | Engine semantics change under identical SQL | Not covered, as today |
-| R13 | A published version's files on disk differ from what was published, or a link reaches content the hash names only by its target | Links normalized at publish (D16); files verified against the version-row manifest whenever written to disk, failing closed (D6). Residual: a version placed before 0.28.0 with a link out of its package, until its next write to disk (§1.1) |
+| R13 | A published version's files on disk differ from what was published, or a link reaches content the hash names only by its target | Links normalized at publish (D16); files verified against the version-row manifest whenever written to disk, failing closed (D6). Residual: a version placed before 0.28.0 with a link out of its package, after a re-publish backfills its manifest and until it is next placed (restore or re-fetch); the read folds only the link's path (§1.1) |
 | R14 | An address misses an input the build reads | An untextable table fails closed (D21); in-place inputs followed (D23); givens resolved across the import closure (D22); the deletion oracle |
 
 **G2, answered by the service team (2026-12-14):**
