@@ -169,7 +169,7 @@ interface EdgedTable {
  * place, so the render falls through to `pc`'s table only while `pb`'s is
  * missing. Same-placement twins it reaches (one compiler key, one place)
  * all keep their edges: a run fills the key with whichever reached twin's
- * entry it files last (`manifestForCompiler`), so the build may read any of
+ * entry it files last (`fileForCompiler`), so the build may read any of
  * them, and an edge to each only orders the run and bounds the table's
  * freshness.
  */
