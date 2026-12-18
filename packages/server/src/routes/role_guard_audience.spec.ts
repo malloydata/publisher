@@ -21,7 +21,7 @@ const VERBS = ["get", "post", "put", "patch", "delete"] as const;
 
 /**
  * `{name}` and a whole `:name` segment both become `{}`, so only the shape
- * compares; a v1 custom method (`{versionId}:load`) keeps its verb.
+ * compares; a v1 custom method (`{versionId}:unload`) keeps its verb.
  */
 const shape = (path: string) => path.replace(/\{\w+\}|(?<=\/):\w+/g, "{}");
 
@@ -160,14 +160,15 @@ describe("x-audience: host and the build route list", () => {
             "PATCH /environments/{}/packages/{}/versions/{}",
             "DELETE /environments/{}/packages/{}/versions/{}",
             "GET /environments/{}/packages/{}/versions/{}/status",
-            "POST /environments/{}/packages/{}/versions/{}:load",
             "POST /environments/{}/packages/{}/versions/{}:unload",
             "GET /environments/{}/packages/{}/versions/{}/entities",
+            "GET /environments/{}/packages/{}/versions/{}/contract",
             "GET /environments/{}/packages/{}/versions/{}/build-plan",
             "GET /environments/{}/packages/{}/runs",
             "POST /environments/{}/packages/{}/runs",
             "GET /environments/{}/packages/{}/runs/{}",
             "PATCH /environments/{}/packages/{}/runs/{}",
+            "GET /environments/{}/packages/{}/runs/{}/manifest",
          ].sort(),
       );
    });
@@ -176,6 +177,7 @@ describe("x-audience: host and the build route list", () => {
       expect(hostOperations(readSpec("api-doc.v1.yaml"), "both")).toEqual(
          [
             "GET /environments/{}/packages/{}",
+            "PUT /environments/{}/packages/{}/versions/{}",
             "GET /environments/{}/connections/{}",
             "GET /environments/{}/connections/{}/schemas",
             "GET /environments/{}/connections/{}/schemas/{}/tables",
