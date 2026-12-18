@@ -334,7 +334,22 @@ A graceful shutdown (SIGTERM, the memory governor's stuck exit, or the compositi
 
 A run still unwinding when the wait ends (a statement whose driver ignores its cancel, such as MySQL or Trino) is left active, and the next boot fails it with `Interrupted: the server restarted during this run`, the same code, and `errorRetryable` `true`. So does the lease sweep, for a run whose lease lapsed. The tables a run interrupted either way wrote are dropped the next time its package's build plan is derived, under the keep rules above.
 
-Give the process time to do this: Kubernetes' `terminationGracePeriodSeconds`, or Docker's `--stop-timeout`, above `shutdown.drainDurationSeconds`, `shutdown.runDrainSeconds` plus `shutdown.runCancelSeconds`, and `shutdown.gracefulCloseTimeoutSeconds`. A SIGKILL leaves every run for the next boot, as a crash does.
+Give the process time to do this. The runs' waits begin with the shutdown and run beside the listeners' drain, and the graceful-close wait follows both, so a shutdown takes about
+
+```text
+max(shutdown.drainDurationSeconds, shutdown.runDrainSeconds + shutdown.runCancelSeconds)
+  + shutdown.gracefulCloseTimeoutSeconds
+```
+
+plus a few seconds to close the store. Set Kubernetes' `terminationGracePeriodSeconds`, or Docker's `--stop-timeout`, above that. A SIGKILL leaves every run for the next boot, as a crash does.
+
+**Stored builds on Snowflake.** A stored build on a Snowflake connection runs on the connector's one session pool, which queries share, so Publisher does not set `ABORT_DETACHED_QUERY` on it (an extract's Snowflake read runs on a build session of its own, which does set it). With Snowflake's default, `FALSE`, a build statement whose Publisher process died runs on, and bills, to its timeout. Set it on the user Publisher connects as, once:
+
+```sql
+ALTER USER <publisher user> SET ABORT_DETACHED_QUERY = TRUE;
+```
+
+Snowflake then aborts a statement whose client has gone away. It is harmless for queries, which a client that is gone no longer waits for either.
 
 ## A catalog on Postgres
 
