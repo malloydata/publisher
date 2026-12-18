@@ -355,6 +355,11 @@ interface BindingLifecycleDeps {
    mode(): MaterializationSummary["mode"] | undefined;
    /** Where the bind reads its tables' columns, until {@link BindingLifecycle.readColumnsFrom}. */
    columns: ObservedColumnsSource;
+   /**
+    * How the rebind's plan refresh installs what it derived (see
+    * DeploymentFacts.planInstaller); undefined installs it as derived.
+    */
+   planInstaller?(): ((apply: () => void) => Promise<boolean>) | undefined;
 }
 
 /** A bind's update: see {@link BindingLifecycle.bind}. */
@@ -522,12 +527,14 @@ export class BindingLifecycle implements BoundTables {
    private readonly mode: () => MaterializationSummary["mode"] | undefined;
    /** Where every read of a bound table's columns goes ({@link readColumnsFrom}). */
    private columns: ObservedColumnsSource;
+   private readonly planInstaller: BindingLifecycleDeps["planInstaller"];
 
    constructor(deps: BindingLifecycleDeps) {
       this.owner = deps.owner;
       this.plan = deps.plan;
       this.mode = deps.mode;
       this.columns = deps.columns;
+      this.planInstaller = deps.planInstaller;
    }
 
    /**
@@ -731,7 +738,13 @@ export class BindingLifecycle implements BoundTables {
                // Again when the read was discarded, or a read failed since
                // it began: every failed-closed table is read.
                if (!(await this.rebindFromCatalog())) run.again = true;
-               await this.plan.refresh(async () => undefined);
+               // Installed under the package's lock, as a connection
+               // edit's refresh is: never mid-load or mid-bind.
+               const install = this.planInstaller?.();
+               await this.plan.refresh(
+                  async () => undefined,
+                  install ? { install } : {},
+               );
             } while (run.again && !this.disposed);
             recordRebind("catalog", "success");
          } catch (err) {

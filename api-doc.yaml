@@ -3295,6 +3295,9 @@ paths:
         keeps only its name and the names and types of its fields. `sourceText` is left out
         when the text names a source the file does not publish, unless
         `includeHiddenFilesAndSources` is true; the text of a report is always returned.
+        `modelDef` is left out when the server cannot write it as JSON: a model of deeply layered
+        sources can serialize to more than a string may hold. A caller whose access locks one of
+        such a model's sources is refused, since what the lock hides is found through `modelDef`.
       parameters:
         - name: environmentName
           in: path

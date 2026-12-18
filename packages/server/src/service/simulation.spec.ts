@@ -341,12 +341,22 @@ describe("the standalone scheduler at shutdown", () => {
       });
       try {
          const hooks: Array<() => void> = [];
+         let latestMoved:
+            | ((environmentName: string, packageName: string) => void)
+            | null = null;
          const scheduler = startMaterializationSchedulerFromEnv(
-            {} as never,
+            {
+               addLatestMovedListener: (hook: typeof latestMoved) =>
+                  (latestMoved = hook),
+            } as never,
             {} as never,
             (hook) => hooks.push(hook),
          );
          expect(scheduler).not.toBeNull();
+         // A move of latest reaches the scheduler, which re-arms.
+         const rearm = sinon.spy(scheduler!, "latestMoved");
+         latestMoved!("env", "pkg");
+         expect(rearm.calledOnceWith("env", "pkg")).toBe(true);
          const timer = () => (scheduler as unknown as { timer: unknown }).timer;
          expect(timer()).not.toBeNull();
          expect(hooks).toHaveLength(1);

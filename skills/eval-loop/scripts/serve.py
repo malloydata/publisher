@@ -645,7 +645,7 @@ def picker_note(env: dict[str, str], config: dict | None) -> str | None:
     llm = ((config or {}).get("retrieval") or {}).get("llm") if isinstance(config, dict) else None
     if (env.get(LLM_PROVIDER) or "").strip() or (isinstance(llm, dict) and llm.get("provider")):
         return None
-    return ("  ! get_context is serving each target's top 2 measures and top 5 dimensions: no model picks. "
+    return ("  ! get_context is serving each target's top 3 measures and top 5 dimensions: no model picks. "
             "Set PUBLISHER_RETRIEVAL_LLM_PROVIDER, _MODEL and _API_KEY to turn the picker on.")
 
 

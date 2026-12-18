@@ -424,14 +424,15 @@ index and no model, and works in every state. The engine answers in six steps, e
    target, best first. It is asked for no reason and no score. A `source` target is in no judge
    call. Beside them, one ordering call puts the kept sources in order for the question; it ranks
    the source targets too. The judge chooses and orders; it never adds a field search did not find.
-   With no LLM configured, or `fcj.judge: false`, each target gets its top few hits and no call is
-   made.
+   With no LLM configured, or `fcj.judge: false`, no call is made: each measure target gets its top
+   three hits, each dimension target its top five, and any other its top three, and a warning names
+   each target that had more, with how many.
 6. **Format.** One card per source, in that order, each field naming the targets it answers in
    `matched_targets`. There is no score and no reason: the order of the cards, and of the fields on
-   a card, is the ranking. The first source keeps every field its call picked; every other source
-   keeps at most two per target. A field reached through a join counts like the source's own, and
-   carries its `join_path`, a sentence on the rows it follows, and the stored values it matched. A
-   target returns at most eight fields in all. A `source` target's results are every card its own
+   a card, is the ranking. Every source keeps every field its call picked, so which fields a
+   response carries does not depend on the order of its cards. A field reached through a join counts
+   like the source's own, and carries its `join_path`, a sentence on the rows it follows, and the
+   stored values it matched. A `source` target's results are every card its own
    search found, in this order, each naming it in the card's `matched_targets`. A field served
    without the judge's check (its call failed) says so in its `matched_targets` entry. A date field
    picked for a period the question names is marked `also_likely`, at most one per card. No warning
@@ -738,7 +739,7 @@ The `fcj` keys, with their defaults:
 | `fcj.valueCap`        | `5000`  | Most values indexed per dimension, the most frequent kept.                                                                                                                                                                                          |
 | `fcj.valueEmbeddings` | `true`  | Also embed the stored values at index time, so a phrase finds a dimension by the meaning of its values (`sneakers` finds the dimension that stores `Athletic Shoes`). `false` sends no stored value to the embedding provider. Each stored value is embedded, those read through a gate and those from a doc's value list included, unless the build stops first (a package removed mid-build), in which case a later build embeds the rest (see [Dimension value search](#dimension-value-search)). |
 | `fcj.questions`       | `auto`  | Index-time questions written by the LLM for each field, embedded as extra rows. As for `sourceSummary.enabled`.                                                                                                                                    |
-| `fcj.docParts`        | `auto`  | Index-time split of long docs by the LLM; by rules otherwise. As for `fcj.questions`.                                                                                                                                                               |
+| `fcj.docParts`        | `auto`  | Index-time split of long docs by the LLM; by rules otherwise. As for `fcj.questions`. By rules, a sentence with a word like `only`, `must` or `exclude` is a rule and is not searched, except a doc's first sentence, which is always searched. |
 
 **Retired `fcj` keys.** `perTarget`, `keyword`, `connect`, `listTopK`, `listUnion`, `listRoutes`,
 `dropRoutesAt`, `maxClusters`, `clusterTopK`, `hopDiscount`, `coverFraction`, `measureWeight`,
@@ -809,7 +810,11 @@ late or unusable ordering reply keeps the order of step 4. Either way the respon
 **Trace.** A request that carries the header `X-Publisher-Retrieval-Trace: summary` gets a
 `retrieval_trace` block with one row per step (`authorize`, `queries`, `search`, `group`, `rerank`,
 `format`); `full` adds what each step kept and why: the hits, the kept sources, each judge call's
-outcome and picks, and how the order was reached. The same durations are exported as the
+outcome and picks, and how the order was reached. Its `indexed` list gives, for each field or source
+search offered, the text it was searched by (`text`, which is embedded and keyword-indexed, and any
+generated `questions`), the sentences of its doc filed as rules (`doc_rules`), which are shown to
+the judge and not searched (when the split is by rules, a first sentence listed there is searched
+as well), and who split the doc (`doc_split_by`: `model` or `rules`). The same durations are exported as the
 `publisher_get_context_box_duration_ms` histogram, labelled `box`. Starting the server with `PUBLISHER_MCP_TRACE=retrieval` writes the same summary to
 the server log, one "Retrieval trace" line per ranked call, and adds nothing to a response. The trace
 holds counts and timings, and the header is a diagnostic only: it changes no result.
@@ -1258,8 +1263,10 @@ package or version it sweeps `materialization.schedule.fired` (`info`),
 `materialization.schedule.skipped` with a `reason` (`run_active`, a run was already active, at
 `warn`; `publisher_json_unreadable` at `warn`; `invalid_policy` and `invalid_cron` at `debug`),
 `materialization.schedule.failed`, `materialization.schedule.sweep_failed` with a `stage`
-(`list_versions` or `package`), and `materialization.schedule.armed_from_now` (its last fire could
-not be read), each `warn` with the error's `code`.
+(`list_versions`, `read_latest` or `package`), and `materialization.schedule.armed_from_now` (its
+last fire could not be read), each `warn` with the error's `code`. At `read_latest` a package's
+`latest` could not be read, so its package-scoped schedule follows its newest active version for
+that sweep.
 
 Every materialization log line names the same things by the same fields: `runId` (the run),
 `destinationName` (an extract's storage destination), `code` (an error's code, where one is logged, on

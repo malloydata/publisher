@@ -3528,7 +3528,7 @@ class SearchFirstTest(Base):
         self.baseline()
         self.assertEqual(self.R("measure", "--search")[0], 0)
         self.assertIn("Searches were ranked by: lexical, top hits only (no model picked the fields).", self.err)
-        self.assertIn("# get_context is serving each target's top 2 measures and top 5 dimensions: no model picks. "
+        self.assertIn("# get_context is serving each target's top 3 measures and top 5 dimensions: no model picks. "
                       "Set PUBLISHER_RETRIEVAL_LLM_PROVIDER, _MODEL and _API_KEY to turn the picker on.", self.err)
         (card,) = [r for r in self.rows("opt_scorecard__") if r["instrument"] == "search"]
         self.assertEqual(card["picked_by"], "none")
