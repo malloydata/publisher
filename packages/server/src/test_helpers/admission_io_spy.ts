@@ -15,6 +15,7 @@ import { DuckDBConnection } from "@malloydata/db-duckdb";
 import { PostgresConnection } from "@malloydata/db-postgres";
 import { QueryMaterializer } from "@malloydata/malloy";
 import { ReadAdmission } from "../service/materialization/serve/read_admission";
+import { replaceOnPrototype } from "./duckdb_prototype_spy";
 
 export interface AdmissionIOSpy {
    /** What ran during admission: `runSQL <dialect>` or `compile`. */
@@ -35,16 +36,18 @@ export function spyAdmissionIO(): AdmissionIOSpy {
    let decisions = 0;
    const undo: (() => void)[] = [];
    const patch = (proto: object, name: string, label: () => string) => {
-      const target = proto as Record<string, Method>;
-      const original = target[name];
-      target[name] = function (this: unknown, ...args: unknown[]) {
-         seen++;
-         if (admitting.getStore()) calls.push(label());
-         return original.apply(this, args);
-      };
-      undo.push(() => {
-         target[name] = original;
-      });
+      const original = (proto as Record<string, Method>)[name];
+      undo.push(
+         replaceOnPrototype(
+            proto,
+            name,
+            function (this: unknown, ...args: unknown[]) {
+               seen++;
+               if (admitting.getStore()) calls.push(label());
+               return original.apply(this, args);
+            },
+         ),
+      );
    };
    patch(DuckDBConnection.prototype, "runSQL", () => "runSQL duckdb");
    patch(PostgresConnection.prototype, "runSQL", () => "runSQL postgres");
