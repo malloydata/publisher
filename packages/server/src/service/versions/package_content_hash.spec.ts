@@ -5,7 +5,11 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { hashPackageTree } from "./package_content_hash";
+import * as net from "net";
+import {
+   hashPackageTree,
+   hashPackageTreeWithFiles,
+} from "./package_content_hash";
 
 describe("hashPackageTree", () => {
    let roots: string[];
@@ -114,3 +118,80 @@ describe("hashPackageTree", () => {
 
 const GOLDEN_DIGEST =
    "6195e59fdf0bf87dec0618674ca2071d0643e0a0a708576a770a70129026846e";
+
+describe("hashPackageTreeWithFiles", () => {
+   const roots: string[] = [];
+   afterEach(() => {
+      for (const root of roots.splice(0)) {
+         fs.rmSync(root, { recursive: true, force: true });
+      }
+   });
+
+   function root(): string {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ch-"));
+      roots.push(dir);
+      return dir;
+   }
+
+   it("refuses every link by path, opening none, and never throws", async () => {
+      const dir = root();
+      const outside = root();
+      fs.writeFileSync(path.join(outside, "x.csv"), "x\n");
+      fs.mkdirSync(path.join(dir, "data"));
+      fs.writeFileSync(path.join(dir, "data", "o.csv"), "id\n1\n");
+      fs.writeFileSync(path.join(dir, "m.malloy"), "source: s is x");
+      // In the package, out of it, and dangling.
+      fs.symlinkSync("o.csv", path.join(dir, "data", "in.csv"));
+      fs.symlinkSync(
+         path.join(outside, "x.csv"),
+         path.join(dir, "data", "out.csv"),
+      );
+      fs.symlinkSync("missing.csv", path.join(dir, "data", "gone.csv"));
+      const { contentHash, files } = await hashPackageTreeWithFiles(dir);
+      // The content hash is the one a publish has always taken.
+      expect(contentHash).toBe(await hashPackageTree(dir));
+      expect([...files.files.keys()]).toEqual(["data/o.csv", "m.malloy"]);
+      expect([...files.refused]).toEqual([
+         ["data/gone.csv", "is a link"],
+         ["data/in.csv", "is a link"],
+         ["data/out.csv", "is a link"],
+      ]);
+      expect(files.overCaps).toBeUndefined();
+   });
+
+   // Windows has no UNIX socket file a directory walk reaches.
+   it.skipIf(process.platform === "win32")(
+      "refuses a UNIX socket as not a regular file, opening none",
+      async () => {
+         const dir = root();
+         fs.writeFileSync(path.join(dir, "m.malloy"), "source: s is x");
+         const server = net.createServer();
+         await new Promise<void>((resolve) =>
+            server.listen(path.join(dir, "s.sock"), resolve),
+         );
+         try {
+            const { contentHash, files } = await hashPackageTreeWithFiles(dir);
+            expect(contentHash).toBe(await hashPackageTree(dir));
+            expect([...files.files.keys()]).toEqual(["m.malloy"]);
+            expect([...files.refused]).toEqual([
+               ["s.sock", "is not a regular file"],
+            ]);
+         } finally {
+            await new Promise<void>((resolve) => server.close(() => resolve()));
+         }
+      },
+   );
+
+   // Computed with the content hash as it was before the manifest shared
+   // its read.
+   it("pins the content hash of a tree with links to the value it has always had", async () => {
+      const dir = root();
+      fs.writeFileSync(path.join(dir, "m.malloy"), "source: s is x");
+      fs.symlinkSync("m.malloy", path.join(dir, "in.malloy"));
+      fs.symlinkSync("missing", path.join(dir, "gone"));
+      fs.symlinkSync("/nowhere/out", path.join(dir, "out"));
+      expect((await hashPackageTreeWithFiles(dir)).contentHash).toBe(
+         "5e86ca75b97cc78733d09ff57ee95a484571e7e66f323ba30f12571ff9c01c3d",
+      );
+   });
+});

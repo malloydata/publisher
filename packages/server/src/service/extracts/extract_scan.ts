@@ -45,6 +45,7 @@ import * as path from "path";
 import { fileURLToPath, pathToFileURL } from "url";
 import { MalloySQLStatementType } from "@malloydata/malloy-sql";
 import { MODEL_FILE_SUFFIX, NOTEBOOK_FILE_SUFFIX } from "../../constants";
+import { storedTextKey } from "../address/stored_address";
 import {
    ImportOutsidePackageError,
    listPackageTree,
@@ -2533,6 +2534,104 @@ function unplacedMessage(
    return `${d.queryName} reads ${upstream.queryName}, an extract's target, whose copied part cannot be placed in its text, so it would read ${upstream.queryName} from its origin: read the extract through ${upstream.connection}.table('${upstream.target}')`;
 }
 
+/**
+ * What a definition's text reaches by name, transitively: the one notion of
+ * ancestry an extract's address and a stored table's text address share
+ * ({@link walkAncestry}).
+ */
+interface Ancestry {
+   /** Each ancestor, by file and name. */
+   ancestors: Map<string, ExtractAncestor>;
+   /**
+    * Each ancestor's definition (`<kind>: <canonical text>`), after those it
+    * reads, and each selective import's rename (`<kind>: a is b`) as the
+    * reader spells it.
+    */
+   ordered: string[];
+   /** Each ancestor's entry in `ordered`, by its definition. */
+   entryOf: Map<string, ChainEntry>;
+   /** The compiler flags of every file an ancestor is declared in. */
+   flags: Set<string>;
+   /** The connections, reads and givens the ancestors name. */
+   connections: Set<string>;
+   reads: SourceRead[];
+   givens: Set<string>;
+   /** The access gates the ancestors carry. */
+   gated: { source: string; kind: string }[];
+}
+
+function newAncestry(
+   connections: Set<string>,
+   reads: SourceRead[],
+   givens: Set<string>,
+   flags: Iterable<string>,
+): Ancestry {
+   return {
+      ancestors: new Map(),
+      ordered: [],
+      entryOf: new Map(),
+      flags: new Set(flags),
+      connections,
+      reads,
+      givens,
+      gated: [],
+   };
+}
+
+/**
+ * Add to `walk` each definition `names` reaches from `from`, transitively,
+ * through the file's own statements and its imports (a selective import's
+ * rename included); `self`, the definition being walked from, is never its
+ * own ancestor.
+ */
+function walkAncestry(
+   walk: Ancestry,
+   names: Iterable<string>,
+   from: FileStatements,
+   byUrl: ReadonlyMap<string, FileStatements>,
+   self: Definition,
+): void {
+   const visible = scopeOf(from, byUrl);
+   for (const name of names) {
+      const found = visible.get(name);
+      if (!found || found.def === self) continue;
+      const id = `${found.file.file.modelPath}\u0000${found.def.name}`;
+      const text = canonicalText(found.file.file, found.def.node);
+      if (!walk.ancestors.has(id)) {
+         walk.ancestors.set(id, {
+            name: found.def.name,
+            modelPath: found.file.file.modelPath,
+            text,
+         });
+         for (const flag of found.file.flags) walk.flags.add(flag);
+         for (const kind of [
+            ...gateKindsOf(found.file.file, found.def),
+            ...found.file.modelGates,
+         ]) {
+            walk.gated.push({ source: found.def.name, kind });
+         }
+         const refs = referencesOf(found.file.file, found.def.node);
+         for (const c of refs.connections) walk.connections.add(c);
+         for (const g of refs.givens) walk.givens.add(g);
+         walk.reads.push(...refs.reads);
+         walkAncestry(walk, refs.names, found.file, byUrl, self);
+         walk.entryOf.set(id, {
+            index: walk.ordered.length,
+            file: found.file.file,
+            statements: found.file,
+            def: found.def,
+            connections: [...refs.connections],
+         });
+         walk.ordered.push(`${found.def.kind}: ${text}`);
+      }
+      // A selective import's rename, as the reader spells it.
+      if (name !== found.def.name) {
+         const alias = `${found.def.kind}: ${identifier(name)} is ${identifier(found.def.name)}`;
+         if (!walk.ordered.includes(alias)) walk.ordered.push(alias);
+      }
+   }
+}
+
 function declarationsOf(
    files: FileStatements[],
    packageWindow: string | undefined,
@@ -2783,54 +2882,10 @@ function declarationsOf(
          const connections = new Set(own.flatMap((r) => [...r.connections]));
          const reads: SourceRead[] = own.flatMap((r) => r.reads);
          const givens = new Set(own.flatMap((r) => [...r.givens]));
-         const gated: { source: string; kind: string }[] = [];
-         const ancestors = new Map<string, ExtractAncestor>();
-         // Each ancestor's definition, after those it reads.
-         const ordered: string[] = [];
-         /** Each ancestor's entry in `ordered`, by its definition: a chained upstream's is re-rooted below. */
-         const entryOf = new Map<string, ChainEntry>();
-         const flags = new Set(file.flags);
-         const visit = (names: Iterable<string>, from: FileStatements) => {
-            const visible = scopeOf(from, byUrl);
-            for (const name of names) {
-               const found = visible.get(name);
-               if (!found || found.def === def) continue;
-               const id = `${found.file.file.modelPath}\u0000${found.def.name}`;
-               const text = canonicalText(found.file.file, found.def.node);
-               if (!ancestors.has(id)) {
-                  ancestors.set(id, {
-                     name: found.def.name,
-                     modelPath: found.file.file.modelPath,
-                     text,
-                  });
-                  for (const flag of found.file.flags) flags.add(flag);
-                  for (const kind of [
-                     ...gateKindsOf(found.file.file, found.def),
-                     ...found.file.modelGates,
-                  ]) {
-                     gated.push({ source: found.def.name, kind });
-                  }
-                  const refs = referencesOf(found.file.file, found.def.node);
-                  for (const c of refs.connections) connections.add(c);
-                  for (const g of refs.givens) givens.add(g);
-                  reads.push(...refs.reads);
-                  visit(refs.names, found.file);
-                  entryOf.set(id, {
-                     index: ordered.length,
-                     file: found.file.file,
-                     statements: found.file,
-                     def: found.def,
-                     connections: [...refs.connections],
-                  });
-                  ordered.push(`${found.def.kind}: ${text}`);
-               }
-               // A selective import's rename, as the reader spells it.
-               if (name !== found.def.name) {
-                  const alias = `${found.def.kind}: ${identifier(name)} is ${identifier(found.def.name)}`;
-                  if (!ordered.includes(alias)) ordered.push(alias);
-               }
-            }
-         };
+         const walk = newAncestry(connections, reads, givens, file.flags);
+         const { ancestors, ordered, entryOf, flags, gated } = walk;
+         const visit = (names: Iterable<string>, from: FileStatements) =>
+            walkAncestry(walk, names, from, byUrl, def);
          // A view's query reads its source; a source's, its own query. Only
          // what the copied query reads decides: a query-shaped source
          // target's own gates, and its extension's, are enforced at query
@@ -3810,4 +3865,172 @@ export function formatExtractFindings(
             `${f.modelPath}${f.line !== undefined ? `:${f.line + 1}` : ""}: [${f.code}] ${f.message}`,
       )
       .join("\n");
+}
+
+// ---------------------------------------------------------------------------
+// The text a stored table's address hashes.
+// ---------------------------------------------------------------------------
+
+/**
+ * One definition's text as a stored table's address hashes it
+ * (docs/addressing-design.md §1.1): its own canonical text without its name,
+ * and each ancestor's, by the same walk an extract's address reads
+ * ({@link walkAncestry}).
+ */
+export interface StoredDeclarationText {
+   modelPath: string;
+   /** A source's or a query's name; a view's as `<source>.<view>`. */
+   name: string;
+   kind: "source" | "query" | "view";
+   /** Its code tokens after its name, one space apart; its notes dropped. */
+   body: string;
+   /** Each definition it reaches by name, by name then file. */
+   ancestors: readonly ExtractAncestor[];
+   /** Each selective import's rename its walk passed through (`source: a is b`), sorted. */
+   aliases: readonly string[];
+   /** Each `given:` it or an ancestor reads, as declared (canonical), sorted. */
+   givens: readonly string[];
+   /** The compiler flags of its file and its ancestors' files, sorted. */
+   flags: readonly string[];
+}
+
+/** Each `given:` a file declares, by name: its canonical text. */
+function givenTextsOf(file: ParsedFile): Map<string, string> {
+   const out = new Map<string, string>();
+   for (const statement of callList(file.root, "malloyStatement")) {
+      const define = call<ParseNode>(statement, "defineGivenStatement");
+      for (const def of callList(call(define, "givenDefList"), "givenDef")) {
+         const name = idName(file, call(def, "givenNameDef"));
+         if (name) out.set(name.replace(/^\$/, ""), canonicalText(file, def));
+      }
+   }
+   return out;
+}
+
+/**
+ * Every definition of the package at `input.packagePath` (and
+ * `input.overlay`), keyed by `storedTextKey` (address/stored_address.ts), as a stored table's
+ * text address reads it. A file that does not parse holds none.
+ */
+export async function storedDeclarationTexts(
+   input: Pick<ExtractScanInput, "packagePath" | "overlay">,
+): Promise<Map<string, StoredDeclarationText>> {
+   const root = path.resolve(input.packagePath);
+   const overlay = new Map<string, string>();
+   for (const [rel, text] of input.overlay ?? []) {
+      overlay.set(path.resolve(root, rel), text);
+   }
+   const tree = await listPackageTree(root);
+   const parsed = new Map<string, FileStatements>();
+   const reach = async (abs: string): Promise<void> => {
+      if (parsed.has(abs)) return;
+      const text = overlay.get(abs) ?? (await readIfPresent(root, abs));
+      if (text === undefined) return;
+      const url = pathToFileURL(abs).toString();
+      const statements = statementsOfText(
+         url,
+         path.relative(root, abs).replace(/\\/g, "/"),
+         text,
+      );
+      if (!statements) return;
+      parsed.set(abs, statements);
+      for (const [, quoted] of text.matchAll(IMPORT_STRING)) {
+         let imported: string;
+         try {
+            imported = path.resolve(
+               fileURLToPath(new URL(stringValue(quoted), url)),
+            );
+         } catch {
+            // Not a package file: its compile reports it.
+            continue;
+         }
+         if (imported.startsWith(root + path.sep)) await reach(imported);
+      }
+   };
+   const models = tree
+      .filter((f) => f.endsWith(MODEL_FILE_SUFFIX))
+      .map((f) => path.resolve(f));
+   for (const abs of new Set([...models, ...overlay.keys()])) {
+      await reach(abs);
+   }
+   const files = [...parsed.values()];
+   const byUrl = new Map(files.map((f) => [f.file.url, f]));
+   const givensByUrl = new Map(
+      files.map((f) => [f.file.url, givenTextsOf(f.file)]),
+   );
+   /**
+    * A given `name` as `from` sees it: its own file's, else the nearest
+    * declaration in its import closure, breadth first, as the text closure
+    * reaches an ancestor's file through any depth of imports.
+    */
+   const givenText = (
+      name: string,
+      from: FileStatements,
+   ): string | undefined => {
+      const seen = new Set<string>([from.file.url]);
+      let level = [from];
+      while (level.length > 0) {
+         for (const file of level) {
+            const found = givensByUrl.get(file.file.url)?.get(name);
+            if (found !== undefined) return found;
+         }
+         const next: FileStatements[] = [];
+         for (const file of level) {
+            for (const imported of file.imports) {
+               const reached = byUrl.get(imported.url);
+               if (!reached || seen.has(imported.url)) continue;
+               seen.add(imported.url);
+               next.push(reached);
+            }
+         }
+         level = next;
+      }
+      return undefined;
+   };
+   const out = new Map<string, StoredDeclarationText>();
+   for (const file of files) {
+      for (const def of file.definitions) {
+         const own = referencesOf(file.file, def.node);
+         const walk = newAncestry(
+            new Set(own.connections),
+            [...own.reads],
+            new Set(own.givens),
+            file.flags,
+         );
+         // A view reads its source, then what its own text names.
+         if (def.kind === "view" && def.parent) {
+            walkAncestry(walk, [def.parent], file, byUrl, def);
+         }
+         walkAncestry(walk, own.names, file, byUrl, def);
+         const name =
+            def.kind === "view" && def.parent
+               ? `${def.parent}.${def.name}`
+               : def.name;
+         const definitionAt = new Set(
+            [...walk.entryOf.values()].map((e) => e.index),
+         );
+         out.set(storedTextKey(file.file.modelPath, name), {
+            modelPath: file.file.modelPath,
+            name,
+            kind: def.kind,
+            body: codeTokens(file.file, def.node)
+               .slice(1)
+               .map((t) => t.text ?? "")
+               .join(" "),
+            ancestors: [...walk.ancestors.values()].sort(
+               (a, b) =>
+                  compareCodepoints(a.name, b.name) ||
+                  compareCodepoints(a.modelPath, b.modelPath),
+            ),
+            aliases: walk.ordered
+               .filter((_, i) => !definitionAt.has(i))
+               .sort(compareCodepoints),
+            givens: [...walk.givens]
+               .map((g) => givenText(g, file) ?? `$${g}`)
+               .sort(compareCodepoints),
+            flags: [...walk.flags].sort(compareCodepoints),
+         });
+      }
+   }
+   return out;
 }
