@@ -177,7 +177,7 @@ slice is built, by this one ([publisher-v1 A82](publisher-v1.md#the-host-slice-o
 | `GET /api/v1/status` | read-only; its `bootId` tells the host at once that a runner restarted and lost its run |
 | `POST /api/v1/environments` | the environment push: a fresh runner starts with an empty catalog, so it creates its environment |
 | `PATCH …/environments/{environmentName}` | a re-push to the environment it holds, such as a storage destination the first push missed |
-| `PUT …/packages/{packageName}/versions/{versionId}` | the placement: the version, its upstream entries in its serving fields, and its `contractLocation` |
+| `PUT …/packages/{packageName}/versions/{versionId}` | the placement: the version with its `serving` object, which holds its upstream entries and its `contractLocation` |
 | `POST …/runs`, `GET …/runs/{runId}` | the run's start and read |
 | `GET …/runs/{runId}/manifest` | the run's manifest, which v1 serves on its own route: the entries the host binds on a serving worker |
 | `PATCH …/runs/{runId}` with `status: "cancelled"` | cancel: a user's cancel, or a superseded run, must stop the build before its tables are dropped |
