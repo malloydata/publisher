@@ -267,6 +267,12 @@ export interface ExtractDeclaration {
     * schema first), so it never reads a reader.
     */
    compileText: string;
+   /**
+    * The query statement {@link compileText} ends with, on a line of its own:
+    * the text before it and its line break is the flags and definitions the
+    * query reads, which extracts over one source share.
+    */
+   compileQuery?: string;
    /** The query {@link compileText} defines the extract query as. */
    compileQueryName: string;
    /** Where its query is declared: a file URL and a zero-based line. */
@@ -2896,6 +2902,7 @@ function declarationsOf(
                // malloy-text: the author's own definition, re-emitted token for token
                `query: ${queryText}`,
             ].join("\n"),
+            compileQuery: `query: ${queryText}`,
             ancestors: [...ancestors.values()].sort((a, b) =>
                a.name === b.name
                   ? a.modelPath < b.modelPath
@@ -3198,6 +3205,7 @@ function declarationsOf(
          }),
          query,
       ].join("\n");
+      d.compileQuery = query;
       d.ancestors = d.ancestors.filter((a) =>
          kept.has(`${a.modelPath}\u0000${a.name}`),
       );

@@ -388,4 +388,39 @@ query: b_extract is credible.table('a') -> { select: * }
       });
       expect(await settlesWithin(loads(binder), 10_000)).toBe(true);
    }, 30_000);
+
+   it("settles, through sources the extracts share their definitions with", async () => {
+      // Each target is read in a definition before the query statement, the
+      // part extracts share: its prediction must not start that shared
+      // translation outside its own set of targets.
+      const binder = binderWith("mutual_read_through_sources", {
+         "m.malloy": `source: sb is credible.table('b')
+source: sa is credible.table('a')
+#(extract) into="credible.a" freshness.window="1h"
+query: a_extract is sb -> { select: * }
+#(extract) into="credible.b" freshness.window="1h"
+query: b_extract is sa -> { select: * }
+`,
+      });
+      expect(await settlesWithin(loads(binder), 10_000)).toBe(true);
+   }, 30_000);
+});
+
+describe("an extract whose shared definitions hold the words of a query statement", () => {
+   it("is planned with its build query: the text is split only where the query statement was appended", async () => {
+      const binder = binderWith("query_words_in_sql", {
+         "m.malloy": `source: s is pg.sql("""SELECT 1::BIGINT AS id /*
+query: not_a_statement
+*/""")
+#(extract) into="credible.c" freshness.window="1h"
+query: c_extract is s -> { select: * }
+`,
+      });
+      const scan = await binder.scan();
+      await binder.rerootedFiles(scan);
+      binder.adopt(scan);
+      const planned = await binder.planExtracts();
+      expect(planned.map((p) => p.table)).toEqual(["c"]);
+      expect(planned[0].sql).toContain("SELECT 1::BIGINT AS id");
+   }, 30_000);
 });
