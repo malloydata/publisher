@@ -4,8 +4,8 @@
 // docs/design/server-domain.md §1.4 (SD-H2): `versions.owner`, who controls
 // the version, as `standalone` or `host:<id>`. A version a host bound or built
 // on /api/v0 (`host_owned`, migration 0016) is `host:legacy`; every other is
-// `standalone`. `host_owned` is still written beside it for one minor
-// (SD-HO-K9), so the release before reads what this one writes.
+// `standalone`. `host_owned` is still written beside it (SD-HO-K9 says until
+// when), so the release before reads what this one writes.
 //
 // Nullable, so the release before still inserts a version after a rollback:
 // its row has no owner, and this release reads it from `host_owned` (a NULL
