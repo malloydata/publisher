@@ -9896,6 +9896,13 @@ export class Environment {
             recompile === "if-changed" &&
             pkg.manifestRebindUnchanged(bindKey)
          ) {
+            // A bind a host asked for adopts the version strictly even when
+            // its copy bound this manifest as it loaded, which marked it
+            // leniently: first, so a store that refuses the mark leaves
+            // nothing of this bind recorded (see markHostOwned below).
+            if (onFailure === "refuse" || options.strictOwner === true) {
+               await this.markHostOwned(pkg, true);
+            }
             // The entries are unchanged, but the bytes may not be (a new
             // builtAt, rewritten in place): the digest is the bytes'.
             pkg.materialization().markManifestBound(manifestLocation, digest);
@@ -9990,11 +9997,15 @@ export class Environment {
          // and strictly: a store that cannot record it fails the bind, which
          // its caller undoes, so the row and memory never disagree about who
          // owns it. A load's bind of a manifest the row names records what
-         // the row should already say.
-         await this.markHostOwned(
-            pkg,
-            onFailure === "refuse" || options.strictOwner === true,
-         );
+         // the row should already say. A refused bind's restore marks
+         // nothing: it puts back what served, and the owner is not part of
+         // that (a strict mark that failed has just set it back to the row's).
+         if (!options.restoring) {
+            await this.markHostOwned(
+               pkg,
+               onFailure === "refuse" || options.strictOwner === true,
+            );
+         }
          // Counted once the bind stands: a failed mark counts as failed only.
          recordManifestBind("bound");
          // What it bound, for a refused bind's restore (restoreBinding).
