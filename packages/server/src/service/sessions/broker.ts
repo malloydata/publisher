@@ -368,7 +368,7 @@ interface Waiter<S> {
    member: Member<S>;
    /** The pool it is lent from. */
    cls: PoolClass;
-   /** Its lane: the lend's settings and the metrics. */
+   /** Its lane: the settings it is lent with. */
    lane: Lane;
    path: string;
    k: number;
@@ -942,7 +942,6 @@ export class SessionBroker {
                const p = this.poolStatus(conn, cls);
                return {
                   class: cls,
-                  lane: catalog ? "metadata" : cls,
                   inUse: p.inUse,
                   waiting: p.waiting,
                   capEffective: p.sizeEffective,
@@ -1174,10 +1173,9 @@ export class SessionBroker {
       this.recordWait(waiter, waitedMs);
       recordSessionExhausted(
          conn.connectionName,
-         waiter.lane,
-         cause,
          waiter.cls,
          conn.role === "catalog",
+         cause,
       );
       const queue = waiter.gen.queues[waiter.cls];
       const detail = {
@@ -1592,10 +1590,9 @@ export class SessionBroker {
       waiter.waitRecorded = true;
       recordSessionWait(
          waiter.conn.connectionName,
-         waiter.lane,
-         waitedMs,
          waiter.cls,
          waiter.conn.role === "catalog",
+         waitedMs,
       );
    }
 

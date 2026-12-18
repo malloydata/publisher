@@ -596,8 +596,7 @@ is not listed.
 
 The `connection` label is the connection's own name. The labels `class` (`query` or `build`) and
 `catalog` (`true` or `false`) say which pool, matching the body, where a catalog read is the `query`
-class on a catalog connection. `lane` is kept beside them for the deprecation window; a dashboard
-filtering `lane="metadata"` moves to `catalog="true"`. `publisher_db_sessions_cap_effective` is per
+class on a catalog connection. `publisher_db_sessions_cap_effective` is per
 pool (labels `connection`, `class`, `catalog`); `publisher_db_sessions_open` has `connection` and
 `catalog`. The metrics carry no environment label.
 
