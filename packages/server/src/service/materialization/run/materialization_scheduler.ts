@@ -11,12 +11,15 @@
  * Arming state is in memory, re-anchored after a restart from the newest
  * recorded scheduler fire. Counts each fire, and logs each step as a
  * `materialization.schedule.*` event (`started`, `fired`, `skipped` with its
- * `reason`, `failed`, `sweep_failed` with its `stage`, `armed_from_now`).
+ * `reason`, `failed`, `retry_due`, `sweep_failed` with its `stage`,
+ * `armed_from_now`).
  *
  * An occurrence is never lost: one that comes due while a run holds its
  * slot stays due, held behind that run, and fires once when the run settles;
  * one whose create failed in a way that clears on its own stays due and is
- * tried again with a backoff, until the next instant takes it over.
+ * tried again with a backoff, until the next instant takes it over; and a
+ * run it fired that fails in a way a retry could help is fired once more
+ * before the next instant ({@link RUN_RETRY_DELAY_MS}).
  */
 
 import { errorCodeOf } from "../../../error_code";
@@ -69,12 +72,19 @@ interface ScheduleState {
     * creates in a row have failed so (see {@link CREATE_RETRY_BASE_MS}).
     */
    createRetry?: { retryAtMs: number; failures: number };
+   /**
+    * The run this schedule's last fire created, read on each sweep until it
+    * settles; `retried` when that fire was already the occurrence's retry.
+    */
+   watching?: { runId: string; retried: boolean };
+   /** The failed run the next fire retries, when it is a retry. */
+   retryOf?: string;
 }
 
 /** How a fire ended, for the caller that moves the schedule on. */
 type FireOutcome =
    /** A run was created. */
-   | { kind: "fired" }
+   | { kind: "fired"; runId: string }
    /** A run holds the slot: the occurrence waits for it to settle. */
    | { kind: "held"; runId: string }
    /** The create failed in a way that clears on its own: try it again. */
@@ -102,6 +112,15 @@ const CREATE_RETRY_BASE_MS = 60_000;
  * not all try again in the same sweep.
  */
 const RETRY_JITTER = 0.25;
+
+/**
+ * How long after a scheduled run fails retryably (its record's
+ * `errorRetryable`) its occurrence is fired once more. The retry is fired
+ * only when it leaves at least this long again before the cron's next
+ * instant; otherwise that instant is the retry. One retry per occurrence, so
+ * a run that keeps failing costs at most two builds per instant.
+ */
+export const RUN_RETRY_DELAY_MS = 2 * 60_000;
 
 /**
  * How many sweeps in a row may fail to read a schedule's last fire before it
@@ -403,6 +422,10 @@ export class MaterializationScheduler {
             armed.followsLatest = true;
             armed.packageKey = `${environmentName}::${packageName}`;
          }
+         // The run its last fire created: a retryable failure brings the
+         // occurrence's retry forward.
+         if (armed.watching) await this.watchRun(target, armed, nowMs);
+         if (this.stopped) return;
          // Held behind a run: still due, and it waits for that run.
          if (armed.heldBy && !(await this.heldRunSettled(target, armed))) {
             return;
@@ -448,9 +471,15 @@ export class MaterializationScheduler {
          }
          const entry = { startedAtMs: Date.now(), skipped: 0 };
          this.firing.set(key, entry);
+         const retryOf = armed.retryOf;
          let outcome: FireOutcome;
          try {
-            outcome = await this.fire(environmentName, packageName, versionId);
+            outcome = await this.fire(
+               environmentName,
+               packageName,
+               versionId,
+               retryOf,
+            );
          } finally {
             this.firing.delete(key);
             if (entry.skipped > 0) {
@@ -496,6 +525,13 @@ export class MaterializationScheduler {
          // Fired, or failed: a persistent failure retries on the next cron
          // occurrence (cron cadence), never every tick.
          armed.nextFireAtMs = nextInstantMs;
+         delete armed.retryOf;
+         if (outcome.kind === "fired") {
+            armed.watching = {
+               runId: outcome.runId,
+               retried: retryOf !== undefined,
+            };
+         }
       } catch (err) {
          logger.warn("materialization.schedule.sweep_failed", {
             stage: "package",
@@ -505,6 +541,74 @@ export class MaterializationScheduler {
             code: errorCodeOf(err),
          });
       }
+   }
+
+   /**
+    * Read the run this schedule's last fire created. Once it has settled it
+    * is no longer watched; if it FAILED and its record says a retry could
+    * help (`errorRetryable`), and it was not itself the retry, the
+    * occurrence is due again {@link RUN_RETRY_DELAY_MS} from now, when that
+    * leaves as long again before the next instant. A failed read is tried
+    * again on the next sweep.
+    */
+   private async watchRun(
+      target: {
+         environmentName: string;
+         packageName: string;
+         versionId?: string;
+      },
+      armed: ScheduleState,
+      nowMs: number,
+   ): Promise<void> {
+      const watching = armed.watching!;
+      const { environmentName, packageName, versionId } = target;
+      let run;
+      try {
+         run = await this.materializationService.getMaterialization(
+            environmentName,
+            packageName,
+            watching.runId,
+         );
+      } catch (err) {
+         if (armed.watching !== watching) return;
+         if (err instanceof MaterializationNotFoundError) {
+            delete armed.watching;
+            return;
+         }
+         logger.warn("materialization.schedule.sweep_failed", {
+            stage: "read_run",
+            environmentName,
+            packageName,
+            versionId,
+            code: errorCodeOf(err),
+         });
+         return;
+      }
+      // Sweeps overlap: one whose read returns after another sweep has
+      // already handled this run (and perhaps fired its retry) changes
+      // nothing, or it would arm a second retry.
+      if (armed.watching !== watching) return;
+      if (isActiveRun(run.status)) return;
+      delete armed.watching;
+      if (
+         run.status !== "FAILED" ||
+         run.metadata?.errorRetryable !== true ||
+         watching.retried
+      ) {
+         return;
+      }
+      const delayMs = this.jittered(RUN_RETRY_DELAY_MS);
+      const retryAtMs = nowMs + delayMs;
+      if (retryAtMs + delayMs > armed.nextFireAtMs) return;
+      armed.nextFireAtMs = retryAtMs;
+      armed.retryOf = run.id;
+      logger.info("materialization.schedule.retry_due", {
+         environmentName,
+         packageName,
+         versionId,
+         retryOf: run.id,
+         retryAt: new Date(retryAtMs).toISOString(),
+      });
    }
 
    /**
@@ -797,9 +901,11 @@ export class MaterializationScheduler {
       // A published version, built under its own slot; undefined for a
       // package with no versions.
       versionId?: string,
+      /** The failed run this fire retries, for its log; undefined on the cron. */
+      retryOf?: string,
    ): Promise<FireOutcome> {
       try {
-         await this.materializationService.createMaterialization(
+         const run = await this.materializationService.createMaterialization(
             environmentName,
             packageName,
             {
@@ -815,8 +921,9 @@ export class MaterializationScheduler {
             environmentName,
             packageName,
             ...(versionId !== undefined ? { versionId } : {}),
+            ...(retryOf !== undefined ? { retryOf } : {}),
          });
-         return { kind: "fired" };
+         return { kind: "fired", runId: run.id };
       } catch (err) {
          if (err instanceof MaterializationConflictError) {
             recordScheduledFire("conflict");

@@ -248,9 +248,10 @@ describe("MaterializationScheduler: a due occurrence behind a running build", ()
    it("changes nothing from a sweep whose read of the held run returns after another sweep released the hold", async () => {
       const h = harness({ buildMs: 70 * MINUTE });
       await h.minutes(T0, T0 + HOUR + 9 * MINUTE); // 01:00 held behind run-1
-      // Sweep A reads run-1 at 01:10, the run the occurrence is held
-      // behind, and stalls there.
+      // Sweep A reads run-1 at 01:10, as the run its fire created and then
+      // as the run the occurrence is held behind, and stalls in the second.
       h.stall.next = true;
+      h.stall.skip = 1;
       const a = h.sweepAt(T0 + HOUR + 10 * MINUTE);
       await Bun.sleep(1);
       // Other sweeps release the hold, fire at 01:11, and at 02:00 hold
@@ -365,5 +366,67 @@ describe("MaterializationScheduler: a due occurrence whose create failed", () =>
       expect(h.started()).toEqual([]);
       await h.tickAt(T0 + 2 * HOUR);
       expect(h.started()).toEqual(["02:00"]);
+   });
+});
+
+describe("MaterializationScheduler: a scheduled run that failed", () => {
+   const retryable = {
+      outcome: "FAILED" as const,
+      metadata: { errorRetryable: true },
+   };
+
+   it("fires the occurrence once more after a retryable failure, and only once", async () => {
+      const info = spyOn(logger, "info").mockImplementation(() => logger);
+      try {
+         const h = harness();
+         h.plannedOutcomes.push(retryable, retryable);
+         await h.minutes(T0, T0 + HOUR);
+         // 00:00 fails at 00:10; its retry fires at 00:12 and fails at
+         // 00:22, retryable again, but an occurrence is retried once.
+         expect(h.started()).toEqual(["00:00", "00:12", "01:00"]);
+         const fired = (info.mock.calls as unknown as [string, object][])
+            .filter(([m]) => m === "materialization.schedule.fired")
+            .map(([, fields]) => fields);
+         expect(fired[1]).toMatchObject({ retryOf: "run-1" });
+         expect(fired[2]).not.toHaveProperty("retryOf");
+      } finally {
+         info.mockRestore();
+      }
+   });
+
+   it("arms no second retry from a sweep whose read of the failed run returns after the retry fired", async () => {
+      const h = harness({ buildMs: 5 * MINUTE });
+      h.plannedOutcomes.push(retryable, retryable, retryable);
+      await h.minutes(T0, T0 + 4 * MINUTE);
+      // Sweep A reads run-1, failed at 00:05, and stalls there.
+      h.stall.next = true;
+      const a = h.sweepAt(T0 + 5 * MINUTE);
+      await Bun.sleep(1);
+      // Other sweeps read it too and fire its retry at 00:08.
+      await h.minutes(T0 + 6 * MINUTE, T0 + 11 * MINUTE);
+      expect(h.started()).toEqual(["00:00", "00:08"]);
+      h.stall.release!();
+      await a;
+      await h.minutes(T0 + 12 * MINUTE, T0 + HOUR - MINUTE);
+      expect(h.started()).toEqual(["00:00", "00:08"]);
+   });
+
+   it("does not retry a run whose failure a retry would not help", async () => {
+      const h = harness();
+      h.plannedOutcomes.push({
+         outcome: "FAILED",
+         metadata: { errorRetryable: false },
+      });
+      await h.minutes(T0, T0 + HOUR);
+      expect(h.started()).toEqual(["00:00", "01:00"]);
+   });
+
+   it("leaves the retry to the next instant when it is close", async () => {
+      // A 57-minute build fails at 00:57: a retry at 00:59 leaves no time
+      // before 01:00, which is the retry.
+      const h = harness({ buildMs: 57 * MINUTE });
+      h.plannedOutcomes.push(retryable);
+      await h.minutes(T0, T0 + HOUR);
+      expect(h.started()).toEqual(["00:00", "01:00"]);
    });
 });

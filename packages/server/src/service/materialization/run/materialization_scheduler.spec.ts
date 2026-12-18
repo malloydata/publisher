@@ -134,8 +134,11 @@ function fakeService(
          if (opts.throwError) {
             return Promise.reject(new Error("boom"));
          }
-         return Promise.resolve({});
+         return Promise.resolve({ id: `run-${calls.length}` });
       },
+      // Each run it fired has committed by the next sweep.
+      getMaterialization: (_env: string, _pkg: string, id: string) =>
+         Promise.resolve({ id, status: "MANIFEST_FILE_READY", metadata: null }),
       anchorsAsked: [] as (string | undefined)[],
       getLatestScheduledFireAt: (
          _env: string,
@@ -985,7 +988,7 @@ describe("MaterializationScheduler: published versions", () => {
             ...args: Parameters<typeof fire>
          ) => {
             fire(...args);
-            return held.then(() => ({}));
+            return held.then(() => ({ id: "run-held" }));
          }) as typeof fire;
          const sched = makeScheduler(
             [fakePackage("p", { schedule: "* * * * *" })],
