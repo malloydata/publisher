@@ -314,11 +314,14 @@ function extractSpine(): string {
    for (let j = 0; j < EXTRACT_JOINS; j++) {
       lines.push(`  join_one: j${j} is dim on id = j${j}.id`);
    }
+   // Every column an extract of it yields is a bigint: a string column
+   // needs its origin's collation acknowledged, and Postgres's sum() is an
+   // unconstrained numeric, which builds before the collation read refuse.
    for (let i = 0; i < EXTRACT_FIELDS; i++) {
-      lines.push(`  dimension: d${i} is concat(name, '${i}')`);
+      lines.push(`  dimension: d${i} is id + ${i}`);
       lines.push(`  measure: m${i} is count() { where: id > ${i} }`);
       lines.push(
-         `  view: v${i} is { group_by: d${i}, j${i % EXTRACT_JOINS}.name aggregate: m${i}, total is sum(id) }`,
+         `  view: v${i} is { group_by: d${i}, j${i % EXTRACT_JOINS}.id aggregate: m${i}, top is max(id) }`,
       );
    }
    lines.push("}");
