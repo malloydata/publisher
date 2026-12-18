@@ -149,6 +149,7 @@ export const RETIRED_SETTINGS: readonly RetiredSetting[] = [
    },
    {
       // Its old names too: postgres.poolMax was read as this setting.
+      // deprecation:sessions-per-database
       key: "sessions.perDatabase",
       env: ["PUBLISHER_SESSIONS_PER_DATABASE", "PUBLISHER_POSTGRES_POOL_MAX"],
       flags: ["--sessions-per-database", "--postgres-pool-max"],
@@ -158,6 +159,7 @@ export const RETIRED_SETTINGS: readonly RetiredSetting[] = [
    },
    {
       // sessions.perDatabase's old file key, which lived in a block of its own.
+      // deprecation:sessions-per-database
       key: "postgres.poolMax",
       env: [],
       flags: [],
@@ -165,6 +167,7 @@ export const RETIRED_SETTINGS: readonly RetiredSetting[] = [
       now: PER_CONNECTION_POOLS,
    },
    {
+      // deprecation:sessions-per-database
       key: "sessions.statementsPerDatabase",
       env: ["PUBLISHER_SESSIONS_STATEMENTS_PER_DATABASE"],
       flags: ["--sessions-statements-per-database"],

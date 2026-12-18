@@ -1944,11 +1944,11 @@ export function sessionBrokerRefusal(
  * `queue_full`, `cap` (the pool full), `breaker` (the pools lowered after a
  * refused login), `login_rate` or `total` (the server-wide cap). `lane` and
  * `statements` stay in the type for the deprecation window and are never
- * produced.
+ * produced (deprecation:pool-cause-lane-statements).
  */
 export interface SessionPoolExhaustion {
    connection: string;
-   /** Kept for the deprecation window beside `class`: `metadata` for a catalog read. */
+   /** Kept for the deprecation window beside `class`: `metadata` for a catalog read (deprecation:pool-lane). */
    lane: "query" | "metadata" | "build";
    /** The pool the statement asked: `query` or `build`; a catalog read's is `query`. */
    class: "query" | "build";
