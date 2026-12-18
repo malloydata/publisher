@@ -13,14 +13,16 @@
  * `materialization.schedule.*` event (`started`, `fired`, `skipped` with its
  * `reason`, `failed`, `sweep_failed` with its `stage`, `armed_from_now`).
  *
- * An occurrence is never lost: one that comes due
- * while a run holds its slot stays due, held behind that run, and fires once
- * when the run settles.
+ * An occurrence is never lost: one that comes due while a run holds its
+ * slot stays due, held behind that run, and fires once when the run settles;
+ * one whose create failed in a way that clears on its own stays due and is
+ * tried again with a backoff, until the next instant takes it over.
  */
 
 import { errorCodeOf } from "../../../error_code";
 import type { MaterializationSchedulerConfig } from "../../../config";
 import {
+   errorRetry,
    MaterializationConflictError,
    MaterializationNotFoundError,
 } from "../../../errors";
@@ -61,6 +63,12 @@ interface ScheduleState {
     * settles, then fires once. `dueAtMs` is the occurrence it holds.
     */
    heldBy?: { runId: string; dueAtMs: number };
+   /**
+    * After a create that failed in a way that clears on its own: the due
+    * occurrence is tried again no earlier than `retryAtMs`, and `failures`
+    * creates in a row have failed so (see {@link CREATE_RETRY_BASE_MS}).
+    */
+   createRetry?: { retryAtMs: number; failures: number };
 }
 
 /** How a fire ended, for the caller that moves the schedule on. */
@@ -69,6 +77,8 @@ type FireOutcome =
    | { kind: "fired" }
    /** A run holds the slot: the occurrence waits for it to settle. */
    | { kind: "held"; runId: string }
+   /** The create failed in a way that clears on its own: try it again. */
+   | { kind: "transient" }
    /** Refused or failed: the occurrence passes to the next instant. */
    | { kind: "failed" };
 
@@ -77,6 +87,27 @@ type FireOutcome =
  * fires over several ticks, and a capped package fires on a later one.
  */
 const MAX_FIRES_PER_TICK = 10;
+
+/**
+ * The first wait before a due occurrence whose create failed transiently is
+ * tried again. Each further failure in a row doubles it (1, 2, 4 … minutes),
+ * and a wait that would reach the cron's next instant is not taken: that
+ * instant's fire takes the occurrence over.
+ */
+const CREATE_RETRY_BASE_MS = 60_000;
+
+/**
+ * Each retry wait is lengthened by up to this fraction of itself, at random,
+ * so schedules that failed together (the losers of one exhausted pool) do
+ * not all try again in the same sweep.
+ */
+const RETRY_JITTER = 0.25;
+
+/**
+ * How many sweeps in a row may fail to read a schedule's last fire before it
+ * arms from now, giving up the catch-up of a fire missed while it was down.
+ */
+const ANCHOR_READ_ATTEMPTS = 3;
 
 /**
  * Standalone materialization scheduler: fires a loaded package's
@@ -115,6 +146,8 @@ export class MaterializationScheduler {
    private stopped = false;
    private readonly cron: CronEvaluator;
    private readonly state = new Map<string, ScheduleState>();
+   /** Per schedule key, the sweeps in a row that failed to read its anchor. */
+   private readonly anchorReadFailures = new Map<string, number>();
    /** Versions whose unreadable publisher.json was already warned about. */
    private readonly unreadableVersions = new Set<string>();
    private readonly maxFiresPerTick: number;
@@ -145,9 +178,16 @@ export class MaterializationScheduler {
       private readonly materializationService: MaterializationService,
       private readonly config: MaterializationSchedulerConfig,
       cron?: CronEvaluator,
+      /** The retry jitter's source, in [0, 1); fixed by a test. */
+      private readonly random: () => number = Math.random,
    ) {
       this.cron = cron ?? new CronEvaluator();
       this.maxFiresPerTick = config.maxFiresPerTick ?? MAX_FIRES_PER_TICK;
+   }
+
+   /** `ms`, lengthened by up to {@link RETRY_JITTER} of itself at random. */
+   private jittered(ms: number): number {
+      return Math.round(ms * (1 + RETRY_JITTER * this.random()));
    }
 
    /** Begin the periodic sweep. Idempotent; the interval is `unref`'d. */
@@ -357,6 +397,8 @@ export class MaterializationScheduler {
             nowMs,
             versionId,
          );
+         // Its last fire could not be read: arm on a later sweep.
+         if (armed === null) return;
          if (latest?.followsLatest()) {
             armed.followsLatest = true;
             armed.packageKey = `${environmentName}::${packageName}`;
@@ -367,6 +409,8 @@ export class MaterializationScheduler {
          }
          if (this.stopped) return;
          if (nowMs < armed.nextFireAtMs) return; // not due yet
+         // Due, and waiting out the backoff after a transient create error.
+         if (armed.createRetry && nowMs < armed.createRetry.retryAtMs) return;
 
          if (sweep.fired >= this.maxFiresPerTick) {
             // Stampede guard: leave it due; it fires on a later tick.
@@ -423,6 +467,22 @@ export class MaterializationScheduler {
             }
          }
          sweep.fired++;
+         const nextInstantMs = this.cron
+            .nextAfter(schedule, new Date(nowMs))
+            .getTime();
+         if (outcome.kind === "transient") {
+            // Still due: tried again after a backoff, unless the backoff
+            // would reach the next instant, which then takes it over.
+            const failures = (armed.createRetry?.failures ?? 0) + 1;
+            const retryAtMs =
+               nowMs +
+               this.jittered(CREATE_RETRY_BASE_MS * 2 ** (failures - 1));
+            if (retryAtMs < nextInstantMs) {
+               armed.createRetry = { retryAtMs, failures };
+               return;
+            }
+         }
+         delete armed.createRetry;
          if (outcome.kind === "held") {
             // The occurrence stays due behind the run that holds the slot,
             // so it is coalesced, never dropped: it fires once that run
@@ -435,9 +495,7 @@ export class MaterializationScheduler {
          }
          // Fired, or failed: a persistent failure retries on the next cron
          // occurrence (cron cadence), never every tick.
-         armed.nextFireAtMs = this.cron
-            .nextAfter(schedule, new Date(nowMs))
-            .getTime();
+         armed.nextFireAtMs = nextInstantMs;
       } catch (err) {
          logger.warn("materialization.schedule.sweep_failed", {
             stage: "package",
@@ -651,7 +709,7 @@ export class MaterializationScheduler {
       schedule: string,
       nowMs: number,
       versionId?: string,
-   ): Promise<ScheduleState> {
+   ): Promise<ScheduleState | null> {
       const existing = this.state.get(key);
       if (existing && existing.schedule === schedule) {
          return existing;
@@ -662,10 +720,12 @@ export class MaterializationScheduler {
             ? await this.recoveryAnchor(
                  environmentName,
                  packageName,
+                 key,
                  nowMs,
                  versionId,
               )
             : new Date(nowMs);
+      if (anchor === null) return null;
 
       const armed: ScheduleState = {
          schedule,
@@ -677,16 +737,19 @@ export class MaterializationScheduler {
 
    /**
     * The instant to compute the first `nextFireAt` from after a (re)start: the
-    * newest recorded `scheduler` fire if any, else `now`. Any lookup failure
-    * degrades to `now` (no catch-up) so arming always succeeds.
+    * newest recorded `scheduler` fire if any, else `now`. A failed read is
+    * tried again on the next sweep (null: not armed yet), so a store blip at
+    * boot does not give up the catch-up; only after
+    * {@link ANCHOR_READ_ATTEMPTS} sweeps in a row fail does it arm from `now`.
     */
    private async recoveryAnchor(
       environmentName: string,
       packageName: string,
+      key: string,
       nowMs: number,
       // A published version's own fires; undefined, the package's.
       versionId?: string,
-   ): Promise<Date> {
+   ): Promise<Date | null> {
       try {
          const last =
             await this.materializationService.getLatestScheduledFireAt(
@@ -694,8 +757,22 @@ export class MaterializationScheduler {
                packageName,
                versionId,
             );
+         this.anchorReadFailures.delete(key);
          return last ?? new Date(nowMs);
       } catch (err) {
+         const failures = (this.anchorReadFailures.get(key) ?? 0) + 1;
+         if (failures < ANCHOR_READ_ATTEMPTS) {
+            this.anchorReadFailures.set(key, failures);
+            logger.warn("materialization.schedule.sweep_failed", {
+               stage: "read_last_fire",
+               environmentName,
+               packageName,
+               versionId,
+               code: errorCodeOf(err),
+            });
+            return null;
+         }
+         this.anchorReadFailures.delete(key);
          logger.warn("materialization.schedule.armed_from_now", {
             reason: "last_fire_unread",
             environmentName,
@@ -753,18 +830,24 @@ export class MaterializationScheduler {
                versionId,
                ...(heldBy !== undefined ? { heldBy } : {}),
             });
-            return heldBy !== undefined
-               ? { kind: "held", runId: heldBy }
-               : { kind: "failed" };
+            if (heldBy !== undefined) return { kind: "held", runId: heldBy };
+            // A conflict that clears with no run named (a table another
+            // run is writing) is tried again like any transient error.
+            return err.clears ? { kind: "transient" } : { kind: "failed" };
          }
          recordScheduledFire("error");
+         // The error taxonomy's retry class: `same_target` clears on its own
+         // (a busy store, an exhausted pool, the memory governor's refusal),
+         // so the occurrence stays due; anything else waits for the cron.
+         const transient = errorRetry(err) === "same_target";
          logger.warn("materialization.schedule.failed", {
             environmentName,
             packageName,
             versionId,
             code: errorCodeOf(err),
+            transient,
          });
-         return { kind: "failed" };
+         return transient ? { kind: "transient" } : { kind: "failed" };
       }
    }
 }

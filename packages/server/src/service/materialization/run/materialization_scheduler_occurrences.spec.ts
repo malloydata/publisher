@@ -7,6 +7,8 @@
 
 import { describe, expect, it, spyOn } from "bun:test";
 import {
+   AdmissionRefusedError,
+   BadRequestError,
    MaterializationConflictError,
    MaterializationNotFoundError,
 } from "../../../errors";
@@ -41,6 +43,8 @@ interface FakeRun {
 function harness(
    opts: {
       buildMs?: number;
+      /** The retry jitter's source; none by default. */
+      random?: () => number;
       /** The newest scheduler fire before the scheduler starts. */
       lastFireAt?: Date | null;
    } = {},
@@ -72,6 +76,8 @@ function harness(
 
    /** What the next scheduler create does instead of starting a run. */
    const createFaults: Error[] = [];
+   /** How many reads of the last fire fail before one answers. */
+   const anchorFaults = { remaining: 0 };
    /** How the next scheduler runs settle, in order; then the default. */
    const plannedOutcomes: {
       outcome: FakeRun["outcome"];
@@ -128,7 +134,13 @@ function harness(
             metadata: run.metadata,
          };
       },
-      getLatestScheduledFireAt: async () => lastFireAt,
+      getLatestScheduledFireAt: async () => {
+         if (anchorFaults.remaining > 0) {
+            anchorFaults.remaining--;
+            throw new Error("store busy");
+         }
+         return lastFireAt;
+      },
    } as unknown as MaterializationService;
 
    const pkg = {
@@ -153,6 +165,8 @@ function harness(
       service,
       { tickIntervalMs: MINUTE },
       new CronEvaluator(),
+      // No jitter unless asked: retries land on the minute the specs name.
+      opts.random ?? (() => 0),
    );
    return {
       runs,
@@ -165,6 +179,7 @@ function harness(
          now = ms;
          return scheduler.tick(ms);
       },
+      anchorFaults,
       plannedOutcomes,
       /** The scheduler's runs, by when each began. */
       started: () =>
@@ -279,5 +294,76 @@ describe("MaterializationScheduler: a due occurrence behind a running build", ()
       } finally {
          warn.mockRestore();
       }
+   });
+});
+
+describe("MaterializationScheduler: a due occurrence whose create failed", () => {
+   const refused = () => new AdmissionRefusedError("no room now");
+
+   it("stays due after a transient create error and fires on the next sweep past the backoff", async () => {
+      const h = harness();
+      await h.tickAt(T0);
+      h.createFaults.push(refused());
+      await h.minutes(T0 + HOUR, T0 + HOUR + 5 * MINUTE);
+      expect(h.started()).toEqual(["00:00", "01:01"]);
+   });
+
+   it("lengthens the backoff by up to a quarter at random", async () => {
+      // 60 s × 1.2475: past the 01:01 sweep, so the try is at 01:02.
+      const h = harness({ random: () => 0.99 });
+      await h.tickAt(T0);
+      h.createFaults.push(refused());
+      await h.minutes(T0 + HOUR, T0 + HOUR + 5 * MINUTE);
+      expect(h.started()).toEqual(["00:00", "01:02"]);
+   });
+
+   it("doubles the backoff with each failure in a row", async () => {
+      const h = harness();
+      await h.tickAt(T0);
+      h.createFaults.push(refused(), refused(), refused());
+      await h.minutes(T0 + HOUR, T0 + HOUR + 10 * MINUTE);
+      // Failed at 01:00, 01:01 and 01:03; the next try, at 01:07, fires.
+      expect(h.started()).toEqual(["00:00", "01:07"]);
+   });
+
+   it("gives the occurrence to the next instant once the backoff would reach it", async () => {
+      const h = harness();
+      await h.tickAt(T0);
+      for (let i = 0; i < 8; i++) h.createFaults.push(refused());
+      await h.minutes(T0 + HOUR, T0 + 2 * HOUR - MINUTE);
+      // 01:00, 01:01, 01:03, 01:07, 01:15, 01:31 fail; a 64-minute wait
+      // would pass 02:00, so it waits for 02:00 instead.
+      expect(h.started()).toEqual(["00:00"]);
+      expect(h.createFaults).toHaveLength(2);
+      h.createFaults.length = 0;
+      await h.tickAt(T0 + 2 * HOUR);
+      expect(h.started()).toEqual(["00:00", "02:00"]);
+   });
+
+   it("does not retry a create error that does not clear on its own", async () => {
+      const h = harness();
+      await h.tickAt(T0);
+      h.createFaults.push(new BadRequestError("the model does not compile"));
+      await h.minutes(T0 + HOUR, T0 + 2 * HOUR - MINUTE);
+      expect(h.started()).toEqual(["00:00"]);
+   });
+
+   it("reads the last fire again on the next sweep when the read fails, keeping the catch-up", async () => {
+      // Down over 01:00: the restart's first sweep cannot read the last fire.
+      const h = harness({ lastFireAt: new Date(T0) });
+      h.anchorFaults.remaining = 1;
+      await h.tickAt(T0 + HOUR + 20 * MINUTE);
+      expect(h.started()).toEqual([]);
+      await h.tickAt(T0 + HOUR + 21 * MINUTE);
+      expect(h.started()).toEqual(["01:21"]);
+   });
+
+   it("arms from now after three failed reads of the last fire", async () => {
+      const h = harness({ lastFireAt: new Date(T0) });
+      h.anchorFaults.remaining = 3;
+      await h.minutes(T0 + HOUR + 20 * MINUTE, T0 + 2 * HOUR - MINUTE);
+      expect(h.started()).toEqual([]);
+      await h.tickAt(T0 + 2 * HOUR);
+      expect(h.started()).toEqual(["02:00"]);
    });
 });
