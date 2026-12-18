@@ -587,10 +587,6 @@ with a long-lived attach is listed too, with its reservation and any refusal. Tw
 database are two entries; no credentials appear. A draft connection's throwaway catalog connection
 is not listed.
 
-**`/status.databases`** is still served for the deprecation window, now one entry per connection, its
-catalog connection's sessions counted in, with `cap` and `capEffective` the sums of its pools. It is
-deprecated: read `connections`.
-
 **The `pool` body** on `503 CONNECTION_POOL_EXHAUSTED` is in §5.
 
 **Metrics.** The instrument names are unchanged:

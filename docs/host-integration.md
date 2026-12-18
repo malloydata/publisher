@@ -42,7 +42,7 @@ the load finishes:
 | entry `manifestBindingStatus`, `boundManifestUri`, `boundManifestDigest` | Present only on a loaded copy. `bound` plus a digest equal to the sha256 of the bytes you wrote confirms a bind                                                                                                                                                                                                                                                                                |
 
 **Optional fields.** These are present only when non-empty, and absent means "none":
-`loadErrors`, `unrecoverable`, `databases`, `inputFindings`, `degraded`, `emptyReason`,
+`loadErrors`, `unrecoverable`, `connections`, `inputFindings`, `degraded`, `emptyReason`,
 `initError` and `duckdbMemoryOvercommit` at the top level, and `appliedGeneration` on a version
 entry.
 

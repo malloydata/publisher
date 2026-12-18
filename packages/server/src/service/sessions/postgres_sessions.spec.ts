@@ -17,9 +17,8 @@ import {
    retirePostgresGroupKey,
 } from "./postgres_sessions";
 import { NestedSessionLeaseError, SessionBroker } from "./broker";
-import { sessionBroker } from "./instance";
 
-const sessionBrokerStatus = () => sessionBroker().status();
+const sessionBrokerStatus = () => sessionTotals();
 import {
    postgresSessionDriver,
    sendCancel,
@@ -39,6 +38,7 @@ import * as metrics from "./metrics";
 import { logger } from "../../logger";
 import { installSettings } from "../../test_helpers/settings_env";
 import { isSessionSetupFailure, statementRejection } from "../../errors";
+import { sessionTotals } from "../../test_helpers/session_totals";
 
 describe("the database a Postgres connection reaches", () => {
    // The driver fills an omitted port or database from libpq's variables.

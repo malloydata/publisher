@@ -135,16 +135,6 @@ describe("/status.connections", () => {
                catalog: { query: { size: 4 }, breaker: "closed" },
             });
          }
-         // The window's per-connection databases list, one entry each too.
-         expect(
-            sessionBroker()
-               .status()
-               .filter((d) => d.connections[0]?.environment === "env_status")
-               .map((d) => d.connections),
-         ).toEqual([
-            [{ environment: "env_status", connection: "pg_one" }],
-            [{ environment: "env_status", connection: "pg_two" }],
-         ]);
       } finally {
          await config.releaseConnections();
       }

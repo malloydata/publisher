@@ -22,13 +22,13 @@ import * as path from "path";
 import { __setPackageLoadPoolForTests } from "../../src/package_load/package_load_pool";
 import { Environment } from "../../src/service/environment";
 import type { MaterializationService } from "../../src/service/materialization/run/materialization_service";
-import { sessionBroker } from "../../src/service/sessions/instance";
 import type {
    Materialization,
    ResourceRepository,
 } from "../../src/storage/DatabaseInterface";
 import type { DuckDBConnection } from "../../src/storage/duckdb/DuckDBConnection";
 import { serviceOverEnvironment } from "../../src/test_helpers/materialization_service_harness";
+import { sessionTotals } from "../../src/test_helpers/session_totals";
 import { installSettings } from "../../src/test_helpers/settings_env";
 import { writePackageFiles } from "../../src/test_helpers/temp_package";
 import {
@@ -96,8 +96,7 @@ describe.skipIf(!POSTGRES_URL)(
 
       /** The broker's sessions in use on this connection's database. */
       function inUse(): number {
-         return sessionBroker()
-            .status()
+         return sessionTotals()
             .filter((d) =>
                d.connections.some(
                   (c) => c.environment === ENV && c.connection === "warehouse",

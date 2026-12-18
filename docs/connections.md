@@ -901,8 +901,7 @@ table lock, and each admin catalog read running at once.
 `GET /api/v0/status` reports each connection under `connections` from when its environment loads,
 before any statement, one entry per connection as `{ environment, connection, sessions }`, where
 `sessions` holds its `query` and `build` pools (`open`, `inUse`, `waiting`, `size`, `sizeEffective`),
-its breaker, and its catalog connection's `query` pool and breaker. `databases` is still served for
-a release, now one entry per connection too. The `publisher_db_session*` metrics carry the same
+its breaker, and its catalog connection's `query` pool and breaker. The `publisher_db_session*` metrics carry the same
 numbers, labelled by the connection's own name, `class` (`query` or `build`) and `catalog` (`true`
 for the catalog connection), with `lane` kept beside them for a release.
 

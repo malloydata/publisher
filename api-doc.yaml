@@ -6033,92 +6033,6 @@ components:
       pattern: "^[a-zA-Z0-9_/.-]+$"
       description: Path pattern supporting slashes, dots, and dashes
 
-    DatabaseSessions:
-      type: object
-      deprecated: true
-      description: >-
-        One connection's sessions under the session broker
-        (`GET /api/v0/status` `databases`), its catalog connection's counted
-        in. Kept for the deprecation window as a per-connection list; read
-        `connections[].sessions` instead, which reports each pool.
-      required: [connections, open, inUse, waiting, cap, capEffective, breaker]
-      properties:
-        connections:
-          type: array
-          items:
-            type: object
-            required: [connection]
-            properties:
-              environment:
-                type: string
-                description: >-
-                  The environment that names the connection. Absent for a
-                  session no environment's connection owns: a connection
-                  test's, or a build's own DuckDB attach.
-              connection:
-                type: string
-          description: >-
-            The one connection this entry is, listed from when its
-            environment loads, before its first statement. Nothing is shared
-            per database: two connections to one database are two entries.
-        open:
-          type: integer
-          description: >-
-            Sessions open: in use, idle, being reset, and reserved by DuckDB
-            attaches.
-        inUse:
-          type: integer
-          description: >-
-            Sessions taken now, every lane together: lent to a statement,
-            logging in for one, or reserved by a DuckDB attach.
-        waiting:
-          type: integer
-          description: Statements waiting for a session now.
-        cap:
-          type: integer
-          description: >-
-            The connection's pool sizes summed: its `query` and `build` pools
-            and its catalog connection's `query` pool.
-        capEffective:
-          type: integer
-          description: >-
-            The same sum in force now: lower while a refusal breaker is open.
-        breaker:
-          type: string
-          enum: [closed, open]
-          description: >-
-            `open` after the database refused a login of this connection, or of
-            its catalog connection, for lack of connections, until logins that
-            succeed have raised its pools back to their sizes.
-        findings:
-          type: array
-          description: >-
-            `sessions-cap-too-small`: a federated build this connection's
-            `build` pool was too small for (it holds two sessions, its DuckDB
-            attach and its own statement; the message names `buildPoolSize`),
-            or, under a DuckDB connection, a long-lived attach (an attached
-            Postgres database) that `sessions.total` had no room for. Each
-            package of the refused connection's environment carries it too,
-            from the refusal itself (never a forecast, and never another
-            environment's connection of the same name), until the pool has
-            room or the connection is removed. Absent when there is none.
-          items:
-            type: object
-            required: [code, connection, cap, message]
-            properties:
-              code:
-                type: string
-              environment:
-                type: string
-                description: >-
-                  The refused connection's environment. Absent for a
-                  connection no environment owns.
-              connection:
-                type: string
-              cap:
-                type: integer
-              message:
-                type: string
     PoolSessions:
       type: object
       description: >-
@@ -6189,8 +6103,15 @@ components:
         findings:
           type: array
           description: >-
-            `sessions-cap-too-small`, as in `DatabaseSessions.findings`.
-            Absent when there is none.
+            `sessions-cap-too-small`: a federated build this connection's
+            `build` pool was too small for (it holds two sessions, its DuckDB
+            attach and its own statement; the message names `buildPoolSize`),
+            or, under a DuckDB connection, a long-lived attach (an attached
+            Postgres database) that `sessions.total` had no room for. Each
+            package of the refused connection's environment carries it too,
+            from the refusal itself (never a forecast, and never another
+            environment's connection of the same name), until the pool has
+            room or the connection is removed. Absent when there is none.
           items:
             type: object
             required: [code, connection, cap, message]
@@ -6550,18 +6471,6 @@ components:
                 description:
                   The last attempt's error, as the database or its driver
                   reported it. Only present alongside transient = true.
-        databases:
-          type: array
-          readOnly: true
-          deprecated: true
-          description: >-
-            Kept for the deprecation window, now one entry per connection (no
-            longer per database): its sessions open, in use and waiting, its
-            pool sizes summed and in force, and whether a refusal breaker is
-            open. Read `connections` instead. Absent when the server holds
-            none.
-          items:
-            $ref: "#/components/schemas/DatabaseSessions"
         connections:
           type: array
           readOnly: true
