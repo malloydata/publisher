@@ -35,6 +35,23 @@ describe("selectFiles", () => {
       }
    });
 
+   it("reads a bracket class as DuckDB's glob does", () => {
+      const manifest: VersionFiles = {
+         files: new Map([
+            ["data/a.csv", { size: 1, sha256: "aa" }],
+            ["data/b.csv", { size: 2, sha256: "bb" }],
+            ["data/c.csv", { size: 3, sha256: "cc" }],
+         ]),
+         refused: new Map(),
+      };
+      const names = (pattern: string) =>
+         selectFiles(manifest, pattern).entries.map(([file]) => file);
+      expect(names("data/[ab].csv")).toEqual(["data/a.csv", "data/b.csv"]);
+      expect(names("data/[!ab].csv")).toEqual(["data/c.csv"]);
+      expect(names("data/[a-b]*.csv")).toEqual(["data/a.csv", "data/b.csv"]);
+      expect(names("data/[ab.csv")).toEqual([]);
+   });
+
    it("selects nothing for a path the manifest does not hold", () => {
       expect(selectFiles(MANIFEST, "other/x.csv")).toEqual({
          entries: [],
