@@ -486,3 +486,39 @@ class PartOfTheRecord(unittest.TestCase):
                 record.local_load(store, sorted(out.glob(f"{record.PREFIX}*.csv"), key=record.name_order), out)
         got = {r["candidate_id"]: r["change_n"] for r in record.read_rows(store, "candidate")}
         self.assertEqual(got, {"w1_c1": "1", "w2_c1": "2"})
+
+    def test_a_resumed_run_writes_the_facts_of_the_rows_its_resume_fetched(self):
+        """A run resumed on a new computer holds the rows it stored before only as the rows its resume fetched.
+        Its row's facts change when its step ends there, so the row is written again (found 2026-12-18: the run
+        read back with no end, no checks and facts pending). The rows are fetched into the out folder
+        (`<out>/rows`, as a host's fetch puts them) or into the folder `R begin --resume --rows` named."""
+        import json
+        for inside in (True, False):
+            with self.subTest(fetched_into="the out folder" if inside else "a folder of its own"):
+                root = pathlib.Path(self.tmp.name) / str(inside)
+                before, out = root / "before", root / "out"
+                fetched = out / "rows" if inside else root / "rows"
+                started = {"workflow_run_id": "w1", "target": T, "seq": 1, "task": "measure-quality",
+                           "kind": "measure_quality", "command": False}
+                with contextlib.redirect_stdout(io.StringIO()):
+                    record.write(before, "workflow", "w1", [{"workflow_run_id": "w1", "target": T, "origin": "hosted",
+                                                             "started_at": "2026-03-01T10:00:00+00:00"}])
+                    record.write(before, "step", "w1_1_b", [{**started, "event": "started", "at": "2026-03-01T10:00:00+00:00"}])
+                fetched.mkdir(parents=True)
+                for t in ("workflow", "workflow_event"):
+                    (fetched / f"{t}.jsonl").write_text("".join(json.dumps(r) + "\n" for r in record.stored_rows_of(before, t)))
+                if not inside:
+                    (out / "state.json").parent.mkdir(parents=True)
+                    (out / "state.json").write_text(json.dumps({"workflow": "w1", "target": T, "rows_dir": str(fetched)}))
+                printed = io.StringIO()
+                with contextlib.redirect_stdout(printed):
+                    record.write(out, "step", "w1_1_e", [{**started, "event": "ended", "status": "done",
+                                                         "at": "2026-03-01T11:00:00+00:00"}])
+                    record.write_facts(type("A", (), {"out": out})())
+                (w,) = record.read_rows(out, "workflow")
+                self.assertEqual((w["ended_at"], w["workflows_done"], w["steps_running"]),
+                                 ("2026-03-01T11:00:00+00:00", "1", "0"))
+                # In a batch of its own, printed to load, that sorts before every other batch of its table.
+                name = record.table_name("workflow", record.FACTS_BATCH + "1")
+                self.assertIn(name, printed.getvalue())
+                self.assertEqual(sorted(out.glob(f"{record.PREFIX}workflow__*.csv"), key=record.name_order)[0].stem, name)
