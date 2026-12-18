@@ -37,8 +37,6 @@ export { keptTablesResolverFor, Reclaimer } from "./run/reclaimer";
 export { runStoreBindingResolverFor } from "./run/run_history";
 // The extract binding confirms a generation's snapshot as its build does.
 export { snapshotsChangingTables } from "./run/extract_catalog";
-// A generated extract refuses an inferred-exact column its readers' gates read.
-export { gateReadsOfSource, queryFilterReadsOfQuery } from "./reads/gate_reads";
 // The package supplies the describe a staged extract build reads.
 export type { OriginDescribe } from "./host";
 export {

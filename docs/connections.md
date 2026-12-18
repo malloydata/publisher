@@ -286,8 +286,8 @@ The storage credential reaches only the catalog's data path. Publisher scopes th
 ## Storage destinations
 
 An [extract](extracts.md)'s copy is built into, and served from, a
-**storage destination** over its target catalog. A `storage=` declaration names a destination
-too, and is [rewritten into an extract](extracts.md#rewritten-storage-declarations) at load. Destinations are declared in
+**storage destination** over its target catalog. A retired `storage=` declaration names a destination
+too, and [fails the load](extracts.md#retired-storage-declarations), naming the `#(extract)` to write. Destinations are declared in
 `storageDestinations`, a sibling of `connections`:
 
 ```jsonc

@@ -8,8 +8,8 @@
  * reads it, the one place: a Publisher key there is `persist-retired-key`,
  * with the `#(materialize)` rewrite, a retired key `persist-retired-key`
  * and any other `persist-unknown-key`. A `storage=` inside it on a source is
- * the one form honoured: the storage rewrite turns it into an extract
- * (extracts/storage_rewrite.ts), here over no configured destination.
+ * the retired `storage=` declaration, which fails the load as
+ * `storage-retired` (extracts/storage_rewrite.ts).
  *
  * Each row is a whole package load, and its distinct codes. Where these
  * changed when the nested form got its one reader, a load that failed lists
@@ -78,7 +78,7 @@ async function load(text: string): Promise<string[]> {
 const CASES: [string, string, string[]][] = [
    ["source", 'name="x"', ["annotation-old-key-form"]],
    ["source", 'refresh="full"', ["annotation-old-key-form"]],
-   ["source", 'storage="lake"', ["extract-destination-unconfigured"]],
+   ["source", 'storage="lake"', ["storage-retired"]],
    ["source", 'freshness.window="1d"', ["annotation-old-key-form"]],
    ["source", 'freshness { bogus="1" }', ["annotation-old-key-form"]],
    ["source", 'freshness.window="soon"', ["annotation-old-key-form"]],

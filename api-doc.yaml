@@ -8468,9 +8468,7 @@ components:
             for the field it sits on, so it renders as "[object Object]" or an
             inline error at query time, or inert where it sits and silently
             ignored. Materialization
-            findings: a `storage=` declaration rewritten into an extract
-            (`storage-rewritten`) and each key of it translated or dropped
-            (`storage-rewritten-key`), a `#@ persist`
+            findings: a `#@ persist`
             source that was not recognized as materializable, a `#@ persist`
             REFUSED by the compile-time eligibility gate (one entry per
             `BuildPlan.refusedSources` member, carrying that gate's own message),
@@ -17631,9 +17629,8 @@ components:
         table-shaped source: an extract copies an explicit column list, so
         nothing is copied by accident. Running the target answers from its
         stored copy, never live. A `storage=` declaration (`#(materialize)
-        storage=`, `#@ persist storage=`) is retired: at load it is rewritten
-        into a generated extract, which carries `generatedFrom`, and its
-        target is re-rooted on the copy. The query is built for no caller, which is stricter than a stored table's build: one whose copied query part reads a given, or passes through a gated source, through its own sources and their extend/derive chains at any depth, a joined source's gate included, is refused (`extract-caller-dependent`). A gate or a given on the target source itself, or in its extension (outside the copied `-> { … }` part), refuses nothing: it is enforced per caller over the copy, which holds the same rows, so it is as strict as it is live.
+        storage=`, `#@ persist storage=`) is retired: it fails the load
+        (`storage-retired`), naming the `#(extract)` to write in its place. The query is built for no caller, which is stricter than a stored table's build: one whose copied query part reads a given, or passes through a gated source, through its own sources and their extend/derive chains at any depth, a joined source's gate included, is refused (`extract-caller-dependent`). A gate or a given on the target source itself, or in its extension (outside the copied `-> { … }` part), refuses nothing: it is enforced per caller over the copy, which holds the same rows, so it is as strict as it is live.
         The freshness window is the plan entry's own `freshness` window, a
         signal that a refresh is due and never a refusal: optional, resolved
         as a stored table's is (the tag's `freshness.window=`, else the
@@ -17696,34 +17693,6 @@ components:
         modelPath:
           type: string
           description: Version-relative path of the `.malloy` file that declares it.
-        generatedFrom:
-          type: object
-          description: >-
-            Present exactly when the extract was generated at load from a
-            retired `storage=` declaration rather than written as
-            `#(extract)`: the declaration it was generated from. Its extract
-            query exists in no file; the build runs it from Publisher's
-            compiled model. A generated extract that cannot be derived fails
-            the package's load instead of being refused alone, so it is never
-            a `refusedSources` entry.
-          required: [modelPath, annotation]
-          properties:
-            modelPath:
-              type: string
-              description: Version-relative path of the file that declares it.
-            annotation:
-              type: string
-              enum: [materialize, persist]
-              description: The retired declaration, `#(materialize) storage=` or `#@ persist storage=`.
-            queryName:
-              type: string
-              description: The declaration's target, when it is a named query.
-            sourceName:
-              type: string
-              description: The declaration's source, alone or with `viewName`.
-            viewName:
-              type: string
-              description: The declaration's view, when it is a view of `sourceName`.
         exactCompare:
           type: array
           description: >-

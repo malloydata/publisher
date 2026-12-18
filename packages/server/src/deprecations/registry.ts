@@ -20,43 +20,8 @@ import type { Deprecation } from "./types";
 
 const SERVICE = "service" as const;
 
-/** Kyle's 2026-12-17 slips: removal waits on Credible's service. */
-const SLIP_TO_0_28 = {
-   from: "0.27.0",
-   to: "0.28.0",
-   date: "2026-12-17",
-   reason: "waits on service",
-   approvedBy: "Kyle Nesbit",
-} as const;
-
 export const DEPRECATIONS = [
-   // ── Removed in 0.27.0: nothing in Credible reads them ─────────────────────
-
    // ── Gated on Credible's service, slipped to 0.28.0 ─────────────────────────
-   {
-      id: "storage-rewrite",
-      kind: "deprecation",
-      surface: "annotation",
-      oldForm: "`storage=` on `#(materialize)` or `#@ persist`",
-      replacement: "`#(extract) into=…`",
-      stage: "warns",
-      deprecatedIn: "0.19.0",
-      removeIn: "0.28.0",
-      waitsOn: {
-         party: SERVICE,
-         note: "the control plane models `storage=` placement (MaterializedSourceDao.java); customer packages that declare it are republished",
-         slips: [SLIP_TO_0_28],
-      },
-      uses: [
-         {
-            feature: "storage_rewrite",
-            countedAt:
-               "each `storage-rewritten` package warning, per package load accepted for serving",
-            findingCodes: ["storage-rewritten"],
-         },
-      ],
-      docs: "docs/extracts.md",
-   },
    {
       id: "persist-origin",
       kind: "deprecation",
