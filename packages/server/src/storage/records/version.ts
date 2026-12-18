@@ -22,7 +22,12 @@ export interface Version {
    dirName: string;
    /** SHA-256 (hex) over the version's files at publish. */
    contentHash: string;
-   /** The location it was published from, exactly as given; re-fetched from. */
+   /**
+    * The location it was published from, as `redactLocation` records it: a URL's userinfo,
+    * query and fragment are dropped (a GitHub location keeps its ref). Re-fetched from, except an
+    * https `.zip` (signed or not), which is refused, not fetched: a signed one's record holds no
+    * signature, so an operator republishes the version from either form when its folder is missing.
+    */
    sourceLocation: string | null;
    /** The build manifest the version is bound to; null serves live. */
    manifestPath: string | null;
@@ -33,6 +38,13 @@ export interface Version {
     * cleared.
     */
    hostOwned: boolean;
+   /**
+    * Who controls the version, as stored in `versions.owner`: `standalone`
+    * or `host:<id>` (a v0 bind or instructed run adopts as `host:legacy`).
+    * Null on a row the release before inserted after a rollback, which is
+    * read from {@link hostOwned}; absent where a row was not read.
+    */
+   owner?: string | null;
    /**
     * `hash_mismatch`: the version's folder went missing and its location no
     * longer hashes to what was published, so it is not fetched again until

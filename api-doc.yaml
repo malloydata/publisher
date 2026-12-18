@@ -374,6 +374,15 @@ paths:
         Permanently deletes an environment and all its associated resources including packages,
         connections, and metadata. This operation cannot be undone, so use with caution.
         The environment must exist and be accessible for deletion.
+
+        Since 0.27.0 the delete leaves nothing the environment owns and fails closed. From its
+        start the environment answers 404 to every lookup. Each package is then deleted as
+        `DELETE .../packages/{packageName}` deletes it: its running builds stopped, and the
+        tables its auto-runs built dropped before anything of it is removed (a host's tables
+        are left). If a package cannot be reclaimed (a build still running, a table that
+        cannot be dropped or whose ownership cannot be read), the request answers 503
+        `DELETE_INCOMPLETE`: the packages deleted before it stay deleted, the environment is
+        served again with the rest, and deleting it again finishes the job.
       parameters:
         - name: environmentName
           in: path
@@ -393,11 +402,31 @@ paths:
         "404":
           $ref: "#/components/responses/NotFound"
         "409":
-          $ref: "#/components/responses/SimulationActive"
+          description: >-
+            `SIMULATION_ACTIVE`: the server runs simulated materialization,
+            which makes no materialization write (see SimulationActive).
+            `ENVIRONMENT_FOLDER_SHARED`: the environment's folder is also
+            another registered environment's (their names differ only in
+            letter case, on a case-insensitive file system), or holds it, or
+            lies inside it, so deleting it would delete the other's files. Nothing was removed; remove one
+            from publisher.config.json, or rename one.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
         "500":
           $ref: "#/components/responses/InternalServerError"
         "503":
-          $ref: "#/components/responses/ServiceUnavailable"
+          description: >-
+            `DELETE_INCOMPLETE`: a package of the environment could not be
+            reclaimed (a build still running, or a table it owns could not be
+            dropped or its ownership could not be read). The environment is
+            served again with what is left; delete it again to finish. Any
+            other 503 is the server's own (see ServiceUnavailable).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
 
   /environments/{environmentName}/connections:
     get:
@@ -569,10 +598,22 @@ paths:
                 sessionLimit:
                   type: integer
                   minimum: 1
+                  deprecated: true
                   description: >
-                    The `sessionLimit` of `Connection`: the most sessions this
-                    server opens on the connection's database, lowering
-                    `sessions.perDatabase` there and never raising it.
+                    The `sessionLimit` of `Connection`: retired, accepted and
+                    ignored with a warning; refused in a later release.
+                queryPoolSize:
+                  type: integer
+                  minimum: 1
+                  description: >
+                    The `queryPoolSize` of `Connection`: this connection's
+                    `query` pool, and its catalog connection's.
+                buildPoolSize:
+                  type: integer
+                  minimum: 1
+                  description: >
+                    The `buildPoolSize` of `Connection`: this connection's
+                    `build` pool.
                 buildStatementTimeoutMs:
                   type: integer
                   minimum: 0
@@ -2045,10 +2086,46 @@ paths:
           $ref: "#/components/responses/Conflict"
         "410":
           $ref: "#/components/responses/Gone"
+        "413":
+          description: >-
+            An archive is past a limit the server holds it to, which is fixed
+            and is not a setting, and answers with no `reason`: an `https://`
+            `.zip` download passed 2 GiB, or any archive (an `https://`,
+            `gs://`, `s3://` or local `.zip`) would expand past 8 GiB or hold
+            more than 100,000 entries. The download or extract stops and
+            nothing is installed.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
         "424":
-          $ref: "#/components/responses/PackageManifestError"
+          description: >-
+            Either the package's publisher.json cannot be used as written (see
+            `PackageManifestError`), or the package's location answered no, with
+            `reason` `PACKAGE_FETCH_FAILED`: nothing is there, or the location
+            refused the request or its credential (a 4xx but 408 and 429, a 400
+            for an expired signed URL, a refused redirect or address, an
+            https download's host that does not resolve, a missing local path).
+            Fix the location or
+            re-sign its URL and send again. The message names no upstream
+            status.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
         "500":
           $ref: "#/components/responses/InternalServerError"
+        "502":
+          description: >-
+            The package's location could not be reached (a 408, a 429, a 5xx, a
+            reset, a timeout, a TLS error, a GitHub clone whose host does not
+            resolve), `reason` `PACKAGE_FETCH_FAILED`.
+            Nothing is installed; send the request again shortly. The message
+            names no upstream status.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
         "503":
           $ref: "#/components/responses/ServiceUnavailable"
         "504":
@@ -2199,17 +2276,57 @@ paths:
               schema:
                 $ref: "#/components/schemas/Package"
         "400":
-          $ref: "#/components/responses/BadRequest"
+          description: >-
+            The request is malformed, or a `reload=true` of an unversioned
+            package fetched an archive this server will not extract (`reason`
+            `PACKAGE_ARCHIVE_INVALID`: not a zip, corrupt, or holding a
+            symbolic link), or a tree with no publisher.json (no `reason`).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
         "401":
           $ref: "#/components/responses/Unauthorized"
         "404":
           $ref: "#/components/responses/NotFound"
         "410":
           $ref: "#/components/responses/Gone"
+        "413":
+          description: >-
+            A `reload=true` of an unversioned package fetched its location again
+            and the archive passed a fixed limit: an `https://` `.zip` download
+            over 2 GiB, or any archive that would expand past 8 GiB or hold
+            more than 100,000 entries. No `reason`; the reload changed nothing.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
         "424":
-          $ref: "#/components/responses/PackageManifestError"
+          description: >-
+            Either the package's publisher.json cannot be used as written (see
+            `PackageManifestError`), or a `reload=true` of an unversioned package
+            could not fetch its location again: `reason` `PACKAGE_FETCH_FAILED`
+            when the location answered no (nothing there, or its request or
+            credential was refused).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
         "500":
           $ref: "#/components/responses/InternalServerError"
+        "502":
+          description: >-
+            A `reload=true` of an unversioned package could not reach its
+            location (`reason` `PACKAGE_FETCH_FAILED`; send `Retry-After: 5`
+            seconds later). The package keeps serving what it served before.
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
         "503":
           $ref: "#/components/responses/ServiceUnavailable"
         "504":
@@ -2262,13 +2379,29 @@ paths:
         rename a package, publish it under the new name and delete the old one.
 
         A `manifestLocation` URI that cannot be fetched or bound is refused as on the version
-        route, each with `reason` `MANIFEST_UNAVAILABLE`: 400 when nothing is at it, 422 when what
-        is there is not a build manifest, 503 when it failed on a transient database error (the
+        route, each with `reason` `MANIFEST_UNAVAILABLE`: 400 when nothing is at it or the location
+        refused the read, 422 when what is there is not a build manifest, 503 with `Retry-After: 5`
+        when the location could not be reached or it failed on a transient database error (the
         database had no session to read the tables it binds, say; send it again shortly), and
-        otherwise 500. That holds on a
-        versioned package, and on an unversioned one with nothing of the PATCH applied: its metadata and publisher.json stay as
-        they were, and it serves what it served before, the manifest it had bound or, with none,
-        live (or this server's own store, where the server restores unversioned packages from it).
+        otherwise 500. The binding stays as it was then: the package serves what it served before,
+        the manifest it had bound or, with none, live (or this server's own store, where the
+        server restores unversioned packages from it). A `description` the PATCH sets on a
+        versioned package is written before the bind and stays; on an unversioned one its
+        metadata and publisher.json stay as they were.
+
+        An `https://` manifest (any but an Azure identity URL in its plain form,
+        `https://<account>.blob.core.windows.net/<container>/<blob>`, which is read as the
+        server's own Azure identity) binds to a version only. On a package with no versions a
+        PATCH that names one answers 400, "an https manifestLocation binds only to a published
+        version: publish a version and bind it there, or leave manifestLocation out of this
+        request to change the other fields (a read of the package returns the one its
+        publisher.json names, so a whole-object echo carries it)", before the package is
+        loaded or anything is read or written. On a versioned package, naming the
+        `https://` location `latest` has recorded, with no query, fragment or userinfo,
+        asks for no change: nothing is read, the PATCH's other fields apply, and the binding
+        stays as it is; PUT it to re-read it. A fresh signed link, and any other location (a `gs://`, `s3://`,
+        `file://`, path or Azure identity one included even when it equals the recorded one),
+        is read and refused as above when it cannot be bound.
         A manifest that binds with some of its tables declined (one the warehouse does not hold,
         say) is not a failure: it answers 200, and those sources answer live.
 
@@ -2359,10 +2492,12 @@ paths:
                 $ref: "#/components/schemas/Error"
         "500":
           description: >-
-            The `manifestLocation` could not be fetched or bound (`reason`
-            `MANIFEST_UNAVAILABLE`; nothing of it was applied), a bind whose
-            recompile ran out of time (PUBLISHER_PACKAGE_LOAD_TIMEOUT_MS)
-            included, or another internal error.
+            The `manifestLocation` could not be bound for a reason of this
+            server's (`reason` `MANIFEST_UNAVAILABLE`; nothing of it was
+            applied): a bind whose recompile ran out of time
+            (PUBLISHER_PACKAGE_LOAD_TIMEOUT_MS), an Azure location read with no
+            server identity, or another internal error. A fetch that failed is a
+            400 or a 503, above.
           content:
             application/json:
               schema:
@@ -2379,9 +2514,15 @@ paths:
         notebooks, databases, and metadata. This operation cannot be undone, so use with caution.
         The package must exist and be accessible for deletion.
 
-        On a versioned package this deletes every published version and its files, then, in the
-        background, cleans up each version as deleting it alone does: its own auto-runs still
-        running are stopped and its own `scope: version` tables reclaimed. To take one
+        Since 0.27.0 the delete is synchronous with the warehouse and fails closed. Its running
+        builds are stopped first; then, before anything of the package is removed, the tables
+        its auto-runs built are dropped, of every version and of its unversioned slot, under
+        every `scope`. A table a host built (an orchestrated run's, or one a registered build
+        manifest names) is left. If a build is still running, or a table could not be dropped
+        or its ownership could not be read, the request answers 503 `DELETE_INCOMPLETE` and
+        the package stays, its rows, versions and files untouched; delete it again to finish,
+        and the retry drops only what is still owed. On a versioned package the delete then
+        removes every published version and its files. To take one
         version out of service while keeping the rest, archive it with
         `PATCH .../packages/{packageName}/versions/{versionId}`; to remove one version for good,
         delete it with `DELETE .../packages/{packageName}/versions/{versionId}`.
@@ -2414,7 +2555,16 @@ paths:
         "500":
           $ref: "#/components/responses/InternalServerError"
         "503":
-          $ref: "#/components/responses/ServiceUnavailable"
+          description: >-
+            `DELETE_INCOMPLETE`: a build of the package is still running, or a
+            table it owns could not be dropped or its ownership could not be
+            read. Nothing of the package was removed; delete it again to
+            finish. Any other 503 is the server's own (see
+            ServiceUnavailable).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
 
   /environments/{environmentName}/packages/{packageName}/versions:
     get:
@@ -2852,22 +3002,36 @@ paths:
         they send. `manifestLocation` is the body's only field besides `contractLocation` and `bindingRecord`, so any other field is refused
         with 400 naming it, rather than read as a clear.
 
-        A manifest that cannot be fetched or bound is refused with `reason` `MANIFEST_UNAVAILABLE`
-        and the cause in the message, its status saying whose it is: 400 when nothing is at the
-        location (no such file, or an object store's no such object or bucket); 422 when what is
-        there does not parse, is not a JSON object, or has an `entries` that is not an object; 503
-        when it failed on a transient database error (the database had no session to read the
-        tables it binds, say), which the same request may clear in a moment; and 500 otherwise (the
-        fetch timed out, the network failed, the store refused the server's credentials, or the
-        bind threw). The first two are the caller's input and fail the same way until it changes;
-        the last two are the server's. Whichever it is, nothing of it is applied: the version's `manifestLocation` stays what it was, the version
+        A manifest that cannot be fetched or bound is refused with `reason` `MANIFEST_UNAVAILABLE`,
+        its status saying whose it is: 400 when nothing is at the location or the location refused
+        the read (no such file, an object store's no such object or bucket or a refused credential,
+        an expired signed URL); 422 when what is there does not parse, is not a JSON object, has an
+        `entries` that is not an object, or has an entry whose `physicalTableName` is not a string;
+        503 with `Retry-After: 5` when the location could not be reached (a timeout, a reset, a 408,
+        429 or 5xx answer, a TLS failure) or the bind failed on a transient database error (the
+        database had no session to read the tables it binds, say), which the same request may clear
+        in a moment; and 500 for any other failure of this server (a bind that threw). The message
+        of a fetch failure names its class and never the upstream status or errno. The 400 and 422
+        fail the same way until the location or the file changes: re-sign an expired link and send
+        it again, a bounded number of times. Whichever it is, nothing of it is applied: the version's `manifestLocation` stays what it was, the version
         is not marked host-owned, and it serves what it served before the request, the manifest
         it had bound or, with none, live (or this server's own runs' tables, for a version no
         host has bound). Its status says the same: `manifestBindingStatus`, `boundManifestUri` and
-        `manifestEntryCount` describe that previous binding. One exception: when the failure came
+        `manifestEntryCount` describe that previous binding. A manifest that binds makes the version
+        host-owned, recorded in the store first: when the store cannot record it, the bind is
+        undone in the same way and the request fails, saying the store could not record that a host
+        owns the version (with no `reason`): 503 when the store's error was transient, which a retry
+        may clear, else 500. One exception: when the failure came
         after the version's models moved, the previous manifest is fetched and bound again, and if
         that fails too the version reports `bind_failed`, as any failed rebind does (see
         `manifestBindingStatus`), and the server logs that failed bind.
+        The location is read every time it is sent, including a recorded `https://` one named
+        again: after a restart, which leaves a signed link's bare URL unreadable, such a request
+        is refused as any read the host refuses is, and a fresh signed link reads and binds
+        (docs/packages.md, "A signed link after a restart"). This holds whichever path loads
+        the version: a request that also names a `contractLocation` or a binding record reads
+        it too, so a version bound from a signed link takes a fresh link to change only its
+        contract. A failed read puts the contract location back.
         Releases before this one answered 200 here and reported the failure only as
         `manifestBindingStatus` `bind_failed`. A publish that names a `manifestLocation` still
         loads the version and reports a failed bind that way.
@@ -2939,8 +3103,9 @@ paths:
         "500":
           description: >-
             The manifest could not be fetched or bound (`reason`
-            `MANIFEST_UNAVAILABLE`; nothing of it was applied), or another
-            internal error.
+            `MANIFEST_UNAVAILABLE`; nothing of it was applied), the store could
+            not record that a host now owns the version (the bind is undone),
+            or another internal error.
           content:
             application/json:
               schema:
@@ -4710,8 +4875,12 @@ paths:
         saying why, and a `Retry-After`, as every other route does. Retry after the
         `Retry-After`: the configuration was not tested, so whether it works is unknown until a
         retry completes. Its message still says the
-        connection "has no free database session". A test does not wait behind catalog reads the
-        metadata lane's limits hold: it has its own allowance, one test at a time per database, under the database's cap.
+        connection "has no free database session". A test runs outside every pool, so it never
+        waits behind the connection's queries, builds or catalog reads. It is held by a login
+        token bucket, the breaker's cool-down and `sessions.total`. This route names no
+        environment, so a test is never matched to a saved connection: each gets a throwaway
+        catalog connection with a full bucket of its own, and only `sessions.total` bounds how many
+        run at once. On its refusal `pool.cap` is that login burst, not a pool's size.
       requestBody:
         required: true
         content:
@@ -5436,12 +5605,17 @@ components:
           * PACKAGE_NAME_CASE_CONFLICT: a publish named a package whose name
             differs only in letter case from one the environment holds. Publish
             under that spelling, or choose a name that differs in more than case.
+          * ENVIRONMENT_FOLDER_SHARED: an environment delete whose folder is
+            also another registered environment's (names that differ only in
+            case, on a case-insensitive file system), or holds it, or lies
+            inside it. Nothing was removed.
           * PACKAGE_NOT_VERSIONED: a package update named a new `location` for a
             package with no versions, which is not installed in place. Publish the
             location as a version instead.
           * PACKAGE_INSTALLED_FROM_LOCATION: the package is fetched again from
-            the location it was installed from on reload, which would discard
-            the change. Make it in the package's source and reload.
+            the location it was installed from on reload (an `https://` `.zip`
+            excepted: its reload is refused), which would discard the change.
+            Make it in the package's source and reload.
           * FILE_EXISTS: a create-only report write found a file at the path.
             Choose another path.
           * VERSION_IS_LATEST: the version is the package's `latest` and cannot
@@ -5593,7 +5767,10 @@ components:
         initialization and draining states; `CONNECTION_POOL_EXHAUSTED` (with
         `Retry-After: 5`) for one connection's full session pool;
         `DATABASE_BUSY` (with `Retry-After: 5`) for a database too busy for a
-        package load's schema read; the others name their own.
+        package load's schema read; `DELETE_INCOMPLETE` (no `Retry-After`)
+        for a package or environment delete that could not reclaim what it
+        owns, which left it in place for a retry to finish; the others name
+        their own.
         Clients should retry with backoff, except on a reason whose entry
         under `Error.reason` says a retry fails the same way or may
         (`QUERY_RESOURCES_EXHAUSTED`, `CONNECTION_UNRECOVERABLE`); under sustained pressure, scale
@@ -5840,9 +6017,15 @@ components:
           description: >-
             Where the build manifest to bind is: a gs:// or s3:// URI, an Azure
             Blob Storage URL naming a blob
-            (`https://<account>.blob.core.windows.net/<container>/<path>`, no
-            query), a file:// URL, or an absolute path on this server (a
-            mounted volume).
+            (`https://<account>.blob.core.windows.net/<container>/<path>`,
+            read as the server's Azure identity in that plain form; with a SAS
+            query it is a signed link, as any other https:// URL), another
+            https:// URL (a signed one is answered and recorded
+            without its userinfo, query and fragment, and is read once, by the
+            request that binds it; a restart, an archive, an eviction from the
+            in-memory cap or a first signed bind that failed transiently leaves
+            no copy, so bind it again), a file:// URL, or an absolute path on
+            this server (a mounted volume).
             Once one binds, the version is the host's from then on, as it is
             once a host's instructed run of it has run, even one whose
             commit failed. Null, or
@@ -5920,9 +6103,12 @@ components:
 
     DatabaseSessions:
       type: object
+      deprecated: true
       description: >-
-        One database's sessions under the session broker
-        (`GET /api/v0/status` `databases`).
+        One connection's sessions under the session broker
+        (`GET /api/v0/status` `databases`), its catalog connection's counted
+        in. Kept for the deprecation window as a per-connection list; read
+        `connections[].sessions` instead, which reports each pool.
       required:
         [connections, open, inUse, waiting, cap, capEffective, breaker]
       properties:
@@ -5941,14 +6127,9 @@ components:
               connection:
                 type: string
           description: >-
-            Every environment and connection that reaches this physical
-            database now (host, port and database name; behind an SSH
-            tunnel, the far end), each configured connection listed from
-            when its environment loads, before its first statement. The cap is per database, shared by all of
-            them, so two environments' connections of one name to different
-            databases are two entries, and two connections to one database
-            are one entry listing both. The metrics' `connection` label is
-            the first connection that reached the database.
+            The one connection this entry is, listed from when its
+            environment loads, before its first statement. Nothing is shared
+            per database: two connections to one database are two entries.
         open:
           type: integer
           description: >-
@@ -5965,33 +6146,31 @@ components:
         cap:
           type: integer
           description: >-
-            The database's session cap: `sessions.perDatabase`, or the lowest
-            `sessionLimit` among its connections.
+            The connection's pool sizes summed: its `query` and `build` pools
+            and its catalog connection's `query` pool.
         capEffective:
           type: integer
           description: >-
-            The cap in force now: `cap`, or the server's `sessions.total` where
-            that is lower, or lower still while the refusal breaker is open.
-            The lanes are read at this cap.
+            The same sum in force now: lower while a refusal breaker is open.
         breaker:
           type: string
           enum: [closed, open]
           description: >-
-            `open` after the database refused a login for lack of connections,
-            until logins that succeed have raised the cap back to `cap`.
+            `open` after the database refused a login of this connection, or of
+            its catalog connection, for lack of connections, until logins that
+            succeed have raised its pools back to their sizes.
         findings:
           type: array
           description: >-
-            `sessions-cap-too-small`, once per connection whose long-lived
-            DuckDB attach (an attached Postgres database) found no room on this
-            database: such an attach holds one query session, from those above
-            the query floor only, so direct queries keep their floor, and an
-            attach past that room is refused at load. The message names the
-            cap that would hold every attach. Each package of the refused
-            connection's environment carries it too, from the refusal itself
-            (never a forecast, and never another environment's connection of
-            the same name), until the cap has room for it or the connection is
-            removed. Absent when there is none.
+            `sessions-cap-too-small`: a federated build this connection's
+            `build` pool was too small for (it holds two sessions, its DuckDB
+            attach and its own statement; the message names `buildPoolSize`),
+            or, under a DuckDB connection, a long-lived attach (an attached
+            Postgres database) that `sessions.total` had no room for. Each
+            package of the refused connection's environment carries it too,
+            from the refusal itself (never a forecast, and never another
+            environment's connection of the same name), until the pool has
+            room or the connection is removed. Absent when there is none.
           items:
             type: object
             required: [code, connection, cap, message]
@@ -6003,6 +6182,92 @@ components:
                 description: >-
                   The refused connection's environment. Absent for a
                   connection no environment owns.
+              connection:
+                type: string
+              cap:
+                type: integer
+              message:
+                type: string
+    PoolSessions:
+      type: object
+      description: >-
+        One pool of a connection under the session broker: its `query` pool,
+        its `build` pool, or its catalog connection's `query` pool.
+      required: [open, inUse, waiting, size, sizeEffective]
+      properties:
+        open:
+          type: integer
+          description: >-
+            Sessions open. A connection's sessions are one group lent from
+            either of its pools, so every open session, reserved ones
+            included, is reported under `query`; `build`'s is 0.
+        inUse:
+          type: integer
+          description: >-
+            Slots taken now: statements lent a session or logging in for one,
+            DuckDB attaches' reservations, and the slot a build's attach holds
+            for its own statement.
+        waiting:
+          type: integer
+          description: Statements waiting in this pool's queue now.
+        size:
+          type: integer
+          description: >-
+            The pool's size: the connection's `queryPoolSize` or
+            `buildPoolSize`, else `sessions.queryPoolSize` or
+            `sessions.buildPoolSize`.
+        sizeEffective:
+          type: integer
+          description: >-
+            Its size in force: lower while the connection's refusal breaker
+            is open, which lowers both pools in proportion.
+    ConnectionSessions:
+      type: object
+      description: >-
+        One connection's sessions under the session broker
+        (`GET /api/v0/status` `connections[].sessions`).
+      required: [query, build, breaker]
+      properties:
+        query:
+          $ref: "#/components/schemas/PoolSessions"
+        build:
+          $ref: "#/components/schemas/PoolSessions"
+        breaker:
+          type: string
+          enum: [closed, open]
+          description: >-
+            `open` after the database refused this connection a login for lack
+            of connections, until logins that succeed have raised its pools
+            back to their sizes. Another connection to the same database is
+            never lowered by it.
+        catalog:
+          type: object
+          description: >-
+            Its catalog connection, which carries its schema, catalog and
+            collation reads and its connection tests on the same login: its
+            `query` pool and its own breaker. Absent for a connection that has
+            none (a DuckDB connection's attaches, a declared connection before
+            its first statement).
+          required: [query, breaker]
+          properties:
+            query:
+              $ref: "#/components/schemas/PoolSessions"
+            breaker:
+              type: string
+              enum: [closed, open]
+        findings:
+          type: array
+          description: >-
+            `sessions-cap-too-small`, as in `DatabaseSessions.findings`.
+            Absent when there is none.
+          items:
+            type: object
+            required: [code, connection, cap, message]
+            properties:
+              code:
+                type: string
+              environment:
+                type: string
               connection:
                 type: string
               cap:
@@ -6338,17 +6603,38 @@ components:
         databases:
           type: array
           readOnly: true
+          deprecated: true
           description: >-
-            The databases this server holds sessions on through its session
-            broker (Postgres today), one entry per database: host, port and
-            database name, the far end of an SSH tunnel, shared by every
-            connection in any environment that names it. Each entry reports its
-            sessions open, in use and waiting, its session cap and the cap in
-            force now, and whether the refusal breaker is open. Named by its
-            connections, never by host or credentials. Absent when the server
-            holds no such database.
+            Kept for the deprecation window, now one entry per connection (no
+            longer per database): its sessions open, in use and waiting, its
+            pool sizes summed and in force, and whether a refusal breaker is
+            open. Read `connections` instead. Absent when the server holds
+            none.
           items:
             $ref: "#/components/schemas/DatabaseSessions"
+        connections:
+          type: array
+          readOnly: true
+          description: >-
+            Each connection this server holds sessions for through its session
+            broker (Postgres and SQL Server), one entry per connection, by its
+            environment and name: its `query` and `build` pools, its refusal
+            breaker, and its catalog connection's `query` pool and breaker.
+            Nothing is shared per database. Named by its connection, never by
+            host or credentials. Absent when the server holds none.
+          items:
+            type: object
+            required: [connection, sessions]
+            properties:
+              environment:
+                type: string
+                description: >-
+                  The environment that names the connection. Absent for a
+                  connection no environment owns.
+              connection:
+                type: string
+              sessions:
+                $ref: "#/components/schemas/ConnectionSessions"
         unrecoverable:
           type: array
           readOnly: true
@@ -8223,7 +8509,8 @@ components:
             Package location. A LOCAL path must start with `./`, `../`, `~/`,
             or `/`; a `./` or `../` path resolves against the config file's
             directory, and `~/` against the home directory. Anything else is
-            read as a remote URI (github, s3, gcs, https), so a bare name like
+            read as a remote URI (github, s3, gcs, or an https URL of a
+            `.zip`, which may be a short-lived signed URL), so a bare name like
             `sales` is not local and the package is skipped with
             "Invalid package path" in the server's loadErrors. At boot a local
             package is COPIED into publisher_data/ and the copy is served, so
@@ -8232,12 +8519,18 @@ components:
             and live-reloads them instead. The mount is chosen when the
             environment is first loaded from config, so adding `--watch-env`
             to a later boot needs `--init` to re-mount a package already
-            copied. On an update, a `location` equal to the one the package
-            was installed from is a metadata update and nothing is fetched; a
+            copied. An https location is answered and recorded without its
+            userinfo, query and fragment (a signed URL's query is a
+            credential), so a package installed from a signed URL is not
+            fetched again, and publishing it again takes a new URL. On an
+            update, a `location` equal to the one the package
+            was installed from, compared after that stripping, is a metadata update and nothing is fetched; a
             different one reinstalls the package from it, and an update that
             arrives while an install is in progress waits for it and is decided
             against the copy that install leaves resident. To fetch the same
-            location again, reload the package (`GET …?reload=true`). The
+            location again, reload the package (`GET …?reload=true`), except one
+            installed from an https `.zip` URL, whose reload is refused (publish
+            it again with a fresh URL). The
             location a package was installed from is recorded by the server
             when it installs it and read back from that record; a `location`
             written into a package's own `publisher.json` is not.
@@ -8551,11 +8844,21 @@ components:
           type: ["string", "null"]
           description: |
             Where the externally-computed manifest for this package is: a gs://
-            or s3:// URI, a file:// URL, or an absolute path on this server (a
-            mounted volume). On (re)load the publisher reads it and binds
-            persist references (sourceEntityId -> physicalTableName). Null =
-            serve live. For a package with published versions, a relative path
-            is refused with 400.
+            or s3:// URI, an https:// URL (a signed one is answered and recorded
+            without its userinfo, query and fragment, and is read once by the
+            request that names it. An https:// manifest, an Azure identity URL in
+            its plain form apart, binds to a published version only, named by a
+            request; a package with no versions does not bind one. An unload
+            or a reload binds the copy the server kept, without reading the
+            URL, while it is kept; after a restart the host must bind it again
+            with a fresh link, and reading the bare recorded URL until then is
+            a fallback, not a guarantee: see docs/packages.md, "A signed link
+            after a restart"), a file:// URL, or
+            an absolute path on this server (a mounted volume).
+            On (re)load the publisher reads it and binds persist references
+            (sourceEntityId -> physicalTableName). Null = serve live. A
+            relative path is refused with 400, on a PATCH of an unversioned
+            package as on a version's routes.
         queryMetadata:
           oneOf:
             - $ref: "#/components/schemas/QueryMetadata"
@@ -9180,6 +9483,12 @@ components:
             `simulation-manifest-bound`: a package or version whose
             `manifestLocation` simulated materialization left unbound,
             its manifest never fetched, so it serves live (`warn`).
+            `content-manifest-not-bound`: a package with no versions
+            whose own publisher.json names a guarded `https://`
+            `manifestLocation` (any but an Azure identity URL in its plain
+            form), which it never binds from its content, so it serves live,
+            reporting `bind_failed` after a load (`unbound` where no bind
+            ran) (`warn`); a package added by `POST` with no bind carries it too.
             `rollup-join-one-key-repeated`: a bound rollup whose last
             build found the key of a `join_one` it reads repeated, so a
             query reading that join beside other aggregates is answered
@@ -12557,15 +12866,33 @@ components:
         sessionLimit:
           type: integer
           minimum: 1
+          deprecated: true
           description: >
-            Optional. The most sessions this server opens on this connection's
-            database. It can only lower `sessions.perDatabase` there, never
-            raise it. The cap is per
-            database (host, port and database name; behind an SSH tunnel, the
-            database at the far end), shared by every connection, in any
-            environment, that names it: when several set one, the lowest wins.
-            Applies to Postgres and SQL Server connections; other types ignore it
-            for now.
+            Retired in 0.27.0: accepted and ignored, with a warning at load
+            naming the connection; refused in a later release. Pools are per
+            connection now: size this connection with `queryPoolSize` and
+            `buildPoolSize`. Nothing is translated from it.
+        queryPoolSize:
+          type: integer
+          minimum: 1
+          description: >
+            Optional. The size of this connection's `query` pool: the most of
+            its queries that hold a database session at once in this server,
+            replacing `sessions.queryPoolSize` (4 by default) for this
+            connection. Its catalog connection, which carries its schema,
+            catalog and collation reads and its connection tests on the same
+            login, takes the same size, so catalog reads never wait behind
+            queries or builds. Applies to Postgres and SQL Server connections.
+        buildPoolSize:
+          type: integer
+          minimum: 1
+          description: >
+            Optional. The size of this connection's `build` pool: the most
+            sessions its materialization and extract builds hold at once in
+            this server, replacing `sessions.buildPoolSize` (2 by default) for
+            this connection. A federated build holds two (its DuckDB attach
+            and its own statement), so at 1 one is refused. Applies to
+            Postgres and SQL Server connections.
         buildStatementTimeoutMs:
           type: integer
           minimum: 0
@@ -13618,21 +13945,34 @@ components:
           type: object
           description: >-
             With `reason: CONNECTION_POOL_EXHAUSTED` from the session broker:
-            why no session of the database came free. `connection` and `lane`
-            (`query`, `metadata` or `build`) are what the statement asked for;
-            `cap` is the database's session cap in force; `inUse` and `waiting`
-            the sessions lent and the statements waiting then; `waitedMs` how
-            long it waited; `cause` what it waited on: `queue_full`, `cap`,
-            `breaker` (the cap lowered after a refused login), `lane` (its
-            lane's ceiling, or other lanes' floors), `statements`,
-            `login_rate` or `total` (the server-wide cap). Absent otherwise.
-          required: [connection, lane, cap, inUse, waiting, waitedMs, cause]
+            why no session of the connection's pool came free. `connection` is
+            the connection the statement ran on; `class` the pool it asked
+            (`query` or `build`); `catalogConnection` is true for a catalog
+            read, refused by the connection's catalog connection (its `class`
+            `query`); `lane` is kept beside `class` for the deprecation window
+            (`metadata` for a catalog read). `cap` is that pool's size in
+            force, except on a connection test's refusal, where it is the
+            login burst (`sessions.loginBurst`): a test runs outside every
+            pool; `inUse` and `waiting` its slots taken and the statements
+            waiting in it then; `waitedMs` how long it waited; `cause` what it
+            waited on. Absent otherwise.
+          required:
+            [connection, lane, class, cap, inUse, waiting, waitedMs, cause]
           properties:
             connection:
               type: string
             lane:
               type: string
               enum: [query, metadata, build]
+              deprecated: true
+            class:
+              type: string
+              enum: [query, build]
+            catalogConnection:
+              type: boolean
+              description: >-
+                Present, true, when the refused statement was a catalog read on
+                the connection's catalog connection.
             cap:
               type: integer
             inUse:
@@ -13646,16 +13986,16 @@ components:
               enum:
                 [queue_full, cap, breaker, lane, statements, login_rate, total]
               description: >-
-                Stable and machine-readable. `breaker`: the database refused a
-                login for lack of connections and this server tries none until
-                its cool-down ends (the `Retry-After`); another server of the
-                same fleet meets the same database, so answer it rather than
-                retrying elsewhere. `cap` and `queue_full`: this server's
-                sessions of the database are all in use, or too many
-                statements wait for one. `lane`: the statement's lane is at
-                its ceiling, or the other lanes' floors are held. `statements`:
-                the database's statement cap. `login_rate`: the login token
-                bucket. `total`: this server's sessions across every database.
+                Stable and machine-readable. `breaker`: the database refused
+                this connection a login for lack of connections and this
+                server tries none for it until its cool-down ends (the
+                `Retry-After`); another server of the same fleet meets the same
+                database, so answer it rather than retrying elsewhere. `cap`
+                and `queue_full`: the connection's pool is full, or too many
+                statements wait in it. `login_rate`: the connection's login
+                token bucket. `total`: this server's sessions across every
+                connection (`sessions.total`). `lane` and `statements` are no
+                longer produced and stay listed for the deprecation window.
         heldBy:
           type: object
           description: >-
@@ -13792,6 +14132,17 @@ components:
             package the request names is not served by the environment. A package
             that exists without the version asked for is VERSION_NOT_FOUND.
 
+            A location that cannot be fetched is PACKAGE_FETCH_FAILED (424 when
+            the location answered no or refused the request or its credential,
+            502 when it could not be reached, with `Retry-After: 5`), with
+            PACKAGE_ARCHIVE_INVALID (400) for an archive this server will not
+            extract (not a zip, corrupt, or holding a symbolic link). A tree with
+            no publisher.json is a 400 with no reason on an install with no
+            versions, and PACKAGE_VERSION_MISSING (400) on a versioned publish:
+            branch on the reason returned. The files of a version installed from
+            an `https://` `.zip` are not fetched again to restore them: that is
+            the files-missing 424 (no reason), "publish it again".
+
             CONNECTION_FAILED, on a 502, means the database could not be
             reached (the connection was refused, reset or timed out, or the
             server closed it), so the query never ran. The query and the model
@@ -13859,8 +14210,10 @@ components:
             every session this server may open to one connection's database
             was busy for the whole wait. The message names the connection;
             the server's other connections are unaffected. Retry it later,
-            here or on another server. A package load whose schema read waited
-            out that cap answers it too.
+            here or on another server. A package load or publish whose catalog
+            read waited until the load's deadline answers 504
+            PACKAGE_LOAD_TIMEOUT instead; one refused at once (a full queue,
+            the breaker, `sessions.total`) answers this 503.
 
             QUERY_RESOURCES_EXHAUSTED, on a 503 with no `Retry-After`, means
             the database engine could not finish the query within the memory
@@ -14136,10 +14489,12 @@ components:
             whole PATCH is undone, publisher.json included), and the package
             or version serves what it served before. The message carries the
             cause, and the status says whose it is: 400 nothing is at the
-            location, 422 what is there does not parse or is not a build
+            location or it refused the read (an expired signed URL: sign a
+            fresh one), 422 what is there does not parse or is not a build
             manifest (both the caller's input, so sending it unchanged fails
-            the same way), 503 a transient database error a retry may clear,
-            and 500 any other server-side failure.
+            the same way), 503 with `Retry-After: 5` the location could not be
+            reached or a transient database error occurred (a retry may clear
+            either), and 500 any other server-side failure.
 
             SIMULATION_ACTIVE, on a 409, means the server runs simulated
             materialization (`PUBLISHER_MATERIALIZE_SIMULATE`), an authoring
@@ -14187,7 +14542,8 @@ components:
                 `location` for a package with no versions; new content from a
                 location is published as a version, not installed in place.
               * PACKAGE_INSTALLED_FROM_LOCATION (409): the package is fetched
-                again from a `location` on reload, which would discard a report
+                again from a `location` on reload (an `https://` `.zip`
+                excepted: its reload is refused), which would discard a report
                 write or a package update's change to its settings.
               * FILE_EXISTS (409): a report write with no `expectedHash` (a
                 create) found a file already at the path; another path may be
@@ -14212,6 +14568,15 @@ components:
                 registry is not bound yet, so it cannot publish a version;
                 retry once the environment is added.
               * VERSION_ARCHIVED (410): the version is archived.
+              * ENVIRONMENT_FOLDER_SHARED (409): an environment delete whose
+                folder is also another registered environment's (`Prod` and
+                `prod` on a case-insensitive file system), or holds it, or
+                lies inside it; deleting it would
+                delete the other's files, so nothing was removed.
+              * DELETE_INCOMPLETE (503): a package or environment delete could
+                not reclaim what it owns (a build still running, a table whose
+                drop failed or whose ownership could not be read). Nothing was
+                removed; send the delete again to finish it.
               * SKILL_SETS_UNAVAILABLE (409): the package's skill sets could
                 not be read when it loaded, so its skill sets and workflows
                 are not served until it reloads. Nor are the skills routes
@@ -14262,8 +14627,10 @@ components:
             PACKAGE_INSTALLED_FROM_LOCATION, FILE_EXISTS, VERSION_IS_LATEST,
             VERSION_IS_LAST_ACTIVE, VERSION_BUILDING, VERSION_ID_INVALID,
             VERSION_NOT_LATEST, VERSION_NOT_FOUND, ENVIRONMENT_NOT_FOUND,
-            PACKAGE_NOT_FOUND, INVALID_REQUEST,
+            PACKAGE_NOT_FOUND, PACKAGE_FETCH_FAILED, PACKAGE_ARCHIVE_INVALID,
+            INVALID_REQUEST,
             VERSION_ARCHIVED, VERSION_REGISTRY_UNBOUND,
+            DELETE_INCOMPLETE, ENVIRONMENT_FOLDER_SHARED,
             SKILL_SETS_UNAVAILABLE, WORKFLOW_NOT_SERVED, WORKFLOW_NOT_DECLARED,
             SKILL_SET_NOT_SERVED, SKILL_SET_NOT_DECLARED, SIMULATION_ACTIVE,
             ROLE_NOT_SERVING.
@@ -16950,8 +17317,8 @@ components:
             of the source, or merge on a key that is never null).
             `connection_pool_exhausted` (the session broker had no database
             session for one of the build's statements; `pool` says why, its
-            `cause` one of `queue_full`, `cap`, `breaker`, `lane`,
-            `statements`, `login_rate` or `total`; `retryable`, with
+            `cause` one of `queue_full`, `cap`, `breaker`, `login_rate` or
+            `total`; `retryable`, with
             `retryAfterSeconds` saying when, as the 503's `Retry-After` does).
             An open set; absent for a failure that has none.
         retryAfterSeconds:
@@ -16966,13 +17333,20 @@ components:
             With `code` `connection_pool_exhausted`: the session broker's
             account of the refusal, the same shape as a 503
             `CONNECTION_POOL_EXHAUSTED` body's `pool`. Absent otherwise.
-          required: [connection, lane, cap, inUse, waiting, waitedMs, cause]
+          required:
+            [connection, lane, class, cap, inUse, waiting, waitedMs, cause]
           properties:
             connection:
               type: string
             lane:
               type: string
               enum: [query, metadata, build]
+              deprecated: true
+            class:
+              type: string
+              enum: [query, build]
+            catalogConnection:
+              type: boolean
             cap:
               type: integer
             inUse:
