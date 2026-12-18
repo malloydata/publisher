@@ -47,6 +47,8 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "fs";
 import os from "os";
 import path from "path";
 import { Client } from "pg";
+import { escapeSQL } from "../../../src/service/duckdb_session_setup";
+import { pgConninfoPair } from "../../../src/service/postgres_conninfo";
 import { EXTRACT_ORIGIN_TABLE, type FixtureSet } from "./fixtures";
 
 // ── CLI ───────────────────────────────────────────────────────────────────
@@ -214,6 +216,11 @@ export interface PreflightResult {
    version?: string;
    loaded: string[];
    refused: Record<string, string>;
+   /**
+    * Fixtures not tried because this machine cannot run them, with why: the
+    * storm keeps them, so their check reads "not run" with the reason.
+    */
+   skipped: Record<string, string>;
 }
 
 // ── Server ────────────────────────────────────────────────────────────────
@@ -382,32 +389,55 @@ async function extractCatalog(label: string): Promise<ExtractCatalog> {
    } finally {
       await admin.end();
    }
-   const origin = client(database);
-   await origin.connect();
-   try {
-      await origin.query(
-         `CREATE TABLE ${EXTRACT_ORIGIN_TABLE} AS
-            SELECT i::bigint AS id, 'n' || i AS name FROM generate_series(1, 200) AS t(i)`,
-      );
-   } finally {
-      await origin.end();
-   }
    const dataPath = mkdtempSync(path.join(os.tmpdir(), "mtr-lake-")) + path.sep;
-   // The server attaches an existing DuckLake and never creates one: create
-   // it, and the schema extracts are built in, as a host does.
-   const instance = await DuckDBInstance.create(":memory:");
-   const writer = await instance.connect();
+   const drop = async (): Promise<void> => {
+      rmSync(dataPath, { recursive: true, force: true });
+      const c = client(adminDb);
+      await c.connect();
+      try {
+         await c.query(`DROP DATABASE IF EXISTS ${database} WITH (FORCE)`);
+      } finally {
+         await c.end();
+      }
+   };
    try {
-      await writer.run(
-         "INSTALL ducklake; LOAD ducklake; INSTALL postgres; LOAD postgres;",
-      );
-      await writer.run(
-         `ATTACH 'ducklake:postgres:host=${server.host} port=${server.port} dbname=${database} user=${server.userName} password=${server.password}' AS credible (DATA_PATH '${dataPath}')`,
-      );
-      await writer.run("CREATE SCHEMA IF NOT EXISTS credible.extracts");
-   } finally {
-      writer.closeSync();
-      instance.closeSync();
+      const origin = client(database);
+      await origin.connect();
+      try {
+         await origin.query(
+            `CREATE TABLE ${EXTRACT_ORIGIN_TABLE} AS
+               SELECT i::bigint AS id, 'n' || i AS name FROM generate_series(1, 200) AS t(i)`,
+         );
+      } finally {
+         await origin.end();
+      }
+      // The server attaches an existing DuckLake and never creates one:
+      // create it, and the schema extracts are built in, as a host does.
+      const conninfo = [
+         pgConninfoPair("host", server.host),
+         pgConninfoPair("port", String(server.port)),
+         pgConninfoPair("dbname", database),
+         pgConninfoPair("user", server.userName),
+         pgConninfoPair("password", server.password),
+      ].join(" ");
+      const instance = await DuckDBInstance.create(":memory:");
+      const writer = await instance.connect();
+      try {
+         await writer.run(
+            "INSTALL ducklake; LOAD ducklake; INSTALL postgres; LOAD postgres;",
+         );
+         await writer.run(
+            `ATTACH '${escapeSQL(`ducklake:postgres:${conninfo}`)}' AS credible (DATA_PATH '${escapeSQL(dataPath)}')`,
+         );
+         await writer.run("CREATE SCHEMA IF NOT EXISTS credible.extracts");
+      } finally {
+         writer.closeSync();
+         instance.closeSync();
+      }
+   } catch (error) {
+      // Its caller gets no handle to drop it with until it is made.
+      await drop().catch(() => undefined);
+      throw error;
    }
    const postgresConnection = { ...server, databaseName: database };
    const catalog = { postgresConnection };
@@ -439,16 +469,7 @@ async function extractCatalog(label: string): Promise<ExtractCatalog> {
             },
          ],
       }),
-      drop: async () => {
-         rmSync(dataPath, { recursive: true, force: true });
-         const c = client(adminDb);
-         await c.connect();
-         try {
-            await c.query(`DROP DATABASE IF EXISTS ${database} WITH (FORCE)`);
-         } finally {
-            await c.end();
-         }
-      },
+      drop,
    };
 }
 
@@ -583,6 +604,7 @@ async function preflight(o: StormOptions, set: FixtureSet): Promise<void> {
       version: await serverVersion(s),
       loaded: [],
       refused: {},
+      skipped: {},
    };
    let catalog: ExtractCatalog | undefined;
    try {
@@ -596,7 +618,7 @@ async function preflight(o: StormOptions, set: FixtureSet): Promise<void> {
          if (f.kind === "extracts") {
             const why = extractUnavailable();
             if (why) {
-               result.refused[f.name] = why;
+               result.skipped[f.name] = why;
                continue;
             }
             catalog ??= await extractCatalog(`${o.label}`);
@@ -629,6 +651,9 @@ async function preflight(o: StormOptions, set: FixtureSet): Promise<void> {
       `[${o.label}] preflight ${result.version}: loads ${result.loaded.join(", ")}` +
          (Object.keys(result.refused).length
             ? `; refuses ${Object.keys(result.refused).join(", ")}`
+            : "") +
+         (Object.keys(result.skipped).length
+            ? `; cannot run ${Object.keys(result.skipped).join(", ")} here`
             : ""),
    );
 }
@@ -1051,6 +1076,7 @@ async function storm(o: StormOptions, set: FixtureSet): Promise<void> {
          quietMs.push(await waitQuiet(s));
          const opened = await readProbe(s, true);
          let ok = made.status >= 200 && made.status < 300;
+         let loads = 0;
          for (let i = 0; ok && i < EXTRACT_LOADS; i++) {
             if (i > 0) await call("DELETE", `${url}/versions/${v.version}`);
             const a = await call(
@@ -1059,20 +1085,20 @@ async function storm(o: StormOptions, set: FixtureSet): Promise<void> {
                { name: extracting.name, location: v.dir },
             );
             ok &&= a.status >= 200 && a.status < 300;
+            if (ok) loads++;
          }
          const loaded = await settle(s);
+         // Per load of the ones that completed; none completed reads 0.
+         const perLoad = (n: number) => (loads > 0 ? Math.round(n / loads) : 0);
          extractLoad = {
             ...extractLoad,
             ok,
-            loads: EXTRACT_LOADS,
-            blockedMsOver50PerLoad: Math.round(
-               loaded.blockedMsOver50 / EXTRACT_LOADS,
+            loads,
+            blockedMsOver50PerLoad: perLoad(loaded.blockedMsOver50),
+            mainThreadCpuMsPerLoad: perLoad(
+               loaded.mainThreadCpuMs - opened.mainThreadCpuMs,
             ),
-            mainThreadCpuMsPerLoad: Math.round(
-               (loaded.mainThreadCpuMs - opened.mainThreadCpuMs) /
-                  EXTRACT_LOADS,
-            ),
-            compilesPerLoad: Math.round(loaded.compiles / EXTRACT_LOADS),
+            compilesPerLoad: perLoad(loaded.compiles),
             maxBlockMs: loaded.maxBlockMs,
          };
       }
