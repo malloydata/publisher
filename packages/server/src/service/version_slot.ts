@@ -185,11 +185,15 @@ export interface VersionSlotInputs<C extends object = object> {
       /** A query's warehouse rejection started it. */
       byQuery?: boolean;
    };
-   /** The timed re-check of a copy holding a refusal a missing table made. */
+   /**
+    * The timed re-check of a copy holding a refusal a missing table made,
+    * or, with `sweep`, the opt-in sweep's re-check of a copy holding none.
+    */
    refusedRecheck?: {
       copy: WeakRef<C>;
       attempt: number;
       timer: ReturnType<typeof setTimeout>;
+      sweep?: boolean;
    };
 }
 

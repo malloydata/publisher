@@ -459,6 +459,34 @@ export const CONTRACT: Record<string, Case[]> = {
          expect: fails("PUBLISHER_CONTRACT_LARGE_COLUMNS"),
       },
    ],
+   "inputs.recheckSweepSeconds": [
+      { name: "unset is 0, off", expect: value(0) },
+      {
+         name: "PUBLISHER_INPUTS_RECHECK_SWEEP_SECONDS",
+         env: { PUBLISHER_INPUTS_RECHECK_SWEEP_SECONDS: "900" },
+         expect: value(900),
+      },
+      {
+         name: "--inputs-recheck-sweep-seconds",
+         argv: ["--inputs-recheck-sweep-seconds", "600"],
+         expect: value(600),
+      },
+      {
+         name: "the file key",
+         file: { inputs: { recheckSweepSeconds: 300 } },
+         expect: value(300),
+      },
+      {
+         name: "a negative value is refused",
+         env: { PUBLISHER_INPUTS_RECHECK_SWEEP_SECONDS: "-1" },
+         expect: fails("PUBLISHER_INPUTS_RECHECK_SWEEP_SECONDS"),
+      },
+      {
+         name: "not a number",
+         env: { PUBLISHER_INPUTS_RECHECK_SWEEP_SECONDS: "hourly" },
+         expect: fails("PUBLISHER_INPUTS_RECHECK_SWEEP_SECONDS"),
+      },
+   ],
    frameAncestors: [
       { name: "unset", expect: value("'self'") },
       {

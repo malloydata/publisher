@@ -74,6 +74,15 @@ export const server = [
       notes: "A published version compiles against its stored input contract and holds each table it reads to it on every load (docs/inputs.md). On, an input whose check fails is bound to the refusal provider: the sources that read it, and everything that depends on them, answer 409 `SOURCE_REFUSED`, and the rest of the version serves; the source answers again, with no reload, once the check passes. Off is observe mode: every load compiles against the live tables, as before contracts, and the check only reports (`/status` `inputFindings`). It is the switch that turns drift refusal off if it misbehaves.",
    }),
    setting({
+      key: "inputs.recheckSweepSeconds",
+      type: integer({ min: 0 }),
+      default: 0,
+      defaultText: "`0` (off)",
+      description:
+         "Re-check every loaded version's inputs on this interval, in seconds; 0 is off.",
+      notes: "Opt-in: re-check every loaded published version's inputs on Publisher's own timer, every this many seconds, by the same path as a `mode: refused` re-check (docs/inputs.md, §4, \"When it runs\"), so drift no query hit, such as a retyped column, is found and refused, and a version heals once its inputs pass. Each delay is spread by a fifth either way; an environment runs at most two timed re-checks at once, this sweep's and the refused-table timer's together; each re-check takes the version's lock and is admitted by the memory governor like any load. A version not loaded is not re-checked, and its timer stops when it unloads or the server closes. A version holding a refusal a missing table or a dropped or retyped column made keeps the refused-table timer's shorter backoff instead. Each re-check costs a schema read per table the version reads, uncached; on Snowflake a `DESCRIBE` can resume a suspended warehouse. `0`, the default, is off: only versions holding a refusal are re-checked on the timer. Must be a non-negative integer, or startup fails.",
+   }),
+   setting({
       key: "strictPublish",
       type: boolean(),
       default: true,

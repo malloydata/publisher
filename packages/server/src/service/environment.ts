@@ -5143,9 +5143,9 @@ export class Environment {
    public recheckVersion(
       packageName: string,
       versionId: string,
-      trigger: "route" | "query" | "handles" | "timer",
+      trigger: "route" | "query" | "handles" | "timer" | "sweep",
       /**
-       * The copy a timed re-check was scheduled for: if it is no longer the
+       * The copy a timed re-check (`timer` or `sweep`) was scheduled for: if it is no longer the
        * one served once the locks are held, the re-check loads nothing and
        * rejects with {@link StaleRecheckError}.
        */
@@ -5185,7 +5185,7 @@ export class Environment {
    private async recheckVersionOnce(
       packageName: string,
       versionId: string,
-      trigger: "route" | "query" | "handles" | "timer",
+      trigger: "route" | "query" | "handles" | "timer" | "sweep",
       scheduledFor?: Package,
    ): Promise<Package> {
       const versions = this.versionService;
@@ -5460,8 +5460,15 @@ export class Environment {
       this.reconcileRefusedRecheck(pkg.getPackageName(), pkg);
    }
 
-   /** The timed re-checks running now: at most {@link REFUSED_RECHECK_CONCURRENCY}. */
+   /** The timed re-checks running now, the sweep's included: at most {@link REFUSED_RECHECK_CONCURRENCY}. */
    private timedRechecksRunning = 0;
+   /**
+    * The opt-in sweep's interval (`inputs.recheckSweepSeconds`), in ms: every
+    * loaded version holding no refusal the timer follows is re-checked this
+    * often, by the timed re-check's path ({@link scheduleRefusedRecheck}).
+    * 0 is off.
+    */
+   private recheckSweepMs = settings.get("inputs.recheckSweepSeconds") * 1000;
    /** The first re-check's delay, doubled each time one finds the table still refused. */
    private refusedRecheckBaseMs = REFUSED_RECHECK_BASE_MS;
    /** The most a re-check of refused tables waits. */
@@ -5473,7 +5480,9 @@ export class Environment {
     * heals with no host action once the table is back, or while it loaded
     * unchecked because the contract store could not be read. Backed off: each
     * re-check that finds it still refused doubles the wait, up to
-    * {@link REFUSED_RECHECK_MAX_MS}. A copy with no such refusal stops it.
+    * {@link REFUSED_RECHECK_MAX_MS}. A copy with no such refusal stops it,
+    * unless the opt-in sweep is on ({@link recheckSweepMs}): then it is
+    * re-checked every sweep interval, so drift no query hit is found.
     */
    private scheduleRefusedRecheck(
       packageName: string,
@@ -5487,22 +5496,34 @@ export class Environment {
       if (prior) clearTimeout(prior.timer);
       const carried = slot.inputs.refusedCarried;
       slot.inputs.refusedCarried = undefined;
+      const refused = this.needsTimedRecheck(loaded);
+      // The sweep re-checks a copy the refused-table timer does not follow.
+      const sweep = !refused && this.recheckSweepMs > 0;
       if (
          this.closed ||
          this.planRefreshes.isClosed() ||
-         !this.needsTimedRecheck(loaded)
+         (!refused && !sweep)
       ) {
          slot.inputs.refusedRecheck = undefined;
          this.settleSlots(packageName);
          return;
       }
-      const last = prior?.attempt ?? carried;
-      const attempt = last === undefined ? 0 : backOff ? last + 1 : last;
-      const delay = refusedRecheckDelay(
-         attempt,
-         this.refusedRecheckBaseMs,
-         this.refusedRecheckMaxMs,
-      );
+      // A sweep has no backoff; a refusal it finds starts the timer's at 0.
+      const last = prior?.sweep ? undefined : (prior?.attempt ?? carried);
+      const attempt = sweep
+         ? 0
+         : last === undefined
+           ? 0
+           : backOff
+             ? last + 1
+             : last;
+      const delay = sweep
+         ? refusedRecheckDelay(0, this.recheckSweepMs, this.recheckSweepMs)
+         : refusedRecheckDelay(
+              attempt,
+              this.refusedRecheckBaseMs,
+              this.refusedRecheckMaxMs,
+           );
       const copy = new WeakRef(loaded);
       const timer = setTimeout(() => {
          const served = copy.deref();
@@ -5526,12 +5547,15 @@ export class Environment {
          }
          // The copy the re-check loads schedules the next one as it serves;
          // a re-check that failed leaves this copy serving, tried again later.
-         this.stateSlot(packageName, versionId).inputs.refusedCarried = attempt;
+         if (!sweep) {
+            this.stateSlot(packageName, versionId).inputs.refusedCarried =
+               attempt;
+         }
          this.timedRechecksRunning++;
          const running = this.recheckVersion(
             packageName,
             versionId,
-            "timer",
+            sweep ? "sweep" : "timer",
             served,
          );
          void running.then(
@@ -5555,7 +5579,9 @@ export class Environment {
             // re-check reached it: nothing to re-check.
             if (error instanceof StaleRecheckError) return;
             logger.warn(
-               "A timed re-check of a version's refused inputs failed",
+               sweep
+                  ? "A sweep's re-check of a version's inputs failed"
+                  : "A timed re-check of a version's refused inputs failed",
                {
                   packageName,
                   versionId,
@@ -5571,14 +5597,14 @@ export class Environment {
          });
       }, delay);
       timer.unref?.();
-      slot.inputs.refusedRecheck = { copy, attempt, timer };
+      slot.inputs.refusedRecheck = { copy, attempt, timer, sweep };
    }
 
    /**
     * Start, keep or stop `loaded`'s timed re-check as its verdicts stand
     * now, while it is the copy served: one holding a missing table's refusal
     * keeps the timer it has, or gets one; one that holds none has its timer
-    * stopped.
+    * stopped, or, with the sweep on, keeps or gets the sweep's.
     */
    private reconcileRefusedRecheck(packageName: string, loaded: Package): void {
       const versionId = loaded.getVersionId();
@@ -5588,13 +5614,24 @@ export class Environment {
       }
       const entry = this.peekSlot(packageName, versionId)?.inputs
          .refusedRecheck;
-      if (!this.needsTimedRecheck(loaded)) {
-         this.stopRefusedRecheck(packageName, versionId, loaded);
+      const refused = this.needsTimedRecheck(loaded);
+      if (!refused) {
          const slot = this.peekSlot(packageName, versionId);
          if (slot) slot.inputs.refusedCarried = undefined;
+         if (this.recheckSweepMs <= 0) {
+            this.stopRefusedRecheck(packageName, versionId, loaded);
+            return;
+         }
+      }
+      // The timer it has, if it is this copy's and of the kind it needs: a
+      // refusal found or healed in place moves it between the two.
+      if (
+         entry &&
+         entry.copy.deref() === loaded &&
+         (entry.sweep ?? false) === !refused
+      ) {
          return;
       }
-      if (entry && entry.copy.deref() === loaded) return;
       this.scheduleRefusedRecheck(packageName, loaded);
    }
 

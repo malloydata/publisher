@@ -543,9 +543,24 @@ no stored table satisfies. The freshness keys follow the annotation pass
   by both keeps its timer while the server's own finding stands, and a host's heal stops it. A check
   that finishes and passes heals a handle refused by both, clearing the host's refusal too, as any
   finished check does.
+- **On Publisher's own sweep** (opt-in, 0.27.1): with `inputs.recheckSweepSeconds`
+  (`PUBLISHER_INPUTS_RECHECK_SWEEP_SECONDS`, `--inputs-recheck-sweep-seconds`) set above 0, every
+  loaded version is re-checked by the same path as `mode: refused`, every that many seconds, so
+  drift no query hit (a column retyped or dropped under a version nobody queried) is found and
+  refused, and heals on a later pass. Each delay is spread by a fifth either way; an environment runs
+  at most two timed re-checks at once, the sweep's and the timer's above together; each takes the
+  version's lock and is admitted by the memory governor like any load. A version holding a refusal
+  the timer above follows keeps the timer's shorter backoff instead, and returns to the sweep once it
+  heals. The sweep stops for a version when it unloads, and for every version when the server
+  closes; a version not loaded is not swept. **It is off by default**, because each pass costs a
+  schema read of every table the version reads, uncached, per version, on every interval: on
+  Snowflake each is a `DESCRIBE`, which can resume a suspended warehouse and bill for it, so an
+  interval shorter than the warehouse's auto-suspend keeps it running. Behind a host that runs its
+  own sweep, leave it off.
 - **On a periodic sweep,** behind a host: the host runs it over degraded versions, and over every
   version with a gate for `mode: gates`, with caps per connection. Standalone, the timer above
-  covers refused tables; a cron job that calls the re-check sweeps on a cadence of its own (below).
+  covers refused tables, and the opt-in sweep above every loaded version; a cron job that calls the
+  re-check sweeps on a cadence of its own (below).
 - **When new data arrives** ([§6](#6-drift-and-recovery)): the affected handles are checked again.
 - **At query time:** a warehouse rejection that says a table or column is not there ("column does
   not exist"), or, since 0.27.0, a type error a retyped column makes (DuckDB's "No function
