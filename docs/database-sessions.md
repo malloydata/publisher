@@ -412,7 +412,9 @@ Each session gets limits set when it is lent and reset when it comes back (§3):
   a Postgres-compatible engine without it, a platform that cannot detect a closed socket) builds
   without it and is not asked again. Query and catalog lends do not set it;
 - on every lend, `application_name` naming the class and path (`malloy-publisher/query/...`,
-  `malloy-publisher/catalog/collation`, say).
+  `malloy-publisher/catalog/collation`, say). A build's path names its run
+  (`malloy-publisher/build/build/<run id>`, `malloy-publisher/build/extract/<run id>`), so a
+  statement a dead process left running can be found in `pg_stat_activity` by its run.
 
 **Statement timeouts.** A connection's own `statementTimeoutMilliseconds` still applies to every
 pool: when it is lower, it wins. Every one of these, setting or connection field, is capped at

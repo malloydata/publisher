@@ -58,6 +58,25 @@ Everything except `query_id` is a property of the unit of work rather than of th
 
 `PUBLISHER_QUERY_METADATA_ENABLED=off`, the default, attaches nothing at all — including caller-supplied properties. Leave it off for a deployment that wants its statements left exactly as Malloy compiles them, or if you would rather have the result cache than the correlation id.
 
+## The run tag on build statements
+
+Separate from the bag above, and **on whatever `query.metadataEnabled` says**, every statement a
+stored build sends names the run it belongs to, so an operator can find a build statement a
+Publisher process left running when it died (a SIGKILL, a crash, a lost node), and cancel it:
+
+| Backend   | Where                                                             | Find a run's statements                                                                                      |
+| --------- | ----------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
+| BigQuery  | the job label `publisher_run`                                     | `INFORMATION_SCHEMA.JOBS WHERE EXISTS (SELECT 1 FROM UNNEST(labels) l WHERE l.key = 'publisher_run' AND l.value = '<run id>')` |
+| Snowflake | `publisher_run` in the statement's JSON `QUERY_TAG`               | `QUERY_HISTORY WHERE TRY_PARSE_JSON(query_tag):publisher_run = '<run id>'`                                  |
+| Postgres  | the build session's `application_name`, `malloy-publisher/build/build/<run id>` | `pg_stat_activity WHERE application_name LIKE 'malloy-publisher/build/%'`                         |
+
+Its value is the run's id, the `id` of its materialization record, even when a host sent its own
+`runContext.runId` (which `run_id` carries). On the backends that carry the bag as a SQL comment
+the run tag is not added, since it would change the statement's text: only Postgres names the
+run, through its session. With metadata on, `publisher_run` rides beside the rest of the bag; a bag
+already at its 20-property cap is left as it is, and `run_id` names the run there. An extract's
+origin reads are not tagged this way.
+
 ## Declaring your own properties
 
 Most specific wins, property by property:

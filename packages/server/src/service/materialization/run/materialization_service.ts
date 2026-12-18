@@ -523,6 +523,15 @@ export function storedAnswerProblem(
 }
 
 /** The query context every statement of a run carries. */
+/**
+ * A build scope's session path naming its run, `<kind>/<run id>`, so the
+ * `application_name` a Postgres build session carries says which run sent
+ * the statement. `<kind>` alone when the run is not known.
+ */
+export function runScopedPath(kind: string, runId: string | undefined): string {
+   return runId ? `${kind}/${runId}` : kind;
+}
+
 function runQueryContext(run: RunScope): QueryContext {
    const { id, environmentName, packageName, opts } = run;
    return {
@@ -877,11 +886,17 @@ export class MaterializationService {
          // The scope names the run's environment, as an extract's does, so a
          // DuckDB attach made under it reserves from the `build` pool of the
          // connection of that name in that environment.
+         // Its path names the run, so a Postgres session's
+         // `application_name` (`malloy-publisher/build/build/<run>`) finds
+         // a statement a dead process left running.
          buildOneSource: (options) =>
             withSessionScope(
                {
                   lane: "build",
-                  path: "build",
+                  path: runScopedPath(
+                     "build",
+                     options.buildMetadata?.publisherRunId,
+                  ),
                   reservations: new Map(),
                   environment: options.environment.getEnvironmentName(),
                   signal: undefined,
@@ -2212,6 +2227,7 @@ export class MaterializationService {
                   buildMetadata: {
                      packageMaterialization: pkg.getMaterializationConfig(),
                      context: runQueryContext(run),
+                     publisherRunId: run.id,
                   },
                }),
          });
@@ -2469,6 +2485,7 @@ export class MaterializationService {
          buildMetadata: {
             packageMaterialization: target.pkg.getMaterializationConfig(),
             context: runQueryContext(run),
+            publisherRunId: run.id,
          },
       });
       // An extract's reads of its origin go in the `build` lane: each node's
@@ -2482,7 +2499,7 @@ export class MaterializationService {
             withSessionScope(
                {
                   lane: "build",
-                  path: "extract",
+                  path: runScopedPath("extract", run.id),
                   reservations: new Map(),
                   environment: run.environmentName,
                   signal: undefined,
@@ -2590,6 +2607,7 @@ export class MaterializationService {
             // package-level layer.
             packageMaterialization: pkg.getMaterializationConfig(),
             context: runQueryContext(run),
+            publisherRunId: run.id,
          },
          incremental,
          priorRefusals: Object.values(derivedRefused),
