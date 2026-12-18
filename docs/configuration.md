@@ -86,8 +86,11 @@ with a warning in the log. From 0.27.0 the version also records the branch it wa
 `gitRef`), and the package reports a `location-ref-not-found` warning on every load, so its owner sees
 that it is served from somewhere other than the ref they named. A version published before 0.27.0
 has no `gitRef` and never reports the warning, and publishing the same content again does not add
-one: publish a new version to have it checked. Only local directories are eligible
-for `--watch-env`.
+one: publish a new version to have it checked. A ref is written only in the path, as
+`<owner>/<repo>/tree/<ref>`: a GitHub location with a query (`https://github.com/<owner>/<repo>?ref=v1`)
+is refused, naming the location without it, because a git ref cannot contain `?`. Only that package
+fails to load, under `loadErrors` in `/status`; the environment's other packages load. A `#` is part of
+the ref. Only local directories are eligible for `--watch-env`.
 
 A `location` in Azure Blob Storage is written
 `https://<account>.blob.core.windows.net/<container>/<path>`, where `<path>` names one `.zip`
@@ -98,9 +101,12 @@ other blob is refused with 400. `<path>` is URL text, as the Azure portal and a 
 its own Azure identity, through the Azure SDK's
 `DefaultAzureCredential`: workload identity on AKS, a managed identity, a service principal in
 `AZURE_TENANT_ID`, `AZURE_CLIENT_ID` and `AZURE_CLIENT_SECRET`, or an `az login` on a developer
-machine. That identity needs **Storage Blob Data Reader** on the container. A location with a query,
-such as a SAS token, is refused: the location is stored and returned as the package's `location`,
-so a token in it would reach every reader.
+machine. That identity needs **Storage Blob Data Reader** on the container. A Blob URL that carries
+a query, a SAS link, is not read as that identity: it is a signed `https://` `.zip`, downloaded with
+the link and recorded without the query (see [packages.md](packages.md#serving-a-package)). A missing
+blob or container answers `424 PACKAGE_FETCH_FAILED`, as does a refusal (a 403, say), and an Azure
+answer the server cannot use (a 408, 429 or 5xx, a request that could not be sent) answers `502`.
+A host written with `:443` or a trailing dot is read as the plain host.
 
 To add a BigQuery-backed sample (`bigquery-hackernews`) alongside the bundled examples, copy
 [`packages/server/publisher.config.example.bigquery.json`](../packages/server/publisher.config.example.bigquery.json)

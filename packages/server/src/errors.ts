@@ -108,6 +108,16 @@ export type ErrorReason =
    // 404: no table holds the name a table route was given (a resource that is
    // absent, not a server that does not host it).
    | "TABLE_NOT_FOUND"
+   // 424 or 502: a package location (an https, gs:// or s3:// one) could not
+   // be fetched. 424: it answered no (nothing is there, or the request or its
+   // credential was refused), which a retry does not change until the
+   // location or its credential does; the caller re-signs or fixes it. 502:
+   // it could not be reached (a 408, 429 or 5xx, a reset, a timeout, a TLS
+   // error), which a retry may clear. The message says which.
+   | "PACKAGE_FETCH_FAILED"
+   // 400: an archive this server will not extract (not a zip, corrupt, or
+   // holding a symbolic link). Never retried.
+   | "PACKAGE_ARCHIVE_INVALID"
    // 404: the environment, or the package, the request names is not served.
    | "ENVIRONMENT_NOT_FOUND"
    | "PACKAGE_NOT_FOUND"
@@ -348,8 +358,9 @@ export type PackageVersionErrorReason =
    | "VERSION_BUILDING"
    | "VERSION_NOT_LATEST"
    | "VERSION_ARCHIVED"
-   // 400: the manifest bind's request is malformed (a body or a location no
-   // manifest can be at); resending it unchanged fails the same way.
+   // 400: a malformed request: a package location that is no valid URL,
+   // or a manifest bind's body or location no manifest can be at;
+   // resending it unchanged fails the same way.
    | "INVALID_REQUEST"
    // A publish whose package name differs only in letter case from a
    // package the environment holds (SD-A6): the two would share a folder on
@@ -527,10 +538,9 @@ const POSTGRES_UNDEFINED_TABLE = "42P01";
  * only setup SQL a Postgres session runs is Publisher's own (its statement
  * timeout and lane settings), and a Snowflake session runs none.
  *
- * Not tagged by phase: a session-setup failure carrying one of these codes
- * would answer 400 too. No dialect read here runs author setup SQL, so none
- * can; tag setup errors 502 before extending this to one that does (DuckDB,
- * SQL Server).
+ * A failure in a session's setup is never read as the statement's, whatever
+ * its code ({@link markSessionSetupFailure}, #2664): it stays the 502 of the
+ * connection's fault.
  *
  * Read from Postgres's `code` and from Snowflake's `sqlState` (its `code` is
  * its own error number). Left out: 0A000 (feature_not_supported), which a
@@ -549,6 +559,46 @@ const STATEMENT_DATA_SQLSTATES = new Set([
    "21000", // cardinality_violation: a scalar subquery's second row
    "54001", // statement_too_complex
 ]);
+
+/**
+ * Errors a database session's setup raised, before the caller's statement ran
+ * (#2664): Postgres's `connectionSetup` (its time zone, Publisher's own
+ * setupSQL) and lane settings, and a DuckDB connection's baseline and
+ * author-written setupSQL. The setup is the connection's, so whatever SQLSTATE
+ * it carries, {@link statementRejection} leaves it to the 502 that pages.
+ *
+ * SQL Server is not covered: Malloy's connector sends the connection's
+ * setupSQL in the same batch as the statement, so a failure in it cannot be
+ * told from the statement's. Extend statementRejection to SQL Server only
+ * once that setup runs on its own.
+ */
+const SESSION_SETUP = Symbol("publisher.sessionSetupFailure");
+
+/**
+ * Mark `error` as raised by a session's setup, and return it, to rethrow.
+ * The mark is on the error itself, a driver's own instance: a thrown
+ * non-object, or a frozen error, is returned unmarked.
+ */
+export function markSessionSetupFailure<T>(error: T): T {
+   if (
+      typeof error === "object" &&
+      error !== null &&
+      Object.isExtensible(error)
+   ) {
+      Object.defineProperty(error, SESSION_SETUP, { value: true });
+   }
+   return error;
+}
+
+/** Whether `error`, or anything in its cause chain, a session's setup raised. */
+export function isSessionSetupFailure(error: unknown): boolean {
+   for (const current of causeChain(error)) {
+      if ((current as { [SESSION_SETUP]?: unknown })[SESSION_SETUP] === true) {
+         return true;
+      }
+   }
+   return false;
+}
 
 /** snowflake-sdk's error for a statement the warehouse failed: `sqlState` is the SQLSTATE. */
 const SNOWFLAKE_STATEMENT_FAILED = "OperationFailedError";
@@ -570,7 +620,9 @@ const POSTGRES_RELATION_MISSING = /^relation ".*" does not exist$/;
  *
  * Code and message come from the same error in the `cause` chain, since a
  * wrapper's text was never vetted. FATAL/PANIC is skipped: it ends the
- * session and is never raised by the caller's SELECT.
+ * session and is never raised by the caller's SELECT. So is an error the
+ * session's setup raised ({@link markSessionSetupFailure}): the setup is the
+ * connection's.
  *
  * Postgres by SQLSTATE; Snowflake by its `sqlState`, for the codes in
  * {@link STATEMENT_DATA_SQLSTATES} only (its 42S02 also means "not
@@ -586,6 +638,7 @@ const POSTGRES_RELATION_MISSING = /^relation ".*" does not exist$/;
 export function statementRejection(
    error: unknown,
 ): InvalidArgumentError | TableNotFoundError | undefined {
+   if (isSessionSetupFailure(error)) return undefined;
    for (const current of causeChain(error)) {
       const { code, severity } = current as Error & {
          code?: unknown;
@@ -1461,6 +1514,58 @@ export class PackageNotFoundError extends Error {
 
    constructor(message: string, options?: ErrorOptions) {
       super(message, options);
+   }
+}
+
+/**
+ * A package location (an https, gs:// or s3:// one) that could not be
+ * fetched. 424 `PACKAGE_FETCH_FAILED` when it `refused` (nothing is there, or
+ * the request or its credential was refused), 502 when it was `unreachable`
+ * (a retry may clear it). The message names the class and never the upstream
+ * status or errno, which a caller could use to probe what the host answers;
+ * the cause carries them to the log.
+ */
+export class PackageFetchFailedError extends Error {
+   get kind(): "package_fetch_failed" {
+      return "package_fetch_failed";
+   }
+
+   constructor(
+      message: string,
+      readonly failure: "refused" | "unreachable",
+      options?: ErrorOptions,
+   ) {
+      super(message, options);
+      this.name = "PackageFetchFailedError";
+   }
+}
+
+/**
+ * The words a location failure answers with, by class, for a message that
+ * names no upstream status or errno.
+ */
+export function fetchFailureWords(
+   failure: "refused" | "unreachable",
+   /** The error behind it: this server's own refusals are worded as its own. */
+   cause?: unknown,
+): string {
+   const code = (cause as { code?: unknown } | null | undefined)?.code;
+   if (code === "ERR_ADDRESS_FORBIDDEN" || code === "REDIRECT") {
+      return "this server will not fetch it: the address or the redirect is one it refuses, so a fresh signature changes nothing";
+   }
+   return failure === "refused"
+      ? "the location did not serve it: nothing is there, or the request or its credential was refused"
+      : "the location could not be reached, so it may serve it on a retry";
+}
+
+/**
+ * An archive this server will not extract: not a zip, corrupt, or holding a
+ * symbolic link. 400 `PACKAGE_ARCHIVE_INVALID`; the same archive fails the
+ * same way, so it is never retried.
+ */
+export class PackageArchiveInvalidError extends BadRequestError {
+   override get kind(): "package_archive_invalid" {
+      return "package_archive_invalid";
    }
 }
 
@@ -3271,9 +3376,11 @@ export class WriteRolledBackError extends Error {
  * A build manifest set on a version (`PUT …/versions/{version}/manifest`) or
  * a package (`PATCH …/packages/{package}`) that could not be fetched or
  * bound. The caller's own input when `problem` says so: nothing at the
- * location (400), or what is there does not parse or is not a manifest
- * (422). Otherwise the server's (a fetch that timed out or was refused, or a
- * bind that threw on a manifest that read): 500. Every one answers `reason`
+ * location, or a fetch the location refused (400), or what is there does not
+ * parse or is not a manifest (422). A fetch that could not reach the location
+ * is 503 with a `Retry-After`, as a transient database error is. Both are
+ * told apart by the classifier a package location's fetch uses. Otherwise the
+ * server's (a bind that threw on a manifest that read): 500. Every one answers `reason`
  * `MANIFEST_UNAVAILABLE`. Nothing of it is applied:
  * the `manifestLocation` stays what it was (a PATCH is undone whole), and
  * the package serves what it served before, the manifest it had bound or,
@@ -3297,8 +3404,20 @@ export class ManifestBindFailedError extends Error {
        * 503, since the same manifest may bind in a moment.
        */
       readonly transient: boolean = false,
+      /**
+       * The fetch failed (nothing was applied): 400 when the location
+       * `refused` the read, 503 when it was `unreachable`. The message says
+       * which and never the upstream status or errno.
+       */
+      readonly fetchFailure?: "refused" | "unreachable",
    ) {
-      const detail = cause instanceof Error ? cause.message : String(cause);
+      const failure =
+         fetchFailure ?? (problem === "not_found" ? "refused" : undefined);
+      const detail = failure
+         ? fetchFailureWords(failure, cause)
+         : cause instanceof Error
+           ? cause.message
+           : String(cause);
       super(
          `The build manifest ${manifestLocation} could not be bound ` +
             `(${detail}), so it was not applied: the package serves what ` +
@@ -3802,6 +3921,16 @@ export class PayloadTooLargeError extends Error {
 }
 
 /**
+ * A package archive past a limit no setting changes (2 GiB to download, 8 GiB
+ * or 100,000 entries to extract): still 413, but it is not told to raise a cap.
+ */
+export class ArchiveTooLargeError extends PayloadTooLargeError {
+   override get kind(): "archive_too_large" {
+      return "archive_too_large";
+   }
+}
+
+/**
  * A response that could not be serialized at all. Still 413, but distinct so
  * callers are not told to raise a cap: no cap makes it serialize.
  */
@@ -3923,6 +4052,7 @@ type CompileRefusedKind =
    | "unparseable_text";
 type BadRequestKind =
    | "bad_request"
+   | "package_archive_invalid"
    | "table_ownership"
    | "build_instructions_invalid"
    | "contract_unreadable"
@@ -3960,7 +4090,10 @@ type ServiceUnavailableKind =
    | "extract_catalog_unreadable"
    | "extract_declarations_unreadable"
    | PackageAdmissionKind;
-type PayloadTooLargeKind = "payload_too_large" | "response_unserializable";
+type PayloadTooLargeKind =
+   | "payload_too_large"
+   | "response_unserializable"
+   | "archive_too_large";
 
 /** Each kind's error type: a class of this module, or a foreign error the mappers recognize. */
 interface ErrorByKind {
@@ -3970,6 +4103,7 @@ interface ErrorByKind {
    build_plan_refreshing: BuildPlanRefreshingError;
    version_registry_unbound: VersionRegistryUnboundError;
    bad_request: BadRequestError;
+   package_archive_invalid: PackageArchiveInvalidError;
    table_ownership: TableOwnershipError;
    build_instructions_invalid: BuildInstructionsInvalidError;
    contract_unreadable: ContractLocationUnreadableError;
@@ -4050,6 +4184,7 @@ interface ErrorByKind {
    installed_from_location: InstalledFromLocationError;
    write_rolled_back: WriteRolledBackError;
    manifest_bind_failed: ManifestBindFailedError;
+   package_fetch_failed: PackageFetchFailedError;
    write_rollback_failed: WriteRollbackFailedError;
    connection_save: ConnectionSaveError;
    write_verify: WriteVerifyError;
@@ -4066,6 +4201,7 @@ interface ErrorByKind {
    dry_run_capacity: DryRunCapacityError;
    payload_too_large: PayloadTooLargeError;
    response_unserializable: ResponseUnserializableError;
+   archive_too_large: ArchiveTooLargeError;
    query_timeout: QueryTimeoutError;
    query_cancelled: QueryCancelledError;
    package_load_timeout: PackageLoadTimeoutError;
@@ -4107,6 +4243,7 @@ const ERROR_CLASSES: {
    build_plan_refreshing: BuildPlanRefreshingError,
    version_registry_unbound: VersionRegistryUnboundError,
    bad_request: BadRequestError,
+   package_archive_invalid: PackageArchiveInvalidError,
    table_ownership: TableOwnershipError,
    build_instructions_invalid: BuildInstructionsInvalidError,
    contract_unreadable: ContractLocationUnreadableError,
@@ -4187,6 +4324,7 @@ const ERROR_CLASSES: {
    installed_from_location: InstalledFromLocationError,
    write_rolled_back: WriteRolledBackError,
    manifest_bind_failed: ManifestBindFailedError,
+   package_fetch_failed: PackageFetchFailedError,
    write_rollback_failed: WriteRollbackFailedError,
    connection_save: ConnectionSaveError,
    write_verify: WriteVerifyError,
@@ -4203,6 +4341,7 @@ const ERROR_CLASSES: {
    dry_run_capacity: DryRunCapacityError,
    payload_too_large: PayloadTooLargeError,
    response_unserializable: ResponseUnserializableError,
+   archive_too_large: ArchiveTooLargeError,
    query_timeout: QueryTimeoutError,
    query_cancelled: QueryCancelledError,
    package_load_timeout: PackageLoadTimeoutError,
@@ -4452,6 +4591,33 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
       mcpSetup: "package",
    },
    bad_request: BAD_REQUEST,
+   package_archive_invalid: {
+      status: 400,
+      reason: "PACKAGE_ARCHIVE_INVALID",
+      // Raised by a route that names a location, never while a model is set up.
+      mcpSetup: "resource",
+      mcp: {
+         advice: "fixed",
+         suggestions: [
+            "This is not transient: the archive at the location is not a zip this server will extract (it is not a zip, is corrupt, or holds a symbolic link). Publish a valid archive.",
+         ],
+      },
+   },
+   package_fetch_failed: {
+      status: (error) => (error.failure === "refused" ? 424 : 502),
+      reason: "PACKAGE_FETCH_FAILED",
+      // As a manifest's unreachable 503 says: a retry may clear it.
+      headers: (error) =>
+         error.failure === "unreachable" ? { "Retry-After": "5" } : undefined,
+      // Raised by a route that names a location, never while a model is set up.
+      mcpSetup: "resource",
+      mcp: {
+         advice: "fixed",
+         suggestions: [
+            "The package's location could not be fetched. When the message says the location did not serve it, fix the location or its credential (a signed URL may have expired) and send again; when it says the location could not be reached, send it again shortly.",
+         ],
+      },
+   },
    extract_declarations_refused: {
       ...BAD_REQUEST,
       extractFindings: (error) => error.findings,
@@ -5176,18 +5342,20 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
    // Logged where the bind failed, with its cause.
    manifest_bind_failed: {
       status: (error) =>
-         error.problem === "not_found"
-            ? 400
-            : error.problem === "invalid"
-              ? 422
-              : error.transient
+         error.problem === "invalid"
+            ? 422
+            : error.problem === "not_found" || error.fetchFailure === "refused"
+              ? 400
+              : error.fetchFailure === "unreachable" || error.transient
                 ? 503
                 : 500,
       reason: "MANIFEST_UNAVAILABLE",
       // A transient failure's 503 says when to send it again: the database
       // retries back off from 2 s, so sooner only meets it still busy.
       headers: (error) =>
-         error.transient ? { "Retry-After": "5" } : undefined,
+         error.transient || error.fetchFailure === "unreachable"
+            ? { "Retry-After": "5" }
+            : undefined,
       // Never raised on an MCP path; internal, so a path in it is redacted.
       mcp: { advice: "internal" },
    },
@@ -5298,6 +5466,16 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
          suggestions: [
             NOT_TRANSIENT_CHANGE_QUERY,
             "Raising the byte cap will not help, because the response cannot be serialized at any cap. Shrink it instead: project fewer columns, add a LIMIT, or filter out the wide values.",
+         ],
+      },
+   },
+   archive_too_large: {
+      ...TOO_LARGE,
+      mcp: {
+         // Not TOO_LARGE's "raise the cap": an archive's limits are fixed.
+         advice: "fixed",
+         suggestions: [
+            "This is not transient, and the limit is fixed: no setting changes it, so send less (the message names the limit).",
          ],
       },
    },

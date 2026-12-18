@@ -5,7 +5,8 @@ import { requestContractLocation } from "../service/inputs/contract_location";
 import { parseBindingRecord } from "../service/inputs/binding_record";
 import { contractForms } from "../service/inputs/contract";
 import {
-   isManifestLocation,
+   type ManifestRequest,
+   versionManifestRequest,
    MANIFEST_LOCATION_FORMS,
 } from "./manifest_location";
 import { components } from "../api";
@@ -167,7 +168,7 @@ export class VersionController {
          environmentName,
          "binding a version's manifest",
       );
-      const location = request.legacyPatch
+      const manifest = request.legacyPatch
          ? legacyPatchLocation(body)
          : putLocation(body, request.json ?? true);
       // Where the version's host keeps its input contract (docs/inputs.md,
@@ -205,9 +206,10 @@ export class VersionController {
             versions.setManifest(
                packageName,
                version,
-               location as string | null,
+               manifest.location as string | null,
                contractLocation,
                bindingRecord,
+               manifest.preread,
             ),
       );
       return environment.describePackage(loaded);
@@ -503,7 +505,7 @@ function assertPackageHeld(
  * `{}` is how they say null. A request not sent as JSON is refused, because
  * its body never reaches here and would otherwise read as `{}`.
  */
-function putLocation(body: unknown, json: boolean): string | null {
+function putLocation(body: unknown, json: boolean): ManifestRequest {
    if (!json) {
       throw new BadRequestError(
          'Send the body as `application/json`: `{"manifestLocation": "…"}` ' +
@@ -533,7 +535,10 @@ function putLocation(body: unknown, json: boolean): string | null {
             "only `manifestLocation`, `contractLocation` and `bindingRecord`.",
       );
    }
-   return checkedLocation(fields.manifestLocation ?? null, "(or absent) ");
+   return versionManifestRequest(fields.manifestLocation ?? null, {
+      absentNote: "(or absent) ",
+      emptyClears: false,
+   });
 }
 
 /**
@@ -542,7 +547,7 @@ function putLocation(body: unknown, json: boolean): string | null {
  * fields (including the `versionId` the legacy middleware adds) are ignored,
  * as before; the field must be present, string or null, as it always had to.
  */
-function legacyPatchLocation(body: unknown): string | null {
+function legacyPatchLocation(body: unknown): ManifestRequest {
    const fields = (
       body && typeof body === "object" && !Array.isArray(body) ? body : {}
    ) as Record<string, unknown>;
@@ -551,15 +556,7 @@ function legacyPatchLocation(body: unknown): string | null {
          `\`manifestLocation\` must be ${MANIFEST_LOCATION_FORMS}, or null to serve live.`,
       );
    }
-   return checkedLocation(fields.manifestLocation, "");
-}
-
-function checkedLocation(location: unknown, absentNote: string): string | null {
-   if (location === null) return null;
-   if (typeof location !== "string" || !isManifestLocation(location)) {
-      throw new BadRequestError(
-         `\`manifestLocation\` must be ${MANIFEST_LOCATION_FORMS}, or null ${absentNote}to serve live.`,
-      );
-   }
-   return location;
+   return versionManifestRequest(fields.manifestLocation, {
+      emptyClears: false,
+   });
 }

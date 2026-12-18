@@ -2057,10 +2057,46 @@ paths:
           $ref: "#/components/responses/Conflict"
         "410":
           $ref: "#/components/responses/Gone"
+        "413":
+          description: >-
+            An archive is past a limit the server holds it to, which is fixed
+            and is not a setting, and answers with no `reason`: an `https://`
+            `.zip` download passed 2 GiB, or any archive (an `https://`,
+            `gs://`, `s3://` or local `.zip`) would expand past 8 GiB or hold
+            more than 100,000 entries. The download or extract stops and
+            nothing is installed.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
         "424":
-          $ref: "#/components/responses/PackageManifestError"
+          description: >-
+            Either the package's publisher.json cannot be used as written (see
+            `PackageManifestError`), or the package's location answered no, with
+            `reason` `PACKAGE_FETCH_FAILED`: nothing is there, or the location
+            refused the request or its credential (a 4xx but 408 and 429, a 400
+            for an expired signed URL, a refused redirect or address, an
+            https download's host that does not resolve, a missing local path).
+            Fix the location or
+            re-sign its URL and send again. The message names no upstream
+            status.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
         "500":
           $ref: "#/components/responses/InternalServerError"
+        "502":
+          description: >-
+            The package's location could not be reached (a 408, a 429, a 5xx, a
+            reset, a timeout, a TLS error, a GitHub clone whose host does not
+            resolve), `reason` `PACKAGE_FETCH_FAILED`.
+            Nothing is installed; send the request again shortly. The message
+            names no upstream status.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
         "503":
           $ref: "#/components/responses/ServiceUnavailable"
         "504":
@@ -2211,17 +2247,57 @@ paths:
               schema:
                 $ref: "#/components/schemas/Package"
         "400":
-          $ref: "#/components/responses/BadRequest"
+          description: >-
+            The request is malformed, or a `reload=true` of an unversioned
+            package fetched an archive this server will not extract (`reason`
+            `PACKAGE_ARCHIVE_INVALID`: not a zip, corrupt, or holding a
+            symbolic link), or a tree with no publisher.json (no `reason`).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
         "401":
           $ref: "#/components/responses/Unauthorized"
         "404":
           $ref: "#/components/responses/NotFound"
         "410":
           $ref: "#/components/responses/Gone"
+        "413":
+          description: >-
+            A `reload=true` of an unversioned package fetched its location again
+            and the archive passed a fixed limit: an `https://` `.zip` download
+            over 2 GiB, or any archive that would expand past 8 GiB or hold
+            more than 100,000 entries. No `reason`; the reload changed nothing.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
         "424":
-          $ref: "#/components/responses/PackageManifestError"
+          description: >-
+            Either the package's publisher.json cannot be used as written (see
+            `PackageManifestError`), or a `reload=true` of an unversioned package
+            could not fetch its location again: `reason` `PACKAGE_FETCH_FAILED`
+            when the location answered no (nothing there, or its request or
+            credential was refused).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
         "500":
           $ref: "#/components/responses/InternalServerError"
+        "502":
+          description: >-
+            A `reload=true` of an unversioned package could not reach its
+            location (`reason` `PACKAGE_FETCH_FAILED`; send `Retry-After: 5`
+            seconds later). The package keeps serving what it served before.
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
         "503":
           $ref: "#/components/responses/ServiceUnavailable"
         "504":
@@ -2274,13 +2350,29 @@ paths:
         rename a package, publish it under the new name and delete the old one.
 
         A `manifestLocation` URI that cannot be fetched or bound is refused as on the version
-        route, each with `reason` `MANIFEST_UNAVAILABLE`: 400 when nothing is at it, 422 when what
-        is there is not a build manifest, 503 when it failed on a transient database error (the
+        route, each with `reason` `MANIFEST_UNAVAILABLE`: 400 when nothing is at it or the location
+        refused the read, 422 when what is there is not a build manifest, 503 with `Retry-After: 5`
+        when the location could not be reached or it failed on a transient database error (the
         database had no session to read the tables it binds, say; send it again shortly), and
-        otherwise 500. That holds on a
-        versioned package, and on an unversioned one with nothing of the PATCH applied: its metadata and publisher.json stay as
-        they were, and it serves what it served before, the manifest it had bound or, with none,
-        live (or this server's own store, where the server restores unversioned packages from it).
+        otherwise 500. The binding stays as it was then: the package serves what it served before,
+        the manifest it had bound or, with none, live (or this server's own store, where the
+        server restores unversioned packages from it). A `description` the PATCH sets on a
+        versioned package is written before the bind and stays; on an unversioned one its
+        metadata and publisher.json stay as they were.
+
+        An `https://` manifest (any but an Azure identity URL in its plain form,
+        `https://<account>.blob.core.windows.net/<container>/<blob>`, which is read as the
+        server's own Azure identity) binds to a version only. On a package with no versions a
+        PATCH that names one answers 400, "an https manifestLocation binds only to a published
+        version: publish a version and bind it there, or leave manifestLocation out of this
+        request to change the other fields (a read of the package returns the one its
+        publisher.json names, so a whole-object echo carries it)", before the package is
+        loaded or anything is read or written. On a versioned package, naming the
+        `https://` location `latest` has recorded, with no query, fragment or userinfo,
+        asks for no change: nothing is read, the PATCH's other fields apply, and the binding
+        stays as it is; PUT it to re-read it. A fresh signed link, and any other location (a `gs://`, `s3://`,
+        `file://`, path or Azure identity one included even when it equals the recorded one),
+        is read and refused as above when it cannot be bound.
         A manifest that binds with some of its tables declined (one the warehouse does not hold,
         say) is not a failure: it answers 200, and those sources answer live.
 
@@ -2371,10 +2463,12 @@ paths:
                 $ref: "#/components/schemas/Error"
         "500":
           description: >-
-            The `manifestLocation` could not be fetched or bound (`reason`
-            `MANIFEST_UNAVAILABLE`; nothing of it was applied), a bind whose
-            recompile ran out of time (PUBLISHER_PACKAGE_LOAD_TIMEOUT_MS)
-            included, or another internal error.
+            The `manifestLocation` could not be bound for a reason of this
+            server's (`reason` `MANIFEST_UNAVAILABLE`; nothing of it was
+            applied): a bind whose recompile ran out of time
+            (PUBLISHER_PACKAGE_LOAD_TIMEOUT_MS), an Azure location read with no
+            server identity, or another internal error. A fetch that failed is a
+            400 or a 503, above.
           content:
             application/json:
               schema:
@@ -2864,15 +2958,18 @@ paths:
         they send. `manifestLocation` is the body's only field besides `contractLocation` and `bindingRecord`, so any other field is refused
         with 400 naming it, rather than read as a clear.
 
-        A manifest that cannot be fetched or bound is refused with `reason` `MANIFEST_UNAVAILABLE`
-        and the cause in the message, its status saying whose it is: 400 when nothing is at the
-        location (no such file, or an object store's no such object or bucket); 422 when what is
-        there does not parse, is not a JSON object, or has an `entries` that is not an object; 503
-        when it failed on a transient database error (the database had no session to read the
-        tables it binds, say), which the same request may clear in a moment; and 500 otherwise (the
-        fetch timed out, the network failed, the store refused the server's credentials, or the
-        bind threw). The first two are the caller's input and fail the same way until it changes;
-        the last two are the server's. Whichever it is, nothing of it is applied: the version's `manifestLocation` stays what it was, the version
+        A manifest that cannot be fetched or bound is refused with `reason` `MANIFEST_UNAVAILABLE`,
+        its status saying whose it is: 400 when nothing is at the location or the location refused
+        the read (no such file, an object store's no such object or bucket or a refused credential,
+        an expired signed URL); 422 when what is there does not parse, is not a JSON object, has an
+        `entries` that is not an object, or has an entry whose `physicalTableName` is not a string;
+        503 with `Retry-After: 5` when the location could not be reached (a timeout, a reset, a 408,
+        429 or 5xx answer, a TLS failure) or the bind failed on a transient database error (the
+        database had no session to read the tables it binds, say), which the same request may clear
+        in a moment; and 500 for any other failure of this server (a bind that threw). The message
+        of a fetch failure names its class and never the upstream status or errno. The 400 and 422
+        fail the same way until the location or the file changes: re-sign an expired link and send
+        it again, a bounded number of times. Whichever it is, nothing of it is applied: the version's `manifestLocation` stays what it was, the version
         is not marked host-owned, and it serves what it served before the request, the manifest
         it had bound or, with none, live (or this server's own runs' tables, for a version no
         host has bound). Its status says the same: `manifestBindingStatus`, `boundManifestUri` and
@@ -2880,6 +2977,13 @@ paths:
         after the version's models moved, the previous manifest is fetched and bound again, and if
         that fails too the version reports `bind_failed`, as any failed rebind does (see
         `manifestBindingStatus`), and the server logs that failed bind.
+        The location is read every time it is sent, including a recorded `https://` one named
+        again: after a restart, which leaves a signed link's bare URL unreadable, such a request
+        is refused as any read the host refuses is, and a fresh signed link reads and binds
+        (docs/packages.md, "A signed link after a restart"). This holds whichever path loads
+        the version: a request that also names a `contractLocation` or a binding record reads
+        it too, so a version bound from a signed link takes a fresh link to change only its
+        contract. A failed read puts the contract location back.
         Releases before this one answered 200 here and reported the failure only as
         `manifestBindingStatus` `bind_failed`. A publish that names a `manifestLocation` still
         loads the version and reports a failed bind that way.
@@ -5456,8 +5560,9 @@ components:
             package with no versions, which is not installed in place. Publish the
             location as a version instead.
           * PACKAGE_INSTALLED_FROM_LOCATION: the package is fetched again from
-            the location it was installed from on reload, which would discard
-            the change. Make it in the package's source and reload.
+            the location it was installed from on reload (an `https://` `.zip`
+            excepted: its reload is refused), which would discard the change.
+            Make it in the package's source and reload.
           * FILE_EXISTS: a create-only report write found a file at the path.
             Choose another path.
           * VERSION_IS_LATEST: the version is the package's `latest` and cannot
@@ -5856,9 +5961,15 @@ components:
           description: >-
             Where the build manifest to bind is: a gs:// or s3:// URI, an Azure
             Blob Storage URL naming a blob
-            (`https://<account>.blob.core.windows.net/<container>/<path>`, no
-            query), a file:// URL, or an absolute path on this server (a
-            mounted volume).
+            (`https://<account>.blob.core.windows.net/<container>/<path>`,
+            read as the server's Azure identity in that plain form; with a SAS
+            query it is a signed link, as any other https:// URL), another
+            https:// URL (a signed one is answered and recorded
+            without its userinfo, query and fragment, and is read once, by the
+            request that binds it; a restart, an archive, an eviction from the
+            in-memory cap or a first signed bind that failed transiently leaves
+            no copy, so bind it again), a file:// URL, or an absolute path on
+            this server (a mounted volume).
             Once one binds, the version is the host's from then on, as it is
             once a host's instructed run of it has run, even one whose
             commit failed. Null, or
@@ -8342,7 +8453,8 @@ components:
             Package location. A LOCAL path must start with `./`, `../`, `~/`,
             or `/`; a `./` or `../` path resolves against the config file's
             directory, and `~/` against the home directory. Anything else is
-            read as a remote URI (github, s3, gcs, https), so a bare name like
+            read as a remote URI (github, s3, gcs, or an https URL of a
+            `.zip`, which may be a short-lived signed URL), so a bare name like
             `sales` is not local and the package is skipped with
             "Invalid package path" in the server's loadErrors. At boot a local
             package is COPIED into publisher_data/ and the copy is served, so
@@ -8351,12 +8463,18 @@ components:
             and live-reloads them instead. The mount is chosen when the
             environment is first loaded from config, so adding `--watch-env`
             to a later boot needs `--init` to re-mount a package already
-            copied. On an update, a `location` equal to the one the package
-            was installed from is a metadata update and nothing is fetched; a
+            copied. An https location is answered and recorded without its
+            userinfo, query and fragment (a signed URL's query is a
+            credential), so a package installed from a signed URL is not
+            fetched again, and publishing it again takes a new URL. On an
+            update, a `location` equal to the one the package
+            was installed from, compared after that stripping, is a metadata update and nothing is fetched; a
             different one reinstalls the package from it, and an update that
             arrives while an install is in progress waits for it and is decided
             against the copy that install leaves resident. To fetch the same
-            location again, reload the package (`GET …?reload=true`). The
+            location again, reload the package (`GET …?reload=true`), except one
+            installed from an https `.zip` URL, whose reload is refused (publish
+            it again with a fresh URL). The
             location a package was installed from is recorded by the server
             when it installs it and read back from that record; a `location`
             written into a package's own `publisher.json` is not.
@@ -8670,11 +8788,21 @@ components:
           type: ["string", "null"]
           description: |
             Where the externally-computed manifest for this package is: a gs://
-            or s3:// URI, a file:// URL, or an absolute path on this server (a
-            mounted volume). On (re)load the publisher reads it and binds
-            persist references (sourceEntityId -> physicalTableName). Null =
-            serve live. For a package with published versions, a relative path
-            is refused with 400.
+            or s3:// URI, an https:// URL (a signed one is answered and recorded
+            without its userinfo, query and fragment, and is read once by the
+            request that names it. An https:// manifest, an Azure identity URL in
+            its plain form apart, binds to a published version only, named by a
+            request; a package with no versions does not bind one. An unload
+            or a reload binds the copy the server kept, without reading the
+            URL, while it is kept; after a restart the host must bind it again
+            with a fresh link, and reading the bare recorded URL until then is
+            a fallback, not a guarantee: see docs/packages.md, "A signed link
+            after a restart"), a file:// URL, or
+            an absolute path on this server (a mounted volume).
+            On (re)load the publisher reads it and binds persist references
+            (sourceEntityId -> physicalTableName). Null = serve live. A
+            relative path is refused with 400, on a PATCH of an unversioned
+            package as on a version's routes.
         queryMetadata:
           oneOf:
             - $ref: "#/components/schemas/QueryMetadata"
@@ -9299,6 +9427,12 @@ components:
             `simulation-manifest-bound`: a package or version whose
             `manifestLocation` simulated materialization left unbound,
             its manifest never fetched, so it serves live (`warn`).
+            `content-manifest-not-bound`: a package with no versions
+            whose own publisher.json names a guarded `https://`
+            `manifestLocation` (any but an Azure identity URL in its plain
+            form), which it never binds from its content, so it serves live,
+            reporting `bind_failed` after a load (`unbound` where no bind
+            ran) (`warn`); a package added by `POST` with no bind carries it too.
             `rollup-join-one-key-repeated`: a bound rollup whose last
             build found the key of a `join_one` it reads repeated, so a
             query reading that join beside other aggregates is answered
@@ -13942,6 +14076,17 @@ components:
             package the request names is not served by the environment. A package
             that exists without the version asked for is VERSION_NOT_FOUND.
 
+            A location that cannot be fetched is PACKAGE_FETCH_FAILED (424 when
+            the location answered no or refused the request or its credential,
+            502 when it could not be reached, with `Retry-After: 5`), with
+            PACKAGE_ARCHIVE_INVALID (400) for an archive this server will not
+            extract (not a zip, corrupt, or holding a symbolic link). A tree with
+            no publisher.json is a 400 with no reason on an install with no
+            versions, and PACKAGE_VERSION_MISSING (400) on a versioned publish:
+            branch on the reason returned. The files of a version installed from
+            an `https://` `.zip` are not fetched again to restore them: that is
+            the files-missing 424 (no reason), "publish it again".
+
             CONNECTION_FAILED, on a 502, means the database could not be
             reached (the connection was refused, reset or timed out, or the
             server closed it), so the query never ran. The query and the model
@@ -14288,10 +14433,12 @@ components:
             whole PATCH is undone, publisher.json included), and the package
             or version serves what it served before. The message carries the
             cause, and the status says whose it is: 400 nothing is at the
-            location, 422 what is there does not parse or is not a build
+            location or it refused the read (an expired signed URL: sign a
+            fresh one), 422 what is there does not parse or is not a build
             manifest (both the caller's input, so sending it unchanged fails
-            the same way), 503 a transient database error a retry may clear,
-            and 500 any other server-side failure.
+            the same way), 503 with `Retry-After: 5` the location could not be
+            reached or a transient database error occurred (a retry may clear
+            either), and 500 any other server-side failure.
 
             SIMULATION_ACTIVE, on a 409, means the server runs simulated
             materialization (`PUBLISHER_MATERIALIZE_SIMULATE`), an authoring
@@ -14339,7 +14486,8 @@ components:
                 `location` for a package with no versions; new content from a
                 location is published as a version, not installed in place.
               * PACKAGE_INSTALLED_FROM_LOCATION (409): the package is fetched
-                again from a `location` on reload, which would discard a report
+                again from a `location` on reload (an `https://` `.zip`
+                excepted: its reload is refused), which would discard a report
                 write or a package update's change to its settings.
               * FILE_EXISTS (409): a report write with no `expectedHash` (a
                 create) found a file already at the path; another path may be
@@ -14414,7 +14562,8 @@ components:
             PACKAGE_INSTALLED_FROM_LOCATION, FILE_EXISTS, VERSION_IS_LATEST,
             VERSION_IS_LAST_ACTIVE, VERSION_BUILDING, VERSION_ID_INVALID,
             VERSION_NOT_LATEST, VERSION_NOT_FOUND, ENVIRONMENT_NOT_FOUND,
-            PACKAGE_NOT_FOUND, INVALID_REQUEST,
+            PACKAGE_NOT_FOUND, PACKAGE_FETCH_FAILED, PACKAGE_ARCHIVE_INVALID,
+            INVALID_REQUEST,
             VERSION_ARCHIVED, VERSION_REGISTRY_UNBOUND,
             SKILL_SETS_UNAVAILABLE, WORKFLOW_NOT_SERVED, WORKFLOW_NOT_DECLARED,
             SKILL_SET_NOT_SERVED, SKILL_SET_NOT_DECLARED, SIMULATION_ACTIVE,
