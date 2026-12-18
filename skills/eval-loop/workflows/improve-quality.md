@@ -140,7 +140,7 @@ each candidate and what became of it. The stop rules are in `concepts.md`,
    model server (`PUBLISHER_RETRIEVAL_LLM_PROVIDER`, `_MODEL` and
    `_API_KEY`), the model picks, for each source, which of the fields
    search found answer each target. With none, the server serves each
-   target's top 2 measures and top 5 dimensions, and a field ranked third
+   target's top 3 measures and top 5 dimensions, and a measure ranked fourth
    does not come back at all. The two give different answers to the same
    search, so the sentence ends "fields picked by the server's model" or
    "top hits only (no model picked the fields)", `serve.py` and

@@ -7468,7 +7468,7 @@ def measure_search(a, st: State) -> int:
               file=sys.stderr)
     if sc.totals.get("picked_by") == "none":
         # Said by the answers, not by a setting: no chat model picked the fields. A flag, never a refusal.
-        print("# get_context is serving each target's top 2 measures and top 5 dimensions: no model picks. Set "
+        print("# get_context is serving each target's top 3 measures and top 5 dimensions: no model picks. Set "
               "PUBLISHER_RETRIEVAL_LLM_PROVIDER, _MODEL and _API_KEY to turn the picker on.", file=sys.stderr)
     errored = [i for i in m.items if i.get("error") and not measure_rules.skipped(i)]
     if errored:
