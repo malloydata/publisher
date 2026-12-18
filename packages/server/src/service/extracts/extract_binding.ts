@@ -4113,15 +4113,20 @@ export class ExtractBinder {
    }
 
    /**
-    * Translates each set of definitions `scan`'s extracts share, before their
-    * targets' predictions run: one at a time and outside every prediction, so
-    * a target those definitions read is predicted within its own set, where a
-    * cycle is refused as before, and the predictions after it extend a
-    * finished translation ({@link predictionModel}).
+    * Translates each set of definitions `declarations` (by default all of
+    * `scan`'s) share, one at a time, outside every prediction, and with a
+    * turn of the event loop between them: before the targets' predictions run,
+    * so a target those definitions read is predicted within its own set, where
+    * a cycle is refused as before, and the predictions after it extend a
+    * finished translation ({@link predictionModel}); and before the describes
+    * ({@link describeEach}), so each of their compiles extends one.
     */
-   private async translateSharedDefinitions(scan: ExtractScan): Promise<void> {
+   private async translateSharedDefinitions(
+      scan: ExtractScan,
+      declarations: readonly ExtractDeclaration[] = scan.declarations,
+   ): Promise<void> {
       const shared = new Set<string>();
-      for (const d of scan.declarations) {
+      for (const d of declarations) {
          const parts = ownTextParts(d);
          if (parts) shared.add(parts.definitions);
       }
@@ -4724,10 +4729,22 @@ export class ExtractBinder {
       describes: Describes,
    ): Promise<(GeneratedDescription | undefined)[]> {
       // Each describe compiles its query on this thread first, extending the
-      // definitions it shares: the first describe's compile translates them,
-      // and the others extend that one translation. Each checks the budget
-      // before its compile, and the compiles overlap, as the schema reads in
-      // them should.
+      // definitions it shares. Those are translated before any describe
+      // starts, one set at a time: concurrent describes over different
+      // definitions would otherwise each start a translation of their own
+      // right after their budget checks, back to back. A described extract
+      // reads no extract connection (describeAtOrigin skips one that does), so
+      // translating its definitions starts no prediction. Each describe then
+      // checks the budget before its compile, and the compiles overlap, as the
+      // schema reads in them should.
+      await this.translateSharedDefinitions(
+         scan,
+         this.env.describe
+            ? declarations.filter(
+                 (d) => !d.readsConnections.some((c) => into.has(c)),
+              )
+            : [],
+      );
       const yielder = createEventLoopYielder();
       return runBounded(
          declarations.map(

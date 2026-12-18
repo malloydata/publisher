@@ -444,6 +444,54 @@ describe("a load's describes of many extracts at once", () => {
          setEventLoopYieldBudgetMsForTesting(budget);
       }
    }, 120_000);
+
+   it("over different definitions, start each translation of them on a turn of its own", async () => {
+      // Four extracts, each over a source of its own, so each describe would
+      // translate different definitions: their checks pass together and the
+      // translations would run back to back.
+      const files: Record<string, string> = {};
+      for (let k = 0; k < 4; k++) {
+         files[`own_${k}.malloy`] = [
+            "##! experimental.persistence",
+            `source: base_${k} is pg.table('main.src') extend {`,
+            `  dimension: label_${k} is concat(name, '${k}')`,
+            "}",
+            `#(extract) into="credible.own_${k}"`,
+            `source: own_${k} is base_${k} -> { select: id, label_${k} }`,
+            "",
+         ].join("\n");
+      }
+      const binder = binderWith("describe_definitions", files, {
+         ...env,
+         describe: async () => ({ columns: [], notices: [], findings: [] }),
+      });
+      const marks: number[] = [];
+      let turns = 0;
+      let counting = true;
+      const tick = () => {
+         turns++;
+         if (counting) setImmediate(tick);
+      };
+      setImmediate(tick);
+      const original = Runtime.prototype.loadModel;
+      Runtime.prototype.loadModel = function (
+         this: Runtime,
+         ...args: Parameters<Runtime["loadModel"]>
+      ) {
+         if (String(args[0]).includes("source: base_")) marks.push(turns);
+         return original.apply(this, args);
+      };
+      const budget = setEventLoopYieldBudgetMsForTesting(0);
+      try {
+         await binder.scan().catch(() => undefined);
+      } finally {
+         Runtime.prototype.loadModel = original;
+         setEventLoopYieldBudgetMsForTesting(budget);
+         counting = false;
+      }
+      expect(marks.length).toBe(4);
+      expect(turnBetweenEach(marks)).toBe(true);
+   }, 120_000);
 });
 
 describe("an operation that leaves an async resource running", () => {
