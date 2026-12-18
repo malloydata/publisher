@@ -1078,7 +1078,13 @@ async function storm(o: StormOptions, set: FixtureSet): Promise<void> {
          let ok = made.status >= 200 && made.status < 300;
          let loads = 0;
          for (let i = 0; ok && i < EXTRACT_LOADS; i++) {
-            if (i > 0) await call("DELETE", `${url}/versions/${v.version}`);
+            // From unloaded: a version still resident would answer the
+            // publish without loading it again.
+            if (i > 0) {
+               const d = await call("DELETE", `${url}/versions/${v.version}`);
+               ok &&= d.status >= 200 && d.status < 300;
+               if (!ok) break;
+            }
             const a = await call(
                "POST",
                `${s.api}/environments/${env}/packages`,
@@ -1088,6 +1094,12 @@ async function storm(o: StormOptions, set: FixtureSet): Promise<void> {
             if (ok) loads++;
          }
          const loaded = await settle(s);
+         // Each counted load must have reached the load pool: a publish
+         // answered from a resident copy loads nothing and proves nothing.
+         const dispatched =
+            (loaded.dispatches["load-package"] ?? 0) +
+            (loaded.dispatches["load-package+manifest"] ?? 0);
+         if (dispatched < loads) ok = false;
          // Per load of the ones that completed; none completed reads 0.
          const perLoad = (n: number) => (loads > 0 ? Math.round(n / loads) : 0);
          extractLoad = {
