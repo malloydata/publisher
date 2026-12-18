@@ -1931,6 +1931,8 @@ export const SERVER_VALUE_FLAGS = new Set([
    "--query-max-concurrent",
    "--postgres-pool-max",
    "--sessions-per-database",
+   "--sessions-query-pool-size",
+   "--sessions-build-pool-size",
    "--sessions-total",
    "--sessions-wait-ms",
    "--sessions-queue-max",

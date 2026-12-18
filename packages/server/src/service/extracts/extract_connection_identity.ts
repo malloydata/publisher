@@ -256,6 +256,8 @@ const NOT_IDENTITY = new Set([
    "queryMetadataEnforced",
    // How many sessions, and how they are shared: not which data.
    "sessionLimit",
+   "queryPoolSize",
+   "buildPoolSize",
    "pooler",
    "buildStatementTimeoutMs",
 ]);

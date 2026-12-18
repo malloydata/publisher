@@ -25,7 +25,7 @@
 
 import { BuildCancelledError } from "../domain/build_cancelled";
 import { runAsInternalStatement } from "../../duckdb_lockdown";
-import { withCancelSignal } from "../../sessions/scope";
+import { inMetadataLane, withCancelSignal } from "../../sessions/scope";
 import { logger } from "../../../logger";
 import { errorCodeOf } from "../../../error_code";
 import type { IncrementalStepReason } from "../../../materialization_metrics";
@@ -538,8 +538,14 @@ export async function probeTargetColumns(
       };
    }
    try {
+      // A statement per lease of committed state: a catalog read, on the
+      // connection's catalog connection (docs/database-sessions.md §4).
       const rows = probeRows(
-         (await runSQLBounded({ runSQL: runner }, sql)).rows,
+         (
+            await inMetadataLane("incremental", () =>
+               runSQLBounded({ runSQL: runner }, sql),
+            )
+         ).rows,
       ).filter(
          (r): r is Record<string, unknown> & { column_name: string } =>
             typeof r["column_name"] === "string" && r["column_name"] !== "",
@@ -1639,7 +1645,11 @@ export function warehouseDeltaTarget(params: {
             return {
                types: read.typesOf(
                   probeRows(
-                     (await runSQLBounded({ runSQL: runner }, read.sql)).rows,
+                     (
+                        await inMetadataLane("incremental", () =>
+                           runSQLBounded({ runSQL: runner }, read.sql),
+                        )
+                     ).rows,
                   ),
                ),
             };

@@ -98,8 +98,9 @@ import { isActiveRun } from "./run_status";
 import { redactConnectionSecrets } from "./connection_redaction";
 import { packageOwner } from "./table_mark_sql";
 import {
-   ownedElsewhere,
+   markedElsewhere,
    markedFor,
+   probeAt,
    tableExistsAt,
    type TableHolder,
    withOwnedNameLockOrRefuse,
@@ -685,16 +686,17 @@ function tablesStillReferenced(
 }
 
 /**
- * Whether a run's entry is left in place without a drop: another committed
- * run still references its table, or another package has marked the table as
- * its own since this run built it (it holds that package's `name=` now), so
- * it is no longer this package's to drop: retired, not owed
- * (table_ownership.ts). `"unread"` when the mark could not be read (a
- * refused session, a failed probe): left in place too, but owed, since it
- * may still be this package's. `"unreachable"`, for a delete only
- * (`leaveUnreachable`), when the table's connection is no longer
- * configured: left, and not owed; any other pass reads it as `"unread"`.
- * A dataset or schema found gone is no mark. Logged each way.
+ * Whether a run's entry is left in place without a drop: `kept` when another
+ * committed run still references its table, or another package has marked
+ * the table as its own since this run built it (it holds that package's
+ * `name=` now), so it is no longer this package's to drop: retired, not owed
+ * (table_ownership.ts). `owed` when the ownership probe could not be read
+ * (its catalog connection busy or refusing, or the site not reached at all):
+ * the drop waits for a sweep that can read it, since the table may be
+ * another package's by now. `unreachable`, for a delete only
+ * (`leaveUnreachable`), when the table's connection is no longer configured:
+ * left, and not owed. A dataset or schema found gone is no mark: `drop`, as
+ * otherwise. Logged each way.
  */
 async function keptInPlace(
    entry: ManifestEntry,
@@ -707,7 +709,7 @@ async function keptInPlace(
       leaveUnreachable,
    }: ReturnType<typeof dropReach> & { leaveUnreachable: boolean },
    materializationId: string,
-): Promise<boolean | "unread" | "unreachable"> {
+): Promise<"kept" | "owed" | "drop" | "unreachable"> {
    const destForKey = entryDestination(entry) ?? connectionName;
    const verdict = dropVerdict({
       referencedThere: stillReferenced.has(
@@ -726,7 +728,7 @@ async function keptInPlace(
             destinationName: destForKey,
          },
       );
-      return true;
+      return "kept";
    }
    if (verdict === "may_be_served") {
       logger.info("Keeping a table a reclaim would drop: it may be served", {
@@ -735,11 +737,14 @@ async function keptInPlace(
          destinationName: destForKey,
          guard: "may_be_served",
       });
-      return true;
+      return "kept";
    }
-   let markedBy: string | undefined;
-   try {
-      markedBy = await atTableSite(
+   const {
+      markedBy,
+      unread,
+      unreachable,
+   }: { markedBy?: string; unread?: string; unreachable?: true } =
+      (await atTableSite(
          {
             connectionName,
             ...(entryDestination(entry)
@@ -747,41 +752,38 @@ async function keptInPlace(
                : {}),
          },
          siteContext,
-         (site) => ownedElsewhere(site, physicalTableName, owner),
-      );
-   } catch (err) {
-      if (leaveUnreachable && err instanceof UnconfiguredConnectionError) {
-         // A delete, and its connection is no longer configured: nothing can
-         // reach the table, so it is left, logged, rather than holding the
-         // delete. Any other pass keeps it owed (below).
-         logger.warn(
-            "Skipping drop: the table's connection is no longer configured",
-            {
-               runId: materializationId,
-               physicalTableName,
-               connectionName,
-               code: "connection_missing",
-            },
-         );
-         return "unreachable";
-      }
-      if (isContainerGone(err)) {
-         // Its dataset or schema is gone, so no mark (and no table) is
-         // there: the drop goes ahead, and finds nothing.
-         return false;
-      }
-      // Not "no competing mark": another package may have built and marked
-      // the table since, so it is not dropped, and stays owed for a retry.
+         (site) => markedElsewhere(site, physicalTableName, owner),
+      ).catch(
+         // Reaching the site failed before the probe ran (a destination
+         // session or attach that would not open, a connection that would
+         // not resolve): ownership is unread too, so the drop stays owed.
+         // Two exceptions: a delete whose connection is no longer configured
+         // leaves the table (nothing can reach it), and a dataset or schema
+         // found gone holds no mark.
+         (
+            err: unknown,
+         ): { markedBy?: string; unread?: string; unreachable?: true } => {
+            if (
+               leaveUnreachable &&
+               err instanceof UnconfiguredConnectionError
+            ) {
+               return { unreachable: true };
+            }
+            if (isContainerGone(err)) return {};
+            return { unread: errMessage(err) };
+         },
+      )) ?? {};
+   if (unreachable) {
       logger.warn(
-         "Skipping drop: whether another package has marked this table since could not be read; it is tried again",
+         "Skipping drop: the table's connection is no longer configured",
          {
             runId: materializationId,
             physicalTableName,
-            destinationName: destForKey,
-            code: errorCodeOf(err),
+            connectionName,
+            code: "connection_missing",
          },
       );
-      return "unread";
+      return "unreachable";
    }
    if (markedBy !== undefined) {
       logger.warn(
@@ -793,9 +795,21 @@ async function keptInPlace(
             markedBy,
          },
       );
-      return true;
+      return "kept";
    }
-   return false;
+   if (unread !== undefined) {
+      logger.warn(
+         "Keeping a table a reclaim would drop: its ownership could not be read, so it stays owed",
+         {
+            runId: materializationId,
+            physicalTableName,
+            destinationName: destForKey,
+            error: unread,
+         },
+      );
+      return "owed";
+   }
+   return "drop";
 }
 
 /**
@@ -2587,7 +2601,7 @@ export class Reclaimer {
          // reads from the catalog wherever the name resolved: a renamed,
          // moved or copied table carries its source's mark (markedFor).
          holder = markedFor(
-            await site.run(ownedTableProbeSql(segments, site.dialect)),
+            await probeAt(site, ownedTableProbeSql(segments, site.dialect)),
             owner,
          );
       } catch (err) {
@@ -2771,16 +2785,12 @@ export class Reclaimer {
             reach,
             materializationId,
          );
-         if (kept === "unread") {
+         if (kept === "kept" || kept === "unreachable") {
+            skipped?.push(entry);
+            continue;
+         }
+         if (kept === "owed") {
             owed.push(entry);
-            continue;
-         }
-         if (kept === "unreachable") {
-            skipped?.push(entry);
-            continue;
-         }
-         if (kept) {
-            skipped?.push(entry);
             continue;
          }
 
@@ -2857,7 +2867,7 @@ export class Reclaimer {
     *    `reader` reads built it for the same source, on the same connection
     *    and in the same destination. A host-instructed run's tables are the
     *    host's, and never count.
-    * 3. No other package has marked it as its own since (`ownedElsewhere`,
+    * 3. No other package has marked it as its own since (`markedElsewhere`,
     *    checked by the drop).
     * 4. The source is served from this run: its entry for the source is
     *    what `reader` serves now. Judged against what is served, not the

@@ -407,13 +407,13 @@ describe("table drop telemetry", () => {
    });
 
    it("meters a failed drop as outcome=failure", async () => {
-      // A failed drop is metered and owed, never thrown. Only the DROP
-      // fails: a failed ownership read skips the drop altogether.
-      await dropOrders(
-         sinon.stub().callsFake(async (sql: string) => {
-            if (/^\s*DROP\b/i.test(sql)) throw new Error("drop boom");
-         }),
-      );
+      // The drop is best-effort: a failure is metered but never surfaces.
+      // The ownership probe reads (a probe it cannot read owes the drop
+      // instead, reclaim_unread_ownership.spec.ts); the DROP fails.
+      const runSQL = sinon.stub();
+      runSQL.resolves({ rows: [] });
+      runSQL.withArgs(sinon.match(/^DROP/)).rejects(new Error("drop boom"));
+      await dropOrders(runSQL);
 
       expect(
          await harness.collectCounter(DROP_COUNTER, { outcome: "failed" }),

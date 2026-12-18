@@ -158,7 +158,8 @@ A query that fails tells you whose problem it is. Branch on `reason`, not on the
 - **503 with `reason: CONNECTION_POOL_EXHAUSTED` and `Retry-After: 5`:** every session this server may open to
   one connection's database stayed busy for the whole wait. The message names the connection; the server's other
   connections are unaffected, so a router retries elsewhere without cooling the whole server. A package load
-  whose schema read waited out that cap answers it too.
+  whose catalog read was refused at once answers it too; one that waited until the load's deadline answers
+  `504 PACKAGE_LOAD_TIMEOUT`.
 - **503 with `reason: DATABASE_BUSY` and `Retry-After: 5`:** a package load's schema read found one connection's
   database itself out of room (too many connections, out of memory, starting up or shutting down, a statement
   timeout) or lost its session. The message names the connection. Another server meets the same database, so

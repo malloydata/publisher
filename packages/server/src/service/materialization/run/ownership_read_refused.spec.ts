@@ -20,7 +20,7 @@ import type { ManifestEntry } from "../domain/types";
 import { Reclaimer } from "./reclaimer";
 import { parseOwnedTableMark } from "./table_mark_sql";
 import { databaseTableSite } from "./table_site";
-import { markOwnedTable, ownedElsewhere } from "./table_ownership";
+import { markOwnedTable, markedElsewhere } from "./table_ownership";
 
 const TABLE = "orders__p0123abcd";
 const OWNER = "e1/pkg";
@@ -136,15 +136,16 @@ function reclaimerOver(runs: Map<string, Materialization>): Reclaimer {
 }
 
 describe("an ownership read that is refused", () => {
-   it("is thrown by ownedElsewhere, not read as no competing mark", async () => {
+   it("is reported unread by markedElsewhere, not read as no competing mark", async () => {
       await duckdb.runSQL(`CREATE TABLE ${TABLE} AS SELECT 1 AS x`);
       refuseProbe = true;
-      const refused = await ownedElsewhere(
+      const read = await markedElsewhere(
          databaseTableSite(warehouse),
          TABLE,
          OWNER,
-      ).catch((error: unknown) => error);
-      expect(refused).toBeInstanceOf(Error);
+      );
+      expect(read.markedBy).toBeUndefined();
+      expect(read.unread).toBeDefined();
    });
 
    it("leaves a reclaim's table owed, and a retry drops it once the read answers", async () => {

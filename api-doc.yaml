@@ -598,10 +598,22 @@ paths:
                 sessionLimit:
                   type: integer
                   minimum: 1
+                  deprecated: true
                   description: >
-                    The `sessionLimit` of `Connection`: the most sessions this
-                    server opens on the connection's database, lowering
-                    `sessions.perDatabase` there and never raising it.
+                    The `sessionLimit` of `Connection`: retired, accepted and
+                    ignored with a warning; refused in a later release.
+                queryPoolSize:
+                  type: integer
+                  minimum: 1
+                  description: >
+                    The `queryPoolSize` of `Connection`: this connection's
+                    `query` pool, and its catalog connection's.
+                buildPoolSize:
+                  type: integer
+                  minimum: 1
+                  description: >
+                    The `buildPoolSize` of `Connection`: this connection's
+                    `build` pool.
                 buildStatementTimeoutMs:
                   type: integer
                   minimum: 0
@@ -4858,8 +4870,12 @@ paths:
         saying why, and a `Retry-After`, as every other route does. Retry after the
         `Retry-After`: the configuration was not tested, so whether it works is unknown until a
         retry completes. Its message still says the
-        connection "has no free database session". A test does not wait behind catalog reads the
-        metadata lane's limits hold: it has its own allowance, one test at a time per database, under the database's cap.
+        connection "has no free database session". A test runs outside every pool, so it never
+        waits behind the connection's queries, builds or catalog reads. It is held by a login
+        token bucket, the breaker's cool-down and `sessions.total`. This route names no
+        environment, so a test is never matched to a saved connection: each gets a throwaway
+        catalog connection with a full bucket of its own, and only `sessions.total` bounds how many
+        run at once. On its refusal `pool.cap` is that login burst, not a pool's size.
       requestBody:
         required: true
         content:
@@ -6082,9 +6098,12 @@ components:
 
     DatabaseSessions:
       type: object
+      deprecated: true
       description: >-
-        One database's sessions under the session broker
-        (`GET /api/v0/status` `databases`).
+        One connection's sessions under the session broker
+        (`GET /api/v0/status` `databases`), its catalog connection's counted
+        in. Kept for the deprecation window as a per-connection list; read
+        `connections[].sessions` instead, which reports each pool.
       required:
         [connections, open, inUse, waiting, cap, capEffective, breaker]
       properties:
@@ -6103,14 +6122,9 @@ components:
               connection:
                 type: string
           description: >-
-            Every environment and connection that reaches this physical
-            database now (host, port and database name; behind an SSH
-            tunnel, the far end), each configured connection listed from
-            when its environment loads, before its first statement. The cap is per database, shared by all of
-            them, so two environments' connections of one name to different
-            databases are two entries, and two connections to one database
-            are one entry listing both. The metrics' `connection` label is
-            the first connection that reached the database.
+            The one connection this entry is, listed from when its
+            environment loads, before its first statement. Nothing is shared
+            per database: two connections to one database are two entries.
         open:
           type: integer
           description: >-
@@ -6127,33 +6141,31 @@ components:
         cap:
           type: integer
           description: >-
-            The database's session cap: `sessions.perDatabase`, or the lowest
-            `sessionLimit` among its connections.
+            The connection's pool sizes summed: its `query` and `build` pools
+            and its catalog connection's `query` pool.
         capEffective:
           type: integer
           description: >-
-            The cap in force now: `cap`, or the server's `sessions.total` where
-            that is lower, or lower still while the refusal breaker is open.
-            The lanes are read at this cap.
+            The same sum in force now: lower while a refusal breaker is open.
         breaker:
           type: string
           enum: [closed, open]
           description: >-
-            `open` after the database refused a login for lack of connections,
-            until logins that succeed have raised the cap back to `cap`.
+            `open` after the database refused a login of this connection, or of
+            its catalog connection, for lack of connections, until logins that
+            succeed have raised its pools back to their sizes.
         findings:
           type: array
           description: >-
-            `sessions-cap-too-small`, once per connection whose long-lived
-            DuckDB attach (an attached Postgres database) found no room on this
-            database: such an attach holds one query session, from those above
-            the query floor only, so direct queries keep their floor, and an
-            attach past that room is refused at load. The message names the
-            cap that would hold every attach. Each package of the refused
-            connection's environment carries it too, from the refusal itself
-            (never a forecast, and never another environment's connection of
-            the same name), until the cap has room for it or the connection is
-            removed. Absent when there is none.
+            `sessions-cap-too-small`: a federated build this connection's
+            `build` pool was too small for (it holds two sessions, its DuckDB
+            attach and its own statement; the message names `buildPoolSize`),
+            or, under a DuckDB connection, a long-lived attach (an attached
+            Postgres database) that `sessions.total` had no room for. Each
+            package of the refused connection's environment carries it too,
+            from the refusal itself (never a forecast, and never another
+            environment's connection of the same name), until the pool has
+            room or the connection is removed. Absent when there is none.
           items:
             type: object
             required: [code, connection, cap, message]
@@ -6165,6 +6177,92 @@ components:
                 description: >-
                   The refused connection's environment. Absent for a
                   connection no environment owns.
+              connection:
+                type: string
+              cap:
+                type: integer
+              message:
+                type: string
+    PoolSessions:
+      type: object
+      description: >-
+        One pool of a connection under the session broker: its `query` pool,
+        its `build` pool, or its catalog connection's `query` pool.
+      required: [open, inUse, waiting, size, sizeEffective]
+      properties:
+        open:
+          type: integer
+          description: >-
+            Sessions open. A connection's sessions are one group lent from
+            either of its pools, so every open session, reserved ones
+            included, is reported under `query`; `build`'s is 0.
+        inUse:
+          type: integer
+          description: >-
+            Slots taken now: statements lent a session or logging in for one,
+            DuckDB attaches' reservations, and the slot a build's attach holds
+            for its own statement.
+        waiting:
+          type: integer
+          description: Statements waiting in this pool's queue now.
+        size:
+          type: integer
+          description: >-
+            The pool's size: the connection's `queryPoolSize` or
+            `buildPoolSize`, else `sessions.queryPoolSize` or
+            `sessions.buildPoolSize`.
+        sizeEffective:
+          type: integer
+          description: >-
+            Its size in force: lower while the connection's refusal breaker
+            is open, which lowers both pools in proportion.
+    ConnectionSessions:
+      type: object
+      description: >-
+        One connection's sessions under the session broker
+        (`GET /api/v0/status` `connections[].sessions`).
+      required: [query, build, breaker]
+      properties:
+        query:
+          $ref: "#/components/schemas/PoolSessions"
+        build:
+          $ref: "#/components/schemas/PoolSessions"
+        breaker:
+          type: string
+          enum: [closed, open]
+          description: >-
+            `open` after the database refused this connection a login for lack
+            of connections, until logins that succeed have raised its pools
+            back to their sizes. Another connection to the same database is
+            never lowered by it.
+        catalog:
+          type: object
+          description: >-
+            Its catalog connection, which carries its schema, catalog and
+            collation reads and its connection tests on the same login: its
+            `query` pool and its own breaker. Absent for a connection that has
+            none (a DuckDB connection's attaches, a declared connection before
+            its first statement).
+          required: [query, breaker]
+          properties:
+            query:
+              $ref: "#/components/schemas/PoolSessions"
+            breaker:
+              type: string
+              enum: [closed, open]
+        findings:
+          type: array
+          description: >-
+            `sessions-cap-too-small`, as in `DatabaseSessions.findings`.
+            Absent when there is none.
+          items:
+            type: object
+            required: [code, connection, cap, message]
+            properties:
+              code:
+                type: string
+              environment:
+                type: string
               connection:
                 type: string
               cap:
@@ -6500,17 +6598,38 @@ components:
         databases:
           type: array
           readOnly: true
+          deprecated: true
           description: >-
-            The databases this server holds sessions on through its session
-            broker (Postgres today), one entry per database: host, port and
-            database name, the far end of an SSH tunnel, shared by every
-            connection in any environment that names it. Each entry reports its
-            sessions open, in use and waiting, its session cap and the cap in
-            force now, and whether the refusal breaker is open. Named by its
-            connections, never by host or credentials. Absent when the server
-            holds no such database.
+            Kept for the deprecation window, now one entry per connection (no
+            longer per database): its sessions open, in use and waiting, its
+            pool sizes summed and in force, and whether a refusal breaker is
+            open. Read `connections` instead. Absent when the server holds
+            none.
           items:
             $ref: "#/components/schemas/DatabaseSessions"
+        connections:
+          type: array
+          readOnly: true
+          description: >-
+            Each connection this server holds sessions for through its session
+            broker (Postgres and SQL Server), one entry per connection, by its
+            environment and name: its `query` and `build` pools, its refusal
+            breaker, and its catalog connection's `query` pool and breaker.
+            Nothing is shared per database. Named by its connection, never by
+            host or credentials. Absent when the server holds none.
+          items:
+            type: object
+            required: [connection, sessions]
+            properties:
+              environment:
+                type: string
+                description: >-
+                  The environment that names the connection. Absent for a
+                  connection no environment owns.
+              connection:
+                type: string
+              sessions:
+                $ref: "#/components/schemas/ConnectionSessions"
         unrecoverable:
           type: array
           readOnly: true
@@ -12742,15 +12861,33 @@ components:
         sessionLimit:
           type: integer
           minimum: 1
+          deprecated: true
           description: >
-            Optional. The most sessions this server opens on this connection's
-            database. It can only lower `sessions.perDatabase` there, never
-            raise it. The cap is per
-            database (host, port and database name; behind an SSH tunnel, the
-            database at the far end), shared by every connection, in any
-            environment, that names it: when several set one, the lowest wins.
-            Applies to Postgres and SQL Server connections; other types ignore it
-            for now.
+            Retired in 0.27.0: accepted and ignored, with a warning at load
+            naming the connection; refused in a later release. Pools are per
+            connection now: size this connection with `queryPoolSize` and
+            `buildPoolSize`. Nothing is translated from it.
+        queryPoolSize:
+          type: integer
+          minimum: 1
+          description: >
+            Optional. The size of this connection's `query` pool: the most of
+            its queries that hold a database session at once in this server,
+            replacing `sessions.queryPoolSize` (4 by default) for this
+            connection. Its catalog connection, which carries its schema,
+            catalog and collation reads and its connection tests on the same
+            login, takes the same size, so catalog reads never wait behind
+            queries or builds. Applies to Postgres and SQL Server connections.
+        buildPoolSize:
+          type: integer
+          minimum: 1
+          description: >
+            Optional. The size of this connection's `build` pool: the most
+            sessions its materialization and extract builds hold at once in
+            this server, replacing `sessions.buildPoolSize` (2 by default) for
+            this connection. A federated build holds two (its DuckDB attach
+            and its own statement), so at 1 one is refused. Applies to
+            Postgres and SQL Server connections.
         buildStatementTimeoutMs:
           type: integer
           minimum: 0
@@ -13803,21 +13940,34 @@ components:
           type: object
           description: >-
             With `reason: CONNECTION_POOL_EXHAUSTED` from the session broker:
-            why no session of the database came free. `connection` and `lane`
-            (`query`, `metadata` or `build`) are what the statement asked for;
-            `cap` is the database's session cap in force; `inUse` and `waiting`
-            the sessions lent and the statements waiting then; `waitedMs` how
-            long it waited; `cause` what it waited on: `queue_full`, `cap`,
-            `breaker` (the cap lowered after a refused login), `lane` (its
-            lane's ceiling, or other lanes' floors), `statements`,
-            `login_rate` or `total` (the server-wide cap). Absent otherwise.
-          required: [connection, lane, cap, inUse, waiting, waitedMs, cause]
+            why no session of the connection's pool came free. `connection` is
+            the connection the statement ran on; `class` the pool it asked
+            (`query` or `build`); `catalogConnection` is true for a catalog
+            read, refused by the connection's catalog connection (its `class`
+            `query`); `lane` is kept beside `class` for the deprecation window
+            (`metadata` for a catalog read). `cap` is that pool's size in
+            force, except on a connection test's refusal, where it is the
+            login burst (`sessions.loginBurst`): a test runs outside every
+            pool; `inUse` and `waiting` its slots taken and the statements
+            waiting in it then; `waitedMs` how long it waited; `cause` what it
+            waited on. Absent otherwise.
+          required:
+            [connection, lane, class, cap, inUse, waiting, waitedMs, cause]
           properties:
             connection:
               type: string
             lane:
               type: string
               enum: [query, metadata, build]
+              deprecated: true
+            class:
+              type: string
+              enum: [query, build]
+            catalogConnection:
+              type: boolean
+              description: >-
+                Present, true, when the refused statement was a catalog read on
+                the connection's catalog connection.
             cap:
               type: integer
             inUse:
@@ -13831,16 +13981,16 @@ components:
               enum:
                 [queue_full, cap, breaker, lane, statements, login_rate, total]
               description: >-
-                Stable and machine-readable. `breaker`: the database refused a
-                login for lack of connections and this server tries none until
-                its cool-down ends (the `Retry-After`); another server of the
-                same fleet meets the same database, so answer it rather than
-                retrying elsewhere. `cap` and `queue_full`: this server's
-                sessions of the database are all in use, or too many
-                statements wait for one. `lane`: the statement's lane is at
-                its ceiling, or the other lanes' floors are held. `statements`:
-                the database's statement cap. `login_rate`: the login token
-                bucket. `total`: this server's sessions across every database.
+                Stable and machine-readable. `breaker`: the database refused
+                this connection a login for lack of connections and this
+                server tries none for it until its cool-down ends (the
+                `Retry-After`); another server of the same fleet meets the same
+                database, so answer it rather than retrying elsewhere. `cap`
+                and `queue_full`: the connection's pool is full, or too many
+                statements wait in it. `login_rate`: the connection's login
+                token bucket. `total`: this server's sessions across every
+                connection (`sessions.total`). `lane` and `statements` are no
+                longer produced and stay listed for the deprecation window.
         heldBy:
           type: object
           description: >-
@@ -14055,8 +14205,10 @@ components:
             every session this server may open to one connection's database
             was busy for the whole wait. The message names the connection;
             the server's other connections are unaffected. Retry it later,
-            here or on another server. A package load whose schema read waited
-            out that cap answers it too.
+            here or on another server. A package load or publish whose catalog
+            read waited until the load's deadline answers 504
+            PACKAGE_LOAD_TIMEOUT instead; one refused at once (a full queue,
+            the breaker, `sessions.total`) answers this 503.
 
             QUERY_RESOURCES_EXHAUSTED, on a 503 with no `Retry-After`, means
             the database engine could not finish the query within the memory
@@ -17160,8 +17312,8 @@ components:
             of the source, or merge on a key that is never null).
             `connection_pool_exhausted` (the session broker had no database
             session for one of the build's statements; `pool` says why, its
-            `cause` one of `queue_full`, `cap`, `breaker`, `lane`,
-            `statements`, `login_rate` or `total`; `retryable`, with
+            `cause` one of `queue_full`, `cap`, `breaker`, `login_rate` or
+            `total`; `retryable`, with
             `retryAfterSeconds` saying when, as the 503's `Retry-After` does).
             An open set; absent for a failure that has none.
         retryAfterSeconds:
@@ -17176,13 +17328,20 @@ components:
             With `code` `connection_pool_exhausted`: the session broker's
             account of the refusal, the same shape as a 503
             `CONNECTION_POOL_EXHAUSTED` body's `pool`. Absent otherwise.
-          required: [connection, lane, cap, inUse, waiting, waitedMs, cause]
+          required:
+            [connection, lane, class, cap, inUse, waiting, waitedMs, cause]
           properties:
             connection:
               type: string
             lane:
               type: string
               enum: [query, metadata, build]
+              deprecated: true
+            class:
+              type: string
+              enum: [query, build]
+            catalogConnection:
+              type: boolean
             cap:
               type: integer
             inUse:

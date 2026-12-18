@@ -3340,10 +3340,15 @@ export class EnvironmentStore
       if (unrecoverable.length > 0) {
          status.unrecoverable = unrecoverable;
       }
-      // Absent, not empty, while no brokered database is held.
+      // Absent, not empty, while no brokered connection is held. `databases`
+      // stays for the deprecation window, now one entry per connection.
       const databases = sessionBroker().status();
       if (databases.length > 0) {
          status.databases = databases;
+      }
+      const connections = sessionBroker().connectionStatus();
+      if (connections.length > 0) {
+         status.connections = connections;
       }
       // The binding check's findings (docs/inputs.md, §4): reported only.
       // Absent, not empty, when every checked version matches its contract.
