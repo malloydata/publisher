@@ -382,8 +382,7 @@ the `Reclaimer` (`mat/run/reclaimer.ts`) drops tables at startup and on delete. 
   version-deleted hook for each version it removes), and an environment delete (whose cascade drops
   its packages' rows) answer 409 `SIMULATION_ACTIVE`, since the reclaimer is skipped and its debt
   would be orphaned;
-- a runtime watch-mode change (`PUT` and `DELETE /watch-mode` on the admin API, and the deprecated
-  `…/watch-mode/start` and `…/watch-mode/stop` on the main API) answers 409 `SIMULATION_ACTIVE`,
+- a runtime watch-mode change (`PUT` and `DELETE /watch-mode` on the admin API) answers 409 `SIMULATION_ACTIVE`,
   since the watched set is fixed at startup;
 - a manifest binding (`PATCH …/packages/{pkg}`, and `PUT …/versions/{v}/manifest`, which exists
   today) answers 409 `SIMULATION_ACTIVE`;

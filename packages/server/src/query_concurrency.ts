@@ -9,17 +9,12 @@ import {
 } from "./telemetry";
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { NextFunction, Request, RequestHandler, Response } from "express";
-import {
-   E_TIMEOUT,
-   Semaphore,
-   type SemaphoreInterface,
-   withTimeout,
-} from "async-mutex";
 
 import { getMaxConcurrentQueries, getQueryTimeoutMs } from "./config";
 import { DEFAULT_QUERY_TIMEOUT_MS } from "./constants";
 import { AdmissionRefusedError } from "./errors";
 import { logger } from "./logger";
+import { BoundedSemaphore } from "./service/locks";
 import { assertTestSeam } from "./test_seam";
 
 /**
@@ -164,15 +159,7 @@ class SlotLease {
       const boundMs = slotHoldBoundMs();
       const backstop = setTimeout(() => {
          if (done) return;
-         logger.warn(
-            "Releasing a query slot whose database call has not settled: the statement may still be running in the database",
-            {
-               route: this.route,
-               dialect: dialect ?? "unknown",
-               elapsedMs: Math.round(performance.now() - startedAt),
-               boundMs,
-            },
-         );
+         warnSlotLetGo(this.route, dialect, startedAt, boundMs);
          settled();
       }, boundMs);
       // Never hold up graceful shutdown for the backstop alone.
@@ -189,6 +176,59 @@ class SlotLease {
          },
       };
    }
+}
+
+/** The warning logged when a held slot is let go at {@link slotHoldBoundMs}. */
+function warnSlotLetGo(
+   route: string,
+   dialect: string | undefined,
+   startedAt: number,
+   boundMs: number,
+): void {
+   logger.warn(
+      "Releasing a query slot whose database call has not settled: the statement may still be running in the database",
+      {
+         route,
+         dialect: dialect ?? "unknown",
+         elapsedMs: Math.round(performance.now() - startedAt),
+         boundMs,
+      },
+   );
+}
+
+/**
+ * `handle`, also released at twice the query's own timeout (`timeoutMs`, the
+ * request's, else `query.timeoutMs`) if it is still held then, with the
+ * warning a held request slot logs. For a caller that releases its slot when
+ * its query settles (the query use case): a driver that ignores the abort
+ * (MySQL, Trino, a dead connection) would otherwise keep the slot, and its
+ * running count, for good. A query with no timeout (`0`) gets no bound, as it
+ * may legitimately run that long. Release stays idempotent, so the caller's
+ * own release after the bound does nothing.
+ */
+export function boundSlotHold(
+   handle: QuerySlotHandle,
+   route: string,
+   timeoutMs: number = getQueryTimeoutMs(),
+): QuerySlotHandle {
+   if (!(timeoutMs > 0)) return handle;
+   const startedAt = performance.now();
+   const boundMs = Math.min(2 * timeoutMs, MAX_TIMER_MS);
+   let released = false;
+   const release = () => {
+      if (released) return;
+      released = true;
+      clearTimeout(backstop);
+      handle.release();
+   };
+   const backstop = setTimeout(() => {
+      if (released) return;
+      warnSlotLetGo(route, undefined, startedAt, boundMs);
+      release();
+   }, boundMs);
+   // Never hold up graceful shutdown for the backstop alone.
+   backstop.unref?.();
+   return { release };
 }
 
 const slotLeases = new AsyncLocalStorage<SlotLease>();
@@ -475,31 +515,24 @@ const LOAD_SLOT_WAIT_MILLIS = 60_000;
  * its caller answers 503 `LOAD_BUSY`, so a retry can land on another replica.
  */
 export class LoadSlots {
-   readonly #semaphore: Semaphore;
-   readonly #bounded: SemaphoreInterface;
+   readonly #slots: BoundedSemaphore;
 
    constructor(
       readonly capacity: number,
       readonly waitMillis = LOAD_SLOT_WAIT_MILLIS,
    ) {
-      this.#semaphore = new Semaphore(capacity);
-      this.#bounded = withTimeout(this.#semaphore, waitMillis);
+      this.#slots = new BoundedSemaphore(capacity, waitMillis);
    }
 
    /** Slots currently held. */
    get active(): number {
-      return this.capacity - this.#semaphore.getValue();
+      return this.capacity - this.#slots.free;
    }
 
    /** A handle to release when the write is done, or undefined when no slot freed within the wait. */
    async acquire(): Promise<QuerySlotHandle | undefined> {
-      let release: () => void;
-      try {
-         [, release] = await this.#bounded.acquire();
-      } catch (error) {
-         if (error === E_TIMEOUT) return undefined;
-         throw error;
-      }
+      const release = await this.#slots.acquire();
+      if (release === undefined) return undefined;
       let released = false;
       return {
          release: () => {

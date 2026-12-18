@@ -1098,11 +1098,22 @@ describe("a caller join under an author named-query run target", () => {
       ]);
    });
 
-   it("holds the join to the boundary", async () => {
-      await expectNotQueryable(
-         boundaryModel,
-         "run: rg_q + { extend: { join_one: h is hidden_q on id = h.id } group_by: h.name }",
-         ADMIT,
+   it("answers a join to a hidden query as one to a name that does not exist", async () => {
+      // #1161 (Q1=A): a derivation over an exported query is admitted as
+      // `run: q` is, and a hidden name then reads as a missing one (a 400).
+      const joining = (name: string) =>
+         answerOf(
+            boundaryModel,
+            `run: rg_q + { extend: { join_one: h is ${name} on id = h.id } group_by: h.name }`,
+            ADMIT,
+            false,
+         );
+      // The same length as `hidden_q`, so every position in the message matches.
+      const hidden = await joining("hidden_q");
+      const missing = await joining("nosuch_q");
+      expect(JSON.parse(hidden).status).toBe(400);
+      expect(hidden.replaceAll("hidden_q", "<name>")).toBe(
+         missing.replaceAll("nosuch_q", "<name>"),
       );
    });
 });

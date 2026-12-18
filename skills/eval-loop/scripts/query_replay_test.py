@@ -948,6 +948,19 @@ class Replay(unittest.TestCase):
         self.assertEqual((st["read"], st["stale"], st["allowed"], st["failedAt"]),
                          (True, True, True, "2026-12-10T01:00:00Z"))
 
+    def test_another_version_s_stale_entry_does_not_refuse_a_pinned_replay(self):
+        StubPublisher.status = {"operationalState": "serving", "loadErrors": [
+            {"environment": "e", "package": "p", "versionId": "0.9.0", "stale": True, "message": "old one"}]}
+        self.addCleanup(setattr, StubPublisher, "status", None)
+        code, _, d = self.replay("perf-pinned", "--target-version", "1.0.0")
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads((d / "run.json").read_text())["materialization"]["modelStatus"],
+                         {"read": True, "stale": False})
+        # The pinned version's own entry still refuses it.
+        StubPublisher.status["loadErrors"][0]["versionId"] = "1.0.0"
+        with self.assertRaises(SystemExit):
+            self.replay("perf-pinned-stale", "--target-version", "1.0.0")
+
     def test_a_current_package_and_an_unreadable_status_are_recorded_not_refused(self):
         StubPublisher.status = {"operationalState": "serving", "loadErrors": [
             {"environment": "e", "package": "other", "stale": True, "message": "m"}]}

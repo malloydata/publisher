@@ -61,6 +61,7 @@ import {
    getDuckDBTempDirectory,
    getExtensionFetchPolicy,
 } from "../config";
+import { markSessionSetupFailure } from "../errors";
 import { logger } from "../logger";
 import {
    attachedSystemSchemaIn,
@@ -1438,9 +1439,14 @@ export async function runInternalStatement(
  */
 const operatorSetup = new AsyncLocalStorage<boolean>();
 
-/** Run a connection's own setup (`fn`) as operator setup. */
+/**
+ * Run a connection's own setup (`fn`) as operator setup. A failure in it is
+ * marked as the session's, never a caller statement's (#2664).
+ */
 export function runAsOperatorSetup<T>(fn: () => Promise<T>): Promise<T> {
-   return operatorSetup.run(true, fn);
+   return operatorSetup.run(true, fn).catch((err: unknown) => {
+      throw markSessionSetupFailure(err);
+   });
 }
 
 /** Malloy's own statement separator (its DuckDB dialect's `hackSplitComment`). */

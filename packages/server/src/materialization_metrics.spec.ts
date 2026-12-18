@@ -28,6 +28,7 @@ import {
    recordBuildPlanComputeDuration,
    recordBuildPlanComputeFailed,
    recordBuildReadBytes,
+   INCREMENTAL_STEP_MECHANISMS,
    recordIncrementalStep,
    recordContractCapture,
    recordIncompatibleDetected,
@@ -274,7 +275,8 @@ describe("materialization_metrics", () => {
          "cancelled",
          "swept",
       ]);
-      expect(INCREMENTAL_STEP_REASONS).toHaveLength(17);
+      // 17, plus head_mismatch and base_snapshot_missing (an extract's).
+      expect(INCREMENTAL_STEP_REASONS).toHaveLength(19);
 
       // Each kind builds in one tier: a stored kind in `database`, an extract
       // in `extract`. build_total: failure_class is none for the four other
@@ -288,17 +290,23 @@ describe("materialization_metrics", () => {
       expect([...BUILD_TIERS]).toEqual(["database", "extract"]);
    });
 
-   it("labels an incremental step with its closed reason code", async () => {
+   it("labels an incremental step with its mechanism and its closed reason code, one vocabulary for both", async () => {
       recordIncrementalStep("seed", "no_boundary");
       recordIncrementalStep("delta");
+      recordIncrementalStep("seed", "head_mismatch", "extract");
+      recordIncrementalStep("delta", undefined, "extract");
       expect(
          await harness.collectAttributes(
             "publisher_materialization_incremental_step_total",
          ),
       ).toEqual([
-         { step: "seed", reason: "no_boundary" },
-         { step: "delta", reason: "none" },
+         { mechanism: "stored", step: "seed", reason: "no_boundary" },
+         { mechanism: "stored", step: "delta", reason: "none" },
+         { mechanism: "extract", step: "seed", reason: "head_mismatch" },
+         { mechanism: "extract", step: "delta", reason: "none" },
       ]);
+      expect(INCREMENTAL_STEP_REASONS).toContain("base_snapshot_missing");
+      expect([...INCREMENTAL_STEP_MECHANISMS]).toEqual(["stored", "extract"]);
    });
 
    it("labels an annotation finding by its severity", async () => {
@@ -1033,7 +1041,7 @@ const FRESHNESS_CHECK =
 const OTHER_WARNING_CODES: Readonly<Record<string, string>> = {
    "incremental-shared-address": SET_ASIDE,
    "deprecated-malloynb-notebook": DEPRECATION,
-   // A deprecated host input (0.26.0, refusal planned for 0.27.0): logged
+   // A deprecated host input (0.26.0, refusal planned for 0.28.0): logged
    // once per lineage and counted in publisher_deprecated_usage_total, and
    // a build instruction's also on the run's metadata.deprecations.
    "deprecated-build-instruction-destination": HOST_INPUT_DEPRECATION,
@@ -1129,7 +1137,17 @@ function sourceFiles(): Map<string, string> {
       const text = readFileSync(path.join(__dirname, file), "utf8")
          .split("\n")
          .filter((line) => !/^\s*(?:\/\/|\/\*|\*)/.test(line))
+         // A deprecation register row's id (`id: "persist-origin"`) names the
+         // row, not a finding code; its warning codes are still read.
+         .filter(
+            (line) =>
+               file !== "deprecations/registry.ts" || !/^\s*id: "/.test(line),
+         )
          .map((line) => line.replace(/\s\/\/\s.*$/, ""))
+         // So does the id a guard's generic refusal is read by.
+         .map((line) =>
+            line.replace(/guardRefusal\("[^"]*"\)/g, "guardRefusal()"),
+         )
          .join("\n");
       out.set(file, text);
    }

@@ -5,10 +5,12 @@ SPDX-License-Identifier: MIT
 
 # Ingest: dlt streams into one table each
 
-> **Status: proposed. Only the `dlt-sync` skill and the child protocol contract ship (`docs/dlt-child-protocol.yaml`).** Routes, fields and codes are sketches until they are built, and a
-> name in [Names](#names) is unconfirmed. This page owns what an ingest adds: the `#(pipeline) dlt=` declaration,
-> a stream's table and its commit, progress, the stop signal, the `syncs` field, what is dlt's own in the child, and
-> the `dlt-sync` skill as dlt's external-run path. It cites, and does not restate,
+> **Status: proposed. Only the `dlt-sync` skill (with its `run`, #2685), the child protocol contract
+> (`docs/dlt-child-protocol.yaml`), D2's admin fixes (#2459, 0.25.0) and D1's `role` setting (#2583, 0.26.3) ship.**
+> dlt ingest is planned for 0.28.0; `syncs` (#2687) is open. Routes, fields and codes are
+> sketches until they are built, and a name in [Names](#names) is unconfirmed. This page owns what an ingest adds: the
+> `#(pipeline) dlt=` declaration, a stream's table and its commit, progress, the stop signal, the `syncs` field, what
+> is dlt's own in the child, and the `dlt-sync` skill as dlt's external-run path. It cites, and does not restate,
 > [external pipelines](external-pipelines.md) for the child contract and the pipeline origin kind;
 > [inputs](inputs.md) for binding, providers, contracts, the binding check and refusal; [extracts](extracts.md) for
 > never-live readers and their pinning; the [build runner](build-runner.md) for where a build runs; and the
@@ -114,8 +116,8 @@ the load fails, `pipeline-landing-invalid`, naming what is missing. The note sit
 `freshness.window=`, resolved as an extract's, and `freshness.max=`, from the note; with no max, the bound is twice the
 window ([freshness](freshness.md#5-open-decisions), Decision 12). Every other key fails the load,
 `pipeline-unknown-key`: mode, key, cursor, lag and floor are the dlt resource's hints. A pipeline's fallback resolves
-to `refuse`, fixed, as an extract's does ([freshness](freshness.md#5-open-decisions), Decision 6), so `neverLive`
-derives from it, and `freshness.fallback` on the note is an unknown key.
+to `refuse`, fixed, as an extract's and a dbt output's do ([freshness](freshness.md#5-open-decisions), Decisions 6
+and 13): a pipeline output is never live. So `neverLive` derives from it, and `freshness.fallback` on the note is an unknown key.
 
 **The type is the declared contract and the field list.** Its columns become dlt's column hints under
 `data_type: "freeze"`, so a value that doesn't fit fails its range rather than landing in a variant column
@@ -251,7 +253,7 @@ builder's and the skill's, and the parity case in `dlt_publisher_live_test.py` i
 **Publisher runs `sync.command` as a [pipeline child](external-pipelines.md#2-the-child-contract) per (run, sync);**
 unset, ingests fail `ingest-child-unavailable`. Every `sync.*` setting is launch-only: an environment variable or a
 flag, never config, REST or a push. Behind a host, a build runner is that Publisher, started with `role: build`
-(`serve | build | admin`), the server-pieces PR's setting (D1).
+(`serve | build | admin`), the server-pieces PR's setting, shipped in 0.26.3 (#2583; D1).
 
 - **Whose code runs:** never a package's. A sync's `source` is `builtin:<name>`, in the `-dlt` image, or
   `<name>.py:<fn>` inside `sync.sourcesDir`, a launch setting; a path outside it is refused when the sync is written.
@@ -282,7 +284,8 @@ flag, never config, REST or a push. Behind a host, a build runner is that Publis
 
 ## 10. Open questions, for the maintainers' review
 
-1. **A2: one stable table per stream.** A generation is a snapshot of that table, written through the load primitive;
+1. **A2: one stable table per stream** (decided, [materialization architecture](materialization-architecture.md#open-decisions)
+   Decision 2). A generation is a snapshot of that table, written through the load primitive;
    [binding unification](binding-unification-design.md) K-E leaves the physical write to each mechanism.
 2. **E2: the base from the lake.** For a table that cannot be rebuilt, the instruction states intent and Publisher
    reads the base, as `auto` mode does for an extract.
@@ -301,8 +304,14 @@ flag, never config, REST or a push. Behind a host, a build runner is that Publis
 7. **D13, D19 and `syncs[].package`.** Publisher starting the child by `sync.command`; the change to main's inputs
    check so a `virtual()` pipeline handle takes the package-provider step; and the sync record naming its owner, which [inputs](inputs.md#ownership)' ownership line carries as proposed on this branch, are open for the maintainers.
 
-**Proposals on the shared pages,** each under its decision there: [materialization architecture](materialization-architecture.md#open-decisions) Decision 2, Divergence 8 (no reclaim drops a pipeline table) and a kind-neutral stop on `retryable: false`; [inputs](inputs.md#ownership)' owner named by the sync record; the manifest entry's top-level `snapshot`, which changes
-an extract's entries too, with `extract.snapshot` as the alias; [materialization](materialization.md#fails-the-load-or-refused-alone)'s "fails the load, or refused alone" table listing `pipeline-owned-elsewhere`, a suffix-less code that refuses alone, once it ships; [build runner](build-runner.md#9-open-decisions) Decisions 1 to 6; and [external pipelines
+**Decided on the shared pages** (2026-12-17), as proposed: [materialization architecture](materialization-architecture.md#open-decisions)
+Decision 2 (an ingest is a plan entry of its own package's run, in the one pipeline origin kind with `runner: dlt`,
+built by the run walk with no pass of its own), and [build runner](build-runner.md#9-open-decisions) Decisions 2 (the
+host reads the manifest and run status from the runner's run API) and 3 (the runner emits the one batch at the end of
+its run).
+
+**Proposals on the shared pages,** each under its decision there: Divergence 8 (no reclaim drops a pipeline table) and a kind-neutral stop on `retryable: false`; [inputs](inputs.md#ownership)' owner named by the sync record; the manifest entry's top-level `snapshot`, which changes
+an extract's entries too, with `extract.snapshot` as the alias; [materialization](materialization.md#fails-the-load-or-refused-alone)'s "fails the load, or refused alone" table listing `pipeline-owned-elsewhere`, a suffix-less code that refuses alone, once it ships; [build runner](build-runner.md#9-open-decisions) Decisions 4 to 6; and [external pipelines
 §5](external-pipelines.md#5-where-a-child-runs)'s hosted realization. dlt's answers to [external
 pipelines](external-pipelines.md#7-open-decisions) Decisions 2 and 4 are in Appendix F.
 
@@ -310,7 +319,7 @@ pipelines](external-pipelines.md#7-open-decisions) Decisions 2 and 4 are in Appe
 
 | # | Decision | Chosen, and why |
 |---|---|---|
-| D1 | What lands | One delivery PR, built as four commits matching §9's stages, each with its own proof. Its stages carry the server pieces: `mergeIntoTable` writes a `pipeline` member into its load record, with the build as author (main writes every load as `publisher-admin`), and cleanup's tagged set spares it; reclaim spares a pipeline table, and the package drop route refuses one while a sync names it; and the snapshot delete takes an explicit list. The separate server-pieces PR (0.27.0) carries only the `role` setting |
+| D1 | What lands | One delivery PR, built as four commits matching §9's stages, each with its own proof. Its stages carry the server pieces: `mergeIntoTable` writes a `pipeline` member into its load record, with the build as author (main writes every load as `publisher-admin`), and cleanup's tagged set spares it; reclaim spares a pipeline table, and the package drop route refuses one while a sync names it; and the snapshot delete takes an explicit list. The separate server-pieces PR, #2583, carried only the `role` setting, and shipped in 0.26.3 |
 | D2 | Admin fixes | N0 and N1, shipped in 0.25.0 (#2459; [upgrading to 0.25](upgrading-to-0.25.md#the-admin-listener)) |
 | D4 | Where the note sits | On the source, never the `type:`: a type names no producer ([inputs §1](inputs.md#1-the-rule-and-its-terms)) |
 | D6 | The table | §3: one stable `<sync>.<stream>` per stream; a generation is the builder's counter in its commit's load record, pinned by the top-level `snapshot`; reclaim is snapshot expiry, never a dropped table |
@@ -640,7 +649,7 @@ Ingest-only behavior, each with its reason.
 
 ## Names
 
-`syncs` and `syncs[].package`; the `sync.*` settings; `role` and its values; `maxDroppedRows` and the run route's
+`syncs` and `syncs[].package`; the `sync.*` settings; `maxDroppedRows` and the run route's
 `sources` field; the `-dlt` image; `DLT_SECRET_<n>`; the load record's `pipeline` member; the manifest entry's
 top-level `snapshot`; the `dlt` block's fields, `dlt.previousOwner` included; the `refusedSources` reason
 `owned_elsewhere`; the child's event types (`planned`, `range_complete`, `stream_failed`), its request fields

@@ -6,7 +6,6 @@ import { ConnectionRepository } from "./ConnectionRepository";
 import type { CatalogDriver } from "../catalog_driver";
 import { EnvironmentRepository } from "./EnvironmentRepository";
 import { applyEnvironmentChange } from "./environment_change";
-import { IncrementalLedgerRepository } from "./IncrementalLedgerRepository";
 import { StorageDestinationRepository } from "./StorageDestinationRepository";
 import { MaterializationRepository } from "./MaterializationRepository";
 import type { RunLeasePolicy } from "./run_lease";
@@ -33,7 +32,6 @@ export function createDuckDBRepository(
    const connections = new ConnectionRepository(db);
    const destinations = new StorageDestinationRepository(db);
    const materializations = new MaterializationRepository(db, lease);
-   const ledger = new IncrementalLedgerRepository(db);
    const history = new RunHistoryCache();
 
    /**
@@ -90,14 +88,8 @@ export function createDuckDBRepository(
          writing(() => versions.deletePackage(id, within)),
       setPackageDescription: (environmentId, name, description) =>
          packages.setPackageDescription(environmentId, name, description),
-      async hasPackageRunState(environmentId, packageName) {
-         return (
-            (await materializations.hasAnyForPackage(
-               environmentId,
-               packageName,
-            )) || (await ledger.hasAnyForPackage(environmentId, packageName))
-         );
-      },
+      hasPackageRunState: (environmentId, packageName) =>
+         materializations.hasAnyForPackage(environmentId, packageName),
 
       listVersions: (environmentId, packageName) =>
          versions.list(environmentId, packageName),
@@ -259,9 +251,15 @@ export function createDuckDBRepository(
             () => materializations.update(id, updates),
             (run) => run,
          ),
-      updateMaterializationFrom: (id, updates, fromStatuses) =>
+      updateMaterializationFrom: (id, updates, fromStatuses, whileLatest) =>
          writing(
-            () => materializations.updateFrom(id, updates, fromStatuses),
+            () =>
+               materializations.updateFrom(
+                  id,
+                  updates,
+                  fromStatuses,
+                  whileLatest,
+               ),
             // Null: the status was another, and nothing was written.
             (run) => run ?? undefined,
          ),
@@ -270,11 +268,5 @@ export function createDuckDBRepository(
       renewMaterializationLease: (id) => materializations.renewLease(id),
       deleteMaterialization: (id) =>
          writing(() => materializations.deleteById(id)),
-
-      getIncrementalLedgerEntry: (environmentId, table) =>
-         ledger.get(environmentId, table),
-      upsertIncrementalLedgerEntry: (entry) => ledger.upsert(entry),
-      deleteIncrementalLedgerEntry: (environmentId, table) =>
-         ledger.deleteEntry(environmentId, table),
    };
 }

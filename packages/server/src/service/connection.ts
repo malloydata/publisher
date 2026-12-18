@@ -66,12 +66,17 @@ import {
    BadRequestError,
    DuckDBInstanceReplacingError,
    isLoadRefusal,
+   markSessionSetupFailure,
    sessionBrokerRefusal,
    TableNotFoundError,
    UnconfiguredConnectionError,
 } from "../errors";
 import { logAxiosError, logger } from "../logger";
-import { namesSecretConfigValue, redactSecrets } from "../redaction";
+import {
+   namesSecretConfigValue,
+   redactLocation,
+   redactSecrets,
+} from "../redaction";
 import { assertSafePackageName } from "../path_safety";
 import {
    assertAttachableCatalogName,
@@ -81,6 +86,7 @@ import {
    assembleEnvironmentConnections,
    type CoreConnectionsPojo,
    attachesUnderItsName,
+   connectionPoolSizes,
    EnvironmentConnectionMetadata,
    removeUndefined,
 } from "./connection_config";
@@ -107,7 +113,7 @@ import {
    buildPostgresConnectionString,
    postgresStatementTimeoutMs,
 } from "./postgres_conninfo";
-import { secretFreeDigest } from "./secret_free_digest";
+import { recordDriverDigest, secretFreeDigest } from "./secret_free_digest";
 import { recordSessionCapConnections } from "./sessions/cap_findings";
 import {
    attachEnvironmentOf,
@@ -123,7 +129,6 @@ import {
    errorBreaksSession,
    LANE_SETTINGS,
    type BrokeredPgPool,
-   postgresDatabaseKey,
    reapplyLaneSettings,
 } from "./sessions/postgres_sessions";
 import {
@@ -344,13 +349,18 @@ export async function attachDuckLakeForCreate(
    connection: DuckDBConnection,
    dbName: string,
    ducklakeConfig: components["schemas"]["DucklakeConnection"],
-   settings: { encrypted: boolean; dataInliningRowLimit?: number },
+   settings: {
+      encrypted: boolean;
+      dataInliningRowLimit?: number;
+      onAttached?: () => void;
+   },
 ): Promise<void> {
    await attachDuckLakeWithMode(connection, dbName, ducklakeConfig, {
       readOnly: false,
       origin: "storage-destination",
       encrypted: settings.encrypted,
       dataInliningRowLimit: settings.dataInliningRowLimit,
+      onAttached: settings.onAttached,
    });
 }
 
@@ -816,7 +826,7 @@ class AzureDuckDBConnection extends DuckDBConnection {
             const result = await super.fetchTableSchema(tableKey, azureUrl);
             if (!result) {
                throw new TableNotFoundError(
-                  `Azure file not found: ${azureUrl}`,
+                  `Azure file not found: ${redactLocation(azureUrl)}`,
                );
             }
             return result;
@@ -1305,17 +1315,7 @@ export function buildProxiedPostgresConnection(
       connectionString,
       ...(ssl ? { ssl } : {}),
       ...(setupSQL ? { setupSQL } : {}),
-      sessions: {
-         ...postgresSessionOptions(metadata),
-         // The database behind the tunnel, never its local endpoint, so a
-         // tunnel and a direct connection to one database share its cap.
-         // Postgres's default database is the login role's name.
-         databaseKey: postgresDatabaseKey({
-            host: pg.host,
-            port: pg.port ?? 5432,
-            database: pg.databaseName ?? pg.userName,
-         }),
-      },
+      sessions: postgresSessionOptions(metadata),
    });
    const digest = proxiedPostgresDigest(metadata);
    connection.getDigest = () => digest;
@@ -1324,14 +1324,13 @@ export function buildProxiedPostgresConnection(
 
 /**
  * What the session broker needs of a Postgres connection beyond its client
- * config (docs/database-sessions.md §3): the database it reaches when that is
- * not where its client connects (the far end of an SSH tunnel), its
- * `sessionLimit` and `pooler`, and its own statement timeout, which a lane's
- * wins over only when lower.
+ * config (docs/database-sessions.md §3): its identity's environment, its
+ * `pooler`, and its own statement timeout, which a lane's wins over only
+ * when lower.
  */
 export interface PostgresSessionOptions {
-   databaseKey?: string;
-   sessionLimit?: number;
+   /** Its own pool sizes (`queryPoolSize`, `buildPoolSize`), over the settings'. */
+   poolSizes?: { query?: number; build?: number };
    pooler?: "none" | "transaction";
    statementTimeoutMs?: number;
    buildStatementTimeoutMs?: number;
@@ -1343,10 +1342,11 @@ export interface PostgresSessionOptions {
 
 /**
  * `PooledPostgresConnection` whose pool is the process's session broker
- * (`sessions/broker.ts`): every statement it sends, a query, a table or
- * `.sql()` schema read, a catalog read, takes a lease from its database's one
- * pool, in its scope's lane. Schema reads go in the `metadata` lane; a
- * statement with no lane set goes in `query`.
+ * (`sessions/broker.ts`): every statement it sends takes a lease from its
+ * own `query` or `build` pool, in its scope's lane, and every catalog read
+ * (a table or `.sql()` schema read, a catalog listing, a connection test,
+ * the `metadata` lane) from its catalog connection, a second member on the
+ * same login. A statement with no lane set goes in `query`.
  */
 /** What Malloy's `PooledPostgresConnection` takes (its options form). */
 type PostgresConnectionOptions = {
@@ -1424,8 +1424,9 @@ export class EnvironmentPooledPostgresConnection extends PooledPostgresConnectio
    }
 
    /**
-    * A brokered session in the `metadata` lane, shaped as the client Malloy's
-    * `.sql()` schema read (`fetchSelectSchema`) asks `getClient()` for. The
+    * A brokered session of the catalog connection (the `metadata` lane),
+    * shaped as the client Malloy's `.sql()` schema read (`fetchSelectSchema`)
+    * asks `getClient()` for. The
     * base opens a session of its own there, outside any pool. `end()` gives
     * it back. The read runs the connection's setup SQL again on it:
     * harmless, as the setup only sets session settings.
@@ -1503,8 +1504,14 @@ export class EnvironmentPooledPostgresConnection extends PooledPostgresConnectio
       // Behind a transaction-mode pooler a session setting lands on
       // whichever backend serves it, then on no one: none is run.
       if (this.behindPooler) return;
-      await super.connectionSetup(client);
-      await reapplyLaneSettings(client);
+      // Malloy runs it on the session ahead of each statement, so a failure
+      // in it is marked as the session's, never the statement's (#2664).
+      try {
+         await super.connectionSetup(client);
+         await reapplyLaneSettings(client);
+      } catch (err) {
+         throw markSessionSetupFailure(err);
+      }
    }
 
    private get behindPooler(): boolean {
@@ -1628,10 +1635,9 @@ function postgresSessionOptions(
    const timeout = api.postgresConnection
       ? postgresStatementTimeoutMs(api.name ?? "", api.postgresConnection)
       : undefined;
+   const poolSizes = connectionPoolSizes(api);
    return {
-      ...(api.sessionLimit !== undefined && api.sessionLimit !== null
-         ? { sessionLimit: api.sessionLimit }
-         : {}),
+      ...(poolSizes ? { poolSizes } : {}),
       ...(api.pooler ? { pooler: api.pooler } : {}),
       ...(api.buildStatementTimeoutMs !== undefined &&
       api.buildStatementTimeoutMs !== null
@@ -1759,6 +1765,9 @@ export function applyConnectionFingerprint(
    connection: Connection,
    metadata: EnvironmentConnectionMetadata | undefined,
 ): Connection {
+   // Before the override below: a stored identity's D3 digest is the
+   // driver's, never the fingerprint.
+   recordDriverDigest(connection);
    const digest =
       metadata?.apiConnection.fingerprint || secretFreeDigest(connection);
    if (digest) {
@@ -2051,10 +2060,10 @@ export function buildEnvironmentMalloyConfig(
       malloyConfig,
       (name) => assembled.metadata.get(name)?.apiConnection,
    );
-   // Long-lived DuckDB attaches to Postgres on a database too small for one
-   // (sessions-cap-too-small), for its packages' warnings.
+   // The attaches the broker refuses (sessions-cap-too-small), for its
+   // packages' warnings.
    if (origin === "connection") {
-      recordSessionCapConnections(malloyConfig, connections, environmentName);
+      recordSessionCapConnections(malloyConfig, environmentName);
    }
    // Each DuckLake destination keeps its own sessions, all waiting on the
    // process's one native pool: warn when the sum outgrows it.
@@ -3038,10 +3047,9 @@ export function buildEnvironmentMalloyConfig(
       },
    );
 
-   // Every configured Postgres or SQL Server connection is on its database
-   // before its first use: /status lists the database, and its sessionLimit
-   // lowers the cap from the start. No session opens until a statement asks
-   // for one.
+   // Every configured Postgres or SQL Server connection joins the broker
+   // before its first use, so /status lists it from load. No session opens
+   // until a statement asks for one.
    const declarations: (() => Promise<void>)[] = [];
    if (origin === "connection" && !probe) {
       for (const [name, metadata] of assembled.metadata) {
@@ -3065,21 +3073,15 @@ export function buildEnvironmentMalloyConfig(
          }
          const pg = metadata.apiConnection.postgresConnection;
          if (metadata.apiConnection.type !== POSTGRES.type || !pg) continue;
-         const limit = metadata.apiConnection.sessionLimit;
          if (metadata.proxy) {
-            // Keyed as its tunnelled connection will be: the far end.
+            const poolSizes = connectionPoolSizes(metadata.apiConnection);
             declarations.push(
                declarePostgresConnection({
-                  databaseKey: postgresDatabaseKey({
-                     host: pg.host,
-                     port: pg.port ?? 5432,
-                     database: pg.databaseName ?? pg.userName,
-                  }),
                   connectionName: name,
                   ...(environmentName !== undefined
                      ? { environment: environmentName }
                      : {}),
-                  ...(typeof limit === "number" ? { sessionLimit: limit } : {}),
+                  ...(poolSizes ? { poolSizes } : {}),
                }),
             );
             continue;
@@ -3445,9 +3447,7 @@ export async function testConnectionConfig(
       testRoot = await fs.mkdtemp(
          path.join(os.tmpdir(), "publisher-conn-test-"),
       );
-      // A test takes its session under its database's cap as it is: an
-      // unsaved connection's sessionLimit must not lower the cap for every
-      // connection that reaches that database while the test runs.
+      // sessionLimit is retired: a test neither reads nor warns about it.
       const { sessionLimit: _probeLimit, ...probed } = connectionConfig;
       // A probe logs in fresh: never lent the live connection's idle session,
       // so the test proves the credentials it was given.

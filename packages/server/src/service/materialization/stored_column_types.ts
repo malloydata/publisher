@@ -327,6 +327,17 @@ export function isCastConversionError(err: unknown): boolean {
    );
 }
 
+/**
+ * Whether `err` is DuckDB refusing a value too wide for
+ * {@link EXACT_INTEGER_STORAGE_TYPE} (a 128-bit integer past 38 digits), and
+ * nothing else: a build that cast its computed integers retries uncast only
+ * for that, never for another conversion its SELECT makes.
+ */
+export function isExactIntegerOverflow(err: unknown): boolean {
+   const message = err instanceof Error ? err.message : String(err);
+   return /Could not cast value \S+ to DECIMAL\(38,0\)/.test(message);
+}
+
 /** A stored column read through a cast to its declared type at serve. */
 export interface ReadCast {
    column: string;

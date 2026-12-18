@@ -55,6 +55,11 @@ import { VersionController } from "../controller/version.controller";
 import { fakeOf } from "../test_helpers/store_fakes";
 import type { ConfigFreezeReader, PackageLookup } from "./environment_ports";
 import { ManifestUnusableError } from "./materialization/run/manifest_loader";
+import {
+   versionSlotField,
+   versionSlotOf,
+} from "../test_helpers/version_slot_state";
+import { LEGACY_HOST } from "./versions/version_owner";
 
 const ENV = "testEnv";
 const ENV_ID = "env-1";
@@ -570,16 +575,19 @@ describe("a version's manifestLocation is its registry row's", () => {
       const owned = await loadedVersion("1.0.0");
       expect(env.isHostOwned(owned)).toBe(true);
       // A re-check backoff a timed re-check carried for the version.
-      const carried = (
-         env as unknown as { refusedRecheckCarried: Map<string, number> }
-      ).refusedRecheckCarried;
+      const carried = versionSlotField<number>(env, {
+         get: (slot) => slot.inputs.refusedCarried,
+         set: (slot, value) => {
+            slot.inputs.refusedCarried = value;
+         },
+      });
       carried.set(JSON.stringify([PKG, "1.0.0"]), 3);
 
       // The manifest it bound, which a lazy load of a host-owned version
       // falls back to when the fetch fails.
       const lastBound = (
-         env as unknown as { lastBoundVersionManifests: Map<string, unknown> }
-      ).lastBoundVersionManifests;
+         env as unknown as { lastBoundManifests: Map<string, unknown> }
+      ).lastBoundManifests;
       const ofPackage = () =>
          [...lastBound.keys()].filter((k) => k.startsWith(`${PKG}@`));
       expect(ofPackage()).not.toEqual([]);
@@ -591,7 +599,7 @@ describe("a version's manifestLocation is its registry row's", () => {
             return repo.deletePackage(p!.id);
          },
       });
-      expect(carried.size).toBe(0);
+      expect(carried.has(JSON.stringify([PKG, "1.0.0"]))).toBe(false);
       // Gone with the mark: a version published again under the id never
       // falls back to the deleted package's manifest.
       expect(ofPackage()).toEqual([]);
@@ -1443,24 +1451,136 @@ describe("the registry row's host mark", () => {
       expect(tableOf(await loadedVersion("1.0.0"), id)).toBeUndefined();
    });
 
-   it("writes a host mark a bind could not record again at the next bind", async () => {
+   it("keeps a version a host adopted in memory only, its row write failed, off this server's run store until the row says so", async () => {
       const id = await publishLive("1.0.0");
       localStore = { [id]: entryFor(id, "summary_local") };
+      // A host's bind now fails when its mark cannot be written, so the
+      // disagreement is left as a load's mark whose row write failed leaves
+      // it: the host's in memory, the row standalone.
+      versionSlotOf(env, PKG, "1.0.0").owner = LEGACY_HOST;
+      // Row and memory disagree: the row never took the mark.
+      const row = await versions().getVersion(PKG, "1.0.0");
+      expect(row.hostOwned).toBe(false);
+      expect(env.isVersionHostOwned(row)).toBe(true);
+      // Not loaded: a run of it is not counted as served.
+      versions().cache.evict(PKG, "1.0.0");
+      const outcome = await env.loadRunManifest({
+         packageName: PKG,
+         versionId: "1.0.0",
+         database: {},
+         extracts: {},
+         commit: async () => undefined,
+      });
+      expect(outcome).toMatchObject({ loaded: false, hostOwned: true });
+      // Its next load serves live, never the run store's table.
+      const loaded = await loadedVersion("1.0.0");
+      expect(tableOf(loaded, id)).toBeUndefined();
+      expect(env.isHostOwned(loaded)).toBe(true);
+   });
+
+   for (const resident of [true, false]) {
+      it(`fails a re-publish naming a manifest whose host mark cannot be written, a copy ${resident ? "loaded" : "not loaded"}, leaving nothing of it`, async () => {
+         const id = await publishLive("1.0.0");
+         if (!resident) versions().cache.evict(PKG, "1.0.0");
+         const failing = spyOn(repo, "markVersionHostOwned").mockImplementation(
+            async () => {
+               throw new Error("store write failed (injected)");
+            },
+         );
+         let refused: unknown;
+         try {
+            refused = await publish(
+               "1.0.0",
+               writeManifest("host.json", id, "summary_host"),
+            ).catch((error: unknown) => error);
+         } finally {
+            failing.mockRestore();
+         }
+         expect(refused).toBeInstanceOf(Error);
+         // The host mark failed, not the manifest: the message says which.
+         expect((refused as Error).message).toContain(
+            "could not record that a host owns",
+         );
+         expect((refused as Error).message).not.toContain("could not be bound");
+         const row = await versions().getVersion(PKG, "1.0.0");
+         expect(row.manifestPath).toBeNull();
+         expect(row.hostOwned).toBe(false);
+         const after = await loadedVersion("1.0.0");
+         expect(env.isHostOwned(after)).toBe(false);
+         expect(tableOf(after, id)).toBeUndefined();
+      });
+   }
+
+   it("fails a re-publish naming a manifest whose host mark cannot be written, keeping a loaded copy on its own store's tables", async () => {
+      const id = await publishLive("1.0.0");
+      localStore = { [id]: entryFor(id, "summary_local") };
+      const served = await loadAfresh("1.0.0");
+      expect(tableOf(served, id)).toBe('"summary_local"');
       const failing = spyOn(repo, "markVersionHostOwned").mockImplementation(
          async () => {
             throw new Error("store write failed (injected)");
          },
       );
+      let refused: unknown;
       try {
-         await versions().setManifest(
-            PKG,
+         refused = await publish(
             "1.0.0",
             writeManifest("host.json", id, "summary_host"),
-         );
+         ).catch((error: unknown) => error);
       } finally {
          failing.mockRestore();
       }
-      expect((await versions().getVersion(PKG, "1.0.0")).hostOwned).toBe(false);
+      expect(refused).toBeInstanceOf(Error);
+      expect((refused as Error).message).toContain(
+         "could not record that a host owns",
+      );
+      // The copy serves what it served: its own store's table, not live.
+      const after = await loadedVersion("1.0.0");
+      expect(after).toBe(served);
+      expect(after.getManifestLocation()).toBeNull();
+      expect(env.isHostOwned(after)).toBe(false);
+      expect(tableOf(after, id)).toBe('"summary_local"');
+   });
+
+   it("fails a host's bind whose host mark cannot be written, leaving the version as it was, and binds at the next one", async () => {
+      const id = await publishLive("1.0.0");
+      localStore = { [id]: entryFor(id, "summary_local") };
+      // Served from its own store before the bind, as a standalone version
+      // whose store holds a table is: the bind may load its copy apart and
+      // leave the one served untouched, so this is what it must keep.
+      expect(tableOf(await loadAfresh("1.0.0"), id)).toBe('"summary_local"');
+      const failing = spyOn(repo, "markVersionHostOwned").mockImplementation(
+         async () => {
+            throw new Error("store write failed (injected)");
+         },
+      );
+      let refused: unknown;
+      try {
+         refused = await versions()
+            .setManifest(
+               PKG,
+               "1.0.0",
+               writeManifest("host.json", id, "summary_host"),
+            )
+            .catch((error: unknown) => error);
+      } finally {
+         failing.mockRestore();
+      }
+      // The request fails, and nothing of the bind stands: the row names no
+      // manifest and no host, and the copy, not host-owned in memory either,
+      // is put back on what a standalone version binds: its own store.
+      expect(refused).toBeInstanceOf(Error);
+      expect((refused as Error).message).toContain("store write failed");
+      expect((refused as Error).message).toContain(
+         "could not record that a host owns",
+      );
+      const row = await versions().getVersion(PKG, "1.0.0");
+      expect(row.hostOwned).toBe(false);
+      expect(row.manifestPath).toBeNull();
+      const after = await loadedVersion("1.0.0");
+      expect(env.isHostOwned(after)).toBe(false);
+      expect(env.isVersionHostOwned(row)).toBe(false);
+      expect(tableOf(after, id)).toBe('"summary_local"');
       // The next bind writes it.
       await versions().setManifest(
          PKG,
@@ -1473,5 +1593,179 @@ describe("the registry row's host mark", () => {
       await env.closeAllConnections();
       env = await bootEnvironment();
       expect(tableOf(await loadedVersion("1.0.0"), id)).toBeUndefined();
+   });
+});
+
+describe("a stored table a host's bound manifest leaves out", () => {
+   /** The `/status` findings of `load-table-entry-missing` for version 1.0.0. */
+   const entryMissing = () =>
+      env
+         .inputFindingsForStatus()
+         .filter((v) => v.versionId === "1.0.0")
+         .flatMap((v) => v.findings)
+         .filter((f) => f.code === "load-table-entry-missing");
+
+   it("is a /status finding naming the source and its address in host-only fields, cleared by a bind that includes it", async () => {
+      const id = await publishLive("1.0.0");
+      // Standalone, the run store binds what it has built: no finding.
+      expect(entryMissing()).toEqual([]);
+
+      const empty = path.join(root, "empty.json");
+      fs.writeFileSync(
+         empty,
+         JSON.stringify({
+            builtAt: new Date().toISOString(),
+            strict: false,
+            entries: {},
+         }),
+      );
+      await versions().setManifest(PKG, "1.0.0", empty);
+      const [finding, ...rest] = entryMissing();
+      expect(rest).toEqual([]);
+      expect(finding).toMatchObject({
+         scope: "source",
+         severity: "warn",
+         manifestEntry: {
+            sourceName: "summary",
+            sourceEntityId: id,
+            connectionName: "duckdb",
+         },
+      });
+      // The caller's form names nothing but in the host-only field.
+      expect(finding.detail).toBeUndefined();
+      expect(finding.location).toBeUndefined();
+      expect(`${finding.message} ${finding.why}`).not.toContain("summary");
+      expect(`${finding.message} ${finding.why}`).not.toContain(id);
+      // Read again, it is the same finding, found at the same time.
+      expect(entryMissing()).toEqual([finding]);
+
+      // A later bind whose manifest includes the entry clears it.
+      const pkg = await loadedVersion("1.0.0");
+      const duckdb = await pkg
+         .getMalloyConfig()
+         .connections.lookupConnection("duckdb");
+      await duckdb.runSQL(
+         `CREATE OR REPLACE TABLE summary_host AS SELECT 1 AS a, 42::BIGINT AS n`,
+      );
+      await versions().setManifest(
+         PKG,
+         "1.0.0",
+         writeManifest("host.json", id, "summary_host"),
+      );
+      expect(tableOf(pkg, id)).toBe('"summary_host"');
+      expect(entryMissing()).toEqual([]);
+   });
+
+   /** An empty host manifest, written to `name`. */
+   function emptyManifest(name: string): string {
+      const file = path.join(root, name);
+      fs.writeFileSync(
+         file,
+         JSON.stringify({
+            builtAt: new Date().toISOString(),
+            strict: false,
+            entries: {},
+         }),
+      );
+      return file;
+   }
+
+   it("clears when the host unbinds the manifest", async () => {
+      await publishLive("1.0.0");
+      await versions().setManifest(PKG, "1.0.0", emptyManifest("empty.json"));
+      expect(entryMissing()).toHaveLength(1);
+      await versions().setManifest(PKG, "1.0.0", null);
+      expect(entryMissing()).toEqual([]);
+   });
+
+   it("keeps its first detectedAt on /status across the copies a re-check loads", async () => {
+      await publishLive("1.0.0");
+      await versions().setManifest(PKG, "1.0.0", emptyManifest("empty.json"));
+      const before = await loadedVersion("1.0.0");
+      const [first] = entryMissing();
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      await env.recheckVersion(PKG, "1.0.0", "route");
+      const after = versions().cache.peek(PKG, "1.0.0");
+      expect(after).toBeDefined();
+      expect(after).not.toBe(before);
+      // The new copy found it later, but /status keeps the first time.
+      const own = after!
+         .getInputFindings()
+         .find((f) => f.code === "load-table-entry-missing");
+      expect(own!.detectedAt > first.detectedAt).toBe(true);
+      expect(entryMissing()).toEqual([first]);
+   });
+
+   /** The `/status` `load-table-entry-declined` findings, across versions. */
+   const declinedFindings = () =>
+      env
+         .inputFindingsForStatus()
+         .flatMap((v) => v.findings)
+         .filter((f) => f.code === "load-table-entry-declined");
+
+   it("is load-table-entry-declined for an entry the manifest's split leaves out: an unusable name, or none", async () => {
+      const id = await publishLive("1.0.0");
+      for (const [name, table, reason] of [
+         ["unusable.json", "bad\\name", "unusable_name"],
+         ["nameless.json", "", "no_table_name"],
+      ] as const) {
+         const file = path.join(root, name);
+         fs.writeFileSync(
+            file,
+            JSON.stringify({
+               builtAt: new Date().toISOString(),
+               strict: false,
+               entries: { [id]: entryFor(id, table) },
+            }),
+         );
+         await versions().setManifest(PKG, "1.0.0", file);
+         expect([reason, entryMissing()]).toEqual([reason, []]);
+         const declined = declinedFindings();
+         expect([reason, declined.length]).toEqual([reason, 1]);
+         expect(declined[0].manifestEntry).toMatchObject({
+            sourceEntityId: id,
+            declineReason: reason,
+         });
+      }
+      // A manifest with no entry for it is missing again, not declined.
+      await versions().setManifest(PKG, "1.0.0", emptyManifest("empty.json"));
+      expect(declinedFindings()).toEqual([]);
+      expect(entryMissing()).toHaveLength(1);
+   });
+
+   it("is load-table-entry-declined, with its reason, for an entry the manifest holds and the bind declines", async () => {
+      const id = await publishLive("1.0.0");
+      const file = path.join(root, "other-connection.json");
+      fs.writeFileSync(
+         file,
+         JSON.stringify({
+            builtAt: new Date().toISOString(),
+            strict: false,
+            entries: {
+               [id]: {
+                  ...entryFor(id, "summary_host"),
+                  connectionName: "other",
+               },
+            },
+         }),
+      );
+      await versions().setManifest(PKG, "1.0.0", file);
+      expect(entryMissing()).toEqual([]);
+      const declined = env
+         .inputFindingsForStatus()
+         .flatMap((v) => v.findings)
+         .filter((f) => f.code === "load-table-entry-declined");
+      expect(declined).toHaveLength(1);
+      expect(declined[0]).toMatchObject({
+         severity: "warn",
+         manifestEntry: {
+            sourceName: "summary",
+            sourceEntityId: id,
+            declineReason: "connection_mismatch",
+         },
+      });
+      expect(`${declined[0].message} ${declined[0].why}`).not.toContain(
+         "summary",
+      );
    });
 });

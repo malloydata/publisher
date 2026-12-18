@@ -6,7 +6,7 @@ SPDX-License-Identifier: MIT
 # Rubric: Queries & Views
 
 **Dimension:** `queries`
-**Rules:** 4 (focused on shape and judgment, not parse errors)
+**Rules:** 5 (focused on shape and judgment, not parse errors)
 
 Applies to in-scope `.malloy` files containing `view:` or `run:` definitions. If a file has no views or runnable queries, skip this rubric for that file.
 
@@ -77,7 +77,18 @@ When a source defines a row-level ratio as a dimension (often with a docstring l
 
 ---
 
+## Q-05: Ties in `order_by:`
+
+- **Severity:** minor (non-blocking); major when the query has `limit:` or a report or page reads it · **Category:** queries · LLM-judgment, or a live data check
+- **Why:** rows that tie on every `order_by:` column come back in whatever order the database picks, which can change between runs. With `limit:`, the tie can change which rows come back.
+- **Detection, without data:** the `order_by:` columns do not include every `group_by:` column, or, for a `select:` query, the source's primary key and every selected column reached through an array (a path into an array gives a row per element, so the key repeats). A view with `limit:` and no `order_by:` counts too: Malloy sorts it by its first measure, so check that measure the same way.
+- **Detection, with `execute_query`:** run the view without its `limit:` and compare its row count with the count of distinct `order_by:` value combinations. Any gap is a finding. With the limit in place, a tie across the cutoff is cut off and goes unseen.
+- **Fix:** add the remaining `group_by:` columns at the end of `order_by:`. For a `select:` query, select the key and those array columns if they are not selected already, then add them at the end of `order_by:`: `order_by:` names only fields in the query's output, so an unselected key fails with `Unknown field ... in output space`.
+- **See:** `skill:malloy-queries` § Order By
+
+---
+
 ## Detection guidance for the queries reviewer
 
 1. **Consume diagnostics first.** Trailing commas, `having:` at source level, unaliased dotted paths in `order_by:`, window functions outside `calculate:`, missing fields in `nest:` group-bys, `where:` on aggregate names, all parse/compile errors handled by the IDE pre-pass. Do not re-derive.
-2. **Focus on shape, not syntax.** Q-01 is about chart-rendering behavior; Q-02 is about reuse; Q-03 is about which time form fits the consuming view; Q-04 is about result-set ergonomics. None of these fail at compile time.
+2. **Focus on shape, not syntax.** Q-01 is about chart-rendering behavior; Q-02 is about reuse; Q-03 is about which time form fits the consuming view; Q-04 is about result-set ergonomics; Q-05 is about whether the row order is stable. None of these fail at compile time.

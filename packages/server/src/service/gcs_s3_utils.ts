@@ -15,6 +15,7 @@ import {
 } from "../config";
 import { BadRequestError } from "../errors";
 import { logger } from "../logger";
+import { redactLocation } from "../redaction";
 import { runIntrospectionSQL, sqlLiteralForType } from "./introspection_sql";
 
 type ApiTable = components["schemas"]["Table"];
@@ -675,7 +676,7 @@ async function getTableSchema(
       return { resource: uri, columns };
    } catch (error) {
       logger.warn(
-         `Failed to get schema for ${credentials.type.toUpperCase()} file: ${uri}`,
+         `Failed to get schema for ${credentials.type.toUpperCase()} file: ${redactLocation(uri)}`,
          { error },
       );
       return { resource: uri, columns: [] };

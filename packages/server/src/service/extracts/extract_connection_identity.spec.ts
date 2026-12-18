@@ -4,7 +4,7 @@
 import { describe, expect, it } from "bun:test";
 import type { components } from "../../api";
 import { connectionIdentityOf } from "./extract_connection_identity";
-import { extractPhysicalName } from "./extract_name";
+import { extractPhysicalName } from "../address/extract_name";
 
 type ApiConnection = components["schemas"]["Connection"];
 

@@ -21,7 +21,7 @@ export const server = [
       default: "serve",
       description:
          "What this process is: serve (the main API, MCP and the Console), build (a build host that serves no queries) or admin (only the admin API: catalogs, tables, loads; no serving, MCP or Console, and it grants nothing over serve).",
-      notes: "`serve` runs the main API, MCP and the Console, and the environments they serve. `build` runs the main API with only the routes a host drives, listed under [Process roles](#process-roles), and answers every other main-API route `403` with `reason: ROLE_NOT_SERVING`; it mounts neither MCP nor the Console, and it refuses `PUBLISHER_ADMIN_CATALOG_DATABASE` and the admin API's port beside it. `admin` runs only the admin API (catalogs, tables, loads): it requires `PUBLISHER_ADMIN_PORT`, loads no environments (so watch mode is absent), and refuses to start if the config declares environments. It names the API the process serves, not a privilege: it grants nothing over `serve`, and a local or sandbox process never sets it, since `serve` already runs the admin API on its own port once `PUBLISHER_ADMIN_PORT` is set. `adminApiEnabled` is separate and applies to every role. Replaces `servingApiEnabled`, which still works but is deprecated: `servingApiEnabled: false` is read as `role: admin` with a warning, `true` only warns, and a `servingApiEnabled` that disagrees with a `role` that is set fails startup. Keep `servingApiEnabled: false` (or `PUBLISHER_SERVING_API_ENABLED=false`) beside `role: admin` until no rollback target predates 0.27, or roll an admin process back only to an image that reads `role`: an older image ignores `role` and defaults `servingApiEnabled` to true, so it would start the main API and MCP beside the admin listener while holding the catalog credential. Set together, the two start as admin with one deprecation warning.",
+      notes: "`serve` runs the main API, MCP and the Console, and the environments they serve. `build` runs the main API with only the routes a host drives, listed under [Process roles](#process-roles), and answers every other main-API route `403` with `reason: ROLE_NOT_SERVING`; it mounts neither MCP nor the Console, and it refuses `PUBLISHER_ADMIN_CATALOG_DATABASE` and the admin API's port beside it. `admin` runs only the admin API (catalogs, tables, loads): it requires `PUBLISHER_ADMIN_PORT`, loads no environments (so watch mode is absent), and refuses to start if the config declares environments. It names the API the process serves, not a privilege: it grants nothing over `serve`, and a local or sandbox process never sets it, since `serve` already runs the admin API on its own port once `PUBLISHER_ADMIN_PORT` is set. `adminApiEnabled` is separate and applies to every role. Replaces `servingApiEnabled`, which still works but is deprecated: `servingApiEnabled: false` is read as `role: admin` with a warning, `true` only warns, and a `servingApiEnabled` that disagrees with a `role` that is set fails startup. Keep `servingApiEnabled: false` (or `PUBLISHER_SERVING_API_ENABLED=false`) beside `role: admin` until no rollback target predates 0.26.3, or roll an admin process back only to an image that reads `role`: an older image ignores `role` and defaults `servingApiEnabled` to true, so it would start the main API and MCP beside the admin listener while holding the catalog credential. Set together, the two start as admin with one deprecation warning.",
    }),
    setting({
       key: "adminApiEnabled",
@@ -72,6 +72,17 @@ export const server = [
       description:
          "Refuse the sources of a published version whose inputs fail their binding check.",
       notes: "A published version compiles against its stored input contract and holds each table it reads to it on every load (docs/inputs.md). On, an input whose check fails is bound to the refusal provider: the sources that read it, and everything that depends on them, answer 409 `SOURCE_REFUSED`, and the rest of the version serves; the source answers again, with no reload, once the check passes. Off is observe mode: every load compiles against the live tables, as before contracts, and the check only reports (`/status` `inputFindings`). It is the switch that turns drift refusal off if it misbehaves.",
+   }),
+   setting({
+      key: "inputs.recheckSweepSeconds",
+      // At most 1,700,000 s (about 19.7 days): with the fifth's spread the
+      // delay stays under the 2^31 - 1 ms a timer can wait.
+      type: integer({ min: 0, max: 1_700_000 }),
+      default: 0,
+      defaultText: "`0` (off)",
+      description:
+         "Re-check every loaded version's inputs on this interval, in seconds; 0 is off.",
+      notes: "Opt-in: re-check every loaded published version's inputs on Publisher's own timer, every this many seconds, by the same path as a `mode: refused` re-check (docs/inputs.md, §4, \"When it runs\"), so drift no query hit, such as a retyped column, is found and refused, and a version heals once its inputs pass. Each delay is spread by a fifth either way; an environment runs at most two timed re-checks at once, this sweep's and the refused-table timer's together, and the sweep takes at most one of them, so a refused version's re-check is never held back by it; each re-check takes the version's lock and is admitted by the memory governor like any load. A version not loaded is not re-checked, and its timer stops when it unloads or the server closes. A version holding a refusal a missing table or a dropped or retyped column made keeps the refused-table timer's shorter backoff instead. Each re-check costs a schema read per table the version reads, uncached; on Snowflake a `DESCRIBE` can resume a suspended warehouse. `0`, the default, is off: only versions holding a refusal are re-checked on the timer. At most `1700000` (about 19.7 days), which keeps the spread delay within what a timer can wait. Must be an integer from 0 to 1700000, or startup fails.",
    }),
    setting({
       key: "strictPublish",
@@ -142,17 +153,6 @@ export const server = [
          env: ["PUBLISHER_VERSION_PROMOTION"],
          file: ["versionPromotion"],
       },
-   }),
-   setting({
-      key: "packageInlineFields",
-      type: oneOf(["off", "on"]),
-      default: "off",
-      description:
-         "on keeps the fields that moved off Package (buildPlan, secureGivens, embeddingIndex, the manifest-binding and serving fields) inline in a package response, marked deprecated; off leaves each where it now lives. A transition setting, off by default; a later release removes it.",
-      notes: "`on` or `off`: whether a package response carries the deprecated fields `api-doc.yaml` marks on `Package`, and a `GET /status` entry the whole package response. Off, each is read only at its own route: the serving and manifest-binding fields (`status`, `loaded`, `archived`, `servedRevision`, `sourceContentSha`, `manifestBindingStatus`, `manifestEntryCount`, `boundManifestUri`) at `GET …/packages/{pkg}/status`, `buildPlan` at `…/build-plan`, `embeddingIndex` at `…/embedding-index`, `classification` at `…/classification`, and `secureGivens` as each model's `givens[].secure` at `…/entities`. `warnings` and `exploresWarnings` stay on the package either way. A transition flag, off by default: a later release removes it with the fields, so move readers to the new locations now. Any other value fails startup.",
-      // A transition setting, which the design gives no flag.
-      noFlag: true,
-      aliases: { env: ["PUBLISHER_PACKAGE_INLINE_FIELDS"] },
    }),
    setting({
       key: "modelPage",

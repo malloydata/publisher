@@ -252,6 +252,39 @@ export class SourceMap {
    }
 
    /**
+    * The joins of the source a query source's query reads from (its input):
+    * the named source's, or, for an input written in place (`t extend {
+    * join_one: s … } -> { … }`), which the compiler embeds with no sourceID,
+    * the embedded definition's, its own and those it inherits. Empty for any
+    * other declaration.
+    */
+   queryInputJoinsOf(sourceID: string): SourceJoin[] {
+      const base = this.nodesById.get(sourceID)?.base;
+      if (base?.hop !== "query") return [];
+      if (base.sourceID !== undefined) return this.joinsOf(base.sourceID);
+      return base.def ? sourceJoins(base.def) : [];
+   }
+
+   /**
+    * The named source a query source's query reads from: its input's
+    * sourceID, or, for an input written in place (`pa extend { … } -> { … }`),
+    * which the compiler embeds with no sourceID, the source that embedded
+    * definition is built on, followed through further inputs written in
+    * place. The definitions written in place are the declaration's own text,
+    * so none of them is named. Undefined for any other declaration, and when
+    * the walk reaches no named source.
+    */
+   queryInputSourceID(sourceID: string): string | undefined {
+      let base = this.nodesById.get(sourceID)?.base;
+      if (base?.hop !== "query") return undefined;
+      for (let hops = 0; base && hops < 64; hops++) {
+         if (base.sourceID !== undefined) return base.sourceID;
+         base = base.def ? baseEdgeOf(base.def, this.modelDef) : undefined;
+      }
+      return undefined;
+   }
+
+   /**
     * For each non-join field of a declaration, the joins its value reads
     * (see {@link fieldJoinUsage}); `undefined` for a field whose usage is
     * unknown.

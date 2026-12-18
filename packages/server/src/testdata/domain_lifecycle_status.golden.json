@@ -1,0 +1,3050 @@
+{
+   "01 boot": {
+      "outcome": "ok",
+      "status": {
+         "environments": [
+            {
+               "connections": [],
+               "name": "dev",
+               "packages": [
+                  {
+                     "boundManifestDigest": null,
+                     "boundManifestUri": null,
+                     "manifestBindingStatus": "unbound",
+                     "name": "a",
+                     "resource": "/api/v0/environments/dev/packages/a",
+                     "status": {
+                        "loading": false,
+                        "serving": true
+                     }
+                  },
+                  {
+                     "boundManifestDigest": null,
+                     "boundManifestUri": null,
+                     "manifestBindingStatus": "unbound",
+                     "name": "b",
+                     "resource": "/api/v0/environments/dev/packages/b",
+                     "status": {
+                        "loading": false,
+                        "serving": true
+                     }
+                  }
+               ],
+               "readme": "",
+               "resource": "/api/v0/environments/dev",
+               "storageDestinations": []
+            },
+            {
+               "connections": [],
+               "name": "org",
+               "packages": [
+                  {
+                     "archived": false,
+                     "boundManifestDigest": null,
+                     "boundManifestUri": null,
+                     "latestVersion": "1.0.0",
+                     "loaded": true,
+                     "manifestBindingStatus": "unbound",
+                     "name": "anchor",
+                     "resource": "/api/v0/environments/org/packages/anchor",
+                     "status": {
+                        "loading": false,
+                        "serving": true
+                     },
+                     "versionId": "1.0.0"
+                  }
+               ],
+               "readme": "",
+               "resource": "/api/v0/environments/org",
+               "storageDestinations": []
+            }
+         ],
+         "frozenConfig": false,
+         "includeHiddenFilesAndSources": false,
+         "initialized": true,
+         "modelPage": "explorer",
+         "operationalState": "serving",
+         "versionPromotion": "on-publish"
+      },
+      "versions": {
+         "org/anchor": [
+            {
+               "archived": false,
+               "latest": "1.0.0",
+               "manifest": null,
+               "versionId": "1.0.0"
+            }
+         ]
+      }
+   },
+   "02 unversioned reload that fails to compile (stale)": {
+      "outcome": "refused: ModelCompilationError",
+      "status": {
+         "environments": [
+            {
+               "connections": [],
+               "name": "dev",
+               "packages": [
+                  {
+                     "boundManifestDigest": null,
+                     "boundManifestUri": null,
+                     "manifestBindingStatus": "unbound",
+                     "name": "a",
+                     "resource": "/api/v0/environments/dev/packages/a",
+                     "status": {
+                        "loading": false,
+                        "serving": true
+                     }
+                  },
+                  {
+                     "boundManifestDigest": null,
+                     "boundManifestUri": null,
+                     "manifestBindingStatus": "unbound",
+                     "name": "b",
+                     "resource": "/api/v0/environments/dev/packages/b",
+                     "status": {
+                        "loading": false,
+                        "serving": true
+                     }
+                  }
+               ],
+               "readme": "",
+               "resource": "/api/v0/environments/dev",
+               "storageDestinations": []
+            },
+            {
+               "connections": [],
+               "name": "org",
+               "packages": [
+                  {
+                     "archived": false,
+                     "boundManifestDigest": null,
+                     "boundManifestUri": null,
+                     "latestVersion": "1.0.0",
+                     "loaded": true,
+                     "manifestBindingStatus": "unbound",
+                     "name": "anchor",
+                     "resource": "/api/v0/environments/org/packages/anchor",
+                     "status": {
+                        "loading": false,
+                        "serving": true
+                     },
+                     "versionId": "1.0.0"
+                  }
+               ],
+               "readme": "",
+               "resource": "/api/v0/environments/org",
+               "storageDestinations": []
+            }
+         ],
+         "frozenConfig": false,
+         "includeHiddenFilesAndSources": false,
+         "initialized": true,
+         "loadErrors": [
+            {
+               "environment": "dev",
+               "failedAt": "<time>",
+               "message": "Error(s) compiling model:\nFILE: model.malloy\nline 1: 'nope' is not defined\n  | source: numbers is duckdb.sql(\"SELECT 1 AS answer\") extend { dimension: x is nope }\n  |                                                                              ^",
+               "package": "a",
+               "stale": true
+            }
+         ],
+         "modelPage": "explorer",
+         "operationalState": "serving",
+         "versionPromotion": "on-publish"
+      },
+      "versions": {
+         "org/anchor": [
+            {
+               "archived": false,
+               "latest": "1.0.0",
+               "manifest": null,
+               "versionId": "1.0.0"
+            }
+         ]
+      }
+   },
+   "03 unversioned reload, fixed": {
+      "outcome": "ok",
+      "status": {
+         "environments": [
+            {
+               "connections": [],
+               "name": "dev",
+               "packages": [
+                  {
+                     "boundManifestDigest": null,
+                     "boundManifestUri": null,
+                     "manifestBindingStatus": "unbound",
+                     "name": "a",
+                     "resource": "/api/v0/environments/dev/packages/a",
+                     "status": {
+                        "loading": false,
+                        "serving": true
+                     }
+                  },
+                  {
+                     "boundManifestDigest": null,
+                     "boundManifestUri": null,
+                     "manifestBindingStatus": "unbound",
+                     "name": "b",
+                     "resource": "/api/v0/environments/dev/packages/b",
+                     "status": {
+                        "loading": false,
+                        "serving": true
+                     }
+                  }
+               ],
+               "readme": "",
+               "resource": "/api/v0/environments/dev",
+               "storageDestinations": []
+            },
+            {
+               "connections": [],
+               "name": "org",
+               "packages": [
+                  {
+                     "archived": false,
+                     "boundManifestDigest": null,
+                     "boundManifestUri": null,
+                     "latestVersion": "1.0.0",
+                     "loaded": true,
+                     "manifestBindingStatus": "unbound",
+                     "name": "anchor",
+                     "resource": "/api/v0/environments/org/packages/anchor",
+                     "status": {
+                        "loading": false,
+                        "serving": true
+                     },
+                     "versionId": "1.0.0"
+                  }
+               ],
+               "readme": "",
+               "resource": "/api/v0/environments/org",
+               "storageDestinations": []
+            }
+         ],
+         "frozenConfig": false,
+         "includeHiddenFilesAndSources": false,
+         "initialized": true,
+         "modelPage": "explorer",
+         "operationalState": "serving",
+         "versionPromotion": "on-publish"
+      },
+      "versions": {
+         "org/anchor": [
+            {
+               "archived": false,
+               "latest": "1.0.0",
+               "manifest": null,
+               "versionId": "1.0.0"
+            }
+         ]
+      }
+   },
+   "04 unversioned add": {
+      "outcome": "ok",
+      "status": {
+         "environments": [
+            {
+               "connections": [],
+               "name": "dev",
+               "packages": [
+                  {
+                     "boundManifestDigest": null,
+                     "boundManifestUri": null,
+                     "manifestBindingStatus": "unbound",
+                     "name": "a",
+                     "resource": "/api/v0/environments/dev/packages/a",
+                     "status": {
+                        "loading": false,
+                        "serving": true
+                     }
+                  },
+                  {
+                     "boundManifestDigest": null,
+                     "boundManifestUri": null,
+                     "manifestBindingStatus": "unbound",
+                     "name": "b",
+                     "resource": "/api/v0/environments/dev/packages/b",
+                     "status": {
+                        "loading": false,
+                        "serving": true
+                     }
+                  },
+                  {
+                     "boundManifestDigest": null,
+                     "boundManifestUri": null,
+                     "manifestBindingStatus": "unbound",
+                     "name": "w",
+                     "resource": "/api/v0/environments/dev/packages/w",
+                     "status": {
+                        "loading": false,
+                        "serving": true
+                     }
+                  }
+               ],
+               "readme": "",
+               "resource": "/api/v0/environments/dev",
+               "storageDestinations": []
+            },
+            {
+               "connections": [],
+               "name": "org",
+               "packages": [
+                  {
+                     "archived": false,
+                     "boundManifestDigest": null,
+                     "boundManifestUri": null,
+                     "latestVersion": "1.0.0",
+                     "loaded": true,
+                     "manifestBindingStatus": "unbound",
+                     "name": "anchor",
+                     "resource": "/api/v0/environments/org/packages/anchor",
+                     "status": {
+                        "loading": false,
+                        "serving": true
+                     },
+                     "versionId": "1.0.0"
+                  }
+               ],
+               "readme": "",
+               "resource": "/api/v0/environments/org",
+               "storageDestinations": []
+            }
+         ],
+         "frozenConfig": false,
+         "includeHiddenFilesAndSources": false,
+         "initialized": true,
+         "modelPage": "explorer",
+         "operationalState": "serving",
+         "versionPromotion": "on-publish"
+      },
+      "versions": {
+         "org/anchor": [
+            {
+               "archived": false,
+               "latest": "1.0.0",
+               "manifest": null,
+               "versionId": "1.0.0"
+            }
+         ]
+      }
+   },
+   "05 unversioned add that fails to load": {
+      "outcome": "refused: ModelCompilationError",
+      "status": {
+         "environments": [
+            {
+               "connections": [],
+               "name": "dev",
+               "packages": [
+                  {
+                     "boundManifestDigest": null,
+                     "boundManifestUri": null,
+                     "manifestBindingStatus": "unbound",
+                     "name": "a",
+                     "resource": "/api/v0/environments/dev/packages/a",
+                     "status": {
+                        "loading": false,
+                        "serving": true
+                     }
+                  },
+                  {
+                     "boundManifestDigest": null,
+                     "boundManifestUri": null,
+                     "manifestBindingStatus": "unbound",
+                     "name": "b",
+                     "resource": "/api/v0/environments/dev/packages/b",
+                     "status": {
+                        "loading": false,
+                        "serving": true
+                     }
+                  },
+                  {
+                     "boundManifestDigest": null,
+                     "boundManifestUri": null,
+                     "manifestBindingStatus": "unbound",
+                     "name": "w",
+                     "resource": "/api/v0/environments/dev/packages/w",
+                     "status": {
+                        "loading": false,
+                        "serving": true
+                     }
+                  }
+               ],
+               "readme": "",
+               "resource": "/api/v0/environments/dev",
+               "storageDestinations": []
+            },
+            {
+               "connections": [],
+               "name": "org",
+               "packages": [
+                  {
+                     "archived": false,
+                     "boundManifestDigest": null,
+                     "boundManifestUri": null,
+                     "latestVersion": "1.0.0",
+                     "loaded": true,
+                     "manifestBindingStatus": "unbound",
+                     "name": "anchor",
+                     "resource": "/api/v0/environments/org/packages/anchor",
+                     "status": {
+                        "loading": false,
+                        "serving": true
+                     },
+                     "versionId": "1.0.0"
+                  }
+               ],
+               "readme": "",
+               "resource": "/api/v0/environments/org",
+               "storageDestinations": []
+            }
+         ],
+         "frozenConfig": false,
+         "includeHiddenFilesAndSources": false,
+         "initialized": true,
+         "modelPage": "explorer",
+         "operationalState": "serving",
+         "versionPromotion": "on-publish"
+      },
+      "versions": {
+         "org/anchor": [
+            {
+               "archived": false,
+               "latest": "1.0.0",
+               "manifest": null,
+               "versionId": "1.0.0"
+            }
+         ]
+      }
+   },
+   "06 unversioned unload": {
+      "outcome": "ok",
+      "status": {
+         "environments": [
+            {
+               "connections": [],
+               "name": "dev",
+               "packages": [
+                  {
+                     "boundManifestDigest": null,
+                     "boundManifestUri": null,
+                     "manifestBindingStatus": "unbound",
+                     "name": "a",
+                     "resource": "/api/v0/environments/dev/packages/a",
+                     "status": {
+                        "loading": false,
+                        "serving": true
+                     }
+                  },
+                  {
+                     "boundManifestDigest": null,
+                     "boundManifestUri": null,
+                     "manifestBindingStatus": "unbound",
+                     "name": "w",
+                     "resource": "/api/v0/environments/dev/packages/w",
+                     "status": {
+                        "loading": false,
+                        "serving": true
+                     }
+                  }
+               ],
+               "readme": "",
+               "resource": "/api/v0/environments/dev",
+               "storageDestinations": []
+            },
+            {
+               "connections": [],
+               "name": "org",
+               "packages": [
+                  {
+                     "archived": false,
+                     "boundManifestDigest": null,
+                     "boundManifestUri": null,
+                     "latestVersion": "1.0.0",
+                     "loaded": true,
+                     "manifestBindingStatus": "unbound",
+                     "name": "anchor",
+                     "resource": "/api/v0/environments/org/packages/anchor",
+                     "status": {
+                        "loading": false,
+                        "serving": true
+                     },
+                     "versionId": "1.0.0"
+                  }
+               ],
+               "readme": "",
+               "resource": "/api/v0/environments/org",
+               "storageDestinations": []
+            }
+         ],
+         "frozenConfig": false,
+         "includeHiddenFilesAndSources": false,
+         "initialized": true,
+         "modelPage": "explorer",
+         "operationalState": "serving",
+         "versionPromotion": "on-publish"
+      },
+      "versions": {
+         "org/anchor": [
+            {
+               "archived": false,
+               "latest": "1.0.0",
+               "manifest": null,
+               "versionId": "1.0.0"
+            }
+         ]
+      }
+   },
+   "07 unversioned read loads it again": {
+      "outcome": "ok",
+      "status": {
+         "environments": [
+            {
+               "connections": [],
+               "name": "dev",
+               "packages": [
+                  {
+                     "boundManifestDigest": null,
+                     "boundManifestUri": null,
+                     "manifestBindingStatus": "unbound",
+                     "name": "a",
+                     "resource": "/api/v0/environments/dev/packages/a",
+                     "status": {
+                        "loading": false,
+                        "serving": true
+                     }
+                  },
+                  {
+                     "boundManifestDigest": null,
+                     "boundManifestUri": null,
+                     "manifestBindingStatus": "unbound",
+                     "name": "w",
+                     "resource": "/api/v0/environments/dev/packages/w",
+                     "status": {
+                        "loading": false,
+                        "serving": true
+                     }
+                  },
+                  {
+                     "boundManifestDigest": null,
+                     "boundManifestUri": null,
+                     "manifestBindingStatus": "unbound",
+                     "name": "b",
+                     "resource": "/api/v0/environments/dev/packages/b",
+                     "status": {
+                        "loading": false,
+                        "serving": true
+                     }
+                  }
+               ],
+               "readme": "",
+               "resource": "/api/v0/environments/dev",
+               "storageDestinations": []
+            },
+            {
+               "connections": [],
+               "name": "org",
+               "packages": [
+                  {
+                     "archived": false,
+                     "boundManifestDigest": null,
+                     "boundManifestUri": null,
+                     "latestVersion": "1.0.0",
+                     "loaded": true,
+                     "manifestBindingStatus": "unbound",
+                     "name": "anchor",
+                     "resource": "/api/v0/environments/org/packages/anchor",
+                     "status": {
+                        "loading": false,
+                        "serving": true
+                     },
+                     "versionId": "1.0.0"
+                  }
+               ],
+               "readme": "",
+               "resource": "/api/v0/environments/org",
+               "storageDestinations": []
+            }
+         ],
+         "frozenConfig": false,
+         "includeHiddenFilesAndSources": false,
+         "initialized": true,
+         "modelPage": "explorer",
+         "operationalState": "serving",
+         "versionPromotion": "on-publish"
+      },
+      "versions": {
+         "org/anchor": [
+            {
+               "archived": false,
+               "latest": "1.0.0",
+               "manifest": null,
+               "versionId": "1.0.0"
+            }
+         ]
+      }
+   },
+   "08 unversioned delete": {
+      "outcome": "ok",
+      "status": {
+         "environments": [
+            {
+               "connections": [],
+               "name": "dev",
+               "packages": [
+                  {
+                     "boundManifestDigest": null,
+                     "boundManifestUri": null,
+                     "manifestBindingStatus": "unbound",
+                     "name": "a",
+                     "resource": "/api/v0/environments/dev/packages/a",
+                     "status": {
+                        "loading": false,
+                        "serving": true
+                     }
+                  },
+                  {
+                     "boundManifestDigest": null,
+                     "boundManifestUri": null,
+                     "manifestBindingStatus": "unbound",
+                     "name": "b",
+                     "resource": "/api/v0/environments/dev/packages/b",
+                     "status": {
+                        "loading": false,
+                        "serving": true
+                     }
+                  }
+               ],
+               "readme": "",
+               "resource": "/api/v0/environments/dev",
+               "storageDestinations": []
+            },
+            {
+               "connections": [],
+               "name": "org",
+               "packages": [
+                  {
+                     "archived": false,
+                     "boundManifestDigest": null,
+                     "boundManifestUri": null,
+                     "latestVersion": "1.0.0",
+                     "loaded": true,
+                     "manifestBindingStatus": "unbound",
+                     "name": "anchor",
+                     "resource": "/api/v0/environments/org/packages/anchor",
+                     "status": {
+                        "loading": false,
+                        "serving": true
+                     },
+                     "versionId": "1.0.0"
+                  }
+               ],
+               "readme": "",
+               "resource": "/api/v0/environments/org",
+               "storageDestinations": []
+            }
+         ],
+         "frozenConfig": false,
+         "includeHiddenFilesAndSources": false,
+         "initialized": true,
+         "modelPage": "explorer",
+         "operationalState": "serving",
+         "versionPromotion": "on-publish"
+      },
+      "versions": {
+         "org/anchor": [
+            {
+               "archived": false,
+               "latest": "1.0.0",
+               "manifest": null,
+               "versionId": "1.0.0"
+            }
+         ]
+      }
+   },
+   "09 first publish": {
+      "outcome": "ok",
+      "status": {
+         "environments": [
+            {
+               "connections": [],
+               "name": "dev",
+               "packages": [
+                  {
+                     "boundManifestDigest": null,
+                     "boundManifestUri": null,
+                     "manifestBindingStatus": "unbound",
+                     "name": "a",
+                     "resource": "/api/v0/environments/dev/packages/a",
+                     "status": {
+                        "loading": false,
+                        "serving": true
+                     }
+                  },
+                  {
+                     "boundManifestDigest": null,
+                     "boundManifestUri": null,
+                     "manifestBindingStatus": "unbound",
+                     "name": "b",
+                     "resource": "/api/v0/environments/dev/packages/b",
+                     "status": {
+                        "loading": false,
+                        "serving": true
+                     }
+                  }
+               ],
+               "readme": "",
+               "resource": "/api/v0/environments/dev",
+               "storageDestinations": []
+            },
+            {
+               "connections": [],
+               "name": "org",
+               "packages": [
+                  {
+                     "archived": false,
+                     "boundManifestDigest": null,
+                     "boundManifestUri": null,
+                     "latestVersion": "1.0.0",
+                     "loaded": true,
+                     "manifestBindingStatus": "unbound",
+                     "name": "anchor",
+                     "resource": "/api/v0/environments/org/packages/anchor",
+                     "status": {
+                        "loading": false,
+                        "serving": true
+                     },
+                     "versionId": "1.0.0"
+                  },
+                  {
+                     "archived": false,
+                     "boundManifestDigest": null,
+                     "boundManifestUri": null,
+                     "latestVersion": "1.0.0",
+                     "loaded": true,
+                     "manifestBindingStatus": "unbound",
+                     "name": "sales",
+                     "resource": "/api/v0/environments/org/packages/sales",
+                     "status": {
+                        "loading": false,
+                        "serving": true
+                     },
+                     "versionId": "1.0.0"
+                  }
+               ],
+               "readme": "",
+               "resource": "/api/v0/environments/org",
+               "storageDestinations": []
+            }
+         ],
+         "frozenConfig": false,
+         "includeHiddenFilesAndSources": false,
+         "initialized": true,
+         "modelPage": "explorer",
+         "operationalState": "serving",
+         "versionPromotion": "on-publish"
+      },
+      "versions": {
+         "org/anchor": [
+            {
+               "archived": false,
+               "latest": "1.0.0",
+               "manifest": null,
+               "versionId": "1.0.0"
+            }
+         ],
+         "org/sales": [
+            {
+               "archived": false,
+               "latest": "1.0.0",
+               "manifest": null,
+               "versionId": "1.0.0"
+            }
+         ]
+      }
+   },
+   "10 second publish (promoted on publish)": {
+      "outcome": "ok",
+      "status": {
+         "environments": [
+            {
+               "connections": [],
+               "name": "dev",
+               "packages": [
+                  {
+                     "boundManifestDigest": null,
+                     "boundManifestUri": null,
+                     "manifestBindingStatus": "unbound",
+                     "name": "a",
+                     "resource": "/api/v0/environments/dev/packages/a",
+                     "status": {
+                        "loading": false,
+                        "serving": true
+                     }
+                  },
+                  {
+                     "boundManifestDigest": null,
+                     "boundManifestUri": null,
+                     "manifestBindingStatus": "unbound",
+                     "name": "b",
+                     "resource": "/api/v0/environments/dev/packages/b",
+                     "status": {
+                        "loading": false,
+                        "serving": true
+                     }
+                  }
+               ],
+               "readme": "",
+               "resource": "/api/v0/environments/dev",
+               "storageDestinations": []
+            },
+            {
+               "connections": [],
+               "name": "org",
+               "packages": [
+                  {
+                     "archived": false,
+                     "boundManifestDigest": null,
+                     "boundManifestUri": null,
+                     "latestVersion": "1.0.0",
+                     "loaded": true,
+                     "manifestBindingStatus": "unbound",
+                     "name": "anchor",
+                     "resource": "/api/v0/environments/org/packages/anchor",
+                     "status": {
+                        "loading": false,
+                        "serving": true
+                     },
+                     "versionId": "1.0.0"
+                  },
+                  {
+                     "archived": false,
+                     "boundManifestDigest": null,
+                     "boundManifestUri": null,
+                     "latestVersion": "1.1.0",
+                     "loaded": true,
+                     "manifestBindingStatus": "unbound",
+                     "name": "sales",
+                     "resource": "/api/v0/environments/org/packages/sales",
+                     "status": {
+                        "loading": false,
+                        "serving": true
+                     },
+                     "versionId": "1.0.0"
+                  },
+                  {
+                     "archived": false,
+                     "boundManifestDigest": null,
+                     "boundManifestUri": null,
+                     "latestVersion": "1.1.0",
+                     "loaded": true,
+                     "manifestBindingStatus": "unbound",
+                     "name": "sales",
+                     "resource": "/api/v0/environments/org/packages/sales",
+                     "status": {
+                        "loading": false,
+                        "serving": true
+                     },
+                     "versionId": "1.1.0"
+                  }
+               ],
+               "readme": "",
+               "resource": "/api/v0/environments/org",
+               "storageDestinations": []
+            }
+         ],
+         "frozenConfig": false,
+         "includeHiddenFilesAndSources": false,
+         "initialized": true,
+         "modelPage": "explorer",
+         "operationalState": "serving",
+         "versionPromotion": "on-publish"
+      },
+      "versions": {
+         "org/anchor": [
+            {
+               "archived": false,
+               "latest": "1.0.0",
+               "manifest": null,
+               "versionId": "1.0.0"
+            }
+         ],
+         "org/sales": [
+            {
+               "archived": false,
+               "latest": "1.1.0",
+               "manifest": null,
+               "versionId": "1.0.0"
+            },
+            {
+               "archived": false,
+               "latest": "1.1.0",
+               "manifest": null,
+               "versionId": "1.1.0"
+            }
+         ]
+      }
+   },
+   "11 republish of an existing version, same content": {
+      "outcome": "ok",
+      "status": {
+         "environments": [
+            {
+               "connections": [],
+               "name": "dev",
+               "packages": [
+                  {
+                     "boundManifestDigest": null,
+                     "boundManifestUri": null,
+                     "manifestBindingStatus": "unbound",
+                     "name": "a",
+                     "resource": "/api/v0/environments/dev/packages/a",
+                     "status": {
+                        "loading": false,
+                        "serving": true
+                     }
+                  },
+                  {
+                     "boundManifestDigest": null,
+                     "boundManifestUri": null,
+                     "manifestBindingStatus": "unbound",
+                     "name": "b",
+                     "resource": "/api/v0/environments/dev/packages/b",
+                     "status": {
+                        "loading": false,
+                        "serving": true
+                     }
+                  }
+               ],
+               "readme": "",
+               "resource": "/api/v0/environments/dev",
+               "storageDestinations": []
+            },
+            {
+               "connections": [],
+               "name": "org",
+               "packages": [
+                  {
+                     "archived": false,
+                     "boundManifestDigest": null,
+                     "boundManifestUri": null,
+                     "latestVersion": "1.0.0",
+                     "loaded": true,
+                     "manifestBindingStatus": "unbound",
+                     "name": "anchor",
+                     "resource": "/api/v0/environments/org/packages/anchor",
+                     "status": {
+                        "loading": false,
+                        "serving": true
+                     },
+                     "versionId": "1.0.0"
+                  },
+                  {
+                     "archived": false,
+                     "boundManifestDigest": null,
+                     "boundManifestUri": null,
+                     "latestVersion": "1.1.0",
+                     "loaded": true,
+                     "manifestBindingStatus": "unbound",
+                     "name": "sales",
+                     "resource": "/api/v0/environments/org/packages/sales",
+                     "status": {
+                        "loading": false,
+                        "serving": true
+                     },
+                     "versionId": "1.0.0"
+                  },
+                  {
+                     "archived": false,
+                     "boundManifestDigest": null,
+                     "boundManifestUri": null,
+                     "latestVersion": "1.1.0",
+                     "loaded": true,
+                     "manifestBindingStatus": "unbound",
+                     "name": "sales",
+                     "resource": "/api/v0/environments/org/packages/sales",
+                     "status": {
+                        "loading": false,
+                        "serving": true
+                     },
+                     "versionId": "1.1.0"
+                  }
+               ],
+               "readme": "",
+               "resource": "/api/v0/environments/org",
+               "storageDestinations": []
+            }
+         ],
+         "frozenConfig": false,
+         "includeHiddenFilesAndSources": false,
+         "initialized": true,
+         "modelPage": "explorer",
+         "operationalState": "serving",
+         "versionPromotion": "on-publish"
+      },
+      "versions": {
+         "org/anchor": [
+            {
+               "archived": false,
+               "latest": "1.0.0",
+               "manifest": null,
+               "versionId": "1.0.0"
+            }
+         ],
+         "org/sales": [
+            {
+               "archived": false,
+               "latest": "1.1.0",
+               "manifest": null,
+               "versionId": "1.0.0"
+            },
+            {
+               "archived": false,
+               "latest": "1.1.0",
+               "manifest": null,
+               "versionId": "1.1.0"
+            }
+         ]
+      }
+   },
+   "12 set latest back": {
+      "outcome": "ok",
+      "status": {
+         "environments": [
+            {
+               "connections": [],
+               "name": "dev",
+               "packages": [
+                  {
+                     "boundManifestDigest": null,
+                     "boundManifestUri": null,
+                     "manifestBindingStatus": "unbound",
+                     "name": "a",
+                     "resource": "/api/v0/environments/dev/packages/a",
+                     "status": {
+                        "loading": false,
+                        "serving": true
+                     }
+                  },
+                  {
+                     "boundManifestDigest": null,
+                     "boundManifestUri": null,
+                     "manifestBindingStatus": "unbound",
+                     "name": "b",
+                     "resource": "/api/v0/environments/dev/packages/b",
+                     "status": {
+                        "loading": false,
+                        "serving": true
+                     }
+                  }
+               ],
+               "readme": "",
+               "resource": "/api/v0/environments/dev",
+               "storageDestinations": []
+            },
+            {
+               "connections": [],
+               "name": "org",
+               "packages": [
+                  {
+                     "archived": false,
+                     "boundManifestDigest": null,
+                     "boundManifestUri": null,
+                     "latestVersion": "1.0.0",
+                     "loaded": true,
+                     "manifestBindingStatus": "unbound",
+                     "name": "anchor",
+                     "resource": "/api/v0/environments/org/packages/anchor",
+                     "status": {
+                        "loading": false,
+                        "serving": true
+                     },
+                     "versionId": "1.0.0"
+                  },
+                  {
+                     "archived": false,
+                     "boundManifestDigest": null,
+                     "boundManifestUri": null,
+                     "latestVersion": "1.0.0",
+                     "loaded": true,
+                     "manifestBindingStatus": "unbound",
+                     "name": "sales",
+                     "resource": "/api/v0/environments/org/packages/sales",
+                     "status": {
+                        "loading": false,
+                        "serving": true
+                     },
+                     "versionId": "1.0.0"
+                  },
+                  {
+                     "archived": false,
+                     "boundManifestDigest": null,
+                     "boundManifestUri": null,
+                     "latestVersion": "1.0.0",
+                     "loaded": true,
+                     "manifestBindingStatus": "unbound",
+                     "name": "sales",
+                     "resource": "/api/v0/environments/org/packages/sales",
+                     "status": {
+                        "loading": false,
+                        "serving": true
+                     },
+                     "versionId": "1.1.0"
+                  }
+               ],
+               "readme": "",
+               "resource": "/api/v0/environments/org",
+               "storageDestinations": []
+            }
+         ],
+         "frozenConfig": false,
+         "includeHiddenFilesAndSources": false,
+         "initialized": true,
+         "modelPage": "explorer",
+         "operationalState": "serving",
+         "versionPromotion": "on-publish"
+      },
+      "versions": {
+         "org/anchor": [
+            {
+               "archived": false,
+               "latest": "1.0.0",
+               "manifest": null,
+               "versionId": "1.0.0"
+            }
+         ],
+         "org/sales": [
+            {
+               "archived": false,
+               "latest": "1.0.0",
+               "manifest": null,
+               "versionId": "1.0.0"
+            },
+            {
+               "archived": false,
+               "latest": "1.0.0",
+               "manifest": null,
+               "versionId": "1.1.0"
+            }
+         ]
+      }
+   },
+   "13 archive": {
+      "outcome": "ok",
+      "status": {
+         "environments": [
+            {
+               "connections": [],
+               "name": "dev",
+               "packages": [
+                  {
+                     "boundManifestDigest": null,
+                     "boundManifestUri": null,
+                     "manifestBindingStatus": "unbound",
+                     "name": "a",
+                     "resource": "/api/v0/environments/dev/packages/a",
+                     "status": {
+                        "loading": false,
+                        "serving": true
+                     }
+                  },
+                  {
+                     "boundManifestDigest": null,
+                     "boundManifestUri": null,
+                     "manifestBindingStatus": "unbound",
+                     "name": "b",
+                     "resource": "/api/v0/environments/dev/packages/b",
+                     "status": {
+                        "loading": false,
+                        "serving": true
+                     }
+                  }
+               ],
+               "readme": "",
+               "resource": "/api/v0/environments/dev",
+               "storageDestinations": []
+            },
+            {
+               "connections": [],
+               "name": "org",
+               "packages": [
+                  {
+                     "archived": false,
+                     "boundManifestDigest": null,
+                     "boundManifestUri": null,
+                     "latestVersion": "1.0.0",
+                     "loaded": true,
+                     "manifestBindingStatus": "unbound",
+                     "name": "anchor",
+                     "resource": "/api/v0/environments/org/packages/anchor",
+                     "status": {
+                        "loading": false,
+                        "serving": true
+                     },
+                     "versionId": "1.0.0"
+                  },
+                  {
+                     "archived": false,
+                     "boundManifestDigest": null,
+                     "boundManifestUri": null,
+                     "latestVersion": "1.0.0",
+                     "loaded": true,
+                     "manifestBindingStatus": "unbound",
+                     "name": "sales",
+                     "resource": "/api/v0/environments/org/packages/sales",
+                     "status": {
+                        "loading": false,
+                        "serving": true
+                     },
+                     "versionId": "1.0.0"
+                  },
+                  {
+                     "archived": true,
+                     "latestVersion": "1.0.0",
+                     "loaded": false,
+                     "name": "sales",
+                     "notLoadedMessage": "The version is archived, so it is never loaded. Unarchive it to serve it.",
+                     "notLoadedReason": "archived",
+                     "resource": "/api/v0/environments/org/packages/sales",
+                     "status": {
+                        "loading": false,
+                        "serving": false
+                     },
+                     "versionId": "1.1.0"
+                  }
+               ],
+               "readme": "",
+               "resource": "/api/v0/environments/org",
+               "storageDestinations": []
+            }
+         ],
+         "frozenConfig": false,
+         "includeHiddenFilesAndSources": false,
+         "initialized": true,
+         "modelPage": "explorer",
+         "operationalState": "serving",
+         "versionPromotion": "on-publish"
+      },
+      "versions": {
+         "org/anchor": [
+            {
+               "archived": false,
+               "latest": "1.0.0",
+               "manifest": null,
+               "versionId": "1.0.0"
+            }
+         ],
+         "org/sales": [
+            {
+               "archived": false,
+               "latest": "1.0.0",
+               "manifest": null,
+               "versionId": "1.0.0"
+            },
+            {
+               "archived": true,
+               "latest": "1.0.0",
+               "manifest": null,
+               "versionId": "1.1.0"
+            }
+         ]
+      }
+   },
+   "14 archive latest is refused": {
+      "outcome": "refused: PackageVersionError",
+      "status": {
+         "environments": [
+            {
+               "connections": [],
+               "name": "dev",
+               "packages": [
+                  {
+                     "boundManifestDigest": null,
+                     "boundManifestUri": null,
+                     "manifestBindingStatus": "unbound",
+                     "name": "a",
+                     "resource": "/api/v0/environments/dev/packages/a",
+                     "status": {
+                        "loading": false,
+                        "serving": true
+                     }
+                  },
+                  {
+                     "boundManifestDigest": null,
+                     "boundManifestUri": null,
+                     "manifestBindingStatus": "unbound",
+                     "name": "b",
+                     "resource": "/api/v0/environments/dev/packages/b",
+                     "status": {
+                        "loading": false,
+                        "serving": true
+                     }
+                  }
+               ],
+               "readme": "",
+               "resource": "/api/v0/environments/dev",
+               "storageDestinations": []
+            },
+            {
+               "connections": [],
+               "name": "org",
+               "packages": [
+                  {
+                     "archived": false,
+                     "boundManifestDigest": null,
+                     "boundManifestUri": null,
+                     "latestVersion": "1.0.0",
+                     "loaded": true,
+                     "manifestBindingStatus": "unbound",
+                     "name": "anchor",
+                     "resource": "/api/v0/environments/org/packages/anchor",
+                     "status": {
+                        "loading": false,
+                        "serving": true
+                     },
+                     "versionId": "1.0.0"
+                  },
+                  {
+                     "archived": false,
+                     "boundManifestDigest": null,
+                     "boundManifestUri": null,
+                     "latestVersion": "1.0.0",
+                     "loaded": true,
+                     "manifestBindingStatus": "unbound",
+                     "name": "sales",
+                     "resource": "/api/v0/environments/org/packages/sales",
+                     "status": {
+                        "loading": false,
+                        "serving": true
+                     },
+                     "versionId": "1.0.0"
+                  },
+                  {
+                     "archived": true,
+                     "latestVersion": "1.0.0",
+                     "loaded": false,
+                     "name": "sales",
+                     "notLoadedMessage": "The version is archived, so it is never loaded. Unarchive it to serve it.",
+                     "notLoadedReason": "archived",
+                     "resource": "/api/v0/environments/org/packages/sales",
+                     "status": {
+                        "loading": false,
+                        "serving": false
+                     },
+                     "versionId": "1.1.0"
+                  }
+               ],
+               "readme": "",
+               "resource": "/api/v0/environments/org",
+               "storageDestinations": []
+            }
+         ],
+         "frozenConfig": false,
+         "includeHiddenFilesAndSources": false,
+         "initialized": true,
+         "modelPage": "explorer",
+         "operationalState": "serving",
+         "versionPromotion": "on-publish"
+      },
+      "versions": {
+         "org/anchor": [
+            {
+               "archived": false,
+               "latest": "1.0.0",
+               "manifest": null,
+               "versionId": "1.0.0"
+            }
+         ],
+         "org/sales": [
+            {
+               "archived": false,
+               "latest": "1.0.0",
+               "manifest": null,
+               "versionId": "1.0.0"
+            },
+            {
+               "archived": true,
+               "latest": "1.0.0",
+               "manifest": null,
+               "versionId": "1.1.0"
+            }
+         ]
+      }
+   },
+   "15 unarchive": {
+      "outcome": "ok",
+      "status": {
+         "environments": [
+            {
+               "connections": [],
+               "name": "dev",
+               "packages": [
+                  {
+                     "boundManifestDigest": null,
+                     "boundManifestUri": null,
+                     "manifestBindingStatus": "unbound",
+                     "name": "a",
+                     "resource": "/api/v0/environments/dev/packages/a",
+                     "status": {
+                        "loading": false,
+                        "serving": true
+                     }
+                  },
+                  {
+                     "boundManifestDigest": null,
+                     "boundManifestUri": null,
+                     "manifestBindingStatus": "unbound",
+                     "name": "b",
+                     "resource": "/api/v0/environments/dev/packages/b",
+                     "status": {
+                        "loading": false,
+                        "serving": true
+                     }
+                  }
+               ],
+               "readme": "",
+               "resource": "/api/v0/environments/dev",
+               "storageDestinations": []
+            },
+            {
+               "connections": [],
+               "name": "org",
+               "packages": [
+                  {
+                     "archived": false,
+                     "boundManifestDigest": null,
+                     "boundManifestUri": null,
+                     "latestVersion": "1.0.0",
+                     "loaded": true,
+                     "manifestBindingStatus": "unbound",
+                     "name": "anchor",
+                     "resource": "/api/v0/environments/org/packages/anchor",
+                     "status": {
+                        "loading": false,
+                        "serving": true
+                     },
+                     "versionId": "1.0.0"
+                  },
+                  {
+                     "archived": false,
+                     "boundManifestDigest": null,
+                     "boundManifestUri": null,
+                     "latestVersion": "1.0.0",
+                     "loaded": true,
+                     "manifestBindingStatus": "unbound",
+                     "name": "sales",
+                     "resource": "/api/v0/environments/org/packages/sales",
+                     "status": {
+                        "loading": false,
+                        "serving": true
+                     },
+                     "versionId": "1.0.0"
+                  },
+                  {
+                     "archived": false,
+                     "latestVersion": "1.0.0",
+                     "loaded": false,
+                     "name": "sales",
+                     "notLoadedMessage": "The version has not been loaded since the server started. It loads when a request next names it.",
+                     "notLoadedReason": "not_requested",
+                     "resource": "/api/v0/environments/org/packages/sales",
+                     "status": {
+                        "loading": false,
+                        "serving": false
+                     },
+                     "versionId": "1.1.0"
+                  }
+               ],
+               "readme": "",
+               "resource": "/api/v0/environments/org",
+               "storageDestinations": []
+            }
+         ],
+         "frozenConfig": false,
+         "includeHiddenFilesAndSources": false,
+         "initialized": true,
+         "modelPage": "explorer",
+         "operationalState": "serving",
+         "versionPromotion": "on-publish"
+      },
+      "versions": {
+         "org/anchor": [
+            {
+               "archived": false,
+               "latest": "1.0.0",
+               "manifest": null,
+               "versionId": "1.0.0"
+            }
+         ],
+         "org/sales": [
+            {
+               "archived": false,
+               "latest": "1.0.0",
+               "manifest": null,
+               "versionId": "1.0.0"
+            },
+            {
+               "archived": false,
+               "latest": "1.0.0",
+               "manifest": null,
+               "versionId": "1.1.0"
+            }
+         ]
+      }
+   },
+   "16 a read loads the unarchived version": {
+      "outcome": "ok",
+      "status": {
+         "environments": [
+            {
+               "connections": [],
+               "name": "dev",
+               "packages": [
+                  {
+                     "boundManifestDigest": null,
+                     "boundManifestUri": null,
+                     "manifestBindingStatus": "unbound",
+                     "name": "a",
+                     "resource": "/api/v0/environments/dev/packages/a",
+                     "status": {
+                        "loading": false,
+                        "serving": true
+                     }
+                  },
+                  {
+                     "boundManifestDigest": null,
+                     "boundManifestUri": null,
+                     "manifestBindingStatus": "unbound",
+                     "name": "b",
+                     "resource": "/api/v0/environments/dev/packages/b",
+                     "status": {
+                        "loading": false,
+                        "serving": true
+                     }
+                  }
+               ],
+               "readme": "",
+               "resource": "/api/v0/environments/dev",
+               "storageDestinations": []
+            },
+            {
+               "connections": [],
+               "name": "org",
+               "packages": [
+                  {
+                     "archived": false,
+                     "boundManifestDigest": null,
+                     "boundManifestUri": null,
+                     "latestVersion": "1.0.0",
+                     "loaded": true,
+                     "manifestBindingStatus": "unbound",
+                     "name": "anchor",
+                     "resource": "/api/v0/environments/org/packages/anchor",
+                     "status": {
+                        "loading": false,
+                        "serving": true
+                     },
+                     "versionId": "1.0.0"
+                  },
+                  {
+                     "archived": false,
+                     "boundManifestDigest": null,
+                     "boundManifestUri": null,
+                     "latestVersion": "1.0.0",
+                     "loaded": true,
+                     "manifestBindingStatus": "unbound",
+                     "name": "sales",
+                     "resource": "/api/v0/environments/org/packages/sales",
+                     "status": {
+                        "loading": false,
+                        "serving": true
+                     },
+                     "versionId": "1.0.0"
+                  },
+                  {
+                     "archived": false,
+                     "boundManifestDigest": null,
+                     "boundManifestUri": null,
+                     "latestVersion": "1.0.0",
+                     "loaded": true,
+                     "manifestBindingStatus": "unbound",
+                     "name": "sales",
+                     "resource": "/api/v0/environments/org/packages/sales",
+                     "status": {
+                        "loading": false,
+                        "serving": true
+                     },
+                     "versionId": "1.1.0"
+                  }
+               ],
+               "readme": "",
+               "resource": "/api/v0/environments/org",
+               "storageDestinations": []
+            }
+         ],
+         "frozenConfig": false,
+         "includeHiddenFilesAndSources": false,
+         "initialized": true,
+         "modelPage": "explorer",
+         "operationalState": "serving",
+         "versionPromotion": "on-publish"
+      },
+      "versions": {
+         "org/anchor": [
+            {
+               "archived": false,
+               "latest": "1.0.0",
+               "manifest": null,
+               "versionId": "1.0.0"
+            }
+         ],
+         "org/sales": [
+            {
+               "archived": false,
+               "latest": "1.0.0",
+               "manifest": null,
+               "versionId": "1.0.0"
+            },
+            {
+               "archived": false,
+               "latest": "1.0.0",
+               "manifest": null,
+               "versionId": "1.1.0"
+            }
+         ]
+      }
+   },
+   "17 manifest put": {
+      "outcome": "ok",
+      "status": {
+         "environments": [
+            {
+               "connections": [],
+               "name": "dev",
+               "packages": [
+                  {
+                     "boundManifestDigest": null,
+                     "boundManifestUri": null,
+                     "manifestBindingStatus": "unbound",
+                     "name": "a",
+                     "resource": "/api/v0/environments/dev/packages/a",
+                     "status": {
+                        "loading": false,
+                        "serving": true
+                     }
+                  },
+                  {
+                     "boundManifestDigest": null,
+                     "boundManifestUri": null,
+                     "manifestBindingStatus": "unbound",
+                     "name": "b",
+                     "resource": "/api/v0/environments/dev/packages/b",
+                     "status": {
+                        "loading": false,
+                        "serving": true
+                     }
+                  }
+               ],
+               "readme": "",
+               "resource": "/api/v0/environments/dev",
+               "storageDestinations": []
+            },
+            {
+               "connections": [],
+               "name": "org",
+               "packages": [
+                  {
+                     "archived": false,
+                     "boundManifestDigest": null,
+                     "boundManifestUri": null,
+                     "latestVersion": "1.0.0",
+                     "loaded": true,
+                     "manifestBindingStatus": "unbound",
+                     "name": "anchor",
+                     "resource": "/api/v0/environments/org/packages/anchor",
+                     "status": {
+                        "loading": false,
+                        "serving": true
+                     },
+                     "versionId": "1.0.0"
+                  },
+                  {
+                     "archived": false,
+                     "boundManifestDigest": "0d3107072005ad728911f24d8f13ed08b845c10490f078fd28d3832f71297603",
+                     "boundManifestUri": "<root>/manifest.json",
+                     "latestVersion": "1.0.0",
+                     "loaded": true,
+                     "manifestBindingStatus": "bound",
+                     "name": "sales",
+                     "resource": "/api/v0/environments/org/packages/sales",
+                     "status": {
+                        "loading": false,
+                        "serving": true
+                     },
+                     "versionId": "1.0.0"
+                  },
+                  {
+                     "archived": false,
+                     "boundManifestDigest": null,
+                     "boundManifestUri": null,
+                     "latestVersion": "1.0.0",
+                     "loaded": true,
+                     "manifestBindingStatus": "unbound",
+                     "name": "sales",
+                     "resource": "/api/v0/environments/org/packages/sales",
+                     "status": {
+                        "loading": false,
+                        "serving": true
+                     },
+                     "versionId": "1.1.0"
+                  }
+               ],
+               "readme": "",
+               "resource": "/api/v0/environments/org",
+               "storageDestinations": []
+            }
+         ],
+         "frozenConfig": false,
+         "includeHiddenFilesAndSources": false,
+         "initialized": true,
+         "inputFindings": [
+            {
+               "environment": "org",
+               "findings": [
+                  {
+                     "cause": "contract",
+                     "code": "load-contract-absent",
+                     "detectedAt": "<time>",
+                     "message": "The version is a host's and has no contract from its host, so its inputs are not checked.",
+                     "phase": "load",
+                     "scope": "package",
+                     "severity": "warn",
+                     "why": "A host's version is held only to the contract its host keeps and names as contractLocation. None was named, or the only contract here is one this server captured, which a host's version is never held to. The version compiles against its tables as they are, and nothing is refused for drift. Run the capture load (reload=true&strict=true) and send the contract it returns as contractLocation."
+                  }
+               ],
+               "package": "sales",
+               "versionId": "1.0.0"
+            }
+         ],
+         "modelPage": "explorer",
+         "operationalState": "serving",
+         "versionPromotion": "on-publish"
+      },
+      "versions": {
+         "org/anchor": [
+            {
+               "archived": false,
+               "latest": "1.0.0",
+               "manifest": null,
+               "versionId": "1.0.0"
+            }
+         ],
+         "org/sales": [
+            {
+               "archived": false,
+               "latest": "1.0.0",
+               "manifest": "bound",
+               "versionId": "1.0.0"
+            },
+            {
+               "archived": false,
+               "latest": "1.0.0",
+               "manifest": null,
+               "versionId": "1.1.0"
+            }
+         ]
+      }
+   },
+   "18 manifest clear": {
+      "outcome": "ok",
+      "status": {
+         "environments": [
+            {
+               "connections": [],
+               "name": "dev",
+               "packages": [
+                  {
+                     "boundManifestDigest": null,
+                     "boundManifestUri": null,
+                     "manifestBindingStatus": "unbound",
+                     "name": "a",
+                     "resource": "/api/v0/environments/dev/packages/a",
+                     "status": {
+                        "loading": false,
+                        "serving": true
+                     }
+                  },
+                  {
+                     "boundManifestDigest": null,
+                     "boundManifestUri": null,
+                     "manifestBindingStatus": "unbound",
+                     "name": "b",
+                     "resource": "/api/v0/environments/dev/packages/b",
+                     "status": {
+                        "loading": false,
+                        "serving": true
+                     }
+                  }
+               ],
+               "readme": "",
+               "resource": "/api/v0/environments/dev",
+               "storageDestinations": []
+            },
+            {
+               "connections": [],
+               "name": "org",
+               "packages": [
+                  {
+                     "archived": false,
+                     "boundManifestDigest": null,
+                     "boundManifestUri": null,
+                     "latestVersion": "1.0.0",
+                     "loaded": true,
+                     "manifestBindingStatus": "unbound",
+                     "name": "anchor",
+                     "resource": "/api/v0/environments/org/packages/anchor",
+                     "status": {
+                        "loading": false,
+                        "serving": true
+                     },
+                     "versionId": "1.0.0"
+                  },
+                  {
+                     "archived": false,
+                     "boundManifestDigest": null,
+                     "boundManifestUri": null,
+                     "latestVersion": "1.0.0",
+                     "loaded": true,
+                     "manifestBindingStatus": "unbound",
+                     "name": "sales",
+                     "resource": "/api/v0/environments/org/packages/sales",
+                     "status": {
+                        "loading": false,
+                        "serving": true
+                     },
+                     "versionId": "1.0.0"
+                  },
+                  {
+                     "archived": false,
+                     "boundManifestDigest": null,
+                     "boundManifestUri": null,
+                     "latestVersion": "1.0.0",
+                     "loaded": true,
+                     "manifestBindingStatus": "unbound",
+                     "name": "sales",
+                     "resource": "/api/v0/environments/org/packages/sales",
+                     "status": {
+                        "loading": false,
+                        "serving": true
+                     },
+                     "versionId": "1.1.0"
+                  }
+               ],
+               "readme": "",
+               "resource": "/api/v0/environments/org",
+               "storageDestinations": []
+            }
+         ],
+         "frozenConfig": false,
+         "includeHiddenFilesAndSources": false,
+         "initialized": true,
+         "inputFindings": [
+            {
+               "environment": "org",
+               "findings": [
+                  {
+                     "cause": "contract",
+                     "code": "load-contract-absent",
+                     "detectedAt": "<time>",
+                     "message": "The version is a host's and has no contract from its host, so its inputs are not checked.",
+                     "phase": "load",
+                     "scope": "package",
+                     "severity": "warn",
+                     "why": "A host's version is held only to the contract its host keeps and names as contractLocation. None was named, or the only contract here is one this server captured, which a host's version is never held to. The version compiles against its tables as they are, and nothing is refused for drift. Run the capture load (reload=true&strict=true) and send the contract it returns as contractLocation."
+                  }
+               ],
+               "package": "sales",
+               "versionId": "1.0.0"
+            }
+         ],
+         "modelPage": "explorer",
+         "operationalState": "serving",
+         "versionPromotion": "on-publish"
+      },
+      "versions": {
+         "org/anchor": [
+            {
+               "archived": false,
+               "latest": "1.0.0",
+               "manifest": null,
+               "versionId": "1.0.0"
+            }
+         ],
+         "org/sales": [
+            {
+               "archived": false,
+               "latest": "1.0.0",
+               "manifest": null,
+               "versionId": "1.0.0"
+            },
+            {
+               "archived": false,
+               "latest": "1.0.0",
+               "manifest": null,
+               "versionId": "1.1.0"
+            }
+         ]
+      }
+   },
+   "19 re-check beside the served copy": {
+      "outcome": "ok",
+      "status": {
+         "environments": [
+            {
+               "connections": [],
+               "name": "dev",
+               "packages": [
+                  {
+                     "boundManifestDigest": null,
+                     "boundManifestUri": null,
+                     "manifestBindingStatus": "unbound",
+                     "name": "a",
+                     "resource": "/api/v0/environments/dev/packages/a",
+                     "status": {
+                        "loading": false,
+                        "serving": true
+                     }
+                  },
+                  {
+                     "boundManifestDigest": null,
+                     "boundManifestUri": null,
+                     "manifestBindingStatus": "unbound",
+                     "name": "b",
+                     "resource": "/api/v0/environments/dev/packages/b",
+                     "status": {
+                        "loading": false,
+                        "serving": true
+                     }
+                  }
+               ],
+               "readme": "",
+               "resource": "/api/v0/environments/dev",
+               "storageDestinations": []
+            },
+            {
+               "connections": [],
+               "name": "org",
+               "packages": [
+                  {
+                     "archived": false,
+                     "boundManifestDigest": null,
+                     "boundManifestUri": null,
+                     "latestVersion": "1.0.0",
+                     "loaded": true,
+                     "manifestBindingStatus": "unbound",
+                     "name": "anchor",
+                     "resource": "/api/v0/environments/org/packages/anchor",
+                     "status": {
+                        "loading": false,
+                        "serving": true
+                     },
+                     "versionId": "1.0.0"
+                  },
+                  {
+                     "archived": false,
+                     "boundManifestDigest": null,
+                     "boundManifestUri": null,
+                     "latestVersion": "1.0.0",
+                     "loaded": true,
+                     "manifestBindingStatus": "unbound",
+                     "name": "sales",
+                     "resource": "/api/v0/environments/org/packages/sales",
+                     "status": {
+                        "loading": false,
+                        "serving": true
+                     },
+                     "versionId": "1.0.0"
+                  },
+                  {
+                     "archived": false,
+                     "boundManifestDigest": null,
+                     "boundManifestUri": null,
+                     "latestVersion": "1.0.0",
+                     "loaded": true,
+                     "manifestBindingStatus": "unbound",
+                     "name": "sales",
+                     "resource": "/api/v0/environments/org/packages/sales",
+                     "status": {
+                        "loading": false,
+                        "serving": true
+                     },
+                     "versionId": "1.1.0"
+                  }
+               ],
+               "readme": "",
+               "resource": "/api/v0/environments/org",
+               "storageDestinations": []
+            }
+         ],
+         "frozenConfig": false,
+         "includeHiddenFilesAndSources": false,
+         "initialized": true,
+         "inputFindings": [
+            {
+               "environment": "org",
+               "findings": [
+                  {
+                     "cause": "contract",
+                     "code": "load-contract-absent",
+                     "detectedAt": "<time>",
+                     "message": "The version is a host's and has no contract from its host, so its inputs are not checked.",
+                     "phase": "load",
+                     "scope": "package",
+                     "severity": "warn",
+                     "why": "A host's version is held only to the contract its host keeps and names as contractLocation. None was named, or the only contract here is one this server captured, which a host's version is never held to. The version compiles against its tables as they are, and nothing is refused for drift. Run the capture load (reload=true&strict=true) and send the contract it returns as contractLocation."
+                  }
+               ],
+               "package": "sales",
+               "versionId": "1.0.0"
+            }
+         ],
+         "modelPage": "explorer",
+         "operationalState": "serving",
+         "versionPromotion": "on-publish"
+      },
+      "versions": {
+         "org/anchor": [
+            {
+               "archived": false,
+               "latest": "1.0.0",
+               "manifest": null,
+               "versionId": "1.0.0"
+            }
+         ],
+         "org/sales": [
+            {
+               "archived": false,
+               "latest": "1.0.0",
+               "manifest": null,
+               "versionId": "1.0.0"
+            },
+            {
+               "archived": false,
+               "latest": "1.0.0",
+               "manifest": null,
+               "versionId": "1.1.0"
+            }
+         ]
+      }
+   },
+   "20 eviction for memory": {
+      "outcome": "ok",
+      "status": {
+         "environments": [
+            {
+               "connections": [],
+               "name": "dev",
+               "packages": [
+                  {
+                     "boundManifestDigest": null,
+                     "boundManifestUri": null,
+                     "manifestBindingStatus": "unbound",
+                     "name": "a",
+                     "resource": "/api/v0/environments/dev/packages/a",
+                     "status": {
+                        "loading": false,
+                        "serving": true
+                     }
+                  },
+                  {
+                     "boundManifestDigest": null,
+                     "boundManifestUri": null,
+                     "manifestBindingStatus": "unbound",
+                     "name": "b",
+                     "resource": "/api/v0/environments/dev/packages/b",
+                     "status": {
+                        "loading": false,
+                        "serving": true
+                     }
+                  }
+               ],
+               "readme": "",
+               "resource": "/api/v0/environments/dev",
+               "storageDestinations": []
+            },
+            {
+               "connections": [],
+               "name": "org",
+               "packages": [
+                  {
+                     "archived": false,
+                     "boundManifestDigest": null,
+                     "boundManifestUri": null,
+                     "latestVersion": "1.0.0",
+                     "loaded": true,
+                     "manifestBindingStatus": "unbound",
+                     "name": "anchor",
+                     "resource": "/api/v0/environments/org/packages/anchor",
+                     "status": {
+                        "loading": false,
+                        "serving": true
+                     },
+                     "versionId": "1.0.0"
+                  },
+                  {
+                     "archived": false,
+                     "boundManifestDigest": null,
+                     "boundManifestUri": null,
+                     "latestVersion": "1.0.0",
+                     "loaded": true,
+                     "manifestBindingStatus": "unbound",
+                     "name": "sales",
+                     "resource": "/api/v0/environments/org/packages/sales",
+                     "status": {
+                        "loading": false,
+                        "serving": true
+                     },
+                     "versionId": "1.0.0"
+                  },
+                  {
+                     "archived": false,
+                     "latestVersion": "1.0.0",
+                     "loaded": false,
+                     "name": "sales",
+                     "notLoadedMessage": "The version was unloaded under memory pressure. It loads again when a request next names it.",
+                     "notLoadedReason": "memory_unloaded",
+                     "resource": "/api/v0/environments/org/packages/sales",
+                     "status": {
+                        "loading": false,
+                        "serving": false
+                     },
+                     "versionId": "1.1.0"
+                  }
+               ],
+               "readme": "",
+               "resource": "/api/v0/environments/org",
+               "storageDestinations": []
+            }
+         ],
+         "frozenConfig": false,
+         "includeHiddenFilesAndSources": false,
+         "initialized": true,
+         "inputFindings": [
+            {
+               "environment": "org",
+               "findings": [
+                  {
+                     "cause": "contract",
+                     "code": "load-contract-absent",
+                     "detectedAt": "<time>",
+                     "message": "The version is a host's and has no contract from its host, so its inputs are not checked.",
+                     "phase": "load",
+                     "scope": "package",
+                     "severity": "warn",
+                     "why": "A host's version is held only to the contract its host keeps and names as contractLocation. None was named, or the only contract here is one this server captured, which a host's version is never held to. The version compiles against its tables as they are, and nothing is refused for drift. Run the capture load (reload=true&strict=true) and send the contract it returns as contractLocation."
+                  }
+               ],
+               "package": "sales",
+               "versionId": "1.0.0"
+            }
+         ],
+         "modelPage": "explorer",
+         "operationalState": "serving",
+         "versionPromotion": "on-publish"
+      },
+      "versions": {
+         "org/anchor": [
+            {
+               "archived": false,
+               "latest": "1.0.0",
+               "manifest": null,
+               "versionId": "1.0.0"
+            }
+         ],
+         "org/sales": [
+            {
+               "archived": false,
+               "latest": "1.0.0",
+               "manifest": null,
+               "versionId": "1.0.0"
+            },
+            {
+               "archived": false,
+               "latest": "1.0.0",
+               "manifest": null,
+               "versionId": "1.1.0"
+            }
+         ]
+      }
+   },
+   "21 delete the latest version is refused": {
+      "outcome": "refused: PackageVersionError",
+      "status": {
+         "environments": [
+            {
+               "connections": [],
+               "name": "dev",
+               "packages": [
+                  {
+                     "boundManifestDigest": null,
+                     "boundManifestUri": null,
+                     "manifestBindingStatus": "unbound",
+                     "name": "a",
+                     "resource": "/api/v0/environments/dev/packages/a",
+                     "status": {
+                        "loading": false,
+                        "serving": true
+                     }
+                  },
+                  {
+                     "boundManifestDigest": null,
+                     "boundManifestUri": null,
+                     "manifestBindingStatus": "unbound",
+                     "name": "b",
+                     "resource": "/api/v0/environments/dev/packages/b",
+                     "status": {
+                        "loading": false,
+                        "serving": true
+                     }
+                  }
+               ],
+               "readme": "",
+               "resource": "/api/v0/environments/dev",
+               "storageDestinations": []
+            },
+            {
+               "connections": [],
+               "name": "org",
+               "packages": [
+                  {
+                     "archived": false,
+                     "boundManifestDigest": null,
+                     "boundManifestUri": null,
+                     "latestVersion": "1.0.0",
+                     "loaded": true,
+                     "manifestBindingStatus": "unbound",
+                     "name": "anchor",
+                     "resource": "/api/v0/environments/org/packages/anchor",
+                     "status": {
+                        "loading": false,
+                        "serving": true
+                     },
+                     "versionId": "1.0.0"
+                  },
+                  {
+                     "archived": false,
+                     "boundManifestDigest": null,
+                     "boundManifestUri": null,
+                     "latestVersion": "1.0.0",
+                     "loaded": true,
+                     "manifestBindingStatus": "unbound",
+                     "name": "sales",
+                     "resource": "/api/v0/environments/org/packages/sales",
+                     "status": {
+                        "loading": false,
+                        "serving": true
+                     },
+                     "versionId": "1.0.0"
+                  },
+                  {
+                     "archived": false,
+                     "latestVersion": "1.0.0",
+                     "loaded": false,
+                     "name": "sales",
+                     "notLoadedMessage": "The version was unloaded under memory pressure. It loads again when a request next names it.",
+                     "notLoadedReason": "memory_unloaded",
+                     "resource": "/api/v0/environments/org/packages/sales",
+                     "status": {
+                        "loading": false,
+                        "serving": false
+                     },
+                     "versionId": "1.1.0"
+                  }
+               ],
+               "readme": "",
+               "resource": "/api/v0/environments/org",
+               "storageDestinations": []
+            }
+         ],
+         "frozenConfig": false,
+         "includeHiddenFilesAndSources": false,
+         "initialized": true,
+         "inputFindings": [
+            {
+               "environment": "org",
+               "findings": [
+                  {
+                     "cause": "contract",
+                     "code": "load-contract-absent",
+                     "detectedAt": "<time>",
+                     "message": "The version is a host's and has no contract from its host, so its inputs are not checked.",
+                     "phase": "load",
+                     "scope": "package",
+                     "severity": "warn",
+                     "why": "A host's version is held only to the contract its host keeps and names as contractLocation. None was named, or the only contract here is one this server captured, which a host's version is never held to. The version compiles against its tables as they are, and nothing is refused for drift. Run the capture load (reload=true&strict=true) and send the contract it returns as contractLocation."
+                  }
+               ],
+               "package": "sales",
+               "versionId": "1.0.0"
+            }
+         ],
+         "modelPage": "explorer",
+         "operationalState": "serving",
+         "versionPromotion": "on-publish"
+      },
+      "versions": {
+         "org/anchor": [
+            {
+               "archived": false,
+               "latest": "1.0.0",
+               "manifest": null,
+               "versionId": "1.0.0"
+            }
+         ],
+         "org/sales": [
+            {
+               "archived": false,
+               "latest": "1.0.0",
+               "manifest": null,
+               "versionId": "1.0.0"
+            },
+            {
+               "archived": false,
+               "latest": "1.0.0",
+               "manifest": null,
+               "versionId": "1.1.0"
+            }
+         ]
+      }
+   },
+   "22 version delete": {
+      "outcome": "ok",
+      "status": {
+         "environments": [
+            {
+               "connections": [],
+               "name": "dev",
+               "packages": [
+                  {
+                     "boundManifestDigest": null,
+                     "boundManifestUri": null,
+                     "manifestBindingStatus": "unbound",
+                     "name": "a",
+                     "resource": "/api/v0/environments/dev/packages/a",
+                     "status": {
+                        "loading": false,
+                        "serving": true
+                     }
+                  },
+                  {
+                     "boundManifestDigest": null,
+                     "boundManifestUri": null,
+                     "manifestBindingStatus": "unbound",
+                     "name": "b",
+                     "resource": "/api/v0/environments/dev/packages/b",
+                     "status": {
+                        "loading": false,
+                        "serving": true
+                     }
+                  }
+               ],
+               "readme": "",
+               "resource": "/api/v0/environments/dev",
+               "storageDestinations": []
+            },
+            {
+               "connections": [],
+               "name": "org",
+               "packages": [
+                  {
+                     "archived": false,
+                     "boundManifestDigest": null,
+                     "boundManifestUri": null,
+                     "latestVersion": "1.0.0",
+                     "loaded": true,
+                     "manifestBindingStatus": "unbound",
+                     "name": "anchor",
+                     "resource": "/api/v0/environments/org/packages/anchor",
+                     "status": {
+                        "loading": false,
+                        "serving": true
+                     },
+                     "versionId": "1.0.0"
+                  },
+                  {
+                     "archived": false,
+                     "boundManifestDigest": null,
+                     "boundManifestUri": null,
+                     "latestVersion": "1.0.0",
+                     "loaded": true,
+                     "manifestBindingStatus": "unbound",
+                     "name": "sales",
+                     "resource": "/api/v0/environments/org/packages/sales",
+                     "status": {
+                        "loading": false,
+                        "serving": true
+                     },
+                     "versionId": "1.0.0"
+                  }
+               ],
+               "readme": "",
+               "resource": "/api/v0/environments/org",
+               "storageDestinations": []
+            }
+         ],
+         "frozenConfig": false,
+         "includeHiddenFilesAndSources": false,
+         "initialized": true,
+         "inputFindings": [
+            {
+               "environment": "org",
+               "findings": [
+                  {
+                     "cause": "contract",
+                     "code": "load-contract-absent",
+                     "detectedAt": "<time>",
+                     "message": "The version is a host's and has no contract from its host, so its inputs are not checked.",
+                     "phase": "load",
+                     "scope": "package",
+                     "severity": "warn",
+                     "why": "A host's version is held only to the contract its host keeps and names as contractLocation. None was named, or the only contract here is one this server captured, which a host's version is never held to. The version compiles against its tables as they are, and nothing is refused for drift. Run the capture load (reload=true&strict=true) and send the contract it returns as contractLocation."
+                  }
+               ],
+               "package": "sales",
+               "versionId": "1.0.0"
+            }
+         ],
+         "modelPage": "explorer",
+         "operationalState": "serving",
+         "versionPromotion": "on-publish"
+      },
+      "versions": {
+         "org/anchor": [
+            {
+               "archived": false,
+               "latest": "1.0.0",
+               "manifest": null,
+               "versionId": "1.0.0"
+            }
+         ],
+         "org/sales": [
+            {
+               "archived": false,
+               "latest": "1.0.0",
+               "manifest": null,
+               "versionId": "1.0.0"
+            }
+         ]
+      }
+   },
+   "23 versioned package delete": {
+      "outcome": "ok",
+      "status": {
+         "environments": [
+            {
+               "connections": [],
+               "name": "dev",
+               "packages": [
+                  {
+                     "boundManifestDigest": null,
+                     "boundManifestUri": null,
+                     "manifestBindingStatus": "unbound",
+                     "name": "a",
+                     "resource": "/api/v0/environments/dev/packages/a",
+                     "status": {
+                        "loading": false,
+                        "serving": true
+                     }
+                  },
+                  {
+                     "boundManifestDigest": null,
+                     "boundManifestUri": null,
+                     "manifestBindingStatus": "unbound",
+                     "name": "b",
+                     "resource": "/api/v0/environments/dev/packages/b",
+                     "status": {
+                        "loading": false,
+                        "serving": true
+                     }
+                  }
+               ],
+               "readme": "",
+               "resource": "/api/v0/environments/dev",
+               "storageDestinations": []
+            },
+            {
+               "connections": [],
+               "name": "org",
+               "packages": [
+                  {
+                     "archived": false,
+                     "boundManifestDigest": null,
+                     "boundManifestUri": null,
+                     "latestVersion": "1.0.0",
+                     "loaded": true,
+                     "manifestBindingStatus": "unbound",
+                     "name": "anchor",
+                     "resource": "/api/v0/environments/org/packages/anchor",
+                     "status": {
+                        "loading": false,
+                        "serving": true
+                     },
+                     "versionId": "1.0.0"
+                  }
+               ],
+               "readme": "",
+               "resource": "/api/v0/environments/org",
+               "storageDestinations": []
+            }
+         ],
+         "frozenConfig": false,
+         "includeHiddenFilesAndSources": false,
+         "initialized": true,
+         "modelPage": "explorer",
+         "operationalState": "serving",
+         "versionPromotion": "on-publish"
+      },
+      "versions": {
+         "org/anchor": [
+            {
+               "archived": false,
+               "latest": "1.0.0",
+               "manifest": null,
+               "versionId": "1.0.0"
+            }
+         ]
+      }
+   },
+   "24 republish after the package's delete": {
+      "outcome": "ok",
+      "status": {
+         "environments": [
+            {
+               "connections": [],
+               "name": "dev",
+               "packages": [
+                  {
+                     "boundManifestDigest": null,
+                     "boundManifestUri": null,
+                     "manifestBindingStatus": "unbound",
+                     "name": "a",
+                     "resource": "/api/v0/environments/dev/packages/a",
+                     "status": {
+                        "loading": false,
+                        "serving": true
+                     }
+                  },
+                  {
+                     "boundManifestDigest": null,
+                     "boundManifestUri": null,
+                     "manifestBindingStatus": "unbound",
+                     "name": "b",
+                     "resource": "/api/v0/environments/dev/packages/b",
+                     "status": {
+                        "loading": false,
+                        "serving": true
+                     }
+                  }
+               ],
+               "readme": "",
+               "resource": "/api/v0/environments/dev",
+               "storageDestinations": []
+            },
+            {
+               "connections": [],
+               "name": "org",
+               "packages": [
+                  {
+                     "archived": false,
+                     "boundManifestDigest": null,
+                     "boundManifestUri": null,
+                     "latestVersion": "1.0.0",
+                     "loaded": true,
+                     "manifestBindingStatus": "unbound",
+                     "name": "anchor",
+                     "resource": "/api/v0/environments/org/packages/anchor",
+                     "status": {
+                        "loading": false,
+                        "serving": true
+                     },
+                     "versionId": "1.0.0"
+                  },
+                  {
+                     "archived": false,
+                     "boundManifestDigest": null,
+                     "boundManifestUri": null,
+                     "latestVersion": "1.1.0",
+                     "loaded": true,
+                     "manifestBindingStatus": "unbound",
+                     "name": "sales",
+                     "resource": "/api/v0/environments/org/packages/sales",
+                     "status": {
+                        "loading": false,
+                        "serving": true
+                     },
+                     "versionId": "1.1.0"
+                  }
+               ],
+               "readme": "",
+               "resource": "/api/v0/environments/org",
+               "storageDestinations": []
+            }
+         ],
+         "frozenConfig": false,
+         "includeHiddenFilesAndSources": false,
+         "initialized": true,
+         "modelPage": "explorer",
+         "operationalState": "serving",
+         "versionPromotion": "on-publish"
+      },
+      "versions": {
+         "org/anchor": [
+            {
+               "archived": false,
+               "latest": "1.0.0",
+               "manifest": null,
+               "versionId": "1.0.0"
+            }
+         ],
+         "org/sales": [
+            {
+               "archived": false,
+               "latest": "1.1.0",
+               "manifest": null,
+               "versionId": "1.1.0"
+            }
+         ]
+      }
+   },
+   "25 environment create": {
+      "outcome": "ok",
+      "status": {
+         "environments": [
+            {
+               "connections": [],
+               "name": "dev",
+               "packages": [
+                  {
+                     "boundManifestDigest": null,
+                     "boundManifestUri": null,
+                     "manifestBindingStatus": "unbound",
+                     "name": "a",
+                     "resource": "/api/v0/environments/dev/packages/a",
+                     "status": {
+                        "loading": false,
+                        "serving": true
+                     }
+                  },
+                  {
+                     "boundManifestDigest": null,
+                     "boundManifestUri": null,
+                     "manifestBindingStatus": "unbound",
+                     "name": "b",
+                     "resource": "/api/v0/environments/dev/packages/b",
+                     "status": {
+                        "loading": false,
+                        "serving": true
+                     }
+                  }
+               ],
+               "readme": "",
+               "resource": "/api/v0/environments/dev",
+               "storageDestinations": []
+            },
+            {
+               "connections": [],
+               "name": "org",
+               "packages": [
+                  {
+                     "archived": false,
+                     "boundManifestDigest": null,
+                     "boundManifestUri": null,
+                     "latestVersion": "1.0.0",
+                     "loaded": true,
+                     "manifestBindingStatus": "unbound",
+                     "name": "anchor",
+                     "resource": "/api/v0/environments/org/packages/anchor",
+                     "status": {
+                        "loading": false,
+                        "serving": true
+                     },
+                     "versionId": "1.0.0"
+                  },
+                  {
+                     "archived": false,
+                     "boundManifestDigest": null,
+                     "boundManifestUri": null,
+                     "latestVersion": "1.1.0",
+                     "loaded": true,
+                     "manifestBindingStatus": "unbound",
+                     "name": "sales",
+                     "resource": "/api/v0/environments/org/packages/sales",
+                     "status": {
+                        "loading": false,
+                        "serving": true
+                     },
+                     "versionId": "1.1.0"
+                  }
+               ],
+               "readme": "",
+               "resource": "/api/v0/environments/org",
+               "storageDestinations": []
+            },
+            {
+               "connections": [],
+               "name": "temp",
+               "packages": [],
+               "readme": "",
+               "resource": "/api/v0/environments/temp",
+               "storageDestinations": []
+            }
+         ],
+         "frozenConfig": false,
+         "includeHiddenFilesAndSources": false,
+         "initialized": true,
+         "modelPage": "explorer",
+         "operationalState": "serving",
+         "versionPromotion": "on-publish"
+      },
+      "versions": {
+         "org/anchor": [
+            {
+               "archived": false,
+               "latest": "1.0.0",
+               "manifest": null,
+               "versionId": "1.0.0"
+            }
+         ],
+         "org/sales": [
+            {
+               "archived": false,
+               "latest": "1.1.0",
+               "manifest": null,
+               "versionId": "1.1.0"
+            }
+         ]
+      }
+   },
+   "26 environment delete": {
+      "outcome": "ok",
+      "status": {
+         "environments": [
+            {
+               "connections": [],
+               "name": "dev",
+               "packages": [
+                  {
+                     "boundManifestDigest": null,
+                     "boundManifestUri": null,
+                     "manifestBindingStatus": "unbound",
+                     "name": "a",
+                     "resource": "/api/v0/environments/dev/packages/a",
+                     "status": {
+                        "loading": false,
+                        "serving": true
+                     }
+                  },
+                  {
+                     "boundManifestDigest": null,
+                     "boundManifestUri": null,
+                     "manifestBindingStatus": "unbound",
+                     "name": "b",
+                     "resource": "/api/v0/environments/dev/packages/b",
+                     "status": {
+                        "loading": false,
+                        "serving": true
+                     }
+                  }
+               ],
+               "readme": "",
+               "resource": "/api/v0/environments/dev",
+               "storageDestinations": []
+            },
+            {
+               "connections": [],
+               "name": "org",
+               "packages": [
+                  {
+                     "archived": false,
+                     "boundManifestDigest": null,
+                     "boundManifestUri": null,
+                     "latestVersion": "1.0.0",
+                     "loaded": true,
+                     "manifestBindingStatus": "unbound",
+                     "name": "anchor",
+                     "resource": "/api/v0/environments/org/packages/anchor",
+                     "status": {
+                        "loading": false,
+                        "serving": true
+                     },
+                     "versionId": "1.0.0"
+                  },
+                  {
+                     "archived": false,
+                     "boundManifestDigest": null,
+                     "boundManifestUri": null,
+                     "latestVersion": "1.1.0",
+                     "loaded": true,
+                     "manifestBindingStatus": "unbound",
+                     "name": "sales",
+                     "resource": "/api/v0/environments/org/packages/sales",
+                     "status": {
+                        "loading": false,
+                        "serving": true
+                     },
+                     "versionId": "1.1.0"
+                  }
+               ],
+               "readme": "",
+               "resource": "/api/v0/environments/org",
+               "storageDestinations": []
+            }
+         ],
+         "frozenConfig": false,
+         "includeHiddenFilesAndSources": false,
+         "initialized": true,
+         "modelPage": "explorer",
+         "operationalState": "serving",
+         "versionPromotion": "on-publish"
+      },
+      "versions": {
+         "org/anchor": [
+            {
+               "archived": false,
+               "latest": "1.0.0",
+               "manifest": null,
+               "versionId": "1.0.0"
+            }
+         ],
+         "org/sales": [
+            {
+               "archived": false,
+               "latest": "1.1.0",
+               "manifest": null,
+               "versionId": "1.1.0"
+            }
+         ]
+      }
+   },
+   "27 environment recreate": {
+      "outcome": "ok",
+      "status": {
+         "environments": [
+            {
+               "connections": [],
+               "name": "dev",
+               "packages": [
+                  {
+                     "boundManifestDigest": null,
+                     "boundManifestUri": null,
+                     "manifestBindingStatus": "unbound",
+                     "name": "a",
+                     "resource": "/api/v0/environments/dev/packages/a",
+                     "status": {
+                        "loading": false,
+                        "serving": true
+                     }
+                  },
+                  {
+                     "boundManifestDigest": null,
+                     "boundManifestUri": null,
+                     "manifestBindingStatus": "unbound",
+                     "name": "b",
+                     "resource": "/api/v0/environments/dev/packages/b",
+                     "status": {
+                        "loading": false,
+                        "serving": true
+                     }
+                  }
+               ],
+               "readme": "",
+               "resource": "/api/v0/environments/dev",
+               "storageDestinations": []
+            },
+            {
+               "connections": [],
+               "name": "org",
+               "packages": [
+                  {
+                     "archived": false,
+                     "boundManifestDigest": null,
+                     "boundManifestUri": null,
+                     "latestVersion": "1.0.0",
+                     "loaded": true,
+                     "manifestBindingStatus": "unbound",
+                     "name": "anchor",
+                     "resource": "/api/v0/environments/org/packages/anchor",
+                     "status": {
+                        "loading": false,
+                        "serving": true
+                     },
+                     "versionId": "1.0.0"
+                  },
+                  {
+                     "archived": false,
+                     "boundManifestDigest": null,
+                     "boundManifestUri": null,
+                     "latestVersion": "1.1.0",
+                     "loaded": true,
+                     "manifestBindingStatus": "unbound",
+                     "name": "sales",
+                     "resource": "/api/v0/environments/org/packages/sales",
+                     "status": {
+                        "loading": false,
+                        "serving": true
+                     },
+                     "versionId": "1.1.0"
+                  }
+               ],
+               "readme": "",
+               "resource": "/api/v0/environments/org",
+               "storageDestinations": []
+            },
+            {
+               "connections": [],
+               "name": "temp",
+               "packages": [],
+               "readme": "",
+               "resource": "/api/v0/environments/temp",
+               "storageDestinations": []
+            }
+         ],
+         "frozenConfig": false,
+         "includeHiddenFilesAndSources": false,
+         "initialized": true,
+         "modelPage": "explorer",
+         "operationalState": "serving",
+         "versionPromotion": "on-publish"
+      },
+      "versions": {
+         "org/anchor": [
+            {
+               "archived": false,
+               "latest": "1.0.0",
+               "manifest": null,
+               "versionId": "1.0.0"
+            }
+         ],
+         "org/sales": [
+            {
+               "archived": false,
+               "latest": "1.1.0",
+               "manifest": null,
+               "versionId": "1.1.0"
+            }
+         ]
+      }
+   },
+   "28 restart": {
+      "outcome": "ok",
+      "status": {
+         "environments": [
+            {
+               "connections": [],
+               "name": "dev",
+               "packages": [
+                  {
+                     "boundManifestDigest": null,
+                     "boundManifestUri": null,
+                     "manifestBindingStatus": "unbound",
+                     "name": "a",
+                     "resource": "/api/v0/environments/dev/packages/a",
+                     "status": {
+                        "loading": false,
+                        "serving": true
+                     }
+                  },
+                  {
+                     "boundManifestDigest": null,
+                     "boundManifestUri": null,
+                     "manifestBindingStatus": "unbound",
+                     "name": "b",
+                     "resource": "/api/v0/environments/dev/packages/b",
+                     "status": {
+                        "loading": false,
+                        "serving": true
+                     }
+                  }
+               ],
+               "readme": "",
+               "resource": "/api/v0/environments/dev",
+               "storageDestinations": []
+            },
+            {
+               "connections": [],
+               "name": "org",
+               "packages": [
+                  {
+                     "archived": false,
+                     "boundManifestDigest": null,
+                     "boundManifestUri": null,
+                     "latestVersion": "1.0.0",
+                     "loaded": true,
+                     "manifestBindingStatus": "unbound",
+                     "name": "anchor",
+                     "resource": "/api/v0/environments/org/packages/anchor",
+                     "status": {
+                        "loading": false,
+                        "serving": true
+                     },
+                     "versionId": "1.0.0"
+                  },
+                  {
+                     "archived": false,
+                     "boundManifestDigest": null,
+                     "boundManifestUri": null,
+                     "latestVersion": "1.1.0",
+                     "loaded": true,
+                     "manifestBindingStatus": "unbound",
+                     "name": "sales",
+                     "resource": "/api/v0/environments/org/packages/sales",
+                     "status": {
+                        "loading": false,
+                        "serving": true
+                     },
+                     "versionId": "1.1.0"
+                  }
+               ],
+               "readme": "",
+               "resource": "/api/v0/environments/org",
+               "storageDestinations": []
+            },
+            {
+               "connections": [],
+               "name": "temp",
+               "packages": [],
+               "readme": "",
+               "resource": "/api/v0/environments/temp",
+               "storageDestinations": []
+            }
+         ],
+         "frozenConfig": false,
+         "includeHiddenFilesAndSources": false,
+         "initialized": true,
+         "modelPage": "explorer",
+         "operationalState": "serving",
+         "versionPromotion": "on-publish"
+      },
+      "versions": {
+         "org/anchor": [
+            {
+               "archived": false,
+               "latest": "1.0.0",
+               "manifest": null,
+               "versionId": "1.0.0"
+            }
+         ],
+         "org/sales": [
+            {
+               "archived": false,
+               "latest": "1.1.0",
+               "manifest": null,
+               "versionId": "1.1.0"
+            }
+         ]
+      }
+   }
+}

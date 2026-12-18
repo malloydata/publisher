@@ -61,9 +61,14 @@ export function overStoredProven(
    try {
       const address = (s: PersistSource) =>
          computeSourceEntityId(s, { [s.connectionName]: "proof" });
-      // Equal addresses are equal SQL: the same table, columns and all.
+      // The same table, columns and all: the same address, and, checked
+      // directly rather than through it, the same compiler key and build
+      // SQL. An address that hashes text, not SQL, says nothing of either.
       if (!variant.baseBuildSource) {
-         return address(variant.source) === address(planned);
+         return (
+            address(variant.source) === address(planned) &&
+            sameBuild(variant.source, planned)
+         );
       }
       if (!sameColumns(variant.source, planned)) return false;
       const first = base ?? variant.plannedBaseSource;
@@ -89,6 +94,9 @@ export function overStoredProven(
          });
          const baseAddress = address(b.planned);
          if (address(buildSource) !== baseAddress) return false;
+         // And the same compiler key and build SQL as the planned base,
+         // checked directly, not through the address.
+         if (!sameBuild(buildSource, b.planned)) return false;
          const table = tableOfAddress.get(baseAddress) ?? `${PROOF_TABLE}_${k}`;
          tableOfAddress.set(baseAddress, table);
          const key = compilerBuildId(buildSource);
@@ -127,6 +135,23 @@ export function overStoredProven(
          used++;
       }
       return used > 0;
+   } catch {
+      return false;
+   }
+}
+
+/**
+ * Whether `a` and `b` build the same thing: the same compiler key and the
+ * same build SQL, with nothing built. Never throws: a source either cannot
+ * key is not the same.
+ */
+function sameBuild(a: PersistSource, b: PersistSource): boolean {
+   try {
+      const empty = () => new Manifest().buildManifest;
+      return (
+         compilerBuildId(a) === compilerBuildId(b) &&
+         buildSQLOf(a, empty()) === buildSQLOf(b, empty())
+      );
    } catch {
       return false;
    }
