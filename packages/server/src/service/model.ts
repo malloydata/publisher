@@ -62,7 +62,7 @@ import { type RenderTagTarget, renderTagTargets } from "./render_tag_targets";
 import { modelInfoOf } from "./model_info";
 import { logger } from "../logger";
 import { readPackageURL } from "../utils";
-import { type QueryAudit } from "./access_record";
+import { type QueryAudit, previewUnrecorded } from "./access_record";
 import {
    type Binding,
    EMPTY_SNAPSHOT,
@@ -3805,6 +3805,26 @@ export class Model {
             : {}),
       });
       return this.serving.compileStoredRoute(queryString, pinned, legs);
+   }
+
+   /**
+    * The SQL serving runs for caller query text when a stored table answers
+    * it (ModelServing.routedSql), or undefined when it answers live: what
+    * `/compile`'s `includeSql` shows for text appended to this model. Not the
+    * query boundary, which `/compile` does not apply; every gate applies.
+    */
+   public async routedSql(
+      query: string,
+      givens: QueryRequest["givens"],
+   ): Promise<string | undefined> {
+      if (this.modelType !== "model" || this.isNotebook()) return undefined;
+      return previewUnrecorded((audit) =>
+         this.serving.routedSql(
+            audit,
+            { query, ...(givens ? { givens } : {}) },
+            QueryPrivileges.of({ includeHiddenFilesAndSources: true }),
+         ),
+      );
    }
 
    /**

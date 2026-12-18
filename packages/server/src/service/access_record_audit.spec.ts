@@ -10,6 +10,7 @@
 import { describe, expect, it } from "bun:test";
 import * as fs from "fs";
 import * as path from "path";
+import * as ts from "typescript";
 
 const SRC = path.resolve(__dirname, "..");
 
@@ -33,6 +34,71 @@ describe("runUnrecorded", () => {
                   .includes("runUnrecorded("),
          );
       expect(callers).toEqual([path.join("usecases", "query.ts")]);
+   });
+});
+
+/**
+ * Each call of `previewUnrecorded` in production code, by file and the
+ * method or function that makes it: the import is followed, aliases
+ * included, and a namespace import's `ns.previewUnrecorded(` too.
+ */
+function previewCallers(): string[] {
+   const out: string[] = [];
+   for (const file of sourceFiles(SRC)) {
+      const rel = path.relative(SRC, file);
+      if (rel === path.join("service", "access_record.ts")) continue;
+      const text = fs.readFileSync(file, "utf8");
+      if (!text.includes("previewUnrecorded")) continue;
+      const sf = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true);
+      const local = new Set<string>();
+      const namespaces = new Set<string>();
+      for (const stmt of sf.statements) {
+         if (!ts.isImportDeclaration(stmt)) continue;
+         const bindings = stmt.importClause?.namedBindings;
+         if (bindings && ts.isNamedImports(bindings)) {
+            for (const el of bindings.elements) {
+               if ((el.propertyName ?? el.name).text === "previewUnrecorded") {
+                  local.add(el.name.text);
+               }
+            }
+         } else if (bindings && ts.isNamespaceImport(bindings)) {
+            namespaces.add(bindings.name.text);
+         }
+      }
+      const owner = (node: ts.Node): string => {
+         for (let n: ts.Node | undefined = node.parent; n; n = n.parent) {
+            if (
+               (ts.isMethodDeclaration(n) || ts.isFunctionDeclaration(n)) &&
+               n.name
+            ) {
+               return n.name.getText(sf);
+            }
+         }
+         return "<module>";
+      };
+      const visit = (node: ts.Node): void => {
+         if (ts.isCallExpression(node)) {
+            const callee = node.expression;
+            const named =
+               (ts.isIdentifier(callee) && local.has(callee.text)) ||
+               (ts.isPropertyAccessExpression(callee) &&
+                  callee.name.text === "previewUnrecorded" &&
+                  ts.isIdentifier(callee.expression) &&
+                  namespaces.has(callee.expression.text));
+            if (named) out.push(`${rel}#${owner(node)}`);
+         }
+         ts.forEachChild(node, visit);
+      };
+      visit(sf);
+   }
+   return out.sort();
+}
+
+describe("previewUnrecorded", () => {
+   it("is called only by Model.routedSql, the compile preview, which runs nothing", () => {
+      expect(previewCallers()).toEqual([
+         `${path.join("service", "model.ts")}#routedSql`,
+      ]);
    });
 });
 

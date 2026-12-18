@@ -1500,6 +1500,69 @@ export class ModelServing {
       };
    }
 
+   /**
+    * The SQL a query would run when a stored table answers it, prepared and
+    * never run, or undefined when it answers live: pinned, admitted,
+    * prepared, routed and governed exactly as {@link run} does, so a table
+    * past its window or not bound previews live as it runs live. `/compile`'s
+    * `includeSql` reads it, whose own compile cannot substitute a table the
+    * served copy reads. Uses the caller's surface, as set around it.
+    */
+   async routedSql(
+      audit: QueryAudit,
+      request: QueryRequest,
+      privileges: QueryPrivileges,
+   ): Promise<string | undefined> {
+      this.assertCompiled();
+      if (!this.host.modelMaterializer() || !this.host.modelDef()) {
+         return undefined;
+      }
+      const servedCopy = this.host.servedCopy();
+      const pinned = this.pin();
+      return withPinnedExtracts(pinned, async () => {
+         const startTime = performance.now();
+         const admission: AdmissionContext = {
+            audit,
+            request,
+            privileges,
+            startTime,
+            mode: simulationActive() ? "simulated" : pinned.snapshot.mode,
+         };
+         const admitted = await this.admit(admission);
+         const ctx: QueryContext = Object.assign(admission, {
+            target: queryTargetOf(request),
+         });
+         let prepared: Prepared;
+         let answer: Answer;
+         try {
+            prepared = await this.prepare(ctx);
+            answer = await this.route(
+               ctx,
+               prepared,
+               pinned,
+               admitted,
+               servedCopy,
+            );
+         } catch (error) {
+            throw this.preparationError(ctx, error);
+         }
+         if (answer.leg === "live") return undefined;
+         const governed = await this.govern(ctx, admitted, prepared, answer);
+         const routed = routedRead(
+            answer,
+            pinned,
+            this.host.withoutPreaggregateEntries(pinnedManifest(pinned)),
+         );
+         return preparedSQL(governed.runnable, {
+            givens: prepared.surfaceGivens,
+            buildManifest: routed.effectiveBuildManifest,
+            ...(answer.answer.virtualMap
+               ? { virtualMap: answer.answer.virtualMap }
+               : {}),
+         });
+      });
+   }
+
    // ---- Stage 4: govern -------------------------------------------------
 
    /**
