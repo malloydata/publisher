@@ -652,3 +652,51 @@ query: c_extract is s -> { select: * }
       expect(planned[0].sql).toContain("SELECT 1::BIGINT AS id");
    }, 30_000);
 });
+
+describe("a declaring file that imports a link leading out of the package", () => {
+   it("is not compiled as written through the link: nothing is read from where it leads", async () => {
+      const outside = fs.mkdtempSync(path.join(os.tmpdir(), "outside-"));
+      fs.writeFileSync(
+         path.join(outside, "elsewhere.malloy"),
+         "source: elsewhere is pg.table('main.src')\n",
+      );
+      const name = "linked_out";
+      const binder = binderWith(name, {
+         "t.malloy": [
+            "##! experimental.persistence",
+            'import "linked.malloy"',
+            "source: base is pg.table('main.src') extend {",
+            "  dimension: label is concat(name, 'x')",
+            "}",
+            '#(extract) into="credible.t"',
+            "source: t is base -> { select: id, label }",
+            "",
+         ].join("\n"),
+      });
+      // The scan reads no file a link leads out of, so compiling t.malloy as
+      // written (for its outputs' notes) is what reaches the link.
+      fs.symlinkSync(
+         path.join(outside, "elsewhere.malloy"),
+         path.join(tmp, name, "linked.malloy"),
+      );
+      const outputs: unknown[] = [];
+      const original: unknown = Reflect.get(binder, "outputsAsWritten");
+      if (typeof original !== "function") {
+         throw new Error("ExtractBinder has no method outputsAsWritten");
+      }
+      Reflect.set(
+         binder,
+         "outputsAsWritten",
+         async function (this: unknown, ...args: unknown[]) {
+            const result: unknown = await Reflect.apply(original, this, args);
+            outputs.push(result);
+            return result;
+         },
+      );
+      const scan = await binder.scan();
+      await binder.rerootedFiles(scan);
+      // Refused like any import that leaves the package: the file is not
+      // opened, so the compile as written yields nothing.
+      expect(outputs).toEqual([undefined]);
+   }, 60_000);
+});

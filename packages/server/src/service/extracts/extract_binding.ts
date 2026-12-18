@@ -110,6 +110,7 @@ import {
    ImportOutsidePackageError,
    errMessage,
    listPackageTree,
+   readPackageURL,
 } from "../../utils";
 import type { components } from "../../api";
 import {
@@ -4610,7 +4611,8 @@ export class ExtractBinder {
                if (!abs.startsWith(root + nodePath.sep)) {
                   throw new Error(`${url} is not a package file`);
                }
-               return fsp.readFile(abs, "utf8");
+               // Confined by realpath: a link in the package that leads out is refused unopened.
+               return readPackageURL(root, url);
             },
          },
          connections: { lookupConnection: (name) => this.base(name) },
@@ -5935,10 +5937,12 @@ export class ExtractBinder {
                   const modelPath = nodePath
                      .relative(root, abs)
                      .replace(/\\/g, "/");
+                  // A file the scan did not read is read confined by realpath:
+                  // a link in the package that leads out is refused unopened.
                   return (
                      scan.originals?.get(modelPath) ??
                      scan.texts?.get(modelPath) ??
-                     fsp.readFile(abs, "utf8")
+                     readPackageURL(root, url)
                   );
                },
             },
