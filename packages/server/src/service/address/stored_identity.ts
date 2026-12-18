@@ -31,13 +31,16 @@
  * a new version and an epoch bump (§2). The golden identities in
  * `tests/goldens/address/stored_identity.json` fail CI on any change.
  *
- * A leaf: it imports only its own module and the API types. What it needs
+ * A leaf: it imports only its own module, the API types and
+ * node-postgres's own connection-string parser, given no TLS parameter, so
+ * it reads no file and no environment. What it needs
  * from above (the logger, the driver's digest) its caller passes in.
  *
  * Computed, not used yet: the address reads it from the flip on.
  */
 
 import type { components } from "../../api";
+import { parse as parsePgConnectionString } from "pg-connection-string";
 import { canonicalJson } from "./digest";
 import {
    CONNECTION_CLASSES,
@@ -268,8 +271,9 @@ function lastSegment(path: string): string {
 
 /**
  * `object` with the fields one setting spells together read apart: a
- * Postgres connection string's host, port and database as those fields
- * (an explicit field wins); a Trino server URL's port as its port; a
+ * Postgres connection string's host, port and database as those fields, as
+ * the driver that opens it resolves them ({@link nodePostgresTarget},
+ * {@link libpqTarget}); a Trino server URL's port as its port; a
  * BigQuery key's `project_id` as the data project when none is set.
  */
 function rewrite(
@@ -279,14 +283,11 @@ function rewrite(
    switch (lastSegment(path)) {
       case "postgresConnection": {
          if (typeof object.connectionString !== "string") return object;
-         const target = postgresTarget(object.connectionString);
-         return {
-            ...object,
-            host: object.host ?? target.host,
-            port: object.port ?? target.port,
-            databaseName: object.databaseName ?? target.database,
-            connectionString: target.parameters,
-         };
+         // A Postgres connection's own is opened by node-postgres; one a
+         // DuckDB attach or a DuckLake catalog names, by libpq.
+         return path === "postgresConnection"
+            ? nodePostgresTarget(object, object.connectionString)
+            : libpqTarget(object, object.connectionString);
       }
       case "trinoConnection": {
          if (typeof object.server !== "string") return object;
@@ -387,6 +388,9 @@ function canonicalUrl(url: string): string {
 
 /** The connection-string parameters a stored identity reads; every other one is dropped. */
 const POSTGRES_PARAMETERS = new Set([
+   // A URI's, which node-postgres does not target: kept, so an edit moves it.
+   "hostaddr",
+   "dbname",
    "options",
    "search_path",
    "timezone",
@@ -397,70 +401,161 @@ const POSTGRES_PARAMETERS = new Set([
 
 const SECRET_OPTION = /pass|secret|token|key/i;
 
-/** `options` without a `-c name=value` whose name reads as a secret's. */
+/**
+ * `options` without a `-c name=value` whose name reads as a secret's. A
+ * backslash-escaped space is part of the value, as the server reads it.
+ */
 function optionsWithoutSecrets(options: string): string {
    return options
       .replace(
-         /(?:-c\s*|--)([\w.-]+)\s*=\s*('[^']*'|\S+)/g,
+         /(?:-c\s*|--)([\w.-]+)\s*=\s*('[^']*'|(?:\\.|\S)+)/g,
          (whole, name: string) => (SECRET_OPTION.test(name) ? "" : whole),
       )
       .replace(/\s+/g, " ")
       .trim();
 }
 
-/**
- * A Postgres connection string's host, port, database and the parameters a
- * stored identity reads (sorted `name=value` pairs joined by `&`); never its
- * userinfo or any other parameter.
- */
-function postgresTarget(connectionString: string): {
-   host?: string;
-   port?: string;
-   database?: string;
-   parameters?: string;
-} {
-   const pairs: [string, string][] = [];
-   const keep = (name: string, value: string) => {
-      const key = name.toLowerCase();
-      if (!POSTGRES_PARAMETERS.has(key)) return;
-      const kept =
-         key === "options" ? optionsWithoutSecrets(value) : value.trim();
-      if (kept !== "") pairs.push([key, kept]);
+/** `pairs` the identity reads, sorted, as `name=value` joined by `&`; undefined when none. */
+function keptParameters(
+   pairs: readonly (readonly [string, unknown])[],
+): string | undefined {
+   const kept: [string, string][] = [];
+   for (const [name, value] of pairs) {
+      if (typeof value !== "string" || !POSTGRES_PARAMETERS.has(name)) continue;
+      const text =
+         name === "options" ? optionsWithoutSecrets(value) : value.trim();
+      if (text !== "") kept.push([name, text]);
+   }
+   if (kept.length === 0) return undefined;
+   return kept
+      .sort(([a, x], [b, y]) =>
+         a < b ? -1 : a > b ? 1 : x < y ? -1 : x > y ? 1 : 0,
+      )
+      .map(([k, v]) => `${k}=${v}`)
+      .join("&");
+}
+
+/** `object` with no target, so a connection identifies by its driver's digest. */
+function unresolvedTarget(
+   object: Record<string, unknown>,
+): Record<string, unknown> {
+   return {
+      ...object,
+      host: undefined,
+      port: undefined,
+      databaseName: undefined,
+      connectionString: undefined,
    };
-   const parameters = () =>
-      pairs.length === 0
-         ? undefined
-         : pairs
-              .sort(([a, x], [b, y]) =>
-                 a < b ? -1 : a > b ? 1 : x < y ? -1 : x > y ? 1 : 0,
-              )
-              .map(([k, v]) => `${k}=${v}`)
-              .join("&");
+}
+
+/**
+ * `uri` without its TLS parameters, none of which locates a database: the
+ * parser reads a certificate file a parameter names, and warns of a mode.
+ */
+function withoutTlsParameters(uri: string): string {
+   const at = uri.indexOf("?");
+   if (at === -1) return uri;
+   const kept = uri
+      .slice(at + 1)
+      .split("&")
+      .filter((pair) => {
+         const name = pair.split("=")[0];
+         let key = name;
+         try {
+            key = decodeURIComponent(name);
+         } catch {
+            // An undecodable name is no TLS parameter's.
+         }
+         return !/^(ssl|uselibpqcompat$)/.test(key);
+      });
+   return kept.length === 0
+      ? uri.slice(0, at)
+      : `${uri.slice(0, at)}?${kept.join("&")}`;
+}
+
+/**
+ * A Postgres connection's target as node-postgres resolves it: the string
+ * parsed by node-postgres's own parser (`pg-connection-string`), its fields
+ * over the explicit ones, then node-postgres's defaults (host `localhost`,
+ * port 5432; a database it would take from the user is none). Never the
+ * host's `PG*` variables, which node-postgres also reads: an identity is the
+ * configuration's alone. A string it does not read as a network URI (a
+ * keyword/value string, which it reads as a relative URL, or a socket
+ * path) has no target.
+ */
+function nodePostgresTarget(
+   object: Record<string, unknown>,
+   connectionString: string,
+): Record<string, unknown> {
+   if (!SCHEME.test(connectionString.trim())) return unresolvedTarget(object);
+   let parsed: Record<string, unknown>;
+   try {
+      parsed = parsePgConnectionString(
+         withoutTlsParameters(connectionString),
+      ) as Record<string, unknown>;
+   } catch {
+      return unresolvedTarget(object);
+   }
+   const merged: Record<string, unknown> = {
+      host: object.host,
+      port: object.port,
+      database: object.databaseName,
+      ...parsed,
+   };
+   // node-postgres's own `val`: a falsy value falls to its default.
+   const host = merged.host ? String(merged.host) : "localhost";
+   if (host.startsWith("/")) return unresolvedTarget(object);
+   return {
+      ...object,
+      host,
+      port: Number.parseInt(String(merged.port || 5432), 10),
+      databaseName: merged.database ? String(merged.database) : undefined,
+      connectionString: keptParameters(Object.entries(parsed)),
+   };
+}
+
+/**
+ * A Postgres connection's target as libpq resolves it: the string's host,
+ * port and database over the explicit fields; in a URI, a `host`,
+ * `hostaddr`, `port` or `dbname` query parameter over its authority and
+ * path; a later keyword over an earlier one.
+ */
+function libpqTarget(
+   object: Record<string, unknown>,
+   connectionString: string,
+): Record<string, unknown> {
+   const target: { host?: string; port?: string; database?: string } = {};
+   const pairs: [string, string][] = [];
+   const read = (name: string, value: string) => {
+      const text = value.trim() || undefined;
+      if (name === "host" || name === "hostaddr") target.host = text;
+      else if (name === "port") target.port = text;
+      else if (name === "dbname") target.database = text;
+      else pairs.push([name, value]);
+   };
    if (SCHEME.test(connectionString.trim())) {
       try {
          const url = new URL(connectionString.trim());
-         for (const [name, value] of url.searchParams) keep(name, value);
-         return {
-            host: url.hostname || undefined,
-            port: url.port || undefined,
-            database:
-               decodeURIComponent(url.pathname.replace(/^\//, "")) || undefined,
-            parameters: parameters(),
-         };
+         target.host = url.hostname || undefined;
+         target.port = url.port || undefined;
+         target.database =
+            decodeURIComponent(url.pathname.replace(/^\//, "")) || undefined;
+         for (const [name, value] of url.searchParams) read(name, value);
       } catch {
-         return {};
+         return unresolvedTarget(object);
+      }
+   } else {
+      for (const m of connectionString.matchAll(/(\w+)\s*=\s*('[^']*'|\S+)/g)) {
+         read(m[1], m[2].replace(/^'|'$/g, ""));
       }
    }
-   const target: { host?: string; port?: string; database?: string } = {};
-   for (const m of connectionString.matchAll(/(\w+)\s*=\s*('[^']*'|\S+)/g)) {
-      const key = m[1].toLowerCase();
-      const value = m[2].replace(/^'|'$/g, "");
-      if (key === "host" || key === "hostaddr") target.host = value;
-      else if (key === "port") target.port = value;
-      else if (key === "dbname") target.database = value;
-      else keep(key, value);
-   }
-   return { ...target, parameters: parameters() };
+   return {
+      ...object,
+      host: target.host ?? object.host,
+      port: target.port ?? object.port,
+      databaseName: target.database ?? object.databaseName,
+      connectionString: keptParameters(pairs),
+   };
 }
 
 /** A service account key's `project_id`, never its secret. */
