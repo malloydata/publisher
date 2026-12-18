@@ -270,7 +270,7 @@ inputs is rebuilt in that run, for example the upstreams a run of named sources 
 carries. Under a schedule every input is rebuilt when the cron fires, so nothing built over them is
 skipped. A run that names a table and forces it always rebuilds that table; only what it pulls in
 can be skipped. Publisher cannot yet tell that an input's source data is unchanged without rebuilding it.
-The skip becomes useful with `freshness.check`, planned for 0.28.0 (§3.8), which can confirm that an input has
+The skip becomes useful with `freshness.check`, planned after v1 (§3.8), which can confirm that an input has
 not changed without rebuilding it.
 
 ### 3.4 Chains
