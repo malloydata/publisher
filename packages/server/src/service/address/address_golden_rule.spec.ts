@@ -20,7 +20,7 @@ describe("the golden CI rule", () => {
       expect(
          addressGoldenVerdict({
             changed: ["packages/server/src/service/package.ts"],
-            bumpLines: {},
+            bumpSites: {},
             changesets: [],
          }),
       ).toBeUndefined();
@@ -29,7 +29,7 @@ describe("the golden CI rule", () => {
    it("fails a golden change that says nothing, naming the golden", () => {
       const verdict = addressGoldenVerdict({
          changed: [CORPUS_GOLDEN],
-         bumpLines: {},
+         bumpSites: {},
          changesets: ["---\n'@malloy-publisher/server': patch\n---\nA fix."],
       });
       expect(verdict).toContain(CORPUS_GOLDEN);
@@ -40,20 +40,25 @@ describe("the golden CI rule", () => {
       expect(
          addressGoldenVerdict({
             changed: [CORPUS_GOLDEN],
-            bumpLines: {},
+            bumpSites: {},
             changesets: [
                "---\n---\nA fix.\n\naddress: shape-only postgres, duckdb\n",
             ],
          }),
       ).toBeUndefined();
-      // Naming no dialect is not a choice.
-      expect(
-         addressGoldenVerdict({
-            changed: [CORPUS_GOLDEN],
-            bumpLines: {},
-            changesets: ["address: shape-only\n"],
-         }),
-      ).toBeDefined();
+      // Naming no dialect is not a choice, nor is naming them on the next line.
+      for (const text of [
+         "address: shape-only\n",
+         "address: shape-only\nThis fixes SQL.\n",
+      ]) {
+         expect(
+            addressGoldenVerdict({
+               changed: [CORPUS_GOLDEN],
+               bumpSites: {},
+               changesets: [text],
+            }),
+         ).toBeDefined();
+      }
    });
 
    it("holds with an epoch bumped in the epoch map's literal", () => {
@@ -62,7 +67,7 @@ describe("the golden CI rule", () => {
       const verdict = (base: string, head: string) =>
          addressGoldenVerdict({
             changed: [CORPUS_GOLDEN],
-            bumpLines: {},
+            bumpSites: {},
             changesets: [],
             storedAddress: { base: file(base), head: file(head) },
          });
@@ -71,11 +76,7 @@ describe("the golden CI rule", () => {
       expect(
          addressGoldenVerdict({
             changed: [CORPUS_GOLDEN],
-            bumpLines: {
-               "packages/server/src/service/address/stored_address.ts": [
-                  "   postgres: 2,",
-               ],
-            },
+            bumpSites: {},
             changesets: [],
             storedAddress: {
                base: file(""),
@@ -83,44 +84,49 @@ describe("the golden CI rule", () => {
             },
          }),
       ).toBeDefined();
+      // Nor is a comment added inside the literal.
+      expect(
+         verdict(
+            "\n   postgres: 2,\n",
+            "\n   // a note\n   postgres: 2, /* x */\n",
+         ),
+      ).toBeDefined();
       expect(epochLiteralOf(file("\n   postgres: 2,\n"))).toBe("postgres:2");
    });
 
+   const SCHEME_FILE = "packages/server/src/service/address/stored_address.ts";
+   const schemeVerdict = (base: string, head: string) =>
+      addressGoldenVerdict({
+         changed: [CORPUS_GOLDEN],
+         bumpSites: { [SCHEME_FILE]: { base, head } },
+         changesets: [],
+      });
+   const scheme = (value: string, rest = "") =>
+      `import x from "y";\nexport const STORED_ADDRESS_SCHEME = "${value}";\n${rest}`;
+
    it("holds with a scheme bumped", () => {
-      for (const line of [
-         'export const STORED_ADDRESS_SCHEME = "publisher-stored/2";',
-      ]) {
-         expect(
-            addressGoldenVerdict({
-               changed: [CORPUS_GOLDEN],
-               bumpLines: {
-                  "packages/server/src/service/address/stored_address.ts": [
-                     line,
-                  ],
-               },
-               changesets: [],
-            }),
-         ).toBeUndefined();
-      }
+      expect(
+         schemeVerdict(
+            scheme("publisher-stored/1"),
+            scheme("publisher-stored/2"),
+         ),
+      ).toBeUndefined();
+      // A scheme first declared counts.
+      expect(schemeVerdict("", scheme("publisher-stored/1"))).toBeUndefined();
    });
 
-   it("takes no line that only mentions a scheme or the epochs for a bump", () => {
-      for (const line of [
-         "   const epoch = DIALECT_EPOCHS[input.dialect]; // tidy",
-         "      STORED_ADDRESS_SCHEME,",
-         " * DIALECT_EPOCHS, bumped when …",
+   it("takes no edit that leaves a scheme's value as it was for a bump", () => {
+      const base = scheme("publisher-stored/1");
+      for (const head of [
+         scheme(
+            "publisher-stored/1",
+            "   const epoch = DIALECT_EPOCHS[input.dialect]; // tidy\n",
+         ),
+         scheme("publisher-stored/1", "      STORED_ADDRESS_SCHEME,\n"),
+         // A trailing comment on the declaration itself.
+         base.replace('"publisher-stored/1";', '"publisher-stored/1"; // why'),
       ]) {
-         expect(
-            addressGoldenVerdict({
-               changed: [CORPUS_GOLDEN],
-               bumpLines: {
-                  "packages/server/src/service/address/stored_address.ts": [
-                     line,
-                  ],
-               },
-               changesets: [],
-            }),
-         ).toBeDefined();
+         expect(schemeVerdict(base, head)).toBeDefined();
       }
    });
 
