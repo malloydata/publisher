@@ -3,7 +3,11 @@
 
 import { describe, expect, it } from "bun:test";
 import type { ModelDef } from "@malloydata/malloy";
-import { surfaceModelDef } from "./surface_view";
+import {
+   surfaceModelDef,
+   withHiddenSourcesBack,
+   withSurface,
+} from "./surface_view";
 
 const table = (name: string) => ({
    type: "table",
@@ -131,5 +135,43 @@ describe("surfaceModelDef", () => {
 
    it("is undefined when every name is on the surface", () => {
       expect(surfaceModelDef(model(), () => true)).toBeUndefined();
+   });
+});
+
+describe("withHiddenSourcesBack", () => {
+   // A source with its own name and registry key.
+   const held = (name: string, file: string) => ({
+      ...table(name),
+      as: name,
+      sourceID: `${name}@mem://pkg/${file}.malloy`,
+   });
+   const compile = (): ModelDef =>
+      ({
+         ...model(),
+         contents: { shown: table("shown") },
+         sourceRegistry: {},
+      }) as unknown as ModelDef;
+
+   it("puts back what the compile lacks, keeps what it declares, and is built once per compile", async () => {
+      // The full model holds a hidden source under a name the compile lacks.
+      const full = model();
+      const hiddenDep = held("dep", "full");
+      (full.contents as Record<string, unknown>)["renamed"] = hiddenDep;
+      await withSurface(onSurface, async () => {
+         const c = compile();
+         const back = withHiddenSourcesBack(c, full);
+         // Back in the namespace under its name there, and in the registry.
+         expect(back.contents["renamed"]).toBe(hiddenDep as never);
+         expect(back.contents["hidden"]).toBe(full.contents["hidden"]);
+         expect(back.sourceRegistry[hiddenDep.sourceID]).toEqual({
+            entry: hiddenDep as never,
+         });
+         // What the compile declares is kept as written.
+         expect(back.contents["shown"]).toBe(c.contents["shown"]);
+         // The compile itself is not edited.
+         expect(Object.hasOwn(c.contents, "renamed")).toBe(false);
+         // The same compile gets the same object back.
+         expect(withHiddenSourcesBack(c, full)).toBe(back);
+      });
    });
 });

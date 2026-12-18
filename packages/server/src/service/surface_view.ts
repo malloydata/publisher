@@ -223,36 +223,85 @@ export function surfaceModelDef(
 /** Per compile: it with the model's sources off the surface held. */
 const withHeld = new WeakMap<ModelDef, ModelDef>();
 
+/** What {@link withHiddenSourcesBack} reads from a full model. */
+interface FullModelIndex {
+   /** Each source in `contents` with a `sourceID`. */
+   sources: { name: string; id: string; entry: unknown }[];
+   /** Every entry of `contents`. */
+   contents: [string, unknown][];
+}
+
 /**
- * A compile of caller text (`compiled`), with each source of `full`, the
- * model it extended, that the surface took out of the namespace held in its
- * `sourceRegistry` by value, under its `sourceID`: where Malloy holds an
- * import's unexported dependency. The extension's own registry covers only
- * what its namespace reaches, so without this a check that walks a struct
- * back to its declaration could not find a source off the surface that an
- * exported one is built on. `compiled` itself with no rule in force.
+ * Per full model: its index, built once. The full model is the governor's,
+ * which lives as long as the loaded package, so this hits on every request.
  */
-export function withHeldSources(
+const fullIndexes = new WeakMap<ModelDef, FullModelIndex>();
+
+function fullModelIndex(full: ModelDef): FullModelIndex {
+   const known = fullIndexes.get(full);
+   if (known) return known;
+   const index: FullModelIndex = { sources: [], contents: [] };
+   for (const [name, entry] of Object.entries(full.contents)) {
+      if (!entry) continue;
+      index.contents.push([name, entry]);
+      if (!isSourceDef(entry as never)) continue;
+      const id = (entry as { sourceID?: unknown }).sourceID;
+      if (typeof id !== "string") continue;
+      index.sources.push({ name, id, entry });
+   }
+   fullIndexes.set(full, index);
+   return index;
+}
+
+/**
+ * A compile of caller text (`compiled`), as the server's own checks read it:
+ * every source the surface took out of its namespace put back, for a check
+ * that walks a struct to its declaration (an inherited `where:` or an
+ * `#(access_filter)` bound to the source that declares it, a `#(filter)`
+ * traced to the ancestor that wrote it). A source the caller cannot name is
+ * still the model's. Never for resolving a name the caller wrote: the caller
+ * cannot write one (its text compiled against the surface), and a source the
+ * caller declares under a name the surface freed is kept, as written.
+ *
+ * - In `sourceRegistry`, by `sourceID`: each source of `full`, the model it
+ *   extended, not in the compile's namespace, as Malloy holds an import's
+ *   unexported dependency.
+ * - In `contents`, by name: each entry of `full` the compile does not hold.
+ *
+ * `compiled` itself with no rule in force. Built once per compile; what it
+ * reads from `full` is built once per full model.
+ */
+export function withHiddenSourcesBack(
    compiled: ModelDef,
    full: ModelDef | undefined,
 ): ModelDef {
-   if (!full || !currentSurfaceRule() || viewsOffForSpec) return compiled;
+   if (!currentSurfaceRule() || viewsOffForSpec) return compiled;
    const known = withHeld.get(compiled);
    if (known) return known;
+   const index = full ? fullModelIndex(full) : { sources: [], contents: [] };
    const registry: ModelDef["sourceRegistry"] = Object.assign(
       Object.create(null),
       compiled.sourceRegistry ?? {},
    );
+   const contents: ModelDef["contents"] = Object.assign(
+      Object.create(null),
+      compiled.contents,
+   );
    let added = false;
-   for (const [name, entry] of Object.entries(full.contents)) {
-      if (!entry || Object.hasOwn(compiled.contents, name)) continue;
-      if (!isSourceDef(entry as never)) continue;
-      const id = (entry as { sourceID?: unknown }).sourceID;
-      if (typeof id !== "string" || Object.hasOwn(registry, id)) continue;
+   for (const { name, id, entry } of index.sources) {
+      if (Object.hasOwn(compiled.contents, name)) continue;
+      if (Object.hasOwn(registry, id)) continue;
       registry[id] = { entry: entry as never };
       added = true;
    }
-   const result = added ? { ...compiled, sourceRegistry: registry } : compiled;
+   for (const [name, entry] of index.contents) {
+      if (Object.hasOwn(contents, name)) continue;
+      contents[name] = entry as never;
+      added = true;
+   }
+   const result = added
+      ? { ...compiled, sourceRegistry: registry, contents }
+      : compiled;
    withHeld.set(compiled, result);
    return result;
 }

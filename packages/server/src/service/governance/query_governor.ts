@@ -16,7 +16,7 @@ import {
    surfaceOf,
    currentSurfaceRule,
    type SurfaceRule,
-   withHeldSources,
+   withHiddenSourcesBack,
 } from "../surface_view";
 import type { QueryBoundaryPolicy } from "../model_policy";
 import {
@@ -3329,7 +3329,7 @@ export class QueryGovernor {
       try {
          const view = await readPreparedQuery(runnable);
          const modelDef = view.modelDef
-            ? withHeldSources(view.modelDef as ModelDef, this.modelDef)
+            ? withHiddenSourcesBack(view.modelDef as ModelDef, this.modelDef)
             : this.modelDef;
          if (!modelDef)
             return {
