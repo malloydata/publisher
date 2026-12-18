@@ -1,6 +1,6 @@
 ---
 name: malloy-materialization
-description: Use to materialize a Malloy source, roll up a measure or persist a view (`#(materialize)`, `#(rollup)`), to check one before publishing, or when a stored table is not built or not read.
+description: Use to make a slow Malloy source, measure or view fast (`#(materialize)`, `#(rollup)`), to keep a copy in a managed database (`#(extract)`), or when one is refused, not built, unread or answers 409.
 ---
 <!--
 Copyright (c) Credible Data Inc.
@@ -22,6 +22,8 @@ This file is the core. The details live beside it, one topic per file, and each 
 - `reference/annotation.md` - the `#(materialize)` tag: the name rules, identity and reuse, readers of a materialized source, persisted views and named queries, and every key with where it is explained.
 - `reference/policy.md` - the `publisher.json` block: `scope`, `queryMetadata`, and where the rules are enforced.
 - `reference/serving.md` - where a table is built (its own connection; a copy in a lake is an `#(extract)`), where a given may sit, shaping a rollup, and how a stored table is served.
+- `reference/extract.md` - `#(extract)`: when to choose a copy that is never answered live, its rules, what the copy can hold, freshness, and the 409s.
+- `reference/refusals.md` - a publish or a build refused: apply the message's fix, the fixes that take two steps, and the goals no fix reaches.
 - `reference/chaining.md` - one stored source built **over another stored source**: what makes it build over the parent's table, why one that cannot is refused rather than recomputed from raw, and how to read what happened.
 - `reference/refresh.md` - keeping a table current: `freshness`, `schedule`, and `refresh="incremental"`.
 - `reference/access-filter.md` - materializing a `#(access_filter)`-gated source, and the bound on a stale access decision.
@@ -33,7 +35,7 @@ This file is the core. The details live beside it, one topic per file, and each 
 | To store | Write |
 |---|---|
 | a source, in its own warehouse | `#(materialize)`, or `#(materialize) name="schema.table"` to name and place the table |
-| a copy of a query's rows in a managed DuckLake database, never answered live | `#(extract) into="lake.orders"` on a query-shaped target, not a materialization (`reference/serving.md`) |
+| a copy of a query's rows in a managed DuckLake database, never answered live: its readers get a 409 until it is built and once it expires | `#(extract) into="lake.orders"` on a query-shaped target, not a materialization; only when the warehouse must not be written, two connections must join, or reads should leave the warehouse (`reference/extract.md`) |
 | a measure rolled up to a coarse grain | `#(rollup) grain=["a", "b"]` on the measure, one line per grain |
 | a view's result | `#(materialize)` on the `view:` |
 | a named query's result | `#(materialize)` on the top-level `query:` |
@@ -127,7 +129,7 @@ The steps, in order:
 A `#(materialize)` tag declares *what* to materialize; it does not by itself build anything.
 
 - **Standalone Publisher:** publishing or loading a package only computes its build plan - **no table is built until a materialization run executes.** Trigger one explicitly (`malloy-pub materialize --environment <env> --package <pkg> --wait`, or the materialization API) - but **a server in simulation answers that with 409 `SIMULATION_ACTIVE`**: restart it without `--materialize-simulate` for a real local build (**Validate before publish**). Or turn on the opt-in local scheduler (off unless `PUBLISHER_MATERIALIZATION_SCHEDULER_ENABLED=true` or `--materialization-scheduler-enabled`; the older `PUBLISHER_LOCAL_MATERIALIZATION_SCHEDULER` still works with a deprecation warning) to fire the package's `schedule` cron. Refresh is a re-run or that cron; `freshness` is not a refresh trigger here, so a freshness-only standalone package builds once and is not auto-refreshed. Two flags to know: `--force-refresh` builds every source even when its content address is unchanged (which is what every scheduler fire does), and `--reseed` is the only thing that rebuilds an incremental source from scratch. `--source <name>` (repeatable) builds only the sources it names. `--wait` gives up after **900 s by default** (`--timeout <s>`) and exits non-zero while the build keeps running; `malloy-pub get materialization <id> --environment <env> --package <pkg>` then shows where it got to. When the run settles, `--wait` prints the package's materialization summary, one line per item (state, whether it serves, reason and fix), and exits 0 when built and served, 1 when the run failed, and 2 when built but not served: the manifest did not load, or an item it built answers live for a reason that is not by design (anything but `unreachable`, `row_level_gate` or `inherited_gate`).
-- **Hosted (control-plane) deployment:** the build runs automatically on publish, best-effort - a build failure does **not** fail the publish (which is why a broken materialization can look like a silent no-op), and the control plane drives refresh to meet the `freshness` objective.
+- **Hosted (control-plane) deployment:** the build runs automatically on publish, best-effort - a build failure does **not** fail the publish (which is why a broken materialization can look like a silent no-op), and the control plane drives refresh to meet the `freshness` objective. The control plane also decides what a standalone server decides itself (how each table is named, which package owns it, when crons fire and runs queue), so the naming and ownership rules below are a standalone server's.
 
 Two mechanics either way. **One build at a time per package**: a second run requested while one is active is rejected with a 409 conflict rather than queued, and the scheduler skips a fire while a run is active. **A build can be partial**: `sourceNames` on the request builds only the sources it names and leaves the others exactly as they were (live if never built), which is how to add one source to a package without rebuilding the rest.
 
