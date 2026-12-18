@@ -10,6 +10,7 @@ import {
    getExtensionFetchPolicy,
    isDuckdbSetupSqlAllowed,
 } from "../config";
+import { noteDeprecated } from "../deprecation_notes";
 import { BadRequestError } from "../errors";
 import {
    postgresStatementTimeoutMs,
@@ -461,11 +462,6 @@ export function connectionPoolSizes(api: {
    };
 }
 
-/** The warning a connection that sets `sessionLimit` gets: it no longer sizes anything. */
-export function sessionLimitIgnoredMessage(name: string | undefined): string {
-   return `Connection '${name}' sets sessionLimit, which is ignored: pools are per connection now. Size this connection with queryPoolSize and buildPoolSize, or every connection with sessions.queryPoolSize and sessions.buildPoolSize. sessionLimit is refused in a later release.`;
-}
-
 /**
  * A connection's session fields (docs/database-sessions.md): `queryPoolSize`
  * and `buildPoolSize`, whole numbers of sessions of at least 1;
@@ -496,10 +492,12 @@ function validateSessionFields(connection: ApiConnection): void {
             `Connection '${connection.name}' has sessionLimit ${JSON.stringify(limit)}: expected a whole number of sessions, at least 1.`,
          );
       }
-      // Warned at each load of the connection, as the other config
-      // warnings here are: no module state remembers it.
-      logger.warn(sessionLimitIgnoredMessage(connection.name), {
-         connection: connection.name,
+      // Counted and warned at each load of the connection, as the other
+      // config warnings here are: no module state remembers it.
+      // deprecation:connection-session-limit
+      noteDeprecated("connection_session_limit", {
+         vars: { connection: String(connection.name) },
+         fields: { connection: connection.name },
       });
    }
    const build: unknown = connection.buildStatementTimeoutMs;
