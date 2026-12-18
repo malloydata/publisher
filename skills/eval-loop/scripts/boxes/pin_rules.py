@@ -332,7 +332,7 @@ def index_state(publisher: str, environment: str, package: str) -> dict[str, Any
 INDEX_FILE = "search_index.json"
 
 
-def model_state(publisher: str, environment: str, package: str) -> dict[str, Any]:
+def model_state(publisher: str, environment: str, package: str, version: str | None = None) -> dict[str, Any]:
     """Whether the server serves the package's current model, from
     `GET /api/v0/status` `loadErrors[]`. An entry for the package with
     `stale: true` means it IS answering, but from the model it compiled before
@@ -340,6 +340,10 @@ def model_state(publisher: str, environment: str, package: str) -> dict[str, Any
     refused what would bring it current), not from the files on disk. Its
     package entry and its package resource both still read serving; this
     array is the only place that says so (AGENTS.md, "stale").
+
+    With `version` (a request pinned to one published version), an entry the
+    server scoped to another version (`versionId`) is not this one's: another
+    version's failed reload says nothing about the pinned one.
 
     `read` False when the status could not be read (an older server, a host
     that does not serve the route): unknown, never taken for current. Never
@@ -351,7 +355,8 @@ def model_state(publisher: str, environment: str, package: str) -> dict[str, Any
         return {"read": False, "stale": None, "error": str(e)[:200]}
     entries = [e for e in (got.get("loadErrors") if isinstance(got, dict) else None) or []
                if isinstance(e, dict) and e.get("package") == package
-               and e.get("environment") in (None, environment)]
+               and e.get("environment") in (None, environment)
+               and (version is None or e.get("versionId") in (None, version))]
     stale = [e for e in entries if e.get("stale")]
     out: dict[str, Any] = {"read": True, "stale": bool(stale)}
     if stale:

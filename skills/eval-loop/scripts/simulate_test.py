@@ -2097,6 +2097,15 @@ class Collation(unittest.TestCase):
         self.assertIn("collation: 1 query (f) ran live in a replay instead of from a stored table",
                       "\n".join(sim.collation_lines(sim.collation_summary(preds))))
 
+    def test_a_replay_a_stored_view_answered_checks_the_answer_table(self):
+        # The path report says `view` (or `query`); the plan's table is an `answer`.
+        q = row("q", ["category"], ["total_sales"], 3000, filtered=["status"])
+        [t] = sim.answer_tables([{**q, "n_rows": 5, "query_cost_bytes": 2e9}])
+        evidence = sim.rules.stored_read_evidence(
+            {"perf-built": [{**q, "served_by": {"kind": "view", "measuredOn": "table"}, "median_ms": 40}]})
+        _, preds = sim.score([q], [t], {**self.OBJ, "stored_reads": evidence}, "o")
+        self.assertEqual((preds[0]["covered"], preds[0]["collation"]), (True, "served"))
+
     def test_an_older_server_s_sentence_alone_is_read_as_a_collation_decline(self):
         old = {k: v for k, v in self.DECLINED.items() if k not in ("declineCode", "comparison")}
         self.assertTrue(sim.rules.compares_strings_differently(old))

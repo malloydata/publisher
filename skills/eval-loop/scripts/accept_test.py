@@ -919,5 +919,34 @@ class Score(unittest.TestCase):
         self.assertIn("h0 (5 of 5", r["rules"]["no held-out question broke"]["detail"])
 
 
+class DoubtedOnlyWithTheEdit(unittest.TestCase):
+    """A golden the judge doubted only on a candidate run (keep_answer.keep, the
+    body of accept.check): the worst case for the edit, never rerun."""
+
+    def keep(self, base, cand, targets, doubted, **kw):
+        from boxes import keep_answer
+        return keep_answer.keep({q: "dev" for q in base}, base, cand, list(base), targets,
+                                candidates=3, doubted=doubted, **kw)
+
+    def test_a_doubted_target_short_of_tries_asks_no_rerun(self):
+        r = self.keep({"t": (0, 5, 5), "g": (0, 3, 3)}, {"t": (0, 2, 2), "g": (3, 0, 3)}, ["t", "g"], ["t"])
+        self.assertEqual(r["rerun"], {"baseline": [], "candidate": []})
+        self.assertIs(r["rules"]["targets tried"]["ok"], True)
+        self.assertEqual(r["doubtedWithEdit"], ["t"])
+
+    def test_a_stable_pass_lost_on_a_doubted_golden_asks_for_the_explanation(self):
+        base = {"a": (0, 3, 3), "b": (0, 3, 3), "c": (0, 3, 3), "d": (3, 0, 3)}
+        cand = {"a": (3, 0, 3), "b": (3, 0, 3), "c": (3, 0, 3), "d": (0, 3, 3)}
+        r = self.keep(base, cand, ["a", "b", "c"], ["d"], final=True)
+        self.assertEqual(r["explain"], {"easy_lost": ["d"]})
+        self.assertEqual(r["score"]["net"], 2)
+
+    def test_a_doubted_stable_pass_with_no_verdict_with_the_edit_is_undecided(self):
+        base = {"a": (0, 5, 5), "b": (0, 5, 5), "d": (3, 0, 3)}
+        cand = {"a": (5, 0, 5), "b": (5, 0, 5), "d": (0, 0, 0)}
+        r = self.keep(base, cand, ["a", "b"], ["d"], final=True, measured={"a": 5, "b": 5, "d": 3})
+        self.assertEqual((r["result"], r["reason"], r["doubtedGoldens"]), ("undecided", "doubted_golden", ["d"]))
+
+
 if __name__ == "__main__":
     unittest.main()

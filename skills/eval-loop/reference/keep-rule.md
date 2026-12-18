@@ -60,7 +60,7 @@ first row that applies decides. A candidate ends **kept**, **dropped** or
 | 6 | The set has a holdout and the runs did not answer both groups | dropped (`both_splits`) |
 | 7 | Something besides the model changed: judge, judge prompt, answerer, turn cap, effort | dropped (`one_change`) |
 | 8 | With `--replay`: the replay changed rows | dropped (`rows_held`) |
-| 9 | A golden doubted only with the edit decides it: net is above 0 without it and not with it, or the holdout drops only on it | undecided (`doubted_golden`): a person repairs the golden first |
+| 9 | A golden doubted only with the edit decides it: net is above 0 without it and not with it, the holdout drops only on it, or it passed every try before and no try with the edit got a verdict | undecided (`doubted_golden`): a person repairs the golden first |
 | 10 | A target short of its tries (3 a side, 5 when it is the only target), or a question that passed before failed with the candidate and has not had its reruns | undecided (`more_runs`), with the reruns named; after the last round, undecided (`targets_tried` or `regressions`) |
 | 10a | Every target was set aside or held for repair, so nothing it aimed at could be compared, and no rule above failed. A loss elsewhere still drops it (row 4) | undecided (`aimed_not_compared`) |
 | 10b | A target (an aimed-at question) had no verdict on any of as many tries with the candidate as it needs: out of turns every time, say. More of the same measures nothing | undecided (`aimed_unmeasured`) at once, with no reruns. `R decide` names the decision, the comparison, and each run's void reasons and transcripts for an agent to repair |
@@ -92,9 +92,11 @@ blocks or weakens the result. The test group never decides.
   **held for repair** (`heldForRepair`), left out of every rule, and blocks
   only itself.
 - Doubted only with the edit: it counts as the worst case for the edit, a loss
-  when it was lost, and it is never rerun. If the edit is kept anyway, the
-  question is held for repair with the reason "doubted only with the edit".
-  When the decision hinges on it, row 9 applies.
+  when it was lost, and it is never rerun, a target included. A working
+  question that passed every try before and now fails is a lost easy question the
+  conductor explains, unless the decision already waits on its golden. If the
+  edit is kept anyway, the question is held for repair with the reason
+  "doubted only with the edit". When the decision hinges on it, row 9 applies.
 
 Never net a doubted golden against other flips. Settle it first
 (`repair-agent.md`, or `golden-side-door.md` for a set kept as files).

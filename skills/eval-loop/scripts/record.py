@@ -6560,11 +6560,18 @@ def with_cap(a, words: list[str], questions: int) -> list[str]:
     return [*words, "--max-cost-usd", f"{run_cap(a, questions):g}"]
 
 
+def recover_affordable(a, st: State, answers: int) -> bool:
+    """Whether the run's budget has room to answer this many voided answers again."""
+    b = st.get("budget_usd")
+    return not b or answers * answer_cost(a) <= float(b) - spent_usd(a, st)
+
+
 def auto_recover(a, st: State, labels: list[str]) -> None:
     """Answer each voided answer of these runs once more, in place, before
     anyone checks them (`R check --recover`'s answering, run by R measure
     itself). A run with no voided answer is left alone; one with more than
-    half voided is left for R check, which says the harness is broken."""
+    half voided is left for R check, which says the harness is broken, and
+    so is one the run's budget cannot pay to answer again."""
     for label in labels:
         run = run_dir(a, label)
         if not (run / "run.json").is_file():
@@ -6572,6 +6579,11 @@ def auto_recover(a, st: State, labels: list[str]) -> None:
         voided, recovered = voided_attempts(run)
         todo = sorted(q for q in voided if q not in recovered)
         if not todo or 2 * len(voided) > max(len(answered_in(run)), 1):
+            continue
+        if not recover_affordable(a, st, len(todo)):
+            print(f"# {label}: {len(todo)} voided answer(s) not answered again: it would cost about "
+                  f"${len(todo) * answer_cost(a):.2f}, more than the run's budget has left ({budget_line(a, st)}). "
+                  f"R check says they are voided.", file=sys.stderr)
             continue
         meta = json.loads((run / "run.json").read_text())
         print(f"# {label}: answering {len(todo)} voided answer(s) once more before the check: "
@@ -9635,6 +9647,7 @@ def recover_check(a, st: State, p: dict | None, slices: dict[str, str]) -> dict:
             print(f"# {label}: no voided answer to answer again" + (
                 f" ({len(voided)} stay voided after their second attempt)" if voided else ""), file=sys.stderr)
             continue
+        budget_refusal(a, st, len(todo) * answer_cost(a), f"answering {len(todo)} voided answer(s) of {label} again")
         meta = json.loads((run / "run.json").read_text())
         print(f"# {label}: answering {len(todo)} voided answer(s) once more: "
               + ", ".join(f"{q} ({voided[q]})" for q in todo), file=sys.stderr)

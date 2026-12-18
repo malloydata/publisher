@@ -467,7 +467,7 @@ export class ManifestCommitter {
       return newestIncrementalEntries(list, reader, excludeId);
    }
 
-   /** See materialization_scope.ts, `reseededAfter`: over every run of the package. */
+   /** See domain/serving_line.ts, `reseededAfter`: over every run of the package. */
    async reseededAfter(
       environmentId: string,
       packageName: string,
