@@ -55,6 +55,11 @@ info:
     - `x-audience: [host, public]` is for both: a host calls it, and so do the gateway's customers.
     - No mark is public only.
 
+    Every field an error body can carry, in `Error` and in every object it
+    reaches, is marked explicitly, `[host, public]` included, so that no error
+    field reaches customers only because nobody decided; a spec check fails
+    on an unmarked one.
+
     The mark names the caller; Publisher itself grants and refuses nothing by it, beyond this: every
     operation a `role: build` process answers is marked `host`. What a host may rely on is
     docs/host-integration.md (https://github.com/malloydata/publisher/blob/main/docs/host-integration.md).
@@ -570,6 +575,7 @@ paths:
                 type: object
                 properties:
                   error:
+                    x-audience: [host, public]
                     type: string
         "401":
           $ref: "#/components/responses/Unauthorized"
@@ -7451,6 +7457,7 @@ components:
         [id, scope, cause, code, severity, message, why, phase, detectedAt]
       properties:
         id:
+          x-audience: host
           type: string
           description: >-
             Stable across loads, restarts and replicas: the first 16 hex
@@ -7463,10 +7470,12 @@ components:
             to another broken table keeps the same `id`; `connection` is set
             only for a finding about a connection.
         scope:
+          x-audience: [host, public]
           type: string
           enum: [package, model, source, extract, field]
           description: What the finding is about. An open set.
         cause:
+          x-audience: [host, public]
           type: string
           enum: [model_text, origin, connection, contract]
           description: >-
@@ -7477,6 +7486,7 @@ components:
             was captured by a release that reads a column's type with another
             spelling (`load-type-field-remapped`).
         code:
+          x-audience: [host, public]
           type: string
           description: >-
             Kebab-case: `load-type-field-missing`, `load-type-field-mismatch`,
@@ -7530,6 +7540,7 @@ components:
             compile: the version is refused, 422 `VERSION_LOAD_REFUSED`). An
             open set.
         severity:
+          x-audience: [host, public]
           type: string
           enum: [error, warn, info]
           description: >-
@@ -7546,28 +7557,35 @@ components:
             (`load-input-columns-added`: the table or query gained columns
             since the version's contract was captured).
         message:
+          x-audience: [host, public]
           type: string
           description: What is wrong, for a person, in model names only.
         why:
+          x-audience: host
           type: string
           description: >-
             Why it matters and what fixes it; for a declared contract,
             Malloy's message as written, never parsed for a field name.
         location:
+          x-audience: [host, public]
           type: object
           description: Where, in model names.
           properties:
             sourceName:
+              x-audience: [host, public]
               type: string
         phase:
+          x-audience: host
           type: string
           enum: [load, query]
           description: Whether a load found it, or a query's check.
         detectedAt:
+          x-audience: host
           type: string
           format: date-time
           description: When this server process found it. Not persisted.
         detail:
+          x-audience: host
           type: object
           additionalProperties: true
           description: >-
@@ -11605,9 +11623,11 @@ components:
       required: [connection, table]
       properties:
         connection:
+          x-audience: [host, public]
           type: string
           description: The managed connection `into=` names.
         table:
+          x-audience: [host, public]
           type: string
           description: The table name `into=` names on it, as written.
 
@@ -13805,12 +13825,15 @@ components:
       description: Standard error response format
       properties:
         code:
+          x-audience: [host, public]
           type: integer
           description: HTTP status code, repeated in the body for convenience
         message:
+          x-audience: [host, public]
           type: string
           description: Human-readable error message describing what went wrong
         retry:
+          x-audience: [host, public]
           type: string
           enum: [none, same_target, other_replica]
           description: >-
@@ -13825,6 +13848,7 @@ components:
             `scope: copy`, another copy may answer it sooner. `other_replica`:
             this copy cannot answer it now; send it to another copy.
         scope:
+          x-audience: host
           type: string
           enum: [copy, all]
           description: >-
@@ -13841,7 +13865,7 @@ components:
             reason, from the same open set as `RefusedSource.reason`. Absent
             otherwise.
         capType:
-          x-audience: host
+          x-audience: [host, public]
           type: string
           description: >-
             On a 413 for a query result over a cap: which cap. `rows`
@@ -13850,6 +13874,7 @@ components:
             response could not be serialized at all, so no cap helps). An
             open set: read an unrecognized value as absent. Absent otherwise.
         pool:
+          x-audience: host
           type: object
           description: >-
             With `reason: CONNECTION_POOL_EXHAUSTED` from the session broker:
@@ -13868,28 +13893,37 @@ components:
             [connection, lane, class, cap, inUse, waiting, waitedMs, cause]
           properties:
             connection:
+              x-audience: host
               type: string
             lane:
+              x-audience: host
               type: string
               enum: [query, metadata, build]
               deprecated: true
             class:
+              x-audience: host
               type: string
               enum: [query, build]
             catalogConnection:
+              x-audience: host
               type: boolean
               description: >-
                 Present, true, when the refused statement was a catalog read on
                 the connection's catalog connection.
             cap:
+              x-audience: host
               type: integer
             inUse:
+              x-audience: host
               type: integer
             waiting:
+              x-audience: host
               type: integer
             waitedMs:
+              x-audience: host
               type: integer
             cause:
+              x-audience: host
               type: string
               enum:
                 [queue_full, cap, breaker, lane, statements, login_rate, total]
@@ -13921,12 +13955,16 @@ components:
           required: [packageName, loaded, via]
           properties:
             packageName:
+              x-audience: host
               type: string
             versionId:
+              x-audience: host
               type: string
             loaded:
+              x-audience: host
               type: boolean
             via:
+              x-audience: host
               type: string
               enum: [run, binding, manifest]
         activeMaterializationId:
@@ -13959,6 +13997,7 @@ components:
             With `reason: PACKAGE_SCOPE_CONFLICT`: the scope the refused
             version declares.
         unbuiltReason:
+          x-audience: host
           type: string
           description: >-
             With `reason: INDEX_SOURCE_UNBUILT`: why the queried source's
@@ -13996,6 +14035,7 @@ components:
             the binding record the version has applied, which the refused push
             was not newer than. Absent otherwise.
         finding:
+          x-audience: [host, public]
           $ref: "#/components/schemas/LoadFinding"
           description: >-
             With `reason: SOURCE_REFUSED` (a 409): the binding-check finding
@@ -14005,6 +14045,7 @@ components:
             `load-import-refused`), Malloy's message in `why`. Absent
             otherwise.
         extract:
+          x-audience: [host, public]
           $ref: "#/components/schemas/ExtractUnavailableDetails"
           description: >-
             With `reason` SOURCE_REFUSED for an extract's reader (a
@@ -14013,6 +14054,7 @@ components:
             extract that refused the query, and, for a refused one, its
             refusing finding's code. Absent otherwise.
         cause:
+          x-audience: host
           type: string
           enum: [memory, spill_refused]
           description: >-
@@ -14027,6 +14069,7 @@ components:
             needed to spill to fit; the server's warning log for it says
             `spillRefused: true`. Absent otherwise.
         reason:
+          x-audience: [host, public]
           type: string
           description: |
             Machine-readable discriminator, for callers that must branch on
@@ -14552,6 +14595,7 @@ components:
             SKILL_SET_NOT_SERVED, SKILL_SET_NOT_DECLARED, SIMULATION_ACTIVE,
             ROLE_NOT_SERVING.
         problems:
+          x-audience: [host, public]
           type: array
           description: |
             Present on the 400 answering ad-hoc query text that does not
@@ -14929,16 +14973,20 @@ components:
       description: A compilation problem reported by the Malloy compiler
       properties:
         message:
+          x-audience: [host, public]
           type: string
           description: Human-readable problem description
         severity:
+          x-audience: [host, public]
           type: string
           description: Severity level of the problem
           enum: ["error", "warn", "debug"]
         code:
+          x-audience: [host, public]
           type: string
           description: Machine-readable error code
         model:
+          x-audience: [host, public]
           type: string
           description:
             Package-relative path of the model file the problem points at,
@@ -14947,10 +14995,12 @@ components:
             diagnostic points at pre-existing content rather than the
             submitted source. Absent when the location is not a package file.
         at:
+          x-audience: [host, public]
           type: object
           description: Source location of the problem
           properties:
             url:
+              x-audience: [host, public]
               type: string
               description: >-
                 The source file, never where the server keeps it: a package
@@ -14960,6 +15010,7 @@ components:
                 `__compile_check.malloy` (`model` names the model it extends).
                 A file outside the package reads `<outside package>`.
             range:
+              x-audience: [host, public]
               type: object
               description: Character range within the source file
 
@@ -18845,21 +18896,26 @@ components:
       required: [code, modelPath, message]
       properties:
         code:
+          x-audience: [host, public]
           type: string
           description: >-
             The finding's code, such as `extract-into-invalid` or
             `extract-destination-unconfigured` (docs/extracts.md lists them).
             An open set.
         modelPath:
+          x-audience: [host, public]
           type: string
           description: The package file the declaration is in.
         line:
+          x-audience: [host, public]
           type: integer
           description: The declaration's 1-based line, when it has one.
         message:
+          x-audience: [host, public]
           type: string
           description: The finding's message, after its code.
         connection:
+          x-audience: [host, public]
           type: string
           description: >-
             The connection the finding is about, when it names one. On
@@ -18868,6 +18924,7 @@ components:
             configure (or is still creating), or one no storage destination
             builds extracts for.
         into:
+          x-audience: [host, public]
           $ref: "#/components/schemas/ExtractInto"
           description: >-
             The target the declaration's `into=` names, on every finding the
@@ -18876,6 +18933,7 @@ components:
             (`extract-into-invalid`), and a note the scan cannot read as a
             declaration.
         detail:
+          x-audience: host
           type: string
           description: >-
             Operator-facing, not for end users: what `message` leaves out, in
@@ -18923,27 +18981,34 @@ components:
       required: [target, modelPath]
       properties:
         target:
+          x-audience: [host, public]
           type: string
           description: The target, `<connection>.<name>` as `into=` names it.
         queryName:
+          x-audience: [host, public]
           type: string
           description: >-
             The target, when it is a named query: its name. Exactly one target
             form is present: `queryName` (a named query), `sourceName` and
             `viewName` (a view), or `sourceName` alone (a query-shaped source).
         sourceName:
+          x-audience: [host, public]
           type: string
           description: The target's source, when it is a view (with `viewName`) or a query-shaped source (alone).
         viewName:
+          x-audience: [host, public]
           type: string
           description: The target's view, when it is a view of `sourceName`.
         modelPath:
+          x-audience: [host, public]
           type: string
           description: Version-relative path of the file that declares it.
         findingCode:
+          x-audience: [host, public]
           $ref: "#/components/schemas/ExtractFindingCode"
           description: For an extract refused when the package loaded (an `extract-*` finding), the refusing finding's code. Absent otherwise.
         field:
+          x-audience: [host, public]
           type: string
           description: >-
             With `EXTRACT_TIMEZONE_REFUSED`, the stored zone-dependent field
