@@ -495,6 +495,7 @@ export function refuseUnknownMaterializationKeys(raw: unknown): void {
    if (findings.length === 0) return;
    throw new PackageManifestError(
       findings.map((f) => codedLine(f.message, f.code)).join("\n"),
+      400,
    );
 }
 

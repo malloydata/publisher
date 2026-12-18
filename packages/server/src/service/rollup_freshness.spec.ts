@@ -196,16 +196,21 @@ source: plain is ${ROWS} extend {
 }
 `),
       ).rejects.toThrow("shorter than its freshness.window=");
-      // A max at or past the followed window is no freshness-max-below-window.
-      await expect(
-         load(`${HEAD}
+      // A max at or past the followed window is no freshness-max-below-window:
+      // only its key on a follower fails it.
+      const keyed = await load(`${HEAD}
 #(materialize) freshness.window="30m"
 source: persisted is ${ROWS} -> { select: * } extend {
   #(rollup) grain=["category"] freshness.max="1h"
   measure: total is amount.sum()
 }
-`),
-      ).rejects.not.toThrow("[freshness-max-below-window]");
+`).then(
+         () => undefined,
+         (err: Error) => err.message,
+      );
+      expect(keyed?.match(/\[[a-z-]+\]$/gm)).toEqual([
+         "[freshness-key-on-follower]",
+      ]);
    });
 
    it("two measures of one rollup with different windows in the two spellings", async () => {

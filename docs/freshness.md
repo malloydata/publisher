@@ -91,7 +91,7 @@ package warning:
 | 5   | `freshness-max-below-window`          | `freshness.max` shorter than the window the table takes from the package default or the table it follows                                                                                    |
 | 6   | `freshness-fallback-not-allowed`      | `freshness.fallback` on `#(index)`                                                                                                                                                          |
 | 7   | `materialization-key-unknown`         | a key under `materialization` other than `scope`, `schedule`, `freshness` and the deprecated `queryMetadata`; `freshness.max` there has its own message, pointing to the table's annotation |
-| 8   | `freshness-key-unknown`               | a key in `materialization.freshness` other than `window` and `fallback` (`check` included), `refresh=` on `#(index)`, and a model file's `## freshness`                                     |
+| 8   | `freshness-key-unknown`               | a key in `materialization.freshness` other than `window` and `fallback` (`check` included), and `refresh=` on `#(index)`; a model file's `## freshness` also reports it, and only warns     |
 | 9   | `freshness-max-below-schedule-gap`    | under a schedule, `freshness.max` shorter than the longest gap between firings                                                                                                              |
 
 Some cases already fail the load with an older code, unchanged: `freshness.max` shorter than the
