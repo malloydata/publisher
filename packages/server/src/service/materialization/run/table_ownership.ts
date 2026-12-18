@@ -560,7 +560,7 @@ export async function markedElsewhere(
          ownedTableProbeSql(site.segments(physicalTableName), site.dialect),
       );
    } catch (err) {
-      // Its dataset or schema is gone: no table, and so no mark (#2688).
+      // Its dataset or schema is gone: no table, and so no mark.
       if (isContainerGone(err)) return {};
       return { unread: errMessage(err) };
    }
