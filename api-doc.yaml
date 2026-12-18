@@ -16620,7 +16620,7 @@ components:
             refused (400) on any other. When both are sent they must be equal,
             or the request answers 400. `extract.generation` is read as a
             deprecated alias of this field: deprecated in 0.26.0, refusal
-            (400) planned for 0.27.0. A run that read it records a
+            (400) planned for 0.28.0. A run that read it records a
             `deprecated-extract-generation-alias` entry in its
             `metadata.deprecations`.
         extract:
@@ -17957,7 +17957,7 @@ components:
           deprecated: true
           description: >-
             DEPRECATED: send `BuildInstruction.generation`. Read as its alias
-            (refusal, 400, planned for 0.27.0); when both are sent they must be equal.
+            (refusal, 400, planned for 0.28.0); when both are sent they must be equal.
         mode:
           type: string
           enum: [full, incremental]
@@ -18108,7 +18108,7 @@ components:
             top-level `generation` (a host that sends only
             `extract.generation`), counted and logged
             (`deprecated-extract-generation-entry`); refusing such an entry is
-            planned for 0.27.0. Publisher
+            planned for 0.28.0. Publisher
             orders nothing by the generation: a host may bind an older
             generation again (a rollback to the last good table) by echoing
             its entry.

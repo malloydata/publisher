@@ -1559,7 +1559,7 @@ export class BindingLifecycle implements BoundTables {
    }
 
    /**
-    * Deprecated in 0.26.0, refusal planned for 0.27.0: a bound extract entry
+    * Deprecated in 0.26.0, refusal planned for 0.28.0: a bound extract entry
     * whose host sent its generation only as `extract.generation`. Still read;
     * counted per bind (`extract_generation_entry`) and logged once per
     * lineage (the package's files and the extract's address), so a reload

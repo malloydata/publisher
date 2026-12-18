@@ -371,8 +371,10 @@ or refused.
 
 - **Publisher returns its resolution** in the publish load's answer, as an `inputs` array with the
   rows `GET …/versions/{v}/inputs` serves ([§7](#7-the-read)).
-- **Behind a host,** the host keeps the record and sends it to every replica of the version.
-  I13 ([Appendix D](#appendix-d-publisher-work-and-malloy-asks)) applies refuse, heal and a
+- **Behind a host,** keeping the record and sending it to every replica of the version is the
+  host's job in the protocol; Publisher applies what it is sent. A host that does not fan a refusal
+  out leaves each replica refusing only on its own check: the query-time trigger, its own timer
+  (below), or its next load. I13 ([Appendix D](#appendix-d-publisher-work-and-malloy-asks)) applies refuse, heal and a
   binding-target change without a reload; a target change then starts the recompile
   ([below](#refusal-is-a-flag-a-rebind-is-treated-like-a-republish)), which the host coordinates.
   Later writes come from a replica's reported refusal or heal, and from an admin's
@@ -543,9 +545,12 @@ no stored table satisfies. The freshness keys follow the annotation pass
   by both keeps its timer while the server's own finding stands, and a host's heal stops it. A check
   that finishes and passes heals a handle refused by both, clearing the host's refusal too, as any
   finished check does.
-- **On a periodic sweep,** behind a host: the host runs it over degraded versions, and over every
-  version with a gate for `mode: gates`, with caps per connection. Standalone, the timer above
-  covers refused tables; a cron job that calls the re-check sweeps on a cadence of its own (below).
+- **On a periodic sweep,** behind a host: running it over degraded versions, and over every
+  version with a gate for `mode: gates`, with caps per connection, is the host's job in the
+  protocol; Publisher runs no sweep of its own. A host that runs none leaves each replica refusing
+  only on its own check: the query-time trigger, the timer above, or its next load. Standalone, the
+  timer above covers refused tables; a cron job that calls the re-check sweeps on a cadence of its
+  own (below).
 - **When new data arrives** ([§6](#6-drift-and-recovery)): the affected handles are checked again.
 - **At query time:** a warehouse rejection that says a table or column is not there ("column does
   not exist"), or, since 0.27.0, a type error a retyped column makes (DuckDB's "No function
