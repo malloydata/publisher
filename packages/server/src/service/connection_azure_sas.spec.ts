@@ -23,6 +23,7 @@ import { testFileURL } from "../test_helpers/test_file_url";
 import { buildEnvironmentMalloyConfig } from "./connection";
 import {
    allowedForLockdown,
+   assertStatementAllowed,
    duckDBInstanceOf,
    runInternalSQL,
 } from "./duckdb_lockdown";
@@ -158,6 +159,8 @@ describe("an Azure SAS attachment's tables", () => {
             ) {
                return raw.call(this, sql, ...rest);
             }
+            // The locked instance's gate still reads what the stub answers.
+            await assertStatementAllowed(this, sql);
             ran.push(sql);
             const body = sql.replace(/^\s*DESCRIBE\s+/i, "");
             const parsed = await raw.call(
@@ -419,5 +422,32 @@ describe("an Azure SAS attachment's tables", () => {
       expect(
          await secretFor(dup, "az://shared/data/x.parquet"),
       ).toBeUndefined();
+   });
+
+   it("refuses a read whose path climbs out of its attachment's directory, before it reaches Azure", async () => {
+      const climbing = [
+         `az://${ACCT1}/c1/sales/../other/x.parquet`,
+         `az://${ACCT1}/c1/sales/%2e%2e/other/x.parquet`,
+      ];
+      for (const path of climbing) {
+         const model = new Runtime({
+            connection: az,
+            urlReader: {
+               readURL: async () =>
+                  `source: t is az.sql("SELECT * FROM '${path}'")`,
+            },
+         }).loadModel(new URL(testFileURL("pkg", "climb.malloy")));
+         await expect(model.getModel()).rejects.toThrow("'..'");
+      }
+      // A blob name that climbs is read as no attachment's table.
+      const named = new Runtime({
+         connection: az,
+         urlReader: {
+            readURL: async () =>
+               "source: t is az.table('sales.../other/x.parquet')",
+         },
+      }).loadModel(new URL(testFileURL("pkg", "named.malloy")));
+      await expect(named.getModel()).rejects.toThrow();
+      expect(ran.some((sql) => sql.includes("other"))).toBe(false);
    });
 });

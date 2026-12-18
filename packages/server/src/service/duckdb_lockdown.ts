@@ -454,12 +454,23 @@ const allowedByConnection = new WeakMap<object, Set<string>>();
  * the attach that creates the scoped secret or the catalog.
  */
 export function allowForLockdown(connection: object, prefix: string): void {
+   // Allowed by its text, so a `..` in it would admit what it climbs to.
+   if (hasUrlScheme(prefix) && remotePathHasDotSegment(prefix)) {
+      throw new Error(
+         `The storage location ${redactUrlQuery(prefix)} has a '.' or '..' path segment: name its directory without one.`,
+      );
+   }
    let allowed = allowedByConnection.get(connection);
    if (!allowed) {
       allowed = new Set();
       allowedByConnection.set(connection, allowed);
    }
    allowed.add(prefix);
+}
+
+/** `url` without its query and fragment, which may carry a credential. */
+function redactUrlQuery(url: string): string {
+   return url.replace(/[?#].*$/, "");
 }
 
 /** The prefixes recorded for `connection` ({@link allowForLockdown}). */
@@ -1112,6 +1123,43 @@ export function firstDuckDBWord(sql: string): string | undefined {
    return sql.slice(i, end).toLowerCase();
 }
 
+/** The single-character escapes of an `E'…'` string, as DuckDB decodes them. */
+const E_STRING_ESCAPES: Readonly<Record<string, string>> = {
+   b: "\b",
+   f: "\f",
+   n: "\n",
+   r: "\r",
+   t: "\t",
+};
+
+/**
+ * The character an `E'…'` string's backslash escape at `i` stands for, and
+ * where the text after it starts, decoded as DuckDB decodes it: `\xHH` (one
+ * or two hex digits), `\NNN` (one to three octal digits), `\b \f \n \r
+ * \t`, and any other character standing for itself.
+ */
+function eStringEscapeAt(
+   sql: string,
+   i: number,
+): { char: string; end: number } {
+   const hex = /^x([0-9a-fA-F]{1,2})/.exec(sql.slice(i + 1, i + 4));
+   if (hex) {
+      return {
+         char: String.fromCharCode(parseInt(hex[1], 16)),
+         end: i + 2 + hex[1].length,
+      };
+   }
+   const octal = /^[0-7]{1,3}/.exec(sql.slice(i + 1, i + 4));
+   if (octal) {
+      return {
+         char: String.fromCharCode(parseInt(octal[0], 8)),
+         end: i + 1 + octal[0].length,
+      };
+   }
+   const next = sql[i + 1];
+   return { char: E_STRING_ESCAPES[next] ?? next, end: i + 2 };
+}
+
 /**
  * DuckDB's lexical grammar, as far as the gate needs it: `--` comments (ended
  * by `\n` or `\r`, as DuckDB's scanner ends them) and nested block comments,
@@ -1144,8 +1192,9 @@ export function tokenizeDuckDBSQL(sql: string): Token[] {
          let value = "";
          while (i < n) {
             if (escapes && sql[i] === "\\" && i + 1 < n) {
-               value += sql[i + 1];
-               i += 2;
+               const escape = eStringEscapeAt(sql, i);
+               value += escape.char;
+               i = escape.end;
             } else if (sql[i] === "'" && sql[i + 1] === "'") {
                value += "'";
                i += 2;
@@ -1239,6 +1288,41 @@ function secretStatementAt(words: string[], w: number): string | undefined {
  * database's Postgres system schema with comments around its dot), where
  * comment and string text is re-read the same way, to any depth.
  */
+/**
+ * Whether `value` holds a URL (`az://`, `https://`, `s3://`, any scheme)
+ * whose path has a `.` or `..` segment, percent-encoded or not. DuckDB's
+ * `allowed_directories` and a secret's SCOPE compare the path as written,
+ * while the object store resolves the segments, so `…/dir/../other/` would
+ * pass a prefix check for `…/dir/` and read `…/other/`.
+ */
+export function remotePathHasDotSegment(value: string): boolean {
+   // Each URL is read to the end of the text, not to the next space or
+   // quote: a string token's value is the whole literal (its doubled quotes
+   // unescaped), and a store reads a space or a quote as part of a name.
+   for (const match of value.matchAll(/([a-z][a-z0-9+.-]*):\/\//gi)) {
+      let rest = value
+         .slice(match.index + match[0].length)
+         .replace(/^[^/?#\\]*/, "");
+      // Only HTTP gives `?` and `#` their meaning; elsewhere they are a name.
+      if (/^https?$/i.test(match[1])) rest = rest.replace(/[?#].*$/s, "");
+      // Each valid `%XX` escape decoded on its own, so an invalid one
+      // elsewhere (`%zz`, a trailing `%`) cannot keep the rest encoded.
+      const decoded = rest.replace(/%[0-9a-fA-F]{2}/g, (escape) =>
+         String.fromCharCode(parseInt(escape.slice(1), 16)),
+      );
+      if (
+         [rest, decoded].some((text) =>
+            text
+               .split(/[/\\]/)
+               .some((segment) => segment === "." || segment === ".."),
+         )
+      ) {
+         return true;
+      }
+   }
+   return false;
+}
+
 export function refusedOnLockedInstance(
    sql: string,
    depth = 0,
@@ -1272,6 +1356,12 @@ export function refusedOnLockedInstance(
    const codeWords: string[] = [];
    for (let t = 0; t < tokens.length; t++) {
       const token = tokens[t];
+      if (
+         (token.kind === "string" || token.kind === "word") &&
+         remotePathHasDotSegment(token.value)
+      ) {
+         return "a remote path with a '.' or '..' segment, which could read outside the directory it names";
+      }
       if (token.kind === "string" || token.kind === "comment") {
          if (depth < 8) {
             const inner = refusedOnLockedInstance(token.value, depth + 1);

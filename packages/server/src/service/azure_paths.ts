@@ -10,14 +10,15 @@
  * extension reads through a secret. A short form takes its account from
  * `accountName`. The account stays in the path, so a secret scoped to it never
  * signs a read of another account's container of the same name. Undefined
- * when the URL names no container, or no account.
+ * when the URL names no container or no account, or has a `.` or `..` path
+ * segment, which the store resolves after a scope has matched the text.
  */
 export function azureQualifiedPath(
    url: string,
    accountName?: string,
 ): string | undefined {
    const match = /^([a-z][a-z0-9+.-]*):\/\/([^/?#]*)(\/[^?#]*)?/i.exec(url);
-   if (!match) return undefined;
+   if (!match || hasDotSegment(match[3] ?? "")) return undefined;
    const scheme = match[1].toLowerCase();
    const authority = match[2];
    let rest = match[3] ?? "";
@@ -58,4 +59,18 @@ export function azureQualifiedPath(
    if (!host || !container) return undefined;
    host = host.toLowerCase().replace(/^([^.]+)\.(?:blob|dfs)\./, "$1.blob.");
    return `az://${host}/${container}${rest || "/"}`;
+}
+
+/** Whether a URL path has a `.` or `..` segment, percent-encoded or not. */
+function hasDotSegment(path: string): boolean {
+   // Each valid `%XX` escape decoded on its own, so an invalid one elsewhere
+   // cannot keep the rest encoded.
+   const decoded = path.replace(/%[0-9a-fA-F]{2}/g, (escape) =>
+      String.fromCharCode(parseInt(escape.slice(1), 16)),
+   );
+   return [path, decoded].some((text) =>
+      text
+         .split(/[/\\]/)
+         .some((segment) => segment === "." || segment === ".."),
+   );
 }

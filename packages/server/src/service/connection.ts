@@ -518,7 +518,7 @@ async function attachAzureStorage(
          : undefined;
       if (!scope) {
          logger.warn(
-            `Azure file URL for ${attachedDb.name} names no container; its blobs cannot be read as tables`,
+            `Azure file URL for ${attachedDb.name} names no container, or has a '.' or '..' segment; no secret is created and its blobs cannot be read as tables`,
          );
          return;
       }
@@ -569,7 +569,7 @@ async function attachAzureStorage(
       const scope = azureSasSecretScope(config.sasUrl);
       if (!scope) {
          logger.warn(
-            `Azure SAS URL for ${attachedDb.name} names no container; its blobs cannot be read as tables`,
+            `Azure SAS URL for ${attachedDb.name} names no container, or has a '.' or '..' segment; no secret is created and its blobs cannot be read as tables`,
          );
          return;
       }
@@ -927,7 +927,7 @@ function azureTablePath(
    const read = azureQualifiedPath(url.split("?")[0], azureConn.accountName);
    if (!read) {
       throw new Error(
-         `Cannot read Azure blob ${blobName}: its attachment's URL names no container or account`,
+         `Cannot read Azure blob ${blobName}: its path has a '.' or '..' segment, or its attachment's URL names no container or account`,
       );
    }
    return `'${escapeSQL(read)}'`;
