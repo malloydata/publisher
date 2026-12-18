@@ -104,7 +104,7 @@ import {
    withoutAbsolutePaths,
    withPackageRelativeErrors,
 } from "../package_relative_text";
-import { redactSecrets } from "../redaction";
+import { redactLocation, redactSecrets } from "../redaction";
 import {
    isTransientDatabaseError,
    TransientTableReadError,
@@ -158,7 +158,12 @@ import {
    ManifestUnusableError,
    splitManifestEntries,
    type FetchedManifest,
+   type ManifestPreread,
 } from "./materialization/run/manifest_loader";
+import {
+   classifyFetchFailure,
+   readableManifestLocation,
+} from "./package_sources/https_fetch";
 import type { RunManifestLoad } from "./materialization/domain/types";
 import type { KeptTable } from "./materialization/domain/types";
 import { UPSTREAM_CHECK_INCOMPLETE } from "./materialization/domain/omitted_sources";
@@ -289,6 +294,8 @@ export const STAGING_DIR_NAME = ".staging";
  * fetch fallback (fetchVersionManifest); the least recently bound go first.
  */
 const MAX_LAST_BOUND_MANIFESTS = 256;
+/** The bytes of every kept record together, whatever their count: an https manifest read is capped at 64 MiB, other schemes' are not, and the memory governor does not see these. */
+const MAX_KEPT_MANIFEST_BYTES = 256 * 1024 * 1024;
 /**
  * How many connection edits' changed names an environment keeps, so a load
  * that edits overtook re-derives its plan for every one of them
@@ -297,6 +304,8 @@ const MAX_LAST_BOUND_MANIFESTS = 256;
  */
 const CONNECTION_CHANGES_KEPT = 64;
 const RETIRED_DIR_NAME = ".retired";
+/** A configured location's shared download and its archive beside it (EnvironmentStore's `.temp_<sha16(location)>`): a signed location changes, so a crashed one is never reused. */
+const CONFIGURED_DOWNLOAD_NAME = /^\.temp_[0-9a-f]{16}(\.zip)?$/;
 /**
  * Under `.staging/`: one file per package delete under way, at
  * `.deleting/<pkg>`, holding the name of the `.retired/` entry its folder
@@ -904,16 +913,19 @@ export class Environment {
    >();
    /**
     * The manifest each version last bound on this worker, as fetched, by
-    * `package@version`: what a later load of a host-owned version binds when
-    * the fetch of that same location fails (a reload, a load after an
-    * eviction or a memory unload), rather than serving live
-    * (fetchVersionManifest). Kept past the copy (that is its point: a load
+    * `package@version`. A load of a host-owned version binds it when the fetch
+    * of that same location fails (a reload, a load after an eviction or a
+    * memory unload), rather than serving live (fetchVersionManifest). One read
+    * with a credential (a signed link, `credentialed`) is never read again:
+    * every rebind binds it, since the stored location has lost the credential
+    * (credentialedOrFetched). Kept past the copy (that is its point: a load
     * after an eviction or a memory unload), dropped when the version is
-    * archived or deleted or its manifest cleared, and the least recently
-    * bound dropped past {@link MAX_LAST_BOUND_MANIFESTS}. In memory: a
-    * restart starts with none.
+    * archived or deleted or its manifest cleared, and the least recently bound
+    * dropped past {@link MAX_LAST_BOUND_MANIFESTS} or {@link MAX_KEPT_MANIFEST_BYTES}.
+    * In memory: a restart starts with none, and a credentialed manifest is
+    * bound again with a fresh link.
     */
-   private readonly lastBoundVersionManifests = new Map<
+   private readonly lastBoundManifests = new Map<
       string,
       { uri: string; manifest: FetchedManifest }
    >();
@@ -926,6 +938,8 @@ export class Environment {
       FetchedManifest,
       unknown
    >();
+   /** The failures of a read made with a credential (fetchManifestOnce): the location holds none, so nothing retries them by reading it. */
+   private readonly credentialedReadFailures = new WeakSet<object>();
    /**
     * The copies serving a last-bound fallback. Never reported to a host's
     * bind or placement as bound to their location (boundManifestOf), so one
@@ -3009,7 +3023,7 @@ export class Environment {
    }
 
    /**
-    * Best-effort sweep of `.staging/` and `.retired/` left by a previous run.
+    * Best-effort sweep of `.staging/`, `.retired/` and a configured download's `.temp_*` left by a previous run.
     * Safe at startup only: `installPackage`, `deletePackage`, a dry run and the
     * version store write there while serving, so a sweep while serving would
     * delete a tree mid-load.
@@ -3074,6 +3088,23 @@ export class Environment {
                error: err,
             });
          }
+      }
+      const leftovers = await fs.promises
+         .readdir(environmentPath)
+         .catch(() => [] as string[]);
+      for (const name of leftovers.filter((n) =>
+         CONFIGURED_DOWNLOAD_NAME.test(n),
+      )) {
+         await fs.promises
+            .rm(safeJoinUnderRoot(environmentPath, name), {
+               recursive: true,
+               force: true,
+            })
+            .catch((err: unknown) => {
+               logger.warn(`Failed to sweep stale ${name} at startup`, {
+                  error: err,
+               });
+            });
       }
    }
 
@@ -4880,16 +4911,20 @@ export class Environment {
             },
             // A manifest whose bind failed is not bound, so naming it again
             // binds it again rather than answering for a bind that failed.
-            // A copy serving the last-bound fallback is not bound to its
-            // location either: the manifest there may have been rewritten.
-            // Undefined, not null, so a clear still clears what it names.
+            // A copy serving the last-bound fallback, or a manifest kept from a
+            // credentialed read (whose stored location lost its signature), is
+            // not bound to its location either: the manifest there may have
+            // been rewritten. Undefined, not null, so a clear still clears
+            // what it names.
             boundManifestOf: (loaded) =>
                loaded.materialization().binding.bindingState()
                   .manifestBindingStatus === "bind_failed" ||
-               this.boundFromLastBound.has(loaded)
+               this.boundFromLastBound.has(loaded) ||
+               this.boundManifests.get(loaded)?.manifest.credentialed === true
                   ? undefined
                   : (loaded.getManifestLocation() ?? null),
-            shareManifestFetches: (fn) => this.shareManifestFetches(fn),
+            shareManifestFetches: (fn, preread) =>
+               this.shareManifestFetches(fn, preread),
             prefetchManifest: (location) => this.prefetchManifest(location),
             forgetPrefetchedManifest: (location) =>
                this.sharedManifestFetches.getStore()?.fetches.delete(location),
@@ -4898,7 +4933,7 @@ export class Environment {
                this.isVersionBuilding(packageName, versionId),
             onVersionArchived: (packageName, versionId) => {
                // An archived version never loads: nothing falls back.
-               this.lastBoundVersionManifests.delete(
+               this.lastBoundManifests.delete(
                   versionKey(packageName, versionId),
                );
                // Archived reports itself; its rebind and bind failures end.
@@ -4920,8 +4955,9 @@ export class Environment {
             },
             // Only a version with no row: its publish rolled back, so the
             // host mark its load set names nothing.
-            publishRolledBack: (packageName, versionId) =>
-               this.forgetHostMark(packageName, versionId),
+            publishRolledBack: (packageName, versionId) => {
+               this.forgetHostMark(packageName, versionId);
+            },
             onVersionDeleted: (packageName, versionId) => {
                this.forgetVersionTransientFailures(
                   this.versionTransientFailures(packageName, versionId),
@@ -6900,10 +6936,16 @@ export class Environment {
          // Never fetched under simulation, which binds no host manifest.
          const manifest =
             version.manifestPath && !simulationActive()
-               ? this.fetchVersionManifest(
+               ? this.credentialedOrFetched(
                     packageName,
-                    version,
+                    version.versionId,
                     version.manifestPath,
+                    () =>
+                       this.fetchVersionManifest(
+                          packageName,
+                          version,
+                          version.manifestPath!,
+                       ),
                  )
                : undefined;
          manifest?.catch(() => undefined);
@@ -7516,7 +7558,7 @@ export class Environment {
    private forgetHostMark(packageName: string, versionId: string): void {
       // Only a host-owned version falls back: with its mark goes the
       // manifest it would fall back to.
-      this.lastBoundVersionManifests.delete(versionKey(packageName, versionId));
+      this.lastBoundManifests.delete(versionKey(packageName, versionId));
       this.hostOwnedVersionKeys.delete(hostOwnedKey(packageName, versionId));
       this.hostOwnedUnrecorded.delete(hostOwnedKey(packageName, versionId));
    }
@@ -7566,8 +7608,8 @@ export class Environment {
             if (key.startsWith(prefix)) keys.delete(key);
          }
       }
-      for (const key of this.lastBoundVersionManifests.keys()) {
-         if (key.startsWith(prefix)) this.lastBoundVersionManifests.delete(key);
+      for (const key of this.lastBoundManifests.keys()) {
+         if (key.startsWith(prefix)) this.lastBoundManifests.delete(key);
       }
    }
 
@@ -7677,18 +7719,20 @@ export class Environment {
          if (versioned.has(packageName)) continue;
          const resident = this.resident(packageName);
          const locations = new Set<string>();
-         const bound = resident?.getManifestLocation();
+         const bound = resident?.getReadableManifestLocation();
          if (bound) locations.add(bound);
          let unreadable: string | undefined;
          try {
             const read = await readPackageManifest(
                safeJoinUnderRoot(this.environmentPath, packageName),
             );
-            const location =
+            const named =
                "manifest" in read ? read.manifest.manifestLocation : undefined;
-            if (typeof location === "string" && location !== "") {
-               locations.add(location);
-            }
+            const location = readableManifestLocation(
+               undefined,
+               typeof named === "string" ? named : null,
+            );
+            if (location) locations.add(location);
          } catch (error) {
             // A package with no folder (an unload under way) binds nothing.
             if ((error as { code?: unknown } | null)?.code !== "ENOENT") {
@@ -7748,6 +7792,28 @@ export class Environment {
    ): Promise<void> {
       const packageName = loaded.getPackageName();
       if (options.withoutFetch && manifestPath) {
+         // The manifest the version last bound from a signed link binds again from memory, as a load of the row binds it.
+         const kept = this.credentialedRecord(
+            packageName,
+            loaded.getVersionId(),
+            manifestPath,
+         );
+         if (kept) {
+            loaded.updateStoredMetadata({ manifestLocation: manifestPath });
+            await this.trackPackageLoad(
+               packageName,
+               () =>
+                  this.bindManifest(
+                     loaded,
+                     manifestPath,
+                     "if-changed",
+                     Promise.resolve(kept),
+                     "serve-live",
+                  ),
+               versionScope(loaded),
+            );
+            return;
+         }
          // Recorded, not fetched (see VersionHost.bindVersionManifest).
          logger.warn(
             "Not fetching a version's manifest to undo a refused bind; serving the local store or live, reported bind_failed",
@@ -7814,18 +7880,17 @@ export class Environment {
             // Cleared: a host-owned version serves live; another serves what
             // this server's own store holds for it, at once, else live.
             // Inline rather than through rebindVersionFromStore, whose
-            // version lock the caller holds. A later load has no manifest
-            // to fall back to.
-            const versionId = loaded.getVersionId();
-            if (versionId !== undefined) {
-               this.lastBoundVersionManifests.delete(
-                  versionKey(packageName, versionId),
-               );
-            }
+            // version lock the caller holds.
             await this.trackPackageLoad(
                packageName,
                () => this.bindLocalStoreOrLive(loaded, wasBound),
                versionScope(loaded),
+            );
+            // After the clear: one that throws puts the previous location back,
+            // and the manifest recorded for it must still be there. A later
+            // load has no manifest to fall back to.
+            this.lastBoundManifests.delete(
+               versionKey(packageName, loaded.getVersionId() ?? ""),
             );
          }
       } catch (error) {
@@ -8656,7 +8721,23 @@ export class Environment {
             refreshSchemas: true,
             ...(options.inputs ? { inputs: options.inputs } : {}),
          },
-      );
+      ).catch(async (error: unknown) => {
+         if (error instanceof PackageNotFoundError) {
+            // The staging folder itself is gone: this server's own failure (500).
+            const staged = await fs.promises.access(treePath).then(
+               () => true,
+               () => false,
+            );
+            if (!staged) {
+               throw new Error(`The staged tree of ${packageName} is gone`, {
+                  cause: error,
+               });
+            }
+            // The location served a tree with no publisher.json: its fault (400), not a server copy gone (404, which a router places again).
+            throw new BadRequestError(error.message, { cause: error });
+         }
+         throw error;
+      });
       this.attachDeploymentFacts(pkg);
       // Publish and dry run only (an install passes no validator). A
       // validator refuses by returning why (400) or by throwing its own error.
@@ -9503,6 +9584,30 @@ export class Environment {
    }
 
    /**
+    * What a version binds for `location`: the manifest it last bound from a
+    * read with a credential, whose stored location has lost it, else `fetch`
+    * of the location. Never the record for a read the request makes (a
+    * credential's own, or a bare location it names), or one it fetches, since
+    * that read is what the request binds: records serve loads only.
+    */
+   private credentialedOrFetched(
+      packageName: string,
+      versionId: string | undefined,
+      location: string,
+      fetch: () => Promise<FetchedManifest> = () =>
+         this.fetchManifestEntriesWithTimeout(location),
+   ): Promise<FetchedManifest> {
+      const scope = this.sharedManifestFetches.getStore();
+      const reading =
+         scope?.open &&
+         (scope.prereads.has(location) || scope.fetches.has(location));
+      const recorded = reading
+         ? undefined
+         : this.credentialedRecord(packageName, versionId, location);
+      return recorded ? Promise.resolve(recorded) : fetch();
+   }
+
+   /**
     * If the package declares a `manifestLocation`, fetch the host's build
     * manifest and bind it. Best-effort: a failure leaves it serving live.
     * Caller holds the package lock. `fetched`: that manifest, already being
@@ -9554,6 +9659,21 @@ export class Environment {
       options: { restoring?: boolean; fromRetry?: boolean } = {},
    ): Promise<void> {
       const packageName = pkg.getPackageName();
+      // Every bind passes here, whichever route or load drives it.
+      if (
+         readableManifestLocation(pkg.getVersionId(), manifestLocation) === null
+      ) {
+         pkg.materialization().binding.markManifestBindFailed();
+         logger.warn(
+            "An unversioned package never binds an https manifestLocation its own publisher.json names; serving live",
+            {
+               environmentName: this.environmentName,
+               packageName,
+               manifestLocation: redactLocation(manifestLocation),
+            },
+         );
+         return;
+      }
       // What this attempt binds, for its transient retry: the location until
       // the manifest is read, then its bind key.
       let attemptKey = manifestLocation;
@@ -9561,6 +9681,9 @@ export class Environment {
       // and what was fetched, which such a rebind records as bound.
       let rebindingBound = false;
       let fetchedManifest: FetchedManifest | undefined;
+      // What a retry binds again: only a read with a credential, which the location no longer holds; any other is read afresh, so a manifest fixed in place binds.
+      const readWithCredential = () =>
+         fetchedManifest?.credentialed ? fetchedManifest : undefined;
       // Simulation binds no host manifest and never fetches one: the package
       // serves live, and its warning says why.
       if (simulationActive()) {
@@ -9579,7 +9702,12 @@ export class Environment {
          // Inside a load, no longer waited on once the load is cancelled.
          fetchedManifest = await waitUnlessAborted(
             undefined,
-            fetched ?? this.fetchManifestEntriesWithTimeout(manifestLocation),
+            fetched ??
+               this.credentialedOrFetched(
+                  packageName,
+                  pkg.getVersionId(),
+                  manifestLocation,
+               ),
             () => undefined,
          );
          const { tableNameManifest, extractEntries, digest } = fetchedManifest;
@@ -9708,7 +9836,11 @@ export class Environment {
          // Bound from the last-bound fallback: the real fetch failed, so it
          // is fetched again in the background, whatever the failure was,
          // until the manifest at the location binds.
-         if (this.lastBoundFallbacks.has(fetchedManifest)) {
+         if (
+            this.lastBoundFallbacks.has(fetchedManifest) &&
+            // Nothing at the unsigned location can bind in its place.
+            !fetchedManifest.credentialed
+         ) {
             this.retryManifestBindIfTransient(
                pkg,
                manifestLocation,
@@ -9763,6 +9895,8 @@ export class Environment {
                recompile,
                options.fromRetry === true,
                false,
+               false,
+               readWithCredential(),
             );
             return;
          }
@@ -9837,6 +9971,11 @@ export class Environment {
                   ? err.problem
                   : undefined,
                transient,
+               // A read that failed (nothing was applied): the location refused
+               // it or could not be reached, as a package location's does.
+               !applying && !(err instanceof ManifestUnusableError)
+                  ? classifyFetchFailure(err)
+                  : undefined,
             );
          }
          pkg.materialization().binding.markManifestBindFailed();
@@ -9848,6 +9987,8 @@ export class Environment {
             recompile,
             options.fromRetry === true,
             !applying,
+            false,
+            readWithCredential(),
          );
       }
    }
@@ -9914,6 +10055,8 @@ export class Environment {
        * of a fetch that failed, and must reach the manifest at its location.
        */
       afterFallback = false,
+      /** What the failed attempt read, when it got that far: a retry binds it again, never reading the location again. */
+      fetched?: FetchedManifest,
    ): void {
       this.changeBindRecord(pkg, () =>
          this.retryManifestBindNow(
@@ -9925,6 +10068,7 @@ export class Environment {
             fromRetry,
             fetchFailed,
             afterFallback,
+            fetched,
          ),
       );
    }
@@ -9958,10 +10102,27 @@ export class Environment {
       fromRetry: boolean,
       fetchFailed: boolean,
       afterFallback: boolean,
+      fetched: FetchedManifest | undefined,
    ): void {
       const packageName = pkg.getPackageName();
       const versionId = pkg.getVersionId();
       const key = transientKey("bind", packageName, versionId);
+      // The read had a credential the stored location lacks: a retry would read it bare (unsigned, or as the server's own identity), so the bind waits for the host to bind again.
+      if (
+         !fetched &&
+         typeof error === "object" &&
+         error !== null &&
+         this.credentialedReadFailures.has(error) &&
+         !this.credentialedRecord(
+            packageName,
+            pkg.getVersionId(),
+            manifestLocation,
+         )
+      ) {
+         this.transientRetries.forget(key);
+         this.bindRetryAttempts.delete(key);
+         return;
+      }
       if (
          !afterFallback &&
          !isTransientDatabaseError(error) &&
@@ -9999,7 +10160,9 @@ export class Environment {
                pkg,
                manifestLocation,
                recompile,
-               undefined,
+               fetched
+                  ? Promise.resolve(fetched)
+                  : this.credentialedStandIn(pkg, manifestLocation, error),
                "serve-live",
                { fromRetry: true },
             );
@@ -10041,6 +10204,8 @@ export class Environment {
     */
    private readonly sharedManifestFetches = new AsyncLocalStorage<{
       fetches: Map<string, Promise<FetchedManifest>>;
+      /** The locations a request reads itself, by location, with its credential's read when it holds one; each starts when first needed. */
+      prereads: Map<string, ManifestPreread["read"]>;
       open: boolean;
    }>();
 
@@ -10051,17 +10216,36 @@ export class Environment {
     * Scoped to `fn`: work it leaves running reads afresh once it returns,
     * and so does the next request, which may name a manifest fixed since.
     */
-   private async shareManifestFetches<T>(fn: () => Promise<T>): Promise<T> {
-      if (this.sharedManifestFetches.getStore()?.open) return fn();
+   private async shareManifestFetches<T>(
+      fn: () => Promise<T>,
+      preread?: ManifestPreread,
+   ): Promise<T> {
+      const open = this.sharedManifestFetches.getStore();
+      if (open?.open) {
+         if (!preread) return fn();
+         open.prereads.set(preread.location, preread.read);
+         // A fetch made before a credential's own read read something else (its bare URL, say): that read must win. A bare location has no read of its own, so a fetch made before it is the one this request makes.
+         if (preread.read) open.fetches.delete(preread.location);
+         try {
+            return await fn();
+         } finally {
+            // Work this request leaves running inherits the scope: it must not keep the credential reachable.
+            open.prereads.delete(preread.location);
+            open.fetches.delete(preread.location);
+         }
+      }
       const scope = {
          fetches: new Map<string, Promise<FetchedManifest>>(),
+         prereads: new Map<string, ManifestPreread["read"]>(),
          open: true,
       };
+      if (preread) scope.prereads.set(preread.location, preread.read);
       try {
          return await this.sharedManifestFetches.run(scope, fn);
       } finally {
          scope.open = false;
          scope.fetches.clear();
+         scope.prereads.clear();
       }
    }
 
@@ -10101,7 +10285,9 @@ export class Environment {
 
    /**
     * Record what `pkg` bound: for a refused bind's restore (restoreBinding),
-    * and, for a version, for its next load's fallback (fetchVersionManifest).
+    * and as the last-bound record the next load's fallback
+    * (fetchVersionManifest) and a credentialed rebind
+    * (credentialedOrFetched) bind from.
     */
    private rememberBoundManifest(
       pkg: Package,
@@ -10115,17 +10301,72 @@ export class Environment {
       }
       this.boundFromLastBound.delete(pkg);
       const versionId = pkg.getVersionId();
-      if (versionId !== undefined) {
-         const key = versionKey(pkg.getPackageName(), versionId);
-         // Re-inserted, so the map's order is least recently bound first.
-         this.lastBoundVersionManifests.delete(key);
-         this.lastBoundVersionManifests.set(key, bound);
-         for (const oldest of this.lastBoundVersionManifests.keys()) {
-            if (this.lastBoundVersionManifests.size <= MAX_LAST_BOUND_MANIFESTS)
-               break;
-            this.lastBoundVersionManifests.delete(oldest);
-         }
+      // An unversioned package binds no manifest it cannot read again.
+      if (versionId === undefined) return;
+      const key = versionKey(pkg.getPackageName(), versionId);
+      // Re-inserted, so the map's order is least recently bound first.
+      this.lastBoundManifests.delete(key);
+      // One past the byte bound on its own is not kept, nor does it cost the older records theirs.
+      if ((bound.manifest.bytes ?? 0) > MAX_KEPT_MANIFEST_BYTES) return;
+      this.lastBoundManifests.set(key, bound);
+      let bytes = 0;
+      for (const kept of this.lastBoundManifests.values()) {
+         bytes += kept.manifest.bytes ?? 0;
       }
+      for (const [oldest, kept] of this.lastBoundManifests) {
+         if (
+            this.lastBoundManifests.size <= MAX_LAST_BOUND_MANIFESTS &&
+            bytes <= MAX_KEPT_MANIFEST_BYTES
+         ) {
+            break;
+         }
+         this.lastBoundManifests.delete(oldest);
+         bytes -= kept.manifest.bytes ?? 0;
+      }
+   }
+
+   /** The record of a read the version made with a credential at `location`, if one is kept. */
+   private credentialedRecord(
+      packageName: string,
+      versionId: string | undefined,
+      location: string,
+   ): FetchedManifest | undefined {
+      const last =
+         versionId !== undefined
+            ? this.lastBoundManifests.get(versionKey(packageName, versionId))
+            : undefined;
+      return last?.manifest.credentialed && last.uri === location
+         ? last.manifest
+         : undefined;
+   }
+
+   /** A copy of a last-bound manifest, registered with the failure it stands in for, so a bind reports it as the fallback. */
+   private asLastBoundFallback(
+      manifest: FetchedManifest,
+      error: unknown,
+   ): FetchedManifest {
+      const fallback = { ...manifest };
+      this.lastBoundFallbacks.set(fallback, error);
+      return fallback;
+   }
+
+   /**
+    * The credentialed record of `pkg`'s location as the stand-in for a read of
+    * it that failed with `error`, registered as a last-bound fallback so it is
+    * reported as one; undefined when there is none.
+    */
+   private credentialedStandIn(
+      pkg: Package,
+      location: string,
+      error: unknown,
+   ): Promise<FetchedManifest> | undefined {
+      const recorded = this.credentialedRecord(
+         pkg.getPackageName(),
+         pkg.getVersionId(),
+         location,
+      );
+      if (!recorded) return undefined;
+      return Promise.resolve(this.asLastBoundFallback(recorded, error));
    }
 
    /**
@@ -10154,7 +10395,7 @@ export class Environment {
          return fetching;
       }
       return fetching.catch((error: unknown) => {
-         const last = this.lastBoundVersionManifests.get(
+         const last = this.lastBoundManifests.get(
             versionKey(packageName, version.versionId),
          );
          if (
@@ -10175,9 +10416,7 @@ export class Environment {
                error: errMessage(error),
             },
          );
-         const fallback = { ...last.manifest };
-         this.lastBoundFallbacks.set(fallback, error);
-         return fallback;
+         return this.asLastBoundFallback(last.manifest, error);
       });
    }
 
@@ -10192,10 +10431,25 @@ export class Environment {
       if (!scope?.open) return this.fetchManifestOnce(manifestLocation);
       let fetching = scope.fetches.get(manifestLocation);
       if (!fetching) {
-         fetching = this.fetchManifestOnce(manifestLocation);
+         fetching = this.fetchManifestOnce(
+            manifestLocation,
+            scope.prereads.get(manifestLocation),
+         );
          scope.fetches.set(manifestLocation, fetching);
       }
       return fetching;
+   }
+
+   /**
+    * The manifest a copy last bound, as fetched, when it is the one its
+    * location names now: what a build seeds its upstreams from, so it never
+    * reads the location again.
+    */
+   public boundManifestSnapshot(pkg: Package): FetchedManifest | undefined {
+      const bound = this.boundManifests.get(pkg);
+      return bound && bound.uri === pkg.getManifestLocation()
+         ? bound.manifest
+         : undefined;
    }
 
    /**
@@ -10203,12 +10457,22 @@ export class Environment {
     * must not block it: past {@link MANIFEST_FETCH_TIMEOUT_MS} the fetch is
     * given up, and its download aborted.
     */
-   private fetchManifestOnce(
+   private async fetchManifestOnce(
       manifestLocation: string,
+      credentialed?: ManifestPreread["read"],
    ): Promise<FetchedManifest> {
-      return fetchManifestEntries(manifestLocation, {
+      const read: NonNullable<ManifestPreread["read"]> =
+         credentialed ??
+         ((options) => fetchManifestEntries(manifestLocation, options));
+      const fetched = await read({
          timeoutMs: MANIFEST_FETCH_TIMEOUT_MS,
+      }).catch((error: unknown) => {
+         if (credentialed && typeof error === "object" && error !== null) {
+            this.credentialedReadFailures.add(error);
+         }
+         throw error;
       });
+      return credentialed ? { ...fetched, credentialed: true } : fetched;
    }
 
    /** Read a model's source text under the package mutex. */
@@ -10259,9 +10523,11 @@ export class Environment {
             ? this.storeExtractEntries(packageName, {})
             : [];
       }
+      const readable = readableManifestLocation(undefined, location);
+      if (readable === null) return [];
       try {
          return extractEntriesOf(
-            (await this.fetchManifestEntriesWithTimeout(location))
+            (await this.fetchManifestEntriesWithTimeout(readable))
                .extractEntries,
          );
       } catch {
@@ -10627,8 +10893,13 @@ export class Environment {
       // not bind, with nothing of the PATCH applied: what to put back.
       const refusesFailedBind =
          !options.recordLocation && !!body.manifestLocation;
+      // A clear that fails binds nothing new, so it is undone as a refusal is.
+      const clears =
+         body.manifestLocation !== undefined && !body.manifestLocation;
+      const undoesOnFailure =
+         refusesFailedBind || (!options.recordLocation && clears);
       const nameBefore = _package.getPackageName();
-      const manifestFileBefore = refusesFailedBind
+      const manifestFileBefore = undoesOnFailure
          ? await this.readPackageManifestFile(packageName)
          : undefined;
       const bindingBefore = _package.materialization().binding.bindingState();
@@ -10662,10 +10933,25 @@ export class Environment {
          await _package.noteServedFileWritten("publisher.json");
       }
 
+      // Back to the metadata, name and file from before the PATCH, and what
+      // served if the file went as far as moving it.
+      const undoPatch = async () => {
+         _package.setPackageMetadata(existing);
+         _package.setName(nameBefore);
+         const restored = await this.restorePackageManifestFile(
+            packageName,
+            manifestFileBefore ?? null,
+         );
+         // Back to what served, or, the restore failed, a refused
+         // manifest left on disk that no load served.
+         if (restored && manifestServed) {
+            await _package.noteServedFileWritten("publisher.json");
+         } else {
+            _package.forgetServedFile("publisher.json");
+         }
+      };
       // Apply a manifestLocation change now: a URI rebinds, null/empty binds
       // what this server's own store holds, else reverts to live.
-      const clears =
-         body.manifestLocation !== undefined && !body.manifestLocation;
       if (options.manifestBound) {
          // The surface may have changed with no file changing.
          await _package.relintReports();
@@ -10686,19 +10972,7 @@ export class Environment {
                // Refused: the PATCH is undone, file and metadata first, since
                // the local-store rule reads the manifest location, then what
                // the package served if the bind got as far as moving it.
-               _package.setPackageMetadata(existing);
-               _package.setName(nameBefore);
-               const restored = await this.restorePackageManifestFile(
-                  packageName,
-                  manifestFileBefore ?? null,
-               );
-               // Back to what served, or, the restore failed, a refused
-               // manifest left on disk that no load served.
-               if (restored && manifestServed) {
-                  await _package.noteServedFileWritten("publisher.json");
-               } else {
-                  _package.forgetServedFile("publisher.json");
-               }
+               await undoPatch();
                if (error.applied) {
                   await this.restoreBinding(_package, bindingBefore);
                }
@@ -10723,7 +10997,20 @@ export class Environment {
          // May recompile (which relints), so reported as loading.
          const recompiled = await this.trackPackageLoad(packageName, () =>
             this.bindLocalStoreOrLive(_package, wasBound),
-         );
+         ).catch(async (error: unknown) => {
+            if (undoesOnFailure) {
+               await undoPatch();
+               // The clear may have gone live before it failed.
+               if (
+                  _package.materialization().binding.bindingState()
+                     .manifestBindingStatus !==
+                  bindingBefore.manifestBindingStatus
+               ) {
+                  await this.restoreBinding(_package, bindingBefore);
+               }
+            }
+            throw error;
+         });
          if (!recompiled) await _package.relintReports();
       } else {
          // The surface may have changed with no file changing.

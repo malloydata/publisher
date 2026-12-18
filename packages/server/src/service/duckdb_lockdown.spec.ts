@@ -19,6 +19,7 @@ import * as http from "http";
 import * as os from "os";
 import * as path from "path";
 import { installSettings } from "../test_helpers/settings_env";
+import { isSessionSetupFailure } from "../errors";
 import { buildEnvironmentMalloyConfig } from "./connection";
 import { instanceKeyOf } from "./duckdb_instance_sharing";
 import {
@@ -816,6 +817,56 @@ describe("environment duckdb with setupSQL: allowlist, then lock, as options", (
    it("refuses every vector", async () => {
       await refused(connection, "LOAD httpfs");
       await expectCommonVectorsRefused(connection);
+   });
+});
+
+describe("environment duckdb whose setupSQL fails (#2664)", () => {
+   let restore: () => void;
+   const releases: (() => Promise<void>)[] = [];
+
+   beforeAll(() => {
+      ({ restore } = installSettings({
+         env: { PUBLISHER_ALLOW_DUCKDB_SETUP_SQL: "true" },
+      }));
+   });
+
+   afterAll(async () => {
+      for (const release of releases) await release();
+      restore();
+   });
+
+   async function open(name: string, setupSQL: string) {
+      const envDir = path.join(root, name);
+      fs.mkdirSync(envDir, { recursive: true });
+      const built = buildEnvironmentMalloyConfig(
+         [{ name: "db", type: "duckdb", duckdbConnection: { setupSQL } }],
+         envDir,
+      );
+      releases.push(built.releaseConnections);
+      return (await built.malloyConfig.connections.lookupConnection(
+         "db",
+      )) as DuckDBConnection;
+   }
+
+   it("marks the failure as the session's setup, not the caller's statement", async () => {
+      const connection = await open(
+         "env_setup_fails",
+         "SELECT * FROM no_such_setup_table",
+      );
+      const err = await connection
+         .runSQL("SELECT 1 AS one")
+         .catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(Error);
+      expect(isSessionSetupFailure(err)).toBe(true);
+   });
+
+   it("leaves the caller's own failing statement unmarked", async () => {
+      const connection = await open("env_setup_runs", "SELECT 1");
+      const err = await connection
+         .runSQL("SELECT * FROM no_such_caller_table")
+         .catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(Error);
+      expect(isSessionSetupFailure(err)).toBe(false);
    });
 });
 

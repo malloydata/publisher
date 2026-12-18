@@ -578,8 +578,8 @@ describe("a version's manifestLocation is its registry row's", () => {
       // The manifest it bound, which a lazy load of a host-owned version
       // falls back to when the fetch fails.
       const lastBound = (
-         env as unknown as { lastBoundVersionManifests: Map<string, unknown> }
-      ).lastBoundVersionManifests;
+         env as unknown as { lastBoundManifests: Map<string, unknown> }
+      ).lastBoundManifests;
       const ofPackage = () =>
          [...lastBound.keys()].filter((k) => k.startsWith(`${PKG}@`));
       expect(ofPackage()).not.toEqual([]);

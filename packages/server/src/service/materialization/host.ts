@@ -25,7 +25,12 @@ import type {
    PlannedExtract,
 } from "./domain/extract_generation";
 
-import type { KeptTable, LateRows, MergeKeyNotUnique } from "./domain/types";
+import type {
+   FetchedManifest,
+   KeptTable,
+   LateRows,
+   MergeKeyNotUnique,
+} from "./domain/types";
 import type {
    IncrementalCheckFinding,
    LedgerParent,
@@ -98,6 +103,8 @@ export interface MaterializationPackage extends BuildPlanPackage {
    getPackageName(): string;
    /** The published version this package is; undefined for an unversioned one. */
    getVersionId(): string | undefined;
+   /** The build manifest the package names that this server may read (Package.getReadableManifestLocation), if any. */
+   getReadableManifestLocation(): string | null;
    /**
     * The package's one build plan, extracts included; with `{ mechanism:
     * "stored" }`, its stored entries alone (null when it declares none).
@@ -267,12 +274,6 @@ export interface MaterializationPackage extends BuildPlanPackage {
     * Required, as {@link boundTableNames} is.
     */
    boundStorageTableNames(destination?: string): string[];
-   /**
-    * The host manifest the copy binds (`publisher.json`'s
-    * `manifestLocation`, or a version's), if any: a registered manifest a
-    * superseded-generation reclaim keeps every table of.
-    */
-   getManifestLocation?(): string | null | undefined;
 }
 
 /** The part of an environment's version registry a run consults. */
@@ -316,6 +317,10 @@ export interface MaterializationEnvironment {
    ): Promise<void>;
    getEnvironmentName(): string;
    getEnvironmentPath(): string;
+   /** The manifest a copy bound, as fetched (Environment.boundManifestSnapshot); absent where none is kept. */
+   boundManifestSnapshot?(
+      pkg: MaterializationPackage,
+   ): FetchedManifest | undefined;
    getApiConnection(connectionName: string): ApiConnection;
    getStorageDestination(destinationName: string): ApiConnection;
    /** Every configured storage destination (see `BuildEnvironment`). */
