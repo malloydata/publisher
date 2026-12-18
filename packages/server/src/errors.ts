@@ -4671,7 +4671,8 @@ const CONNECTION = {
 export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
    package_version: {
       retry: (error) =>
-         error.reason === "VERSION_BUILDING"
+         error.reason === "VERSION_BUILDING" ||
+         error.reason === "DELETE_INCOMPLETE"
             ? "same_target"
             : error.reason === "VERSION_NOT_FOUND"
               ? // A copy may not have loaded the version yet.
@@ -4684,10 +4685,15 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
          // An unknown, archived or malformed version, or no `latest` yet.
          // Not transient and not the model's fault; the message says which.
          advice: "fixed",
-         suggestions: [
-            "This is not transient: retrying fails the same way until the package's versions change.",
-            "The MCP tools serve the package's latest version. A package whose versions have no latest yet must have one made latest (PUT .../packages/{package}/latest) before these tools can read it.",
-         ],
+         suggestions: (error) =>
+            error.reason === "DELETE_INCOMPLETE"
+               ? [
+                    "The delete stopped part-way: something it owns could not be reclaimed yet (a table drop failed, or a build is still running). Repeating the same delete completes it once that clears.",
+                 ]
+               : [
+                    "This is not transient: retrying fails the same way until the package's versions change.",
+                    "The MCP tools serve the package's latest version. A package whose versions have no latest yet must have one made latest (PUT .../packages/{package}/latest) before these tools can read it.",
+                 ],
       },
       // A package with versions and no `latest` yet: its own message.
       mcpSetup: "package",
