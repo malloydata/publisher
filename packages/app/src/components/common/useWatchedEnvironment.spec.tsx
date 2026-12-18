@@ -11,7 +11,8 @@ import { renderHook, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, mock } from "bun:test";
 import type { ReactNode } from "react";
 
-let status: { enabled: boolean; environmentName?: string };
+/** The `GET /status` body: `watchedEnvironment` only. */
+let status: { watchedEnvironment?: string };
 let requests: number;
 
 const sdk = await import("@malloy-publisher/sdk");
@@ -20,10 +21,16 @@ mock.module("@malloy-publisher/sdk", () => ({
    useServer: () => ({
       server: "http://server",
       apiClients: {
-         watchMode: {
-            getWatchStatus: async () => {
+         publisher: {
+            getStatus: async () => {
                requests++;
                return { data: { ...status } };
+            },
+         },
+         // The deprecated v0 route: a read of it fails the spec.
+         watchMode: {
+            getWatchStatus: async () => {
+               throw new Error("read GET /api/v0/watch-mode/status");
             },
          },
       },
@@ -44,7 +51,7 @@ const render = (enabled: boolean) => {
 };
 
 beforeEach(() => {
-   status = { enabled: true, environmentName: "env" };
+   status = { watchedEnvironment: "env" };
    requests = 0;
 });
 
@@ -67,7 +74,7 @@ describe("useWatchedEnvironment", () => {
       await waitFor(() => expect(result.current).toBe(true));
 
       rerender({ on: false });
-      status = { enabled: false };
+      status = {};
       const seen: (boolean | undefined)[] = [];
       rerender({ on: true });
       seen.push(result.current);
@@ -77,5 +84,13 @@ describe("useWatchedEnvironment", () => {
       });
       expect(requests).toBe(2);
       expect(seen).not.toContain(true);
+   });
+});
+
+describe("useWatchedEnvironment against another watched environment", () => {
+   it("answers false when /status names another environment", async () => {
+      status = { watchedEnvironment: "other" };
+      const { result } = render(true);
+      await waitFor(() => expect(result.current).toBe(false));
    });
 });

@@ -10,7 +10,6 @@ import type { PackageController } from "./controller/package.controller";
 import type { QueryController } from "./controller/query.controller";
 import type { ReportController } from "./controller/report.controller";
 import type { SkillController } from "./controller/skill.controller";
-import type { StorageDestinationController } from "./controller/storage_destination.controller";
 import type { ThemeController } from "./controller/theme.controller";
 import type { VersionController } from "./controller/version.controller";
 import type { WatchModeController } from "./controller/watch-mode.controller";
@@ -45,7 +44,6 @@ export interface AppServices {
    queryController: QueryController;
    compileController: CompileController;
    materializationController: MaterializationController;
-   storageDestinationController: StorageDestinationController;
    versionController: VersionController;
    /**
     * The one query-slot pool per process: every gated REST route, the MCP

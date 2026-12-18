@@ -55,8 +55,8 @@ function pathWithoutTableSql<P extends { servedBy: { tableSql?: string } }>(
 
 /**
  * The REST adapter over {@link QueryUseCase}: runs it with
- * {@link REST_QUERY_OPTIONS} (the bypass header honored, the slot held by the
- * route's middleware, REST's 404 wording) and shapes the `QueryResult`.
+ * {@link REST_QUERY_OPTIONS} (the bypass header honored, REST's 404 wording)
+ * and shapes the `QueryResult`.
  */
 export class QueryController {
    constructor(private readonly queryUseCase: QueryUseCase) {}
@@ -65,24 +65,24 @@ export class QueryController {
     * Answer a query and emit its access record (`access_record.ts`), on
     * success and on refusal alike.
     *
-    * `querySlotLabel` is for a caller that holds no slot of its own (the MCP
-    * report panel, which answers as this route does): the slot is then taken
-    * inside the record, so a refusal at the cap is recorded too. The REST
-    * route leaves it unset, because its middleware already holds one.
+    * The query slot is taken inside the record once the model resolves,
+    * under `querySlotLabel` (the route's pattern, or the MCP report panel's
+    * fixed label): a request whose model does not resolve answers that
+    * refusal and never the cap's, and a refusal at the cap is recorded.
     */
    public async getQuery(
       request: QueryRequest,
       {
          querySlotLabel,
          surface,
-      }: { querySlotLabel?: string; surface?: "model" | "mcp" } = {},
+      }: { querySlotLabel: string; surface?: "model" | "mcp" },
    ): Promise<ApiQuery> {
       const { environmentName, packageName, modelPath } = request;
       return this.queryUseCase.run(
          { ...request, version: request.versionId },
          {
             ...REST_QUERY_OPTIONS,
-            ...(querySlotLabel !== undefined ? { querySlotLabel } : {}),
+            querySlotLabel,
             ...(surface !== undefined ? { surface } : {}),
             // Serialize and byte-cap exactly the shape this request receives.
             shape: request.compactJson === true ? "compact" : "full",

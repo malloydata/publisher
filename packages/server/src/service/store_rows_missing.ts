@@ -7,26 +7,26 @@
  * publisher.db keeps its commits in `publisher.db.wal` until a checkpoint
  * writes them into the main file. A WAL that is missing (a copy or restore
  * that took `publisher.db` alone, after a crash) or torn (a partial write)
- * opens as a store that is empty, or that stops where the log was cut, and
- * the server boots ready on it. The package files under `publisher_data/`
- * are not in that log, so they outlive it: a package folder no row names is
- * the trace such a loss leaves. This module finds those folders.
+ * opens as a store that is empty, or that stops where the log was cut, with
+ * nothing in the open itself to say so. The package files under
+ * `publisher_data/` are not in that log, so they outlive it: a package folder
+ * no row names is the trace such a loss leaves. This module finds those
+ * folders.
  *
- * It reports; it refuses nothing. A boot that finds them still serves what
- * the store holds. What it changes is the crash cleanup: when the store
- * looks reset ({@link looksReset}), the folders no row owns are kept rather
- * than removed, so the files stay to publish again.
+ * A boot that finds them refuses to start (0.27.0; 0.26.2 only reported
+ * them): serving the store as it opened would serve an emptied server and
+ * let the crash cleanup remove the very folders that are left of it. The
+ * refusal is {@link StoreRowsMissingError}, before any folder is touched.
  */
 
 import fs from "fs";
 import path from "path";
 import { PACKAGE_MANIFEST_NAME, PUBLISHER_DATA_DIR } from "../constants";
 import { BUILTIN_MARKER, takesBuiltinName } from "./logs/builtin_environment";
+import { readPendingPlacements } from "./versions/version_store";
 
-/** The stable code of the log line and of each `/status` `loadErrors` entry. */
+/** The stable code of the refusal, on its log line and in its message. */
 export const STORE_ROWS_MISSING_CODE = "store_rows_missing";
-/** The `codes` entry on a `/status` `loadErrors` entry (the load codes' spelling). */
-export const STORE_ROWS_MISSING_LOAD_CODE = "store-rows-missing";
 
 /** A package folder under `publisher_data/` that no row names. */
 export interface RowlessPackageFolder {
@@ -40,6 +40,21 @@ export interface RowlessPackageFolder {
 
 /** The names the store and the config account for, by environment. */
 export type KnownPackages = ReadonlyMap<string, ReadonlySet<string>>;
+
+/** How the previous process left publisher.db (StorageManager's PreviousClose). */
+export type PreviousCloseState = "none" | "no_wal" | "unclean" | null;
+
+/**
+ * Whether the rows this boot reads say what committed: not after an open
+ * with no write-ahead log (`no_wal`), which a clean close and a copy that
+ * left its log behind both leave, so a commit the log held may be missing.
+ * After a replayed log, or on a catalog with no such log, they do.
+ */
+export function rowsAreAuthoritative(
+   previousClose: PreviousCloseState,
+): boolean {
+   return previousClose !== "no_wal";
+}
 
 /**
  * The packages the config accounts for on this boot: those the boot's path
@@ -70,13 +85,21 @@ export function configuredOnThisBoot(
 }
 
 /**
- * Every package folder under `<root>/publisher_data/` that neither the store
- * (`stored`) nor the config (`configured`) names. A package folder is a
+ * Every package folder under `<root>/publisher_data/` that the store
+ * (`stored`) has no row for, and that this boot's config (`configured`) does
+ * not account for (see below). A package folder is a
  * directory holding a publisher.json, or version folders that each hold one;
- * a symlink (a watch mount), a dot-folder (the server's own) and anything
- * else are not. The built-in environment's directory (it holds the
- * {@link BUILTIN_MARKER}) is skipped whole: its rows are written afresh on
- * every boot. An environment a user named `logs` holds no marker.
+ * a symlink (a watch mount), a dot-folder (the server's own: staging, a
+ * delete's or a create's folder set aside) and anything else are not, and
+ * neither is a version folder with a pending placement's marker under
+ * `.staging/.placing/`: a `placing` one provably never committed, and a
+ * `committing` one is the recovery check's ({@link findCommittingPlacements}).
+ * A configured package counts
+ * only with more than one version folder: this boot's publish of it places
+ * one, and would take over a folder holding others. The built-in
+ * environment's directory (it holds the {@link BUILTIN_MARKER}) is skipped
+ * whole: its rows are written afresh on every boot. An environment a user named `logs` holds
+ * no marker.
  */
 export async function findRowlessPackageFolders(
    root: string,
@@ -90,16 +113,20 @@ export async function findRowlessPackageFolders(
       if (await exists(path.join(environmentDir, BUILTIN_MARKER))) continue;
       const storedPackages = stored.get(environment);
       const configuredPackages = configured.get(environment);
+      const pending = await readPendingPlacements(environmentDir);
       for (const packageName of await directories(environmentDir)) {
-         if (
-            storedPackages?.has(packageName) ||
-            configuredPackages?.has(packageName)
-         )
-            continue;
+         if (storedPackages?.has(packageName)) continue;
          const versionFolders = await packageShape(
             path.join(environmentDir, packageName),
+            new Set(pending.get(packageName)?.keys() ?? []),
          );
          if (versionFolders === undefined) continue;
+         // A configured package this boot publishes again from the config:
+         // that publish places one version, and takes over a folder holding
+         // others, which only the API could have published.
+         if (configuredPackages?.has(packageName) && versionFolders <= 1) {
+            continue;
+         }
          found.push({
             environment,
             package: packageName,
@@ -107,6 +134,53 @@ export async function findRowlessPackageFolders(
                storedPackages === undefined && configuredPackages === undefined,
             versionFolders,
          });
+      }
+   }
+   return found;
+}
+
+/** A version folder whose `committing` marker no row settles. */
+export interface CommittingPlacement {
+   environment: string;
+   package: string;
+   dirName: string;
+}
+
+/**
+ * Every version folder under `<root>/publisher_data/` with a `committing`
+ * marker and no row in `storedVersions` (by environment, then package): a
+ * placement that may have committed. Only ambiguous when the rows are not
+ * authoritative ({@link rowsAreAuthoritative}); the boot's recovery check
+ * refuses it then (`recovery_unsettled`).
+ */
+export async function findCommittingPlacements(
+   root: string,
+   storedVersions: ReadonlyMap<
+      string,
+      ReadonlyMap<string, ReadonlySet<string>>
+   >,
+): Promise<CommittingPlacement[]> {
+   const data = path.join(root, PUBLISHER_DATA_DIR);
+   const found: CommittingPlacement[] = [];
+   for (const environment of await directories(data)) {
+      const environmentDir = path.join(data, environment);
+      if (await exists(path.join(environmentDir, BUILTIN_MARKER))) continue;
+      for (const [packageName, phases] of await readPendingPlacements(
+         environmentDir,
+      )) {
+         const owned = storedVersions.get(environment)?.get(packageName);
+         for (const [dirName, phase] of phases) {
+            if (phase !== "committing" || owned?.has(dirName)) continue;
+            const manifest = path.join(
+               environmentDir,
+               packageName,
+               dirName,
+               PACKAGE_MANIFEST_NAME,
+            );
+            if (await exists(manifest)) {
+               found.push({ environment, package: packageName, dirName });
+            }
+         }
       }
    }
    return found;
@@ -130,7 +204,7 @@ export async function findRowlessPackageFolders(
  */
 export function looksReset(
    found: readonly RowlessPackageFolder[],
-   previousClose: "none" | "no_wal" | "unclean" | null,
+   previousClose: PreviousCloseState,
 ): boolean {
    const evidence = lostRowFolders(found);
    if (evidence.length === 0) return false;
@@ -152,20 +226,114 @@ export function lostRowFolders(
    return found.filter((f) => f.environmentMissing || f.versionFolders > 0);
 }
 
-/** The operator's message for one folder, for its `/status` entry. */
-export function rowsMissingMessage(folder: RowlessPackageFolder): string {
-   const where = `${PUBLISHER_DATA_DIR}/${folder.environment}/${folder.package}`;
-   const what = folder.environmentMissing
-      ? `publisher.db has no row for environment '${folder.environment}' or package '${folder.package}'`
-      : `publisher.db has no row for package '${folder.package}'`;
-   return (
-      `${what}, though its files are in ${where}: the store lost rows its ` +
-      `write-ahead log held (publisher.db.wal missing or torn), so the ` +
-      `package is not served. Its files are kept. Restore publisher.db ` +
-      `together with its .wal from a backup, or publish the package again ` +
-      `(creating its environment first if it is gone); ` +
-      `see docs/upgrading-to-0.26.md. [${STORE_ROWS_MISSING_LOAD_CODE}]`
-   );
+/** How many folders the refusal names before it says how many more there are. */
+const NAMED_FOLDERS = 10;
+
+/**
+ * Startup refused: publisher.db lost rows its package folders still name.
+ * The message names the folders and every way out: put the log back, move
+ * the folders aside and publish again, or discard them with
+ * `--initialize-storage`.
+ */
+export class StoreRowsMissingError extends Error {
+   readonly code = STORE_ROWS_MISSING_CODE;
+   /** `<environment>/<package>` for each folder, the evidence. */
+   readonly packages: string[];
+   constructor(
+      readonly folders: readonly RowlessPackageFolder[],
+      readonly previousClose: "none" | "no_wal" | "unclean" | null,
+   ) {
+      const packages = folders.map((f) => `${f.environment}/${f.package}`);
+      const named = packages
+         .slice(0, NAMED_FOLDERS)
+         .map((p) => `${PUBLISHER_DATA_DIR}/${p}`)
+         .join(", ");
+      const more =
+         packages.length > NAMED_FOLDERS
+            ? ` and ${packages.length - NAMED_FOLDERS} more`
+            : "";
+      const gone = folders
+         .filter((f) => f.environmentMissing)
+         .map((f) => f.environment);
+      const environments =
+         gone.length > 0
+            ? ` (and environment${new Set(gone).size > 1 ? "s" : ""} ${[...new Set(gone)].map((e) => `'${e}'`).join(", ")})`
+            : "";
+      super(
+         `publisher.db has no rows for ${packages.length} package folder${packages.length === 1 ? "" : "s"}` +
+            `${environments} under ${PUBLISHER_DATA_DIR}/: ${named}${more}. ` +
+            `The store lost commits its write-ahead log held (publisher.db.wal missing or torn, ` +
+            `as a copy or restore that took publisher.db alone after a crash leaves it), ` +
+            `so startup is refused rather than serving an emptied store. Those folders ` +
+            `were kept. To recover, either restore publisher.db ` +
+            `together with its publisher.db.wal from the same backup and start again; or move ` +
+            `those folders out of ${PUBLISHER_DATA_DIR}/, start again, create each missing ` +
+            `environment, and publish each package again from the moved copy; or, to discard ` +
+            `them, start once with --initialize-storage, which wipes the store and every ` +
+            `package copy under ${PUBLISHER_DATA_DIR}/ and boots from publisher.config.json. ` +
+            `See docs/local-state.md. [${STORE_ROWS_MISSING_CODE}]`,
+      );
+      this.name = "StoreRowsMissingError";
+      this.packages = packages;
+   }
+}
+
+/** The stable code of the refusal for leftovers a boot cannot settle safely. */
+export const RECOVERY_UNSETTLED_CODE = "recovery_unsettled";
+
+/**
+ * Something an interrupted write left aside that the boot cannot settle
+ * without risking committed data: where it is, why, and what to do.
+ */
+/** What kind of leftover an {@link UnsettledLeftover} is. */
+export type LeftoverKind =
+   | "committing marker"
+   | "package delete intent"
+   | "create record"
+   | "environment delete folder";
+
+export interface UnsettledLeftover {
+   /** Relative to the server root. */
+   path: string;
+   kind: LeftoverKind;
+   reason: string;
+   /** The exact steps that settle it (docs/local-state.md lists the same). */
+   recovery: string;
+}
+
+/**
+ * Startup refused: an interrupted write left something aside that the boot
+ * cannot prove uncommitted, nor put back (#2345). Recovery destroys only what
+ * is provably uncommitted; on any ambiguity it keeps every byte and refuses,
+ * before settling anything, naming each path and how to recover.
+ */
+export class RecoveryUnsettledError extends Error {
+   readonly code = RECOVERY_UNSETTLED_CODE;
+   constructor(readonly leftovers: readonly UnsettledLeftover[]) {
+      super(
+         `Startup refused: ${leftovers.length} leftover${leftovers.length === 1 ? "" : "s"} of an interrupted write cannot be settled without risking committed data, so nothing was settled and every file was kept. ` +
+            leftovers
+               .map(
+                  (l) =>
+                     `${l.path} (${l.kind}): ${l.reason}. To settle it: ${l.recovery}`,
+               )
+               .join(" ") +
+            ` See docs/local-state.md. [${RECOVERY_UNSETTLED_CODE}]`,
+      );
+      this.name = "RecoveryUnsettledError";
+   }
+}
+
+/**
+ * The refusal for `found`, or undefined when it is not the trace of a store
+ * that lost rows ({@link looksReset}).
+ */
+export function storeRowsMissingRefusal(
+   found: readonly RowlessPackageFolder[],
+   previousClose: "none" | "no_wal" | "unclean" | null,
+): StoreRowsMissingError | undefined {
+   if (!looksReset(found, previousClose)) return undefined;
+   return new StoreRowsMissingError(lostRowFolders(found), previousClose);
 }
 
 async function directories(dir: string): Promise<string[]> {
@@ -183,12 +351,18 @@ async function directories(dir: string): Promise<string[]> {
 
 /**
  * How many version folders a package folder holds (0 for an unversioned
- * tree with its own publisher.json), or undefined when it is not one.
+ * tree with its own publisher.json), or undefined when it is not one. A
+ * folder in `pending` (a placement that provably did not commit) is not
+ * counted.
  */
-async function packageShape(dir: string): Promise<number | undefined> {
+async function packageShape(
+   dir: string,
+   pending: ReadonlySet<string> = new Set(),
+): Promise<number | undefined> {
    if (await exists(path.join(dir, PACKAGE_MANIFEST_NAME))) return 0;
    let versions = 0;
    for (const name of await directories(dir)) {
+      if (pending.has(name)) continue;
       if (await exists(path.join(dir, name, PACKAGE_MANIFEST_NAME))) versions++;
    }
    return versions > 0 ? versions : undefined;

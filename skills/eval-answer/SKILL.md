@@ -1,6 +1,6 @@
 ---
 name: eval-answer
-description: 'Score one analytical answer against a verified golden, and score which of the entities the golden depends on retrieval delivered to the answerer. Run the contamination checklist, re-execute the submitted query yourself, then spawn a judge subagent per skill:eval-judge. Append attempt, tool_call, score, and retrieval_score events to the file ledger (reference/ledger-schema.md). Never explain the failure (eval-diagnose) or edit the model (eval-improve). Use when asked whether an answer was correct, to score a run, or to baseline a model.'
+description: 'Score one answer against its verified golden, and score which entities the golden needs that search delivered. Re-run the submitted query, then have a judge decide per eval-judge. Use to check whether an answer was right or to score a run. Does not diagnose (eval-diagnose) or edit the model (eval-improve).'
 ---
 
 # Evaluate One Answer

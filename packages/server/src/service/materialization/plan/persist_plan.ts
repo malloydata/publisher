@@ -19,6 +19,7 @@ import type { Tag } from "@malloydata/malloy-tag";
 import {
    PERSIST_NOT_BUILT_CODE,
    persistAnnotationFindings,
+   persistDirectiveDeprecated,
    persistUnparseableFinding,
    routeDeletesKey,
    routeOfNote,
@@ -28,7 +29,10 @@ import { declaredNotes } from "../../governance/ir/declared_notes";
 import { refusalKey } from "./refusal";
 import {
    materializeNotes,
+   notesDeclarePersist,
+   persistNoteAt,
    readNotes,
+   readNotesIfAny,
    readRouteIfAny,
    tableOwnerOf,
 } from "./declaration";
@@ -78,8 +82,11 @@ export function persistLineFindings(
                typeof Annotations
             >[0],
          );
-         findings.push(
-            ...persistAnnotationFindings(annotations, name, modelPath, {
+         const keyFindings = persistAnnotationFindings(
+            annotations,
+            name,
+            modelPath,
+            {
                incremental:
                   readRouteIfAny(annotations, "@")?.text("refresh") ===
                   "incremental",
@@ -87,8 +94,29 @@ export function persistLineFindings(
                   def as { annotations?: unknown },
                   own,
                ),
-            }),
+            },
          );
+         // A deprecation points at the `#@ persist` line it is about.
+         const at = persistNoteAt(own);
+         findings.push(
+            ...keyFindings.map((f) =>
+               f.code === "deprecated-persist-keys" && !f.at && at
+                  ? { ...f, at }
+                  : f,
+            ),
+         );
+         // Its own bare positive `#@ persist`, deprecated. A line that writes
+         // another key says so with its own code (deprecated-persist-keys),
+         // or fails the load.
+         if (notesDeclarePersist(own) && writesOnlyPersist(own)) {
+            const finding = persistDirectiveDeprecated("source", at);
+            findings.push({
+               ...finding,
+               message: `#@ persist source "${name}": ${finding.message}`,
+               subject: name,
+               model: modelPath,
+            });
+         }
       } else if (owner === "ambiguous") {
          findings.push({
             route: "@",
@@ -111,6 +139,21 @@ export function persistLineFindings(
       }
    }
    return findings;
+}
+
+/**
+ * Whether a source's own `#@` notes write no key but `persist` (a deletion,
+ * `#@ -name`, writes none). False when they do not parse.
+ */
+function writesOnlyPersist(own: readonly { text: string }[]): boolean {
+   const tag = readNotesIfAny(
+      own.filter((note) => routeOfNote(note.text) === "@"),
+      "@",
+   );
+   if (!tag) return false;
+   return [...tag.entries()].every(
+      ([key]) => key === "persist" || !tag.has(key),
+   );
 }
 
 function unparseableFindings(

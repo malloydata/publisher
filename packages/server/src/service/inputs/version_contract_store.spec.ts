@@ -3206,3 +3206,184 @@ describe("GET …/versions/{v}/contract: the contract this server holds", () => 
       }
    });
 });
+
+// A version published standalone, so held to the contract its publish
+// captured, and then bound to a host's manifest naming no contract location:
+// the host's version from that bind, which is never held to a capture
+// (docs/inputs.md, §2). The bind loads it again, live, at once, rather than
+// leaving the capture in force until an eviction, a reload or a restart.
+describe("a manifest bind with no contractLocation on a version holding a capture", () => {
+   const controllerOf = (env: Environment) =>
+      new VersionController({
+         getEnvironment: async () => env,
+      } as unknown as ConstructorParameters<typeof VersionController>[0]);
+   const answered = (error: unknown) =>
+      internalErrorToHttpError(error as Error, { log: false });
+
+   /** A package over a CSV in its own folder, so a test can retype a column. */
+   function csvSource(version: string): string {
+      const dir = path.join(root, "sources", `bind-${version}`);
+      writePackageFiles(
+         dir,
+         {
+            "data/t.csv": "id,label\n1,a\n",
+            "model.malloy": "source: t is duckdb.table('data/t.csv')\n",
+         },
+         { manifest: { name: PKG, version } },
+      );
+      return dir;
+   }
+
+   function hostManifest(): string {
+      const manifest = path.join(root, "bind-manifest.json");
+      fs.writeFileSync(
+         manifest,
+         JSON.stringify({ builtAt: new Date().toISOString(), entries: {} }),
+      );
+      return manifest;
+   }
+
+   /** The Malloy type the served copy reads `t.id` as. */
+   function idType(pkg: Package): string | undefined {
+      const t = pkg.getModel("model.malloy")?.getModelDef()?.contents.t as
+         | { fields: { name: string; type: string }[] }
+         | undefined;
+      return t?.fields.find((f) => f.name === "id")?.type;
+   }
+
+   it("serves a copy loaded live at once: capture_set_aside on /status, a retyped column read as it is now, and no contract", async () => {
+      const env = await newEnvironment();
+      const published = await publish(env, csvSource("1.0.0"));
+      expect(published.capturedInputContract()).toBe(true);
+      expect(idType(published)).toBe("number");
+      // The warehouse retypes a contract column after the publish.
+      fs.writeFileSync(
+         path.join(envPath, PKG, "1.0.0", "data", "t.csv"),
+         "id,label\nx1,a\n",
+      );
+      const bound = await env
+         .getVersionService()!
+         .setManifest(PKG, "1.0.0", hostManifest());
+      expect(bound).not.toBe(published);
+      expect(env.getVersionService()!.cache.peek(PKG, "1.0.0")).toBe(bound);
+      expect(bound.getInputContract()).toBeUndefined();
+      expect(bound.capturedInputContract()).toBe(false);
+      expect(
+         bound.getInputFindings().find((f) => f.code === "load-contract-absent")
+            ?.detail,
+      ).toEqual({ reason: "capture_set_aside" });
+      expect(
+         env.inputFindingsForStatus()[0]?.findings.map((f) => f.code),
+      ).toContain("load-contract-absent");
+      // Read live: neither refused nor cast back to the captured type.
+      expect(idType(bound)).toBe("string");
+      expect(bound.refusedInputCount()).toBe(0);
+      expect(
+         bound
+            .getInputFindings()
+            .filter((f) => f.code.startsWith("load-type-field")),
+      ).toEqual([]);
+      const answer = answered(
+         await controllerOf(env)
+            .getContract("testEnv", PKG, "1.0.0")
+            .catch((e) => e),
+      );
+      expect(answer.status).toBe(404);
+      // The stored capture is kept.
+      expect(
+         (await store.getVersionContract(ENV_ID, PKG, "1.0.0"))?.contract,
+      ).toBeTruthy();
+   });
+
+   it("keeps the copy bound in place, and answers the bind, when the load again fails", async () => {
+      const env = await newEnvironment();
+      const published = await publish(env, csvSource("1.0.0"));
+      const versions = env.getVersionService()!;
+      const internals = versions as unknown as {
+         loadOffCache(...args: unknown[]): Promise<unknown>;
+      };
+      const original = internals.loadOffCache;
+      let tried = 0;
+      internals.loadOffCache = async () => {
+         tried++;
+         throw new PackageAdmissionRefusedError("injected: memory pressure");
+      };
+      const manifest = hostManifest();
+      let bound: Package;
+      try {
+         bound = await versions.setManifest(PKG, "1.0.0", manifest);
+      } finally {
+         internals.loadOffCache = original;
+      }
+      expect(tried).toBe(1);
+      expect(bound).toBe(published);
+      expect(versions.cache.peek(PKG, "1.0.0")).toBe(published);
+      expect(bound.getManifestLocation()).toBe(manifest);
+      expect((await repo.getVersion(ENV_ID, PKG, "1.0.0"))?.manifestPath).toBe(
+         manifest,
+      );
+   });
+
+   it("loads a placement of the version again live when it names a manifest and no contractLocation, and keeps the copy when that load fails", async () => {
+      const env = await newEnvironment();
+      const location = csvSource("1.0.0");
+      const published = await publish(env, location);
+      const versions = env.getVersionService()!;
+      const place = (manifestLocation: string) =>
+         versions.publish(
+            PKG,
+            async (stagingPath) => {
+               await fs.promises.cp(location, stagingPath, { recursive: true });
+            },
+            {
+               sourceLocation: location,
+               promotion: "on-publish",
+               manifestLocation,
+            },
+         );
+      // The load again fails: the copy bound in place serves, and the
+      // placement answers.
+      const internals = versions as unknown as {
+         loadOffCache(...args: unknown[]): Promise<unknown>;
+      };
+      const original = internals.loadOffCache;
+      internals.loadOffCache = async () => {
+         throw new PackageAdmissionRefusedError("injected: memory pressure");
+      };
+      const first = hostManifest();
+      let kept: Package;
+      try {
+         kept = (await place(first)).loaded;
+      } finally {
+         internals.loadOffCache = original;
+      }
+      expect(kept).toBe(published);
+      expect(kept.getManifestLocation()).toBe(first);
+      expect(kept.getInputContract()).toBeDefined();
+      // Another manifest, and the load succeeds: a live copy serves.
+      const second = path.join(root, "bind-manifest-2.json");
+      fs.writeFileSync(
+         second,
+         JSON.stringify({ builtAt: new Date().toISOString(), entries: {} }),
+      );
+      const placed = (await place(second)).loaded;
+      expect(placed).not.toBe(published);
+      expect(versions.cache.peek(PKG, "1.0.0")).toBe(placed);
+      expect(placed.getInputContract()).toBeUndefined();
+      expect(
+         placed
+            .getInputFindings()
+            .find((f) => f.code === "load-contract-absent")?.detail,
+      ).toEqual({ reason: "capture_set_aside" });
+   });
+
+   it("loads nothing again for a bind that clears the manifest", async () => {
+      const env = await newEnvironment();
+      const published = await publish(env, csvSource("1.0.0"));
+      const bound = await env
+         .getVersionService()!
+         .setManifest(PKG, "1.0.0", null);
+      expect(bound).toBe(published);
+      expect(bound.getInputContract()).toBeDefined();
+   });
+});

@@ -156,7 +156,7 @@ export class VersionRepository {
                // seq: the package's highest plus one (docs/publisher-v1.md,
                // Publish), in this transaction, under the package's lock.
                `INSERT INTO versions (version_id, environment_id, package_name, dir_name, content_hash, source_location, manifest_path, host_owned, owner, archive_status, archived_at, promoted_at, demoted_at, description, git_commit_sha, git_ref, created_at, updated_at, seq, origin, parent_version, pinned)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'unarchive', NULL, ?, NULL, ?, NULL, NULL, ?, ?,
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'unarchive', NULL, ?, NULL, ?, NULL, ?, ?, ?,
                         (SELECT coalesce(max(seq), 0) + 1 FROM versions WHERE environment_id = ? AND package_name = ?),
                         'publish', NULL, false)
                 RETURNING *`,
@@ -174,6 +174,7 @@ export class VersionRepository {
                   version.hostOwned === true ? "host:legacy" : "standalone",
                   promoted ? now : null,
                   version.description,
+                  version.gitRef ?? null,
                   now,
                   now,
                   environmentId,
@@ -493,7 +494,6 @@ export class VersionRepository {
          if (!pkg) return [];
          const byPackage = "WHERE environment_id = ? AND package_name = ?";
          const key = [pkg.environment_id, pkg.name];
-         await tx.run(`DELETE FROM incremental_ledger ${byPackage}`, key);
          // Its versions' input contracts (migration 0022) go in the same commit.
          await tx.run(`DELETE FROM version_contracts ${byPackage}`, key);
          await tx.run(
@@ -698,10 +698,6 @@ async function deletePackageRows(
 ): Promise<void> {
    const byPackage = "WHERE environment_id = ? AND package_name = ?";
    await tx.run(`DELETE FROM version_contracts ${byPackage}`, [
-      environmentId,
-      packageName,
-   ]);
-   await tx.run(`DELETE FROM incremental_ledger ${byPackage}`, [
       environmentId,
       packageName,
    ]);

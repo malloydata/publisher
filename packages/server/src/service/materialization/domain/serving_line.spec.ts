@@ -2,14 +2,14 @@
 // SPDX-License-Identifier: MIT
 
 import { describe, expect, it } from "bun:test";
-import type { Materialization } from "../../storage/DatabaseInterface";
+import type { Materialization } from "../../../storage/DatabaseInterface";
 import {
    newestIncrementalEntries,
    newestServingEntries,
    ownedVersionOf,
-   runStoreBindingResolverFor,
    SUPERSEDED_TABLES_KEY,
-} from "./materialization_scope";
+} from "./serving_line";
+import { runStoreBindingResolverFor } from "../run/run_history";
 
 function run(
    id: string,

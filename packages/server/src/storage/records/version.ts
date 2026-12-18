@@ -57,6 +57,12 @@ export interface Version {
    /** The description from the version's own publisher.json. */
    description: string | null;
    gitCommitSha: string | null;
+   /**
+    * The branch or tag a GitHub `/tree/<ref>` location was cloned at: the
+    * ref it names, or the default branch the clone fell back to when that
+    * ref is no branch or tag (#2225). Null for any other location, and for
+    * a version published before 0.27.0.
+    */
    gitRef: string | null;
    createdAt: Date;
    updatedAt: Date;
@@ -89,5 +95,8 @@ export type NewVersion = Pick<
    | "manifestPath"
    | "description"
 > &
-   /** Whether the publish bound a host manifest; false when absent. */
-   Partial<Pick<Version, "hostOwned">>;
+   /**
+    * Whether the publish bound a host manifest, false when absent; and the
+    * ref a GitHub clone came from, null when absent.
+    */
+   Partial<Pick<Version, "hostOwned" | "gitRef">>;

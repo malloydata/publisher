@@ -869,7 +869,7 @@ function listTs(dir: string): string[] {
  * pass it; this pin makes that a deliberate, reviewed change. Lower a count
  * when an entry goes; never raise it.
  */
-const ALLOWLIST_SIZE = { materialization: 46, serverDomain: 19 };
+const ALLOWLIST_SIZE = { materialization: 45, serverDomain: 7 };
 
 describe("import-direction allowlist", () => {
    it("only shrinks", () => {
