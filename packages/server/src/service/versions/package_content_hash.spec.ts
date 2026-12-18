@@ -133,40 +133,54 @@ describe("hashPackageTreeWithFiles", () => {
       return dir;
    }
 
-   it("refuses every link and special file by path, opening none, and never throws", async () => {
+   it("refuses every link by path, opening none, and never throws", async () => {
       const dir = root();
       const outside = root();
       fs.writeFileSync(path.join(outside, "x.csv"), "x\n");
       fs.mkdirSync(path.join(dir, "data"));
       fs.writeFileSync(path.join(dir, "data", "o.csv"), "id\n1\n");
       fs.writeFileSync(path.join(dir, "m.malloy"), "source: s is x");
-      // In the package, out of it, dangling, and a socket.
+      // In the package, out of it, and dangling.
       fs.symlinkSync("o.csv", path.join(dir, "data", "in.csv"));
       fs.symlinkSync(
          path.join(outside, "x.csv"),
          path.join(dir, "data", "out.csv"),
       );
       fs.symlinkSync("missing.csv", path.join(dir, "data", "gone.csv"));
-      const server = net.createServer();
-      await new Promise<void>((resolve) =>
-         server.listen(path.join(dir, "data", "s.sock"), resolve),
-      );
-      try {
-         const { contentHash, files } = await hashPackageTreeWithFiles(dir);
-         // The content hash is the one a publish has always taken.
-         expect(contentHash).toBe(await hashPackageTree(dir));
-         expect([...files.files.keys()]).toEqual(["data/o.csv", "m.malloy"]);
-         expect([...files.refused]).toEqual([
-            ["data/gone.csv", "is a link"],
-            ["data/in.csv", "is a link"],
-            ["data/out.csv", "is a link"],
-            ["data/s.sock", "is not a regular file"],
-         ]);
-         expect(files.overCaps).toBeUndefined();
-      } finally {
-         await new Promise<void>((resolve) => server.close(() => resolve()));
-      }
+      const { contentHash, files } = await hashPackageTreeWithFiles(dir);
+      // The content hash is the one a publish has always taken.
+      expect(contentHash).toBe(await hashPackageTree(dir));
+      expect([...files.files.keys()]).toEqual(["data/o.csv", "m.malloy"]);
+      expect([...files.refused]).toEqual([
+         ["data/gone.csv", "is a link"],
+         ["data/in.csv", "is a link"],
+         ["data/out.csv", "is a link"],
+      ]);
+      expect(files.overCaps).toBeUndefined();
    });
+
+   // Windows has no UNIX socket file a directory walk reaches.
+   it.skipIf(process.platform === "win32")(
+      "refuses a UNIX socket as not a regular file, opening none",
+      async () => {
+         const dir = root();
+         fs.writeFileSync(path.join(dir, "m.malloy"), "source: s is x");
+         const server = net.createServer();
+         await new Promise<void>((resolve) =>
+            server.listen(path.join(dir, "s.sock"), resolve),
+         );
+         try {
+            const { contentHash, files } = await hashPackageTreeWithFiles(dir);
+            expect(contentHash).toBe(await hashPackageTree(dir));
+            expect([...files.files.keys()]).toEqual(["m.malloy"]);
+            expect([...files.refused]).toEqual([
+               ["s.sock", "is not a regular file"],
+            ]);
+         } finally {
+            await new Promise<void>((resolve) => server.close(() => resolve()));
+         }
+      },
+   );
 
    // Computed with the content hash as it was before the manifest shared
    // its read.
