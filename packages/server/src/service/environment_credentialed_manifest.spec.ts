@@ -123,14 +123,8 @@ describe("a version bound from a credentialed read", () => {
    it("keeps what it kept when a refused bind's restore binds the same bytes again", async () => {
       await credentialedBind();
       expect(internals().lastBoundManifests.size).toBe(1);
-      const bound = (
-         env as unknown as {
-            boundManifests: WeakMap<
-               Package,
-               { uri: string; manifest: unknown }
-            >;
-         }
-      ).boundManifests.get(pkg)!;
+      // The copy's own record of what it bound (SD-P3's copy facts).
+      const bound = pkg.bindingFacts.boundManifest!;
       // What restoreBinding passes after a refused bind of another location:
       // the stored copy of the manifest, not the object a credentialed read made.
       await internals().bindManifest(
@@ -459,6 +453,7 @@ describe("a version bound from a credentialed read", () => {
             {
                getPackageName: () => name,
                getVersionId: () => versionId ?? undefined,
+               bindingFacts: { settled: false, storeUnread: false },
             },
             {
                uri: `https://h.test/${name}.json`,
