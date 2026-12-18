@@ -370,6 +370,10 @@ describe("MaterializationService", () => {
 
          expect(result.status).toBe("FAILED");
          expect(result.error).toBe("Interrupted: the server shut down");
+         expect(result.metadata).toMatchObject({
+            errorCode: "RUN_INTERRUPTED",
+            errorRetryable: true,
+         });
          expect(runBuild.called).toBe(false);
       });
 
@@ -1890,6 +1894,8 @@ describe("runInBackground (terminal recording)", () => {
          ).toMatchObject({
             status: "FAILED",
             error: "Interrupted: the server shut down",
+            // Interrupted, not cancelled: a host may build it again.
+            metadata: { errorCode: "RUN_INTERRUPTED", errorRetryable: true },
          });
       });
 

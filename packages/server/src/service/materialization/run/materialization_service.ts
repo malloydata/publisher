@@ -1535,7 +1535,7 @@ export class MaterializationService {
             return this.lifecycle.transition(
                created.id,
                "FAILED",
-               this.lifecycle.interruptedSettle(),
+               this.lifecycle.interruptedSettle(created.metadata),
             );
          }
          return this.lifecycle.transition(created.id, "CANCELLED", {

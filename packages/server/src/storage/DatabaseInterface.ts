@@ -531,6 +531,21 @@ export const SHUTDOWN_INTERRUPTED_RUN_ERROR =
    "Interrupted: the server shut down";
 
 /**
+ * The code an interrupted run records in its metadata (`errorCode`), beside
+ * `errorRetryable: true`: a run settled by a sweep or by its own process's
+ * shutdown ({@link isSweptRun}), whose failure says nothing of its inputs,
+ * so building it again can succeed. Not CANCELLED, which says someone asked
+ * for it to stop.
+ */
+export const RUN_INTERRUPTED_CODE = "RUN_INTERRUPTED";
+
+/** What an interrupted run's metadata gains as it is settled. */
+export const INTERRUPTED_RUN_METADATA = {
+   errorCode: RUN_INTERRUPTED_CODE,
+   errorRetryable: true,
+} as const;
+
+/**
  * Whether `m` was settled because its process went away mid-run: the open
  * sweep (its process died), the lease sweep (it stopped renewing its lease),
  * or its own process's shutdown (aborted, and unwound before the store

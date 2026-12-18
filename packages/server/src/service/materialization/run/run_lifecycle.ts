@@ -25,6 +25,7 @@ import { redactSecrets } from "../../../redaction";
 import {
    Materialization,
    MaterializationUpdate,
+   INTERRUPTED_RUN_METADATA,
    SHUTDOWN_INTERRUPTED_RUN_ERROR,
 } from "../../../storage/DatabaseInterface";
 import type { RunStore } from "../host";
@@ -396,11 +397,17 @@ export class RunLifecycle {
       return this.shuttingDown;
    }
 
-   /** What a run the shutdown interrupted records as it settles. */
-   interruptedSettle(): Omit<MaterializationUpdate, "status"> {
+   /**
+    * What a run the shutdown interrupted records as it settles, over its
+    * record's `metadata`: the interrupted code and `errorRetryable: true`.
+    */
+   interruptedSettle(
+      metadata: Record<string, unknown> | null | undefined,
+   ): Omit<MaterializationUpdate, "status"> {
       return {
          completedAt: new Date(),
          error: SHUTDOWN_INTERRUPTED_RUN_ERROR,
+         metadata: { ...(metadata ?? {}), ...INTERRUPTED_RUN_METADATA },
       };
    }
 
@@ -554,7 +561,8 @@ export class RunLifecycle {
                   // decides on retries. A run that built nothing also records each
                   // source's own answer, in its manifest's `failures`; any other
                   // failed run commits no manifest. Omitted when unclassified, and
-                  // for a cancel, which was asked for.
+                  // for a cancel, which was asked for. An interrupted run's is
+                  // `true`, with its code, below.
                   const retryable = aborted
                      ? undefined
                      : classifyRunFailure(err);
@@ -566,6 +574,9 @@ export class RunLifecycle {
                      ...(retryable !== undefined
                         ? { errorRetryable: retryable }
                         : {}),
+                     // Interrupted, its inputs say nothing of why: a
+                     // retry can succeed.
+                     ...(interrupted ? INTERRUPTED_RUN_METADATA : {}),
                      // A cancel that raced a genuine failure records "Cancelled" as
                      // the run's error, and the logs carry only its code: the real
                      // message is kept here, on the record.
