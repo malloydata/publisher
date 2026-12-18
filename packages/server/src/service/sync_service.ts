@@ -107,7 +107,6 @@ const NAMING_KEYS: ReadonlySet<string> = new Set([
    "header",
    "headername",
    "param",
-   "field",
 ]);
 const VALUE_KEYS: ReadonlySet<string> = new Set([
    "value",
@@ -122,10 +121,13 @@ function slotsNamedByCredential(
    parentKey: string,
 ): readonly (string | number)[] {
    if (Array.isArray(value)) {
-      // A bare two-item list is usually two names (`["password_hash", "email"]`); a list item, a hyphenated header name or a `header` key's value is a pair.
+      // A bare two-item list is usually two names (`["password_hash", "email"]`); a list item, a hyphenated header name or a header key holding a credential's exact name is a pair.
       return value.length === 2 &&
          typeof value[0] === "string" &&
-         (inList || value[0].includes("-") || parentKey.endsWith("header")) &&
+         (inList ||
+            value[0].includes("-") ||
+            (/headers?$/.test(parentKey) &&
+               isSecretFieldName(normalizeSettingKey(value[0])))) &&
          holdsCredentialKey(value[0])
          ? [1]
          : [];
@@ -184,8 +186,9 @@ function findInSettings(
    return undefined;
 }
 
-/** `user:password@host`, which `new URL` reads as scheme `user:`, so its userinfo goes unseen; `mailto:` and an image digest (`postgres:16@sha256:…`) are not one. */
-const SCHEMELESS_USERINFO = /^(?!mailto:)[^\s/@:]{2,}:[^\s@]+@(?!sha\d+:)\S/i;
+/** `user:password@host`, which `new URL` reads as scheme `user:`, so its userinfo goes unseen; `mailto:`, a drive-letter path and an image digest (`postgres:16@sha256:…`) are not one. */
+const SCHEMELESS_USERINFO =
+   /^(?!mailto:|[a-z]:[\\/])[^\s/@:]+:[^\s@]+@(?!sha\d+:)\S/i;
 
 /** A scheme and `://`, which the URL parse reads whole. */
 const URL_SCHEME = /^[a-z][a-z0-9+.-]*:\/\//i;
@@ -218,9 +221,6 @@ function isUrlWithCredential(value: string): boolean {
 const HARMLESS_KEYS: ReadonlySet<string> = new Set([
    // A flag, in the name of which "pass" is "bypass".
    "bypasscache",
-   // An OAuth endpoint, whose query or userinfo the URL check still refuses.
-   "tokenurl",
-   "accesstokenurl",
    // The scheme of a token, `bearer`, not the token.
    "tokentype",
    // A count of tokens, as a string.
@@ -249,6 +249,16 @@ const HARMLESS_KEYS: ReadonlySet<string> = new Set([
    "privatekeyformat",
 ]);
 
+/** Keys that name a token but hold an OAuth endpoint: harmless only as an http(s) URL, whose query or userinfo the URL check still refuses. */
+const ENDPOINT_KEYS: ReadonlySet<string> = new Set([
+   "tokenurl",
+   "accesstokenurl",
+]);
+
+const isHarmlessString = (key: string, value: string) =>
+   HARMLESS_KEYS.has(key) ||
+   (ENDPOINT_KEYS.has(key) && /^https?:\/\//i.test(value.trim()));
+
 /** Whether a settings key contains a secret's name and is not listed as harmless. */
 const holdsCredentialKey = (key: string | undefined) =>
    key !== undefined &&
@@ -264,7 +274,9 @@ const namesCredential = (
    (key !== undefined && isSecretFieldName(normalizeSettingKey(key))) ||
    (typeof inner === "string" &&
       (below || (key !== undefined && containsSecretName(key))) &&
-      !(key !== undefined && HARMLESS_KEYS.has(normalizeSettingKey(key))));
+      !(
+         key !== undefined && isHarmlessString(normalizeSettingKey(key), inner)
+      ));
 const isCredentialUrl = (_key: string | undefined, inner: unknown) =>
    typeof inner === "string" && isUrlWithCredential(inner);
 // An Authorization value (`Basic dXNlcjpwdw==`), which redaction masks only after the header's name.

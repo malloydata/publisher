@@ -7060,10 +7060,11 @@ components:
             a write whose `settings` holds one is refused with a 400 naming the key. That is a value
             under a key that names a secret, or a string, of any length, under a key that contains one or
             anywhere below one (`stripe_api_key`, `db_password`) other than a few harmless compounds (`token_type`, `max_tokens`, `bypass_cache`, `bypass_ssl`, `cookie_name`, `credential_type`, and a few others); a string a redaction pass would mask (a token, a
-            `password=…`, an `Authorization` value: any `Bearer …`, or a token-shaped `Basic …`, `Digest …` or `Token …`); a `value` beside a `name`, `key` or `header`
-            that contains a secret's name, in any case (`{name: "X-Api-Key", value: …}`, or a pair `["X-Api-Key", …]` that is a list item or has a hyphenated name); and a URL with a query string,
-            userinfo or fragment, `user:password@host` included.
-            A number or a flag under such a key (`bypass_cache: true`) is allowed, and so is a dlt `columns` hint keyed by a column name such as `password_hash`.
+            `password=…`, an `Authorization` value: any `Bearer …`, or a token-shaped `Basic …`, `Digest …` or `Token …`); a `value`, `header_value` or `val` beside a `name`, `key`, `header`,
+            `header_name` or `param` that contains a secret's name, in any case (`{name: "X-Api-Key", value: …}`); the second of a pair `["X-Api-Key", …]` that is a list item, has a hyphenated name, or
+            holds a credential's exact name (`Authorization`) under a key ending in `header` or `headers`; and a URL with a query string, userinfo or fragment, `user:password@host` included.
+            A number or a flag under such a key (`bypass_cache: true`) is allowed, as is an http(s) URL under `token_url` or `access_token_url`, and an object hint in a dlt `columns` map
+            keyed by a column name that contains a secret's name (`password_hash: {data_type: "text"}`); a column named as a secret (`password`), or a string directly under a column name, is still refused.
         secrets:
           type: ["object", "null"]
           writeOnly: true

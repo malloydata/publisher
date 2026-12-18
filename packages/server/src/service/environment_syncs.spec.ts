@@ -582,9 +582,14 @@ describe("syncs on an environment push", () => {
             "pair holding a list",
          );
          await refused(
-            { header: ["X-Api-Key", `${SECRET}-m`] },
-            "header[1]",
+            { auth: ["X-Api-Key", `${SECRET}-m`] },
+            "auth[1]",
             "hyphenated pair outside a list",
+         );
+         await refused(
+            { headers: ["Authorization", `${SECRET}-s`] },
+            "headers[1]",
+            "a credential's exact name under a headers key",
          );
          await refused(
             { auth_header: ["Authorization", `${SECRET}-n`] },
@@ -607,9 +612,9 @@ describe("syncs on an environment push", () => {
             "name and val",
          );
          await refused(
-            { x: { Field: "api_key", VALUE: `${SECRET}-r` } },
+            { x: { KEY: "api_key", VALUE: `${SECRET}-r` } },
             "x.VALUE",
-            "field and value in capitals",
+            "key and value in capitals",
          );
          await refused(
             { header_value: `Basic ${SECRET}` },
@@ -648,6 +653,8 @@ describe("syncs on an environment push", () => {
                ...twilio(),
                settings: {
                   exclude_columns: ["password_hash", "email"],
+                  csv_header: ["password_hash", "email"],
+                  filters: [{ field: "token_count", op: "gt", value: "5" }],
                   drop: ["password", "email"],
                   columns: {
                      password_hash: { data_type: "text" },
@@ -790,6 +797,24 @@ describe("syncs on an environment push", () => {
             "host",
             "surrounding whitespace",
          );
+         await refused(
+            { host: `a:${SECRET}@db.example.com` },
+            "host",
+            "a one-letter user",
+         );
+      });
+
+      it("refuses a token under an OAuth endpoint's key, which is harmless only as an http(s) URL", async () => {
+         await refused(
+            { access_token_url: `${SECRET}abc` },
+            "access_token_url",
+            "not a URL",
+         );
+         await refused(
+            { token_url: { v: `${SECRET}def` } },
+            "token_url.v",
+            "below the key",
+         );
       });
 
       it("refuses a column hint that is itself a credential's name", async () => {
@@ -824,6 +849,7 @@ describe("syncs on an environment push", () => {
                   contact: "mailto:ops@example.com",
                   image: "postgres:16@sha256:abcdef0123",
                   path: "C:/exports/orders@2024-01.csv",
+                  backslash_path: "C:\\exports\\orders@2024-01.csv",
                },
             },
          ]);

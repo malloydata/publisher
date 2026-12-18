@@ -425,10 +425,13 @@ lifted as `generation` was, with v0's `extract.snapshot` kept as an extract's al
   string at 128 KiB, `DLT_SECRET_<n>=` included;
 - secrets over 1 MiB in all for one sync, counted on the merged record;
 - any `settings` value that is a URL with a query string, userinfo or fragment, a string a redaction pass would mask (any `Bearer …` value and a token-shaped `Basic …`, `Digest …` or `Token …` included),
-  a `value` beside a `name`, `key` or `header` that contains a secret's name, in any case (or the second of such a pair, in a list or with a hyphenated name), a string of any length under a key that contains a secret's name or anywhere below one (`stripe_api_key`, `dbpassword`, `api_tokens: ["…"]`), or a value under a
+  a `value`, `header_value` or `val` beside a `name`, `key`, `header`, `header_name` or `param` that contains a secret's name, in any case (or the second of such a pair: a list
+  item, a hyphenated name, or a credential's exact name under a `header`/`headers` key), a string of any length under a key that contains a secret's name or anywhere below one (`stripe_api_key`, `dbpassword`, `api_tokens: ["…"]`), or a value under a
   key that is one, since `settings` is returned on a read and `secrets` is not. A number or a flag under a containing key
   (`bypass_cache: true`) is allowed, and so is a string under a key on the short list of harmless compounds
-  (`token_type`, `max_tokens`, `bypass_cache`, `bypass_ssl` and the like; `HARMLESS_KEYS` in `sync_service.ts`) or is a dlt `columns` hint keyed by a column name (`password_hash`). A URL that needs a token goes in `secrets`.
+  (`token_type`, `max_tokens`, `bypass_cache`, `bypass_ssl` and the like; `HARMLESS_KEYS` in `sync_service.ts`), an http(s) URL under
+  `token_url` or `access_token_url`, and an object hint in a dlt `columns` map keyed by a column name (`password_hash`), though not one named as a secret
+  (`password`). A URL that needs a token goes in `secrets`.
 
 `secrets: {}` keeps the stored secrets and `secrets: null` clears them, as connections' rule says.
 
