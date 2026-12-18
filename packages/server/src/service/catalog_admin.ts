@@ -311,6 +311,12 @@ const TABLE_LOCK_KEY = "hashtextextended($1, 0)";
 const foldedTableName = (schema: string, table: string) =>
    `${schema.toLowerCase()}.${table.toLowerCase()}`;
 
+/** A catalog's create lock name, which no table's or schema's lock name can spell. */
+const catalogCreateLockName = (catalog: string) => `create:${catalog}`;
+
+/** How long a create waits for a running create of the same catalog. */
+const CREATE_WAIT_MILLIS = 30_000;
+
 /** How long the fence waits for each backend it ends. */
 const FENCE_WAIT_MILLIS = 3_000;
 
@@ -685,47 +691,84 @@ export class CatalogAdmin {
       }
       const schemaNames = schemas.map((s) => schemaName(s, "schemas[]"));
 
-      const owner = await this.withCatalogDatabase(async (pg) => {
-         if (await this.catalogExists(pg, name)) {
-            throw new CatalogAdminError(
-               409,
-               "CATALOG_EXISTS",
-               `A DuckLake catalog named '${name}' already exists.`,
-            );
-         }
-         return this.schemaOwner(pg, name);
-      });
-      const { session, dispose, workDir } = createIsolatedBuildSession(
-         `admin_create_${name}`,
-      );
-      try {
-         await applySessionResourceLimits(session, { tempDirectory: workDir });
-         await attachDuckLakeForCreate(
-            session,
-            name,
-            this.ducklake(name, owner, dataPath),
-            { encrypted, dataInliningRowLimit: limit },
+      const exists = () =>
+         new CatalogAdminError(
+            409,
+            "CATALOG_EXISTS",
+            `A DuckLake catalog named '${name}' already exists.`,
          );
-         await setOptions(session, name, { limit, grace });
-         for (const schema of schemaNames) {
-            await session.runSQL(
-               `CREATE SCHEMA IF NOT EXISTS ${q(name)}.${q(schema)}`,
+      // DuckLake's attach opens a catalog that exists as readily as it creates
+      // one, so a create that lost the race to another would be handed the
+      // winner's catalog as its own. Creates of one name therefore run one at a
+      // time, each checking for the catalog under the lock.
+      await this.withCatalogCreateLock(name, async (assertHeld) => {
+         const owner = await this.withCatalogDatabase(async (pg) => {
+            if (await this.catalogExists(pg, name)) throw exists();
+            return this.schemaOwner(pg, name);
+         });
+         const { session, dispose, workDir } = createIsolatedBuildSession(
+            `admin_create_${name}`,
+         );
+         let attached = false;
+         try {
+            await applySessionResourceLimits(session, {
+               tempDirectory: workDir,
+            });
+            await assertHeld();
+            await attachDuckLakeForCreate(
+               session,
+               name,
+               this.ducklake(name, owner, dataPath),
+               {
+                  encrypted,
+                  dataInliningRowLimit: limit,
+                  // Set by the ATTACH statement itself: a failure in the setup
+                  // after it (the storage secret) is this create's own, on the
+                  // catalog it just made, and is surfaced as it is.
+                  onAttached: () => {
+                     attached = true;
+                  },
+               },
             );
-         }
-      } catch (error) {
-         // Another create of this catalog, begun after the check above, made it
-         // first.
-         if (isDuckLakeInitRace(error)) {
-            throw new CatalogAdminError(
-               409,
-               "CATALOG_EXISTS",
-               `A DuckLake catalog named '${name}' already exists.`,
+            // Whatever made a catalog in the window the lock cannot close (a
+            // creator outside this API, between the check and the attach) is
+            // refused before anything is written into it, when it says so.
+            const recorded = await this.withCatalogDatabase((pg) =>
+               this.metadata(pg, name),
             );
+            if ((recorded.encrypted === "true") !== encrypted) throw exists();
+            await setOptions(session, name, { limit, grace });
+            for (const schema of schemaNames) {
+               await session.runSQL(
+                  `CREATE SCHEMA IF NOT EXISTS ${q(name)}.${q(schema)}`,
+               );
+            }
+         } catch (error) {
+            // An attach that failed because a catalog appeared after the check:
+            // DuckLake's own create race, or a catalog made with settings this
+            // attach cannot open it with.
+            if (
+               !attached &&
+               !(error instanceof CatalogAdminError) &&
+               (isDuckLakeInitRace(error) ||
+                  (await this.withCatalogDatabase((pg) =>
+                     this.catalogExists(pg, name),
+                  ).catch(() => false)))
+            ) {
+               logger.info(
+                  "A catalog create met a catalog made after its check",
+                  {
+                     catalog: name,
+                     error: redactSecrets(errMessage(error), "operator"),
+                  },
+               );
+               throw exists();
+            }
+            throw this.redacted(error);
+         } finally {
+            await dispose();
          }
-         throw this.redacted(error);
-      } finally {
-         await dispose();
-      }
+      });
       logger.info("Created a DuckLake catalog", { catalog: name, encrypted });
       return this.getCatalog(name);
    }
@@ -1261,6 +1304,85 @@ export class CatalogAdmin {
          };
       } catch (error) {
          throw this.redacted(error);
+      }
+   }
+
+   /**
+    * Runs `fn` holding catalog `name`'s create lock, in the catalog database so
+    * every replica contends for the same one, on a connection of its own. A
+    * create of the same name waits for it, up to {@link CREATE_WAIT_MILLIS},
+    * and then finds the catalog; one still running past that is refused 409
+    * `CATALOG_EXISTS`.
+    */
+   private async withCatalogCreateLock<T>(
+      name: string,
+      fn: (assertHeld: () => Promise<void>) => Promise<T>,
+   ): Promise<T> {
+      const wait = CREATE_WAIT_MILLIS;
+      let lost = false;
+      let client: Client;
+      try {
+         client = await connectPgClient(
+            "The catalog database",
+            this.config.catalogDatabase,
+            () => {
+               lost = true;
+            },
+            this.config.lockQueryTimeoutMillis,
+         );
+      } catch (error) {
+         throw this.redacted(error);
+      }
+      // A session lock dies with its connection, so losing that connection
+      // lets another create in: this one stops, and a retry finds whichever
+      // catalog the other made.
+      const gone = () =>
+         new Error(
+            `The lock on creating catalog '${name}' was lost; retry the create.`,
+         );
+      try {
+         try {
+            // On this connection only: lock_timeout bounds the wait, and a
+            // role's own statement_timeout cannot cut it short.
+            await client.query(
+               `SET lock_timeout = ${wait}; SET statement_timeout = 0`,
+            );
+            await client.query({
+               text: `SELECT pg_advisory_lock(${TABLE_LOCK_KEY})`,
+               values: [catalogCreateLockName(name)],
+               query_timeout: wait + ARRIVAL_READ_MARGIN_MILLIS,
+            } as QueryConfig);
+         } catch (error) {
+            const code = (error as { code?: string }).code;
+            if (code === "55P03" || code === "57014") {
+               throw new CatalogAdminError(
+                  409,
+                  "CATALOG_EXISTS",
+                  `Another create of DuckLake catalog '${name}' is still running.`,
+               );
+            }
+            lost = true;
+            logger.warn("Could not take a catalog's create lock", {
+               catalog: name,
+               code: errorCodeOf(error),
+            });
+            throw gone();
+         }
+         return await fn(async () => {
+            if (lost) throw gone();
+            try {
+               await client.query("SELECT 1");
+            } catch {
+               lost = true;
+               throw gone();
+            }
+            if (lost) throw gone();
+         });
+      } finally {
+         // Ending the session frees its lock. end() on a connection that
+         // stopped answering never settles: its socket is destroyed instead.
+         if (lost) destroyConnection(client);
+         else await client.end().catch(() => destroyConnection(client));
       }
    }
 

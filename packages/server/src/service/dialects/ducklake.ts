@@ -751,6 +751,7 @@ async function attachDuckLakeWithMode(
          attachCommand,
          creating ? 1 : DUCKLAKE_INIT_RACE_ATTEMPTS,
       );
+      options.onAttached?.();
       // A cap that cannot be set leaves DuckDB's own pool, as before it was
       // capped: logged, never a failed attach.
       await capPostgresAttachPool(
