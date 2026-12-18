@@ -38,7 +38,20 @@ import { Package as PackageClass } from "../package";
 import { VersionController } from "../../controller/version.controller";
 import { MISSING_CONFIRM_DELAY_MS } from "../../package_load/check_reads";
 import type { Package } from "../package";
+import { unrecordedAudit } from "../access_record";
 import type { VersionContract } from "./contract";
+import {
+   peekVersionSlot,
+   versionSlotField,
+   versionSlotOf,
+} from "../../test_helpers/version_slot_state";
+import { LEGACY_HOST } from "../versions/version_owner";
+
+/** `<package>@<version>`, as the environment's per-version maps keyed it. */
+function splitKey(key: string): [string, string] {
+   const at = key.lastIndexOf("@");
+   return [key.slice(0, at), key.slice(at + 1)];
+}
 
 const ENV_ID = "env-1";
 const PKG = "sales";
@@ -714,9 +727,12 @@ describe("a version's input contract, behind a host", () => {
       const row = (await repo.getVersion(ENV_ID, PKG, "1.0.0"))!;
       const one = path.join(envPath, "contract-1.json");
       fs.writeFileSync(one, JSON.stringify(first.inputsAnswer().contract));
-      const lastVerdicts = (
-         env as unknown as { lastVerdicts: Map<string, unknown> }
-      ).lastVerdicts;
+      const lastVerdicts = versionSlotField<unknown>(env, {
+         get: (slot) => slot.inputs.lastVerdicts,
+         set: (slot, value) => {
+            slot.inputs.lastVerdicts = value as never;
+         },
+      });
       const key = JSON.stringify([PKG, "1.0.0"]);
       const accepted = { contentHash: row.contentHash, verdicts: new Map() };
       lastVerdicts.set(key, accepted);
@@ -2058,9 +2074,10 @@ describe("what a version's binding check reports", () => {
          refusedRecheckBaseMs: 50,
          refusedRecheckMaxMs: 50,
       });
-      const timers = (
-         env as unknown as { refusedRechecks: Map<string, unknown> }
-      ).refusedRechecks;
+      const timers = versionSlotField<unknown>(env, {
+         get: (slot) => slot.inputs.refusedRecheck,
+         set: () => {},
+      });
       const key = JSON.stringify([PKG, "1.0.0"]);
       // One transient read error at load.
       const get = spyOn(store, "getVersionContract").mockImplementationOnce(
@@ -2080,7 +2097,7 @@ describe("what a version's binding check reports", () => {
       );
       expect(timers.has(key)).toBe(true);
       // The store reads again: the timer's re-check checks the version
-      // against its stored contract and refuses the drift, then stops.
+      // against its stored contract and refuses the drift.
       const deadline = Date.now() + 30_000;
       let served = unchecked;
       while (served === unchecked && Date.now() < deadline) {
@@ -2092,7 +2109,13 @@ describe("what a version's binding check reports", () => {
       expect(served.getInputFindings().map((f) => f.code)).toContain(
          "load-type-field-missing",
       );
-      expect(timers.has(key)).toBe(false);
+      // The store read, the timer now follows the column's refusal, so the
+      // version heals once the column is back.
+      expect(
+         (
+            timers.get(key) as { copy: WeakRef<Package> } | undefined
+         )?.copy.deref(),
+      ).toBe(served);
    }, 60_000);
 
    it("refuses a table still missing on a second read, a few seconds after the first", async () => {
@@ -2199,6 +2222,101 @@ describe("what a version's binding check reports", () => {
       expect(recheck.mock.calls.length).toBe(calls);
    }, 60_000);
 
+   /** Run `query` against `pkg`'s model, as a request would. */
+   function run(pkg: Package, query: string) {
+      return pkg.getModel("model.malloy")!.runQuery(unrecordedAudit(), {
+         query,
+         filterParams: {},
+         responseShape: "compact",
+      });
+   }
+
+   it("heals a dropped column's refusal on its own timer once the column is back, with no reload", async () => {
+      await publish(await newEnvironment(), csvSource("1.0.0"));
+      const data = path.join(envPath, PKG, "1.0.0", "data", "t.csv");
+      // A contract column is dropped while no copy is loaded.
+      fs.writeFileSync(data, "id,label\n1,a\n");
+      const env = await newEnvironment();
+      quickRefusedRechecks(env, 100);
+      const recheck = spyOn(env, "recheckVersion");
+      const refused = await version(env, "1.0.0");
+      expect(refused.refusedInputCount()).toBe(1);
+      expect(refused.getInputFindings().map((f) => f.code)).toContain(
+         "load-type-field-missing",
+      );
+      // The column comes back: the timer's re-check heals it, with no
+      // reload, route re-check or republish.
+      fs.writeFileSync(data, "id,label,extra\n1,a,x\n");
+      const served = () => env.getVersionService()!.cache.peek(PKG, "1.0.0");
+      expect(
+         await until(() => served()?.refusedInputCount() === 0, 30_000),
+      ).toBe(true);
+      expect(recheck.mock.calls.every((c) => c[2] === "timer")).toBe(true);
+      expect(served()!.inputsAnswer().inputs?.[0]).toMatchObject({
+         verdict: "bound",
+         reason: "healed",
+      });
+   }, 60_000);
+
+   it("refuses a retyped column after a query's type error, and heals it on its timer once the type is back", async () => {
+      await publish(await newEnvironment(), csvSource("1.0.0"));
+      const data = path.join(envPath, PKG, "1.0.0", "data", "t.csv");
+      const env = await newEnvironment();
+      quickRefusedRechecks(env, 100);
+      const loaded = await version(env, "1.0.0");
+      expect(loaded.refusedInputCount()).toBe(0);
+      // The warehouse retypes `id` (a number in the contract) to text under
+      // the loaded copy: the next query fails at the warehouse with a type
+      // error, not a missing column.
+      fs.writeFileSync(data, "id,label,extra\nx,a,x\n");
+      const failed = await run(loaded, "run: t -> { aggregate: s is id.sum() }")
+         .then(() => undefined)
+         .catch((e: unknown) => e);
+      expect(String(failed)).toMatch(/No function matches|sum\(VARCHAR\)/);
+      // That rejection re-checks the version, which refuses the retype.
+      const served = () => env.getVersionService()!.cache.peek(PKG, "1.0.0");
+      expect(
+         await until(() => served()?.refusedInputCount() === 1, 30_000),
+      ).toBe(true);
+      const findings = served()!.getInputFindings();
+      expect(findings.map((f) => f.code)).toContain("load-type-field-mismatch");
+      expect(
+         findings.find((f) => f.code === "load-type-field-mismatch")?.phase,
+      ).toBe("query");
+      // The type comes back: the timed re-check heals it, no reload.
+      fs.writeFileSync(data, "id,label,extra\n1,a,x\n");
+      expect(
+         await until(() => served()?.refusedInputCount() === 0, 30_000),
+      ).toBe(true);
+   }, 60_000);
+
+   it("starts at most one re-check a minute per version on queries' type errors", async () => {
+      await publish(await newEnvironment(), csvSource("1.0.0"));
+      const env = await newEnvironment();
+      const loaded = await version(env, "1.0.0");
+      // The re-check itself does nothing, so the copy queried stays the one
+      // served and only the rate limit holds the later queries back.
+      const recheck = spyOn(env, "recheckVersion").mockImplementation(
+         async () => loaded,
+      );
+      fs.writeFileSync(
+         path.join(envPath, PKG, "1.0.0", "data", "t.csv"),
+         "id,label,extra\nx,a,x\n",
+      );
+      for (let i = 0; i < 3; i++) {
+         await run(loaded, "run: t -> { aggregate: s is id.sum() }").catch(
+            () => undefined,
+         );
+      }
+      expect(recheck).toHaveBeenCalledTimes(1);
+      expect(recheck.mock.calls[0]?.slice(0, 3)).toEqual([
+         PKG,
+         "1.0.0",
+         "query",
+      ]);
+      recheck.mockRestore();
+   }, 60_000);
+
    it("loads nothing for a timed re-check whose copy left service while it waited", async () => {
       await publish(await newEnvironment(), csvSource("1.0.0"));
       const env = await newEnvironment();
@@ -2240,11 +2358,10 @@ describe("what a version's binding check reports", () => {
          const now = (await recheck.mock.results[0]?.value) as Package;
          expect(now).not.toBe(refused);
          expect(now.refusedInputCount()).toBe(1);
-         const timers = (
-            env as unknown as {
-               refusedRechecks: Map<string, { copy: WeakRef<Package> }>;
-            }
-         ).refusedRechecks;
+         const timers = versionSlotField<{ copy: WeakRef<Package> }>(env, {
+            get: (slot) => slot.inputs.refusedRecheck,
+            set: () => {},
+         });
          expect(
             await until(
                () =>
@@ -2308,6 +2425,12 @@ describe("what a version's binding check reports", () => {
       expect(refusedRecheckDelay(0, 1000, 8000, () => 0.5)).toBe(1000);
       expect(refusedRecheckDelay(2, 1000, 8000, () => 0.5)).toBe(4000);
       expect(refusedRecheckDelay(9, 1000, 8000, () => 1)).toBe(9600);
+      // The sweep's longest interval, spread its most, is still a delay a
+      // timer can wait (2^31 - 1 ms); past it a timer fires at once.
+      const longest = 1_700_000 * 1000;
+      expect(refusedRecheckDelay(0, longest, longest, () => 1)).toBeLessThan(
+         2 ** 31 - 1,
+      );
    });
 
    it("runs at most two timed re-checks at once in an environment", async () => {
@@ -2346,7 +2469,7 @@ describe("what a version's binding check reports", () => {
       await Promise.all(recheck.mock.results.map((r) => r.value));
    }, 60_000);
 
-   it("re-checks on its timer only a refusal a missing table made", () => {
+   it("re-checks on its timer only a refusal a missing table or a dropped or retyped column made", () => {
       const holding = (code: string) => ({
          getInputVerdicts: () =>
             new Map([
@@ -2364,10 +2487,12 @@ describe("what a version's binding check reports", () => {
             ]),
       });
       expect(holdsTableRefusal(holding("load-table-missing"))).toBe(true);
-      // A reload does not change a declared type's problem or a refused
-      // extract.
+      // A contract column dropped or retyped, which a later read can find
+      // back.
+      expect(holdsTableRefusal(holding("load-type-field-missing"))).toBe(true);
+      expect(holdsTableRefusal(holding("load-type-field-mismatch"))).toBe(true);
+      // A reload does not change an unreadable table or a refused extract.
       expect(holdsTableRefusal(holding("load-table-unreadable"))).toBe(false);
-      expect(holdsTableRefusal(holding("load-type-field-missing"))).toBe(false);
    });
 
    it("re-checks on its timer a plan whose upstream check the session broker cut short", () => {
@@ -2403,7 +2528,9 @@ describe("what a version's binding check reports", () => {
          refusedRecheckBaseMs: 20,
          refusedRecheckMaxMs: 20,
          closed: false,
-         planRefreshesClosed: false,
+         // The environment's plan-refresh queue, open (a real Environment
+         // makes it as it is constructed).
+         planRefreshes: { isClosed: () => false },
          isLoadedCopy: () => true,
          servesOlderModel: () => false,
       });
@@ -2465,9 +2592,10 @@ describe("what a version's binding check reports", () => {
       quickRefusedRechecks(env, 300);
       const recheck = spyOn(env, "recheckVersion");
       expect((await version(env, "1.0.0")).refusedInputCount()).toBe(1);
-      const scheduled = (
-         env as unknown as { refusedRechecks: Map<string, unknown> }
-      ).refusedRechecks;
+      const scheduled = versionSlotField<unknown>(env, {
+         get: (slot) => slot.inputs.refusedRecheck,
+         set: () => {},
+      });
       const key = JSON.stringify([PKG, "1.0.0"]);
       expect(scheduled.has(key)).toBe(true);
       env.getVersionService()!.cache.evict(PKG, "1.0.0");
@@ -2475,6 +2603,205 @@ describe("what a version's binding check reports", () => {
       expect(scheduled.has(key)).toBe(false);
       await new Promise((resolve) => setTimeout(resolve, 1_000));
       expect(recheck).not.toHaveBeenCalled();
+   }, 60_000);
+
+   /** `env` with the opt-in sweep's interval brought to `ms` (0 is off). */
+   function sweepEvery(env: Environment, ms: number): void {
+      Object.assign(env as unknown as Record<string, number>, {
+         recheckSweepMs: ms,
+      });
+   }
+
+   it("re-checks no healthy version on its timer while the sweep is off, the default", async () => {
+      await publish(await newEnvironment(), csvSource("1.0.0"));
+      const env = await newEnvironment();
+      quickRefusedRechecks(env, 50);
+      const recheck = spyOn(env, "recheckVersion");
+      expect((await version(env, "1.0.0")).refusedInputCount()).toBe(0);
+      const scheduled = versionSlotField<unknown>(env, {
+         get: (slot) => slot.inputs.refusedRecheck,
+         set: () => {},
+      });
+      expect(scheduled.has(JSON.stringify([PKG, "1.0.0"]))).toBe(false);
+      await new Promise((resolve) => setTimeout(resolve, 1_000));
+      expect(recheck).not.toHaveBeenCalled();
+   }, 60_000);
+
+   it("finds a retype no query hit when the sweep is on, and refuses it", async () => {
+      await publish(await newEnvironment(), csvSource("1.0.0"));
+      // The setting, as a server reads it at startup.
+      const env = await withSettings(
+         { env: { PUBLISHER_INPUTS_RECHECK_SWEEP_SECONDS: "1" } },
+         () => newEnvironment(),
+      );
+      expect(
+         (env as unknown as { recheckSweepMs: number }).recheckSweepMs,
+      ).toBe(1_000);
+      sweepEvery(env, 200);
+      const recheck = spyOn(env, "recheckVersion");
+      const loaded = await version(env, "1.0.0");
+      expect(loaded.refusedInputCount()).toBe(0);
+      // The warehouse retypes `id` under the loaded copy; no query runs.
+      fs.writeFileSync(
+         path.join(envPath, PKG, "1.0.0", "data", "t.csv"),
+         "id,label,extra\nx,a,x\n",
+      );
+      const served = () => env.getVersionService()!.cache.peek(PKG, "1.0.0");
+      expect(
+         await until(() => served()?.refusedInputCount() === 1, 30_000),
+      ).toBe(true);
+      expect(
+         served()!
+            .getInputFindings()
+            .map((f) => f.code),
+      ).toContain("load-type-field-mismatch");
+      expect(recheck.mock.calls.length).toBeGreaterThan(0);
+      expect(recheck.mock.calls.every((c) => c[2] === "sweep")).toBe(true);
+      // Refused, it moves to the refused-table timer's backoff.
+      const entry = peekVersionSlot(env, PKG, "1.0.0")?.inputs.refusedRecheck;
+      expect(entry?.sweep).toBe(false);
+   }, 60_000);
+
+   it("runs at most one sweep re-check at once, leaving the other to a refused version's", async () => {
+      for (const v of ["1.0.0", "2.0.0", "3.0.0", "4.0.0"]) {
+         await publish(await newEnvironment(), csvSource(v));
+      }
+      fs.rmSync(path.join(envPath, PKG, "4.0.0", "data", "t.csv"));
+      const env = await newEnvironment();
+      // Loaded with both timers far off, then all four due at once.
+      sweepEvery(env, 3_600_000);
+      quickRefusedRechecks(env, 3_600_000);
+      let sweeps = 0;
+      let mostSweeps = 0;
+      let refusedStartedBeside = false;
+      const recheck = spyOn(env, "recheckVersion").mockImplementation(
+         async (_p, _v, trigger) => {
+            if (trigger === "sweep") {
+               mostSweeps = Math.max(mostSweeps, ++sweeps);
+               await new Promise((resolve) => setTimeout(resolve, 3_000));
+               sweeps--;
+            } else {
+               refusedStartedBeside ||= sweeps > 0;
+               await new Promise((resolve) => setTimeout(resolve, 100));
+            }
+            return undefined as never;
+         },
+      );
+      const loaded = await Promise.all(
+         ["1.0.0", "2.0.0", "3.0.0", "4.0.0"].map((v) => version(env, v)),
+      );
+      expect(loaded.map((p) => p.refusedInputCount())).toEqual([0, 0, 0, 1]);
+      sweepEvery(env, 50);
+      quickRefusedRechecks(env, 200);
+      const schedule = (
+         env as unknown as {
+            scheduleRefusedRecheck(p: string, c: Package, b: boolean): void;
+         }
+      ).scheduleRefusedRecheck.bind(env);
+      for (const copy of loaded) schedule(PKG, copy, false);
+      expect(
+         await until(
+            () =>
+               recheck.mock.calls.filter((c) => c[2] === "sweep").length >= 3 &&
+               recheck.mock.calls.some((c) => c[2] === "timer"),
+            30_000,
+         ),
+      ).toBe(true);
+      expect(mostSweeps).toBe(1);
+      // The refused version's re-check ran while a sweep held the other slot.
+      expect(refusedStartedBeside).toBe(true);
+      await Promise.all(recheck.mock.results.map((r) => r.value));
+   }, 60_000);
+
+   it("stops the sweep's re-checks of a version once it unloads", async () => {
+      await publish(await newEnvironment(), csvSource("1.0.0"));
+      const env = await newEnvironment();
+      sweepEvery(env, 300);
+      const recheck = spyOn(env, "recheckVersion");
+      expect((await version(env, "1.0.0")).refusedInputCount()).toBe(0);
+      const scheduled = versionSlotField<unknown>(env, {
+         get: (slot) => slot.inputs.refusedRecheck,
+         set: () => {},
+      });
+      const key = JSON.stringify([PKG, "1.0.0"]);
+      expect(scheduled.has(key)).toBe(true);
+      env.getVersionService()!.cache.evict(PKG, "1.0.0");
+      expect(scheduled.has(key)).toBe(false);
+      await new Promise((resolve) => setTimeout(resolve, 1_000));
+      expect(recheck).not.toHaveBeenCalled();
+   }, 60_000);
+
+   /** Whether the version's slot holds a timed re-check's timer. */
+   function hasTimer(env: Environment): boolean {
+      return (
+         peekVersionSlot(env, PKG, "1.0.0")?.inputs.refusedRecheck !== undefined
+      );
+   }
+
+   it("stops the sweep's re-checks of a version once it is deleted", async () => {
+      await publish(await newEnvironment(), csvSource("1.0.0"));
+      const env = await newEnvironment();
+      sweepEvery(env, 300);
+      const recheck = spyOn(env, "recheckVersion");
+      expect((await version(env, "1.0.0")).refusedInputCount()).toBe(0);
+      expect(hasTimer(env)).toBe(true);
+      await env.getVersionService()!.deleteVersion(PKG, "1.0.0");
+      expect(hasTimer(env)).toBe(false);
+      await new Promise((resolve) => setTimeout(resolve, 1_000));
+      expect(recheck).not.toHaveBeenCalled();
+   }, 60_000);
+
+   it("stops the sweep's re-checks once the environment closes", async () => {
+      await publish(await newEnvironment(), csvSource("1.0.0"));
+      const env = await newEnvironment();
+      sweepEvery(env, 300);
+      const recheck = spyOn(env, "recheckVersion");
+      expect((await version(env, "1.0.0")).refusedInputCount()).toBe(0);
+      expect(hasTimer(env)).toBe(true);
+      await env.closeAllConnections();
+      expect(hasTimer(env)).toBe(false);
+      await new Promise((resolve) => setTimeout(resolve, 1_000));
+      expect(recheck).not.toHaveBeenCalled();
+   }, 60_000);
+
+   it("moves the sweep's timer to the copy a rebind serves, and stops the replaced copy's", async () => {
+      await publish(await newEnvironment(), csvSource("1.0.0"));
+      const env = await newEnvironment();
+      sweepEvery(env, 3_600_000);
+      const first = await version(env, "1.0.0");
+      const before = peekVersionSlot(env, PKG, "1.0.0")?.inputs.refusedRecheck;
+      expect(before?.copy.deref()).toBe(first);
+      const manifest = path.join(root, "empty-manifest.json");
+      fs.writeFileSync(
+         manifest,
+         JSON.stringify({ builtAt: new Date().toISOString(), entries: {} }),
+      );
+      await env.getVersionService()!.setManifest(PKG, "1.0.0", manifest);
+      const served = env.getVersionService()!.cache.peek(PKG, "1.0.0");
+      expect(served).toBeDefined();
+      const after = peekVersionSlot(env, PKG, "1.0.0")?.inputs.refusedRecheck;
+      // One timer, for the copy served now.
+      expect(after?.copy.deref()).toBe(served);
+      expect(after?.sweep).toBe(true);
+      if (served !== first) expect(after).not.toBe(before);
+      // Its re-checks name only the copy served.
+      const recheck = spyOn(env, "recheckVersion");
+      sweepEvery(env, 100);
+      (
+         env as unknown as {
+            scheduleRefusedRecheck(p: string, c: Package, b: boolean): void;
+         }
+      ).scheduleRefusedRecheck(PKG, served!, false);
+      expect(await until(() => recheck.mock.calls.length >= 1, 20_000)).toBe(
+         true,
+      );
+      expect(recheck.mock.calls.every((c) => c[3] === served)).toBe(true);
+      await Promise.all(
+         recheck.mock.results.map((r) =>
+            (r.value as Promise<unknown>).catch(() => undefined),
+         ),
+      );
+      sweepEvery(env, 0);
    }, 60_000);
 
    it("backs the query-started re-check off while re-checks come back incomplete, and resets it when one completes", async () => {
@@ -2498,8 +2825,15 @@ describe("what a version's binding check reports", () => {
          "load-check-incomplete",
       );
       const recheck = spyOn(env, "recheckVersion");
-      const at = (env as unknown as { queryRecheckAt: Map<string, number> })
-         .queryRecheckAt;
+      const at = versionSlotField<number>(env, {
+         get: (slot) => slot.inputs.queryRecheck?.at,
+         set: (slot, value) => {
+            slot.inputs.queryRecheck = {
+               ...slot.inputs.queryRecheck,
+               at: value,
+            };
+         },
+      });
       const key = JSON.stringify([PKG, "1.0.0"]);
       // A minute and more since the last query-started re-check: backed off,
       // it does not start another yet.
@@ -2532,8 +2866,15 @@ describe("what a version's binding check reports", () => {
          "load-check-incomplete",
       );
       const recheck = spyOn(env, "recheckVersion");
-      const at = (env as unknown as { queryRecheckAt: Map<string, number> })
-         .queryRecheckAt;
+      const at = versionSlotField<number>(env, {
+         get: (slot) => slot.inputs.queryRecheck?.at,
+         set: (slot, value) => {
+            slot.inputs.queryRecheck = {
+               ...slot.inputs.queryRecheck,
+               at: value,
+            };
+         },
+      });
       const key = JSON.stringify([PKG, "1.0.0"]);
       at.set(key, Date.now() - 61_000);
       env.recheckAfterQueryRejection(PKG, "1.0.0");
@@ -2543,6 +2884,58 @@ describe("what a version's binding check reports", () => {
       env.recheckAfterQueryRejection(PKG, "1.0.0");
       expect(recheck).toHaveBeenCalledTimes(1);
       await recheck.mock.results[0]?.value;
+   }, 60_000);
+
+   it("backs the query-started re-check off when one refuses nothing new, on a version already holding a refusal", async () => {
+      // Two sources: `t` loses a contract column, `u` stays healthy.
+      const dir = path.join(root, "sources", "two-1.0.0");
+      writePackageFiles(
+         dir,
+         {
+            "data/t.csv": "id,label,extra\n1,a,x\n",
+            "data/u.csv": "id,label\n1,a\n",
+            "model.malloy":
+               "source: t is duckdb.table('data/t.csv')\nsource: u is duckdb.table('data/u.csv')\n",
+         },
+         { manifest: { name: PKG, version: "1.0.0" } },
+      );
+      await publish(await newEnvironment(), dir);
+      fs.writeFileSync(
+         path.join(envPath, PKG, "1.0.0", "data", "t.csv"),
+         "id,label\n1,a\n",
+      );
+      const env = await newEnvironment();
+      // The timer stays out of the way.
+      quickRefusedRechecks(env, 3_600_000);
+      const holding = await version(env, "1.0.0");
+      expect(holding.refusedInputCount()).toBe(1);
+      const served = () => env.getVersionService()!.cache.peek(PKG, "1.0.0")!;
+      // A user's own type mistake on the healthy source: the warehouse
+      // rejects the cast of its values.
+      const mistake = "run: u -> { aggregate: s is sum(label::number) }";
+      const recheck = spyOn(env, "recheckVersion");
+      const failed = await run(served(), mistake).catch((e: unknown) => e);
+      expect(String(failed)).toMatch(/Conversion Error/);
+      expect(recheck).toHaveBeenCalledTimes(1);
+      const first = (await recheck.mock.results[0]?.value) as Package;
+      // The same refusal as before, and nothing new.
+      expect(first.refusedInputCount()).toBe(1);
+      const at = versionSlotField<number>(env, {
+         get: (slot) => slot.inputs.queryRecheck?.at,
+         set: (slot, value) => {
+            slot.inputs.queryRecheck = {
+               ...slot.inputs.queryRecheck,
+               at: value,
+            };
+         },
+      });
+      const key = JSON.stringify([PKG, "1.0.0"]);
+      // A minute and more later, the same mistake: backed off, it starts
+      // no re-check.
+      at.set(key, Date.now() - 61_000);
+      await run(served(), mistake).catch(() => undefined);
+      expect(recheck).toHaveBeenCalledTimes(1);
+      recheck.mockRestore();
    }, 60_000);
 
    it("marks the findings of a re-check a query started with phase query, and a route's with load", async () => {
@@ -2566,11 +2959,16 @@ describe("what a version's binding check reports", () => {
       const env = await newEnvironment();
       const before = await version(env, "1.0.0");
       const release = env.registerVersionBuild(PKG, "1.0.0");
-      const pending = (
-         env as unknown as {
-            pendingVersionReleases: Map<string, Package[]>;
-         }
-      ).pendingVersionReleases;
+      const pending = {
+         get: (key: string) => {
+            const retired = peekVersionSlot(env, ...splitKey(key))?.copies
+               .retired;
+            return retired?.length ? retired : undefined;
+         },
+         has: (key: string) =>
+            (peekVersionSlot(env, ...splitKey(key))?.copies.retired.length ??
+               0) > 0,
+      };
       try {
          const after = await env.recheckVersion(PKG, "1.0.0", "route");
          expect(after).not.toBe(before);
@@ -2768,17 +3166,20 @@ describe("what a version's binding check reports", () => {
       );
       const env = await newEnvironment();
       expect((await version(env, "1.0.0")).refusedInputCount()).toBe(1);
-      const lastVerdicts = (
-         env as unknown as { lastVerdicts: Map<string, unknown> }
-      ).lastVerdicts;
-      expect(lastVerdicts.size).toBe(1);
+      const lastVerdicts = versionSlotField<unknown>(env, {
+         get: (slot) => slot.inputs.lastVerdicts,
+         set: (slot, value) => {
+            slot.inputs.lastVerdicts = value as never;
+         },
+      });
+      expect(lastVerdicts.has(JSON.stringify([PKG, "1.0.0"]))).toBe(true);
       await env.deletePackage(PKG, {
          removeRecords: async () => {
             const pkg = await repo.getPackageByName(ENV_ID, PKG);
             await repo.deletePackage(pkg!.id);
          },
       });
-      expect(lastVerdicts.size).toBe(0);
+      expect(lastVerdicts.has(JSON.stringify([PKG, "1.0.0"]))).toBe(false);
    });
 
    it("warns load-contract-large on the publish answer, above the setting", async () => {
@@ -2932,7 +3333,7 @@ describe("GET …/versions/{v}/contract: the contract this server holds", () => 
 
       // Bound to a manifest, with host_owned not set: a host's too.
       await db.run(
-         `UPDATE versions SET host_owned = false, manifest_path = 'gs://host/m.json'
+         `UPDATE versions SET host_owned = false, owner = 'standalone', manifest_path = 'gs://host/m.json'
           WHERE environment_id = ? AND package_name = ? AND version_id = ?`,
          [ENV_ID, PKG, "1.0.0"],
       );
@@ -2950,14 +3351,9 @@ describe("GET …/versions/{v}/contract: the contract this server holds", () => 
    it("never answers a stored capture for a version this server marked host-owned but could not record on its row", async () => {
       await publish(await newEnvironment(), source("1.0.0"));
       const env = await newEnvironment();
-      const failing = spyOn(repo, "markVersionHostOwned").mockRejectedValue(
-         new Error("store write failed (injected)"),
-      );
-      try {
-         await env.markVersionHostOwned(PKG, "1.0.0").catch(() => {});
-      } finally {
-         failing.mockRestore();
-      }
+      // A host's adopt whose row write fails now changes nothing in memory
+      // (composite 9); the mark a load could not record is held as this.
+      versionSlotOf(env, PKG, "1.0.0").owner = LEGACY_HOST;
       expect((await repo.getVersion(ENV_ID, PKG, "1.0.0"))?.hostOwned).toBe(
          false,
       );
@@ -3171,5 +3567,186 @@ describe("GET …/versions/{v}/contract: the contract this server holds", () => 
       } finally {
          read.mockRestore();
       }
+   });
+});
+
+// A version published standalone, so held to the contract its publish
+// captured, and then bound to a host's manifest naming no contract location:
+// the host's version from that bind, which is never held to a capture
+// (docs/inputs.md, §2). The bind loads it again, live, at once, rather than
+// leaving the capture in force until an eviction, a reload or a restart.
+describe("a manifest bind with no contractLocation on a version holding a capture", () => {
+   const controllerOf = (env: Environment) =>
+      new VersionController({
+         getEnvironment: async () => env,
+      } as unknown as ConstructorParameters<typeof VersionController>[0]);
+   const answered = (error: unknown) =>
+      internalErrorToHttpError(error as Error, { log: false });
+
+   /** A package over a CSV in its own folder, so a test can retype a column. */
+   function csvSource(version: string): string {
+      const dir = path.join(root, "sources", `bind-${version}`);
+      writePackageFiles(
+         dir,
+         {
+            "data/t.csv": "id,label\n1,a\n",
+            "model.malloy": "source: t is duckdb.table('data/t.csv')\n",
+         },
+         { manifest: { name: PKG, version } },
+      );
+      return dir;
+   }
+
+   function hostManifest(): string {
+      const manifest = path.join(root, "bind-manifest.json");
+      fs.writeFileSync(
+         manifest,
+         JSON.stringify({ builtAt: new Date().toISOString(), entries: {} }),
+      );
+      return manifest;
+   }
+
+   /** The Malloy type the served copy reads `t.id` as. */
+   function idType(pkg: Package): string | undefined {
+      const t = pkg.getModel("model.malloy")?.getModelDef()?.contents.t as
+         | { fields: { name: string; type: string }[] }
+         | undefined;
+      return t?.fields.find((f) => f.name === "id")?.type;
+   }
+
+   it("serves a copy loaded live at once: capture_set_aside on /status, a retyped column read as it is now, and no contract", async () => {
+      const env = await newEnvironment();
+      const published = await publish(env, csvSource("1.0.0"));
+      expect(published.capturedInputContract()).toBe(true);
+      expect(idType(published)).toBe("number");
+      // The warehouse retypes a contract column after the publish.
+      fs.writeFileSync(
+         path.join(envPath, PKG, "1.0.0", "data", "t.csv"),
+         "id,label\nx1,a\n",
+      );
+      const bound = await env
+         .getVersionService()!
+         .setManifest(PKG, "1.0.0", hostManifest());
+      expect(bound).not.toBe(published);
+      expect(env.getVersionService()!.cache.peek(PKG, "1.0.0")).toBe(bound);
+      expect(bound.getInputContract()).toBeUndefined();
+      expect(bound.capturedInputContract()).toBe(false);
+      expect(
+         bound.getInputFindings().find((f) => f.code === "load-contract-absent")
+            ?.detail,
+      ).toEqual({ reason: "capture_set_aside" });
+      expect(
+         env.inputFindingsForStatus()[0]?.findings.map((f) => f.code),
+      ).toContain("load-contract-absent");
+      // Read live: neither refused nor cast back to the captured type.
+      expect(idType(bound)).toBe("string");
+      expect(bound.refusedInputCount()).toBe(0);
+      expect(
+         bound
+            .getInputFindings()
+            .filter((f) => f.code.startsWith("load-type-field")),
+      ).toEqual([]);
+      const answer = answered(
+         await controllerOf(env)
+            .getContract("testEnv", PKG, "1.0.0")
+            .catch((e) => e),
+      );
+      expect(answer.status).toBe(404);
+      // The stored capture is kept.
+      expect(
+         (await store.getVersionContract(ENV_ID, PKG, "1.0.0"))?.contract,
+      ).toBeTruthy();
+   });
+
+   it("keeps the copy bound in place, and answers the bind, when the load again fails", async () => {
+      const env = await newEnvironment();
+      const published = await publish(env, csvSource("1.0.0"));
+      const versions = env.getVersionService()!;
+      const internals = versions as unknown as {
+         loadOffCache(...args: unknown[]): Promise<unknown>;
+      };
+      const original = internals.loadOffCache;
+      let tried = 0;
+      internals.loadOffCache = async () => {
+         tried++;
+         throw new PackageAdmissionRefusedError("injected: memory pressure");
+      };
+      const manifest = hostManifest();
+      let bound: Package;
+      try {
+         bound = await versions.setManifest(PKG, "1.0.0", manifest);
+      } finally {
+         internals.loadOffCache = original;
+      }
+      expect(tried).toBe(1);
+      expect(bound).toBe(published);
+      expect(versions.cache.peek(PKG, "1.0.0")).toBe(published);
+      expect(bound.getManifestLocation()).toBe(manifest);
+      expect((await repo.getVersion(ENV_ID, PKG, "1.0.0"))?.manifestPath).toBe(
+         manifest,
+      );
+   });
+
+   it("loads a placement of the version again live when it names a manifest and no contractLocation, and keeps the copy when that load fails", async () => {
+      const env = await newEnvironment();
+      const location = csvSource("1.0.0");
+      const published = await publish(env, location);
+      const versions = env.getVersionService()!;
+      const place = (manifestLocation: string) =>
+         versions.publish(
+            PKG,
+            async (stagingPath) => {
+               await fs.promises.cp(location, stagingPath, { recursive: true });
+            },
+            {
+               sourceLocation: location,
+               promotion: "on-publish",
+               manifestLocation,
+            },
+         );
+      // The load again fails: the copy bound in place serves, and the
+      // placement answers.
+      const internals = versions as unknown as {
+         loadOffCache(...args: unknown[]): Promise<unknown>;
+      };
+      const original = internals.loadOffCache;
+      internals.loadOffCache = async () => {
+         throw new PackageAdmissionRefusedError("injected: memory pressure");
+      };
+      const first = hostManifest();
+      let kept: Package;
+      try {
+         kept = (await place(first)).loaded;
+      } finally {
+         internals.loadOffCache = original;
+      }
+      expect(kept).toBe(published);
+      expect(kept.getManifestLocation()).toBe(first);
+      expect(kept.getInputContract()).toBeDefined();
+      // Another manifest, and the load succeeds: a live copy serves.
+      const second = path.join(root, "bind-manifest-2.json");
+      fs.writeFileSync(
+         second,
+         JSON.stringify({ builtAt: new Date().toISOString(), entries: {} }),
+      );
+      const placed = (await place(second)).loaded;
+      expect(placed).not.toBe(published);
+      expect(versions.cache.peek(PKG, "1.0.0")).toBe(placed);
+      expect(placed.getInputContract()).toBeUndefined();
+      expect(
+         placed
+            .getInputFindings()
+            .find((f) => f.code === "load-contract-absent")?.detail,
+      ).toEqual({ reason: "capture_set_aside" });
+   });
+
+   it("loads nothing again for a bind that clears the manifest", async () => {
+      const env = await newEnvironment();
+      const published = await publish(env, csvSource("1.0.0"));
+      const bound = await env
+         .getVersionService()!
+         .setManifest(PKG, "1.0.0", null);
+      expect(bound).toBe(published);
+      expect(bound.getInputContract()).toBeDefined();
    });
 });

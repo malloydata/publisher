@@ -86,7 +86,10 @@ promotes only when its value re-derived cleanly from the truth package on THIS
 run and a second, differently shaped derivation has been RUN and agrees: its
 rows and the canonical query's are stored in gold/<qid>.json and agree by
 golden_rules.rows_agree -- the standard `ledger-schema.md` already states. A
-`verification` block with no query and no stored rows is not a derivation.
+`verification` block with no query and no stored rows is not a derivation, and
+neither is a verifyQuery that is the canonical query again once comments and
+whitespace are set aside. Whether two different queries are shaped differently
+enough is not checked here: that stays a person's call.
 The one other route is `--attest`, which a person gives and the golden records
 as `verifiedBy: attested: ...`. `invalid` and `ambiguous` never promote;
 those are judgements a re-derivation cannot make, and they go through the
@@ -629,6 +632,25 @@ def rows_agree(truth: list[dict[str, Any]], second: list[dict[str, Any]],
     return True, f"agree on {', '.join(shared)}" if shared else "agree by column position"
 
 
+def query_text(q: Any) -> str:
+    """A query as text with its comments (`//`, `--`, `/* */`) taken out and its whitespace collapsed: two queries that
+    differ only in those are the same derivation."""
+    t = re.sub(r"/\*.*?\*/", " ", str(q or ""), flags=re.S)
+    t = re.sub(r"(//|--)[^\n]*", " ", t)
+    return " ".join(t.split())
+
+
+SAME_QUERY = ("the second derivation (verifyQuery) is the canonical query itself, once comments and whitespace are "
+              "set aside: one query agreeing with itself certifies nothing. Fix: write a verifyQuery that reaches "
+              "the value another way (another source, grain or method), then --promote again")
+
+
+def same_query(truth_query: Any, verify_query: Any) -> bool:
+    """The second derivation is the first one again. Only this is refused here: whether a different query is
+    differently SHAPED enough is a person's call (`axis_findings` names a weak axis)."""
+    return bool(verify_query) and query_text(truth_query) == query_text(verify_query)
+
+
 def second_derivation(case: dict[str, Any], a: argparse.Namespace,
                       truth_rows: list[dict[str, Any]] | None,
                       set_dir: pathlib.Path) -> str | None:
@@ -642,6 +664,8 @@ def second_derivation(case: dict[str, Any], a: argparse.Namespace,
     q = ver.get("verifyQuery")
     if not q or truth_rows is None:
         return None
+    if same_query((case.get("golden") or {}).get("canonicalQuery"), q):
+        return SAME_QUERY
     if getattr(a, "hosted", None):
         rows, err = hosted_truth_query(a.hosted, a.truth_package, a.truth_model, q)
     else:
@@ -746,6 +770,9 @@ def promotion_blocker(case: dict[str, Any], set_dir: pathlib.Path) -> str | None
     # second_derivation wrote them this run or an earlier run did. It has to
     # show agreement on the value columns.
     rec = json.loads(ledger.gold_record(set_dir, case["qid"]).read_text())
+    if same_query(rec.get("truthQuery") or g.get("canonicalQuery"), rec.get("verifyQuery")) \
+            or same_query(g.get("canonicalQuery"), (g.get("verification") or {}).get("verifyQuery")):
+        return SAME_QUERY
     truth = rec.get("truthRows") or []
     try:
         key = golden_rows.key_value(g, set_dir, case["qid"])

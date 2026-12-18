@@ -46,8 +46,8 @@ edit. Read a package-skill diff before measuring it: a guide that names the
 case, quotes its expected number, or encodes one question's shape fails the
 expert test in `skill:eval-improve` and is dropped without a run.
 
-**Speed edits** (`#(rollup)`, `#(materialize)`, `#(extract)`, or `#@ persist`
-on a view or named query, each approved by the user) are decided on a query
+**Speed edits** (`#(rollup)`, `#(materialize)` on a source, view or named
+query, or `#(extract)`, each approved by the user) are decided on a query
 replay by the latency keep rule (`latency-concepts.md`, "The keep rule"), not
 by this page. `query-performance.md` has the steps. A speed edit that also
 renames a field or changes a doc is two edits; the second takes the steps

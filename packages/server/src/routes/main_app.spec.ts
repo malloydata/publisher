@@ -54,6 +54,10 @@ describe("createMainApp", () => {
          "<anonymous>", // legacy package name (body)
          "drainingGuard",
          "<api routes>",
+         "refuseBadBody", // the manifest PUT's body-parse 400 (INVALID_REQUEST)
+         "<api routes>",
+         "countLegacyProjectsRoute", // the legacy /projects routes, counted
+         "<api routes>",
          "unhandledErrorMiddleware",
       ]);
    });
@@ -145,6 +149,8 @@ describe("createMainApp", () => {
          expect(refused.body).toEqual({
             code: 413,
             message: "request entity too large",
+            retry: "none",
+            scope: "all",
          });
       } finally {
          for (const spy of quiet) spy.mockRestore();

@@ -8,4 +8,4 @@ An environment can declare `syncs`: dlt sources with settings and write-only sec
 
 When a storage destination writes the catalog of a managed DuckLake connection that lists a sync in `readableSchemas`, Publisher creates the sync's schema as the environment loads and when a push adds the sync, before the managed connection attaches, and a push that adds a sync to a running environment re-opens its connections. A schema that could not be created is tried again by the next load, or the next push that carries `syncs`, `connections` or `storageDestinations`, and the connections are re-opened once it exists. An existing schema is never altered. A sync's `source` is `builtin:<name>`; a file source is refused until the hosted dlt child arrives. A sync that changes `source` starts with none of its stored secrets. This release stores syncs and runs none. See [docs/connections.md](docs/connections.md#syncs-syncs).
 
-The store gains a `syncs` table (migration 0029).
+The store gains a `syncs` table (migration 0030).

@@ -141,6 +141,9 @@ describe("one -key policy on every route", () => {
                // windows on purpose; that table's freshness check is not
                // about deletions.
                .filter((w) => w.code !== "freshness-shared-table-mismatch")
+               // Its bare `#@ persist` lines are deprecated, which is not
+               // about deletions either.
+               .filter((w) => w.code !== "deprecated-persist")
                .map(
                   (w) => `${w.severity} ${w.code} ${w.message.split(":")[0]}`,
                ),
@@ -385,7 +388,8 @@ describe("one -key policy on every route", () => {
          const pkg = await load(
             `${HEADER}source: raw is ${ROWS}\n#@ persist\n#@ -name\nsource: daily is raw -> { group_by: category; aggregate: total is amount.sum() }\n`,
          );
-         expect(codes(pkg)).toEqual([]);
+         // The bare directive is deprecated; the deleted key is not reported.
+         expect(codes(pkg)).toEqual(["warn deprecated-persist"]);
       },
       { timeout: 60000 },
    );

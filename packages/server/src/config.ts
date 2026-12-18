@@ -1,6 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import { noteDeprecated } from "./deprecation_notes";
 import fs from "fs";
 import os from "os";
 import path from "path";
@@ -1113,13 +1114,6 @@ export const getMaxConcurrentQueries = (): number =>
    settings.get("query.maxConcurrent");
 
 /**
- * Cap on open sessions for one database (`sessions.perDatabase`, once
- * `postgres.poolMax`). `0` is rejected: the broker could open nothing.
- */
-export const getSessionsPerDatabase = (): number =>
-   settings.get("sessions.perDatabase");
-
-/**
  * The client application every Snowflake session reports
  * (`PUBLISHER_SNOWFLAKE_APPLICATION_NAME`), or undefined to leave each driver's
  * own. A variable only, as the ADBC driver shim reads it too. The registry's
@@ -1390,9 +1384,11 @@ export const getPublisherConfig = (serverRoot: string): PublisherConfig => {
       !("environments" in processedConfig) &&
       "projects" in processedConfig
    ) {
-      logger.warn(
-         `${PUBLISHER_CONFIG_NAME} uses deprecated "projects" key; rename to "environments".`,
-      );
+      // Counted at startup as `config:projects` (server.ts).
+      noteDeprecated("config:projects", {
+         count: 0,
+         vars: { file: PUBLISHER_CONFIG_NAME },
+      });
       (processedConfig as Record<string, unknown>).environments = (
          processedConfig as Record<string, unknown>
       ).projects;
@@ -1444,25 +1440,6 @@ export const getPublisherConfig = (serverRoot: string): PublisherConfig => {
       environments,
    } as PublisherConfig;
 };
-
-/**
- * `PUBLISHER_PACKAGE_INLINE_FIELDS`: `off` (the default) or `on`. A TRANSITION
- * flag. On, a package response still carries the fields that moved off
- * `Package` (`buildPlan`, `secureGivens`, `embeddingIndex`, the
- * manifest-binding and serving fields), marked deprecated, as it did before
- * they moved. Off, it carries only the package's own fields, and each moved
- * field is read where it now lives: `GET …/build-plan`,
- * `…/entities`, `…/embedding-index`, or the package's entry in `GET /status`. A later
- * release removes it with the fields.
- */
-export type PackageInlineFieldsMode = "off" | "on";
-
-/**
- * Whether a package response carries the moved fields inline
- * (`PUBLISHER_PACKAGE_INLINE_FIELDS`; off when unset).
- */
-export const isPackageInlineFieldsEnabled = (): boolean =>
-   settings.get("packageInlineFields") === "on";
 
 /**
  * The Console's model page, {@link ModelPageMode}: `PUBLISHER_MODEL_PAGE`, or

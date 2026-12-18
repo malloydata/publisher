@@ -24,6 +24,7 @@ import type { ExtractBuildContext } from "./extract_build";
 import { installSettings } from "../../../test_helpers/settings_env";
 import { ManifestUnusableError } from "./manifest_loader";
 import { Reclaimer, supersededGraceFrom } from "./reclaimer";
+import { packageOwner } from "./table_mark_sql";
 
 const A = "orders__x0123456789abcdef";
 const ENV = "e1";
@@ -64,6 +65,7 @@ const planned: PlannedExtract = {
 
 function context(): ExtractBuildContext {
    return {
+      owner: packageOwner(ENV, PKG),
       environment: {
          getApiConnection: () => ({ name: "pg", type: "postgres" }) as never,
          getStorageDestination: () => lake.destination,
@@ -184,6 +186,8 @@ function reclaimer(
       graceMs?: number | null;
       /** Locations that hold no usable manifest (ManifestUnusableError). */
       unusable?: string[];
+      /** Versions a host owns in this server's memory, their rows not. */
+      heldByHost?: string[];
       /** Each manifest read, by location. */
       reads?: string[];
    } = {},
@@ -193,7 +197,6 @@ function reclaimer(
       getPackageName: () => PKG,
       boundTableNames: () => [],
       boundStorageTableNames: () => options.bound ?? [],
-      getManifestLocation: () => undefined,
       getMalloyConnection: async () => undefined,
    };
    const environment = {
@@ -205,6 +208,8 @@ function reclaimer(
       getMalloyConnection: async () => undefined,
       getStorageDestination: () => lake.destination,
       getEnvironmentPath: () => lake.environmentPath,
+      isVersionHostOwned: (row: { versionId: string; hostOwned: boolean }) =>
+         row.hostOwned || (options.heldByHost ?? []).includes(row.versionId),
       // The registry's manifests, as Environment.registeredManifests lists
       // them: each version's (archived flagged) and each unversioned slot's.
       registeredManifests: async () => [
@@ -525,6 +530,31 @@ describe("superseded extract generations", () => {
          "4",
          {},
          false,
+      );
+      expect(await tablesInLake()).toEqual(gens.map(name).sort());
+   });
+
+   it("leaves the generations of a version a host owns in memory only, its row unmarked", async () => {
+      const gens = await buildGenerations(4);
+      const versioned = gens.map((g, i) =>
+         run(String(i + 1), i + 1, [g], { version: "2.0.0" }),
+      );
+      await reclaimer(versioned, {
+         versions: [
+            {
+               packageName: PKG,
+               versionId: "2.0.0",
+               manifestPath: null,
+               hostOwned: false,
+            },
+         ],
+         heldByHost: ["2.0.0"],
+      }).reclaimSupersededGenerations(
+         ENV,
+         PKG,
+         "4",
+         { versionId: "2.0.0" },
+         true,
       );
       expect(await tablesInLake()).toEqual(gens.map(name).sort());
    });

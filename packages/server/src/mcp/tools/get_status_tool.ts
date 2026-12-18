@@ -10,20 +10,20 @@ import type {
 import { buildMalloyUri } from "../handler_utils";
 import { registerGuardedTool } from "../register_tool";
 import { jsonResource, jsonToolError } from "../tool_response";
-import { getNotFoundError } from "../error_messages";
 import {
    inPackageScope,
-   packageNotFoundContext,
+   packageNotFoundDetails,
    type PackageUrlScope,
 } from "../package_scope";
 
-const GET_STATUS_DESCRIPTION = `Report the server's health: its state and every configured package or environment that failed to load or serves a stale model. The only MCP surface showing a load failure: call it before concluding a package is empty or missing, and after a model edit whose reload you did not run yourself (e.g. you rely on watch mode).
+const GET_STATUS_DESCRIPTION = `Report the server's health: its state and every configured package or environment that failed to load or serves a stale model. The only MCP surface showing a load failure: call it before concluding a package is empty or missing, and after a model edit whose reload you did not run yourself.
 
 ## Response
 A JSON object with:
 - operationalState: "initializing" | "serving" | "throttled" | "draining".
 - initialized: whether startup finished.
 - version: this server's release version.
+- bootId: new on each restart.
 - environments: each environment's packages, each with a status of {serving, loading} (both while a reload serves). A package loading for the first time is not listed (REST: includeLoading=true).
 - environments[].materialization: per materializing package, { package, mode, counts by state, notServed }.
 - emptyReason (only when no config was found at startup or the --config path was missing): why, and the path checked; the server still reports serving.
@@ -96,7 +96,10 @@ export function registerGetStatusTool(
          if (scope && !scopedPackageKnown(status, scope)) {
             return jsonToolError(
                uri,
-               getNotFoundError(packageNotFoundContext(scope)),
+               packageNotFoundDetails(
+                  scope,
+                  scopedEnvironmentServed(status, scope),
+               ),
             );
          }
          const loadErrors = status.loadErrors?.filter((e) =>
@@ -116,6 +119,7 @@ export function registerGetStatusTool(
             operationalState: status.operationalState,
             initialized: status.initialized,
             version: status.version,
+            bootId: status.bootId,
             environments: status.environments
                .filter((environment) => inPackageScope(scope, environment.name))
                .map((environment) => {
@@ -156,6 +160,19 @@ export function registerGetStatusTool(
          return jsonResource(uri, payload);
       },
    });
+}
+
+/** Whether `scope`'s environment is served, or failed to load: a package URL naming one that is neither is no environment's. */
+export function scopedEnvironmentServed(
+   status: ServerStatusBody,
+   scope: PackageUrlScope,
+): boolean {
+   return (
+      status.environments.some(
+         (environment) => environment.name === scope.environment,
+      ) ||
+      (status.loadErrors ?? []).some((e) => e.environment === scope.environment)
+   );
 }
 
 /**

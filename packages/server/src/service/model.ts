@@ -1,6 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import { noteDeprecated } from "../deprecation_notes";
 import { compileFacts } from "./compile_facts";
 import { surfaceOf, type SurfaceRule } from "./surface_view";
 import type { InputVerdict } from "./inputs/refusal";
@@ -245,6 +246,7 @@ import {
    parseContract,
 } from "./materialization/domain/column_contract";
 import { type AnnotationFinding, routeGroup } from "./annotation_reader";
+import { isTooLargeToSerialize } from "./model_limits";
 export { QueryPrivileges } from "./model_query_request";
 export type { QueryRequest } from "./model_query_request";
 
@@ -413,6 +415,20 @@ function withViewNamed(
       ) as ModelQueryResults["result"],
       serializedResult: rename(results.serializedResult),
    };
+}
+
+/**
+ * `JSON.stringify(value)`, or undefined when the runtime cannot build the
+ * text (`RangeError`: longer than its string limit, or nested past its
+ * stack). Any other error is thrown as before.
+ */
+export function stringifyOrUndefined(value: unknown): string | undefined {
+   try {
+      return JSON.stringify(value);
+   } catch (error) {
+      if (isTooLargeToSerialize(error)) return undefined;
+      throw error;
+   }
 }
 
 export class Model {
@@ -739,14 +755,20 @@ export class Model {
 
       // One-time `#(filter)` deprecation notice per Model instance.
       if (this.filterMap.size > 0) {
-         logger.warn(
-            `Model "${this.packageName}/${this.modelPath}" uses deprecated #(filter) annotations. Migrate to given: — see ${GIVENS_DOCS_URL}`,
-            {
+         // Counted per package load (service/deprecated/lints.ts).
+         noteDeprecated("filter_annotation", {
+            count: 0,
+            fields: {
                packageName: this.packageName,
                modelPath: this.modelPath,
                filterSourceCount: this.filterMap.size,
             },
-         );
+            vars: {
+               packageName: this.packageName,
+               modelPath: this.modelPath,
+               docs: GIVENS_DOCS_URL,
+            },
+         });
       }
    }
 
@@ -2286,6 +2308,14 @@ export class Model {
             this.derivesFromCurated(compiledSource, query, derivationContext)
          )
             return;
+         // `run: q -> {…}` over an exported named query compiles to the
+         // query's own base, which may be hidden: running the query further is
+         // admitted as running it is (#1161). The base's gates still apply.
+         if (
+            query &&
+            this.governor.runsExportedQueryOver(compiledSource, query)
+         )
+            return;
       }
       throw this.notQueryable(
          "Query target is not queryable.",
@@ -2427,6 +2457,9 @@ export class Model {
          await this.governor.resolveAuthorizeSourceFromRunnable(runnable);
       try {
          this.assertQueryBoundaryCompiled(compiledSource, query);
+         await this.governor.assertHiddenBasesReadOnlyThroughAuthoredStages(
+            runnable,
+         );
       } catch (error) {
          if (error instanceof NotQueryableError) {
             return { stage: "boundary", error, compiledSource };
@@ -2474,12 +2507,11 @@ export class Model {
             : `run: ${quotedIdentifier(target.queryName)}`;
       if (!this.modelMaterializer) return undefined;
       let compiledSource: string | undefined;
+      let runnable: QueryMaterializer | undefined;
       try {
          // The whole model, not the surface: this lint explains to the
          // author which source a tile reads off the surface.
-         const runnable = this.modelMaterializer.loadRestrictedQuery(
-            "\n" + text,
-         );
+         runnable = this.modelMaterializer.loadRestrictedQuery("\n" + text);
          await runnable.getPreparedQuery();
          compiledSource =
             await this.governor.resolveAuthorizeSourceFromRunnable(runnable);
@@ -2503,6 +2535,11 @@ export class Model {
          );
          if (early === "deferred") {
             this.assertQueryBoundaryCompiled(compiledSource, query);
+            if (runnable) {
+               await this.governor.assertHiddenBasesReadOnlyThroughAuthoredStages(
+                  runnable,
+               );
+            }
          }
          return undefined;
       } catch (error) {
@@ -2855,9 +2892,14 @@ export class Model {
       const proven = new Map<string, Set<string>>();
       const inProgress = new Set<string>();
       const proves = (current: string): Set<string> | undefined => {
+         // An exported named query grounds a chain as a curated source does:
+         // exporting it publishes its result (the `queryName` fast path admits
+         // it on the same grounds), and the gates on the source behind it
+         // still apply to anything derived from it (#1161).
          if (
             own.has(current) ||
-            this.admittedByPackage(current, packageCurated)
+            this.admittedByPackage(current, packageCurated) ||
+            this.isCuratedQuery(current)
          )
             return new Set([current]);
          const known = proven.get(current);
@@ -4198,14 +4240,37 @@ export class Model {
     * the names the file publishes, this package's extracts named by their
     * targets. For a read that did not build it but must filter by it (the
     * lock's run filter, model.controller.ts), never to be returned there.
+    *
+    * Undefined when the runtime cannot write it. Written as JSON, every
+    * source repeats in full each source it joins or is built from, so a
+    * model of deeply layered sources (a few MB in memory) can come to more
+    * than a string may hold, which failed the whole route with a 500.
     */
    public servedModelDefText(
       published: Set<string> | undefined = this.publishedNames(),
    ): string | undefined {
-      return this.withoutExtractInternals(
-         JSON.stringify(this.publishedModelDef(published)),
-      );
+      // A model whose definition was too large once is too large every time:
+      // each try builds up to the runtime's string limit (hundreds of MB)
+      // before it fails, so a failure is remembered per published set.
+      const key = published ? [...published].sort().join("\u0000") : "";
+      if (this.unwritableModelDefs.has(key)) return undefined;
+      const text = stringifyOrUndefined(this.publishedModelDef(published));
+      if (text === undefined) {
+         this.unwritableModelDefs.add(key);
+         logger.warn(
+            "The model's definition is too large to write as JSON: the model GET leaves out modelDef",
+            { packageName: this.packageName, modelPath: this.modelPath },
+         );
+         return undefined;
+      }
+      return this.withoutExtractInternals(text);
    }
+
+   /**
+    * The published sets whose `modelDef` was too large to write
+    * ({@link servedModelDefText}), by their sorted names.
+    */
+   private readonly unwritableModelDefs = new Set<string>();
 
    private getStandardModel(parts: ModelReadParts): ApiCompiledModel {
       const published = this.publishedNames();
@@ -4217,8 +4282,6 @@ export class Model {
          type: "source",
          packageName: this.packageName,
          path: this.modelPath,
-         // Deprecated alias of `path`, not in the spec.
-         modelPath: this.modelPath,
          malloyVersion: MALLOY_VERSION,
          dataStyles: JSON.stringify(this.dataStyles),
          // The served `modelDef` is most of a large model's read, in time and

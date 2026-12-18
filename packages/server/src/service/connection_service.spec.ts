@@ -162,7 +162,7 @@ describe("service/connection_service", () => {
             .catch((e) => e);
          expect((err as Error).message).toBe("store failed");
          await new Promise((r) => setTimeout(r, 20));
-         // Its sessionLimit no longer lowers the database's cap.
+         // Its retired sessionLimit sizes nothing; the refused add leaves nothing behind.
          expect(
             sessionBroker()
                .status()

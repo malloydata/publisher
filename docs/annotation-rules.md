@@ -64,8 +64,9 @@ one line in its registry entry.
 | `#(dbmeta)` with a key other than `description=`, or a path under it (`description.lang=`) | `dbmeta-unknown-key` | fails the load |
 | `freshness.fallback` other than `live` or `refuse` (`"fail"` is retired; the retired `stale_ok` is still read, as `refuse`, with the warning `freshness-stale-ok-retired`), or a `freshness.window` or `freshness.max` that is not a whole number above zero and one unit, on any route that takes them | the route's `-invalid` (`persist-invalid`, `materialize-invalid`, `rollup-invalid`, `index-invalid`); `materialize-invalid` on a model file's `##` | fails the load |
 | `#@ persist` with a Publisher key (`name=`, `refresh=`, `freshness.*`, `watermark=`, `merge_key=`, `lookback=`, `query_metadata`) on a view or named query | `persist-retired-key`, with the `#(materialize)` rewrite | fails the load |
-| The same keyed `#@ persist` on a source | `deprecated-persist-keys`, with the rewrite and a note that the source rebuilds once | warns; will fail the load in a future release |
-| A bare `#@ persist` | none | read, everywhere |
+| The same keyed `#@ persist` on a source | `deprecated-persist-keys`, with the rewrite and a note that the source rebuilds once | warns; 0.28.0 fails the load |
+| A bare `#@ persist` on a source, a view or a named query | `deprecated-persist`, with the `#(materialize)` rewrite | warns, and is read as `#(materialize)`; 0.28.0 fails the load |
+| `#@ -persist` | none | read, everywhere |
 | `#(materialize)` on a view or named query: `inline=`, an incremental key, or beside `#@ persist` on the same object | `materialize-view-invalid`, `materialize-query-invalid` | fails the load |
 | `#(materialize) storage=` on a view or named query | `materialize-retired-key`, with the `#(extract) into=` rewrite | fails the load |
 | `#@ persist storage=` on a view or named query | `persist-retired-key`, with the `#(extract) into=` rewrite | fails the load |
@@ -75,7 +76,7 @@ one line in its registry entry.
 | `storage=""` on a rollup | `rollup-invalid` | fails the load |
 | `#(extract)` beside `#(materialize)` or `#@ persist` on the same object | `extract-and-stored` | fails the load |
 | An annotation walk that ran out of budget, so some notes were not checked | `annotation-walk-incomplete` | fails the load |
-| `#@ preaggregate`, `#@ -preaggregate` or `#(preaggregate)`, the retired spellings of `#(rollup)` | `preaggregate-retired`, with the exact `#(rollup)` rewrite | fails the load |
+| `#@ preaggregate`, `#@ -preaggregate` or `#(preaggregate)`, the retired spellings of `#(rollup)` | `preaggregate-retired`, saying to write `#(rollup)` with the same keys | fails the load |
 
 **Held: renderer and report tags.** The quoting of report, given and drill values (`layout=grid`,
 `kind=text`, `control=select`, `drill given=X`), a boolean written `autorun=false`, and `break=false`
@@ -251,8 +252,9 @@ column compares is `#(column)`'s, with its own codes.
   `realization=`, and `storage=` on a `#(materialize)` view or named query, are retired keys and fail
   the load. `storage=` everywhere else is retired but loads, rewritten into an extract with a
   `storage-rewritten` warning ([extracts.md](extracts.md#rewritten-storage-declarations)), and
-  Publisher keys on an `#@ persist` source warn `deprecated-persist-keys`. Both will fail the load in a
-  future release.
+  Publisher keys on an `#@ persist` source warn `deprecated-persist-keys`, and a bare `#@ persist`
+  warns `deprecated-persist`. `storage=` fails the load in a future release; both `#@ persist` forms
+  fail it in 0.28.0.
 
 ## 5. Line base and severity
 

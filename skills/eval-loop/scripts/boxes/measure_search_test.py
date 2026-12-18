@@ -89,6 +89,17 @@ class TheModeIsWhatTheAnswersSaid(unittest.TestCase):
     def answer(self, **kw):
         return lambda args: {**fixtures.response(fixtures.SALES, text="revenue"), "ranking": "relevance", **kw}
 
+    def test_an_answer_that_names_no_model_records_none_not_off(self):
+        # A hosted answer names no judge model; "off" would say the server ran none.
+        m = measure_search.measure(self.ITEMS, fixtures.SUBJECT, "wl-1", self.answer())
+        call = m.items[0]["event"]["tries"][0]["calls"][0]
+        self.assertIsNone(call["judge_model"])
+        self.assertNotIn("retrieval_model", call)
+        m = measure_search.measure(self.ITEMS, fixtures.SUBJECT, "wl-1",
+                                   self.answer(judge_model="off", retrieval_model="e@512"))
+        call = m.items[0]["event"]["tries"][0]["calls"][0]
+        self.assertEqual((call["judge_model"], call["retrieval_model"]), ("off", "e@512"))
+
     def test_a_check_s_mode_and_each_call_say_who_picked(self):
         none = measure_search.measure(self.ITEMS, fixtures.SUBJECT, "wl-1", self.answer(judge_model="off"))
         self.assertEqual(none.search_mode, "lexical")

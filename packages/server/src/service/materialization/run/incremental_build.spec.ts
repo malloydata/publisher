@@ -17,6 +17,7 @@ import {
    type IncrementalRunContext,
 } from "./incremental_build";
 import type { DeltaTarget } from "./incremental_apply";
+import { recordedTableKey } from "../domain/physical_table";
 import type { IncrementalDeclaration } from "../domain/incremental";
 
 const DIMENSION = { kind: "dimension" as const, malloyType: "date" };
@@ -205,9 +206,7 @@ describe("planSourceRefresh: a boundary measured under a partition= address", ()
          reseed: false,
          now: new Date("2026-03-01T00:00:00Z"),
          declarations: {},
-         ledger: {
-            getIncrementalLedgerEntry: async () => measured,
-         },
+         boundLedger: new Map([[recordedTableKey(lineage), measured]]),
          ...overrides,
       }) as unknown as IncrementalRunContext;
    const target = {
@@ -285,7 +284,7 @@ describe("planSourceRefresh: whether a bound merge-key finding is of the build a
       derivedStrategy: "merge" as const,
       physicalTableName: "daily",
       connectionName: "wh",
-      advancedByMaterializationId: advancedBy,
+      extensions: { advancedBy },
    });
    const startsFromBound = async (advancedBy: string) => {
       const context = {
@@ -295,9 +294,9 @@ describe("planSourceRefresh: whether a bound merge-key finding is of the build a
          reseed: false,
          now: new Date("2026-03-01T00:00:00Z"),
          declarations: {},
-         ledger: {
-            getIncrementalLedgerEntry: async () => recorded(advancedBy),
-         },
+         boundLedger: new Map([
+            [recordedTableKey(lineage), recorded(advancedBy)],
+         ]),
          // The finding's build, from the bound snapshot; boundEntries,
          // merged with a newer store entry, names another build.
          priorMergeKeysNotUnique: new Map([

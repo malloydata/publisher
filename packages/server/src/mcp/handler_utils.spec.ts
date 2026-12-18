@@ -77,6 +77,8 @@ describe("classifyToolError", () => {
          message:
             "The database connection for env/pkg is down: the database could not be reached, so the query never ran.",
          reason: "CONNECTION_FAILED",
+         retry: "same_target",
+         scope: "all",
          suggestions: [
             "The query and the model are fine. Do not rewrite them.",
             "Retry once. If it fails again, report that the database connection is down rather than changing the query.",
@@ -98,6 +100,8 @@ describe("classifyToolError", () => {
          message:
             "The database rejected the connection's credentials for env/pkg. The query never ran.",
          reason: "CONNECTION_AUTH_FAILED",
+         retry: "none",
+         scope: "all",
          suggestions: [
             "The query and the model are fine. Do not rewrite them, and do not retry: it fails the same way until the credentials are fixed.",
             "Report that the connection's user, password, key or token needs updating.",
@@ -116,6 +120,8 @@ describe("classifyToolError", () => {
          message:
             'No connection named "bq_demo" found in config. The model for env/pkg uses a connection this environment does not have, so the query never ran.',
          reason: "CONNECTION_NOT_FOUND",
+         retry: "none",
+         scope: "all",
          suggestions: [
             "The query is fine. Do not rewrite it, and do not retry: it fails the same way until the connection exists.",
             "Report that the environment is missing this connection; it was likely deleted or renamed.",
@@ -200,7 +206,7 @@ describe("classifyToolError", () => {
       expect(details.message).toContain("has no free database session");
       expect(JSON.stringify(details.suggestions)).toContain("Retry");
       expect(JSON.stringify(details.suggestions)).toContain(
-         "PUBLISHER_SESSIONS_PER_DATABASE",
+         "PUBLISHER_SESSIONS_QUERY_POOL_SIZE",
       );
       expect(JSON.stringify(details.suggestions)).not.toContain("Malloy file");
    });
@@ -426,33 +432,56 @@ describe("getModelForQuery setup failures", () => {
       [
          "an environment lookup",
          new EnvironmentNotFoundError("no env", lookup),
-         getEnvironmentNotFoundError(lookup),
+         {
+            ...getEnvironmentNotFoundError(lookup),
+            reason: "ENVIRONMENT_NOT_FOUND",
+            retry: "other_replica",
+            scope: "copy",
+         },
       ],
       [
          "a bare environment miss",
          new EnvironmentNotFoundError("no env"),
-         getNotFoundError(`environment '${ENV}'`),
+         {
+            ...getNotFoundError(`environment '${ENV}'`),
+            reason: "ENVIRONMENT_NOT_FOUND",
+            retry: "other_replica",
+            scope: "copy",
+         },
       ],
       [
          "a package miss",
          new PackageNotFoundError("no pkg"),
-         getNotFoundError(`package '${PKG}' in environment '${ENV}'`),
+         {
+            ...getNotFoundError(`package '${PKG}' in environment '${ENV}'`),
+            reason: "PACKAGE_NOT_FOUND",
+            retry: "other_replica",
+            scope: "copy",
+         },
       ],
       [
          "a model miss",
          new ModelNotFoundError("no model"),
-         getNotFoundError(
-            `model '${MODEL}' in package '${PKG}' for environment '${ENV}'`,
-         ),
+         {
+            ...getNotFoundError(
+               `model '${MODEL}' in package '${PKG}' for environment '${ENV}'`,
+            ),
+            retry: "none",
+            scope: "all",
+         },
       ],
       [
          "a compile failure",
          new ModelCompilationError({ message: "bad model" }),
-         getMalloyErrorDetails(
-            LOAD,
-            modelId,
-            new ModelCompilationError({ message: "bad model" }),
-         ),
+         {
+            ...getMalloyErrorDetails(
+               LOAD,
+               modelId,
+               new ModelCompilationError({ message: "bad model" }),
+            ),
+            retry: "none",
+            scope: "all",
+         },
       ],
       [
          "an authorize denial",
@@ -464,6 +493,8 @@ describe("getModelForQuery setup failures", () => {
                new AccessDeniedError("denied"),
             ),
             reason: "ACCESS_DENIED",
+            retry: "none",
+            scope: "all",
          },
       ],
       [
@@ -472,6 +503,8 @@ describe("getModelForQuery setup failures", () => {
          {
             message: "busy",
             reason: "ADMISSION_REFUSED",
+            retry: "same_target",
+            scope: "copy",
             suggestions: [...BACK_PRESSURE_SUGGESTIONS],
          },
       ],

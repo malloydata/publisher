@@ -115,6 +115,15 @@ def same_way(base: values.Scorecard, cand: values.Scorecard) -> str | None:
     differ = compare_rules.setting_differences(base.instrument, base.totals.get("settings"),
                                                cand.totals.get("settings")) if not diffs else []
     settings = [f"{name} (base {was!r}, candidate {now!r}: {why})" for name, was, now, why in differ]
+    # A search Scorecard names the server that answered it (its `server` setting). Across two servers, a side
+    # whose answers named no retriever is refused (compare_rules.provenance_refusal).
+    if base.instrument == "search":
+        refused = compare_rules.provenance_refusal(
+            *({"label": which, "engine": (sc.totals.get("settings") or {}).get("server"),
+               "unreported": compare_rules.unreported_provenance(sc.search_mode)}
+              for which, sc in (("base", base), ("candidate", cand))))
+        if refused:
+            return refused
     if not diffs and not settings:
         return None
     # A setting of the Scorer is fixed by scoring again; a setting of the Measurement by measuring again.
@@ -321,6 +330,11 @@ def moves(c: values.Comparison, way: str) -> list[str]:
 POOLED_FIELDS = ("split", "tags", "base_tries", "base_passes", "base_measured", "base_doubted",
                  "candidate_tries", "candidate_passes", "candidate_measured", "candidate_doubted",
                  "base_fails", "candidate_fails")
+
+
+# The version of the rule below (each side's totals and each question's tries pooled, as a Comparison stores
+# them), to be stored beside each fact it makes.
+POOL_VERSION = 1
 
 
 def side_totals(scs: list[values.Scorecard], best: str, aside: set[str] = frozenset()) -> dict[str, Any]:

@@ -29,7 +29,12 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { PackageLoadTimeoutError } from "../errors";
 import { logger } from "../logger";
 import { settings } from "../settings";
-import { withSessionScope, withSessionScopeSync } from "./sessions/scope";
+import {
+   WAIT_DEADLINE_GRACE_MS,
+   withSessionScope,
+   withSessionScopeSync,
+} from "./sessions/scope";
+import type { Lock } from "./locks";
 
 /** One load's deadline, shared by every entry nested in it. */
 interface LoadDeadline {
@@ -211,18 +216,35 @@ export async function withPackageLoadDeadline<T>(
    else disconnect?.addEventListener("abort", onDisconnect, { once: true });
    try {
       return await frames.run(load, () =>
-         withSessionScope({ signal: controller.signal }, async () => {
-            load.signal.throwIfAborted();
-            const result = await fn();
-            // A load cancelled while it finished (a dry run's cleanup) is
-            // answered as cancelled, unless it committed before.
-            if (!load.committed) {
-               // Past its deadline though its timer has not run yet: as late.
-               load.expire();
+         // Its statements wait for a session until its deadline once it
+         // starts, never sessions.waitMs (docs/database-sessions.md §4).
+         withSessionScope(
+            {
+               signal: controller.signal,
+               // Past the deadline by a grace, so the load's own timeout
+               // answers first rather than a race with the broker's wait.
+               // Once the load commits or ends, work it scheduled (an unread
+               // table's retry) waits on its own bound, not this cutoff.
+               waitUntil: () =>
+                  load.deadlineAt === undefined ||
+                  load.committed ||
+                  load.settled
+                     ? undefined
+                     : load.deadlineAt + WAIT_DEADLINE_GRACE_MS,
+            },
+            async () => {
                load.signal.throwIfAborted();
-            }
-            return result;
-         }),
+               const result = await fn();
+               // A load cancelled while it finished (a dry run's cleanup) is
+               // answered as cancelled, unless it committed before.
+               if (!load.committed) {
+                  // Past its deadline though its timer has not run yet: as late.
+                  load.expire();
+                  load.signal.throwIfAborted();
+               }
+               return result;
+            },
+         ),
       );
    } catch (error) {
       // A step the abort stopped fails with its own error (a cancelled
@@ -398,18 +420,18 @@ export function logLoadFailure(
  * never held. Outside a load, the wait is as long as it takes.
  */
 export async function runExclusiveUnlessAborted<T>(
-   mutex: { acquire(): Promise<() => void> },
+   lock: Pick<Lock, "acquire"> & Partial<Pick<Lock, "holding">>,
    phase: string,
    fn: () => Promise<T>,
 ): Promise<T> {
-   const release = await waitUnlessAborted(phase, mutex.acquire(), (late) =>
+   const release = await waitUnlessAborted(phase, lock.acquire(), (late) =>
       late(),
    );
    try {
       // Granted just as the load was cancelled: the lock goes back without
       // the work starting.
       throwIfLoadAborted();
-      return await fn();
+      return await (lock.holding ? lock.holding(fn) : fn());
    } finally {
       release();
    }

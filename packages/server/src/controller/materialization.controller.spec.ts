@@ -199,7 +199,7 @@ describe("MaterializationController.createMaterialization validation", () => {
       expect(await parse({ buildInstructions: null })).toEqual({});
    });
 
-   it("parses referenceManifest alongside sources, and drops the deprecated strictUpstreams", async () => {
+   it("parses referenceManifest alongside sources", async () => {
       const parsed = await parse({
          buildInstructions: {
             sources: [
@@ -213,7 +213,6 @@ describe("MaterializationController.createMaterialization validation", () => {
             referenceManifest: [
                { sourceEntityId: "b1", physicalTableName: "upstream_table" },
             ],
-            strictUpstreams: true,
          },
       });
       expect(parsed).toEqual({
@@ -327,6 +326,66 @@ describe("MaterializationController.createMaterialization validation", () => {
       }
       expect(err).toBeInstanceOf(BadRequestError);
       expect(String((err as Error).message)).toContain("'builtAddress'");
+   });
+
+   it("carries a reference's generation, and drops one that is not a generation, never refusing it", async () => {
+      const body = (generation: unknown) => ({
+         buildInstructions: {
+            sources: [
+               {
+                  sourceEntityId: "b2",
+                  materializedTableId: "mt-2",
+                  physicalTableName: "downstream_v1",
+               },
+            ],
+            referenceManifest: [
+               {
+                  sourceEntityId: "b1",
+                  physicalTableName: "upstream_table",
+                  generation,
+               },
+            ],
+         },
+      });
+      const refsOf = async (raw: unknown) =>
+         ((await parse(body(raw))) as { referenceManifest: unknown[] })
+            .referenceManifest;
+      expect(await refsOf(7)).toEqual([
+         {
+            sourceEntityId: "b1",
+            physicalTableName: "upstream_table",
+            generation: 7,
+         },
+      ]);
+      for (const bad of [undefined, null, 0, 1.5, "7", {}]) {
+         expect(await refsOf(bad)).toEqual([
+            { sourceEntityId: "b1", physicalTableName: "upstream_table" },
+         ]);
+      }
+   });
+
+   it("forwards a stored table's instruction generation as it came, and none when absent", async () => {
+      const parsed = await parse({
+         buildInstructions: {
+            sources: [
+               {
+                  sourceEntityId: "b1",
+                  materializedTableId: "mt-1",
+                  physicalTableName: "orders_v1",
+                  generation: 12,
+               },
+               {
+                  sourceEntityId: "b2",
+                  materializedTableId: "mt-2",
+                  physicalTableName: "events_v1",
+               },
+            ],
+         },
+      });
+      expect(parsed.buildInstructions?.[0]).toMatchObject({ generation: 12 });
+      expect("generation" in (parsed.buildInstructions?.[1] as object)).toBe(
+         false,
+      );
    });
 
    it("carries a reference's dataAsOf, builtAt and contract, drops the retired schema, and refuses a malformed instant", async () => {
@@ -925,44 +984,37 @@ describe("MaterializationController.createMaterialization validation", () => {
             expect("warehouseReach" in parsed).toBe(false);
          }
       });
-
-      it("still accepts strictUpstreams, ignores it, and warns once per request", async () => {
-         const warn = spyOn(logger, "warn");
-         try {
-            const parsed = await parse({
-               buildInstructions: { sources: [SOURCE], strictUpstreams: true },
-            });
-            expect("strictUpstreams" in parsed).toBe(false);
-            const deprecations = warn.mock.calls.filter((c) =>
-               String(c[0]).includes("deprecated and ignored"),
-            );
-            expect(deprecations).toHaveLength(1);
-            expect((deprecations[0] as unknown[])[1]).toMatchObject({
-               options: ["strictUpstreams"],
-            });
-         } finally {
-            warn.mockRestore();
-         }
-      });
    });
 
-   it("rejects a non-boolean strictUpstreams", async () => {
-      const { controller } = build();
-      await expect(
-         controller.createMaterialization("env", "pkg", {
-            buildInstructions: {
-               sources: [
-                  {
-                     sourceEntityId: "b2",
-                     materializedTableId: "mt-2",
-                     physicalTableName: "downstream_v1",
-                     realization: "COPY",
-                  },
-               ],
-               strictUpstreams: "yes",
-            },
-         }),
-      ).rejects.toThrow(BadRequestError);
+   // Removed in 0.27.0, after Credible's service stopped sending it.
+   describe("strictUpstreams", () => {
+      const SOURCE = {
+         sourceEntityId: "b2",
+         materializedTableId: "mt-2",
+         physicalTableName: "downstream_v1",
+         realization: "COPY",
+      };
+
+      it("refuses any value by name with a 400: the option was removed", async () => {
+         for (const strictUpstreams of [true, false, "yes"]) {
+            const { controller } = build();
+            const created = controller.createMaterialization("env", "pkg", {
+               buildInstructions: { sources: [SOURCE], strictUpstreams },
+            });
+            await expect(created).rejects.toThrow(BadRequestError);
+            await expect(created).rejects.toThrow(
+               /buildInstructions\.strictUpstreams was removed/,
+            );
+         }
+      });
+
+      it("reads null and absent alike, as absent", async () => {
+         const parsed = await parse({
+            buildInstructions: { sources: [SOURCE], strictUpstreams: null },
+         });
+         expect("strictUpstreams" in parsed).toBe(false);
+         expect(parsed.buildInstructions).toHaveLength(1);
+      });
    });
 
    it("rejects buildInstructions without a non-empty sources array", async () => {

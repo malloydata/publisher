@@ -211,6 +211,8 @@ export async function runPlanDiff(args: {
    profile?: string;
    /** Hand-accepted rows (`--allow`), matched exactly. */
    accepted?: readonly AcceptedRow[];
+   /** The address flip's comparison (`--flip`, `DiffOptions.flip`). */
+   flip?: boolean;
 }): Promise<PlanDiffResult> {
    const baseRoot = path.resolve(args.baseRoot);
    const packageDir = path.resolve(args.packageDir);
@@ -243,7 +245,9 @@ export async function runPlanDiff(args: {
          stage,
          args.profile,
       );
-      const diffed: DiffRow[] = diffPlans(base, candidate);
+      const diffed: DiffRow[] = diffPlans(base, candidate, {
+         flip: args.flip === true,
+      });
       diffed.push(
          ...(await twinRows({
             rows: diffed,

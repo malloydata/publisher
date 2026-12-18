@@ -74,7 +74,6 @@ data path, before any of its SQL runs.
 | `build_table_names.ts`              | The staging and backup names a build writes beside its table, and the name an auto-run gives a table from its source                                                                                                                                                                                                      | the database tier, the reclaimer, run instructions, the build session                                                             |
 | `connection_redaction.ts`           | An error message with its connections' credential values removed                                                                                                                                                                                                                                                          | the instructed run, the tiers, the reclaimer, the column read                                                                     |
 | `table_claims.ts`                   | Which tables an active run writes, so two runs never write one at once                                                                                                                                                                                                                                                    | the service                                                                                                                       |
-| `keyed_lock.ts`                     | One mutex per key                                                                                                                                                                                                                                                                                                         | table claims, table ownership                                                                                                     |
 | `table_metadata_read.ts`            | The connection resource's column metadata and table stats for a direct connection: the bind's column read, the default collation, the stats statements, BigQuery's `tables.get` fallback                                                                                                                                  | the connection controller, through `index.ts`                                                                                     |
 | `ducklake_table_stats.ts`           | A DuckLake table's stats from its catalog's metadata tables, never a count: live rows net of deletes and inlined rows, file bytes, last storage change; each statement keyed by the table's id, run in Postgres whole on a Postgres catalog                                                                               | `table_metadata_read.ts`                                                                                                          |
 | `table_ownership.ts`                | Who owns a table an auto-run writes at an author's name                                                                                                                                                                                                                                                                   | the instructed build, the service, the reclaimer, the run's instructions, table claims                                            |
@@ -83,6 +82,7 @@ data path, before any of its SQL runs.
 | `table_mark_sql.ts`                 | The ownership mark on a table, and reading it back                                                                                                                                                                                                                                                                        | table ownership, the instructed build, the service, the reclaimer                                                                 |
 | `warehouse_sql.ts`                  | Dispatches the SQL text that differs by dialect to the dialect's row (`service/dialects/sql/`): literals, probes, the ownership mark, a delta's transaction, the swap, the catalog read, read cost, the query tag, table stats and default collation                                                                      | the marks, ownership, the incremental refresh, the database tier, the build session                                               |
 | `reclaimer.ts`                      | Dropping the tables no manifest holds, through each table's tier adapter: the shell that gathers facts for the table ledger's rules (`domain/table_ledger.ts`) and acts on them; what a failed run keeps in a storage destination                                                                                         | the service, `main_server.ts` (as the service's `reclaimer`), `index.ts`                                                          |
+| `run_history.ts`                    | The one place a package's whole run history is read without a limit (`readRunHistory`), and the resolver a loaded package finds its serving entries with (`runStoreBindingResolverFor`)                                                                                                                                   | the service, the committer, claims, the reclaimer, `index.ts` (for `environment_store.ts`)                                        |
 | `run_telemetry.ts`                  | The run and build events and counters, and every other counter run/ records (lint row H7: no other run/ module imports a metric)                                                                                                                                                                                          | every run/ module that counts                                                                                                     |
 | `build_failure_class.ts`            | Whether retrying a failed build could succeed                                                                                                                                                                                                                                                                             | the instructed build, the lifecycle, telemetry                                                                                    |
 | `cron_evaluator.ts`                 | Evaluating a 5-field cron expression in UTC                                                                                                                                                                                                                                                                               | the scheduler, the package warnings                                                                                               |
@@ -108,7 +108,12 @@ A run's locks are taken in one order, so no two callers wait on each other:
 1. The package lock (`withPackageLock`): compiling an unversioned package,
    loading or rebinding it, and a package's first versioned publish, which
    takes its version's lock under it.
-2. The version lock (`VersionService.withVersionLock`).
+2. The version lock (`VersionService.withVersionLock`), then a version's
+   files lock, then the package's placement lock
+   (`Environment.withPackagePlacement`): held by the placement of a new
+   version's folder, and by a package delete from moving the package's folder
+   aside until its rows' delete settles. Only the store's connection is taken
+   while it is held; no run takes it.
 3. The table lock (`TableClaims.withTableLock`), per package.
 4. The owned-name lock (`withOwnedNameLock`, table_ownership.ts), keyed by
    the table's `leafKey`: held to check a `name=` table's ownership, build
@@ -140,8 +145,11 @@ one a start needs.
 `TableClaims.withTableLock`, `withOwnedNameLock` and
 `withOwnedNameLockOrRefuse` refuse, under test, to be taken while an
 owned-name lock is held, and log an error otherwise
-(`assertNoOwnedNameHeld`); the package and version locks live outside
-`run/` and are not checked.
+(`assertNoOwnedNameHeld`). Every one of these locks, the package and version
+locks included, is also a ranked lock of `service/locks` (`ranks.ts`), and
+under test the held set (`held.ts`) refuses any acquire whose rank is not
+above every rank its context holds; only `service/locks` may import a mutex
+(lint rule R19).
 
 The rename, superseded-generation and swept-run reclaims and a caller's
 drop drop under every lock they hold, the table lock (3) included, or the

@@ -1,6 +1,6 @@
 ---
 name: eval-report
-description: 'Write the summary a person reads after an evaluation run: what ran, what it scored, which failures were the MODEL and which were the EVAL itself (out of turns, contaminated, unestablished golden, unreadable judge), what was learned, and what to do next. Every claim links to the artifact behind it. Use at the end of any run, before quoting a number to anyone. Never scores an answer (eval-answer) or decides who owns a failure (eval-diagnose).'
+description: 'Write the summary a person reads after an evaluation run: what ran and scored, which failures were the model and which the eval itself, and what to do next, each claim linked to its evidence. Use at the end of any run, before quoting a number.'
 ---
 
 # Report a Run

@@ -467,7 +467,7 @@ describe("a standalone run's generation", () => {
       }
    });
 
-   it("extends its newest generation by a delta only for an incremental extract whose table is still held", () => {
+   it("extends its newest generation by a delta only for an incremental extract whose table is still held, and says why it does not", () => {
       const inc = planned({ incremental: { watermark: "id" } });
       const prior = {
          target: "credible.orders",
@@ -482,14 +482,32 @@ describe("a standalone run's generation", () => {
          mode: "incremental",
          base: 3,
       });
+      // Not incremental: no step to count, so no reason.
       expect(autoMode(planned(), prior, held)).toEqual({ mode: "full" });
-      expect(autoMode(inc, undefined, held)).toEqual({ mode: "full" });
+      expect(autoMode(inc, undefined, held)).toEqual({
+         mode: "full",
+         reason: "no_boundary",
+      });
+      // A prior generation the destination's head moved past.
+      expect(autoMode(inc, prior, { ...held, notHead: true })).toEqual({
+         mode: "full",
+         reason: "head_mismatch",
+      });
+      // One whose table is gone: no head to read, so never head_mismatch.
+      expect(
+         autoMode(inc, prior, {
+            reseed: false,
+            tableHeld: () => false,
+            notHead: true,
+         }),
+      ).toEqual({ mode: "full", reason: "base_snapshot_missing" });
       expect(autoMode(inc, prior, { ...held, reseed: true })).toEqual({
          mode: "full",
+         reason: "forced",
       });
       expect(
          autoMode(inc, prior, { reseed: false, tableHeld: () => false }),
-      ).toEqual({ mode: "full" });
+      ).toEqual({ mode: "full", reason: "base_snapshot_missing" });
    });
 });
 
@@ -644,24 +662,57 @@ describe("the top-level generation, and extract.generation its deprecated alias"
       );
    });
 
-   it("refuses an extract's instruction that names no generation, and a generation on any other", () => {
+   it("refuses an extract's instruction that names no generation", () => {
       expect(
          check(instruction({ extract: undefined })).problems.join(),
       ).toContain("carry no generation");
-      const { problems } = checkExtractInstructions(
+   });
+
+   it("passes a stored table's instruction through with its generation, and refuses one that is not a generation", () => {
+      const stored = (generation?: unknown) =>
+         ({
+            sourceEntityId: "stored",
+            materializedTableId: "m2",
+            physicalTableName: "t",
+            ...(generation !== undefined ? { generation } : {}),
+         }) as BuildInstruction;
+      for (const g of [undefined, 1, 3]) {
+         const { extracts, others, problems } = checkExtractInstructions(
+            [stored(g)],
+            [planned()],
+         );
+         expect(problems).toEqual([]);
+         expect(extracts).toEqual([]);
+         expect(others).toEqual([stored(g)]);
+      }
+      for (const g of [0, -1, 1.5, "3", null]) {
+         const { problems } = checkExtractInstructions(
+            [stored(g)],
+            [planned()],
+         );
+         expect(problems).toEqual([
+            `buildInstructions for 'stored' name generation ${String(g)}, which is not an integer of 1 or more`,
+         ]);
+      }
+   });
+
+   it("checks an extract's instruction as before, whatever stored instructions beside it carry", () => {
+      const alone = check(instruction({ generation: 1 }));
+      const beside = checkExtractInstructions(
          [
+            instruction({ generation: 1 }),
             {
                sourceEntityId: "stored",
                materializedTableId: "m2",
                physicalTableName: "t",
-               generation: 3,
+               generation: 9,
             } as BuildInstruction,
          ],
          [planned()],
       );
-      expect(problems.join()).toContain(
-         "carry generation, which only an extract's instruction takes",
-      );
+      expect(alone.extracts).toHaveLength(1);
+      expect(beside.problems).toEqual([]);
+      expect(beside.extracts).toEqual(alone.extracts);
    });
 
    it("writes the entry's generation at the top level and in its deprecated mirror", () => {
@@ -695,5 +746,30 @@ describe("the top-level generation, and extract.generation its deprecated alias"
             "its generation 4 and its extract.generation 3 differ: send generation alone (extract.generation is its deprecated alias)",
       });
       expect(entryGeneration(differ)).toBeUndefined();
+   });
+
+   it("reads an echoed entry the same when a stored upstream it read names its generation", () => {
+      const over = (generation?: number) => {
+         const e = entryOf(3);
+         return {
+            ...e,
+            extract: {
+               ...e.extract!,
+               upstreams: [
+                  {
+                     kind: "stored" as const,
+                     sourceEntityId: "m_address",
+                     physicalTableName: "stored_m",
+                     builtAt: "2026-12-05T10:05:00.000Z",
+                     ...(generation !== undefined ? { generation } : {}),
+                  },
+               ],
+            },
+         };
+      };
+      const plain = readEchoedGeneration(over(), at);
+      expect("problem" in plain).toBe(false);
+      expect(readEchoedGeneration(over(4), at)).toEqual(plain);
+      expect(entryGeneration(over(4))).toBe(3);
    });
 });

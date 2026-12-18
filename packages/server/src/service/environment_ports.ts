@@ -9,6 +9,7 @@
  * production.
  */
 
+import type { PackageFetched } from "./package_sources";
 import type { components } from "../api";
 import type { CatalogDriver } from "../storage/catalog_driver";
 import type { ResourceRepository } from "../storage/DatabaseInterface";
@@ -111,7 +112,7 @@ export interface PackageAdmin extends PackageLookup, ConfigFreezeReader {
       packageName: string,
       packageLocation: string,
       targetPath: string,
-   ): Promise<void>;
+   ): Promise<PackageFetched>;
 }
 
 /**

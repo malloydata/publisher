@@ -6,6 +6,8 @@ import {
    countDuckDBRefusal,
    EnvironmentNotFoundError,
    errorDetailFields,
+   errorRetry,
+   errorScope,
    errorMapping,
    errorReason,
    logInternalFailure,
@@ -58,6 +60,8 @@ export function classifyToolError(
    return {
       ...details,
       ...(reason ? { reason } : {}),
+      retry: errorRetry(error),
+      scope: errorScope(error),
       ...(fields ? { details: fields } : {}),
    };
 }

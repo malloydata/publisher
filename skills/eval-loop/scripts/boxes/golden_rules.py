@@ -14,9 +14,10 @@ from __future__ import annotations
 
 import decimal
 import re
-from typing import Any
+from typing import Any, Iterable
 
 from boxes import values
+from boxes.collect_rules import revision
 
 # ---------------------------------------------------------------- statuses
 
@@ -1373,3 +1374,30 @@ def shape_findings(golden: dict[str, Any], conventions: Any) -> list[str]:
             isinstance(d, dict) and d.get("source") == "attested" for d in golden.get("definitions") or []):
         out.append("its authority is a business definition, and it names no attested definition")
     return out + definition_findings(golden, conventions) + rubric_findings(golden)
+
+
+# ---- A golden's status after its newest review ----
+# The stored statuses a person's review settles. `repaired` is scored before the review (an agent
+# re-derived it, `record.py repair`); `needs_review` is not.
+REVIEWABLE = ("needs_review", "repaired")
+# What a review makes of a golden that needs one. Read by effective_status, and stored only as the status a
+# run pinned.
+REVIEWED_STATUS = {"accept": "verified", "reject": "invalid"}
+EFFECTIVE_STATUS_VERSION = 1
+
+
+def effective_status(g: dict, reviews: Iterable[dict]) -> str:
+    """The status a run scores a golden by: its stored status, or, for one a review settles
+    (REVIEWABLE), what the newest review of this revision and this content made of it."""
+    st = g.get("status") or "provisional"
+    if st not in REVIEWABLE:
+        return st
+    # A review settles the content it saw: one that names another content
+    # (golden_sha) is not about this row, even at the same revision.
+    mine = [r for r in reviews if r.get("qid") == g.get("qid") and revision(r) == revision(g)
+            and str(r.get("target") or "") == str(g.get("target") or "")
+            and (not r.get("golden_sha") or not g.get("content_sha") or r["golden_sha"] == g["content_sha"])]
+    if not mine:
+        return st
+    last = max(mine, key=lambda r: str(r.get("at") or ""))
+    return REVIEWED_STATUS.get(str(last.get("decision")), st)

@@ -24,7 +24,6 @@ import { PackageController } from "./controller/package.controller";
 import { QueryController } from "./controller/query.controller";
 import { ReportController } from "./controller/report.controller";
 import { SkillController } from "./controller/skill.controller";
-import { StorageDestinationController } from "./controller/storage_destination.controller";
 import { ThemeController } from "./controller/theme.controller";
 import { VersionController } from "./controller/version.controller";
 import { WatchModeController } from "./controller/watch-mode.controller";
@@ -56,7 +55,6 @@ import {
    duckDBMemoryLimitSource,
    memoryCeiling,
    getQueryMetadataMode,
-   isPackageInlineFieldsEnabled,
    embeddingStartupNotices,
    getRetrievalConfig,
 } from "./config";
@@ -99,6 +97,7 @@ import {
    simulationWatchRefusal,
 } from "./service/simulation";
 import type { Environment } from "./service/environment";
+import { environmentKeyOf, type EnvironmentKey } from "./service/registry_keys";
 import { MaterializationService } from "./service/materialization/run/materialization_service";
 import {
    flushDuckDBAllocator,
@@ -110,6 +109,7 @@ import {
    trackBackgroundWork,
    trackBackgroundWorkAfter,
 } from "./service/background_work";
+import { locks } from "./service/locks";
 import {
    inFlightProbe,
    PackageMemoryGovernor,
@@ -168,7 +168,7 @@ export interface RunningServers {
  */
 async function startSimulationWatch(
    watched: readonly string[],
-   environments: ReadonlyMap<string, Environment>,
+   environments: ReadonlyMap<EnvironmentKey, Environment>,
    watchModeController: WatchModeController,
 ): Promise<void> {
    let failure = simulationWatchRefusal(watched, [...environments.keys()]);
@@ -177,7 +177,7 @@ async function startSimulationWatch(
       try {
          await watchModeController.ensureWatching(
             first,
-            environments.get(first),
+            environments.get(environmentKeyOf(first)),
          );
       } catch (error) {
          failure = simulationWatchFailure(first, error);
@@ -211,6 +211,12 @@ export function startMaterializationSchedulerFromEnv(
       return null;
    }
    const scheduler = new MaterializationScheduler(store, service, config);
+   // A move of a package's `latest` re-arms its package-scoped schedule.
+   // Listeners run under the move's lock, so this one only marks the
+   // scheduler's in-memory state and returns (fire-and-forget).
+   store.addLatestMovedListener((environmentName, packageName) => {
+      scheduler.latestMoved(environmentName, packageName);
+   });
    scheduler.start();
    // No scheduled fire may start a build a shutdown would cut, whatever began
    // the shutdown: SIGTERM, shutdown(), or a stuck memory governor's exit.
@@ -240,7 +246,6 @@ function prometheusMetricsHandler() {
  */
 export function prepareBoot(): void {
    getQueryMetadataMode();
-   isPackageInlineFieldsEnabled();
    acceptBundledExperimentalDialects();
 }
 
@@ -308,9 +313,6 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
    // `admin` reads like a privilege level; the line says it is the admin API alone.
    logger.info(`Process role: ${PROCESS_ROLE_SUMMARY[settings.get("role")]}`);
    logger.info(`DuckDB extension-fetch policy: ${getExtensionFetchPolicy()}`);
-   logger.info(
-      `Package inline fields (PUBLISHER_PACKAGE_INLINE_FIELDS): ${isPackageInlineFieldsEnabled() ? "on" : "off"}`,
-   );
    // Validated (and the spill directory created) at boot: the health probes never
    // touch DuckDB, so a bad limit or directory would otherwise leave a pod
    // reporting ready while every query failed. `SET temp_directory` accepts a
@@ -526,9 +528,6 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
          ),
       );
    });
-   const storageDestinationController = new StorageDestinationController(
-      environmentStore,
-   );
    const materializationController = new MaterializationController(
       materializationService,
       environmentStore,
@@ -538,11 +537,13 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
    environmentStore.setVersionArchivedHook(
       (environmentName, packageName, versionId) => {
          // Counted for the memory governor until its drops settle.
-         void trackBackgroundWork(() =>
-            materializationService.reclaimer.reclaimVersionTables(
-               environmentName,
-               packageName,
-               versionId,
+         locks.detach(() =>
+            trackBackgroundWork(() =>
+               materializationService.reclaimer.reclaimVersionTables(
+                  environmentName,
+                  packageName,
+                  versionId,
+               ),
             ),
          );
       },
@@ -551,15 +552,36 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
    environmentStore.setPackageRetiringHook((environmentName, packageName) =>
       materializationService.abortPackageRuns(environmentName, packageName),
    );
+   // Deleting a package (or an environment, package by package) drops the
+   // tables its auto-runs built before anything of it goes, and fails the
+   // delete with the package intact when any is left (SD-N7, SD-A7).
+   environmentStore.setPackageReclaimHook((environment, packageName) =>
+      materializationService.reclaimer.reclaimDeletingPackage(
+         environment,
+         packageName,
+      ),
+   );
+   // Moving `latest` stops the builds of the package's shared tables for
+   // every other version (SD-F9(ii)).
+   environmentStore.addLatestMovedListener(
+      (environmentName, packageName, latest) =>
+         materializationService.abortNonLatestPackageBuilds(
+            environmentName,
+            packageName,
+            latest,
+         ),
+   );
    // Deleting a version stops its builds and reclaims those tables, in the
    // background, once its row is gone.
    environmentStore.setVersionDeletedHook(
       (environmentName, packageName, versionId) => {
-         void trackBackgroundWork(() =>
-            materializationService.reclaimer.cleanUpDeletedVersion(
-               environmentName,
-               packageName,
-               versionId,
+         locks.detach(() =>
+            trackBackgroundWork(() =>
+               materializationService.reclaimer.cleanUpDeletedVersion(
+                  environmentName,
+                  packageName,
+                  versionId,
+               ),
             ),
          );
       },
@@ -634,7 +656,6 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
       queryController,
       compileController,
       materializationController,
-      storageDestinationController,
       versionController,
       querySlots,
    };
@@ -855,6 +876,39 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
             ),
          ),
       );
+      // A boot refused because publisher.db lost rows its package folders
+      // still name, or because an interrupted write left something it cannot
+      // settle safely (#2345), has printed PUBLISHER_INIT_FAILED; it ends the
+      // process, non-zero, through the shutdown that closes the store. The
+      // close matters: a refused boot that left a log behind would read to
+      // the next boot as a crash, whose cleanup may remove a lost package's
+      // only folder, instead of being refused again.
+      void Promise.all([
+         environmentStore.finishedInitialization,
+         whenListening([
+            mainServer,
+            ...(mcpServer ? [mcpServer] : []),
+            ...otherServers,
+         ]),
+      ]).then(() => {
+         if (
+            !environmentStore.storeRowsMissing &&
+            !environmentStore.recoveryUnsettled
+         ) {
+            return;
+         }
+         process.exitCode = 1;
+         void drainAndShutdown(
+            mainServer,
+            mcpServer ?? null,
+            // Nothing was served, so nothing to drain or wait out.
+            0,
+            0,
+            otherServers,
+            closableStore(environmentStore),
+            1,
+         );
+      });
       return {
          rest: mainServer,
          mcp: mcpServer ?? null,

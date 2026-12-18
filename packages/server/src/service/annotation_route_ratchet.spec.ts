@@ -119,7 +119,7 @@ const KEPT: Record<string, number> = {
    "service/index_note.ts": 7,
    // The retired-preaggregate scan: a glued, spaced or cased spelling
    // fails the load, so it reads wider than the registry.
-   "service/retired_preaggregate.ts": 3,
+   "service/retired_preaggregate.ts": 2,
    // The registry itself.
    "service/annotation_reader.ts": 12,
    // The annotation size bound's fallback without Malloy's lexer: any block
