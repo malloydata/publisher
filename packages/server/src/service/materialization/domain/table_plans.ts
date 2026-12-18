@@ -947,20 +947,13 @@ type TableKind = Exclude<StoredTableKind, "query">;
  */
 export type TableOrigin = Exclude<StoredTableKind, "pair">;
 
-/**
- * Whether an `origin` names a rollup: `rollup`, or `preaggregate`, which
- * Publisher never writes but accepts on a manifest entry a host stored from
- * an older release and echoes back.
- */
+/** Whether an `origin` names a rollup. */
 export function isRollupOrigin(origin: string | null | undefined): boolean {
-   return origin === "rollup" || origin === "preaggregate";
+   return origin === "rollup";
 }
 
-/** An `origin` as read off a plan or an entry: `preaggregate` read as `rollup`, absent as `persist`. */
-export function originOf(
-   origin: TableOrigin | "preaggregate" | null | undefined,
-): TableOrigin {
-   if (origin === "preaggregate") return "rollup";
+/** An `origin` as read off a plan or an entry: absent as `persist`. */
+export function originOf(origin: TableOrigin | null | undefined): TableOrigin {
    return origin ?? "persist";
 }
 

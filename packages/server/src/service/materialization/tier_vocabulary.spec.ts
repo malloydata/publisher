@@ -61,11 +61,10 @@ describe("the tier vocabulary", () => {
 });
 
 describe("the rollup vocabulary", () => {
-   it("produces rollup as a rollup's origin, and reads an input-only preaggregate as one", () => {
+   it("produces rollup as a rollup's origin, and no longer reads preaggregate as one", () => {
       expect(originOfTable("rollup", "r@file:///m.malloy")).toBe("rollup");
-      expect(originOf("preaggregate")).toBe("rollup");
       expect(originOf(undefined)).toBe("persist");
-      expect(isRollupOrigin("preaggregate")).toBe(true);
+      expect(isRollupOrigin("preaggregate")).toBe(false);
       expect(isRollupOrigin("rollup")).toBe(true);
       expect(isRollupOrigin("persist")).toBe(false);
    });
@@ -75,16 +74,9 @@ describe("the rollup vocabulary", () => {
       expect(ROLLUP_INVALID_CODE).toBe("rollup-invalid");
    });
 
-   it("accepts preaggregate only on ManifestEntry.origin, as input, and lists it on no other origin", () => {
-      expect(enumOf("ManifestEntry", "origin")).toEqual([
-         "persist",
-         "materialize",
-         "view",
-         "query",
-         "rollup",
-         "preaggregate",
-      ]);
+   it("lists preaggregate on no origin, a manifest entry's included", () => {
       for (const schema of [
+         "ManifestEntry",
          "PersistSourcePlan",
          "RefusedSource",
          "QueryPathServer",

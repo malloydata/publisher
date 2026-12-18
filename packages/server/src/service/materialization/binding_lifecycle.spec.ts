@@ -313,14 +313,13 @@ describe("a host's bind counts the deprecated entry fields it sends", () => {
    const used = (feature: string) =>
       harness.collectCounter("publisher_deprecated_usage_total", { feature });
 
-   it("counts an ignored freshness field and origin: preaggregate on a bind as given, once per entry per bind", async () => {
+   it("counts an ignored freshness field on a bind as given, once per entry per bind", async () => {
       const { source } = recordingSource(() => READ);
       const b = await lifecycle(source);
       const sent = {
          [ADDRESS]: {
             ...database()[ADDRESS],
             freshnessWindowSeconds: 3600,
-            origin: "preaggregate",
          },
          other: { ...database()[ADDRESS], freshnessFallback: "refuse" },
          plain: database()[ADDRESS],
@@ -333,7 +332,6 @@ describe("a host's bind counts the deprecated entry fields it sends", () => {
          });
       }
       expect(await used("entry_freshness_fields")).toBe(4);
-      expect(await used("entry_origin_preaggregate")).toBe(2);
    });
 
    it("counts nothing for entries that send neither", async () => {
@@ -345,6 +343,5 @@ describe("a host's bind counts the deprecated entry fields it sends", () => {
          observed: new Map([[ADDRESS, READ]]),
       });
       expect(await used("entry_freshness_fields")).toBe(0);
-      expect(await used("entry_origin_preaggregate")).toBe(0);
    });
 });
