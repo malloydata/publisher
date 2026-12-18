@@ -17610,23 +17610,6 @@ components:
             under a window or max it is expired, so a `live` source answers
             live and a `refuse` source refuses. A host sends it on every
             entry it binds.
-        freshnessWindowSeconds:
-          deprecated: true
-          description: >-
-            Ignored, and any value is accepted (any type, or null). A table's freshness window, fallback and `freshness.max`
-            are its declaration's alone (`PersistSourcePlan.freshness`,
-            `PersistSourcePlan.freshnessMaxSeconds`); an entry carries only
-            its `dataAsOf`. A value a host still sends is neither read nor
-            refused, and no run writes one. Before 0.25.0 it was the table's
-            window.
-        freshnessFallback:
-          deprecated: true
-          description: >-
-            Ignored, and any value is accepted (`stale_ok`, any other string,
-            any type, or null), as for `freshnessWindowSeconds`: a table answers past its
-            bound per its declaration's `freshness.fallback`. A value a host
-            still sends, `fail` included, is neither read nor refused, and no
-            run writes one. Before 0.25.0 it was the table's fallback.
         ledger:
           $ref: "#/components/schemas/LedgerEntry"
           description: >-

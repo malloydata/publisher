@@ -93,6 +93,16 @@ describe("the rollup vocabulary", () => {
       }
    });
 
+   it("lists no freshness field on a manifest entry but its dataAsOf", () => {
+      const start = API_DOC.indexOf("\n    ManifestEntry:\n");
+      const body = API_DOC.slice(start + 1);
+      const block = body.slice(0, body.search(/\n {4}[A-Za-z]+:\n/));
+      expect(block).toContain("\n        dataAsOf:\n");
+      for (const retired of ["freshnessWindowSeconds", "freshnessFallback"]) {
+         expect(block).not.toContain(`\n        ${retired}:\n`);
+      }
+   });
+
    it("lists the rollup codes and none of their former names", () => {
       for (const code of [
          "preaggregate-invalid",

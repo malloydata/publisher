@@ -1130,7 +1130,6 @@ The 1.0.0 release (step 8) is one release whose breaking changeset carries the m
 - `extract_generation` ([`extract-generation`](deprecations.md#extract-generation))
 - `extract_generation_entry` ([`extract-generation`](deprecations.md#extract-generation))
 - `build_instruction_destination` ([`build-instruction-destination`](deprecations.md#build-instruction-destination))
-- `entry_freshness_fields` ([`entry-freshness-fields`](deprecations.md#entry-freshness-fields))
 - `projects_routes` ([`projects-routes`](deprecations.md#projects-routes))
 - `filter_annotation` ([`filter-annotation`](deprecations.md#filter-annotation))
 - `filter_params` ([`filter-annotation`](deprecations.md#filter-annotation))

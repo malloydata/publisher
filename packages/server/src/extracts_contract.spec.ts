@@ -236,26 +236,15 @@ describe("the extracts contract", () => {
                "It never carries `maxSeconds`",
             );
          } else {
-            // A host sends no max, and the window and fallback it sent
-            // before 0.25.0 are ignored.
-            expect(
-               propertyOf(schemas.ManifestEntry, "freshnessMaxSeconds"),
-            ).toBeUndefined();
+            // An entry carries no freshness but its dataAsOf: the window
+            // and fallback a host sent before 0.25.0 are keys it no longer
+            // has.
             for (const field of [
+               "freshnessMaxSeconds",
                "freshnessWindowSeconds",
                "freshnessFallback",
             ]) {
-               const prop = propertyOf(schemas.ManifestEntry, field);
-               expect(prop?.deprecated).toBe(true);
-               expect(flat(prop?.description)).toContain("Ignored");
-               // Any value is accepted, so a generated client may send what
-               // a control plane stored: no type, format or enum.
-               expect([field, prop?.type, prop?.format, prop?.enum]).toEqual([
-                  field,
-                  undefined,
-                  undefined,
-                  undefined,
-               ]);
+               expect(propertyOf(schemas.ManifestEntry, field)).toBeUndefined();
             }
          }
          expect(plan.required ?? []).not.toContain("freshnessMaxSeconds");

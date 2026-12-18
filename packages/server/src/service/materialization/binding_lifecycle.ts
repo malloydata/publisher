@@ -1582,36 +1582,10 @@ export class BindingLifecycle implements BoundTables {
       }
    }
 
-   /**
-    * Count the deprecated fields a host still sends on the database entries
-    * it binds, once per entry per bind, whether the entries come as given
-    * (a host's manifest, through the package's reload or the store's
-    * rebind) or are admitted here (deprecations/registry.ts): an ignored
-    * `freshnessWindowSeconds` or `freshnessFallback`
-    * (`entry_freshness_fields`, deprecation:entry-freshness-fields). Read before the bind stamps each
-    * table's declared freshness over the entry.
-    */
-   private noteDeprecatedDatabaseFields(entries: FreshnessManifest): void {
-      for (const entry of Object.values(entries)) {
-         const sent = entry as {
-            freshnessWindowSeconds?: unknown;
-            freshnessFallback?: unknown;
-         };
-         if (
-            sent.freshnessWindowSeconds !== undefined ||
-            sent.freshnessFallback !== undefined
-         ) {
-            noteDeprecated("entry_freshness_fields");
-         }
-      }
-   }
-
    /** {@link bindCompiled}'s change of the bound state, before any publish. */
    private applyBind(update: BindUpdate) {
       this.stateGeneration++;
       if (update.database) {
-         // Every bind, a host's (as given) included.
-         this.noteDeprecatedDatabaseFields(update.database);
          const database = this.withRecordedKeyChecks(update.database);
          this.adoptDatabase(
             update.databaseAsGiven ? database : this.admitDatabase(database),
