@@ -1228,6 +1228,52 @@ describe("reclaiming an archived version's tables", () => {
          expect(await repo.getPackageByName(ENV_ID, PKG)).toBeNull();
       });
 
+      it("deleting a package's last version drops its `scope: package` tables before the delete answers, as a package delete does", async () => {
+         wireReclaim();
+         await publish("1.0.0", 1, "package");
+         const run = await build({ versionId: VersionRef.parse("1.0.0") });
+         expect(await tablesIn(env)).toHaveLength(1);
+
+         const deleted = await env
+            .getVersionService()!
+            .deleteVersion(PKG, "1.0.0");
+         expect(deleted.packageRemoved).toBe(true);
+         // Gone when the delete answers, with no background cleanup awaited.
+         expect(await tablesIn(env)).toEqual([]);
+         expect(await statusOf(run.id)).toBeNull();
+         expect(await repo.getPackageByName(ENV_ID, PKG)).toBeNull();
+      });
+
+      it("a drop that fails fails a last-version delete with the version intact and its run owing the table, and a retry finishes it", async () => {
+         wireReclaim();
+         await publish("1.0.0", 1, "package");
+         const run = await build({ versionId: VersionRef.parse("1.0.0") });
+         const [table] = await tablesIn(env);
+
+         service = newService(env, (real) => ({
+            dropManifestEntries: async (...args) =>
+               args[3] === run.id ? args[5] : real.dropManifestEntries(...args),
+         }));
+         const refused = await env
+            .getVersionService()!
+            .deleteVersion(PKG, "1.0.0")
+            .catch((e: unknown) => e);
+         expect(refused).toMatchObject({ reason: "DELETE_INCOMPLETE" });
+         expect(await repo.getPackageByName(ENV_ID, PKG)).not.toBeNull();
+         expect(
+            (await repo.listVersions(ENV_ID, PKG)).map((v) => v.versionId),
+         ).toEqual(["1.0.0"]);
+         expect(await statusOf(run.id)).toBe("MANIFEST_FILE_READY");
+         expect(await tablesIn(env)).toEqual([table]);
+         expect(await answerOf("1.0.0")).toBe(1);
+
+         service = newService(env);
+         await env.getVersionService()!.deleteVersion(PKG, "1.0.0");
+         expect(await tablesIn(env)).toEqual([]);
+         expect(await repo.getPackageByName(ENV_ID, PKG)).toBeNull();
+         expect(await repo.listMaterializations(ENV_ID, PKG)).toEqual([]);
+      });
+
       it("a drop that fails fails the delete with the package intact, and a retry finishes it", async () => {
          wireReclaim();
          await publish("1.0.0", 1, "version");
