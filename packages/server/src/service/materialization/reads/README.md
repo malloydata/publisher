@@ -5,10 +5,9 @@ scope read and the columns they are computed from, the strings a query's
 result orders, groups or compares by. Each walk reads the compiled IR (through `governance/ir`)
 and returns a value; none runs a query, reads a setting, logs or counts.
 
-The plan and serve both read through these walks: serve's legs, admission and
-verdicts at query and bind time, and the plan, through the host port's
-`chainBuildStringReads`, for a chained build's compared strings, and directly
-for one pure helper (`bareFieldPath`, read by the materialize planner).
+Serve reads through these walks: its legs, admission and verdicts at query
+and bind time. The plan reads one pure helper directly (`bareFieldPath`, read
+by the materialize planner).
 
 ## Modules
 
@@ -28,5 +27,5 @@ for one pure helper (`bareFieldPath`, read by the materialize planner).
 May import: `domain/`, `governance/ir`, and the server's
 `authorize_routes.ts`, `gate_classification.ts`, `query_text.ts`,
 `malloy_lexer_core.ts` and `malloy_text.ts` (rule R11). Imported by `serve/`,
-the facade and the materialize planner (`bareFieldPath` only), and otherwise
-reached by the plan through the host port; never imports any of them.
+the facade and the materialize planner (`bareFieldPath` only); never imports
+any of them.
