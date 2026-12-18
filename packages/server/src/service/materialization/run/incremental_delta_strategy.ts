@@ -37,6 +37,7 @@ export async function buildDatabaseDelta(
       buildSQL,
       runOptions,
       incrementalRefresh,
+      checkpoint,
    } = request;
    if (!incrementalRefresh) return undefined;
    const dialect = persistSource.dialectName;
@@ -44,30 +45,45 @@ export async function buildDatabaseDelta(
       ...incrementalRefresh,
       persistSource,
       instruction,
-      target: warehouseDeltaTarget({
-         dialect,
-         runner: (sql, options) =>
-            connection.runSQL(sql, { ...runOptions, ...options }),
-         quotedTablePath: TablePath.renderManifest(
-            instruction.physicalTableName,
+      target: {
+         ...warehouseDeltaTarget({
             dialect,
-         ),
-         lineage: incrementalRefresh.lineage,
-         // The CTAS's own SQL, so a delta computes what a rebuild would
-         // (see deltaSelect).
-         sourceSQL: buildSQL,
-         // The run's cancel reaches the delta's script, which runs in a
-         // transaction its failure rolls back. Not on Snowflake: there the
-         // script is one EXECUTE IMMEDIATE block whose rollback is its own
-         // EXCEPTION handler, which a cancelled statement is not known to run,
-         // so the delta finishes and the build stops after it.
-         ...(request.signal && !transactsInScriptingBlock(dialect)
-            ? { abortSignal: request.signal }
+            runner: (sql, options) =>
+               connection.runSQL(sql, { ...runOptions, ...options }),
+            quotedTablePath: TablePath.renderManifest(
+               instruction.physicalTableName,
+               dialect,
+            ),
+            lineage: incrementalRefresh.lineage,
+            // The CTAS's own SQL, so a delta computes what a rebuild would
+            // (see deltaSelect).
+            sourceSQL: buildSQL,
+            // The run's cancel reaches the delta's script, which runs in a
+            // transaction its failure rolls back. Not on Snowflake: there the
+            // script is one EXECUTE IMMEDIATE block whose rollback is its own
+            // EXCEPTION handler, which a cancelled statement is not known to run,
+            // so the delta finishes and the build stops after it.
+            ...(request.signal && !transactsInScriptingBlock(dialect)
+               ? { abortSignal: request.signal }
+               : {}),
+            // Checked before the delta commits on every warehouse, Snowflake
+            // too: a cancel that arrived before the script starts stops it.
+            ...(request.signal ? { runSignal: request.signal } : {}),
+         }),
+         ...(checkpoint
+            ? {
+                 // The range and the generation recorded before the delta's
+                 // script runs (target_checkpoints.ts).
+                 beforeDelta: (range) =>
+                    checkpoint.phase("building", {
+                       deltaRange: { start: range.start, end: range.end },
+                       ...(typeof instruction.generation === "number"
+                          ? { generation: instruction.generation }
+                          : {}),
+                    }),
+              }
             : {}),
-         // Checked before the delta commits on every warehouse, Snowflake
-         // too: a cancel that arrived before the script starts stops it.
-         ...(request.signal ? { runSignal: request.signal } : {}),
-      }),
+      },
       manifest,
       upstreamReuse: request.upstreamReuse,
       schemaReader: connection,

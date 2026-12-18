@@ -337,7 +337,7 @@ class Fixture {
       await this.settle(created.id);
       return wire(
          await controller.getMaterialization(ENV, PKG, created.id),
-      ) as Materialization;
+      ) as unknown as Materialization;
    }
 
    async build(opts: object): Promise<Materialization> {

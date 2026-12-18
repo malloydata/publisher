@@ -21,6 +21,7 @@ import type {
 import type { BuildInstruction, ManifestEntry } from "../domain/types";
 import type { QueryMetadata } from "../../query_metadata";
 import type { sourceIncrementalRefresh } from "./incremental_build";
+import type { TargetCheckpoint } from "./target_checkpoints";
 
 /** A source's incremental refresh the run can act on: its context and lineage. */
 type IncrementalRefreshTarget = NonNullable<
@@ -78,4 +79,10 @@ export interface DatabaseBuildRequest {
     * backup, so a cancel never leaves a half-swapped table.
     */
    signal?: AbortSignal;
+   /**
+    * The run's record of this table (target_checkpoints.ts): each phase is
+    * written before the warehouse step it guards. Absent, nothing is
+    * recorded.
+    */
+   checkpoint?: TargetCheckpoint;
 }

@@ -14,6 +14,7 @@
  * The checks throw before any table is touched.
  */
 
+import type { RunTargets } from "./target_checkpoints";
 import type { Manifest, PersistSource } from "@malloydata/malloy";
 import {
    MaterializationEligibilityError,
@@ -127,6 +128,11 @@ export interface InstructedBuildOptions {
     */
    rebuiltToVerify?: ReadonlySet<string>;
    /**
+    * The run's record of each table it builds (target_checkpoints.ts).
+    * Absent: nothing is recorded.
+    */
+   targets?: RunTargets;
+   /**
     * Auto-run only: the inline uniqueness checks' passes, read from the run
     * before and recorded for the run after (inline_uniqueness.ts). Undefined
     * runs every check as compiled.
@@ -191,6 +197,7 @@ export interface InstructedRun
       | "freshness"
       | "onBuildStarted"
       | "rebuiltToVerify"
+      | "targets"
    > {
    planFacts: ChainedPlanFacts;
    index: InstructionIndex;
