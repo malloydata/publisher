@@ -13,8 +13,8 @@ SPDX-License-Identifier: MIT
 
 A package's model list skips dot-directories, so a file under `.shared/` is in
 no model list, and a stored source declared there is not planned. A listed
-model that imports it warns `materialize-not-built`, and the source and every
-query over it are answered live.
+model that imports it warns `materialize-not-built`, the build plan refuses it
+`dot_directory`, and the source and every query over it are answered live.
 
 ## Publisher
 
@@ -56,6 +56,14 @@ Expect:
 
 | source | writes |
 | ------ | ------ |
+
+## Build refusals
+
+Expect:
+
+| source    | tier     | reason        |
+| --------- | -------- | ------------- |
+| by_region | database | dot_directory |
 
 ## Warns
 
