@@ -2519,6 +2519,9 @@ function withBuiltProvenance(
             ? { storageDestinationName: entryDestination(read) }
             : {}),
          ...(read.builtAt ? { builtAt: read.builtAt } : {}),
+         ...(isGeneration(read.generation)
+            ? { generation: read.generation }
+            : {}),
          ...(read.ledger ? { coveredThrough: read.ledger.coveredThrough } : {}),
       });
    }

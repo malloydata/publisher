@@ -375,6 +375,9 @@ export function ledgerParentOf(
          : {}),
       ...(seededBy ? { seededBy } : {}),
       ...(parent.entry.builtAt ? { builtAt: parent.entry.builtAt } : {}),
+      ...(isGeneration(parent.entry.generation)
+         ? { generation: parent.entry.generation }
+         : {}),
       ...(bound
          ? {
               coveredThrough: bound.value,

@@ -8049,11 +8049,19 @@ components:
           description: >-
             With `contract_missing` or `incompatible` (or, from an older
             server, `upstream_unread`): the
-            table generation the verdict judged, its `physicalTableName` and the `builtAt` its
-            entry carried (absent when the entry carried none).
+            table generation the verdict judged, its `physicalTableName`, and
+            the `generation` (from 0.28.0) and `builtAt` its entry carried
+            (each absent when the entry carried none).
           properties:
             physicalTableName:
               type: string
+            generation:
+              type: integer
+              format: int64
+              minimum: 1
+              description: >-
+                From 0.28.0: the judged entry's `generation`, the build the
+                verdict is about, counted at the table's address.
             builtAt:
               type: string
               format: date-time
@@ -16818,11 +16826,12 @@ components:
           minimum: 1
           description: >-
             The upstream entry's top-level `generation`, sent back as it
-            came. Accepted from 0.27.2 and carried onto the run's manifest
-            with the reference; 0.27.x reads nothing from it, and a value
-            that is not an integer of 1 or more is dropped, never refused.
-            Optional; from 0.28.0 a host echoes it on every reference whose
-            entry carries one.
+            came, and carried onto the run's manifest with the reference: a
+            build over it names it in `builtFrom`, and an extract over it in
+            its `extract.upstreams`. A host echoes it on every reference whose
+            entry carries one; a reference without it costs its readers a
+            rebuild, never a wrong row. A value that is not an integer of 1
+            or more is dropped, never refused.
         builtAddress:
           type: [string, "null"]
           description: >-
@@ -17128,6 +17137,14 @@ components:
               type: string
               format: date-time
               description: The parent entry's `builtAt` when the extension read it.
+            generation:
+              type: integer
+              format: int64
+              minimum: 1
+              description: >-
+                From 0.28.0: the parent entry's `generation` when the
+                extension read it, counted at the parent's address. Absent
+                when the parent's entry named none.
             coveredThrough:
               type: string
               description: >-
@@ -17165,9 +17182,9 @@ components:
           minimum: 1
           description: >-
             The upstream entry's `generation`: which build of that table was
-            read. Accepted from 0.27.2 on an entry a host echoes, and kept as
-            it came; 0.27.x does not write it and reads nothing from it.
-            Written from 0.28.0.
+            read, counted at the upstream's own address. Written from 0.28.0
+            whenever the upstream's entry names one (absent for an entry
+            written before 0.28.0); kept as it came on an entry a host echoes.
         contractDigest:
           type: string
           description: >-
@@ -17639,17 +17656,29 @@ components:
           format: int64
           minimum: 1
           description: >-
-            The generation of the build that wrote the entry's table, as its
-            build instruction named it. On an extract's entry Publisher writes
-            it here and, for one release, also as the deprecated
-            `extract.generation`; it reads this field first, and an entry
-            whose two values differ is refused. On a stored table's entry it
-            is written from 0.27.2 when the instruction named one, and absent
-            otherwise; 0.27.x carries it and reads nothing from it, and an
-            entry without it stays valid. An entry's generation is the build
-            that last wrote its table; a refresh that applied nothing carries
-            none here, and from 0.28.0 keeps the previous one. A host stores
-            and echoes whichever it was given. An entry whose host sends only
+            The generation of the build that last wrote the entry's table: an
+            integer of 1 or more, monotonic per the address the table was
+            built at (a stored entry's `builtAddress`, an extract's
+            `extract.address`); two generations of different addresses are
+            never equal and never ordered. Written on every entry a 0.28.0
+            build writes, a stored table's and an extract's alike, as its
+            build instruction named it, or, for a standalone run, as
+            Publisher minted it (one past the largest its run store knows at
+            the address). A carried or reused entry, and an incremental
+            refresh that applied nothing, keep the previous generation; a
+            delta is a new one. So the generation an instruction named may be
+            absent from the manifest its run commits. On a stored table's
+            entry the generation names a build, not a table to roll back to:
+            a stored build replaces its table's rows in place, so an older
+            stored entry names a table that now holds a newer build's rows.
+            A stored entry written before 0.28.0 names none: it is still
+            read, as a build of its own, counted and logged
+            (`deprecated-stored-entry-without-generation`); refusing it is
+            planned for 0.29.0. On an extract's entry Publisher also writes
+            it, for one release, as the deprecated `extract.generation`; it
+            reads this field first, and an entry whose two values differ is
+            refused. A host stores and echoes whichever it was given. An
+            entry whose host sends only
             `extract.generation` is read in 0.26.0, counted and logged
             (`deprecated-extract-generation-entry`); refusing it is planned
             for 0.27.0, so a host sends `generation`.
@@ -18553,7 +18582,7 @@ components:
         the strict upstream rule. Its build is the one named, and the
         extract's `dataAsOf` is no newer than the start of the run (or
         incremental refresh) that built it.
-      required: [kind, sourceEntityId, physicalTableName, builtAt]
+      required: [kind, sourceEntityId, physicalTableName]
       properties:
         kind:
           type: string
@@ -18568,8 +18597,10 @@ components:
           type: string
           format: date-time
           description: >-
-            Its manifest entry's `builtAt`: which build of the table the
-            extract read.
+            Its manifest entry's `builtAt`: when the build the extract read
+            finished. Optional from 0.28.0, provenance only; it names the
+            build only for a stored entry written before 0.28.0, which names
+            no generation.
         generation:
           x-audience: host
           type: integer
@@ -18577,10 +18608,15 @@ components:
           minimum: 1
           description: >-
             Its manifest entry's `generation`: which build of the table the
-            extract read. Accepted from 0.27.2 beside `builtAt` on an entry a
-            host echoes, and kept as it came; 0.27.x does not write it and
-            reads nothing from it. From 0.28.0 it is written and required,
-            and `builtAt` becomes optional.
+            extract read, counted at the stored table's address. Present on
+            every stored upstream Publisher writes from 0.28.0 whose entry
+            names one, which every entry a 0.28.0 build writes does; a stored
+            build instruction requires its generation from 0.28.0. Optional
+            in the schema: an echoed entry without one is accepted through
+            0.28.x, for a stored entry written before 0.28.0 (deprecated,
+            `stored-entry-without-generation`), which is named by its
+            `builtAt` alone; the build of an extract over a stored entry that
+            names neither is refused.
 
     ExtractStatus:
       type: object

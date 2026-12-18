@@ -249,10 +249,16 @@ describe("a stored table's instruction generation", () => {
          "MANIFEST_FILE_READY",
          "MANIFEST_FILE_READY",
       ]);
-      // The rollup built over the referenced table either way, alike.
+      // The rollup built over the referenced table either way, alike but
+      // for the build of it its builtFrom names.
       const plainRollup = entryNamed(plainRun, "rollup");
       const namedRollup = entryNamed(namedRun, "rollup");
-      expect(stable(namedRollup)).toEqual(stable(plainRollup));
+      const { builtFrom: namedFrom, ...namedRest } = stable(namedRollup);
+      const { builtFrom: plainFrom, ...plainRest } = stable(plainRollup);
+      expect(namedRest).toEqual(plainRest);
+      expect(namedFrom).toEqual([
+         { ...(plainFrom as object[])[0], generation: 5 },
+      ]);
       expect(namedRollup.builtFrom?.map((b) => b.physicalTableName)).toEqual([
          "sg_daily_ref",
       ]);
