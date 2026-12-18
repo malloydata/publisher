@@ -4769,18 +4769,17 @@ export class ExtractBinder {
       describes: Describes,
    ): Promise<(GeneratedDescription | undefined)[]> {
       // Each describe compiles its query on this thread, and several run at
-      // once. Their compiles take turns, each after its own budget check, so
-      // two never start back to back past the budget; the describes at their
-      // origins stay concurrent.
+      // once. Each compile starts after a budget check of its own, the checks
+      // taken in turn, so two never start back to back past the budget. The
+      // compiles themselves overlap: each reads its tables' schemas from its
+      // origin, and one waiting for another's would read them one at a time
+      // while its describe's deadline runs.
       const yielder = createEventLoopYielder();
-      let compiling: Promise<unknown> = Promise.resolve();
+      let checked: Promise<void> = Promise.resolve();
       const inTurn: CompileInTurn = (compile) => {
-         const turn = compiling.then(async () => {
-            await yielder.maybeYield();
-            return compile();
-         });
-         compiling = turn.catch(() => undefined);
-         return turn;
+         const mine = checked.then(() => yielder.maybeYield());
+         checked = mine.catch(() => undefined);
+         return mine.then(compile);
       };
       return runBounded(
          declarations.map(

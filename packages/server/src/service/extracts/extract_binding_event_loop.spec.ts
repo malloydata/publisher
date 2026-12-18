@@ -117,6 +117,7 @@ const FIELDS = 60;
 function binderWith(
    name: string,
    files: Record<string, string>,
+   environment: ExtractEnvironment = env,
 ): ExtractBinder {
    const dir = path.join(tmp, name);
    fs.mkdirSync(dir, { recursive: true });
@@ -125,7 +126,7 @@ function binderWith(
    }
    return new ExtractBinder(
       { packageName: name, packagePath: dir },
-      env,
+      environment,
       async (n) => {
          if (n === "credible") return managed;
          if (n === "pg") return origin;
@@ -381,6 +382,50 @@ describe("a load's describes of many extracts at once", () => {
       } finally {
          setEventLoopYieldBudgetMsForTesting(budget);
       }
+   }, 120_000);
+});
+
+describe("a load's describes of extracts over different origin tables", () => {
+   it("overlap their compiles' schema reads, as many as describe at once", async () => {
+      // Each compile reads its table's schema from the origin, a round trip:
+      // compiles that waited for one another would read them one at a time.
+      const TABLES = 6;
+      const lines = ["##! experimental.persistence"];
+      for (let t = 0; t < TABLES; t++) {
+         await origin.runSQL(
+            `CREATE OR REPLACE TABLE far_${t} AS SELECT 1::BIGINT AS id`,
+         );
+         lines.push(`#(extract) into="credible.far_${t}"`);
+         lines.push(
+            `query: far_${t}_extract is pg.table('main.far_${t}') -> { select: * }`,
+         );
+      }
+      const binder = binderWith(
+         "describe_overlap",
+         { "m.malloy": lines.join("\n") + "\n" },
+         {
+            ...env,
+            describe: async () => ({ columns: [], notices: [], findings: [] }),
+         },
+      );
+      const read = origin.fetchTableSchema.bind(origin);
+      let inFlight = 0;
+      let most = 0;
+      origin.fetchTableSchema = async (...args) => {
+         most = Math.max(most, ++inFlight);
+         try {
+            await new Promise((resolve) => setTimeout(resolve, 100));
+            return await read(...args);
+         } finally {
+            inFlight--;
+         }
+      };
+      try {
+         await binder.scan().catch(() => undefined);
+      } finally {
+         Reflect.deleteProperty(origin, "fetchTableSchema");
+      }
+      expect(most).toBeGreaterThan(1);
    }, 120_000);
 });
 
