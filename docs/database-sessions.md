@@ -159,9 +159,11 @@ comes back. It fails closed: a statement whose SQL it cannot read marks its sess
 too. A setting set inside a function the statement calls is not seen.
 
 **Fixed timings, not settings.** The driver's connect times out after 30 s (connect to ready, with
-keep-alive on). A whole login, setup included, is abandoned after 35 s. The reset, the setup and the
-per-session settings applied at lend each have 10 s. A session that misses any of these is destroyed
-and its slot freed.
+keep-alive on). A whole login, setup included, is abandoned after 35 s. A caller whose wait
+(`sessions.waitMs`, or its own deadline) ends first is answered at that wait; one still waiting at
+35 s is answered then. Either way it is told the connection did not finish logging in
+(`CONNECTION_FAILED`, retried as transient). The reset, the setup and the per-session settings
+applied at lend each have 10 s. A session that misses any of these is destroyed and its slot freed.
 
 **Per-session settings at lend time.** The settings that differ by pool and by catalog connection
 ([§7](#7-per-session-protection-and-timeouts)) are applied when a session is lent and reset when it

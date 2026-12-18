@@ -140,15 +140,17 @@ Writers: `R measure` on a latency task, from the replay's `source_rows`;
 `R options`, from the simulation's `row-counts.json` and the set's
 `source_bytes`.
 
-## Per price: `price_card`
+## Per price: the price card on `workflow`
 
 The prices a workflow run priced its options with (`R options`): the
 simulation's own objective in `options.json`, else the set's `[performance]`.
-Its columns after `workflow_run_id`, `target` and `at` are
-`costmodel.PRICE_CARD`. Key: `workflow_run_id`; readers take the newest card
-per target. The history model's `prices` source gives every target a row: its
+They are columns of the run's `workflow` row: `price_card_at` (when) and
+`costmodel.PRICE_CARD`. Readers take the newest card per target. The history model's `prices` source gives every target a row: its
 newest card (`basis` `price_card`), or, with no card, BigQuery on demand's
-public list prices (`basis` `list_price`, `costmodel.LIST_PRICES`).
+public list prices (`basis` `list_price`, `costmodel.LIST_PRICES`). The
+newest card decides even when it leaves a price unset: `R options` always
+writes one, so a run whose set has no `[performance]` prices stores a card
+whose prices are empty, and that price is unknown, not a list price.
 
 The simulator fills prices the same way (`costmodel.with_list_prices`): a
 warehouse whose billing the set does not name bills by bytes, and an unset

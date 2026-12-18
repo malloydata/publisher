@@ -979,6 +979,10 @@ def flip_owner(cls: str | None) -> str:
     return FLIP_OWNER.get(cls or "", "")
 
 
+# The version of the rule below (a flip's class and who fixes it), to be stored beside each fact it makes.
+FLIP_CLASS_VERSION = 1
+
+
 def flip_class(reply: dict[str, Any]) -> tuple[str, str]:
     """(class, dimension) of a flip classifier's reply. An answerer_slip
     without a quoted model line is model_ambiguous: the model did not say

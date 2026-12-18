@@ -72,7 +72,11 @@ import {
    UnconfiguredConnectionError,
 } from "../errors";
 import { logAxiosError, logger } from "../logger";
-import { namesSecretConfigValue, redactSecrets } from "../redaction";
+import {
+   namesSecretConfigValue,
+   redactLocation,
+   redactSecrets,
+} from "../redaction";
 import { assertSafePackageName } from "../path_safety";
 import {
    assertAttachableCatalogName,
@@ -345,13 +349,18 @@ export async function attachDuckLakeForCreate(
    connection: DuckDBConnection,
    dbName: string,
    ducklakeConfig: components["schemas"]["DucklakeConnection"],
-   settings: { encrypted: boolean; dataInliningRowLimit?: number },
+   settings: {
+      encrypted: boolean;
+      dataInliningRowLimit?: number;
+      onAttached?: () => void;
+   },
 ): Promise<void> {
    await attachDuckLakeWithMode(connection, dbName, ducklakeConfig, {
       readOnly: false,
       origin: "storage-destination",
       encrypted: settings.encrypted,
       dataInliningRowLimit: settings.dataInliningRowLimit,
+      onAttached: settings.onAttached,
    });
 }
 
@@ -817,7 +826,7 @@ class AzureDuckDBConnection extends DuckDBConnection {
             const result = await super.fetchTableSchema(tableKey, azureUrl);
             if (!result) {
                throw new TableNotFoundError(
-                  `Azure file not found: ${azureUrl}`,
+                  `Azure file not found: ${redactLocation(azureUrl)}`,
                );
             }
             return result;

@@ -126,7 +126,7 @@ function parseBucketUri(
    const rest = uri.slice(scheme.length);
    const slash = rest.indexOf("/");
    if (slash <= 0 || slash === rest.length - 1) {
-      throw new Error(`Malformed manifest URI: ${uri}`);
+      throw new Error(`Malformed manifest URI: ${redactLocation(uri)}`);
    }
    return { bucket: rest.slice(0, slash), key: rest.slice(slash + 1) };
 }
@@ -223,7 +223,9 @@ export async function readManifestBytes(
          signal ? { abortSignal: signal } : {},
       );
       if (!res.Body) {
-         throw new Error(`Empty S3 response for manifest URI: ${uri}`);
+         throw new Error(
+            `Empty S3 response for manifest URI: ${redactLocation(uri)}`,
+         );
       }
       return res.Body.transformToByteArray();
    }
@@ -287,7 +289,9 @@ export class ManifestFetchTimeoutError extends Error {
    /** A transport code, so a bind classifies a timeout as unreachable (classifyFetchFailure). */
    readonly code = "ETIMEDOUT";
    constructor(uri: string, timeoutMs: number) {
-      super(`Timed out after ${timeoutMs}ms fetching manifest ${uri}`);
+      super(
+         `Timed out after ${timeoutMs}ms fetching manifest ${redactLocation(uri)}`,
+      );
       this.name = "ManifestFetchTimeoutError";
    }
 }
@@ -310,7 +314,7 @@ export function isTransientManifestFetchError(error: unknown): boolean {
 /** Thrown when a bounded read passes its byte cap. */
 export class LocationTooLargeError extends Error {
    constructor(uri: string, maxBytes: number) {
-      super(`${uri} is over the ${maxBytes}-byte limit`);
+      super(`${redactLocation(uri)} is over the ${maxBytes}-byte limit`);
       this.name = "LocationTooLargeError";
    }
 }
@@ -321,7 +325,9 @@ export class LocationNotAFileError extends Error {
       uri: string,
       readonly directory: boolean,
    ) {
-      super(`${uri} is ${directory ? "a directory, " : ""}not a regular file`);
+      super(
+         `${redactLocation(uri)} is ${directory ? "a directory, " : ""}not a regular file`,
+      );
       this.name = "LocationNotAFileError";
    }
 }
@@ -345,7 +351,9 @@ export async function readLocationBounded(
    // A transport code, so a read that timed out classifies as unreachable (classifyFetchFailure).
    const timedOut = () =>
       Object.assign(
-         new Error(`Timed out after ${bounds.timeoutMs}ms reading ${uri}`),
+         new Error(
+            `Timed out after ${bounds.timeoutMs}ms reading ${redactLocation(uri)}`,
+         ),
          { code: "ETIMEDOUT" },
       );
    let stream:
@@ -370,7 +378,8 @@ export async function readLocationBounded(
             new GetObjectCommand({ Bucket: bucket, Key: key }),
             { abortSignal: abort.signal },
          );
-         if (!res.Body) throw new Error(`Empty S3 response for ${uri}`);
+         if (!res.Body)
+            throw new Error(`Empty S3 response for ${redactLocation(uri)}`);
          stream = res.Body as NodeJS.ReadableStream;
       } else if (isAzureBlobURL(uri)) {
          stream = await azureBlobObjectStream(uri, abort.signal);
@@ -607,10 +616,12 @@ export function splitManifestEntries(
    const tableNameManifest: FreshnessManifest = {};
    const extractEntries: Record<string, ManifestEntry> = {};
    const skippedEntries: string[] = [];
+   const skippedReasons: Record<string, "no_table_name" | "unusable_name"> = {};
    for (const [sourceEntityId, entry] of Object.entries(entries)) {
       const physicalTableName = entry?.physicalTableName;
       if (!physicalTableName) {
          skippedEntries.push(sourceEntityId);
+         skippedReasons[sourceEntityId] = "no_table_name";
          if (!quiet) {
             logger.warn("Manifest entry has no physicalTableName; skipping", {
                sourceName: source,
@@ -625,6 +636,7 @@ export function splitManifestEntries(
       // manifest, or a legacy one) is kept.
       if (!isUsableTableName(physicalTableName)) {
          skippedEntries.push(sourceEntityId);
+         skippedReasons[sourceEntityId] = "unusable_name";
          if (!quiet) {
             logger.warn(
                "Manifest entry names a table this server cannot read safely (a backslash or control character, quotes that do not parse, or an empty part); skipping, so its source answers live",
@@ -667,6 +679,6 @@ export function splitManifestEntries(
    return {
       tableNameManifest,
       extractEntries,
-      ...(skippedEntries.length > 0 ? { skippedEntries } : {}),
+      ...(skippedEntries.length > 0 ? { skippedEntries, skippedReasons } : {}),
    };
 }

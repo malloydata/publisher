@@ -317,7 +317,7 @@ describe("publisher_deprecated_usage_total", () => {
             );
             expect(lines).toEqual([
                [
-                  "A build instruction names a destination for a stored table of a managed connection, which is ignored: the table is built in the connection. Deprecated in 0.26.0, refusal (400) planned for 0.27.0: omit destination for a stored table",
+                  "A build instruction names a destination for a stored table of a managed connection, which is ignored: the table is built in the connection. Deprecated in 0.26.0, refusal (400) planned for 0.28.0: omit destination for a stored table",
                   {
                      code: "deprecated-build-instruction-destination",
                      packageName: "pkg",

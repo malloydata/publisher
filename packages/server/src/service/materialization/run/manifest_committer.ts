@@ -229,6 +229,13 @@ export class ManifestCommitter {
       metadata: Record<string, unknown>,
       serve?: (finish: (served: Served) => Promise<void>) => Promise<void>,
       serveTimeoutMs: number = AUTO_LOAD_TIMEOUT_MS,
+      /**
+       * The final write lands only while the package's `latest` is
+       * `version` (or unset), read in the same statement. When `latest` has
+       * moved off it, nothing is written and `moved` runs instead; it
+       * throws, and the run settles as the throw says.
+       */
+      whileLatest?: { version: string; moved: () => Promise<never> },
    ): Promise<Record<string, unknown>> {
       const manifest: BuildManifestResult = {
          builtAt: new Date().toISOString(),
@@ -267,7 +274,7 @@ export class ManifestCommitter {
             // The deprecated inputs the run was created with: the final
             // write replaces the metadata, so they are carried over too.
             const deprecations = current?.metadata?.deprecations;
-            await this.deps.lifecycle.transition(id, "MANIFEST_FILE_READY", {
+            const record = {
                completedAt: new Date(),
                manifest,
                metadata: {
@@ -279,7 +286,23 @@ export class ManifestCommitter {
                   ...served.metadata,
                },
                ...(served.error !== undefined ? { error: served.error } : {}),
-            });
+            };
+            if (whileLatest === undefined) {
+               await this.deps.lifecycle.transition(
+                  id,
+                  "MANIFEST_FILE_READY",
+                  record,
+               );
+            } else if (
+               (await this.deps.lifecycle.transitionWhileLatest(
+                  id,
+                  "MANIFEST_FILE_READY",
+                  record,
+                  whileLatest.version,
+               )) === null
+            ) {
+               await whileLatest.moved();
+            }
          };
          if (this.deps.withTableLock && rowsReady) {
             await this.deps.withTableLock(
@@ -460,7 +483,7 @@ export class ManifestCommitter {
       return newestIncrementalEntries(list, reader, excludeId);
    }
 
-   /** See materialization_scope.ts, `reseededAfter`: over every run of the package. */
+   /** See domain/serving_line.ts, `reseededAfter`: over every run of the package. */
    async reseededAfter(
       environmentId: string,
       packageName: string,

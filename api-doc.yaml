@@ -55,6 +55,11 @@ info:
     - `x-audience: [host, public]` is for both: a host calls it, and so do the gateway's customers.
     - No mark is public only.
 
+    Every field an error body can carry, in `Error` and in every object it
+    reaches, is marked explicitly, `[host, public]` included, so that no error
+    field reaches customers only because nobody decided; a spec check fails
+    on an unmarked one.
+
     The mark names the caller; Publisher itself grants and refuses nothing by it, beyond this: every
     operation a `role: build` process answers is marked `host`. What a host may rely on is
     docs/host-integration.md (https://github.com/malloydata/publisher/blob/main/docs/host-integration.md).
@@ -271,7 +276,8 @@ paths:
         container for packages, connections, and other resources. The environment will be initialized
         with the provided metadata and can immediately accept packages and connections.
         A name that differs only in letter case from an existing environment's is refused with a
-        400: on a case-insensitive file system both would resolve to one directory.
+        400: on a case-insensitive file system both would resolve to one directory. A package
+        with no name or no location is refused with a 400 too.
       requestBody:
         required: true
         content:
@@ -570,6 +576,7 @@ paths:
                 type: object
                 properties:
                   error:
+                    x-audience: [host, public]
                     type: string
         "401":
           $ref: "#/components/responses/Unauthorized"
@@ -2752,17 +2759,27 @@ paths:
         is unloaded from memory, and its row and its files are deleted; other versions are
         untouched. Then, in the background, its own auto-runs still running are stopped and the tables
         its own auto-runs built under `scope: version` are reclaimed with their run records, as an
-        archive reclaims them. Nothing is dropped before the delete commits, so a refused delete
-        changes nothing. It cannot be undone, and it frees the version id: a later publish of the
-        same version is a new version, with whatever content it carries.
+        archive reclaims them. Unless the version is the package's last, nothing is dropped
+        before the delete commits, so a refused delete changes nothing. It cannot be undone, and
+        it frees the version id: a later publish of the same version is a new version, with
+        whatever content it carries.
 
         An archived version can be deleted too; that is how its files are reclaimed. Deleting the
         package's only version deletes the package with it (its row, run records and ledger), so
         no package is left with no version; while a publish of another version of the package is
         running, the package is left to that publish.
 
-        Each table is tried once: one that could not be dropped is left. A table a loaded copy is
-        bound to is kept and tried again, as an archive keeps it. Tables another run of the
+        Deleting the package's only version is a package delete, and fails closed as one does:
+        every build of the package still running is stopped first, an orchestrated one included,
+        and then, before anything is removed, the tables the package's auto-runs built are dropped,
+        under every `scope`. A table a host built is left. If a build is still running, or a table
+        could not be dropped or its ownership could not be read, the request answers 503
+        `DELETE_INCOMPLETE` and the version and the package stay as they were; delete it again to
+        finish, and the retry drops only what is still owed.
+
+        Otherwise, a table that could not be dropped, or whose ownership could not be read, stays
+        owed: its run stays, naming it, and a later reclaim tries it again. A table a loaded copy
+        is bound to is kept and tried again, as an archive keeps it. Tables another run of the
         package still references are kept, as is an orchestrated run (its tables, and a build of it
         still running), which the caller that instructed it owns.
 
@@ -2797,7 +2814,16 @@ paths:
         "500":
           $ref: "#/components/responses/InternalServerError"
         "503":
-          $ref: "#/components/responses/ServiceUnavailable"
+          description: >-
+            `DELETE_INCOMPLETE`: the version is the package's last, and a build of
+            the package is still running, or a table it owns could not be dropped
+            or its ownership could not be read. Nothing of the version or the
+            package was removed; delete it again to finish. Any other 503 is the
+            server's own (see ServiceUnavailable).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
 
   /environments/{environmentName}/packages/{packageName}/versions/{versionId}/inputs:
     get:
@@ -6427,8 +6453,10 @@ components:
             nothing.
             Each finding is the caller's form: no operator `detail`, no
             `location`, and no model or table names in `message` or `why`
-            (the operator's detail is in the server log). Absent when every
-            checked version's inputs match.
+            (the operator's detail is in the server log), except the
+            host-only `manifestEntry` of a `load-table-entry-missing` or
+            `load-table-entry-declined` finding, which names the stored table
+            a host's bound manifest does not bind. Absent when every checked version's inputs match.
           items:
             type: object
             required: [environment, package, findings]
@@ -7465,6 +7493,7 @@ components:
         [id, scope, cause, code, severity, message, why, phase, detectedAt]
       properties:
         id:
+          x-audience: host
           type: string
           description: >-
             Stable across loads, restarts and replicas: the first 16 hex
@@ -7477,10 +7506,12 @@ components:
             to another broken table keeps the same `id`; `connection` is set
             only for a finding about a connection.
         scope:
+          x-audience: [host, public]
           type: string
           enum: [package, model, source, extract, field]
           description: What the finding is about. An open set.
         cause:
+          x-audience: [host, public]
           type: string
           enum: [model_text, origin, connection, contract]
           description: >-
@@ -7491,6 +7522,7 @@ components:
             was captured by a release that reads a column's type with another
             spelling (`load-type-field-remapped`).
         code:
+          x-audience: [host, public]
           type: string
           description: >-
             Kebab-case: `load-type-field-missing`, `load-type-field-mismatch`,
@@ -7513,7 +7545,15 @@ components:
             `load-table-withdrawn` (a `refuse` stored table was taken out of
             serving for drift or an incompatibility), `load-table-key-conflict`
             (two manifest entries claim one compiler key of two stored sources
-            with the same SQL; the host must send one), `load-table-unbuilt` (a stored table
+            with the same SQL; the host must send one), `load-table-entry-missing`
+            (warn, since 0.27.1: a host's manifest is bound to the version and
+            has no entry for a stored table its build plan holds, so its
+            source answers by its `freshness.fallback`; `manifestEntry` names
+            it, and the finding clears once a bound manifest holds an entry for
+            it that this server binds), `load-table-entry-declined` (warn,
+            since 0.27.1: the bound manifest holds an entry for such a table,
+            and this server declined it, for `manifestEntry.declineReason`;
+            sending the same entry again does not clear it), `load-table-unbuilt` (a stored table
             whose `freshness.fallback` is `refuse` has never been built here:
             its source, and a rollup, persisted view or named query that
             covers the query, is refused rather than answered live),
@@ -7544,6 +7584,7 @@ components:
             compile: the version is refused, 422 `VERSION_LOAD_REFUSED`). An
             open set.
         severity:
+          x-audience: [host, public]
           type: string
           enum: [error, warn, info]
           description: >-
@@ -7560,28 +7601,35 @@ components:
             (`load-input-columns-added`: the table or query gained columns
             since the version's contract was captured).
         message:
+          x-audience: [host, public]
           type: string
           description: What is wrong, for a person, in model names only.
         why:
+          x-audience: host
           type: string
           description: >-
             Why it matters and what fixes it; for a declared contract,
             Malloy's message as written, never parsed for a field name.
         location:
+          x-audience: [host, public]
           type: object
           description: Where, in model names.
           properties:
             sourceName:
+              x-audience: [host, public]
               type: string
         phase:
+          x-audience: host
           type: string
           enum: [load, query]
           description: Whether a load found it, or a query's check.
         detectedAt:
+          x-audience: host
           type: string
           format: date-time
           description: When this server process found it. Not persisted.
         detail:
+          x-audience: host
           type: object
           additionalProperties: true
           description: >-
@@ -7595,6 +7643,52 @@ components:
             connection reports. On `load-type-field-remapped`, `capturedBy`:
             the release that captured the contract, when it recorded one. On
             `load-contract-large`, `columns` and `tables`.
+        manifestEntry:
+          x-audience: host
+          type: object
+          description: >-
+            Host-only. On `load-table-entry-missing` and
+            `load-table-entry-declined`: the stored table the bound manifest
+            binds no table for. `sourceName` is the source as the model names
+            it, `sourceEntityId` its address (the key a manifest entry is filed
+            under), `connectionName` its connection, and, for a rollup,
+            `tableName`, the `name=` its author wrote
+            (`PersistSourcePlan.authorTableName`), when it writes one. On
+            `load-table-entry-declined`, `declineReason` says why the entry
+            was declined. On `/status`, `detectedAt` is the first read that
+            found it, held across the copies a re-check loads, while every
+            read finds it. Unlike `detail`, kept on `/status` and a publish answer,
+            since a host acts on it; a gateway strips it from its callers.
+          required: [sourceName, sourceEntityId]
+          properties:
+            sourceName:
+              x-audience: host
+              type: string
+            sourceEntityId:
+              x-audience: host
+              type: string
+            connectionName:
+              x-audience: host
+              type: string
+            tableName:
+              x-audience: host
+              type: string
+            declineReason:
+              x-audience: host
+              type: string
+              description: >-
+                On `load-table-entry-declined`: `no_table_name` (the entry has
+                no `physicalTableName`), `unusable_name` (its name is one this
+                server does not put in SQL: a backslash or control character,
+                quotes that do not parse, an empty part), `storage_destination`
+                (it names a table in a storage destination, which only an
+                extract's generation is served from), `refused` (the plan does not
+                serve the source here), `address_moved` (the entry was built
+                for another address), `connection_mismatch` (its connection is
+                not the planned source's), `connection_unresolved` (it names no
+                connection this server can resolve), `unquotable_name` (its table name
+                cannot be quoted in the source's dialect) or
+                `build_plan_unavailable`. An open set.
     InferredContract:
       type: object
       description: >-
@@ -8506,7 +8600,8 @@ components:
             `materialization.schedule` cron holds in either scope: under
             `package` it fires once, for the newest active version, since the
             versions share their tables. Emitted whenever the package is
-            loaded; defaults to `package` when the manifest omits it.
+            loaded; defaults to `package` when the manifest declares neither
+            `materialization.scope` nor a root-level `scope`.
         explores:
           type: array
           deprecated: true
@@ -11618,9 +11713,11 @@ components:
       required: [connection, table]
       properties:
         connection:
+          x-audience: [host, public]
           type: string
           description: The managed connection `into=` names.
         table:
+          x-audience: [host, public]
           type: string
           description: The table name `into=` names on it, as written.
 
@@ -13818,11 +13915,38 @@ components:
       description: Standard error response format
       properties:
         code:
+          x-audience: [host, public]
           type: integer
           description: HTTP status code, repeated in the body for convenience
         message:
+          x-audience: [host, public]
           type: string
           description: Human-readable error message describing what went wrong
+        retry:
+          x-audience: [host, public]
+          type: string
+          enum: [none, same_target, other_replica]
+          description: >-
+            Whether to send the request again, and where. Every error the
+            server's error table answers carries it, beside `scope`; branch on
+            these two, not on `reason`, to decide a retry. `none`: do not send
+            it again, here or to another copy, until something changes (the
+            request, the package, a credential, the configuration, or, with
+            `scope: copy`, this copy's state, which an operator settles).
+            `same_target`: the same request to the same target
+            can succeed later, after the `Retry-After` when one is sent; with
+            `scope: copy`, another copy may answer it sooner. `other_replica`:
+            this copy cannot answer it now; send it to another copy.
+        scope:
+          x-audience: host
+          type: string
+          enum: [copy, all]
+          description: >-
+            Whose the failure is, beside `retry`. `copy`: this copy's own state
+            (its memory, its sessions, its disk, a load only it ran), so
+            another copy may answer differently. `all`: the request, the
+            package, or a dependency every copy shares (the database, the
+            object store), so every copy answers the same.
         refusalReason:
           x-audience: host
           type: string
@@ -13831,7 +13955,7 @@ components:
             reason, from the same open set as `RefusedSource.reason`. Absent
             otherwise.
         capType:
-          x-audience: host
+          x-audience: [host, public]
           type: string
           description: >-
             On a 413 for a query result over a cap: which cap. `rows`
@@ -13840,6 +13964,7 @@ components:
             response could not be serialized at all, so no cap helps). An
             open set: read an unrecognized value as absent. Absent otherwise.
         pool:
+          x-audience: host
           type: object
           description: >-
             With `reason: CONNECTION_POOL_EXHAUSTED` from the session broker:
@@ -13858,28 +13983,37 @@ components:
             [connection, lane, class, cap, inUse, waiting, waitedMs, cause]
           properties:
             connection:
+              x-audience: host
               type: string
             lane:
+              x-audience: host
               type: string
               enum: [query, metadata, build]
               deprecated: true
             class:
+              x-audience: host
               type: string
               enum: [query, build]
             catalogConnection:
+              x-audience: host
               type: boolean
               description: >-
                 Present, true, when the refused statement was a catalog read on
                 the connection's catalog connection.
             cap:
+              x-audience: host
               type: integer
             inUse:
+              x-audience: host
               type: integer
             waiting:
+              x-audience: host
               type: integer
             waitedMs:
+              x-audience: host
               type: integer
             cause:
+              x-audience: host
               type: string
               enum:
                 [queue_full, cap, breaker, lane, statements, login_rate, total]
@@ -13911,12 +14045,16 @@ components:
           required: [packageName, loaded, via]
           properties:
             packageName:
+              x-audience: host
               type: string
             versionId:
+              x-audience: host
               type: string
             loaded:
+              x-audience: host
               type: boolean
             via:
+              x-audience: host
               type: string
               enum: [run, binding, manifest]
         activeMaterializationId:
@@ -13949,6 +14087,7 @@ components:
             With `reason: PACKAGE_SCOPE_CONFLICT`: the scope the refused
             version declares.
         unbuiltReason:
+          x-audience: host
           type: string
           description: >-
             With `reason: INDEX_SOURCE_UNBUILT`: why the queried source's
@@ -13986,6 +14125,7 @@ components:
             the binding record the version has applied, which the refused push
             was not newer than. Absent otherwise.
         finding:
+          x-audience: [host, public]
           $ref: "#/components/schemas/LoadFinding"
           description: >-
             With `reason: SOURCE_REFUSED` (a 409): the binding-check finding
@@ -13995,6 +14135,7 @@ components:
             `load-import-refused`), Malloy's message in `why`. Absent
             otherwise.
         extract:
+          x-audience: [host, public]
           $ref: "#/components/schemas/ExtractUnavailableDetails"
           description: >-
             With `reason` SOURCE_REFUSED for an extract's reader (a
@@ -14003,6 +14144,7 @@ components:
             extract that refused the query, and, for a refused one, its
             refusing finding's code. Absent otherwise.
         cause:
+          x-audience: host
           type: string
           enum: [memory, spill_refused]
           description: >-
@@ -14017,6 +14159,7 @@ components:
             needed to spill to fit; the server's warning log for it says
             `spillRefused: true`. Absent otherwise.
         reason:
+          x-audience: [host, public]
           type: string
           description: |
             Machine-readable discriminator, for callers that must branch on
@@ -14433,7 +14576,8 @@ components:
                 directory under its name).
               * PACKAGE_SCOPE_CONFLICT (409): a publish, an unarchive, or a
                 move of `latest` to a version whose materialization scope
-                (`materialization.scope`, `package` when absent) differs from
+                (`materialization.scope`, else the deprecated root-level
+                `scope`, else `package`) differs from
                 that of the package's `latest` version (with no `latest` yet,
                 from that of any unarchived version). `packageScope` and `requestedScope` name
                 the two. To change a package's scope, delete the package and
@@ -14479,8 +14623,9 @@ components:
                 `prod` on a case-insensitive file system), or holds it, or
                 lies inside it; deleting it would
                 delete the other's files, so nothing was removed.
-              * DELETE_INCOMPLETE (503): a package or environment delete could
-                not reclaim what it owns (a build still running, a table whose
+              * DELETE_INCOMPLETE (503): a package or environment delete, or
+                the delete of a package's last version, could not reclaim what
+                it owns (a build still running, a table whose
                 drop failed or whose ownership could not be read). Nothing was
                 removed; send the delete again to finish it.
               * SKILL_SETS_UNAVAILABLE (409): the package's skill sets could
@@ -14541,6 +14686,7 @@ components:
             SKILL_SET_NOT_SERVED, SKILL_SET_NOT_DECLARED, SIMULATION_ACTIVE,
             ROLE_NOT_SERVING.
         problems:
+          x-audience: [host, public]
           type: array
           description: |
             Present on the 400 answering ad-hoc query text that does not
@@ -14918,16 +15064,20 @@ components:
       description: A compilation problem reported by the Malloy compiler
       properties:
         message:
+          x-audience: [host, public]
           type: string
           description: Human-readable problem description
         severity:
+          x-audience: [host, public]
           type: string
           description: Severity level of the problem
           enum: ["error", "warn", "debug"]
         code:
+          x-audience: [host, public]
           type: string
           description: Machine-readable error code
         model:
+          x-audience: [host, public]
           type: string
           description:
             Package-relative path of the model file the problem points at,
@@ -14936,10 +15086,12 @@ components:
             diagnostic points at pre-existing content rather than the
             submitted source. Absent when the location is not a package file.
         at:
+          x-audience: [host, public]
           type: object
           description: Source location of the problem
           properties:
             url:
+              x-audience: [host, public]
               type: string
               description: >-
                 The source file, never where the server keeps it: a package
@@ -14949,6 +15101,7 @@ components:
                 `__compile_check.malloy` (`model` names the model it extends).
                 A file outside the package reads `<outside package>`.
             range:
+              x-audience: [host, public]
               type: object
               description: Character range within the source file
 
@@ -16633,7 +16786,7 @@ components:
             refused (400) on any other. When both are sent they must be equal,
             or the request answers 400. `extract.generation` is read as a
             deprecated alias of this field: deprecated in 0.26.0, refusal
-            (400) planned for 0.27.0. A run that read it records a
+            (400) planned for 0.28.0. A run that read it records a
             `deprecated-extract-generation-alias` entry in its
             `metadata.deprecations`.
         extract:
@@ -17970,7 +18123,7 @@ components:
           deprecated: true
           description: >-
             DEPRECATED: send `BuildInstruction.generation`. Read as its alias
-            (refusal, 400, planned for 0.27.0); when both are sent they must be equal.
+            (refusal, 400, planned for 0.28.0); when both are sent they must be equal.
         mode:
           type: string
           enum: [full, incremental]
@@ -18121,7 +18274,7 @@ components:
             top-level `generation` (a host that sends only
             `extract.generation`), counted and logged
             (`deprecated-extract-generation-entry`); refusing such an entry is
-            planned for 0.27.0. Publisher
+            planned for 0.28.0. Publisher
             orders nothing by the generation: a host may bind an older
             generation again (a rollback to the last good table) by echoing
             its entry.
@@ -18834,21 +18987,26 @@ components:
       required: [code, modelPath, message]
       properties:
         code:
+          x-audience: [host, public]
           type: string
           description: >-
             The finding's code, such as `extract-into-invalid` or
             `extract-destination-unconfigured` (docs/extracts.md lists them).
             An open set.
         modelPath:
+          x-audience: [host, public]
           type: string
           description: The package file the declaration is in.
         line:
+          x-audience: [host, public]
           type: integer
           description: The declaration's 1-based line, when it has one.
         message:
+          x-audience: [host, public]
           type: string
           description: The finding's message, after its code.
         connection:
+          x-audience: [host, public]
           type: string
           description: >-
             The connection the finding is about, when it names one. On
@@ -18857,6 +19015,7 @@ components:
             configure (or is still creating), or one no storage destination
             builds extracts for.
         into:
+          x-audience: [host, public]
           $ref: "#/components/schemas/ExtractInto"
           description: >-
             The target the declaration's `into=` names, on every finding the
@@ -18865,6 +19024,7 @@ components:
             (`extract-into-invalid`), and a note the scan cannot read as a
             declaration.
         detail:
+          x-audience: host
           type: string
           description: >-
             Operator-facing, not for end users: what `message` leaves out, in
@@ -18912,27 +19072,34 @@ components:
       required: [target, modelPath]
       properties:
         target:
+          x-audience: [host, public]
           type: string
           description: The target, `<connection>.<name>` as `into=` names it.
         queryName:
+          x-audience: [host, public]
           type: string
           description: >-
             The target, when it is a named query: its name. Exactly one target
             form is present: `queryName` (a named query), `sourceName` and
             `viewName` (a view), or `sourceName` alone (a query-shaped source).
         sourceName:
+          x-audience: [host, public]
           type: string
           description: The target's source, when it is a view (with `viewName`) or a query-shaped source (alone).
         viewName:
+          x-audience: [host, public]
           type: string
           description: The target's view, when it is a view of `sourceName`.
         modelPath:
+          x-audience: [host, public]
           type: string
           description: Version-relative path of the file that declares it.
         findingCode:
+          x-audience: [host, public]
           $ref: "#/components/schemas/ExtractFindingCode"
           description: For an extract refused when the package loaded (an `extract-*` finding), the refusing finding's code. Absent otherwise.
         field:
+          x-audience: [host, public]
           type: string
           description: >-
             With `EXTRACT_TIMEZONE_REFUSED`, the stored zone-dependent field

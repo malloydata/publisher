@@ -493,7 +493,7 @@ describe("MaterializationService", () => {
                );
             expect(warned).toHaveLength(1);
             expect(String((warned[0].args as unknown[])[0])).toContain(
-               "Deprecated in 0.26.0, refusal (400) planned for 0.27.0: omit destination for a stored table",
+               "Deprecated in 0.26.0, refusal (400) planned for 0.28.0: omit destination for a stored table",
             );
             for (const call of [0, 1]) {
                const metadata = ctx.repository.createMaterialization.getCall(
@@ -734,11 +734,11 @@ describe("MaterializationService", () => {
             resetDeprecatedUsageMetricsForTest();
             const warn = sinon.spy(logger, "warn");
             const args = (c: sinon.SinonSpyCall) => c.args as unknown[];
-            const deprecation = `An extract's build instruction for '${address}' names its generation as extract.generation. Deprecated in 0.26.0, refusal (400) planned for 0.27.0: send BuildInstruction.generation`;
+            const deprecation = `An extract's build instruction for '${address}' names its generation as extract.generation. Deprecated in 0.26.0, refusal (400) planned for 0.28.0: send BuildInstruction.generation`;
             // The log line is fixed text, its subject in the fields; the
             // run's metadata carries the message naming the instruction.
             const logged =
-               "An extract's build instruction names its generation as extract.generation. Deprecated in 0.26.0, refusal (400) planned for 0.27.0: send BuildInstruction.generation";
+               "An extract's build instruction names its generation as extract.generation. Deprecated in 0.26.0, refusal (400) planned for 0.28.0: send BuildInstruction.generation";
             try {
                const create = (generation: Partial<BuildInstruction>) =>
                   serviceWith(ctx, {

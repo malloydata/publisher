@@ -391,7 +391,7 @@ describe("a brokered SQL Server session", () => {
          { loginMs: 50 },
       );
       const err = await member.acquire("query", "spec").catch((e: Error) => e);
-      expect((err as Error).name).toBe("SessionRoundTripTimeout");
+      expect((err as Error).name).toBe("SessionLoginTimeoutError");
       answer?.();
       await tick();
       expect(late?.closed).toBe(true);
@@ -1378,17 +1378,25 @@ describe.skipIf(!sqlserverUrl)(
                      const first = await iterator.next();
                      expect(first.done).toBe(false);
                      // The reader stops; the deadline still ends the statement.
-                     await tick(3_500);
-                     const status = sessionBroker()
-                        .status()
-                        .find((d) =>
-                           d.connections.some(
-                              (c) =>
-                                 c.connection === "mssql_real_deadline_paused",
-                           ),
-                        );
+                     // The session comes back once the server has answered the
+                     // attention the deadline sent, which a loaded host takes
+                     // its time over: wait for that, not a fixed time.
+                     const inUse = () =>
+                        sessionBroker()
+                           .status()
+                           .find((d) =>
+                              d.connections.some(
+                                 (c) =>
+                                    c.connection ===
+                                    "mssql_real_deadline_paused",
+                              ),
+                           )?.inUse ?? 0;
+                     const giveUpAt = Date.now() + 15_000;
+                     while (inUse() !== 0 && Date.now() < giveUpAt) {
+                        await tick(50);
+                     }
                      // Before any cleanup, so the cleanup cannot pass it.
-                     expect(status?.inUse ?? 0).toBe(0);
+                     expect(inUse()).toBe(0);
                      try {
                         for (;;) {
                            const r = await iterator.next();

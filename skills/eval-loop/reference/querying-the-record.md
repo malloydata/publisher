@@ -35,6 +35,20 @@ An agent connected to that Publisher's MCP endpoint runs the same text with
 Each source's own description says what every field means. Any two of them
 join in a query of your own.
 
+
+## The stored tables
+
+Each stored table is a source of its own name (`recording.md` lists them).
+Some tables hold rows of several kinds, and `from_table` says which: read one
+kind by filtering on it. A workflow run's steps (`<workflow>` is its id):
+
+    run: workflow_event -> {
+      where: from_table = 'step' and workflow_run_id = '<workflow>'
+      select: seq, event, task, status, reason
+      order_by: seq, event
+    }
+
+A shared row's `key` starts with its kind; `kind_key` is the kind's own key.
 ## Example queries
 
 Each of these was run against a real record. Put your target's name in place
@@ -76,11 +90,12 @@ of `<target>` and a run's id in place of `<run>`.
          order_by: run_id, status
        }
 
-5. Every change the loop tried, oldest first, and what became of it:
+5. Every change the loop tried, oldest first, and what became of it (its
+   status and its reason are codes; rules.json says each in words):
 
        run: candidate_status -> {
          where: target = '<target>'
-         select: title, status_label, reason_words, tried_at
+         select: title, status, reason, tried_at
          order_by: tried_at
        }
 
@@ -145,6 +160,7 @@ got its fields: `first_search`, `later_search`, `listing`, `never`,
           where: check_run = '<run>' and working
           group_by: search_outcome, source_rank
           aggregate: tries is count()
+          order_by: search_outcome, source_rank
         }
 
 12. Where a search check and the answer run it replayed disagree:

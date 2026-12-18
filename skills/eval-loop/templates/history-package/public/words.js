@@ -588,13 +588,15 @@ export function keptQualityLine(c) {
   return `Kept ${c.title || c.candidate_id}: ${right.before} of ${c.out_of} answers right before it, ${right.after} of ${c.out_of} with it (right on every try).`
 }
 /**
- * A kept latency change as a headline, against the replay of the model without it on the same server:
- * "Confirmed Candidate 1: typical query 0.10 s → 0.01 s, slowest 5% 1.85 s → 0.40 s." Null without both replays.
+ * A kept latency change as a headline, against the replay of the model without it: on the same server when the base
+ * was replayed beside the confirm or in its run (`baseline_basis`), else the candidate's earlier baseline, which is
+ * said as such. "Kept: Candidate 1, built and checked: typical query 0.10 s → 0.01 s, ..." Null without both replays.
  */
 export function keptLatencyLine(c) {
   if (!c || c.baseline_p50_ms === null || c.baseline_p50_ms === undefined || c.confirm_p50_ms === null || c.confirm_p50_ms === undefined) return null
   const p95 = secsChange(c.baseline_p95_ms, c.confirm_p95_ms)
-  return `Kept: ${c.title || c.candidate_id}, built and checked: typical query ${secsChange(c.baseline_p50_ms, c.confirm_p50_ms)}${p95 ? `, slowest 5% ${p95}` : ''}, each against a replay without it on the same server.`
+  const against = c.baseline_basis === 'beside' || c.baseline_basis === 'same_run' ? 'each against a replay without it on the same server' : 'each against an earlier replay without it, from another server session'
+  return `Kept: ${c.title || c.candidate_id}, built and checked: typical query ${secsChange(c.baseline_p50_ms, c.confirm_p50_ms)}${p95 ? `, slowest 5% ${p95}` : ''}, ${against}.`
 }
 /** A refused change in a table row: how many queries it broke, never their error, which its own page shows. */
 export const refusedShort = (n) => (n ? `Not kept: ${n === 1 ? 'one query' : `${n} queries`} broke once its tables existed. Open it for the error.` : null)
@@ -826,7 +828,10 @@ const list = (x) => (Array.isArray(x) ? x : [])
 /** Whether a run recorded nothing: no check, replay, candidate, log sample or simulated option. */
 export const recordedNothing = (w) => !w.checks_total && !w.measurements_taken && !w.samples && !w.options_scored && !list(w.candidates).some((c) => c.candidate_id)
 /** A run that ended without doing anything: it recorded nothing, is not running, and no workflow of it ended done. */
-export const stoppedEarly = (w) => recordedNothing(w) && !w.steps_running && !(w.workflows_done > 0 && !list(w.kinds).some((k) => ['stopped', 'lost'].includes(k.status)))
+/** A run has a step that still reads running: one its facts counted (steps_running), whose stored deadline
+ * (running_until, loop_rules.step_deadlines) has not passed. Past it, that step reads lost with no other write. */
+export const stillRunning = (w, now = Date.now()) => Number(w?.steps_running) > 0 && !(w?.running_until && new Date(w.running_until).getTime() <= now)
+export const stoppedEarly = (w) => recordedNothing(w) && !stillRunning(w) && !(w.workflows_done > 0 && !list(w.kinds).some((k) => ['stopped', 'lost'].includes(k.status)))
 /**
  * A run's latest quality measurement in Score's one line, for a run with no check of two tries (a quick one): "one
  * measurement, not a check of two tries, so no number over time: 11 of 12 right; ...". `ms` are its measurement
@@ -848,7 +853,7 @@ export function runOutcome(w, change = {}) {
   const cands = list(w.candidates).filter((c) => c.candidate_id)
   const stops = kinds.filter((k) => k.status === 'stopped' || k.status === 'lost')
   if (recordedNothing(w)) {
-    if (w.steps_running) return 'Still running: nothing is recorded yet.'
+    if (stillRunning(w)) return 'Still running: nothing is recorded yet.'
     if (stops.length) return stops[0].status === 'lost' ? 'Stopped early: it was cut off before it recorded anything.' : `Stopped early: ${stops[0].reason_label || 'it recorded no reason'}.`
     return w.workflows_done ? 'Finished. It recorded no measurement and tried nothing.' : 'Stopped early: it recorded nothing.'
   }
@@ -874,8 +879,86 @@ export function runOutcome(w, change = {}) {
   else if (w.samples && !out.length) out.push('read the logs and picked no new question')
   const changed = cands.some((c) => resultOf(c.status) === 'kept' || c.status === 'predicted')
   const tried = improved('improve_quality') || improved('improve_latency')
-  const tail = w.steps_running ? ' Still running.' : !stops.length ? '' : stops[0].status === 'lost' ? ` Then it was cut off: ${lower1(stops[0].kind_label)} never recorded an end.` : ` Then it stopped: ${stops[0].reason_label || 'it recorded no reason'}.`
-  return `${tried && !changed && !w.steps_running ? 'Nothing kept: ' : ''}${cap1(out.join('; ')).replace(/^./, (x) => (tried && !changed && !w.steps_running ? x.toLowerCase() : x))}.${tail}`
+  const tail = stillRunning(w) ? ' Still running.' : !stops.length ? '' : stops[0].status === 'lost' ? ` Then it was cut off: ${lower1(stops[0].kind_label)} never recorded an end.` : ` Then it stopped: ${stops[0].reason_label || 'it recorded no reason'}.`
+  return `${tried && !changed && !stillRunning(w) ? 'Nothing kept: ' : ''}${cap1(out.join('; ')).replace(/^./, (x) => (tried && !changed && !stillRunning(w) ? x.toLowerCase() : x))}.${tail}`
+}
+
+// ---- A change's status in words ----
+/**
+ * The words a change's row reads, from its stored codes (R5: the model stores codes, the app says them): `status`,
+ * `reason` (its newest outcome's reason, decide_rules.REASONS), `kind`, `undecided` (still open though its run
+ * stopped), `stop_reason` (the code its run's last workflow step ended with) and `confirm_run_id`. Returns
+ * `status_words`, `reason_words`, `status_label`, `kind_label` and `stop_reason_label`, in rules.json's words.
+ */
+export function candidateWords(c) {
+  const code = c?.status ?? null
+  const status_words = code === null ? null : RULES?.status_words?.[code] ?? code
+  const reason_words = c?.reason ? reasonWords(c.reason) ?? c.reason : null
+  const undecided = isTrue(c?.undecided)
+  const status_label = undecided ? 'stopped before it was decided'
+    : (code === 'dropped' || code === 'undecided') && reason_words ? `${status_words}: ${reason_words}`
+      : c?.kind === 'latency' && code === 'kept' && c?.confirm_run_id ? RULES?.kept_replayed ?? status_words
+        : status_words
+  const kind_label = c?.kind ? kindWords(`improve_${c.kind}`) : null
+  const stop_reason_label = undecided ? stopReasonWords(c?.stop_reason) : null
+  return { status_words, reason_words, status_label, kind_label, stop_reason_label }
+}
+
+// ---- A step's, a kind's, a run's, a measurement's and a timeline row's words ----
+// The model returns codes; these say them in rules.json's words, the lists' one home beside record.py (R5).
+/** A step's status, or a candidate event, in words (rules.json status_words). A step a person voided is not counted. */
+export const statusWords = (code) => (code === null || code === undefined ? null : code === 'voided' ? 'voided, not counted' : RULES?.status_words?.[code] ?? code)
+/** Why a step stopped, in words (rules.json stop_reasons), or a command's exit; null for none. A code rules.json does
+ * not name reads with its underscores as spaces. */
+export const stopReasonWords = (code) => (!code ? null : /^exit /.test(code) ? `its command failed (${code})` : RULES?.stop_reasons?.[code] ?? String(code).replace(/_/g, ' '))
+/** A kind of work in words ("Improve quality", rules.json kinds); the code itself when rules.json has none. */
+export const kindWords = (kind) => (kind ? RULES?.kinds?.find((k) => k.kind === kind)?.kind_label ?? kind : null)
+/** A workflow's task in words ("Measure quality", rules.json tasks). */
+export const taskWords = (task) => (task ? RULES?.tasks?.[task] ?? task : null)
+/** What a run is called, from its tasks in order (comma-joined codes): "Improve quality, then measure latency". */
+export function runTitle(tasks) {
+  const said = String(tasks ?? '').split(',').filter(Boolean).map(taskWords)
+  return said.length ? said.map((w, i) => (i ? w.toLowerCase() : w)).join(', then ') : 'Run'
+}
+/** A run's kind of work (its `kinds` row: kind, status, reason) in words: kind_label, status_label, reason_label. */
+export const kindStatusWords = (k) => ({ kind_label: kindWords(k?.kind), status_label: statusWords(k?.status), reason_label: stopReasonWords(k?.reason) })
+/** Which questions a measurement answered and why its selection fell back, in words (rules.json selections,
+ * fallbacks). */
+export const selectionWords = (m) => ({
+  selection_label: m?.selection ? RULES?.selections?.[m.selection] ?? m.selection : null,
+  selection_reason_label: m?.selection_reason ? RULES?.fallbacks?.[m.selection_reason] ?? m.selection_reason : null,
+})
+/** A candidate event as a timeline row says it: "Quality change 1 kept by the keep rule", "kept at first; set aside
+ * at 16:23 when a later check said ...". `e` carries the event's codes (timeline -> by_time). */
+function candidateEventLabel(e) {
+  const own = e.reason_code ? reasonWords(e.reason_code) ?? e.reason_code : null
+  const said = e.event === 'open' ? 'opened' : e.event === 'predicted' ? 'predicted' : e.event === 'pr_opened' ? 'in a pull request'
+    : e.event === 'merged' || e.event === 'published' ? e.event
+      : e.event === 'kept' ? (isTrue(e.overturned) ? `kept at first; set aside at ${e.next_hhmm} when a later check said ${e.next_reason ? reasonWords(e.next_reason) ?? e.next_reason : 'not kept'}`
+        : e.candidate_kind === 'latency' ? 'kept, built and checked by a replay'
+          // What kept it is the reason its decision stored (decide_rules.KEPT_REASON): the search rule at the search
+          // check, or an answer check that lost no question of an edit kept at search.
+          : e.reason_code === 'search_rule_held' ? 'kept at the search check'
+            : e.reason_code === 'search_gain_held' ? 'kept: it was kept at search and its answer check lost no question'
+              : 'kept by the keep rule')
+        : e.event === 'dropped' ? `${e.prev_outcome === 'kept' ? 'set aside, not kept' : statusWords('dropped')}${own ? `: ${own}` : ''}`
+          : e.event === 'undecided' ? `undecided: ${own ?? 'it settled nothing'}`
+            : e.event === 'reopened' ? 'reopened: what it was decided on changed' : e.event
+  return `${e.name ?? 'A change'} ${said}`
+}
+/**
+ * A timeline row (timeline -> by_time) in words, from its codes: its `label` when the model left it to the app (a
+ * workflow step says its task, a candidate event its sentence), `status_label`, `reason` (why a step stopped, or why
+ * a person voided it), and a check's `detail` with why it is not a valid number.
+ */
+export function timelineWords(r) {
+  if (r.what === 'check') return { status_label: r.status, reason: null, detail: r.failed_test ? `${r.detail}; not a valid number: ${testWords(r.failed_test)}` : r.detail }
+  if (r.what === 'candidate') {
+    const set = isTrue(r.overturned) && r.status === 'kept' ? 'kept at first, then set aside' : r.prev_outcome === 'kept' && r.status === 'dropped' ? 'set aside, not kept' : statusWords(r.status)
+    return { label: candidateEventLabel({ ...r, event: r.status }), status_label: set, reason: null }
+  }
+  return { label: r.label ?? (r.what === 'stage' ? taskWords(r.task) : null), status_label: statusWords(r.status),
+    reason: r.status === 'voided' ? r.void_why ?? 'no reason was given' : stopReasonWords(r.reason_code) }
 }
 
 // ---- Why a candidate was dropped, from the keep rule's evidence ----
@@ -3272,7 +3355,7 @@ export function keptOffAim(aimed, moves) {
   if (!mine.length || !up.length || mine.some((q) => up.includes(q))) return null
   return `It was kept on ${plural(up.length, 'question')} it did not aim at. The ${mine.length === 1 ? 'question it aimed at' : `${mine.length} questions it aimed at`} stayed the same.`
 }
-/** Whether a sentence row is of a check convert_record.py made from one stored before this measure. */
+/** Whether a sentence row is of a check an older loop's converter made from one stored before this measure. */
 export const searchConverted = (c) => Number(c?.converted_tries ?? 0) > 0
 /** What a converted check is, as a sentence (rules.json search.sentence.converted). */
 export function searchConvertedLine() {

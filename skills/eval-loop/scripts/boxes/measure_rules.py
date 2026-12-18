@@ -25,6 +25,7 @@ It never reads a golden and never says right or wrong.
 """
 from __future__ import annotations
 
+import datetime
 import math
 import re
 
@@ -466,6 +467,11 @@ def repeats(cfg: Any = None) -> int:
     return int(value or config.BUILTIN[("performance", "repeats")])
 
 
+# The version of the rule below (a replay's p50 and p95, each query counted as often as it runs), to be
+# stored beside each fact it makes.
+PERCENTILE_VERSION = 1
+
+
 def weighted_percentile(pairs: list[tuple[float, int]], p: float) -> float | None:
     """The p-th percentile (0..1) of values each counted as often as its
     weight (a query's time and how often it ran): the smallest value whose
@@ -876,3 +882,143 @@ def rests_on(printed: list[str], answered: list[str], holders: Iterable[str]) ->
     if answered:
         return answered[-1], "last_ok"
     return None, None
+
+
+# ---- A full measurement, and a measurement a person voided ----
+# Two facts of a Measurement that every count reads: whether it measured every question once (full), and
+# whether a person took it out of every number (voided). Each is stored on the measurement's row.
+FULL_MEASUREMENT_VERSION = 1
+MEASUREMENT_VOID_VERSION = 1
+
+
+def full_measurement(status: str | None, rerun: int | None, selection: str) -> bool:
+    """The one definition of a full measurement (measurement.full): complete,
+    not a rerun, and of every question. An empty selection is `all`, as on a
+    row stored before selections existed; `focus` and `rerun` are not."""
+    return status == "complete" and rerun is None and (selection or "all") == "all"
+
+
+def voided_measurements(void_rows: Iterable[dict[str, Any]]) -> set[str]:
+    """The run ids of the measurements a person voided (`R void --run`, one stored row each). A voided
+    measurement is no run of its check or round, and no number counts it."""
+    return {r["run_id"] for r in void_rows if r.get("run_id")}
+
+
+# ---- Whose measurement it is ----
+# A measurement the workflow named (R's run label) while the run was going is the run's. One box.py made
+# alone is named by its Measurement's id. One stored under a run's name after the run's last step ended
+# was added to the record by a person or a script. Neither of those is a try of a run's check, the
+# check the run stands on, or a number of the run.
+MADE_BY_VERSION = 2  # 2: a run still going has no end (loop_rules.run_ended_at), so nothing it makes is after it
+MADE_BY = ("run", "box", "after_run")
+# The instrument each loop's own number is read from; '' is a row written before the column existed.
+LOOP_INSTRUMENT = {"quality": ("answer", ""), "latency": ("replay", "")}
+
+
+def made_by(run_id: str, measurement_id: str | None, started_at: str | None = None,
+            run_ended_at: str | None = None) -> str:
+    """Who made a stored measurement row (MADE_BY): `box` when its name is
+    its Measurement's id; `after_run` when it started after its workflow
+    run's last step ended (`run_ended_at`, loop_rules.run_ended_at); else
+    `run`. The two times are compared as instants."""
+    if (measurement_id or "") == run_id:
+        return "box"
+    if started_at and run_ended_at and instant(started_at) > instant(run_ended_at):
+        return "after_run"
+    return "run"
+
+
+# The Scorecard that counts for a run the workflow named: the first made of its Measurement. One box.py made of
+# it later is its own. Store.run_scorecard_row and the stored fact (measurement.scorecard_id) both ask here.
+RUN_SCORECARD_VERSION = 1
+
+
+def run_scorecard(run_id: str, measurement_id: str | None, scorecards: Iterable[dict[str, Any]]) -> dict[str, Any] | None:
+    """The `scorecard` row that counts for the run named `run_id`, whose Measurement is `measurement_id`: the
+    first of that Measurement's (by `at`, then id). None when the row is a box's (made_by) or no Scorecard
+    of it is stored."""
+    if not measurement_id or made_by(run_id, measurement_id) == "box":
+        return None
+    return min((s for s in scorecards if s.get("measurement_id") == measurement_id),
+               key=lambda s: (s.get("at") or "", s["scorecard_id"]), default=None)
+
+
+def instant(at: str) -> datetime.datetime:
+    """A stored time as an instant; one with no zone is UTC."""
+    d = datetime.datetime.fromisoformat(str(at).replace("Z", "+00:00"))
+    return d if d.tzinfo else d.replace(tzinfo=datetime.timezone.utc)
+
+
+def loop_measurement(kind: str | None, instrument: str | None, run_id: str, measurement_id: str | None) -> bool:
+    """Is this row one of a loop's own numbers: not a box's, and of its loop's
+    full instrument (an answer run for quality, a replay for latency)? A
+    search check and a simulation are measurements of another kind."""
+    return made_by(run_id, measurement_id) != "box" and (instrument or "") in LOOP_INSTRUMENT.get(kind or "", ())
+
+
+USABLE_REPLAY_VERSION = 1
+
+
+REPLAY_NUMBERS_VERSION = 1
+
+
+def replay_numbers(items: Iterable[dict[str, Any]]) -> dict[str, float | None]:
+    """A replay's numbers from its stored items, for the Scorecard
+    fixture_values.replay_values makes of a test fixture's replay written as
+    the old timing rows (which made none): the typical query (`p50_ms`) and the time
+    the slowest 5% take (`p95_ms`), each query counted as often as it runs
+    (`times_run`, 1 when the workload does not say), and the typical times
+    added up (`total_ms`). Every query with a time counts, as the history
+    model's replay_totals counts them."""
+    timed = [(float(i["median_ms"]), int(float(i.get("times_run") or 1))) for i in items
+             if i.get("median_ms") not in (None, "")]
+    return {"p50_ms": weighted_percentile(timed, 0.5), "p95_ms": weighted_percentile(timed, 0.95),
+            "total_ms": sum(ms for ms, _ in timed) if timed else None}
+
+
+def usable_replay(kind: str | None, status: str | None, p50_ms: float | None, voided: bool) -> bool:
+    """A replay that measured something: it ran to its end (`complete`, with
+    too many failed queries included), it has a typical time, and nobody
+    voided it."""
+    return kind == "latency" and status == "complete" and p50_ms is not None and not voided
+
+
+# ---- A try, and a try measured in parts ----
+TRY_VERSION = 1
+
+
+def try_key(workflow_run_id: str | None, check_n: Any, side: str | None, run_id: str) -> str:
+    """The try a measurement belongs to: its check and side when it is a try
+    of a check, else itself. The parts of a try measured in parts (one
+    measurement a slice of the set) share a key."""
+    return f"{workflow_run_id}|{int(check_n)}|{side}" if workflow_run_id and check_n not in (None, "") and side \
+        else run_id
+
+
+def try_totals(parts: Iterable[dict[str, Any]]) -> dict[str, Any]:
+    """A whole try from its parts: their passes and questions added up.
+    `parts` are the measurements of one `try_key`, each with its own
+    `passed` and `questions`; one that has no answers yet adds nothing."""
+    counted = [p for p in parts if p.get("questions") is not None]
+    return {"passed": sum(int(p.get("passed") or 0) for p in counted),
+            "questions": sum(int(p["questions"]) for p in counted), "parts": len(counted)}
+
+
+# ---- A replay's shares ----
+REPLAY_SHARES_VERSION = 1
+INSTANT_MS = 1000
+SLOW_MS = 5000
+
+
+def replay_shares(rows: Iterable[dict[str, Any]]) -> dict[str, float | None]:
+    """Of a replay's timed queries, each counted as often as the workload
+    runs it (`count`, 1 when it does not say): the share under INSTANT_MS
+    (`share_instant`) and the share over SLOW_MS (`share_slow`). None for a
+    share no query is in, so "none were slow" is told from 0% by the reader
+    that needs to."""
+    timed = [(float(r["median_ms"]), r.get("count") or 1) for r in rows if r.get("median_ms") is not None]
+    total = sum(c for _, c in timed)
+    instant = [c for ms, c in timed if ms < INSTANT_MS]
+    slow = [c for ms, c in timed if ms > SLOW_MS]
+    return {"share_instant": sum(instant) / total if instant and total else None,
+            "share_slow": sum(slow) / total if slow and total else None}
