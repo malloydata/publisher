@@ -3097,6 +3097,14 @@ paths:
         `versionPromotion: "explicit"`, the mode for an orchestrator that decides when a
         version is ready to serve.
 
+        The move neither waits for nor refuses a materialization run of the package. Under
+        `explicit` promotion with `"materialization": { "scope": "package" }`, the versions share
+        the package's tables and each version's auto-run before the first move rebuilds them, so
+        the orchestrator orders the runs and the move: promote the version whose run built them
+        last, once that run has settled. A version promoted while another version's run builds,
+        or after one, serves the sources that run built from another definition live until its
+        own auto-run builds them again (see docs/package-versions.md).
+
         The version must exist and must not be archived (404 `VERSION_NOT_FOUND`, 410
         `VERSION_ARCHIVED`), and it is loaded before the pointer moves: a version that fails to
         load is refused with that load's error, and `latest` stays where it was.
