@@ -411,10 +411,19 @@ describe("a load's describes of extracts over different origin tables", () => {
       const read = origin.fetchTableSchema.bind(origin);
       let inFlight = 0;
       let most = 0;
+      let overlapped!: () => void;
+      const second = new Promise<void>((resolve) => (overlapped = resolve));
       origin.fetchTableSchema = async (...args) => {
          most = Math.max(most, ++inFlight);
+         if (inFlight > 1) overlapped();
          try {
-            await new Promise((resolve) => setTimeout(resolve, 100));
+            // Held until a second read is in flight, so reads that overlap meet
+            // here on any runner; reads made one at a time each wait out the
+            // timeout instead.
+            await Promise.race([
+               second,
+               new Promise((resolve) => setTimeout(resolve, 2_000)),
+            ]);
             return await read(...args);
          } finally {
             inFlight--;
