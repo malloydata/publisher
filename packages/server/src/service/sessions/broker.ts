@@ -259,21 +259,6 @@ export interface DatabaseFinding {
    message: string;
 }
 
-/**
- * `/status`'s `databases` entry: one per connection now (the name is kept
- * for the deprecation window), its catalog connection's sessions counted in.
- */
-export interface DatabaseStatus {
-   connections: DatabaseConnectionRef[];
-   open: number;
-   inUse: number;
-   waiting: number;
-   cap: number;
-   capEffective: number;
-   breaker: "closed" | "open";
-   findings?: DatabaseFinding[];
-}
-
 /** One pool's figures, for `/status`. */
 export interface PoolStatus {
    open: number;
@@ -788,44 +773,6 @@ export class SessionBroker {
 
    // -- /status ------------------------------------------------------------
 
-   /** `/status`'s `databases` block, one entry per connection (kept for the deprecation window). */
-   status(): DatabaseStatus[] {
-      const out: DatabaseStatus[] = [];
-      for (const conn of this.sortedConns()) {
-         if (conn.role === "catalog") continue;
-         const catalog = this.catalogOf(conn);
-         const both = catalog ? [conn, catalog] : [conn];
-         const pools = (c: Conn<unknown>) =>
-            c.role === "attach"
-               ? 0
-               : this.sizeOf(c.current, "query") +
-                 (c.role === "catalog" ? 0 : this.sizeOf(c.current, "build"));
-         const effective = (c: Conn<unknown>) =>
-            c.role === "attach"
-               ? this.openOf(c)
-               : this.effectiveSize(c.current, "query") +
-                 (c.role === "catalog"
-                    ? 0
-                    : this.effectiveSize(c.current, "build"));
-         out.push({
-            connections: [this.refOf(conn)],
-            open: both.reduce((s, c) => s + this.openOf(c), 0),
-            inUse: both.reduce((s, c) => s + this.inUseOf(c), 0),
-            waiting: both.reduce((s, c) => s + this.waitingIn(c), 0),
-            cap:
-               conn.role === "attach"
-                  ? this.openOf(conn)
-                  : both.reduce((s, c) => s + pools(c), 0),
-            capEffective: both.reduce((s, c) => s + effective(c), 0),
-            breaker: both.some((c) => c.breakerCap !== undefined)
-               ? "open"
-               : "closed",
-            ...this.findingsOf(conn),
-         });
-      }
-      return out;
-   }
-
    /** `/status.connections`: each connection's pools, and its catalog connection's. */
    connectionStatus(): ConnectionStatus[] {
       const out: ConnectionStatus[] = [];
@@ -916,14 +863,6 @@ export class SessionBroker {
    private openOf<S>(conn: Conn<S>): number {
       let n = 0;
       for (const gen of conn.gens.values()) n += gen.open;
-      return n;
-   }
-
-   private inUseOf<S>(conn: Conn<S>): number {
-      let n = 0;
-      for (const gen of conn.gens.values()) {
-         n += gen.inUse.query + gen.inUse.build;
-      }
       return n;
    }
 

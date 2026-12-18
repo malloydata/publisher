@@ -473,3 +473,41 @@ describe("/status unrecoverable", () => {
       ]);
    });
 });
+
+describe("/status connections", () => {
+   it("lists a brokered connection under connections, and has no databases block", async () => {
+      const config = buildEnvironmentMalloyConfig(
+         [
+            {
+               name: "pg_status",
+               type: "postgres",
+               postgresConnection: {
+                  host: "127.0.0.1",
+                  port: 1,
+                  databaseName: "status_db",
+               },
+            },
+         ],
+         root,
+         false,
+         { environmentName: "env_status_block" },
+      );
+      try {
+         await new Promise((r) => setTimeout(r, 20));
+         const status = await store!.getStatus();
+         expect(
+            status.connections?.filter(
+               (c) => c.environment === "env_status_block",
+            ),
+         ).toEqual([
+            expect.objectContaining({
+               environment: "env_status_block",
+               connection: "pg_status",
+            }),
+         ]);
+         expect(status).not.toHaveProperty("databases");
+      } finally {
+         await config.releaseConnections();
+      }
+   });
+});

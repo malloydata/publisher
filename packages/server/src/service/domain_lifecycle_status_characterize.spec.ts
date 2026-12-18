@@ -97,13 +97,11 @@ async function snapshot(): Promise<unknown> {
       includeLoading: true,
    })) as {
       environments: Array<{ name?: string }>;
-      databases?: unknown;
       connections?: unknown;
    };
-   // The session broker is process-wide: its databases and connections are
+   // The session broker is process-wide: its connections are
    // whatever earlier specs in the same bun process left brokered, never
    // this DuckDB-only server's.
-   delete status.databases;
    delete status.connections;
    status.environments.sort((a, b) =>
       (a.name ?? "").localeCompare(b.name ?? ""),
