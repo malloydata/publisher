@@ -170,7 +170,7 @@ export class VersionRepository {
                   version.manifestPath,
                   version.hostOwned === true,
                   // Written beside `host_owned`, which the release before
-                  // reads, for one minor.
+                  // reads (SD-HO-K9 says when it stops).
                   version.hostOwned === true ? "host:legacy" : "standalone",
                   promoted ? now : null,
                   version.description,

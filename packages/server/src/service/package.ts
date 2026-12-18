@@ -4,6 +4,7 @@
 import { gitHubTreeRef } from "./package_sources/github_url";
 import type { FetchedManifest } from "./materialization";
 import { rawTableFacts } from "./raw_table_facts";
+import { readableManifestLocation } from "./package_sources/https_fetch";
 import { recordInputCheckIncomplete } from "./inputs/inputs_metrics";
 import { inputKey } from "./governance/ir/column_reads";
 import { coverVerdict } from "./inputs/verdict";
@@ -3220,6 +3221,14 @@ export class Package implements LoadGatedPackage {
     */
    public getManifestLocation(): string | null | undefined {
       return this.packageMetadata.manifestLocation;
+   }
+
+   /** {@link getManifestLocation}, where this server may read it ({@link readableManifestLocation}). */
+   public getReadableManifestLocation(): string | null {
+      return readableManifestLocation(
+         this.getVersionId(),
+         this.packageMetadata.manifestLocation,
+      );
    }
 
    public getPackageName(): string {
@@ -7169,7 +7178,16 @@ export class Package implements LoadGatedPackage {
          await fs.realpath(packagePath);
       } catch (error) {
          const code = (error as NodeJS.ErrnoException).code;
-         if (code === "ENOENT" || code === "ENOTDIR") throw notThere();
+         if (code === "ENOENT" || code === "ENOTDIR") {
+            // The server's own copy is gone: the environment does not hold the package, which a router places again.
+            logger.error(`Can't find ${packagePath}`);
+            throw new PackageNotFoundError(
+               callerVisibleText(
+                  `The directory of package ${packagePath} is gone.`,
+                  packagePath,
+               ),
+            );
+         }
          throw error;
       }
       let real: string;

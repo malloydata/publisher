@@ -197,7 +197,6 @@ function reclaimer(
       getPackageName: () => PKG,
       boundTableNames: () => [],
       boundStorageTableNames: () => options.bound ?? [],
-      getManifestLocation: () => undefined,
       getMalloyConnection: async () => undefined,
    };
    const environment = {

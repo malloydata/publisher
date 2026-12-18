@@ -288,7 +288,8 @@ curl -s -X POST $A/catalogs -H 'Content-Type: application/json' \
 
 # Copy a CSV that sits under the data path into main.orders (201 created, 200 replaced;
 # add `If-None-Match: *` to refuse a table that exists; with an `Idempotency-Key`, a resend of a create
-# that committed answers 201 again instead of 412).
+# that committed answers 201 again instead of 412; a replace spelled in another case, `Orders`, answers
+# 409 TABLE_NAME_CASE_CONFLICT rather than rename the table).
 curl -s -X PUT $A/catalogs/sales/schemas/main/tables/orders -H 'Content-Type: application/json' \
   -d '{"source": {"uri": "/srv/lake/sales/uploads/orders.csv", "format": "csv"}}'
 
