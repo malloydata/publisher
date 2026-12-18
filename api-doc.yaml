@@ -3209,6 +3209,8 @@ paths:
         keeps only its name and the names and types of its fields. `sourceText` is left out
         when the text names a source the file does not publish, unless
         `includeHiddenFilesAndSources` is true; the text of a report is always returned.
+        `imports` is not limited: it lists every file the model imports by its path, hidden ones
+        included, on purpose (see `CompiledModel.imports`); reading a hidden one is still refused.
       parameters:
         - name: environmentName
           in: path
@@ -10743,9 +10745,14 @@ components:
         imports:
           type: array
           description: >-
-            The version-relative paths of the files this model imports,
-            directly; empty when it imports none. Returned whatever `include`
-            asks for.
+            The version-relative paths of the files this model imports
+            directly, in import order, each once; empty when it imports none.
+            Returned whatever `include` asks for. A package that curates
+            discovery (`index.malloy`) still lists here a file its surface
+            hides: the list names files, not sources, and an import-only entry
+            point usually imports hidden files, so a client can say the page
+            is empty because its sources come from elsewhere. Reading such a
+            file by its path is still refused.
           items:
             type: string
         modelInfo:

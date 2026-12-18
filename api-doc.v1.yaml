@@ -8085,7 +8085,7 @@ components:
           type: array
           items:
             type: string
-          description: The version-relative paths of the files this model imports, directly; empty when it imports none.
+          description: The version-relative paths of the files this model imports, directly, in import order, each once; empty when it imports none. Hidden files are listed too (see the v0 `CompiledModel.imports`).
         hidden:
           type: boolean
           description: True when the package's `index.malloy` does not expose the file; it is read only with `includeHidden`.

@@ -15,6 +15,7 @@ import {
    compiledTextsOf,
    IMPORT_OUTSIDE_PACKAGE_MESSAGE,
    listPackageTree,
+   packageRelativePath,
    packageTextReader,
    readPackageURL,
    readPackageURLSync,
@@ -69,6 +70,19 @@ async function outcome(root: string, target: URL): Promise<string> {
       return (error as Error).message;
    }
 }
+
+describe("packageRelativePath", () => {
+   const root = path.join(os.tmpdir(), "pkg-rel-root");
+   it("keeps a name that starts with two dots, and refuses a step outside", () => {
+      expect(
+         packageRelativePath(root, path.join(root, "..shared", "x.malloy")),
+      ).toBe("..shared/x.malloy");
+      expect(
+         packageRelativePath(root, path.join(root, "..", "x.malloy")),
+      ).toBeUndefined();
+      expect(packageRelativePath(root, root)).toBeUndefined();
+   });
+});
 
 describe("readPackageURL", () => {
    it("reads in-package files, including a ../ that stays inside", async () => {

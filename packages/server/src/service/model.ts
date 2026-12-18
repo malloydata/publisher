@@ -61,7 +61,7 @@ import {
 import { type RenderTagTarget, renderTagTargets } from "./render_tag_targets";
 import { modelInfoOf } from "./model_info";
 import { logger } from "../logger";
-import { readPackageURL } from "../utils";
+import { packageRelativePath, readPackageURL } from "../utils";
 import { type QueryAudit } from "./access_record";
 import {
    type Binding,
@@ -4221,6 +4221,37 @@ export class Model {
    }
 
    /**
+    * The files this model imports directly, as package-relative paths with
+    * `/` separators, in the order they are first imported. Undefined when the
+    * package root is not known, so a reader falls back to `modelDef` rather
+    * than reading "imports nothing".
+    */
+   private importPaths(): string[] | undefined {
+      if (this.modelFile === undefined) return undefined;
+      // The package root: up one directory from the model file per segment
+      // of `modelPath` (`a/b.malloy` is two).
+      const depth = path.normalize(this.modelPath).split(path.sep).length;
+      let root = this.modelFile;
+      for (let i = 0; i < depth; i++) root = path.dirname(root);
+      const out: string[] = [];
+      for (const imp of this.modelDef?.imports ?? []) {
+         let target: string;
+         try {
+            target = fileURLToPath(imp.importURL);
+         } catch {
+            continue; // Not a file URL: nothing to show.
+         }
+         // The compiler refuses an import from outside the package, so this
+         // only guards. It does not refuse importing one file twice, by two
+         // spellings (`base.malloy`, `./base.malloy`) or two selective
+         // imports, so a path is listed once.
+         const rel = packageRelativePath(root, target);
+         if (rel !== undefined && !out.includes(rel)) out.push(rel);
+      }
+      return out;
+   }
+
+   /**
     * The served `modelDef`, as a read that builds it returns it: limited to
     * the names the file publishes, this package's extracts named by their
     * targets. For a read that did not build it but must filter by it (the
@@ -4236,6 +4267,7 @@ export class Model {
 
    private getStandardModel(parts: ModelReadParts): ApiCompiledModel {
       const published = this.publishedNames();
+      const imports = this.importPaths();
       const keep = <T extends { name?: string }>(items: T[] | undefined) =>
          published && items
             ? items.filter((item) => item.name && published.has(item.name))
@@ -4274,6 +4306,7 @@ export class Model {
                  ),
               }
             : {}),
+         ...(imports ? { imports } : {}),
          sources: keep(this.getSources()),
          queries: keep(this.getQueries()),
          givens: this.givens,
