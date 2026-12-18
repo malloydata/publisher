@@ -186,8 +186,8 @@ A v1 runner has no build-plan route (the host reads the plan from a Publisher th
 and records it on the run at start, and the finalize uses the recorded plan), no rebind
 `PATCH …/versions/{versionId}`, so no `archived` or `pinned`, and nothing that writes another version or
 environment. It gets its upstream entries in the placement, not in `buildInstructions.upstreamTables`
-(v1's form of v0's `referenceManifest`), which v1's run create does not carry; an extract instruction's
-`extract.base.entry` and `extract.upstreams` are the one exception.
+(v1's form of v0's `referenceManifest`), which v1's run create does not carry, nor an extract instruction's
+`extract.base.entry` and `extract.upstreams`: the placement's serving entries are a build's one upstream channel.
 
 This is closest to option (b), except that the host ends the process rather than the process exiting
 when the run settles, which keeps Decision 2 on today's API. It departs from §1 in four places: it
