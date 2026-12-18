@@ -10913,15 +10913,10 @@ components:
                 With `reason` `CONNECTION_POOL_EXHAUSTED`: the session broker's
                 account of the refusal, the shape of a 503's `pool`. Absent
                 otherwise.
-              required: [connection, lane, class, cap, inUse, waiting, waitedMs, cause]
+              required: [connection, class, cap, inUse, waiting, waitedMs, cause]
               properties:
                 connection:
                   type: string
-                lane:
-                  type: string
-                  enum: [query, metadata, build]
-                  deprecated: true
-                  description: Kept for the deprecation window beside `class`; `metadata` for a catalog read.
                 class:
                   type: string
                   enum: [query, build]
@@ -10940,7 +10935,7 @@ components:
                 cause:
                   type: string
                   enum:
-                    [queue_full, cap, breaker, lane, statements, login_rate, total]
+                    [queue_full, cap, breaker, login_rate, total]
             extractFinding:
               $ref: "#/components/schemas/ExtractFinding"
               description: >-

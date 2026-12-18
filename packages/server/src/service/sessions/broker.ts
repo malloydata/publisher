@@ -368,7 +368,7 @@ interface Waiter<S> {
    member: Member<S>;
    /** The pool it is lent from. */
    cls: PoolClass;
-   /** Its lane: the lend's settings, the metrics and the 503's `lane`. */
+   /** Its lane: the lend's settings and the metrics. */
    lane: Lane;
    path: string;
    k: number;
@@ -1182,7 +1182,6 @@ export class SessionBroker {
       const queue = waiter.gen.queues[waiter.cls];
       const detail = {
          connection: waiter.member.connectionName,
-         lane: waiter.lane,
          class: waiter.cls,
          ...(conn.role === "catalog"
             ? { catalogConnection: true as const }

@@ -336,7 +336,6 @@ carries `pool`:
 | `connection` | the connection's own name |
 | `class` | `query` or `build`: the pool it asked. A catalog read's is `query` |
 | `catalogConnection` | `true`, present only for a catalog read: refused by the connection's catalog connection |
-| `lane` | kept for the deprecation window beside `class`: `query`, `build`, or `metadata` for a catalog read |
 | `cap` | that pool's size in force (lowered while the breaker holds it down); for a connection test, the login burst |
 | `inUse`, `waiting` | the pool's sessions in use and callers waiting |
 | `waitedMs` | how long this caller waited |
@@ -351,9 +350,6 @@ carries `pool`:
 | `breaker` | the breaker is cooling down, and only a new login could serve it |
 | `login_rate` | the login token bucket is empty |
 | `total` | `sessions.total` is full |
-
-`lane` and `statements` stay listed in the enum for the deprecation window and are never sent; they
-are removed in a later release.
 
 A build or extract the broker refused records the same on its `SourceFailure`: `code:
 "connection_pool_exhausted"`, `retryAfterSeconds` and `pool`, with `retryable: true`. The v1 API's

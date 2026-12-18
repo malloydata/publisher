@@ -28,8 +28,6 @@ export type ExhaustionCause =
    | "queue_full"
    | "cap"
    | "breaker"
-   | "lane"
-   | "statements"
    | "login_rate"
    | "total";
 

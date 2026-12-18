@@ -3,7 +3,7 @@
 
 /**
  * What a host reads of the session broker (docs/database-sessions.md §10):
- * the 503's `pool` (`class` and `catalogConnection` beside `lane`), the
+ * the 503's `pool` (`class`, and `catalogConnection` for a catalog read), the
  * per-connection `/status.connections[].sessions`, and the metric labels
  * `class` and `catalog`.
  */
@@ -68,7 +68,7 @@ function pair(broker: SessionBroker, name = "pg") {
 }
 
 describe("the 503's pool", () => {
-   it("names the class, and the catalog connection for a catalog read, beside the lane", async () => {
+   it("names the class, and the catalog connection for a catalog read", async () => {
       const broker = new SessionBroker(limits);
       const { user, catalog } = pair(broker);
       const heldRead = await catalog.acquire("metadata", "schema");
@@ -77,7 +77,6 @@ describe("the 503's pool", () => {
          .catch((e) => e)) as ConnectionPoolExhaustedError;
       expect(read.pool).toEqual({
          connection: "pg",
-         lane: "metadata",
          class: "query",
          catalogConnection: true,
          cap: 1,
@@ -93,15 +92,16 @@ describe("the 503's pool", () => {
       const build = (await withSessionScope({ lane: "build" }, () =>
          user.acquire("build", "b"),
       ).catch((e) => e)) as ConnectionPoolExhaustedError;
-      expect(build.pool).toMatchObject({ lane: "build", class: "build" });
+      expect(build.pool).toMatchObject({ class: "build" });
+      expect(build.pool).not.toHaveProperty("lane");
       expect(build.pool).not.toHaveProperty("catalogConnection");
       // As the HTTP body carries it.
       const answer = internalErrorToHttpError(read, { log: false });
       expect(answer.json.pool).toMatchObject({
          class: "query",
          catalogConnection: true,
-         lane: "metadata",
       });
+      expect(answer.json.pool).not.toHaveProperty("lane");
       heldRead.release();
       heldBuild.release();
       await user.close();

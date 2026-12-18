@@ -369,7 +369,6 @@ function busyReads(): Connection {
             return async () => {
                throw ConnectionPoolExhaustedError.forSessions({
                   connection: "pg",
-                  lane: "metadata",
                   class: "query",
                   catalogConnection: true,
                   cap: 3,
