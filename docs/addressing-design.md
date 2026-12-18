@@ -7,24 +7,41 @@ SPDX-License-Identifier: MIT
 
 > **Recovered 2026-12-17 from a working transcript of rev 11; retargeted to 0.28.0.**
 >
-> - **Where it came from.** Rev 11 was the design of record, approved on 2026-12-14. It existed only
->   in a working scratchpad, which was lost on 2026-12-16, and in no repository or branch. Its text was
->   rebuilt from the session transcript that wrote it: the last full write of the file, then each later
->   edit, replayed in order. The word count after each edit matches the count the session recorded at
->   that step. §1.1a, and §4 to the end, also match byte for byte a read of rev 11 that the
->   transcript kept.
+> - **Where it came from.** Rev 11 was the design of record. It existed only in a working
+>   scratchpad, which was lost on 2026-12-16, and in no repository or branch. Its text was rebuilt
+>   from the session transcript that wrote it: the last full write of the file, then each later
+>   edit, replayed in order. The word count after each edit matches the count the session recorded
+>   at that step. The rebuilt §1.1a, and §4 to the end, also matched byte for byte a read of rev 11
+>   that the transcript kept, before this copy's edits below.
 > - **Missing or truncated: nothing.** That kept read alone lacked the header, §0, §1.1 and §1.2–§3.
 >   The replay supplies them. The section order is as written: §1.1a follows §1.1, and §1.5 comes
 >   before §1.4.
+> - **The approvals, and where they are recorded.** The transcript records the maintainer's answers
+>   to the design's open questions:
+>   - On 2026-12-14 at 05:09 UTC he chose "Add the warning", for `stored-built-by-other-principal`.
+>   - At 17:15 UTC he answered "Approve" for D6 (revised), "Approve D13 + G4", "Approve" for D14, and
+>     "Publisher derives it" for D15.
+>
+>   Rev 11 was written before those 17:15 answers, so its text still says "pending".
 > - **What this copy changes, and nothing else:**
+>   - **The page.** It adds the copyright header, this note, and "Where it stands" below.
 >   - **Release numbers.** Rev 11 placed the flip in 0.27.0. This copy moves every forward reference
 >     by one minor: the flip to 0.28.0, the release before it to 0.27, and the removal of the
 >     transitional pieces to 0.29.0. Facts about released code keep their release, such as
->     `builtAddress` in 0.26.0. The changelog is left as written.
->   - **Names.** "Kyle" is written as "the maintainer".
+>     `builtAddress` in 0.26.0. The changelog keeps its release numbers.
+>   - **Names.** "Kyle" is written as "the maintainer", and "my recommendation" as "the author's
+>     recommendation".
+>   - **Decision status.** These items gain the 2026-12-14 approvals recorded above. The "pending"
+>     wording elsewhere in the body is rev 11's.
+>     - "## Decisions for Kyle" becomes "## Decisions".
+>     - The §4.5 heading adds "(both approved 2026-12-14)".
+>     - The "Pending Kyle" line of the decisions list reads "Pending the maintainer at rev 11, all
+>       approved 2026-12-14".
+>   - **Control-plane internals.** Rev 11 cited the hosted control plane's private source: file
+>     names, line numbers, a commit, internal symbol and table names, and a working-notes path. This
+>     copy removes them, and says in plain words what the control plane does.
 >   - **Notes.** A few notes marked _[0.28.0 retarget: …]_ flag where the move changes a sentence's
 >     force.
->   - **Status.** The section below says where each gate and decision stands.
 > - **Not re-checked.** Code references are to the commits rev 11 names, not to today's `main`. A path
 >   under `scratchpad/` names a working file that is not in the repository.
 
@@ -182,24 +199,24 @@ This closes a regression.
 
 ### 1.1a Hard constraints from the control plane (G2, 2026-12-14)
 
-Source: `scratchpad/service-g2-answers.md`, service `origin/dev` `7f3834c432`. Each constraint holds,
+Source: the service team's G2 answers. Each constraint holds,
 and Address 2 adds a spec for each.
 
 - **Shape.** A stored `sourceEntityId` stays 64 lowercase hex characters, `^[0-9a-f]{64}$`: the
-  sha256 of the preimage, in hex (the control plane checks this in `AnchorRetirementPolicy.java`
-  l.104 and l.338). Extract addresses stay `^[a-z0-9_]+__x[0-9a-f]{16}$`, and are byte-identical.
+  sha256 of the preimage, in hex (the control plane checks this shape when it
+  retires anchors). Extract addresses stay `^[a-z0-9_]+__x[0-9a-f]{16}$`, and are byte-identical.
   Both fit varchar(255). The control plane's staging recognition reads 12 hex characters, and its
   readable names strip anything that is not hex. Neither is affected, since the alphabet does not
   change.
 - **No version.** The package version is not an input (§1.1), so one source's address is equal
   across versions of a package. The control plane relies on this to share stored tables across
-  versions (`bindReusedTable`, shared scope). Its `foldSharedAddress`, and Publisher's own
+  versions, in a shared scope. Its fold of a shared address, and Publisher's own
   `foldSharedAddressFreshness` (`build_plan.ts` l.1980, l.2596), keep working. A spec builds two
   versions of one package and asserts each source's address is equal between them.
 - **Sharing across packages.** Nothing on the control plane relies on it, so D2 costs nothing.
 - **`Connection.fingerprint` is environment-wide today.** The control plane stamps every connection
   with one fingerprint over the whole connection set: each connection's name plus its data locator,
-  with no credentials or role (`WorkerCalls.java` l.733–743). Publisher uses it verbatim as each
+  with no credentials or role. Publisher uses it verbatim as each
   connection's digest (`connection.ts` l.1756–1767, `applyConnectionFingerprint`).
   - **So today, on Credible, any connection change moves every stored address in the environment.**
     Adding, renaming or removing any connection, or editing any one's database, schema or host,
@@ -580,27 +597,26 @@ Dependency order is a hard constraint. Every other rule chooses among sources th
 
 **Host: what the control plane does today** (G2):
 
-- **New address, new table.** It names every stored table from the address (`PhysicalTableName.java`
-  l.192–200 and l.301–306, and readable cells at l.1005–1013), so the flip writes new tables.
+- **New address, new table.** It names every stored table from the address, readable names
+  included, so the flip writes new tables.
 - **Old tables do not serve under the new address.** Anchors are keyed by (version, source, model
-  file), not by address. At plan time an anchor moves to the new address as `ADDRESS_MOVED`.
+  file), not by address. At plan time an anchor moves to the new address.
   - The manifest keys each entry by the **table's own** address, so the old table goes out under its
     old `sourceEntityId`.
   - A worker on the new plan declines that entry (`NOT_IN_PLAN`, `serve/bind.ts` l.158), so the
     moved source answers **live** until rebuilt.
-- **Old tables are then dropped** by the superseded-drop sweep (`MaterializationTeardown.java`
-  l.162–321), at most 20 per tick.
+- **Old tables are then dropped** by the superseded-drop sweep, at most 20 per
+  tick.
   - It skips any table another anchor serves, or any name a serving row carries.
   - It holds while a manifest refusal is open, or until distribution is confirmed.
   - It acts only on fully bound versions.
 - **Replan after upgrade:** at most 3 versions per 15 s, one per package, none with a run in flight.
-  It waits until every serving worker reports the same release (`ReplanAfterUpgradePass.java`
-  l.46–60, l.189–210).
-- **Reclaim** is by `materialized_source` row, and its DROP goes by physical name and connection.
+  It waits until every serving worker reports the same release.
+- **Reclaim** is by the control plane's row for each stored table, and its DROP goes by physical name and connection.
 - **Ledger echoes** are looked up by the current plan's address, so no new-format ledger reaches a
-  rolled-back worker (`BuildPlanClassifier.java` l.719–722, l.1140–1161).
+  rolled-back worker.
 
-**Not a risk today (confirmed by the service team, 2026-12-14).** `ADDRESS_MOVED` never sends an
+**Not a risk today (confirmed by the service team, 2026-12-14).** Moving an anchor to a new address never sends an
 old table under a new address. An author's edit is a new version with a new anchor. Reuse across
 versions matches only the exact new address, plus scope, connection and destination, and the
 contract check applies on top. So a pre-edit table is never served under a post-edit address.
@@ -638,14 +654,14 @@ all five, before the 0.28 flip):
 | Old tables have no retention, so a rollback rebuilds cold | **A rollback-window hold** on superseded drops |
 | No cap on replan runs in flight, and no per-warehouse pacing | **Per-connection (or per-database) rebuild caps**, ordered by read volume |
 | Ordinary refresh fires, publishes and reruns rebuild cold outside the throttle | **Held fires** for versions awaiting replan |
-| The build worker is chosen with no release check (`MaterializationPlanner.java` l.2381) | **Release-gated build workers** (newest release only) |
+| The build worker is chosen with no release check | **Release-gated build workers** (newest release only) |
 | Refuse-declared sources and extracts go dark until rebuilt | **Refuse/extract priority** in the replan order (§4.3, items 2–3) |
 
 Also from their list:
 
 - FAILED, ERROR_STATE and unserved versions are not replanned.
 - Cells with replan-after-upgrade off serve stale until their next build.
-- Watch `ADDRESS_MOVED`, the replan backlog, held drops and spend.
+- Watch anchors moving to new addresses, the replan backlog, held drops and spend.
 
 **Host: the general rules**, for any host:
 
@@ -901,7 +917,7 @@ The adoption design (revisions 2–5) was roughly 1,500 lines more source. All o
 | R9 | A Malloy change to field usage moves addresses | The address capture fails on the bump. Epoch bump |
 | R10 | Engine semantics change under identical SQL | Not covered, as today |
 
-**G2, answered by the service team (2026-12-14, `scratchpad/service-g2-answers.md`):**
+**G2, answered by the service team (2026-12-14):**
 
 1. **Physical names:** derived from the address, so a new address means a new table (§4.3).
 2. **Staggering:** a partial replan pass exists. They offer caps, held fires, release-gated workers
@@ -965,7 +981,7 @@ The adoption design (revisions 2–5) was roughly 1,500 lines more source. All o
   - D13's full gate: all lineage checks, `seedFrom` match, parent history, deep copies, `lateRows`,
     contract re-read. It is stated as restoring D9's ledger half.
   - D14 enforced by Publisher through `builtAs`.
-  - `ADDRESS_MOVED` confirmed safe today. `builtAs` kept only as D14's mechanism.
+  - Moving an anchor to a new address confirmed safe today. `builtAs` kept only as D14's mechanism.
   - The environment-wide fingerprint: per-connection identity required, D15 added.
   - Same-worker builds and roll behaviour.
   - The upstream retype made explicit.
