@@ -45,6 +45,7 @@ import {
    type FetchedManifest,
    type ManifestPreread,
 } from "../domain/types";
+import { isGeneration } from "../domain/generation";
 
 export type { FetchedManifest, ManifestPreread };
 
@@ -671,6 +672,9 @@ export function splitManifestEntries(
          ...(entry.builtFrom?.length ? { builtFrom: entry.builtFrom } : {}),
          ...(entry.contract !== undefined ? { contract: entry.contract } : {}),
          ...(entry.builtAt ? { builtAt: entry.builtAt } : {}),
+         ...(isGeneration(entry.generation)
+            ? { generation: entry.generation }
+            : {}),
          ...(entry.builtAddress !== undefined
             ? { builtAddress: entry.builtAddress }
             : {}),
