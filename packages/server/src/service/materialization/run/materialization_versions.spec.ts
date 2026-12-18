@@ -2021,6 +2021,48 @@ describe("the scheduler, per published version", () => {
       expect(await warehouseTables()).toEqual([TABLE_V1, TABLE_V2]);
    });
 
+   it("fires a scope-package schedule for latest after latest is moved back, and the run builds", async () => {
+      await publish("1.0.0", 1, "package", "on-publish", "* * * * *");
+      await publish("2.0.0", 2, "package", "on-publish", "* * * * *");
+      // Rolled back: 2.0.0 is newer, but 1.0.0 is what serves the shared
+      // tables, and the only version a package-scoped auto-run may build.
+      await env.getVersionService()!.setLatest(PKG, "1.0.0");
+      const sched = scheduler();
+      const now = Date.now();
+
+      await sched.tick(now);
+      await sched.tick(now + 120_000);
+      const runs = await scheduledRuns();
+      expect(runs.map((m) => [m.version, m.status])).toEqual([
+         ["1.0.0", "MANIFEST_FILE_READY"],
+      ]);
+   });
+
+   it("hears every move of latest, after it is written: each promoting publish and a PUT …/latest", async () => {
+      const moves: string[] = [];
+      env.setLatestMovedHook(async (packageName, versionId) => {
+         moves.push(`${packageName}@${versionId}`);
+      });
+      try {
+         await publish("1.0.0", 1, "package");
+         await publish("2.0.0", 2, "package");
+         // Explicit: published, not promoted.
+         await publish("3.0.0", 3, "package", "explicit");
+         await env.getVersionService()!.setLatest(PKG, "1.0.0");
+         // The event runs once the move is written.
+         for (let i = 0; i < 20 && moves.length < 3; i++) {
+            await new Promise((resolve) => setImmediate(resolve));
+         }
+         expect(moves).toEqual([
+            `${PKG}@1.0.0`,
+            `${PKG}@2.0.0`,
+            `${PKG}@1.0.0`,
+         ]);
+      } finally {
+         env.setLatestMovedHook(null);
+      }
+   });
+
    it("never fires an archived version, and fires it again once unarchived", async () => {
       await publish("1.0.0", 1, "version", "on-publish", "* * * * *");
       await publish("2.0.0", 2, "version");

@@ -2632,7 +2632,7 @@ test('what the server ranked for a question: the needed field, where it ranked o
   assert.deepEqual(t.tries.map((x) => [x.attempt, x.calls.map((c) => [c.seq, c.targets.map((g) => g.rows.map((r) => r.fused_rank))])]), [[1, [[1, [[1, 2, 3], [1]]]]]])
   const target = t.tries[0].calls[0].targets[0]
   assert.equal(traceTargetTitle(target), 'measure: number of sites')
-  assert.equal(traceWhy(target), 'observations.site_count ranked 3 of the measures for “number of sites” (1 by closeness of meaning, 5 by keywords) and was not served: with no model picking, the response serves only the top 2 measures and top 5 dimensions of a target, counted over every kept source, and this field ranked below them.')
+  assert.equal(traceWhy(target), 'observations.site_count ranked 3 of the measures for “number of sites” (1 by closeness of meaning, 5 by keywords) and was not served: with no model picking, the response serves only the top 3 measures and top 5 dimensions of a target, counted over every kept source, and this field ranked below them.')
   assert.equal(cutWords('not_picked'), 'the server’s model was shown it on its source and did not pick it'.replace('’', "'"))
   assert.equal(traceWhy(t.tries[0].calls[0].targets[1]), 'None of the fields this question needs is among the 1 fields search ranked for this target.')
   // A sentence of its description the index does not hold is said, with the word that filed it as a rule.
@@ -2640,11 +2640,9 @@ test('what the server ranked for a question: the needed field, where it ranked o
   assert.match(traceWhy(ruled), /The index does not hold this sentence of its description, because the word “only” files it as a rule: “Number of distinct sites, valid rows only\.”$/)
   // Served: said as that.
   assert.match(traceWhy({ ...target, rows: target.rows.map((r) => ({ ...r, served: true })) }), /and was served\.$/)
-  // Picked, and the response left it out: the server's last step keeps two fields a target on a source after the
-  // first. Served is what the response held, so the page says both.
-  const cutRow = { ...target.rows.find((r) => r.needed), picking: 'judged', picked_by_model: true, served: false, cut_by: 'later_source' }
-  assert.match(traceWhy({ ...target, rows: [cutRow] }), /and was not served: it was picked for this target, and the response left it out: a source after the first one returned keeps its best 2 fields a target\.$/)
-  assert.equal(cutWords('target_limit'), 'it was picked for this target, and the response left it out: a target returns 8 fields at most, over every source')
+  // Picked, and the response left it out. Served is what the response held, so the page says both.
+  const cutRow = { ...target.rows.find((r) => r.needed), picking: 'judged', picked_by_model: true, served: false, cut_by: 'left_out' }
+  assert.match(traceWhy({ ...target, rows: [cutRow] }), /and was not served: it was picked for this target, and the response did not hold it\.$/)
   assert.equal(servedWords(cutRow), 'No: the response left it out')
   assert.equal(servedWords({ served: false, cut_by: 'not_picked' }), 'No')
   assert.equal(servedWords({ served: true }), 'Yes')

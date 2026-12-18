@@ -2920,7 +2920,7 @@ function questionPage(s) {
             ...(judged ? [{ label: 'Picked by the model', cell: (r) => (isTrue(r.picked_by_model) ? 'Yes' : 'No') }] : []),
             { label: 'Served', cell: (r) => (isTrue(r.served) ? tone(servedWords(r), 'good') : h('span', { title: cutWords(r.cut_by), text: servedWords(r) })) }]
           holder.replaceChildren()
-          put(holder, h('p', { class: 'lead2__say', 'data-trace-check': t.check_run, text: `${measurementName(t.check_run)}. ${judged ? 'The server’s model picked the fields of these answers.' : 'No model picked the fields of these answers: the server served each target’s top 2 measures and top 5 dimensions.'}` }),
+          put(holder, h('p', { class: 'lead2__say', 'data-trace-check': t.check_run, text: `${measurementName(t.check_run)}. ${judged ? 'The server’s model picked the fields of these answers.' : 'No model picked the fields of these answers: the server served each target’s top 3 measures and top 5 dimensions.'}` }),
             ...t.tries.flatMap((tr) => tr.calls.flatMap((c) => c.targets.map((g) => part(`Try ${tr.attempt}, call ${c.seq}: ${traceTargetTitle(g)}`, [
               h('p', { class: 'lead2__say', text: traceWhy(g) }), plainTable(traceRows(g.rows), columns)])))))
         }

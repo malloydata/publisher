@@ -54,9 +54,9 @@ The schema marks only `name` as required, so a generated client enforces nothing
 - Treat an unknown `operationalState` or `manifestBindingStatus` value as "not serving for new work".
   Do not tear anything down over it.
 
-**Keep `PUBLISHER_PACKAGE_INLINE_FIELDS` off**, which is the default. With it `on`, each `/status`
-entry carries the whole package response, and a poll that meets a copy whose metadata was not
-captured yet builds it on the spot. That build can take seconds on a large package.
+**A `/status` entry carries only what a reconcile reads.** 0.27.0 removed
+`PUBLISHER_PACKAGE_INLINE_FIELDS`, which made each entry the whole package response; set, it is
+ignored with a startup warning.
 
 **Judge a worker's health over several polls.** `/status` shares the event loop with work that runs
 on the main thread, so one poll can be slow under load. Use a generous timeout (10 s or more).

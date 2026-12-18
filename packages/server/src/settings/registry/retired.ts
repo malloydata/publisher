@@ -140,6 +140,14 @@ export const RETIRED_SETTINGS: readonly RetiredSetting[] = [
       now: "the #(index) tag alone decides whether a dimension's values reach the configured embedding provider and LLM; to keep them on this machine, set retrieval.dimensionValues.enabled to false",
    },
    {
+      // Never had a flag.
+      key: "packageInlineFields",
+      env: ["PUBLISHER_PACKAGE_INLINE_FIELDS"],
+      flags: [],
+      file: "packageInlineFields",
+      now: "a package response never carries the fields that moved off it: read each at its own route (GET …/packages/{pkg}/status, …/build-plan, …/entities, …/embedding-index, …/classification)",
+   },
+   {
       // Its old names too: postgres.poolMax was read as this setting.
       key: "sessions.perDatabase",
       env: ["PUBLISHER_SESSIONS_PER_DATABASE", "PUBLISHER_POSTGRES_POOL_MAX"],

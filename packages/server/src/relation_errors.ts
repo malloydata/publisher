@@ -262,3 +262,45 @@ const MISSING_RELATION: readonly RegExp[] = [
    // Trino
    /\bTable '[^']+' does not exist|\bColumn '[^']+' cannot be resolved/,
 ];
+
+/**
+ * Whether a query failed because a column it read no longer has the type the
+ * model reads it as: each warehouse's own type-error forms (a function or
+ * operator that does not take the column's type, a cast of its values that
+ * fails). A query's own type mistake reads the same, so this is targeted
+ * rather than strict: a query-started re-check that refuses nothing backs off
+ * (docs/inputs.md, §4, "At query time").
+ */
+export function isTypeRejection(err: unknown): boolean {
+   const e = err as { code?: unknown; sqlState?: unknown } | null;
+   // Postgres undefined_function ("function sum(text) does not exist",
+   // "operator does not exist: text > integer") and datatype_mismatch;
+   // Snowflake's invalid_character_value_for_cast, read from its sqlState
+   // (its `code` is its own error number).
+   if (e?.code === "42883" || e?.code === "42804") return true;
+   if (e?.sqlState === "22018") return true;
+   return TYPE_REJECTION.some((re) => re.test(errMessage(err)));
+}
+
+const TYPE_REJECTION: readonly RegExp[] = [
+   // DuckDB
+   /Binder Error: No function matches the given name and argument types/,
+   /Binder Error: Cannot compare values of type/,
+   /Conversion Error:/,
+   // Postgres, when the driver's code did not survive
+   /\boperator does not exist: /,
+   /\bfunction \w+\([^)]*\) does not exist/,
+   // BigQuery
+   /No matching signature for /,
+   // Snowflake
+   /Numeric value '[^']*' is not recognized/,
+];
+
+/**
+ * Whether a query's failure starts its version's input re-check: a table or
+ * column gone ({@link isMissingRelation}), or a column whose type changed
+ * ({@link isTypeRejection}).
+ */
+export function startsInputRecheck(err: unknown): boolean {
+   return isMissingRelation(err) || isTypeRejection(err);
+}
