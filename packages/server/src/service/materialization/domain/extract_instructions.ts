@@ -124,19 +124,18 @@ export function readEchoedGeneration(
 }
 
 /**
- * Whether a stored table's instruction must name its generation. Optional
- * while hosts move to sending one; an instruction without one writes an
- * entry without one.
+ * Whether a stored table's instruction must name its generation: every
+ * build commits one, the host's number for it (docs/materialization.md).
  */
-const STORED_GENERATION_REQUIRED = false;
+const STORED_GENERATION_REQUIRED = true;
 
 /**
  * A host's instructions, split: those whose `sourceEntityId` is an extract's
  * plan entry, each checked against the contract, and the rest, untouched.
  * Every problem found is listed in `problems` (each the text of a 400):
  * an extract's instruction with no `extract`, or one that is not an
- * extract's with one; a generation, on any instruction, that is not an
- * integer of 1 or more (a stored table's is optional); a
+ * extract's with one; a generation, on any instruction, that is missing or
+ * not an integer of 1 or more; a
  * table name that is not exactly `<address>__g<generation>`, bare (its
  * base's for an incremental generation); a destination that is not the one
  * over the target connection's catalog; an `incremental` mode on an extract
@@ -166,6 +165,8 @@ export function checkExtractInstructions(
             problems.push(
                `buildInstructions for '${instruction.sourceEntityId}' carry extract, which only an extract's instruction takes: it is not an extract's plan entry`,
             );
+            others.push(instruction);
+            continue;
          }
          // A stored table's generation, held to the rule an extract's is:
          // written back on the entry its build commits.

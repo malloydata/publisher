@@ -16938,19 +16938,19 @@ components:
             number of the address's one sequence for an incremental one;
             required, here or as the deprecated `extract.generation`. On a
             stored table's instruction: the host's number for this build of
-            the table, accepted from 0.27.2 and written back, as it came, as
-            the top-level `generation` of the manifest entry the build
-            produces. Optional in 0.27.x, where an instruction without it
-            builds as before and its entry carries none; required from 0.28.0.
-            An entry's generation is the build that last wrote its table; a
-            refresh that applied nothing carries none here, and from 0.28.0
-            keeps the previous one.
-            Publisher does not read it to decide anything in 0.27.x, and does
-            not check it against an earlier generation of the table; a later
-            release may refuse a stored instruction whose generation is not
-            newer than the newest it has committed for the table's address.
-            A value that is not an integer of 1 or more is refused (400
-            `BUILD_INSTRUCTIONS_INVALID`). On an extract's instruction, when
+            the table, monotonic per the address the table is built at,
+            written back, as it came, as the top-level `generation` of the
+            manifest entry the build produces. Required from 0.28.0 on every
+            instruction, a stored table's and an extract's alike: one without
+            it, or with a value that is not an integer of 1 or more, is
+            refused (400 `BUILD_INSTRUCTIONS_INVALID`); 0.27.2 accepted it on
+            a stored instruction as optional. An entry's generation is the
+            build that last wrote its table: a refresh that applied nothing
+            keeps the previous one, so the number sent may be absent from the
+            manifest the run commits. 0.28.0 does not check it against an
+            earlier generation of the table; 0.29.0 may refuse a stored
+            instruction whose generation is not newer than the newest
+            Publisher has committed for the table's address. On an extract's instruction, when
             both are sent they must be equal, or the request answers 400. `extract.generation` is read as a
             deprecated alias of this field: deprecated in 0.26.0, refusal
             (400) planned for 0.28.0. A run that read it records a
