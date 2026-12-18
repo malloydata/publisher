@@ -325,6 +325,15 @@ export function textAddressesOf(
          out[sourceID] = { untextable: "what its build reads was not read" };
          continue;
       }
+      // A virtual() handle names no relation until a run maps it: there is
+      // nothing to key, as the stored address refuses it.
+      const virtual = reads.reads.find((read) => read.kind === "virtual");
+      if (virtual) {
+         out[sourceID] = {
+            untextable: `it reads virtual() source ${virtual.handle} on connection ${virtual.connectionName}, which cannot be keyed`,
+         };
+         continue;
+      }
       // The compiled query's input, however it was written, must be in the
       // text the address hashes: never an address that misses its parent.
       if (

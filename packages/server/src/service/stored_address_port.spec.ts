@@ -148,6 +148,23 @@ source: pq is pa extend { dimension: x is 1 } -> { group_by: tag, x }
       expect(compiled.addressReads?.[pq]?.input).toBe("pa");
    });
 
+   it("gives none to a virtual() source, which cannot be keyed", async () => {
+      const compiled = await compilePackageBuildPlan(
+         await packageOf({
+            "m.malloy": `##! experimental.virtual_source\n#(materialize)\nsource: stored is duckdb.virtual('v1') extend { dimension: x is 1 }`,
+         }),
+      );
+      const [id] = Object.keys(compiled.tables);
+      // As its stored address is refused.
+      expect(compiled.addresses?.[id]).toEqual({
+         unaddressable: expect.stringContaining("cannot be keyed"),
+      });
+      expect(compiled.textAddresses?.[id]).toEqual({
+         untextable:
+            "it reads virtual() source v1 on connection duckdb, which cannot be keyed",
+      });
+   });
+
    it("hashes a rollup's grain however it is spelled", async () => {
       const model = (rollup: string) => `
 source: orders is ${ROWS} extend {
