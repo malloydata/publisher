@@ -273,3 +273,14 @@ export function secretFreeDigest(connection: Connection): string | undefined {
    const parts = secretFreeDigestParts(connection);
    return parts === undefined ? undefined : makeDigest(...parts);
 }
+
+/**
+ * The D3 digest of `connection`: its driver's digest with no credential
+ * hashed into it ({@link secretFreeDigest}), else the driver's own where that
+ * hashes none. Read it from the connection as its driver built it, before
+ * `applyConnectionFingerprint` replaces `getDigest` with the host's
+ * fingerprint, which a stored identity (address/stored_identity.ts) never reads.
+ */
+export function driverDigestOf(connection: Connection): string {
+   return secretFreeDigest(connection) ?? connection.getDigest();
+}
