@@ -318,6 +318,17 @@ export function inMemoryVersionRegistry(): Record<string, unknown> {
          target.revision += 1;
          return { ...target };
       },
+      setVersionFiles: async (
+         environmentId: string,
+         packageName: string,
+         versionId: string,
+         fileManifest: string,
+      ) => {
+         const row = versions.get(
+            versionKey(environmentId, packageName, versionId),
+         );
+         if (row && !row.fileManifest) row.fileManifest = fileManifest;
+      },
       setVersionRestoreStatus: async (
          environmentId: string,
          packageName: string,

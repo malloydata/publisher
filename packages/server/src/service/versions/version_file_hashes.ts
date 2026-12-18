@@ -51,3 +51,84 @@ export function selectFiles(
       .sort();
    return { entries, refused };
 }
+
+const FORMAT = 1;
+
+type Encoded = {
+   format: number;
+   files: [string, number, string][];
+   refused: [string, string][];
+   overCaps?: true;
+};
+
+/** `manifest` as `versions.files` keeps it: canonical, so two equal manifests encode alike. */
+export function encodeVersionFiles(manifest: VersionFiles): string {
+   const byPath = <T>(entries: [string, T][]) =>
+      entries.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+   const encoded: Encoded = {
+      format: FORMAT,
+      files: byPath(
+         [...manifest.files].map(([file, { size, sha256 }]) => [
+            file,
+            [size, sha256] as const,
+         ]),
+      ).map(([file, [size, sha256]]) => [file, size, sha256]),
+      refused: byPath([...manifest.refused]),
+      ...(manifest.overCaps ? { overCaps: true as const } : {}),
+   };
+   return JSON.stringify(encoded);
+}
+
+/** A kept manifest; undefined for none, or one this release cannot read. */
+export function decodeVersionFiles(
+   text: string | null | undefined,
+): VersionFiles | undefined {
+   if (!text) return undefined;
+   let encoded: Encoded;
+   try {
+      encoded = JSON.parse(text) as Encoded;
+   } catch {
+      return undefined;
+   }
+   if (encoded.format !== FORMAT) return undefined;
+   return {
+      files: new Map(
+         encoded.files.map(([file, size, sha256]) => [file, { size, sha256 }]),
+      ),
+      refused: new Map(encoded.refused),
+      ...(encoded.overCaps ? { overCaps: true as const } : {}),
+   };
+}
+
+/**
+ * The paths whose content `kept` (the manifest a version was published
+ * with) and `now` (its files as just written to disk) disagree on, sorted:
+ * empty when they agree.
+ */
+export function versionFilesDiffer(
+   kept: VersionFiles,
+   now: VersionFiles,
+): string[] {
+   if (Boolean(kept.overCaps) !== Boolean(now.overCaps)) return ["(the caps)"];
+   const differ = new Set<string>();
+   for (const [file, entry] of kept.files) {
+      const other = now.files.get(file);
+      if (
+         !other ||
+         other.size !== entry.size ||
+         other.sha256 !== entry.sha256
+      ) {
+         differ.add(file);
+      }
+   }
+   for (const file of now.files.keys()) {
+      if (!kept.files.has(file)) differ.add(file);
+   }
+   for (const file of new Set([
+      ...kept.refused.keys(),
+      ...now.refused.keys(),
+   ])) {
+      if (kept.refused.get(file) !== now.refused.get(file)) differ.add(file);
+   }
+   return [...differ].sort();
+}

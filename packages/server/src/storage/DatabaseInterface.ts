@@ -276,6 +276,16 @@ export interface ResourceRepository extends Partial<VersionContractStore> {
       packageName: string,
       versionId: string,
    ): Promise<void>;
+   /**
+    * Record the file manifest (`Version.fileManifest`) of a version that has
+    * none; one it has is never replaced.
+    */
+   setVersionFiles(
+      environmentId: string,
+      packageName: string,
+      versionId: string,
+      fileManifest: string,
+   ): Promise<void>;
    /** Record, or clear with null, why a version's folder is not fetched again. */
    setVersionRestoreStatus(
       environmentId: string,

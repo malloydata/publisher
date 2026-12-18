@@ -19,6 +19,7 @@ import {
    hashPackageTreeWithFiles,
    type VersionFiles,
 } from "./package_content_hash";
+import { decodeVersionFiles, versionFilesDiffer } from "./version_file_hashes";
 import { isSemver, versionDirName } from "../../semver";
 import {
    type PackageManifestRead,
@@ -332,7 +333,13 @@ export class VersionStore {
     */
    async restore(
       packageName: string,
-      expected: { versionId: string; dirName: string; contentHash: string },
+      expected: {
+         versionId: string;
+         dirName: string;
+         contentHash: string;
+         /** The manifest it was published with, when one was kept. */
+         fileManifest?: string | null;
+      },
       downloader: (stagingPath: string) => Promise<PackageFetched | void>,
    ): Promise<"placed" | "mismatch" | "failed"> {
       if (await this.isPlaced(packageName, expected.dirName)) return "placed";
@@ -357,7 +364,13 @@ export class VersionStore {
     */
    async fetchForRestore(
       packageName: string,
-      expected: { versionId: string; dirName: string; contentHash: string },
+      expected: {
+         versionId: string;
+         dirName: string;
+         contentHash: string;
+         /** The manifest it was published with, when one was kept. */
+         fileManifest?: string | null;
+      },
       downloader: (stagingPath: string) => Promise<PackageFetched | void>,
    ): Promise<StagedVersion | "mismatch" | "failed"> {
       let staged: StagedVersion;
@@ -371,9 +384,15 @@ export class VersionStore {
          });
          return "failed";
       }
+      // A file a link reaches is named by the content hash only by its
+      // target: the kept manifest holds its content.
+      const kept = decodeVersionFiles(expected.fileManifest);
+      const differ =
+         kept && staged.files ? versionFilesDiffer(kept, staged.files) : [];
       if (
          staged.versionId !== expected.versionId ||
-         staged.contentHash !== expected.contentHash
+         staged.contentHash !== expected.contentHash ||
+         differ.length > 0
       ) {
          logger.warn(
             "A missing version's location no longer holds what was published; it stays missing",
@@ -381,6 +400,9 @@ export class VersionStore {
                packageName,
                versionId: expected.versionId,
                fetchedVersion: staged.versionId,
+               ...(differ.length > 0
+                  ? { filesDiffer: differ.slice(0, 5) }
+                  : {}),
             },
          );
          await this.discard(staged);

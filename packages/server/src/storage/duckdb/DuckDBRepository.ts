@@ -150,6 +150,15 @@ export function createDuckDBRepository(
          contracts.delete(environmentId, packageName, versionId),
       markVersionHostOwned: (environmentId, packageName, versionId) =>
          versions.markHostOwned(environmentId, packageName, versionId),
+      setVersionFiles: (environmentId, packageName, versionId, fileManifest) =>
+         writing(() =>
+            versions.setFiles(
+               environmentId,
+               packageName,
+               versionId,
+               fileManifest,
+            ),
+         ),
       setVersionRestoreStatus: (
          environmentId,
          packageName,

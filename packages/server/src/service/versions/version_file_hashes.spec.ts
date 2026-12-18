@@ -3,7 +3,12 @@
 
 import { describe, expect, it } from "bun:test";
 import type { VersionFiles } from "./package_content_hash";
-import { selectFiles } from "./version_file_hashes";
+import {
+   decodeVersionFiles,
+   encodeVersionFiles,
+   selectFiles,
+   versionFilesDiffer,
+} from "./version_file_hashes";
 
 const MANIFEST: VersionFiles = {
    files: new Map([
@@ -40,5 +45,37 @@ describe("selectFiles", () => {
          entries: [],
          refused: [],
       });
+   });
+});
+
+describe("a kept manifest", () => {
+   it("encodes canonically and decodes to the same manifest", () => {
+      const text = encodeVersionFiles(MANIFEST);
+      expect(decodeVersionFiles(text)).toEqual(MANIFEST);
+      const reordered: VersionFiles = {
+         files: new Map([...MANIFEST.files].reverse()),
+         refused: MANIFEST.refused,
+      };
+      expect(encodeVersionFiles(reordered)).toBe(text);
+      expect(decodeVersionFiles(null)).toBeUndefined();
+      expect(decodeVersionFiles('{"format":99}')).toBeUndefined();
+   });
+
+   it("names each path whose content differs", () => {
+      const now: VersionFiles = {
+         files: new Map([
+            ["data/a.csv", { size: 1, sha256: "zz" }],
+            ["m.malloy", { size: 3, sha256: "cc" }],
+            ["new.csv", { size: 1, sha256: "nn" }],
+         ]),
+         refused: new Map(),
+      };
+      expect(versionFilesDiffer(MANIFEST, MANIFEST)).toEqual([]);
+      expect(versionFilesDiffer(MANIFEST, now)).toEqual([
+         "data/a.csv",
+         "data/out.csv",
+         "data/sub/b.csv",
+         "new.csv",
+      ]);
    });
 });

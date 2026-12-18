@@ -15,6 +15,7 @@ import { DuckDBConnection } from "../../storage/duckdb/DuckDBConnection";
 import type { ResourceRepository } from "../../storage/DatabaseInterface";
 import { VersionHost, VersionService } from "./version_service";
 import { VersionStore } from "./version_store";
+import { decodeVersionFiles, encodeVersionFiles } from "./version_file_hashes";
 import { writePackageFiles } from "../../test_helpers/temp_package";
 import {
    openTempStorage,
@@ -589,5 +590,80 @@ describe("VersionService.getLoaded", () => {
 
    it("is null for a package with no versions", async () => {
       expect(await service().getLoaded("plain")).toBeNull();
+   });
+});
+
+describe("a version's file manifest", () => {
+   const kept = async () =>
+      decodeVersionFiles(
+         (await repo.getVersion(ENV_ID, PKG, "1.0.0"))?.fileManifest,
+      );
+
+   const keep = (text: string | null) =>
+      db.run(
+         "UPDATE versions SET files = ? WHERE environment_id = ? AND package_name = ?",
+         [text, ENV_ID, PKG],
+      );
+
+   /** A kept manifest whose model.malloy is not what the source holds. */
+   const tampered = async () => {
+      const files = await kept();
+      const changed = new Map(files!.files);
+      changed.set("model.malloy", { size: 1, sha256: "0".repeat(64) });
+      return encodeVersionFiles({ ...files!, files: changed });
+   };
+
+   it("is kept at publish, read with the content hash", async () => {
+      await publish(service(), source("v1", { version: "1.0.0" }));
+      expect([...((await kept())?.files.keys() ?? [])].sort()).toEqual([
+         "model.malloy",
+         "publisher.json",
+      ]);
+   });
+
+   it("refuses the same version again when a file differs from what was published", async () => {
+      const location = source("v1", { version: "1.0.0" });
+      await publish(service(), location);
+      await keep(await tampered());
+      const error = await publish(service(), location).then(
+         () => undefined,
+         (err: unknown) => err,
+      );
+      expect(error).toBeInstanceOf(PackageVersionError);
+      expect((error as PackageVersionError).reason).toBe("VERSION_CONFLICT");
+      expect((error as Error).message).toContain("model.malloy");
+   });
+
+   it("is kept once for a version published before it was, when published again", async () => {
+      const location = source("v1", { version: "1.0.0" });
+      await publish(service(), location);
+      const before = await kept();
+      await keep(null);
+      expect(await kept()).toBeUndefined();
+      await publish(service(), location);
+      expect(await kept()).toEqual(before);
+   });
+
+   it("refuses to put back a missing folder whose files differ from what was published", async () => {
+      const location = source("v1", { version: "1.0.0" });
+      await publish(service(), location);
+      await keep(await tampered());
+      fs.rmSync(path.join(envPath, PKG, "1.0.0"), { recursive: true });
+      await expect(service().getLoaded(PKG, "1.0.0")).rejects.toThrow(
+         /no longer holds what was published/,
+      );
+      expect((await repo.getVersion(ENV_ID, PKG, "1.0.0"))?.restoreStatus).toBe(
+         "hash_mismatch",
+      );
+   });
+
+   it("is kept once for a version published before it was, when its folder is put back", async () => {
+      const location = source("v1", { version: "1.0.0" });
+      await publish(service(), location);
+      const before = await kept();
+      await keep(null);
+      fs.rmSync(path.join(envPath, PKG, "1.0.0"), { recursive: true });
+      await service().getLoaded(PKG, "1.0.0");
+      expect(await kept()).toEqual(before);
    });
 });
