@@ -271,7 +271,8 @@ paths:
         container for packages, connections, and other resources. The environment will be initialized
         with the provided metadata and can immediately accept packages and connections.
         A name that differs only in letter case from an existing environment's is refused with a
-        400: on a case-insensitive file system both would resolve to one directory.
+        400: on a case-insensitive file system both would resolve to one directory. A package
+        with no name or no location is refused with a 400 too.
       requestBody:
         required: true
         content:
