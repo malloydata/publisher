@@ -145,42 +145,6 @@ export const DEPRECATIONS = [
       docs: "docs/freshness.md",
    },
    {
-      id: "extract-generation",
-      kind: "deprecation",
-      surface: "api-field",
-      oldForm:
-         "`extract.generation` on a build instruction and on a manifest entry (the read alias and the write mirror)",
-      replacement: "top-level `generation`",
-      stage: "warns",
-      deprecatedIn: "0.26.0",
-      removeIn: "0.28.0",
-      waitsOn: {
-         party: SERVICE,
-         note: "ExtractInstruction.java sends both; MaterializationStore.java and ManifestPublisher.java read the entry's `extract.generation`",
-         slips: [SLIP_TO_0_28],
-      },
-      uses: [
-         {
-            feature: "extract_generation",
-            countedAt:
-               "each extract's build instruction that names it alone, at the run's create",
-            warning: {
-               code: "deprecated-extract-generation-alias",
-               text: "An extract's build instruction names its generation as extract.generation. Deprecated in 0.26.0, refusal (400) planned for 0.27.0: send BuildInstruction.generation",
-            },
-         },
-         {
-            feature: "extract_generation_entry",
-            countedAt: "each bound extract entry that names it alone, per bind",
-            warning: {
-               code: "deprecated-extract-generation-entry",
-               text: "A bound extract entry names its generation only as extract.generation. Deprecated in 0.26.0, refusal planned for 0.27.0: the host should send the entry's generation as top-level generation",
-            },
-         },
-      ],
-      docs: "docs/extracts.md",
-   },
-   {
       id: "build-instruction-destination",
       kind: "deprecation",
       surface: "api-field",

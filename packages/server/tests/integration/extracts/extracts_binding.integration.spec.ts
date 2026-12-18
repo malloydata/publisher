@@ -516,10 +516,10 @@ describe.skipIf(!url)("extracts, bound at load", () => {
          physicalTableName: `${address}__g${generation}`,
          destination: "credible",
          ...(dataAsOf !== null ? { dataAsOf } : {}),
+         generation,
          extract: {
             target,
             address,
-            generation,
             snapshot:
                snapshots.get(generationTable(pkg, target, generation)) ?? 0,
          },

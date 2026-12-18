@@ -100,27 +100,6 @@ function inV0Words(schema: Schema, name: string): Schema {
    return JSON.parse(text) as Schema;
 }
 
-/**
- * A v0 component without its deprecated `extract.generation` alias (D-A),
- * which v1 never carried: the generation is the instruction's and the
- * entry's own there.
- */
-function withoutV0Alias(schema: Schema, name: string): Schema {
-   if (name !== "ExtractInstruction" && name !== "ExtractManifestFields") {
-      return schema;
-   }
-   const copy = structuredClone(schema);
-   if (copy.properties?.generation?.deprecated) {
-      delete copy.properties.generation;
-   }
-   return JSON.parse(
-      JSON.stringify(copy).replaceAll(
-         "whose generation (`generation`, or its deprecated alias `extract.generation`) is not",
-         "whose `generation` is not",
-      ),
-   ) as Schema;
-}
-
 /** A property of `schema`, looking through an `allOf`. */
 function propertyOf(schema: Schema, name: string): Schema | undefined {
    return (
@@ -133,9 +112,7 @@ describe("the extracts contract", () => {
    it("v0 and v1 declare the same extract components, bar each spec's table names", () => {
       for (const name of SHARED) {
          expect(v1[name]).toBeDefined();
-         expect(withoutV0Alias(v0[name], name)).toEqual(
-            inV0Words(v1[name], name),
-         );
+         expect(v0[name]).toEqual(inV0Words(v1[name], name));
       }
       // v1 names the bound table by its tableId where it has one.
       expect(v1.ExtractStatus.properties?.tableId).toBeDefined();
@@ -288,17 +265,8 @@ describe("the extracts contract", () => {
          const instruction = schemas.ExtractInstruction;
          // v1 names the choice as a plan entry does, `refresh`.
          const mode = name === "v0" ? "mode" : "refresh";
-         // The generation is the instruction's own (D-A). v0 keeps
-         // `extract.generation` as its deprecated alias for one release; v1
-         // has no alias at all.
-         expect(keys(instruction)).toEqual(
-            sorted([
-               ...(name === "v0" ? ["generation"] : []),
-               mode,
-               "base",
-               "upstreams",
-            ]),
-         );
+         // The generation is the instruction's own (D-A), in v0 and v1.
+         expect(keys(instruction)).toEqual(sorted([mode, "base", "upstreams"]));
          expect(instruction.properties?.[mode]?.enum).toEqual([
             "full",
             "incremental",
@@ -321,13 +289,12 @@ describe("the extracts contract", () => {
          const top = schemas.BuildInstruction.properties?.generation;
          expect(top?.type).toBe("integer");
          expect(top?.minimum).toBe(1);
+         expect(instruction.properties?.generation).toBeUndefined();
          if (name === "v0") {
-            expect(instruction.properties?.generation?.deprecated).toBe(true);
             expect(flat(top?.description)).toContain(
-               "`extract.generation` is read as a deprecated alias of this field: deprecated in 0.26.0, refusal (400) planned for 0.27.0.",
+               "An extract's instruction that names its generation only as `extract.generation`, a name no longer read, answers 400.",
             );
          } else {
-            expect(instruction.properties?.generation).toBeUndefined();
             expect(flat(top?.description)).toContain(
                "It is the only place v1 names the generation: `ExtractInstruction` carries none.",
             );
@@ -349,7 +316,6 @@ describe("the extracts contract", () => {
             sorted([
                "target",
                "address",
-               ...(name === "v0" ? ["generation"] : []),
                "snapshot",
                "base",
                "watermark",
@@ -406,8 +372,7 @@ describe("the extracts contract", () => {
             "A server spares every tagged snapshot except those of generations it dropped itself (`auto` mode's version reclaim and its superseded-generation reclaim, below). In orchestrated mode the host expires the rest under the rule it applies to table drops: it spares the snapshots stored or bound manifests name and the `snapshot` every serving replica's `/status` reports, and expires an explicit list of the address's other snapshots, never everything older than a cut-off",
          );
          // Every generation, a full one included, carries its snapshot. Its
-         // generation is the entry's own (D-A); `extract.generation` is its
-         // deprecated mirror, written for one release.
+         // generation is the entry's own (D-A).
          expect(sorted(fields.required ?? [])).toEqual(
             sorted(["target", "address", "snapshot"]),
          );
@@ -416,14 +381,12 @@ describe("the extracts contract", () => {
             "generation",
          );
          expect(entryGeneration?.type).toBe("integer");
+         expect(fields.properties?.generation).toBeUndefined();
          if (name === "v0") {
-            expect(fields.properties?.generation?.deprecated).toBe(true);
             expect(flat(entryGeneration?.description)).toContain(
-               "it reads this field first, and an entry whose two values differ is refused",
+               "An extract's entry that names its generation only as `extract.generation`, a name no longer read, is refused",
             );
          } else {
-            // v1 has no `extract.generation`: the entry's own is the one.
-            expect(fields.properties?.generation).toBeUndefined();
             expect(flat(entryGeneration?.description)).toContain(
                "required on an extract's entry",
             );
@@ -1328,7 +1291,7 @@ describe("the extracts contract", () => {
             "A chained extract, or one over a stored table, never extends its base: an incremental instruction for it builds a full generation of the same number instead (`<address>__g<generation>`, its entry with no `base`), and the run logs why (reason `chained`)",
             "starts from the boundary the base generation recorded in its snapshot's tag, the newest watermark its copy held at or below a cap on that build's clock for a date or timestamp",
             "never from the echoed `watermark`, which is informational",
-            `A \`400\` (v0 \`reason\` \`BUILD_INSTRUCTIONS_INVALID\`; v1 \`INVALID_REQUEST\`, its \`InvalidRequestDetails\` naming the field) answers: \`base.entry\` whose ${schemas === v0 ? "generation (`generation`, or its deprecated alias `extract.generation`)" : "`generation`"} is not \`base.generation\`, whose \`extract.address\` or \`extract.target\` is not this version's plan's`,
+            `A \`400\` (v0 \`reason\` \`BUILD_INSTRUCTIONS_INVALID\`; v1 \`INVALID_REQUEST\`, its \`InvalidRequestDetails\` naming the field) answers: \`base.entry\` whose \`generation\` is not \`base.generation\`, whose \`extract.address\` or \`extract.target\` is not this version's plan's`,
             "an `upstreams` entry whose `extract.target` is not one this extract reads, whose `extract.address` is not that upstream's plan address in this version",
             "A `failures` entry answers what only the catalog can tell: a `base.entry` snapshot that does not exist on that table, and a head that is not that snapshot.",
          ]) {

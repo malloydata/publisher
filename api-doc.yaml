@@ -15084,10 +15084,8 @@ components:
             whose instructions used a deprecated input it still honours, one
             `{code, sourceEntityId, message}` per use: `code`
             `deprecated-build-instruction-destination` (a destination on a
-            managed connection's stored table, ignored) or
-            `deprecated-extract-generation-alias` (an extract's generation
-            sent only as `extract.generation`). Refusing both is planned for
-            0.27.0.
+            managed connection's stored table, ignored). Refusing it is
+            planned for 0.27.0.
           additionalProperties: true
           properties:
             keptTables:
@@ -16543,13 +16541,9 @@ components:
             generations (today an extract's): the suffix of its table's name
             for a full generation, the next number of the address's one
             sequence for an incremental one. Required on an extract's
-            instruction, here or as the deprecated `extract.generation`, and
-            refused (400) on any other. When both are sent they must be equal,
-            or the request answers 400. `extract.generation` is read as a
-            deprecated alias of this field: deprecated in 0.26.0, refusal
-            (400) planned for 0.27.0. A run that read it records a
-            `deprecated-extract-generation-alias` entry in its
-            `metadata.deprecations`.
+            instruction, and refused (400) on any other. An extract's
+            instruction that names its generation only as
+            `extract.generation`, a name no longer read, answers 400.
         extract:
           $ref: "#/components/schemas/ExtractInstruction"
           description: >-
@@ -17229,13 +17223,13 @@ components:
           description: >-
             The generation of a table built in generations (today an
             extract's), as the build instruction chose it. Publisher writes it
-            here and, for one release, also as the deprecated
-            `extract.generation`; it reads this field first, and an entry
-            whose two values differ is refused. A host stores and echoes
-            whichever it was given. An entry whose host sends only
-            `extract.generation` is read in 0.26.0, counted and logged
-            (`deprecated-extract-generation-entry`); refusing it is planned
-            for 0.27.0, so a host sends `generation`.
+            here, and a host stores and echoes it. An extract's entry that
+            names its generation only as `extract.generation`, a name no
+            longer read, is refused: a bind serves nothing from it, and an
+            echoed entry on a build instruction answers 400.
+            Publisher orders nothing by the generation: a host may bind an
+            older generation again (a rollback to the last good table) by
+            echoing its entry.
         extract:
           $ref: "#/components/schemas/ExtractManifestFields"
           description: >-
@@ -17861,8 +17855,7 @@ components:
         Each echoed entry is checked. A `400` (v0 `reason`
         `BUILD_INSTRUCTIONS_INVALID`; v1 `INVALID_REQUEST`, its
         `InvalidRequestDetails` naming the field) answers: `base.entry` whose
-        generation (`generation`, or its deprecated alias
-        `extract.generation`) is not `base.generation`, whose `extract.address`
+        `generation` is not `base.generation`, whose `extract.address`
         or `extract.target` is not this version's plan's, whose table name
         does not follow the name rule for that generation and its `base`, or
         whose destination is not the one over the target's catalog; and an
@@ -17873,14 +17866,6 @@ components:
         `base.entry` snapshot that does not exist on that table, and a head
         that is not that snapshot.
       properties:
-        generation:
-          type: integer
-          format: int64
-          minimum: 1
-          deprecated: true
-          description: >-
-            DEPRECATED: send `BuildInstruction.generation`. Read as its alias
-            (refusal, 400, planned for 0.27.0); when both are sent they must be equal.
         mode:
           type: string
           enum: [full, incremental]
@@ -18020,21 +18005,6 @@ components:
           type: string
           pattern: "^[a-z0-9_]+__x[0-9a-f]{16}$"
           description: The content address this generation was built for, as `ExtractPlan.address`.
-        generation:
-          type: integer
-          format: int64
-          minimum: 1
-          deprecated: true
-          description: >-
-            DEPRECATED: read `ManifestEntry.generation`, which Publisher
-            writes beside it and reads first. Read when the entry has no
-            top-level `generation` (a host that sends only
-            `extract.generation`), counted and logged
-            (`deprecated-extract-generation-entry`); refusing such an entry is
-            planned for 0.27.0. Publisher
-            orders nothing by the generation: a host may bind an older
-            generation again (a rollback to the last good table) by echoing
-            its entry.
         snapshot:
           type: integer
           format: int64

@@ -65,7 +65,8 @@ const instruction = (over: Partial<BuildInstruction> = {}): BuildInstruction =>
       materializedTableId: "m1",
       physicalTableName: `${ADDRESS}__g1`,
       destination: "credible",
-      extract: { generation: 1 },
+      generation: 1,
+      extract: {},
       ...over,
    }) as BuildInstruction;
 
@@ -89,10 +90,10 @@ const entryOf = (
          `${address}__g${over.base !== undefined ? 1 : generation}`,
       destination: over.destination ?? "credible",
       dataAsOf: "2026-12-03T10:00:00.000Z",
+      generation,
       extract: {
          target: over.target ?? "credible.orders",
          address,
-         generation,
          snapshot: over.snapshot ?? 10 * generation,
          ...(over.base !== undefined
             ? { base: { generation: over.base } }
@@ -110,8 +111,8 @@ const incrementalOf = (
 ): BuildInstruction =>
    instruction({
       physicalTableName: `${ADDRESS}__g1`,
+      generation,
       extract: {
-         generation,
          mode: "incremental",
          base: { generation: base, entry },
       },
@@ -165,22 +166,22 @@ describe("a host's instructions for an extract", () => {
    it("refuses, with a 400's text, every instruction the contract does not admit", () => {
       const cases: [BuildInstruction, PlannedExtract, RegExp][] = [
          [
-            instruction({ extract: undefined }),
+            instruction({ generation: undefined, extract: undefined }),
             planned(),
             /carry no generation/,
          ],
          [
-            instruction({ sourceEntityId: "other" }),
+            instruction({ sourceEntityId: "other", generation: undefined }),
             planned(),
             /only an extract's instruction takes/,
          ],
          [
-            instruction({ extract: { generation: 0 } }),
+            instruction({ generation: 0, extract: {} }),
             planned(),
             /not an integer of 1 or more/,
          ],
          [
-            instruction({ extract: { generation: 1.5 } }),
+            instruction({ generation: 1.5, extract: {} }),
             planned(),
             /not an integer of 1 or more/,
          ],
@@ -218,7 +219,7 @@ describe("a host's instructions for an extract", () => {
             /does not declare refresh="incremental"/,
          ],
          [
-            instruction({ extract: { generation: 2, mode: "incremental" } }),
+            instruction({ generation: 2, extract: { mode: "incremental" } }),
             incremental,
             /no base generation/,
          ],
@@ -241,8 +242,8 @@ describe("a host's instructions for an extract", () => {
          ],
          [
             instruction({
+               generation: 2,
                extract: {
-                  generation: 2,
                   base: { generation: 1, entry: entryOf(1) },
                },
             }),
@@ -251,7 +252,8 @@ describe("a host's instructions for an extract", () => {
          ],
          [
             instruction({
-               extract: { generation: 1, mode: "append" as never },
+               generation: 1,
+               extract: { mode: "append" as never },
             }),
             planned(),
             /full or incremental/,
@@ -331,7 +333,7 @@ describe("a host's instructions for an extract", () => {
       const up = (over: Parameters<typeof entryOf>[1] = {}) =>
          entryOf(4, { address: UP, target: "credible.up", ...over });
       const ok = checkExtractInstructions(
-         [instruction({ extract: { generation: 1, upstreams: [up()] } })],
+         [instruction({ generation: 1, extract: { upstreams: [up()] } })],
          [chained, upstream],
       );
       expect(ok.problems).toEqual([]);
@@ -351,7 +353,7 @@ describe("a host's instructions for an extract", () => {
       ];
       for (const [entries, message] of cases) {
          const { extracts, problems } = checkExtractInstructions(
-            [instruction({ extract: { generation: 1, upstreams: entries } })],
+            [instruction({ generation: 1, extract: { upstreams: entries } })],
             [chained, upstream],
          );
          expect(extracts.length).toBe(0);
@@ -365,7 +367,8 @@ describe("a host's instructions for an extract", () => {
             instruction(),
             instruction({
                physicalTableName: `${ADDRESS}__g2`,
-               extract: { generation: 2 },
+               generation: 2,
+               extract: {},
             }),
          ],
          [planned()],
@@ -548,10 +551,10 @@ describe("a built generation's manifest entry", () => {
          physicalTableName: `${ADDRESS}__g1`,
          destination: "credible",
          dataAsOf: "2026-12-03T10:00:00.000Z",
+         generation: 2,
          extract: {
             target: "credible.orders",
             address: ADDRESS,
-            generation: 2,
             snapshot: 42,
             base: { generation: 1 },
             watermark: "9",
@@ -582,10 +585,10 @@ describe("a built generation's manifest entry", () => {
          rowCount: null,
          buildDurationMs: 1,
       });
+      expect(fullEntry.generation).toBe(1);
       expect(fullEntry.extract).toEqual({
          target: "credible.orders",
          address: ADDRESS,
-         generation: 1,
          snapshot: 41,
       });
    });
@@ -616,7 +619,7 @@ describe("a refused extract's finding", () => {
    });
 });
 
-describe("the top-level generation, and extract.generation its deprecated alias", () => {
+describe("the generation, named at the top level alone", () => {
    const check = (i: BuildInstruction) =>
       checkExtractInstructions([i], [planned()]);
    const at = {
@@ -625,46 +628,48 @@ describe("the top-level generation, and extract.generation its deprecated alias"
       destination: "credible",
    };
 
-   it("takes a generation sent at the top level alone, with or without an extract block", () => {
+   it("takes a generation sent at the top level, with or without an extract block", () => {
       for (const i of [
          instruction({ generation: 1, extract: undefined }),
          instruction({ generation: 1, extract: {} as never }),
       ]) {
-         const { extracts, problems, generationAliases } = check(i);
+         const { extracts, problems } = check(i);
          expect(problems).toEqual([]);
-         expect(generationAliases).toEqual([]);
          expect(extracts.map((e) => [e.generation, e.mode])).toEqual([
             [1, "full"],
          ]);
-         // The order's instruction names it in both places.
          expect(extracts[0].instruction.generation).toBe(1);
-         expect(extracts[0].instruction.extract?.generation).toBe(1);
       }
    });
 
-   it("reads extract.generation alone as the alias, and counts it", () => {
-      const { extracts, problems, generationAliases } = check(instruction());
-      expect(problems).toEqual([]);
-      expect(generationAliases).toEqual([ADDRESS]);
-      expect(extracts[0].instruction.generation).toBe(1);
+   it("refuses an instruction that names its generation only as extract.generation", () => {
+      const { extracts, problems } = check(
+         instruction({
+            generation: undefined,
+            extract: { generation: 1 } as never,
+         }),
+      );
+      expect(extracts).toEqual([]);
+      expect(problems.join()).toContain(
+         "name their generation only as extract.generation, which is no longer read",
+      );
    });
 
-   it("takes both when they agree, and refuses them when they differ", () => {
-      expect(
-         check(instruction({ generation: 1, extract: { generation: 1 } }))
-            .problems,
-      ).toEqual([]);
-      const { problems } = check(
-         instruction({ generation: 2, extract: { generation: 1 } }),
+   it("reads the top-level generation when extract.generation is also sent, whatever it says", () => {
+      const { extracts, problems } = check(
+         instruction({ generation: 2, extract: { generation: 1 } as never }),
       );
-      expect(problems.join()).toContain(
-         "its generation 2 and its extract.generation 1 differ",
+      expect(problems.join()).not.toContain("extract.generation");
+      expect(extracts.map((e) => e.generation)).toEqual(
+         problems.length === 0 ? [2] : [],
       );
    });
 
    it("refuses an extract's instruction that names no generation, and a generation on any other", () => {
       expect(
-         check(instruction({ extract: undefined })).problems.join(),
+         check(
+            instruction({ generation: undefined, extract: undefined }),
+         ).problems.join(),
       ).toContain("carry no generation");
       const { problems } = checkExtractInstructions(
          [
@@ -682,7 +687,7 @@ describe("the top-level generation, and extract.generation its deprecated alias"
       );
    });
 
-   it("writes the entry's generation at the top level and in its deprecated mirror", () => {
+   it("writes the entry's generation at the top level alone", () => {
       const [order] = check(instruction({ generation: 1 })).extracts;
       const entry = extractManifestEntry({
          order,
@@ -693,25 +698,24 @@ describe("the top-level generation, and extract.generation its deprecated alias"
          rowCount: 1,
          buildDurationMs: 1,
       });
-      expect([entry.generation, entry.extract?.generation]).toEqual([1, 1]);
+      expect(entry.generation).toBe(1);
+      expect(entry.extract).not.toHaveProperty("generation");
    });
 
-   it("reads an echoed entry's top-level generation first, its alias when it has none, and refuses two that differ", () => {
-      const { generation: _g, ...bare } = entryOf(3).extract!;
-      const topOnly = { ...entryOf(3), generation: 3, extract: bare };
-      expect(readEchoedGeneration(topOnly, at)).toMatchObject({
-         generation: 3,
-      });
-      expect(entryGeneration(topOnly)).toBe(3);
+   it("reads an echoed entry's top-level generation, and refuses one named only as extract.generation", () => {
       expect(readEchoedGeneration(entryOf(3), at)).toMatchObject({
          generation: 3,
       });
       expect(entryGeneration(entryOf(3))).toBe(3);
-      const differ = { ...entryOf(3), generation: 4 };
-      expect(readEchoedGeneration(differ, at)).toEqual({
+      const { generation: _g, ...noTop } = entryOf(3);
+      const nestedOnly = {
+         ...noTop,
+         extract: { ...noTop.extract!, generation: 3 },
+      } as ManifestEntry;
+      expect(readEchoedGeneration(nestedOnly, at)).toEqual({
          problem:
-            "its generation 4 and its extract.generation 3 differ: send generation alone (extract.generation is its deprecated alias)",
+            "it names its generation only as extract.generation, which is no longer read: send it as generation",
       });
-      expect(entryGeneration(differ)).toBeUndefined();
+      expect(entryGeneration(nestedOnly)).toBeUndefined();
    });
 });

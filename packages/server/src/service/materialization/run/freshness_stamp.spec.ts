@@ -458,10 +458,10 @@ describe("an extract's entry (its fallback always refuse)", () => {
       ]);
       const built = {
          ...entry("X"),
+         generation: 1,
          extract: {
             target: "lake.x",
             address: "X",
-            generation: 1,
             snapshot: 1,
          },
          dataAsOf: "2026-11-15T00:00:00.000Z",
@@ -487,10 +487,10 @@ describe("stampDataAsOf, on a host's run", () => {
       );
       const extract = {
          ...entry("X"),
+         generation: 1,
          extract: {
             target: "lake.x",
             address: "X",
-            generation: 1,
             snapshot: 1,
          },
          dataAsOf: "2026-11-15T00:00:00.000Z",

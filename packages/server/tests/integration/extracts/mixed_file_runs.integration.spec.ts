@@ -377,7 +377,8 @@ describe.skipIf(!url)("an extract and a stored source in one file", () => {
                         materializedTableId: "a1",
                         physicalTableName: `${extractAddress}__g1`,
                         destination: spec.destination,
-                        extract: { generation: 1 },
+                        generation: 1,
+                        extract: {},
                      },
                      {
                         sourceEntityId: storedAddress,
