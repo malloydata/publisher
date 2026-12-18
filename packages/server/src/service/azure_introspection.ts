@@ -187,7 +187,8 @@ async function describeRemoteFile(
          logger.warn(
             `Unsupported file type for file: ${redactLocation(fileUri)}`,
          );
-         return { resource: fileUri, columns: [] };
+         // A SAS URL's token is the server's credential: the answer names the URL without it.
+         return { resource: redactLocation(fileUri), columns: [] };
    }
 
    const result = await runIntrospectionSQL(malloyConnection, describeQuery);
@@ -200,7 +201,8 @@ async function describeRemoteFile(
       };
    });
 
-   const fileName = pathWithoutQuery.split("/").pop() || fileUri;
+   const fileName =
+      pathWithoutQuery.split("/").pop() || redactLocation(fileUri);
    return { resource: fileName, columns };
 }
 
@@ -292,7 +294,8 @@ export async function describeAzureFile(
       // Glob pattern or container/directory URL — list blobs via Azure SDK
       const blobs = await listAzureBlobs(fileUri, azureConnection);
       if (blobs.length === 0) {
-         return [{ resource: fileUri, columns: [] }];
+         // The configured sasUrl, or the caller's URL with the attachment's token appended.
+         return [{ resource: redactLocation(fileUri), columns: [] }];
       }
 
       const results = await Promise.all(
