@@ -2140,7 +2140,7 @@ function materializeDeclarationOf(
    }
    if (tableOwnerOf(def, contents) === "both") {
       return new Declined(
-         "the source also carries its own #@ persist; declare one or the other",
+         "the source also carries its own #@ persist, which is retired; remove the #@ persist line",
          { malformed: MATERIALIZE_INVALID_CODE },
       );
    }

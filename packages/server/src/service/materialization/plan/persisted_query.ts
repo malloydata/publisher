@@ -29,7 +29,7 @@ import {
    PERSIST_QUERY_INVALID_CODE,
    PERSIST_QUERY_UNPARSEABLE_CODE,
    persistAnnotationFindings,
-   persistDirectiveDeprecated,
+   persistRetired,
    persistKeysRetiredFindings,
    routeOfNote,
    type PackageAnnotationFinding,
@@ -210,13 +210,13 @@ export function persistQueryKeyFindings(
    } catch {
       return [];
    }
-   // Its positive `#@ persist`, deprecated, unless a key on the line already
-   // fails the load (persist-retired-key).
+   // Its positive `#@ persist`, which fails the load, unless a key on the line
+   // already fails it (persist-retired-key).
    if (
       findings.length === 0 &&
       readNotesIfAny(query.notes, "@")?.has("persist")
    ) {
-      const finding = persistDirectiveDeprecated(
+      const finding = persistRetired(
          "query",
          persistNoteAt(query.notes),
       );

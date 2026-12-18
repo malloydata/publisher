@@ -326,34 +326,6 @@ export const DEPRECATIONS = [
 
    // ── Time-boxed: deprecated now, removed in 0.28.0 ─────────────────────────
    {
-      id: "persist-directive",
-      kind: "deprecation",
-      surface: "annotation",
-      oldForm:
-         "a positive `#@ persist` an author writes: on a source, a view or a named query",
-      replacement: "`#(materialize)` (`#@ -persist` stays valid)",
-      stage: "warns",
-      deprecatedIn: "0.27.0",
-      removeIn: "0.28.0",
-      waitsOn: {
-         party: SERVICE,
-         note: "customer packages, and the app's detectors (docAnnotations.ts, sourceMaterializationState.ts)",
-      },
-      uses: [
-         {
-            feature: "persist_directive",
-            countedAt:
-               "each `deprecated-persist` or `deprecated-persist-keys` package warning, per package load accepted for serving",
-            findingCodes: ["deprecated-persist", "deprecated-persist-keys"],
-            warning: {
-               code: "deprecated-persist",
-               text: "`#@ persist` on {{position}} is deprecated: write `#(materialize)`, which Publisher reads it as, and which plans, builds and serves it the same way. 0.28.0 fails the load (`persist-retired`)",
-            },
-         },
-      ],
-      docs: "docs/materialization-migration.md",
-   },
-   {
       id: "freshness-check-warnings",
       kind: "deprecation",
       surface: "log-code",

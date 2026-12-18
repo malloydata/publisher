@@ -281,13 +281,14 @@ describe("publisher_deprecated_usage_total", () => {
 
       it("counts the deprecated forms a loaded package's warnings name", async () => {
          recordDeprecatedFindings([
-            { code: "deprecated-persist" },
-            { code: "deprecated-persist-keys" },
+            { code: "persist-retired" },
+            { code: "storage-retired" },
             {},
          ]);
          recordDeprecatedFindings(undefined);
-         // A bare `#@ persist` and a keyed one: both the directive.
-         expect(await used("persist_directive")).toBe(2);
+         // Each retired form fails the load: no register entry counts it.
+         expect(await used("persist_directive")).toBe(0);
+         expect(await used("storage_rewrite")).toBe(0);
       });
    });
 

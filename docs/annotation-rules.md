@@ -64,8 +64,7 @@ one line in its registry entry.
 | `#(dbmeta)` with a key other than `description=`, or a path under it (`description.lang=`) | `dbmeta-unknown-key` | fails the load |
 | `freshness.fallback` other than `live` or `refuse` (the retired `"fail"` and `"stale_ok"` included, each named with its fix), or a `freshness.window` or `freshness.max` that is not a whole number above zero and one unit, on any route that takes them | the route's `-invalid` (`persist-invalid`, `materialize-invalid`, `rollup-invalid`, `index-invalid`); `materialize-invalid` on a model file's `##` | fails the load |
 | `#@ persist` with a Publisher key (`name=`, `refresh=`, `freshness.*`, `watermark=`, `merge_key=`, `lookback=`, `query_metadata`) on a view or named query | `persist-retired-key`, with the `#(materialize)` rewrite | fails the load |
-| The same keyed `#@ persist` on a source | `deprecated-persist-keys`, with the rewrite and a note that the source rebuilds once | warns; 0.28.0 fails the load |
-| A bare `#@ persist` on a source, a view or a named query | `deprecated-persist`, with the `#(materialize)` rewrite | warns, and is read as `#(materialize)`; 0.28.0 fails the load |
+| Any other positive `#@ persist`, bare or keyed, on a source, a view or a named query | `persist-retired`, with the `#(materialize)` rewrite carrying the same keys | fails the load |
 | `#@ -persist` | none | read, everywhere |
 | `#(materialize)` on a view or named query: `inline=`, an incremental key, or beside `#@ persist` on the same object | `materialize-view-invalid`, `materialize-query-invalid` | fails the load |
 | `#(materialize) storage=` on a view or named query | `materialize-retired-key`, with the `#(extract) into=` rewrite | fails the load |
@@ -250,9 +249,8 @@ column compares is `#(column)`'s, with its own codes.
 - "Retired" has two outcomes in this release. `partition=`, `sharing=`, `schedule=`,
   `realization=`, and `storage=` on a `#(materialize)` view or named query, are retired keys and fail
   the load, and `storage=` everywhere else fails it as `storage-retired`
-  ([extracts.md](extracts.md#retired-storage-declarations)). Publisher keys on an `#@ persist`
-  source warn `deprecated-persist-keys`, and a bare `#@ persist` warns `deprecated-persist`; both
-  `#@ persist` forms fail it in 0.28.0.
+  ([extracts.md](extracts.md#retired-storage-declarations)). A positive `#@ persist` is a retired
+  directive and fails the load (`persist-retired`).
 
 ## 5. Line base and severity
 

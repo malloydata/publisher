@@ -625,7 +625,7 @@ describe("incrementalPolicyRejections", () => {
 
 describe("incrementalPolicyAdvisories", () => {
    it("leaves an unrecognized key to the annotation reader, so it is not reported twice", () => {
-      // `persist-unknown-key` covers every persist source, incremental or not.
+      // `materialize-unknown-key` covers every materialized source, incremental or not.
       expect(
          incrementalPolicyAdvisories([
             source({
@@ -920,7 +920,9 @@ source: raw is duckdb.sql("""
    it(
       "is inert for a plain persist source, and the package still loads",
       async () => {
-         const pkg = await loadPackage(`${RAW}#@ persist name="t"\n${ROLLUP}`);
+         const pkg = await loadPackage(
+            `${RAW}#(materialize) name="t"\n${ROLLUP}`,
+         );
          expect(pkg.formatLoadGateText()).toBe("");
       },
       { timeout: 30000 },
@@ -932,7 +934,7 @@ source: raw is duckdb.sql("""
          // The severity, end to end: the status the author's client resolves and
          // the text it shows. A 400 and not the 424 a control plane defaults to,
          // because this is an authoring error, not a dependency failure.
-         const model = `${RAW}#@ persist name="t" refresh="incremental"\n${ROLLUP}`;
+         const model = `${RAW}#(materialize) name="t" refresh="incremental"\n${ROLLUP}`;
          let error: unknown;
          try {
             await loadPackage(model);
@@ -957,7 +959,7 @@ source: raw is duckdb.sql("""
          // refresh="incremental" is the one rejection a package published earlier
          // can carry — accepted, since it is an authoring error either way.
          const env = await stage(
-            `${RAW}#@ persist name="t" refresh="incremental"\n${ROLLUP}`,
+            `${RAW}#(materialize) name="t" refresh="incremental"\n${ROLLUP}`,
          );
          await expect(env.addPackage("pkg")).rejects.toBeInstanceOf(
             BadRequestError,
@@ -975,7 +977,7 @@ source: raw is duckdb.sql("""
       "plans a coherent declaration on DuckDB, as on any warehouse that derives a bounded range",
       async () => {
          const pkg = await loadPackage(
-            `${RAW}#@ persist name="t" refresh="incremental" watermark="order_date"\n${ROLLUP}`,
+            `${RAW}#(materialize) name="t" refresh="incremental" watermark="order_date"\n${ROLLUP}`,
          );
          expect(
             (pkg.getPackageMetadata().warnings ?? []).filter(
@@ -994,7 +996,7 @@ source: raw is duckdb.sql("""
       "rejects a watermark that names no materialized column",
       async () => {
          const messages = await loadRejection(
-            `${RAW}#@ persist name="t" refresh="incremental" watermark="ordr_date"\n${ROLLUP}`,
+            `${RAW}#(materialize) name="t" refresh="incremental" watermark="ordr_date"\n${ROLLUP}`,
          );
          const joined = messages.join("\n");
          expect(joined).toContain('"ordr_date"');
@@ -1007,7 +1009,7 @@ source: raw is duckdb.sql("""
       "refuses a calculate: field alone, and accepts count_distinct beside it",
       async () => {
          const gated = await loadPackage(
-            `${RAW}#@ persist name="t" refresh="incremental" watermark="order_date"
+            `${RAW}#(materialize) name="t" refresh="incremental" watermark="order_date"
 source: daily is raw -> {
   group_by: order_date
   aggregate: revenue is amount.sum()
@@ -1025,7 +1027,7 @@ source: daily is raw -> {
             force: true,
          });
          const allowed = await loadPackage(
-            `${RAW}#@ persist name="t" refresh="incremental" watermark="order_date"
+            `${RAW}#(materialize) name="t" refresh="incremental" watermark="order_date"
 source: daily is raw -> {
   group_by: order_date
   aggregate: buyers is count(order_id)
@@ -1045,11 +1047,11 @@ source: daily is raw -> {
       "fails the load on an unknown key, which is invalid",
       async () => {
          const messages = await loadRejection(
-            `${RAW}#@ persist name="t" mergekey="order_id"\n${ROLLUP}`,
+            `${RAW}#(materialize) name="t" mergekey="order_id"\n${ROLLUP}`,
          );
          const joined = messages.join("\n");
          expect(joined).toContain("mergekey=");
-         expect(joined).toContain("[persist-unknown-key]");
+         expect(joined).toContain("[materialize-unknown-key]");
       },
       { timeout: 30000 },
    );
@@ -1064,12 +1066,12 @@ source: daily is raw -> {
          // wording the unit tests above cover, never meets them.
          const pkg = await loadPackage(
             `${RAW}` +
-               `#@ persist name="t_a"\n` +
+               `#(materialize) name="t_a"\n` +
                `source: daily_a is raw -> {
   group_by: order_date, region, order_id
   aggregate: revenue is amount.sum()
 }\n\n` +
-               `#@ persist name="t_b"\n` +
+               `#(materialize) name="t_b"\n` +
                `source: daily_b is raw -> {
   group_by: order_date, region, order_id
   aggregate: revenue is amount.sum()
@@ -1086,16 +1088,15 @@ source: daily is raw -> {
    );
 
    it(
-      "gates an extending child on the declaration it INHERITED, and reports BOTH",
+      "gates an extending child on its own declaration, and reports BOTH",
       async () => {
-         // A `#@ persist` source inherits its base's refresh keys along the
-         // `#@` chain, as it always has, so the child's own line declares an
-         // incremental refresh too, and both rejections travel in the one
-         // thrown message.
+         // A `#(materialize)` line inherits no keys from its base's, so the
+         // child declares its own incremental refresh, and both rejections
+         // travel in the one thrown message.
          const messages = await loadRejection(
-            `${RAW}#@ persist name="t" refresh="incremental"\n${ROLLUP}
+            `${RAW}#(materialize) name="t" refresh="incremental"\n${ROLLUP}
 
-#@ name="child_t"
+#(materialize) name="child_t" refresh="incremental"
 source: child is daily extend { }`,
          );
          for (const name of ['"daily"', '"child"']) {
@@ -1111,10 +1112,10 @@ source: child is daily extend { }`,
    it(
       "rejects only the declaring source when a child declares nothing of its own",
       async () => {
-         // A child that only inherits `#@ persist` has no table of its own:
-         // the declaration is its base's, and fails the load there, once.
+         // A child that declares no `#(materialize)` has no table of its
+         // own: the declaration is its base's, and fails the load there, once.
          const messages = await loadRejection(
-            `${RAW}#@ persist name="t" refresh="incremental"\n${ROLLUP}
+            `${RAW}#(materialize) name="t" refresh="incremental"\n${ROLLUP}
 
 source: child is daily extend { }`,
          );
@@ -1125,15 +1126,15 @@ source: child is daily extend { }`,
    );
 
    it(
-      "lets a child opt out of an inherited incremental declaration",
+      "builds a child in full over an incremental base",
       async () => {
          const pkg = await loadPackage(
-            `${RAW}#@ persist name="t" refresh="incremental" watermark="order_date"\n${ROLLUP}
+            `${RAW}#(materialize) name="t" refresh="incremental" watermark="order_date"\n${ROLLUP}
 
-#@ persist name="child_t" refresh="full" -watermark
+#(materialize) name="child_t" refresh="full" -watermark
 source: child is daily extend { }`,
          );
-         // The parent builds incrementally; the child opts out, in full.
+         // The parent builds incrementally; the child, in full.
          expect(
             (pkg.getPackageMetadata().warnings ?? []).filter(
                (w) => w.code === "materialize-not-built",

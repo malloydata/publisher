@@ -1140,7 +1140,6 @@ The 1.0.0 release (step 8) is one release whose breaking changeset carries the m
 - `agents` ([`agents-and-skills-dir`](deprecations.md#agents-and-skills-dir))
 - `skills_dir` ([`agents-and-skills-dir`](deprecations.md#agents-and-skills-dir))
 - `config:environments` ([`frozen-config-and-environments-block`](deprecations.md#frozen-config-and-environments-block))
-- `persist_directive` ([`persist-directive`](deprecations.md#persist-directive))
 
 <!-- deprecation-counters:end -->
 

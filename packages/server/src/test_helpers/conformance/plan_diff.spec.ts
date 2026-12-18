@@ -319,7 +319,7 @@ describe("diffPlans", () => {
          unboundParameters,
       });
 
-      it("a database #@ persist source the base planned: its refusal and its warning, from a v1 or a v2 base", () => {
+      it("a database #(materialize) source the base planned: its refusal and its warning, from a v1 or a v2 base", () => {
          for (const rows of [
             diffPlans(base, candidate),
             diffAny(
@@ -459,7 +459,7 @@ describe("diffPlans", () => {
          code: "materialize-not-built",
          subject: "ext",
          message:
-            '#(materialize) on source "ext" is not built: it inherits #@ persist',
+            '#(materialize) on source "ext" is not built: it inherits #(materialize)',
          tier: "unservable",
       };
       const base = snapshot({
@@ -706,7 +706,7 @@ describe("diffPlans", () => {
    it("E5: persist-not-materializable gone from an inherited-only extension, the load failing either way", () => {
       const finding = (subject: string) => ({
          code: "persist-not-materializable",
-         message: `m.malloy: #@ persist source "${subject}" is not a source Malloy can materialize.`,
+         message: `m.malloy: #(materialize) source "${subject}" is not a source Malloy can materialize.`,
          tier: "malformed",
       });
       const base = snapshot({
@@ -945,7 +945,7 @@ describe("diffPlans", () => {
          code: "persist-view-not-built",
          subject: "s -> by_id",
          message:
-            '#@ persist on view "by_id" of source "s" is not built, so the view is served live',
+            '#(materialize) on view "by_id" of source "s" is not built, so the view is served live',
          tier: "warn",
       };
       const advisory = {
@@ -1064,7 +1064,7 @@ describe("diffPlans", () => {
          const rows = diffPlans(
             refusedBase(),
             failing(
-               '#@ persist source "q" declares refresh="incremental" but no watermark=. An incremental refresh derives its range from a monotone non-decreasing output dimension.',
+               '#(materialize) source "q" declares refresh="incremental" but no watermark=. An incremental refresh derives its range from a monotone non-decreasing output dimension.',
             ),
          );
          expect(rows.length).toBe(4);
@@ -1079,7 +1079,7 @@ describe("diffPlans", () => {
                diffPlans(
                   refusedBase(),
                   failing(
-                     '#@ persist source "other" declares refresh="incremental" but no watermark=.',
+                     '#(materialize) source "other" declares refresh="incremental" but no watermark=.',
                   ),
                ),
             ),
@@ -1088,7 +1088,7 @@ describe("diffPlans", () => {
             classes(
                diffPlans(
                   refusedBase(),
-                  failing('#@ persist source "q" reads the environment'),
+                  failing('#(materialize) source "q" reads the environment'),
                ),
             ),
          ).not.toContain("E12_incremental_judged_on_refused");
@@ -1433,7 +1433,7 @@ describe("each expected class holds to its definition", () => {
    it("E5: losing a finding on a source that extends no kept declarer is unexpected", () => {
       const f = (s: string) => ({
          code: "persist-not-materializable",
-         message: `m.malloy: #@ persist source "${s}" is not a source Malloy can materialize.`,
+         message: `m.malloy: #(materialize) source "${s}" is not a source Malloy can materialize.`,
          tier: "malformed",
       });
       const rows = diffPlans(
@@ -1664,7 +1664,7 @@ describe("runPlanDiff", () => {
             path.join(pkg, "m.malloy"),
             [
                "source: orders is duckdb.table('orders.csv')",
-               '#@ persist name="pd_by_category"',
+               '#(materialize) name="pd_by_category"',
                "source: by_category is orders -> { group_by: category; aggregate: total is amount.sum() }",
                "source: by_category_ext is by_category extend { dimension: big is total > 10 }",
                '#(materialize) name="pd_orders"',
@@ -1684,7 +1684,7 @@ describe("runPlanDiff", () => {
          expect(result.base.version).toBe(result.candidate.version);
          // Not vacuous: both sides planned the package's sources (the
          // persisted source and the materialized one; the extension that
-         // only inherits #@ persist has no table of its own).
+         // only inherits #(materialize) has no table of its own).
          expect(result.base.sources).toBeGreaterThanOrEqual(2);
          expect(result.candidate.sources).toBe(result.base.sources);
       },

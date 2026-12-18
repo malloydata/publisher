@@ -886,8 +886,8 @@ class Speed(Base):
         r, R = self.routine([], model="#@ persist\nsource: orders is t\n")
         self.assertEqual([n.split()[0] for n, _ in R.ran], ["improve"])
         self.assertEqual(r["edits"][0]["outcome"], "skipped")
-        self.assertEqual(r["edits"][0]["why"], "`#@ persist` on source `orders`: it is deprecated, "
-                                               "and 0.28.0 fails the load. Fix: `#(materialize)` in its place.")
+        self.assertEqual(r["edits"][0]["why"], "`#@ persist` on source `orders`: it is retired, "
+                                               "and fails the load (`persist-retired`). Fix: `#(materialize)` in its place.")
         self.assertEqual(sh(self.repo, "status", "--porcelain"), "")
 
     def test_the_build_line_says_when_a_build_time_was_not_reported(self):

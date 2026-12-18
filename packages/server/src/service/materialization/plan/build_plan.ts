@@ -69,7 +69,7 @@ import {
    MATERIALIZE_NOT_BUILT_CODE,
    PERSIST_INVALID_CODE,
    type PackageAnnotationFinding,
-   persistDirectiveDeprecated,
+   persistRetired,
    routeDeletesKey,
    routeGroup,
 } from "../../annotation_reader";
@@ -1723,7 +1723,7 @@ function collectPersistLines(parts: BuildPlanParts, args: CollectArgs): void {
    for (const view of persistDirectiveViews(authorDef, (url) =>
       sameFile(url, href),
    )) {
-      const finding = persistDirectiveDeprecated("view", view.at);
+      const finding = persistRetired("view", view.at);
       addAnnotationFinding(parts, {
          ...finding,
          message: `#@ persist view "${view.sourceName} -> ${view.viewName}": ${finding.message}`,
@@ -2160,8 +2160,12 @@ async function dotDirectoryFindings(
          malformed.add(r.sourceID);
          addAnnotationFinding(parts, refusalFinding(r, file.modelPath));
       }
-      for (const id of file.ids) {
+      // Every stored source the model reaches there, and every one a reached
+      // source refines in that file (a base reached only through its
+      // extension), warns once.
+      for (const id of reached) {
          const at = parseSourceID(id);
+         if (!at || !sameFile(at.url, href)) continue;
          const source = map.node(id)?.def as
             | Parameters<typeof tableOwnerOf>[0]
             | undefined;

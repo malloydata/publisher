@@ -74,6 +74,7 @@ export const ANNOTATION_FINDING_CODES = [
    "persist-invalid",
    "persist-unparseable",
    "persist-unknown-key",
+   "persist-retired",
    "persist-retired-key",
    "persist-view-invalid",
    "persist-view-unparseable",
@@ -141,8 +142,6 @@ export const ANNOTATION_FINDING_CODES = [
    "rollup-not-built",
    "materialization-table-collision",
    // Advisories, which build.
-   "deprecated-persist",
-   "deprecated-persist-keys",
    "materialize-pair-full-refresh",
    "materialize-inline-column-live",
    "materialize-extension-full-refresh",

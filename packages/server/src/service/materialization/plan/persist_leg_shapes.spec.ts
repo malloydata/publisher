@@ -157,10 +157,10 @@ const FLAGS = "##! experimental { persistence parameters }\n";
 const T = "source: t is duckdb.table('t.csv')\n";
 const QUERY = "t -> { group_by: a }";
 
-/** The address a parameterless `#@ persist` source over `QUERY` gets. */
+/** The address a parameterless `#(materialize)` source over `QUERY` gets. */
 async function controlAddress(): Promise<string> {
    const { planned } = await plan(
-      `${FLAGS}${T}#@ persist\nsource: q is ${QUERY}\n`,
+      `${FLAGS}${T}#(materialize)\nsource: q is ${QUERY}\n`,
    );
    expect(planned).toHaveLength(1);
    return planned[0].split("=")[1];
@@ -170,7 +170,7 @@ describe("the persist leg plans what v1 planned", () => {
    it("in a package whose path holds @", async () => {
       const address = await controlAddress();
       const out = await plan(
-         `${FLAGS}${T}#@ persist\nsource: q is ${QUERY}\n`,
+         `${FLAGS}${T}#(materialize)\nsource: q is ${QUERY}\n`,
          "@scope/pkg",
       );
       expect(out).toMatchObject({
@@ -183,7 +183,7 @@ describe("the persist leg plans what v1 planned", () => {
 
    it("a source whose name holds a newline or an @", async () => {
       const out = await plan(
-         `${FLAGS}${T}#@ persist\nsource: \`p\\nq\` is ${QUERY}\n#@ persist\nsource: \`a@b\` is t -> { group_by: b }\n`,
+         `${FLAGS}${T}#(materialize)\nsource: \`p\\nq\` is ${QUERY}\n#(materialize)\nsource: \`a@b\` is t -> { group_by: b }\n`,
       );
       expect(out.planned.map((p) => p.split("=")[0])).toEqual(["a@b", "p\nq"]);
       expect(out.omitted).toEqual([]);
@@ -203,7 +203,7 @@ describe("the persist leg plans what v1 planned", () => {
          "p::string is 'o\\'b'",
       ]) {
          const out = await plan(
-            `${FLAGS}${T}#@ persist\nsource: q(${declared}) is ${QUERY}\n`,
+            `${FLAGS}${T}#(materialize)\nsource: q(${declared}) is ${QUERY}\n`,
          );
          expect(out, declared).toMatchObject({
             planned: [`q=${address}`],
@@ -227,7 +227,7 @@ describe("the persist leg plans what v1 planned", () => {
             ? " extend { where: a ~ p }"
             : "";
          const out = await plan(
-            `${FLAGS}${T}#@ persist\nsource: q(${declared}) is ${QUERY}${reads}\n`,
+            `${FLAGS}${T}#(materialize)\nsource: q(${declared}) is ${QUERY}${reads}\n`,
          );
          expect(out, declared).toMatchObject({
             planned: [],
@@ -241,7 +241,7 @@ describe("the persist leg plans what v1 planned", () => {
    it("a file that already declares the build source's name: the build source takes the next free one", async () => {
       const address = await controlAddress();
       const out = await plan(
-         `${FLAGS}${T}#@ persist\nsource: q is ${QUERY}\nsource: q__persist is t\nsource: q__persist_2 is t\n`,
+         `${FLAGS}${T}#(materialize)\nsource: q is ${QUERY}\nsource: q__persist is t\nsource: q__persist_2 is t\n`,
       );
       expect(out).toMatchObject({
          planned: [`q=${address}`],
@@ -249,19 +249,6 @@ describe("the persist leg plans what v1 planned", () => {
          refused: [],
          gate: "",
       });
-   });
-
-   it("an extension that turns #@ persist off and on again with a name= is answered live, as v1 answered it", async () => {
-      for (const own of ['#@ persist name="e_tbl"', "#@ persist"]) {
-         const out = await plan(
-            `${FLAGS}${T}#@ persist\nsource: q is ${QUERY}\n#@ -persist\n${own}\nsource: e is q extend { dimension: z is 1 }\n`,
-         );
-         expect(
-            out.planned.map((p) => p.split("=")[0]),
-            own,
-         ).toEqual(["q"]);
-         expect(out.gate, own).toBe("");
-      }
    });
 });
 
@@ -280,27 +267,27 @@ describe("a table takes the narrowest freshness of every source served through i
    const cases: [label: string, text: string, stamped: unknown][] = [
       [
          "an extension with a 1h window over a 24h base",
-         `${FLAGS}${T}#@ persist freshness.window="24h"\nsource: q is ${QUERY}\n#@ freshness.window="1h"\nsource: e is q extend { dimension: z is 1 }\n`,
+         `${FLAGS}${T}#(materialize) freshness.window="24h"\nsource: q is ${QUERY}\n#@ freshness.window="1h"\nsource: e is q extend { dimension: z is 1 }\n`,
          { freshnessWindowSeconds: 3600 },
       ],
       [
          "an extension's window and fallback over a base with none",
-         `${FLAGS}${T}#@ persist\nsource: q is ${QUERY}\n#@ freshness.window="1h" freshness.fallback="live"\nsource: e is q extend { dimension: z is 1 }\n`,
+         `${FLAGS}${T}#(materialize)\nsource: q is ${QUERY}\n#@ freshness.window="1h" freshness.fallback="live"\nsource: e is q extend { dimension: z is 1 }\n`,
          { freshnessWindowSeconds: 3600, freshnessFallback: "live" },
       ],
       [
          "an extension's live fallback over a base's refuse: the strictest, refuse, wins",
-         `${FLAGS}${T}#@ persist freshness.window="24h" freshness.fallback="refuse"\nsource: q is ${QUERY}\n#@ freshness.fallback="live"\nsource: e is q extend { dimension: z is 1 }\n`,
+         `${FLAGS}${T}#(materialize) freshness.window="24h" freshness.fallback="refuse"\nsource: q is ${QUERY}\n#@ freshness.fallback="live"\nsource: e is q extend { dimension: z is 1 }\n`,
          { freshnessWindowSeconds: 86400, freshnessFallback: "refuse" },
       ],
       [
          "an unannotated parameter application with a 1h window",
-         `${FLAGS}${T}#@ persist freshness.window="24h"\nsource: q(p::number is 0) is ${QUERY}\n#@ freshness.window="1h"\nsource: x is q(p is 1)\n`,
+         `${FLAGS}${T}#(materialize) freshness.window="24h"\nsource: q(p::number is 0) is ${QUERY}\n#@ freshness.window="1h"\nsource: x is q(p is 1)\n`,
          { freshnessWindowSeconds: 3600 },
       ],
       [
          "an extension's wider window leaves the table's",
-         `${FLAGS}${T}#@ persist freshness.window="1h"\nsource: q is ${QUERY}\n#@ freshness.window="24h"\nsource: e is q extend { dimension: z is 1 }\n`,
+         `${FLAGS}${T}#(materialize) freshness.window="1h"\nsource: q is ${QUERY}\n#@ freshness.window="24h"\nsource: e is q extend { dimension: z is 1 }\n`,
          { freshnessWindowSeconds: 3600 },
       ],
    ];
@@ -320,22 +307,22 @@ describe("a table takes the narrowest freshness of every source served through i
    const fallbacks: [label: string, text: string, stamped: unknown][] = [
       [
          "a base with a window and no fallback, an extension's refuse, a silent sibling: refuse",
-         `${FLAGS}${T}#@ persist freshness.window="5s"\nsource: q is ${QUERY}\n#@ freshness.fallback="refuse"\nsource: e is q extend { dimension: z is 1 }\nsource: e2 is q extend { dimension: y is 1 }\n`,
+         `${FLAGS}${T}#(materialize) freshness.window="5s"\nsource: q is ${QUERY}\n#@ freshness.fallback="refuse"\nsource: e is q extend { dimension: z is 1 }\nsource: e2 is q extend { dimension: y is 1 }\n`,
          { freshnessWindowSeconds: 5, freshnessFallback: "refuse" },
       ],
       [
          "a base's live beside an extension's refuse: refuse",
-         `${FLAGS}${T}#@ persist freshness.window="5s" freshness.fallback="live"\nsource: q is ${QUERY}\n#@ freshness.fallback="refuse"\nsource: e is q extend { dimension: z is 1 }\n`,
+         `${FLAGS}${T}#(materialize) freshness.window="5s" freshness.fallback="live"\nsource: q is ${QUERY}\n#@ freshness.fallback="refuse"\nsource: e is q extend { dimension: z is 1 }\n`,
          { freshnessWindowSeconds: 5, freshnessFallback: "refuse" },
       ],
       [
          "a base with no freshness, an extension's window and refuse: refuse",
-         `${FLAGS}${T}#@ persist\nsource: q is ${QUERY}\n#@ freshness.window="5s" freshness.fallback="refuse"\nsource: e is q extend { dimension: z is 1 }\n`,
+         `${FLAGS}${T}#(materialize)\nsource: q is ${QUERY}\n#@ freshness.window="5s" freshness.fallback="refuse"\nsource: e is q extend { dimension: z is 1 }\n`,
          { freshnessWindowSeconds: 5, freshnessFallback: "refuse" },
       ],
       [
          "a base's refuse and an extension's narrower window: stamped refuse, the extension inheriting it",
-         `${FLAGS}${T}#@ persist freshness.window="1d" freshness.fallback="refuse"\nsource: q is ${QUERY}\n#@ freshness.window="5s"\nsource: e is q extend { dimension: z is 1 }\n`,
+         `${FLAGS}${T}#(materialize) freshness.window="1d" freshness.fallback="refuse"\nsource: q is ${QUERY}\n#@ freshness.window="5s"\nsource: e is q extend { dimension: z is 1 }\n`,
          { freshnessWindowSeconds: 5, freshnessFallback: "refuse" },
       ],
    ];
@@ -349,7 +336,7 @@ describe("a table takes the narrowest freshness of every source served through i
 
    it("two planned sources at one address keep their own freshness on the wire; the run stamps the first sourceID's", async () => {
       const out = await plan(
-         `${FLAGS}${T}#@ persist freshness.window="5s" freshness.fallback="refuse"\nsource: q is ${QUERY}\n#@ persist\nsource: q2 is ${QUERY}\n`,
+         `${FLAGS}${T}#(materialize) freshness.window="5s" freshness.fallback="refuse"\nsource: q is ${QUERY}\n#(materialize)\nsource: q2 is ${QUERY}\n`,
       );
       expect(out.planned.map((p) => p.split("=")[0]).sort()).toEqual([
          "q",
@@ -366,9 +353,9 @@ describe("a table takes the narrowest freshness of every source served through i
       expect(out.tables).toEqual({ q: null, q2: null });
    });
 
-   it("an extension that opts out of #@ persist is not served through the table, and leaves its freshness alone", async () => {
+   it("an extension that opts out of #(materialize) is not served through the table, and leaves its freshness alone", async () => {
       const out = await plan(
-         `${FLAGS}${T}#@ persist freshness.window="24h"\nsource: q is ${QUERY}\n#@ -persist freshness.window="1h"\nsource: e is q extend { dimension: z is 1 }\n`,
+         `${FLAGS}${T}#(materialize) freshness.window="24h"\nsource: q is ${QUERY}\n#@ -persist freshness.window="1h"\nsource: e is q extend { dimension: z is 1 }\n`,
       );
       expect(out.tables).toEqual({ q: { freshnessWindowSeconds: 86400 } });
    });
@@ -380,7 +367,7 @@ describe("a shared table's bound", () => {
       // disagree, which freshness-shared-table-mismatch reports; the run
       // stamps the first sourceID's, q2's (`q2@…` sorts before `q@…`).
       const out = await plan(
-         `${FLAGS}${T}#@ persist freshness.window="1h"\nsource: q is ${QUERY}\n#@ persist freshness.window="1h" freshness.max="6h"\nsource: q2 is ${QUERY}\n`,
+         `${FLAGS}${T}#(materialize) freshness.window="1h"\nsource: q is ${QUERY}\n#(materialize) freshness.window="1h" freshness.max="6h"\nsource: q2 is ${QUERY}\n`,
       );
       expect(new Set(out.planned.map((p) => p.split("=")[1])).size).toBe(1);
       for (const name of ["q", "q2"]) {
@@ -393,18 +380,16 @@ describe("a shared table's bound", () => {
 
    it("takes no other sharer's max: the stamping source's declaration alone", async () => {
       const out = await plan(
-         `${FLAGS}${T}#@ persist freshness.window="1h" freshness.max="6h"\nsource: q is ${QUERY}\n#@ persist freshness.window="4h"\nsource: q2 is ${QUERY}\n`,
+         `${FLAGS}${T}#(materialize) freshness.window="1h" freshness.max="6h"\nsource: q is ${QUERY}\n#(materialize) freshness.window="4h"\nsource: q2 is ${QUERY}\n`,
       );
       expect(out.tables.q).toEqual({ freshnessWindowSeconds: 4 * 3600 });
    });
 
-   for (const spelling of ["#@ persist", "#(materialize)"]) {
-      it(`folds a served-through extension's own max into a ${spelling} table's bound`, async () => {
-         const out = await plan(
-            `${FLAGS}${T}${spelling} freshness.window="1h" freshness.max="24h"\nsource: q is ${QUERY}\n#@ freshness.max="2h"\nsource: e is q extend { dimension: z is 1 }\n`,
-         );
-         expect(out.planned.map((p) => p.split("=")[0])).toEqual(["q"]);
-         expect(out.tables.q).toMatchObject({ freshnessMaxSeconds: 7200 });
-      });
-   }
+   it("folds a served-through extension's own max into the table's bound", async () => {
+      const out = await plan(
+         `${FLAGS}${T}#(materialize) freshness.window="1h" freshness.max="24h"\nsource: q is ${QUERY}\n#@ freshness.max="2h"\nsource: e is q extend { dimension: z is 1 }\n`,
+      );
+      expect(out.planned.map((p) => p.split("=")[0])).toEqual(["q"]);
+      expect(out.tables.q).toMatchObject({ freshnessMaxSeconds: 7200 });
+   });
 });

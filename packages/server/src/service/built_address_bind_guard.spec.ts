@@ -8,7 +8,7 @@
  * source's filter is edited, which moves its address, and a host files the
  * table built for the pre-edit definition (same columns, the old rows) under
  * the new address. Malloy substitutes a table by its key alone, so without
- * the field both a stored source and a `#@ persist` query's leg answered the
+ * the field both a stored source and a `#(materialize)` query's leg answered the
  * old rows as current. An entry with no `builtAddress` (written before
  * 0.26.0) binds as before, and one whose `builtAddress` is its key binds.
  *
@@ -40,7 +40,7 @@ source: summary is base -> {
   aggregate: n is count()
 }
 
-#@ persist
+#(materialize)
 query: counted is base -> {
   where: a >= ${min}
   group_by: k

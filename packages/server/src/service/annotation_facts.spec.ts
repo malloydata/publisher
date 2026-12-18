@@ -75,7 +75,7 @@ source: stored is ${ROWS} extend {
 #(materialize) refresh="incremental" watermark="id"
 source: growing is ${ROWS}
 
-#@ persist
+#(materialize)
 source: legacy is ${ROWS}
 
 source: live is ${ROWS} extend {
@@ -185,7 +185,7 @@ describe("annotation facts on a loaded package's compile response", () => {
       ]);
    });
 
-   it("reports #(materialize), incremental and bare #@ persist sources by their plan origin (#@ persist on a source is #(materialize)), and nothing on a live source", () => {
+   it("reports #(materialize), incremental and bare #(materialize) sources by their plan origin (#(materialize) on a source is #(materialize)), and nothing on a live source", () => {
       const sources = loaded.base;
       expect(named(sources, "stored").materialization).toEqual({
          origin: "materialize",

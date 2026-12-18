@@ -9104,9 +9104,11 @@ components:
             `realization=`, and on a persisted view or named query every
             key Publisher reads, `name=`, `refresh=`, `freshness.*`,
             `watermark=`, `merge_key=`, `lookback=` and `queryMetadata`,
-            whose rewrite is the `#(materialize)` line carrying them; on a
-            `#@ persist` source those keys warn `deprecated-persist-keys`
-            instead); `persist-unparseable`,
+            whose rewrite is the `#(materialize)` line carrying them);
+            `persist-retired` (any other positive `#@ persist`, bare or
+            keyed, on a source, a view or a named query, whose rewrite is
+            the `#(materialize)` line carrying its keys; `#@ -persist`
+            stays valid); `persist-unparseable`,
             `materialize-unparseable`, `rollup-unparseable`,
             `persist-view-unparseable` and `persist-query-unparseable`;
             `rollup-not-a-measure`, `rollup-unknown-grain` and
@@ -9144,8 +9146,8 @@ components:
             and its warning's code names the mechanism:
             `persist-not-built` (a source whose `#@ persist` cannot be
             told apart from the one it inherits; `subject` the source),
-            `materialize-not-built` (a `#(materialize)` source, or a
-            `#@ persist` one, its synonym; `subject` the source), `persist-view-not-built` and
+            `materialize-not-built` (a `#(materialize)` source; `subject`
+            the source), `persist-view-not-built` and
             `persist-query-not-built` (a persisted view or named query
             declared with `#@ persist`; `subject` the view or query),
             `materialize-view-not-built` and `materialize-query-not-built`
@@ -9156,14 +9158,6 @@ components:
             the base, or `<base>.<measure>` for one measure). The
             message says why, and `reason` is the refusal record's
             bounded reason.
-            `deprecated-persist`: a positive `#@ persist` that writes no
-            other key, on a source, a view or a named query, still read
-            as the `#(materialize)` line it means and planned the same
-            way; 0.28.0 fails the load (`persist-retired`), and the
-            rewrite is `#(materialize)` in its place (`#@ -persist` stays
-            valid) (`subject` the source, `<source> -> <view>`, or the
-            query; `warn`). A `#@ persist` source line that writes a key
-            warns `deprecated-persist-keys` instead.
             `materialization-unreachable` and
             `materialization-connection-cannot-hold-table`: a source
             whose serve verdict is `live` for the reason each names (no

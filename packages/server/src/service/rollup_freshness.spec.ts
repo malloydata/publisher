@@ -3,7 +3,7 @@
 
 /**
  * Freshness declarations: a rollup's `freshness.window=` and
- * `freshness.fallback=` on `#(rollup)`, read as `#@ persist` reads them; a
+ * `freshness.fallback=` on `#(rollup)`, read as `#(materialize)` reads them; a
  * rollup over a stored base follows that base's table for anything it does
  * not write, and one over a live source takes the package default
  * (docs/freshness.md, §3.5); and one grammar on every mechanism, where a
@@ -254,15 +254,15 @@ source: daily is ${ROWS} -> { group_by: category; aggregate: total is amount.sum
 `;
    const cases: [string, string, string][] = [
       [
-         "a window that is not a duration on #@ persist",
-         persisted('#@ persist freshness.window="a day"'),
-         "persist-invalid",
+         "a window that is not a duration on #(materialize) on a query-shaped source",
+         persisted('#(materialize) freshness.window="a day"'),
+         "materialize-invalid",
       ],
       [
-         // Every key inside `persist { … }` is an old key form.
-         "a fallback outside the two on #@ persist { … }",
+         // `#@ persist` is retired, its old `persist { … }` form included.
+         "a fallback outside the two on a retired #@ persist { … }",
          persisted('#@ persist { freshness.fallback="serve_stale" }'),
-         "annotation-old-key-form",
+         "persist-retired",
       ],
       [
          "a window that is not a duration on #(materialize)",
@@ -335,9 +335,9 @@ source: daily is ${ROWS} -> { group_by: category; aggregate: total is amount.sum
 `;
       const cases: [string, string, string][] = [
          [
-            "#@ persist",
-            persisted(`#@ persist freshness.fallback="${retired}"`),
-            "persist-invalid",
+            "#(materialize) on a query-shaped source",
+            persisted(`#(materialize) freshness.fallback="${retired}"`),
+            "materialize-invalid",
          ],
          [
             "#(materialize)",
@@ -358,28 +358,28 @@ source: plain is ${ROWS} extend {
             "rollup-invalid",
          ],
          [
-            "#@ persist on a view",
+            "#(materialize) on a view",
             `${HEAD}
 source: v is ${ROWS} extend {
-  #@ persist freshness.fallback="${retired}"
+  #(materialize) freshness.fallback="${retired}"
   view: by_category is { group_by: category; aggregate: total is amount.sum() }
 }
 `,
-            "persist-invalid",
+            "materialize-view-invalid",
          ],
          [
-            "#@ persist on a named query",
+            "#(materialize) on a named query",
             `${HEAD}
 source: q is ${ROWS}
-#@ persist freshness.fallback="${retired}"
+#(materialize) freshness.fallback="${retired}"
 query: by_category is q -> { group_by: category; aggregate: total is amount.sum() }
 `,
-            "persist-invalid",
+            "materialize-query-invalid",
          ],
          [
             "a source served through its persisted base, as #@ freshness",
             `${HEAD}
-#@ persist freshness.window="1h"
+#(materialize) freshness.window="1h"
 source: daily is ${ROWS} -> { group_by: category; aggregate: total is amount.sum() }
 #@ freshness.fallback="${retired}"
 source: ext is daily extend { dimension: z is 1 }
@@ -399,7 +399,7 @@ source: ext is daily extend { dimension: z is 1 }
          await expect(
             load(
                `${HEAD}
-#@ persist
+#(materialize)
 source: daily is ${ROWS} -> { group_by: category; aggregate: total is amount.sum() }
 `,
                { freshness: { window: "1h", fallback: retired } },
@@ -441,7 +441,7 @@ describe("any other freshness.fallback value fails the load in the places that o
       [
          "a source served through its persisted base, as #@ freshness",
          `${HEAD}
-#@ persist freshness.window="1h"
+#(materialize) freshness.window="1h"
 source: daily is ${ROWS} -> { group_by: category; aggregate: total is amount.sum() }
 #@ freshness.fallback="bogus"
 source: ext is daily extend { dimension: z is 1 }
@@ -461,7 +461,7 @@ source: ext is daily extend { dimension: z is 1 }
       await expect(
          load(
             `${HEAD}
-#@ persist
+#(materialize)
 source: daily is ${ROWS} -> { group_by: category; aggregate: total is amount.sum() }
 `,
             { freshness: { window: "1h", fallback: "bogus" } },
@@ -471,7 +471,7 @@ source: daily is ${ROWS} -> { group_by: category; aggregate: total is amount.sum
 
    it("still folds a served-through source's own fallback into its base's table for one release, and warns", async () => {
       const pkg = await load(`${HEAD}
-#@ persist freshness.window="1h"
+#(materialize) freshness.window="1h"
 source: daily is ${ROWS} -> { group_by: category; aggregate: total is amount.sum() }
 #@ freshness.fallback="refuse"
 source: ext is daily extend { dimension: z is 1 }
@@ -495,7 +495,7 @@ describe("an invalid freshness.window fails the load in the places that once dro
       [
          "a source served through its persisted base, as #@ freshness",
          `${HEAD}
-#@ persist freshness.window="1h"
+#(materialize) freshness.window="1h"
 source: daily is ${ROWS} -> { group_by: category; aggregate: total is amount.sum() }
 #@ freshness.window="soon"
 source: ext is daily extend { dimension: z is 1 }
@@ -515,7 +515,7 @@ source: ext is daily extend { dimension: z is 1 }
       await expect(
          load(
             `${HEAD}
-#@ persist
+#(materialize)
 source: daily is ${ROWS} -> { group_by: category; aggregate: total is amount.sum() }
 `,
             { freshness: { window: "1.5h" } },
@@ -527,7 +527,7 @@ source: daily is ${ROWS} -> { group_by: category; aggregate: total is amount.sum
       const pkg = await load(
          `${HEAD}
 ## materialization.freshness.window="12h"
-#@ persist freshness.window="1h"
+#(materialize) freshness.window="1h"
 source: daily is ${ROWS} -> { group_by: category; aggregate: total is amount.sum() }
 #@ freshness.window="30m"
 source: ext is daily extend { dimension: z is 1 }
