@@ -5,12 +5,13 @@ SPDX-License-Identifier: MIT
 
 # Ingest: dlt streams into one table each
 
-> **Status: proposed. Only the environment's `syncs` field ships (#2687): its record, its write rules and its schema; nothing runs a sync,** and D2's admin fixes (#2459, 0.25.0) and D1's `role` setting (#2583, 0.26.3) are
-> out. dlt ingest is planned for 0.28.0; its first PRs, the skill's `run` (#2685) and `syncs` (#2687), are open.
-> Routes, fields and codes are sketches until they are built, and a name in [Names](#names) is unconfirmed. This page
-> owns what an ingest adds: the `#(pipeline) dlt=` declaration, a stream's table and its commit, progress, the stop
-> signal, the `syncs` field, what is dlt's own in the child, and the `dlt-sync` skill as dlt's external-run path. It
-> cites, and does not restate,
+> **Status: partly shipped.** The `dlt-sync` skill and its child protocol contract ship, as do D2's admin fixes (#2459,
+> 0.25.0) and D1's `role` setting (#2583, 0.26.3). The environment's `syncs` field ships with this PR (#2687) in 0.27.3:
+> its record, its write rules and its schema. dlt ingest itself, running a sync, is planned for 0.28.0 and is proposed
+> here. Routes, fields and codes of the proposed part are sketches until they are built, and a name in
+> [Names](#names) is unconfirmed. This page owns what an ingest adds: the `#(pipeline) dlt=` declaration, a stream's
+> table and its commit, progress, the stop signal, the `syncs` field, what is dlt's own in the child, and the `dlt-sync`
+> skill as dlt's external-run path. It cites, and does not restate,
 > [external pipelines](external-pipelines.md) for the child contract and the pipeline origin kind;
 > [inputs](inputs.md) for binding, providers, contracts, the binding check and refusal; [extracts](extracts.md) for
 > never-live readers and their pinning; the [build runner](build-runner.md) for where a build runs; and the
@@ -131,7 +132,7 @@ exact money are declared `string` (item 5).
 when a push changes `syncs` ([what the storage credential reaches](ducklake.md#what-the-storage-credential-reaches));
 behind a host, the host creates it first. The builder only writes tables, and marks each right after its commit, as
 main marks a build's tables ([whose table it is](materialization.md#whose-table-it-is)); the mark stays main's write
-guard, and admin writes into a configured sync's schema are refused as a destination's are (`SCHEMA_IS_DESTINATION`).
+guard, and admin writes into a configured sync's schema, a compaction aside, are refused as a destination's are (`SCHEMA_IS_DESTINATION`).
 It adopts an unmarked `<sync>.<stream>` that holds the declared type, such as one the skill made (Appendix D).
 
 **A generation is the builder's counter.** The commit's load record gains a `pipeline` member, `{generation, run}`;
@@ -422,8 +423,8 @@ lifted as `generation` was, with v0's `extract.snapshot` kept as an extract's al
 - a secret value under 8 characters, holding a NUL, or over 128 KiB less 64 bytes, since Linux caps one environment
   string at 128 KiB, `DLT_SECRET_<n>=` included;
 - secrets over 1 MiB in all for one sync, counted on the merged record;
-- any `settings` value that is a URL with a query string, userinfo or fragment, a string a redaction pass would mask,
-  a string of any length under a key that contains a secret's name or anywhere below one (`stripe_api_key`, `dbpassword`, `api_tokens: ["…"]`), or a value under a
+- any `settings` value that is a URL with a query string, userinfo or fragment, a string a redaction pass would mask (an `Authorization` value such as `Bearer …` included),
+  a `value` beside a `name`, `key` or `header` that contains a secret's name, a string of any length under a key that contains a secret's name or anywhere below one (`stripe_api_key`, `dbpassword`, `api_tokens: ["…"]`), or a value under a
   key that is one, since `settings` is returned on a read and `secrets` is not. A number or a flag under a containing key
   (`bypass_cache: true`) is allowed, and so is a string under a key on the short list of harmless compounds
   (`token_type`, `max_tokens`, `bypass_cache`, `bypass_ssl` and the like; `HARMLESS_KEYS` in `sync_service.ts`). A URL that needs a token goes in `secrets`.

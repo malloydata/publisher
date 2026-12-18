@@ -625,8 +625,8 @@ Publisher builds the schema a storage destination builds into (`destinationSchem
 sets none), so the admin API refuses a table PUT or a load there with `409 SCHEMA_IS_DESTINATION`, naming
 the destination: a table a person wrote there would feed the rebuild of an incompatible table and could
 be served as the build's. A table DELETE there is refused the same way (from 0.26.0; earlier releases
-allowed it). The schema an environment's sync lands in (the sync's name) is refused the same way, for a
-table PUT, a load, a table DELETE and a schema DELETE, naming the environment. While a run record of a package names the table (an extract's generation, or a stored table an
+allowed it). The schema an environment's sync lands in (the sync's name) is refused the same way from 0.27.3, for a
+table PUT, a load, a table DELETE and a schema DELETE, naming the environment and the schema; a compaction is allowed. While a run record of a package names the table (an extract's generation, or a stored table an
 earlier release built there), drop it with the serving API's `drop-storage-materialized-table`, which checks
 whether the package still serves it; that route answers `404 TABLE_NOT_FOUND` for a table no run record names,
 which the admin table DELETE drops on an admin-only listener (`role: admin`), where no environment
@@ -756,7 +756,7 @@ replace them. A table in a destination's build schema (its `destinationSchema`, 
 when it sets none) is dropped with `drop-storage-materialized-table` while a run record of a package names it
 (an extract's generation, or a stored table an earlier release built there); the admin API's
 `DELETE /catalogs/{catalog}/schemas/{schema}/tables/{table}` refuses it (`409 SCHEMA_IS_DESTINATION`, from
-0.26.0) while an environment on that server holds the destination (or, for a sync's schema, the sync), and drops one no run record names on an
+0.26.0; for a sync's schema, from 0.27.3) while an environment on that server holds the destination (or the sync), and drops one no run record names on an
 admin-only listener (`role: admin`). A table in any other schema of the catalog is dropped with
 that admin `DELETE`.
 

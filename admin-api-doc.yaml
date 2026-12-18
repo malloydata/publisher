@@ -261,7 +261,8 @@ paths:
         SCHEMA_RESERVED`. The schema a storage destination builds into, or one an
         environment's sync lands in, is `409 SCHEMA_IS_DESTINATION`, since
         dropping it would remove every table the build or the sync wrote (as is
-        a `DELETE` of one of its tables, from 0.26.0). The
+        a `DELETE` of one of its tables, from 0.26.0; a sync's schema is
+        refused from 0.27.3). The
         drop holds the schema's lock, which every table write (a PUT, a load,
         a compaction) holds shared: while a write of one of its tables runs,
         the drop answers `503 LOAD_BUSY` (`detail.cause` `lock`), and a write
@@ -570,7 +571,7 @@ paths:
         retried drop is free. A table in the schema a storage destination
         builds into is `409 SCHEMA_IS_DESTINATION` (from 0.26.0; earlier
         releases dropped it): Publisher built it and may be serving it. So is
-        a table in a schema an environment's sync lands in. While
+        a table in a schema an environment's sync lands in (from 0.27.3). While
         a run record of the package names the table (an extract's generation,
         or a stored table an earlier release built there), drop it with the
         serving API's `drop-storage-materialized-table`, which checks whether
@@ -1876,8 +1877,9 @@ components:
             server builds into in this catalog, which Publisher builds; the
             message names the environment and the destination, and tables you
             write belong in another schema. A table DELETE there is refused too (0.26.0), and in a
-            sync's schema, which the same reason refuses for a table PUT, a load, a
-            table DELETE and a schema DELETE (a compaction is allowed). A connection's
+            sync's schema (from 0.27.3), which the same reason refuses for a table PUT, a load, a
+            table DELETE and a schema DELETE (a compaction is allowed); the message
+            then names the environment and the schema. A connection's
             `destinationSchema` is not a destination's. The check reads the
             environments the server has loaded, so an admin-only listener, with
             no environments, a server still loading its environments, and an
