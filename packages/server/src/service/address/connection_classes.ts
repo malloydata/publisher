@@ -57,7 +57,9 @@ const POSTGRES: ClassTable = {
 
 const BIGQUERY: ClassTable = {
    defaultProjectId: "identity",
-   billingProjectId: "cost",
+   // The project an unqualified `dataset.table` resolves in, where it is not
+   // the data project; dropped where it is (stored_identity.ts).
+   billingProjectId: "identity",
    location: "cost",
    // Never hashed. Its `project_id` alone is read, as the data project when
    // `defaultProjectId` is unset (stored_identity.ts).

@@ -305,10 +305,36 @@ describe("storedIdentity/1", () => {
             bigqueryConnection: {
                ...CONFIGS.bigquery.bigqueryConnection,
                impersonateServiceAccount: "other@acme.iam",
-               billingProjectId: "other-billing",
             },
          }),
       ).toBe(identityOf(CONFIGS.bigquery));
+   });
+
+   it("reads a BigQuery billing project only where it is not the data project", () => {
+      // An unqualified `dataset.table` resolves in the billing project, and
+      // an unqualified build writes there.
+      const bq = (bigqueryConnection: Record<string, unknown>) =>
+         identityOf({ name: "bq", type: "bigquery", bigqueryConnection });
+      const data = bq({ defaultProjectId: "acme-data" });
+      expect(
+         bq({ defaultProjectId: "acme-data", billingProjectId: "acme-data" }),
+      ).toBe(data);
+      expect(
+         bq({ defaultProjectId: "acme-data", billingProjectId: " acme-data " }),
+      ).toBe(data);
+      const billed = bq({
+         defaultProjectId: "acme-data",
+         billingProjectId: "acme-billing",
+      });
+      expect(billed).not.toBe(data);
+      expect(
+         bq({ defaultProjectId: "acme-data", billingProjectId: "other" }),
+      ).not.toBe(billed);
+      // The key's project is the data project when none is set.
+      const key = JSON.stringify({ project_id: "acme-data" });
+      expect(
+         bq({ serviceAccountKeyJson: key, billingProjectId: "acme-data" }),
+      ).toBe(bq({ serviceAccountKeyJson: key }));
    });
 
    it("moves with an identity field", () => {

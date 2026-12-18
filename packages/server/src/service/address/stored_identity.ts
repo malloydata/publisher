@@ -270,7 +270,8 @@ function lastSegment(path: string): string {
  * `object` with the fields one setting spells together read apart: a
  * Postgres connection string's host, port and database as those fields
  * (an explicit field wins); a Trino server URL's port as its port; a
- * BigQuery key's `project_id` as the data project when none is set.
+ * BigQuery key's `project_id` as the data project when none is set, and its
+ * billing project dropped where it is the data project.
  */
 function rewrite(
    path: string,
@@ -294,11 +295,22 @@ function rewrite(
          return { ...object, ...coordinator };
       }
       case "bigqueryConnection": {
-         if (hasText(object.defaultProjectId)) return object;
-         const project = keyProject(object.serviceAccountKeyJson);
-         return project === undefined
-            ? object
-            : { ...object, defaultProjectId: project };
+         const project = hasText(object.defaultProjectId)
+            ? object.defaultProjectId
+            : keyProject(object.serviceAccountKeyJson);
+         // A billing project is the data project's twin unless it differs:
+         // then an unqualified `dataset.table` resolves in it.
+         const billing =
+            typeof object.billingProjectId === "string" &&
+            typeof project === "string" &&
+            object.billingProjectId.trim() === project.trim()
+               ? undefined
+               : object.billingProjectId;
+         return {
+            ...object,
+            defaultProjectId: project,
+            billingProjectId: billing,
+         };
       }
       default:
          return object;
