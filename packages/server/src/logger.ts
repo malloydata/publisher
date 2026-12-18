@@ -10,7 +10,13 @@ import {
 import { AxiosError } from "axios";
 import { RequestHandler } from "express";
 import winston from "winston";
-import { isSecretFieldName, redactLocation, redactSecrets } from "./redaction";
+import {
+   isSecretFieldName,
+   LOCATION_FIELDS,
+   redactLocation,
+   redactRequestTarget,
+   redactSecrets,
+} from "./redaction";
 
 const isTelemetryEnabled = Boolean(externalEnv("OTEL_EXPORTER_OTLP_ENDPOINT"));
 
@@ -96,14 +102,6 @@ function masked(value: unknown, walk: Walk, depth: number): unknown {
       return maskedFallback(value);
    }
 }
-
-/** The fields that hold a package, manifest or contract location. */
-const LOCATION_FIELDS: ReadonlySet<string> = new Set([
-   "location",
-   "manifestLocation",
-   "sourceLocation",
-   "contractLocation",
-]);
 
 /** A field's value masked, a location field's as {@link redactLocation} shows it. */
 function maskedField(
@@ -539,7 +537,7 @@ export const loggerMiddleware: RequestHandler = (req, res, next) => {
       if (traceId) {
          logMetadata.traceId = traceId;
       }
-      logger.info(`${req.method} ${req.url}`, logMetadata);
+      logger.info(`${req.method} ${redactRequestTarget(req.url)}`, logMetadata);
    });
    next();
 };

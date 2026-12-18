@@ -72,7 +72,11 @@ import {
    UnconfiguredConnectionError,
 } from "../errors";
 import { logAxiosError, logger } from "../logger";
-import { namesSecretConfigValue, redactSecrets } from "../redaction";
+import {
+   namesSecretConfigValue,
+   redactLocation,
+   redactSecrets,
+} from "../redaction";
 import { assertSafePackageName } from "../path_safety";
 import {
    assertAttachableCatalogName,
@@ -817,7 +821,7 @@ class AzureDuckDBConnection extends DuckDBConnection {
             const result = await super.fetchTableSchema(tableKey, azureUrl);
             if (!result) {
                throw new TableNotFoundError(
-                  `Azure file not found: ${azureUrl}`,
+                  `Azure file not found: ${redactLocation(azureUrl)}`,
                );
             }
             return result;

@@ -945,6 +945,43 @@ export function redactLocation(
    return url.toString();
 }
 
+/** The fields and query parameters that hold a package, manifest or contract location. */
+export const LOCATION_FIELDS: ReadonlySet<string> = new Set([
+   "location",
+   "manifestLocation",
+   "sourceLocation",
+   "contractLocation",
+]);
+
+/**
+ * A request's target (`/path?query`) with each location-bearing query
+ * parameter ({@link LOCATION_FIELDS}) shown as {@link redactLocation} shows
+ * it; its path and any other parameter stay as written.
+ */
+export function redactRequestTarget(target: string): string {
+   const at = target.indexOf("?");
+   if (at < 0) return target;
+   const query = redactLocationParams(target.slice(at + 1));
+   return query === undefined ? target : `${target.slice(0, at + 1)}${query}`;
+}
+
+/** A query string (no leading `?`) with its location parameters redacted, or undefined when it holds none. */
+export function redactLocationParams(query: string): string | undefined {
+   const hash = query.indexOf("#");
+   const params = new URLSearchParams(hash < 0 ? query : query.slice(0, hash));
+   if (![...params.keys()].some((name) => LOCATION_FIELDS.has(name))) {
+      return undefined;
+   }
+   const out = new URLSearchParams();
+   for (const [name, value] of params) {
+      out.append(
+         name,
+         LOCATION_FIELDS.has(name) ? redactLocation(value) : value,
+      );
+   }
+   return out.toString();
+}
+
 /** The passes {@link redactSecrets} composes, for their specs only. */
 export const REDACTION_PASSES_FOR_TESTS = {
    redactPgSecrets,

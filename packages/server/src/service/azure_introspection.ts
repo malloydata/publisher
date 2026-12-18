@@ -15,6 +15,7 @@ import { ContainerClient } from "@azure/storage-blob";
 import type { Connection } from "@malloydata/malloy";
 import type { components } from "../api";
 import { logger } from "../logger";
+import { redactLocation } from "../redaction";
 import {
    getFileType,
    isDataFile,
@@ -183,7 +184,9 @@ async function describeRemoteFile(
          describeQuery = `DESCRIBE SELECT * FROM read_json(${sqlLiteralForType(fileUri, DUCKDB_DIALECT)}, format='newline_delimited', auto_detect=true) LIMIT 1`;
          break;
       default:
-         logger.warn(`Unsupported file type for file: ${fileUri}`);
+         logger.warn(
+            `Unsupported file type for file: ${redactLocation(fileUri)}`,
+         );
          return { resource: fileUri, columns: [] };
    }
 
@@ -298,14 +301,20 @@ export async function describeAzureFile(
                const table = await describeRemoteFile(malloyConnection, url);
                return { ...table, resource: blobName };
             } catch (error) {
-               logger.warn(`Failed to describe Azure blob: ${url}`, { error });
+               logger.warn(
+                  `Failed to describe Azure blob: ${redactLocation(url)}`,
+                  { error },
+               );
                return { resource: blobName, columns: [] } as ApiTable;
             }
          }),
       );
       return results;
    } catch (error) {
-      logger.error(`Failed to describe Azure file: ${fileUri}`, { error });
+      logger.error(
+         `Failed to describe Azure file: ${redactLocation(fileUri)}`,
+         { error },
+      );
       throw new Error(
          `Failed to describe Azure file: ${error instanceof Error ? error.message : String(error)}`,
       );
