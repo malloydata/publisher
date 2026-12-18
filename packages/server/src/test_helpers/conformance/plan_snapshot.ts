@@ -24,6 +24,7 @@ import { recordConnectionsAsForConformanceHarness } from "../../service/connecti
 import { Environment } from "../../service/environment";
 import { parsePackageName } from "../../service/identity";
 import { compilerBuildId } from "../../service/materialization/plan/addressing";
+import { compilePackageBuildPlan } from "../../service/materialization/plan/build_plan_compile";
 import {
    collectIncrementalDeclarations,
    compileRunPlan,
@@ -74,6 +75,24 @@ export interface SnapshotSource {
    kind?: string;
    modelPath?: string;
    sourceEntityId: string;
+   /**
+    * Its text address (`publisher-stored/1`), as a build's plan computes it
+    * beside {@link sourceEntityId}; absent from a release that does not, or
+    * for a source with none. The flip's comparison reads it as the
+    * candidate's address until the flip puts it on the wire.
+    */
+   textAddress?: string;
+   /**
+    * Why the source has no {@link textAddress}: its plan computed none for
+    * it (`untextable`), or the plan that computes them failed. A flip
+    * comparison of it is unexpected.
+    */
+   textAddressMissing?: string;
+   /**
+    * The address scheme its plan names on the wire, once the flip puts the
+    * text address there: then {@link sourceEntityId} is the text address.
+    */
+   addressScheme?: string;
    compilerKey?: string;
    /** The wire `sql`, whole. */
    sql: string;
@@ -310,6 +329,20 @@ async function planStaged(args: {
          return snapshot;
       }
       const { runPlan } = await compileRunPlan(pkg);
+      // A build's plan, for each source's text address beside its address.
+      // Only the flip's comparison reads them: a plan that cannot be
+      // compiled again records why on each source, which no other diff
+      // reads, and fails none.
+      const textAddresses: {
+         addresses: Readonly<Record<string, string | { untextable: string }>>;
+         failed?: string;
+      } = await compilePackageBuildPlan(pkg).then(
+         (compiled) => ({ addresses: compiled.textAddresses ?? {} }),
+         (error: unknown) => ({
+            addresses: {},
+            failed: `the plan that computes it failed: ${error instanceof Error ? error.message : String(error)}`,
+         }),
+      );
       const incremental = collectIncrementalDeclarations(runPlan.tables);
       const tableNames = autoRunTableNames(runPlan, pkgDir);
       const dependsOn = new Map<string, string[]>();
@@ -336,6 +369,8 @@ async function planStaged(args: {
             ...(table?.kind ? { kind: table.kind } : {}),
             ...(s.modelPath ? { modelPath: s.modelPath } : {}),
             sourceEntityId: s.sourceEntityId,
+            ...textAddressOf(textAddresses, sourceID, norm),
+            ...addressSchemeOf(s),
             ...(compilerKey ? { compilerKey } : {}),
             sql: norm(s.sql),
             ...(s.annotationFields
@@ -618,4 +653,33 @@ function addSharedRefusals(
          .sort();
       if (siblings.length > 0) snapshot.refused[norm(id)].sharedWith = siblings;
    }
+}
+
+/** A source's text address, or why it has none, as the snapshot records it. */
+function textAddressOf(
+   computed: {
+      addresses: Readonly<Record<string, string | { untextable: string }>>;
+      failed?: string;
+   },
+   sourceID: string,
+   norm: (text: string) => string,
+): Pick<SnapshotSource, "textAddress" | "textAddressMissing"> {
+   const address = computed.addresses[sourceID];
+   if (typeof address === "string") return { textAddress: address };
+   if (address !== undefined) {
+      return { textAddressMissing: norm(address.untextable) };
+   }
+   return {
+      textAddressMissing: norm(
+         computed.failed ?? "its plan computed no text address for it",
+      ),
+   };
+}
+
+/** The address scheme a wire source names, once the flip puts one there. */
+function addressSchemeOf(
+   source: object,
+): Pick<SnapshotSource, "addressScheme"> {
+   const scheme = (source as { addressScheme?: unknown }).addressScheme;
+   return typeof scheme === "string" ? { addressScheme: scheme } : {};
 }

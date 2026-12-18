@@ -110,6 +110,8 @@ describe("diffPlans", () => {
          "E13_unbound_parameter_refused",
          "E14_unkeyable_refused_by_name",
          "E15_storage_over_pair_table_planned",
+         "F1_address_scheme_changed",
+         "F2_parent_edge_added",
          "unexpected",
       ]);
    });
@@ -1754,5 +1756,142 @@ describe("runPlanDiff", () => {
             packageDir: "/nonexistent-package",
          }),
       ).rejects.toBeInstanceOf(PlanDiffCannotRun);
+   });
+});
+
+describe("F1: across the address flip", () => {
+   const TEXT = "b".repeat(64);
+   const ID = "base@<pkg>/m.malloy";
+   const flip = (candidate: Partial<SnapshotSource>) =>
+      diffAny(
+         snapshot({ persistLeg: "v2" }),
+         snapshot({
+            persistLeg: "v2",
+            sources: { [ID]: source({ name: "base", ...candidate }) },
+         }),
+         { flip: true },
+      );
+
+   it("accepts the address moving to the text address, and nothing else", () => {
+      const rows = flip({ textAddress: TEXT });
+      expect(classes(rows)).toEqual(["F1_address_scheme_changed"]);
+      expect(onlyExpected(rows)).toBe(true);
+   });
+
+   it("takes no row when the text address equals the base's address", () => {
+      expect(flip({ textAddress: ADDR })).toEqual([]);
+   });
+
+   it("reads a flipped candidate's address from its sourceEntityId", () => {
+      expect(
+         classes(flip({ sourceEntityId: TEXT, addressScheme: "stored/1" })),
+      ).toEqual(["F1_address_scheme_changed"]);
+   });
+
+   it("is unexpected for a source with no text address, saying why", () => {
+      expect(classes(flip({}))).toEqual(["unexpected"]);
+      const rows = flip({
+         textAddressMissing: "the plan that computes it failed: boom",
+      });
+      expect(classes(rows)).toEqual(["unexpected"]);
+      expect(rows[0].detail).toContain("boom");
+      // Its own sourceEntityId, equal to the base's, is no pass.
+      expect(classes(flip({ sourceEntityId: TEXT }))).toEqual(["unexpected"]);
+   });
+
+   it("leaves a diff without --flip unaffected by a missing text address", () => {
+      const rows = diffAny(
+         snapshot({ persistLeg: "v2" }),
+         snapshot({
+            persistLeg: "v2",
+            sources: {
+               [ID]: source({
+                  name: "base",
+                  textAddressMissing: "the plan that computes it failed",
+               }),
+            },
+         }),
+      );
+      expect(rows).toEqual([]);
+   });
+
+   it("requires every other fact byte-identical", () => {
+      for (const moved of [
+         { compilerKey: "c".repeat(64) },
+         { sql: "SELECT 2" },
+         { tableName: "t2" },
+         { refresh: "incremental" },
+         { incremental: { watermark: "at" } },
+      ] as Partial<SnapshotSource>[]) {
+         const rows = flip({ textAddress: TEXT, ...moved });
+         expect(classes(rows)).toContain("unexpected");
+         expect(classes(rows)).toContain("F1_address_scheme_changed");
+      }
+   });
+
+   it("expects an edge the candidate adds to a parent both plans hold", () => {
+      const other = "other@<pkg>/m.malloy";
+      const rows = diffAny(
+         snapshot({
+            persistLeg: "v2",
+            sources: {
+               [ID]: source({ name: "base" }),
+               [other]: source({ name: "other" }),
+            },
+         }),
+         snapshot({
+            persistLeg: "v2",
+            sources: {
+               [ID]: source({
+                  name: "base",
+                  textAddress: TEXT,
+                  dependsOn: [other],
+               }),
+               [other]: source({ name: "other", textAddress: TEXT }),
+            },
+         }),
+         { flip: true },
+      );
+      expect(classes(rows).sort()).toEqual([
+         "F1_address_scheme_changed",
+         "F1_address_scheme_changed",
+         "F2_parent_edge_added",
+      ]);
+      expect(onlyExpected(rows)).toBe(true);
+   });
+
+   it("still refuses an edge the candidate loses", () => {
+      const other = "other@<pkg>/m.malloy";
+      const rows = diffAny(
+         snapshot({
+            persistLeg: "v2",
+            sources: {
+               [ID]: source({ name: "base", dependsOn: [other] }),
+               [other]: source({ name: "other" }),
+            },
+         }),
+         snapshot({
+            persistLeg: "v2",
+            sources: {
+               [ID]: source({ name: "base", textAddress: TEXT }),
+               [other]: source({ name: "other", textAddress: TEXT }),
+            },
+         }),
+         { flip: true },
+      );
+      expect(classes(rows)).toContain("unexpected");
+   });
+
+   it("is not claimed without the flip's comparison", () => {
+      const rows = diffAny(
+         snapshot({ persistLeg: "v2" }),
+         snapshot({
+            persistLeg: "v2",
+            sources: {
+               [ID]: source({ name: "base", sourceEntityId: TEXT }),
+            },
+         }),
+      );
+      expect(classes(rows)).toEqual(["unexpected"]);
    });
 });
