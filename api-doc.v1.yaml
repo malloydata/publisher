@@ -1381,7 +1381,9 @@ paths:
         sends `?strict=false` and `serving`. The `PUT` never rebinds: on a version this server holds, `serving` must be absent
         or equal the held serving state, a host's resend, which answers 200 and changes nothing. A newer
         `servingGeneration`, or one for a held version that has none, answers 409 `SERVING_GENERATION_AHEAD` with
-        `details.servingGeneration` naming the held one, and applies nothing: rebinding is the host-only `PATCH`. An
+        `details.servingGeneration` naming the held one (absent when none), and applies nothing, the load included: a held
+        copy that is not loaded stays unloaded, and the host sends the `PATCH`, which records the state on it, then
+        the `PUT` again. Rebinding is the host-only `PATCH`. An
         older one, or the held generation with other state, is stale (`ServingState.servingGeneration` states the
         rule). A new version moves `latestVersionId` by `ServerStatus.versionPromotion`; a version
         this server already holds never moves it, unless the package has no `latest`. A live package answers 409
@@ -6257,7 +6259,7 @@ components:
             `REVISION_MISMATCH`: `RevisionMismatchDetails`. `INVALID_TRANSITION`: `InvalidTransitionDetails`.
             `INVALID_REQUEST`: `InvalidRequestDetails`, when one field is at fault. `TABLE_IN_USE`: `TableInUseDetails`. `CONFLICT`: `InvalidRequestDetails`,
             when one field's value is taken. `RESULT_TOO_LARGE`: `ResultTooLargeDetails`. `CONTENT_CHANGED`: `ContentChangedDetails`.
-            `SERVING_GENERATION_STALE`, `SERVING_GENERATION_AHEAD`: `ServingGenerationStaleDetails`.
+            `SERVING_GENERATION_STALE`, `SERVING_GENERATION_AHEAD`: `ServingGenerationDetails`.
             `SOURCE_REFUSED` for an extract's reader, `EXTRACT_REFINEMENT_REFUSED`, `EXTRACT_TIMEZONE_REFUSED`:
             `ExtractUnavailableDetails`.
             Any other reason, a new one included, carries no `details` a client should read. The schema is a plain
@@ -11631,14 +11633,17 @@ components:
           type: string
           format: date-time
 
-    ServingGenerationStaleDetails:
+    ServingGenerationDetails:
       type: object
       description: "`details` of a `SERVING_GENERATION_STALE` or a `SERVING_GENERATION_AHEAD`: the serving generation
-        this server holds for the version, absent when it holds none."
+        this server holds for the version."
       properties:
         servingGeneration:
           type: integer
           format: int64
+          minimum: 1
+          description: "The serving generation held. Absent when the version holds no serving state, which only a
+            `SERVING_GENERATION_AHEAD` reports; a `SERVING_GENERATION_STALE` always carries it."
       readOnly: true
 
     VersionContract:
