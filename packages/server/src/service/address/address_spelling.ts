@@ -33,18 +33,20 @@ const DUCKDB_GEOMETRY_CRS = /\bGEOMETRY\s*\(\s*'(?:[^']|'')*'\s*\)/gi;
 
 /**
  * `nativeType` spelled one way whatever its case and spacing, as the engine
- * holding it keeps it once its table is committed.
+ * holding it keeps it once its table is committed. A single-quoted span (an
+ * enum label) is a value, kept as written.
  */
 function spelledType(nativeType: string, dialect: string | undefined): string {
    const committed =
       dialect === STORAGE_DIALECT
          ? nativeType.replace(DUCKDB_GEOMETRY_CRS, "GEOMETRY")
          : nativeType;
-   return committed
-      .replace(/\s+/g, " ")
-      .replace(/\s*([(),])\s*/g, "$1")
-      .trim()
-      .toUpperCase();
+   return outsideQuotes(committed, (part) =>
+      part
+         .replace(/\s+/g, " ")
+         .replace(/\s*([(),])\s*/g, "$1")
+         .toUpperCase(),
+   ).trim();
 }
 
 /**

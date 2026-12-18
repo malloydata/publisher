@@ -132,6 +132,20 @@ describe("addressSpelling/1", () => {
       );
    });
 
+   it("keeps an enum label's case and spacing, which are its value", () => {
+      for (const dialect of ["mysql", "duckdb", undefined]) {
+         expect(addressSpelling("ENUM('a')", dialect)).not.toBe(
+            addressSpelling("ENUM('A')", dialect),
+         );
+         expect(addressSpelling("ENUM('a  b')", dialect)).not.toBe(
+            addressSpelling("ENUM('a b')", dialect),
+         );
+         expect(addressSpelling("enum( 'a' , 'b' )", dialect)).toBe(
+            addressSpelling("ENUM('a','b')", dialect),
+         );
+      }
+   });
+
    it("imports nothing, so no edit to native_synonyms.ts can change it", () => {
       const text = readFileSync(
          resolve(import.meta.dir, "address_spelling.ts"),
