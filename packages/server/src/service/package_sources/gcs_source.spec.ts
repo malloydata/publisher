@@ -6,7 +6,7 @@ import type { Storage } from "@google-cloud/storage";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { internalErrorToHttpError } from "../../errors";
+import { BadRequestError, internalErrorToHttpError } from "../../errors";
 import { logger } from "../../logger";
 import { storedZip } from "../../test_helpers/stored_zip";
 import { GcsPackageSource } from "./gcs_source";
@@ -22,10 +22,11 @@ describe("GcsPackageSource logging", () => {
       const storage = () =>
          ({
             bucket: () => ({
-               getFiles: async () => [
+               // Answers under the prefix it is asked for, as GCS does.
+               getFiles: async ({ prefix }: { prefix: string }) => [
                   [
                      {
-                        name: "pkg/a.malloy",
+                        name: `${prefix}a.malloy`,
                         download: async () => [Buffer.from("x")],
                      },
                   ],
@@ -437,6 +438,82 @@ describe("GcsPackageSource listing (#2644)", () => {
          );
          expect(downloaded).toEqual(["pkgs/sales.zip"]);
          expect(fs.existsSync(path.join(target, "publisher.json"))).toBe(true);
+      } finally {
+         fs.rmSync(dir, { recursive: true, force: true });
+      }
+   });
+});
+
+describe("GcsPackageSource local names (#2643)", () => {
+   it("refuses, before any download, two objects written to one local file", async () => {
+      let downloads = 0;
+      const file = (name: string) => ({
+         name,
+         download: async () => {
+            downloads += 1;
+            return [Buffer.from("x")];
+         },
+      });
+      const storage = () =>
+         ({
+            bucket: () => ({
+               getFiles: async () => [
+                  [file("pkg/sub/a.malloy"), file("pkg/sub/./a.malloy")],
+               ],
+            }),
+         }) as unknown as Storage;
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gcs-src-"));
+      try {
+         const attempt = new GcsPackageSource(storage).fetch(
+            "gs://bucket/pkg",
+            path.join(dir, "pkg"),
+            { environmentName: "env", packageName: "pkg" },
+         );
+         await expect(attempt).rejects.toBeInstanceOf(BadRequestError);
+         await expect(attempt).rejects.toThrow(
+            /would be written to one local file/,
+         );
+         expect(downloads).toBe(0);
+      } finally {
+         fs.rmSync(dir, { recursive: true, force: true });
+      }
+   });
+});
+
+describe("GcsPackageSource folder matching (#2644)", () => {
+   it("lists a folder by whole path segments, never a sibling that shares its characters", async () => {
+      const prefixes: unknown[] = [];
+      const file = (name: string) => ({
+         name,
+         download: async () => [Buffer.from(name)],
+      });
+      const storage = () =>
+         ({
+            bucket: () => ({
+               getFiles: async ({ prefix }: { prefix: string }) => {
+                  prefixes.push(prefix);
+                  return [
+                     [
+                        file("sales/model.malloy"),
+                        file("sales-old/stale.malloy"),
+                     ],
+                  ];
+               },
+            }),
+         }) as unknown as Storage;
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gcs-src-"));
+      try {
+         const target = path.join(dir, "pkg");
+         await new GcsPackageSource(storage).fetch(
+            "gs://bucket/sales",
+            target,
+            {
+               environmentName: "env",
+               packageName: "pkg",
+            },
+         );
+         expect(prefixes).toEqual(["sales/"]);
+         expect(fs.readdirSync(target)).toEqual(["model.malloy"]);
       } finally {
          fs.rmSync(dir, { recursive: true, force: true });
       }

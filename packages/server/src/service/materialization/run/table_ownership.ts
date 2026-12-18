@@ -57,7 +57,8 @@
  * A drop (deleting a run's tables, reclaiming a version's) skips a table
  * marked as another package's (see markedElsewhere): a table this package
  * once wrote that another package has built since is no longer this
- * package's to drop.
+ * package's to drop. A drop whose mark could not be read skips it too, and
+ * keeps it owed for a retry.
  *
  * The SQL of the ownership probe and mark is in warehouse_sql.ts.
  *
@@ -77,6 +78,7 @@ import { logger } from "../../../logger";
 import { externalEnv } from "../../../settings/external";
 import type { Materialization } from "../../../storage/DatabaseInterface";
 import { errMessage } from "../../../utils";
+import { isContainerGone } from "../../../relation_errors";
 import { deriveAnnotationFields, type RunPlan } from "./run_plan";
 import { type ManifestEntry, entryDestination } from "../domain/types";
 import { capabilitiesOf, STORAGE_DIALECT } from "../domain/dialect";
@@ -508,12 +510,25 @@ export async function markOwnedTable(
       // the mark names it however the name resolved. Unread (an unsupported
       // dialect, a failed probe): the mark names no place, and proves
       // nothing to a caller's drop.
+      // A location read that failed (a refused session, a transient error)
+      // writes no mark at all: a mark without a location would replace one
+      // that has it, and the table stays this package's by its records.
       let location: string | undefined;
       if (tableOwnershipDialectSupported(site.dialect)) {
-         location = await probeAt(
-            site,
-            ownedTableProbeSql(segments, site.dialect),
-         ).then(tableLocationOf, () => undefined);
+         let read: Record<string, unknown>[];
+         try {
+            read = await probeAt(
+               site,
+               ownedTableProbeSql(segments, site.dialect),
+            );
+         } catch (err) {
+            logger.warn(
+               "Could not read where a built table is, so it is not marked; its run's records say it is this package's",
+               { physicalTableName, owner, code: errorCodeOf(err) },
+            );
+            return;
+         }
+         location = tableLocationOf(read);
       }
       await site.run(
          ownedTableMarkSql(segments, owner, site.dialect, location),
@@ -529,8 +544,8 @@ export async function markOwnedTable(
 /**
  * The package other than `owner` whose mark the table `physicalTableName`
  * names at `site` carries (`markedBy`), or why the probe could not tell
- * (`unread`). Neither for no such mark, no table, or a dialect that cannot
- * be asked. Never throws.
+ * (`unread`). Neither for no such mark, no table (its dataset or schema
+ * gone included), or a dialect that cannot be asked. Never throws.
  */
 export async function markedElsewhere(
    site: Pick<TableSite, "dialect" | "segments" | "run">,
@@ -545,6 +560,8 @@ export async function markedElsewhere(
          ownedTableProbeSql(site.segments(physicalTableName), site.dialect),
       );
    } catch (err) {
+      // Its dataset or schema is gone: no table, and so no mark.
+      if (isContainerGone(err)) return {};
       return { unread: errMessage(err) };
    }
    for (const row of rows) {

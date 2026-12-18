@@ -3,6 +3,7 @@
 
 import { describe, expect, it } from "bun:test";
 import {
+   isContainerGone,
    isDuckDBRelationMissing,
    isMissingRelation,
    isTableAbsent,
@@ -178,10 +179,7 @@ describe("isTableAbsent: what the binding check refuses as load-table-missing", 
          "BigQuery table grant",
          "Access Denied: Table p:d.t: User does not have permission to query table p:d.t",
       ],
-      [
-         "BigQuery dataset",
-         "Not found: Dataset proj:analytics was not found in location US",
-      ],
+      ["BigQuery dataset", "Not found: Dataset proj:analytics"],
       [
          "BigQuery dataset, other location",
          "Not found: Dataset proj:analytics was not found in location EU",
@@ -260,5 +258,39 @@ describe("isTableAbsent: what the binding check refuses as load-table-missing", 
       ["unreachable", "getaddrinfo ENOTFOUND db.example.com"],
    ])("%s: not a missing table", (_what, message) => {
       expect(isTableAbsent(message)).toBe(false);
+   });
+});
+
+describe("isContainerGone: a reclaim's drop whose dataset or schema is gone", () => {
+   it("reads a definitive missing container", () => {
+      for (const message of [
+         "Not found: Dataset proj:analytics",
+         "Catalog Error: Schema with name analytics does not exist!",
+         'ERROR: schema "analytics" does not exist',
+         "Unknown database 'analytics'",
+         "[SCHEMA_NOT_FOUND] The schema `analytics` cannot be found.",
+      ]) {
+         expect({ message, gone: isContainerGone(new Error(message)) }).toEqual(
+            { message, gone: true },
+         );
+      }
+   });
+
+   it("never reads a permission, a missing table, or a transient failure", () => {
+      for (const message of [
+         "Schema 'ANALYTICS' does not exist or not authorized.",
+         "Access Denied: Dataset proj:analytics: Permission denied",
+         "Not found: Table proj:analytics.t was not found",
+         "Connection reset by peer",
+         // BigQuery's job location mismatch: the dataset may be there.
+         "Not found: Dataset proj:analytics was not found in location US",
+         // DuckDB's missing attach, not a database that is gone.
+         "Catalog Error: Catalog with name lake does not exist!",
+         "ECONNREFUSED",
+      ]) {
+         expect({ message, gone: isContainerGone(new Error(message)) }).toEqual(
+            { message, gone: false },
+         );
+      }
    });
 });
