@@ -286,6 +286,54 @@ describe("VersionCache.notLoadedCause", () => {
       expect(cache.notLoadedCause("p", "1.0.0")).toBeUndefined();
    });
 
+   it("keeps a load made beside one in flight that failed, when the one in flight ends without speaking", async () => {
+      let gate!: { resolve: (l: Loaded) => void; reject: (e: Error) => void };
+      const cache = new VersionCache<Loaded>({
+         load: () =>
+            new Promise<Loaded>((resolve, reject) => {
+               gate = { resolve, reject };
+            }),
+         release: () => {},
+         isVersionFault: (error) =>
+            !(error instanceof Error && error.message === "busy"),
+      });
+      const generation = cache.generationOf("p", "1.0.0");
+      const inFlight = cache.get("p", "1.0.0");
+      await Promise.resolve();
+      await Promise.resolve();
+      cache.noteLoadFailed(
+         "p",
+         "1.0.0",
+         new Error("model does not compile"),
+         generation,
+      );
+      // Reported while the load runs.
+      expect(cache.notLoadedCause("p", "1.0.0")).toMatchObject({
+         kind: "load_failed",
+      });
+      gate.reject(new Error("busy"));
+      await expect(inFlight).rejects.toThrow("busy");
+      const cause = cache.notLoadedCause("p", "1.0.0");
+      expect(cause?.kind).toBe("load_failed");
+      expect((cause as { error: Error } | undefined)?.error.message).toBe(
+         "model does not compile",
+      );
+
+      // One that loads clears it.
+      const next = cache.get("p", "1.0.0");
+      await Promise.resolve();
+      await Promise.resolve();
+      cache.noteLoadFailed(
+         "p",
+         "1.0.0",
+         new Error("model does not compile"),
+         generation,
+      );
+      gate.resolve({ id: "p@1.0.0" });
+      await next;
+      expect(cache.notLoadedCause("p", "1.0.0")).toBeUndefined();
+   });
+
    it("forgets the cause when a copy replaces it, as a load does", async () => {
       const { cache, fail } = harness();
       const failing = cache.get("p", "1.0.0");
