@@ -1532,6 +1532,8 @@ describe("PackageController.dryRunPackage", () => {
    ) => ({
       // No contract captured: a dry run adds nothing about its inputs.
       inputsAnswer: () => ({}),
+      // Nor any finding of its load.
+      getInputFindings: () => [],
       materialization: () => ({
          previewServeVerdicts: async () => verdicts,
          materializationSummary: (draft: unknown, judged: unknown[]) => {
@@ -1644,8 +1646,18 @@ describe("PackageController.dryRunPackage", () => {
          controller.dryRunPackage(
             "env",
             withRecord("orders", "refused") as never,
+            true,
          ),
       ).rejects.toBeInstanceOf(InputsRefusedError);
+      // A request with a binding record is a placement: not strict unless
+      // it says so, so the refusal degrades it and is answered.
+      const degraded = await controller.dryRunPackage(
+         "env",
+         withRecord("orders", "refused") as never,
+      );
+      expect((degraded.inputFindings ?? []).map((f) => f.code)).toEqual([
+         "load-nothing-servable",
+      ]);
       await controller.dryRunPackage("env", withRecord("orders") as never);
    });
 
@@ -1673,8 +1685,11 @@ describe("PackageController.dryRunPackage", () => {
          bindingRecord: { generation: 1, handles: [] },
       } as never);
       expect(applied).toBe(0);
+      // A placement, not strict: its load is an accepted version's
+      // (docs/inputs.md, §5).
       expect((seen[0] as { inputs?: unknown }).inputs).toEqual({
          capture: false,
+         refuseFailedModels: true,
       });
    });
 

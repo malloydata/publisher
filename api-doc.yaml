@@ -2008,14 +2008,22 @@ paths:
             fail their binding check is refused 424 `INPUTS_REFUSED` with
             every finding; a warning never refuses. A dry run
             (`dryRun=true`) answers the same 424. When absent: a request
-            that carries a `contractLocation` is a placement of a version its
-            host already accepted, and is not strict, so a drifted input
-            degrades its sources there rather than refusing the version; a
-            host that wants it refused on drift sends `strict=true`. Any
-            other request follows the `strictPublish` setting (on by
-            default), including a host's publish or re-publish of a
-            version with no `contractLocation`, which answers 424 on drift
-            unless it sends `strict=false`. The recommended host pattern:
+            that carries a `contractLocation`, a `manifestLocation` or a
+            `bindingRecord` is a placement of a version its host already
+            accepted, and is not strict, so a drifted input degrades its
+            sources there rather than refusing the version; a host that
+            wants it refused on drift sends `strict=true`. Any other request
+            follows the `strictPublish` setting (on by default), including a
+            host's publish or re-publish of a version with none of them,
+            which answers 424 on drift unless it sends `strict=false`.
+            An explicit `strict=false`, or a placement with no `strict`, also
+            loads the version as accepted (docs/inputs.md, §5): a model file
+            that does not compile is refused (`load-model-refused`, its
+            importers `load-import-refused`), the rest serves, and the 200
+            lists them in `inputFindings`; every file refused answers 200
+            with `load-nothing-servable`, and a failed `index.malloy` 422
+            `VERSION_LOAD_REFUSED`. A strict publish fails on a compile
+            error, as before. The recommended host pattern:
             the user's first publish strict (the default), and every
             placement, host publish or re-publish and reload with
             `strict=false`, except the one-time capture load
@@ -8841,6 +8849,25 @@ components:
             as a table path, until environment bindings exist.
           items:
             $ref: "#/components/schemas/PackageInput"
+        inputFindings:
+          type: array
+          readOnly: true
+          description: >-
+            Present only on the 200 answer to a publish (`POST …/packages` with
+            a `location`) and its dry run (`?dryRun=true`), when the load
+            reported a finding (docs/inputs.md, §4 and §5), in the caller's
+            form, as `GET /status` reports them: each model file a non-strict
+            load of an accepted version refused (`load-model-refused`,
+            `load-import-refused`; the rest of the version serves), each
+            input's binding-check finding, and `load-nothing-servable` when
+            every part is refused and the version serves nothing. A request
+            sent with `strict=false`, or with `contractLocation`,
+            `manifestLocation` or `bindingRecord` and no `strict`, loads the
+            version accepted; a publish with no `strict` that names none of
+            them is strict, and fails on a compile error. Absent when the load
+            reported none. Added in 0.27.0.
+          items:
+            $ref: "#/components/schemas/LoadFinding"
         serveVerdicts:
           type: array
           readOnly: true
@@ -15870,9 +15897,12 @@ components:
             the supplied value verbatim.
         sql:
           type: string
-          description:
-            The source's build SQL (with the build manifest applied for upstream
-            rewrites).
+          description: >-
+            The source's address SQL: what it computes, fully inlined, with no
+            build manifest applied, so an upstream already built never changes
+            it. The table's address is derived from it. It is not the SQL a build
+            runs, which reads each dependency the build manifest holds from its
+            table.
         strippedTerms:
           type: array
           items:
