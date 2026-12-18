@@ -884,6 +884,10 @@ export function referenceManifestToEntries(
          ...(ref.dataAsOf ? { dataAsOf: ref.dataAsOf } : {}),
          // Which build of it a downstream's builtFrom names.
          ...(ref.builtAt ? { builtAt: ref.builtAt } : {}),
+         // Its generation, as the host echoed it: carried, read for nothing.
+         ...(ref.generation !== undefined
+            ? { generation: ref.generation }
+            : {}),
          // The address it was built at (its own), carried onto the run's
          // manifest with the entry.
          ...(typeof ref.builtAddress === "string"
@@ -910,7 +914,8 @@ export function referenceManifestToEntries(
  * it is (incremental_upstream.ts). Its `mergeKeyNotUnique`, a finding of one
  * build of one table, goes whenever `ref` names a build not shown to be
  * `base`'s: another `builtAt`, a ledger entry another run (or no named run)
- * advanced, or another table or connection; so does its `builtAddress`.
+ * advanced, or another table or connection; so do its `builtAddress` and
+ * its `generation`.
  */
 function withoutForeignBuild(
    base: ManifestEntry,
@@ -947,6 +952,7 @@ function withoutForeignBuild(
    // claimed for a table whose build never supplied it.
    if (otherTable || otherBuiltAt || otherAdvance) {
       delete out.builtAddress;
+      delete out.generation;
    }
    return out;
 }

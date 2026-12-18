@@ -16678,6 +16678,18 @@ components:
             The upstream entry's `builtAt`, sent back as it came, so a
             downstream's `builtFrom` names which build of the table it read.
             Optional and additive.
+        generation:
+          x-audience: host
+          type: integer
+          format: int64
+          minimum: 1
+          description: >-
+            The upstream entry's top-level `generation`, sent back as it
+            came. Accepted from 0.27.2 and carried onto the run's manifest
+            with the reference; 0.27.x reads nothing from it, and a value
+            that is not an integer of 1 or more is dropped, never refused.
+            Optional; from 0.28.0 a host echoes it on every reference whose
+            entry carries one.
         builtAddress:
           type: [string, "null"]
           description: >-
@@ -16774,17 +16786,30 @@ components:
             or non-string value is refused (400 `BUILD_INSTRUCTIONS_INVALID`),
             never read as absent.
         generation:
+          x-audience: host
           type: integer
           format: int64
           minimum: 1
           description: >-
-            The generation this build writes, for a table built in
-            generations (today an extract's): the suffix of its table's name
-            for a full generation, the next number of the address's one
-            sequence for an incremental one. Required on an extract's
-            instruction, here or as the deprecated `extract.generation`, and
-            refused (400) on any other. When both are sent they must be equal,
-            or the request answers 400. `extract.generation` is read as a
+            The generation this build writes. On an extract's instruction:
+            the suffix of its table's name for a full generation, the next
+            number of the address's one sequence for an incremental one;
+            required, here or as the deprecated `extract.generation`. On a
+            stored table's instruction: the host's number for this build of
+            the table, accepted from 0.27.2 and written back, as it came, as
+            the top-level `generation` of the manifest entry the build
+            produces. Optional in 0.27.x, where an instruction without it
+            builds as before and its entry carries none; required from 0.28.0.
+            An entry's generation is the build that last wrote its table; a
+            refresh that applied nothing carries none here, and from 0.28.0
+            keeps the previous one.
+            Publisher does not read it to decide anything in 0.27.x, and does
+            not check it against an earlier generation of the table; a later
+            release may refuse a stored instruction whose generation is not
+            newer than the newest it has committed for the table's address.
+            A value that is not an integer of 1 or more is refused (400
+            `BUILD_INSTRUCTIONS_INVALID`). On an extract's instruction, when
+            both are sent they must be equal, or the request answers 400. `extract.generation` is read as a
             deprecated alias of this field: deprecated in 0.26.0, refusal
             (400) planned for 0.28.0. A run that read it records a
             `deprecated-extract-generation-alias` entry in its
@@ -17000,6 +17025,16 @@ components:
             The upstream entry's own `builtAt`: which build of that table was
             read. Absent when its entry carries none (a reference, or an entry
             written before 0.17.2).
+        generation:
+          x-audience: host
+          type: integer
+          format: int64
+          minimum: 1
+          description: >-
+            The upstream entry's `generation`: which build of that table was
+            read. Accepted from 0.27.2 on an entry a host echoes, and kept as
+            it came; 0.27.x does not write it and reads nothing from it.
+            Written from 0.28.0.
         contractDigest:
           type: string
           description: >-
@@ -17466,16 +17501,22 @@ components:
         sourceEntityId:
           type: string
         generation:
+          x-audience: host
           type: integer
           format: int64
           minimum: 1
           description: >-
-            The generation of a table built in generations (today an
-            extract's), as the build instruction chose it. Publisher writes it
-            here and, for one release, also as the deprecated
+            The generation of the build that wrote the entry's table, as its
+            build instruction named it. On an extract's entry Publisher writes
+            it here and, for one release, also as the deprecated
             `extract.generation`; it reads this field first, and an entry
-            whose two values differ is refused. A host stores and echoes
-            whichever it was given. An entry whose host sends only
+            whose two values differ is refused. On a stored table's entry it
+            is written from 0.27.2 when the instruction named one, and absent
+            otherwise; 0.27.x carries it and reads nothing from it, and an
+            entry without it stays valid. An entry's generation is the build
+            that last wrote its table; a refresh that applied nothing carries
+            none here, and from 0.28.0 keeps the previous one. A host stores
+            and echoes whichever it was given. An entry whose host sends only
             `extract.generation` is read in 0.26.0, counted and logged
             (`deprecated-extract-generation-entry`); refusing it is planned
             for 0.27.0, so a host sends `generation`.
@@ -18395,6 +18436,17 @@ components:
           description: >-
             Its manifest entry's `builtAt`: which build of the table the
             extract read.
+        generation:
+          x-audience: host
+          type: integer
+          format: int64
+          minimum: 1
+          description: >-
+            Its manifest entry's `generation`: which build of the table the
+            extract read. Accepted from 0.27.2 beside `builtAt` on an entry a
+            host echoes, and kept as it came; 0.27.x does not write it and
+            reads nothing from it. From 0.28.0 it is written and required,
+            and `builtAt` becomes optional.
 
     ExtractStatus:
       type: object
