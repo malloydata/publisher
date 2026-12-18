@@ -106,12 +106,21 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+          # The golden rule below compares the pull request with its base.
+          fetch-depth: 0
       - name: Setup Bun
         uses: oven-sh/setup-bun@v2
         with:
           bun-version: ${{ env.BUN_VERSION }}
       - name: Run the docs checks
         run: bun test ./scripts/ci/upgrading-guides.spec.ts ./scripts/ci/docs-only.spec.ts ./scripts/ci/checked-docs.spec.ts
+      # A pull request that changes a golden recording what a build writes
+      # says whether stored addresses follow: a scheme or epoch bump, or an
+      # `address: shape-only <dialects>` changeset line
+      # (packages/server/scripts/address_golden_rule.ts). No install needed.
+      - name: The address golden rule
+        if: github.event_name == 'pull_request'
+        run: bun packages/server/scripts/check-address-goldens.ts "origin/${{ github.base_ref }}"
 
   lint:
     name: Typecheck

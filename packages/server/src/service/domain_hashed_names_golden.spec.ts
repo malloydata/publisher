@@ -17,7 +17,7 @@
 import { describe, expect, it } from "bun:test";
 import fs from "fs";
 import path from "path";
-import { extractPhysicalName } from "./extracts/extract_name";
+import { extractPhysicalName } from "./address/extract_name";
 import { readableTableName } from "./materialization/domain/table_name";
 
 const GOLDEN = path.join(
