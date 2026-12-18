@@ -160,6 +160,19 @@ which hooks took; a run with a hook that did not, or whose positive controls
 counted nothing (the ad-hoc query's compile, any `QueryModel` build over the
 storm), is invalid rather than a pass.
 
+## How long a run takes
+
+On `ubuntu-latest` the job takes 14 to 22 minutes for two rounds a side: two
+builds, two preflights and four storms of three to four minutes each. The
+extract-heavy quiet check adds three loads of `gen-extract` to each storm. With
+a binding that translates the shared source per extract and per use on both
+sides (`main` before #2709), each of those loads blocks for about 7 s, about a
+minute more per storm: 18.6 minutes in all on the run that measured it. With
+the binding fixed the loads take seconds. The job's limit is 50 minutes, so a
+run with both sides that slow still ends in a verdict. A single load over
+120 s ends the check and fails the row rather than running the job out of
+time.
+
 ## The verdict
 
 Each side's figure is the median over its rounds. The two counts fail if any
