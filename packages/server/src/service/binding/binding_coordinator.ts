@@ -101,13 +101,27 @@ export class BindingCoordinator<C extends BindableCopy = BindableCopy> {
     * Apply `source` to `pkg` in the shape `site`'s row gives, unless a guard
     * of the row skips it: both tiers in one commit, which moves both or
     * neither (a row that is not atomic applies the database tier, then the
-    * extract tier).
+    * extract tier). What this server's store holds is bound under no
+    * manifest, so a store bind stops naming one.
     */
    async apply(
       pkg: C,
       site: BindSite,
       source: BindingSource,
       options: ApplyOptions = {},
+   ): Promise<TierApply> {
+      const result = await this.applyTiers(pkg, site, source, options);
+      if (source.kind === "run_store" && result.skipped === undefined) {
+         pkg.materialization().binding.markStoreBound();
+      }
+      return result;
+   }
+
+   private async applyTiers(
+      pkg: C,
+      site: BindSite,
+      source: BindingSource,
+      options: ApplyOptions,
    ): Promise<TierApply> {
       const policy = BIND_POLICY[site];
       this.checkSourceKind(site, policy, source);

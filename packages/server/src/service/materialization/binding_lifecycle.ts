@@ -1177,6 +1177,17 @@ export class BindingLifecycle implements BoundTables {
    }
 
    /**
+    * Record that what is bound came from this server's own store, which no
+    * manifest names: the status keeps its `bound`, but no longer names a
+    * manifest a bind before it recorded (one refused, say).
+    */
+   markStoreBound(): void {
+      this.boundManifestUri = null;
+      this.boundManifestDigest = null;
+      this.stateGeneration++;
+   }
+
+   /**
     * Mark that a configured `manifestLocation` could not be fetched/bound, so
     * the package is serving live despite intending to be materialized-routed.
     */
