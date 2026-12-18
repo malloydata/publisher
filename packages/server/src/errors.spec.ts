@@ -959,8 +959,13 @@ describe("PackageVersionError", () => {
                code: status,
                message: `refused: ${reason}`,
                reason,
-               retry: reason === "VERSION_BUILDING" ? "same_target" : "none",
-               scope: "all",
+               retry:
+                  reason === "VERSION_BUILDING"
+                     ? "same_target"
+                     : reason === "VERSION_NOT_FOUND"
+                       ? "other_replica"
+                       : "none",
+               scope: reason === "VERSION_NOT_FOUND" ? "copy" : "all",
             },
          });
       }

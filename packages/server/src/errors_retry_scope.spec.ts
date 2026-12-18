@@ -5,8 +5,13 @@ import { describe, expect, it } from "bun:test";
 import * as fs from "fs";
 import * as path from "path";
 import {
+   ConnectionError,
    ConnectionPoolExhaustedError,
    DatabaseBusyError,
+   IndexSourceUnbuiltError,
+   MaterializationConflictError,
+   PackageLoadTimeoutError,
+   WriteRollbackFailedError,
    ERROR_TABLE,
    errorRetry,
    errorScope,
@@ -102,5 +107,76 @@ describe("retry and scope", () => {
       // A breaker is the database's refusal: every copy meets it.
       expect(errorScope(pool("breaker"))).toBe("all");
       expect(errorScope(pool("cap"))).toBe("copy");
+   });
+
+   it("a conflict that lasts until something changes is not retried", () => {
+      expect(errorRetry(new MaterializationConflictError("active"))).toBe(
+         "same_target",
+      );
+      expect(
+         errorRetry(
+            new MaterializationConflictError("host-bound", undefined, false),
+         ),
+      ).toBe("none");
+   });
+
+   it("a load past its deadline may be retried later here; a compile past its bound fails everywhere", () => {
+      const deadline = new PackageLoadTimeoutError(
+         "p",
+         "compiling",
+         "packageLoad.timeoutMs",
+         1000,
+      );
+      const compile = new PackageLoadTimeoutError(
+         "p",
+         "compiling",
+         "packageLoad.jobTimeoutMs",
+         1000,
+      );
+      expect([errorRetry(deadline), errorScope(deadline)]).toEqual([
+         "same_target",
+         "copy",
+      ]);
+      expect([errorRetry(compile), errorScope(compile)]).toEqual([
+         "none",
+         "all",
+      ]);
+      // No Retry-After on either: the row has never sent one.
+      expect(internalErrorToHttpError(deadline, { log: false }).headers).toBe(
+         undefined,
+      );
+   });
+
+   it("an index query waits only for a table that is being, or will be, built", () => {
+      const retry = (
+         reason: "awaiting_build" | "building" | "failed" | "refused",
+      ) => errorRetry(new IndexSourceUnbuiltError("s", reason));
+      expect(retry("building")).toBe("same_target");
+      expect(retry("awaiting_build")).toBe("same_target");
+      expect(retry("failed")).toBe("none");
+      expect(retry("refused")).toBe("none");
+   });
+
+   it("a plain connection error is retried only when the driver calls it transient", () => {
+      expect(
+         errorRetry(new ConnectionError("Connection terminated unexpectedly")),
+      ).toBe("same_target");
+      expect(
+         errorRetry(new ConnectionError("syntax error at or near SELEC")),
+      ).toBe("none");
+      expect(errorScope(new ConnectionError("anything"))).toBe("all");
+   });
+
+   it("a failed rollback refused by the filesystem is still the operator's to settle", () => {
+      const cause = Object.assign(new Error("EACCES: permission denied"), {
+         code: "EACCES",
+         syscall: "open",
+         path: "/data/pkg/m.malloy",
+      });
+      const rollback = new WriteRollbackFailedError("restore failed", {
+         cause,
+      });
+      const { json } = internalErrorToHttpError(rollback, { log: false });
+      expect([json.retry, json.scope]).toEqual(["none", "copy"]);
    });
 });

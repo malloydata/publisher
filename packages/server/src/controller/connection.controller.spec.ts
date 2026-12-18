@@ -2802,8 +2802,8 @@ describe("ConnectionController connection lookup failures", () => {
          json: {
             code: 404,
             message: "Connection warehuose not found",
-            retry: "none",
-            scope: "all",
+            retry: "other_replica",
+            scope: "copy",
          },
       });
    });

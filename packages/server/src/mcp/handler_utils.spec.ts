@@ -455,8 +455,8 @@ describe("getModelForQuery setup failures", () => {
          {
             ...getNotFoundError(`package '${PKG}' in environment '${ENV}'`),
             reason: "PACKAGE_NOT_FOUND",
-            retry: "none",
-            scope: "all",
+            retry: "other_replica",
+            scope: "copy",
          },
       ],
       [

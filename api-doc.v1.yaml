@@ -6120,8 +6120,8 @@ components:
           type: string
           enum: [none, same_target, other_replica]
           description: "Whether to send the request again, and where; decide a retry on this and `scope`, never on `reason`.
-            `none`: the same request fails the same way, here or on another copy, until something changes (the request, the
-            package, a credential, the configuration). `same_target`: the same request to the same target can succeed later,
+            `none`: do not send it again, here or to another copy, until something changes (the request, the package, a
+            credential, the configuration, or, with `scope: copy`, this copy's state, which an operator settles). `same_target`: the same request to the same target can succeed later,
             after the `Retry-After` when one is sent; with `scope: copy`, another copy may answer it sooner.
             `other_replica`: this copy cannot answer it now; send it to another copy."
         scope:

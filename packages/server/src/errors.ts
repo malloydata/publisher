@@ -18,6 +18,8 @@ import {
 } from "./driver_errors";
 import { redactSecrets, redactSecretsDeep } from "./redaction";
 import { RetrievalSettingsError } from "./settings/errors";
+// Circular (it reads this module's classes), and only called from a row, never at load.
+import { databaseFailureClass } from "./transient_database_errors";
 
 export { isConnectionFailure, isCredentialRejection };
 
@@ -833,9 +835,9 @@ export type QueryCapType = "rows" | "bytes" | "unserializable";
  * `retry`, beside `scope`. A router or a host decides on these two, never on
  * `reason`.
  *
- * - `none`: the same request fails the same way, here or on another copy,
- *   until something changes: the request, the package, a credential, the
- *   configuration.
+ * - `none`: do not send it again, here or to another copy, until something
+ *   changes: the request, the package, a credential, the configuration, or,
+ *   with `scope: copy`, this copy's state, which an operator settles.
  * - `same_target`: the same request to the same target can succeed later
  *   (after `Retry-After`, when the answer sends one). With `scope: copy`,
  *   another copy may answer it sooner.
@@ -3184,6 +3186,14 @@ export class MaterializationConflictError extends Error {
        * or stop it without parsing the message.
        */
       readonly active?: { materializationId: string; version?: string },
+      /**
+       * Whether the conflict clears on its own (a run already active, a
+       * table another run is writing), so the same request can succeed
+       * later: the body's `retry`. False where it lasts until something
+       * changes (a package a host manifest serves, a table the versions
+       * share), so a retry fails the same way.
+       */
+      readonly clears: boolean = true,
    ) {
       super(message);
    }
@@ -3871,8 +3881,12 @@ export type PackageLoadTimeoutSetting =
  * A package load ran out of time and was cancelled, with nothing committed
  * beyond what `retained` names:
  * the load's deadline (`packageLoad.timeoutMs`) passed, or its compile ran
- * past twice `packageLoad.jobTimeoutMs`. A 504, as a query timeout is: a
- * retry meets the same bound unless the database or the package changes.
+ * past twice `packageLoad.jobTimeoutMs`. A 504, as a query timeout is. Past
+ * the deadline, a retry later can succeed when the time went to waiting
+ * (another operation holding the package, a slow database): `retry:
+ * same_target`, `scope: copy`. Past the compile bound, the package's own
+ * compile is too long, which every server meets: `retry: none`, `scope:
+ * all`.
  * `phase` is what the load was doing then, in words.
  */
 export class PackageLoadTimeoutError extends Error {
@@ -4374,8 +4388,8 @@ const UNHANDLED_LOG: LogLine = {
 /** A failure this module has no specific answer for: a generalized 500, reported as internal over MCP. */
 const UNHANDLED = {
    status: 500,
-   retry: "none",
-   scope: "all",
+   retry: "same_target",
+   scope: "copy",
    message: GENERIC_INTERNAL_MESSAGE,
    log: UNHANDLED_LOG,
    mcp: { advice: "internal" },
@@ -4449,7 +4463,10 @@ const NOT_FOUND = {
 /** A server-authored message is returned; a driver's is logged and generalized. */
 const CONNECTION = {
    status: 502,
-   retry: "none",
+   // A transport failure the driver's codes call transient clears; a
+   // statement the warehouse rejected does not.
+   retry: (error: ConnectionError): ErrorRetry =>
+      databaseFailureClass(error) === "transient" ? "same_target" : "none",
    scope: "all",
    // It can name an internal host, echo SQL, or act as a failure-mode oracle.
    // This also hides a statement the warehouse rejected (for every dialect but
@@ -4472,8 +4489,13 @@ const CONNECTION = {
 export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
    package_version: {
       retry: (error) =>
-         error.reason === "VERSION_BUILDING" ? "same_target" : "none",
-      scope: "all",
+         error.reason === "VERSION_BUILDING"
+            ? "same_target"
+            : error.reason === "VERSION_NOT_FOUND"
+              ? // A copy may not have loaded the version yet.
+                "other_replica"
+              : "none",
+      scope: (error) => (error.reason === "VERSION_NOT_FOUND" ? "copy" : "all"),
       status: (error) => error.status,
       reason: (error) => error.reason,
       mcp: {
@@ -4717,8 +4739,11 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
       mcp: { advice: "environment_not_found" },
       mcpSetup: "environment",
    },
+   // Like an environment: a copy may not have loaded the package yet.
    package_not_found: {
       ...NOT_FOUND,
+      retry: "other_replica",
+      scope: "copy",
       reason: "PACKAGE_NOT_FOUND",
       mcpSetup: "package",
    },
@@ -4855,9 +4880,10 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
       },
       mcpSetup: "package",
    },
+   // This process's own state: its row is written once the environment is added.
    version_registry_unbound: {
       retry: "same_target",
-      scope: "all",
+      scope: "copy",
       status: 409,
       reason: "VERSION_REGISTRY_UNBOUND",
       mcp: {
@@ -4869,7 +4895,11 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
       mcpSetup: "package",
    },
    // Otherwise reported as internal, and an agent retries it forever.
-   connection_not_found: NOT_FOUND,
+   connection_not_found: {
+      ...NOT_FOUND,
+      retry: "other_replica",
+      scope: "copy",
+   },
    storage_destination_not_found: {
       retry: "none",
       scope: "all",
@@ -5191,7 +5221,7 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
       },
    },
    materialization_conflict: {
-      retry: "same_target",
+      retry: (error) => (error.clears ? "same_target" : "none"),
       scope: "all",
       status: 409,
       reason: "MATERIALIZATION_CONFLICT",
@@ -5208,7 +5238,10 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
    },
    index_source_unbuilt: {
       retry: (error) =>
-         error.unbuiltReason === "refused" ? "none" : "same_target",
+         error.unbuiltReason === "building" ||
+         error.unbuiltReason === "awaiting_build"
+            ? "same_target"
+            : "none",
       scope: "all",
       status: 409,
       reason: "INDEX_SOURCE_UNBUILT",
@@ -5516,8 +5549,8 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
       mcpSetup: "resource",
    },
    extract_declarations_unreadable: {
-      retry: "none",
-      scope: "all",
+      retry: "other_replica",
+      scope: "copy",
       status: 503,
       reason: "EXTRACT_DECLARATIONS_UNREADABLE",
       mcp: {
@@ -5559,9 +5592,14 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
    // A 504 like a query timeout, with no Retry-After: the same load meets the
    // same bound. Its message is composed here and names the phase and the
    // setting, so it is answered as it is.
+   // The deadline (timeoutMs) counts waiting, which a later retry may not
+   // meet; a compile past twice jobTimeoutMs is the package's own length,
+   // which every copy meets. No Retry-After: the row has sent none.
    package_load_timeout: {
-      retry: "same_target",
-      scope: "copy",
+      retry: (error) =>
+         error.setting === "packageLoad.timeoutMs" ? "same_target" : "none",
+      scope: (error) =>
+         error.setting === "packageLoad.timeoutMs" ? "copy" : "all",
       status: 504,
       reason: "PACKAGE_LOAD_TIMEOUT",
       mcp: {
@@ -5570,7 +5608,9 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
             error.retained
                ? "The package serves what it served before, but what the message says the request recorded stays recorded."
                : "Nothing was committed: a package that was serving keeps serving what it served before the load.",
-            "Do not retry at once in a loop: the same load usually meets the same bound. A retry later can succeed when the time went to waiting (another operation holding the package, a slow database); otherwise ask the operator to raise the setting the message names.",
+            error.setting === "packageLoad.timeoutMs"
+               ? "Do not retry at once in a loop: the same load usually meets the same bound. A retry later can succeed when the time went to waiting (another operation holding the package, a slow database); otherwise ask the operator to raise the setting the message names."
+               : "Do not retry: the package's compile itself ran past the bound, so the same load meets it again on any server. Ask the operator to raise the setting the message names.",
          ],
       },
       mcpSetup: "resource",
@@ -5584,7 +5624,10 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
       mcp: { advice: "internal" },
    },
    filesystem_access: {
-      retry: "other_replica",
+      // A failed rollback left this copy's package in doubt: an operator
+      // settles it, as write_rollback_failed's row says.
+      retry: (error) =>
+         error instanceof WriteRollbackFailedError ? "none" : "other_replica",
       scope: "copy",
       status: 500,
       message: filesystemAccessMessage,
