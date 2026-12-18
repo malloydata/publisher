@@ -291,7 +291,7 @@ function wording(
       case "load-table-entry-declined":
          return {
             message: `The manifest bound to the version holds an entry for the stored table of ${source} that this server did not bind.`,
-            why: "The entry is declined (the host-only manifestEntry.declineReason says why: the plan refuses the source here, the entry's address or connection is not the planned source's, its connection cannot be resolved, or its table name cannot be quoted in the source's dialect), so the source answers by its freshness.fallback: live, or refused with load-table-unbuilt when it is refuse. Sending the same entry again does not change it: correct the entry, or what the reason names, and bind again.",
+            why: "The entry is declined (the host-only manifestEntry.declineReason says why: it has no table name or one this server does not put in SQL, it names a table in a storage destination, the plan refuses the source here, the entry's address or connection is not the planned source's, its connection cannot be resolved, or its table name cannot be quoted in the source's dialect), so the source answers by its freshness.fallback: live, or refused with load-table-unbuilt when it is refuse. Sending the same entry again does not change it: correct the entry, or what the reason names, and bind again.",
          };
       case "load-table-unbuilt":
          return {

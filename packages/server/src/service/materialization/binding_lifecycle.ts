@@ -537,6 +537,8 @@ export class BindingLifecycle implements BoundTables {
     * given.
     */
    private declinedDatabase: ReadonlyMap<string, string> = new Map();
+   /** The bound manifest's entries its split left out ({@link markManifestBound}). */
+   private manifestHeld: ReadonlyMap<string, string> = new Map();
    /** The database entries the last bind was given, as given. */
    private givenDatabaseEntries: FreshnessManifest | undefined;
    /** The bound extract generations, by address. */
@@ -1166,11 +1168,29 @@ export class BindingLifecycle implements BoundTables {
          : undefined;
    }
 
-   /** Record that `uri`'s manifest is bound (see the facade's `markManifestBound`). */
-   markManifestBound(uri: string, digest?: string): void {
+   /**
+    * Record that `uri`'s manifest is bound (see the facade's
+    * `markManifestBound`), with the entries it holds that its split left out
+    * of the database tier before any bind saw them (`held`, by address, with
+    * why: `no_table_name`, `unusable_name`, `storage_destination`).
+    */
+   markManifestBound(
+      uri: string,
+      digest?: string,
+      held?: ReadonlyMap<string, string>,
+   ): void {
       this.boundManifestUri = uri;
       this.boundManifestDigest = digest ?? null;
       this.manifestBindingStatus = "bound";
+      this.manifestHeld = held ?? new Map();
+   }
+
+   /**
+    * The entries the bound manifest holds that its split left out of the
+    * database tier ({@link markManifestBound}), by address, with why.
+    */
+   manifestHeldEntries(): ReadonlyMap<string, string> {
+      return this.manifestHeld;
    }
 
    /**
@@ -1183,6 +1203,7 @@ export class BindingLifecycle implements BoundTables {
    markServingLive(): void {
       this.boundManifestUri = null;
       this.boundManifestDigest = null;
+      this.manifestHeld = new Map();
       this.manifestBindingStatus = "unbound";
       this.stateGeneration++;
    }

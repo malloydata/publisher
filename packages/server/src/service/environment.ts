@@ -9776,7 +9776,13 @@ export class Environment {
             }
             // The entries are unchanged, but the bytes may not be (a new
             // builtAt, rewritten in place): the digest is the bytes'.
-            this.bindingCoordinator.markBound(pkg, manifestLocation, digest);
+            this.bindingCoordinator.markBound(
+               pkg,
+               manifestLocation,
+               digest,
+               undefined,
+               heldUnbound(fetchedManifest),
+            );
             this.rememberBoundManifest(pkg, {
                uri: manifestLocation,
                manifest: fetchedManifest,
@@ -9827,6 +9833,7 @@ export class Environment {
             manifestLocation,
             digest,
             bindKey,
+            heldUnbound(fetchedManifest),
          );
          const retryKey = transientKey("bind", packageName, pkg.getVersionId());
          this.changeBindRecord(pkg, () => {
@@ -9924,6 +9931,8 @@ export class Environment {
                pkg,
                manifestLocation,
                fetchedManifest.digest,
+               undefined,
+               heldUnbound(fetchedManifest),
             );
             this.rememberBoundManifest(pkg, {
                uri: manifestLocation,
@@ -12714,6 +12723,26 @@ const BIND_ENTRY_CODES: ReadonlySet<string> = new Set([
    "load-table-entry-missing",
    "load-table-entry-declined",
 ]);
+
+/**
+ * The entries `manifest` holds that its split left out of the database tier,
+ * by address, with why: no table name or one this server would not put in
+ * SQL (`no_table_name`, `unusable_name`), or a table in a storage destination
+ * that is not an extract's generation (`storage_destination`), which only an
+ * extract is served from. A planned stored table at one of them reports
+ * `load-table-entry-declined`, not missing.
+ */
+function heldUnbound(
+   manifest: FetchedManifest | undefined,
+): Map<string, string> {
+   const held = new Map<string, string>(
+      Object.entries(manifest?.skippedReasons ?? {}),
+   );
+   for (const [id, entry] of Object.entries(manifest?.extractEntries ?? {})) {
+      if (entry.extract === undefined) held.set(id, "storage_destination");
+   }
+   return held;
+}
 
 /**
  * The delay before the `attempt`th timed re-check of a version (0 the

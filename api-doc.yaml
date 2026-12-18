@@ -7625,7 +7625,12 @@ components:
               x-audience: host
               type: string
               description: >-
-                On `load-table-entry-declined`: `refused` (the plan does not
+                On `load-table-entry-declined`: `no_table_name` (the entry has
+                no `physicalTableName`), `unusable_name` (its name is one this
+                server does not put in SQL: a backslash or control character,
+                quotes that do not parse, an empty part), `storage_destination`
+                (it names a table in a storage destination, which only an
+                extract's generation is served from), `refused` (the plan does not
                 serve the source here), `address_moved` (the entry was built
                 for another address), `connection_mismatch` (its connection is
                 not the planned source's), `connection_unresolved` (it names no

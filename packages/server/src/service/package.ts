@@ -2872,6 +2872,8 @@ export class Package implements LoadGatedPackage {
       // taken as given was made from.
       const given = this.mz.binding.givenDatabase();
       const declined = new Map([
+         // Left out by the manifest's split, before any bind saw them.
+         ...this.mz.binding.manifestHeldEntries(),
          ...((given && this.quoteDeclines.get(given)) ?? []),
          ...this.mz.binding.declinedDatabaseEntries(),
       ]);

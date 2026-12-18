@@ -1665,6 +1665,43 @@ describe("a stored table a host's bound manifest leaves out", () => {
       expect(entryMissing()).toEqual([first]);
    });
 
+   /** The `/status` `load-table-entry-declined` findings, across versions. */
+   const declinedFindings = () =>
+      env
+         .inputFindingsForStatus()
+         .flatMap((v) => v.findings)
+         .filter((f) => f.code === "load-table-entry-declined");
+
+   it("is load-table-entry-declined for an entry the manifest's split leaves out: an unusable name, or none", async () => {
+      const id = await publishLive("1.0.0");
+      for (const [name, table, reason] of [
+         ["unusable.json", "bad\\name", "unusable_name"],
+         ["nameless.json", "", "no_table_name"],
+      ] as const) {
+         const file = path.join(root, name);
+         fs.writeFileSync(
+            file,
+            JSON.stringify({
+               builtAt: new Date().toISOString(),
+               strict: false,
+               entries: { [id]: entryFor(id, table) },
+            }),
+         );
+         await versions().setManifest(PKG, "1.0.0", file);
+         expect([reason, entryMissing()]).toEqual([reason, []]);
+         const declined = declinedFindings();
+         expect([reason, declined.length]).toEqual([reason, 1]);
+         expect(declined[0].manifestEntry).toMatchObject({
+            sourceEntityId: id,
+            declineReason: reason,
+         });
+      }
+      // A manifest with no entry for it is missing again, not declined.
+      await versions().setManifest(PKG, "1.0.0", emptyManifest("empty.json"));
+      expect(declinedFindings()).toEqual([]);
+      expect(entryMissing()).toHaveLength(1);
+   });
+
    it("is load-table-entry-declined, with its reason, for an entry the manifest holds and the bind declines", async () => {
       const id = await publishLive("1.0.0");
       const file = path.join(root, "other-connection.json");
