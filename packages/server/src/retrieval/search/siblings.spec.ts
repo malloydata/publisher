@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { beforeAll, describe, expect, it } from "bun:test";
-import { compileFcjFixture } from "../../test_helpers/fcj_fixture";
+import { compilePerSourceFixture } from "../../test_helpers/per_source_fixture";
 import type { Catalog } from "../model/catalog";
 import { buildCatalog, catalogInputOf } from "../model/catalog";
 
@@ -77,7 +77,7 @@ const node = (kind: string, source: string, name: string) =>
    );
 
 beforeAll(async () => {
-   const { pkgIndex } = await compileFcjFixture(FILES, {});
+   const { pkgIndex } = await compilePerSourceFixture(FILES, {});
    catalog = buildCatalog(await catalogInputOf(pkgIndex));
 });
 
@@ -115,7 +115,7 @@ describe("#(agent-hidden) and ##(agent-hidden)", () => {
 describe("a marked table source and its extensions", () => {
    let c: Catalog;
    beforeAll(async () => {
-      const { pkgIndex } = await compileFcjFixture(
+      const { pkgIndex } = await compilePerSourceFixture(
          {
             "t.malloy": `
 #(agent-hidden)

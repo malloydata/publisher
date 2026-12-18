@@ -1351,10 +1351,8 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         ("subject_id", "varchar", V), ("workflow_run_id", "varchar", V), ("target", "varchar", V),
         ("model_path", "varchar", V), ("source", "varchar", V), ("name", "varchar", V), ("kind", "varchar", V),
         ("described", "boolean", V), ("indexed", "boolean", V),
-        # The field's `#(doc)` as the model writes it, and the sentences of it the server's word list files
-        # as rules (check_findable.rule_sentences), joined by " | ", with the words that did it. With no
-        # chat model configured a rule sentence is not embedded or keyword-indexed, so search cannot find
-        # the field by it. With a model configured the model splits the doc and this does not say how.
+        # The field's `#(doc)` as the model writes it. `rule_sentences` and `rule_words` named the sentences
+        # an older Publisher left out of its index; this one indexes the whole doc, so both are empty.
         ("doc", "varchar", V), ("rule_sentences", "varchar", V), ("rule_words", "varchar", V),
         # For a field reached through a join: the source its first join reads, as the server's entities
         # route names it (check_findable.join_sources). Empty for a field of the source itself, and for a

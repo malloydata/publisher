@@ -559,6 +559,20 @@ describe("--init", () => {
       expect(await db.all("SELECT * FROM catalog_edges")).toHaveLength(1);
    });
 
+   it("keeps the stored field keyphrases through --init (migration 30)", async () => {
+      const db = await store();
+      await initializeSchema(db);
+      await db.run(
+         `INSERT INTO field_keyphrases VALUES ('env', 'pkg', 'h', 'vertex:m', 'Order total.', now())`,
+      );
+      await initializeSchema(db, true);
+      expect(
+         await db.all(
+            "SELECT keyphrase FROM field_keyphrases WHERE input_hash = 'h'",
+         ),
+      ).toEqual([{ keyphrase: "Order total." }]);
+   });
+
    it("drops every table but the retrieval caches, the relics included, and re-records the ledger", async () => {
       const db = await store();
       await initializeSchema(db);

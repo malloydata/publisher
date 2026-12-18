@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { describe, expect, it, spyOn } from "bun:test";
-import { FCJ_MAX_CHARS } from "../../constants";
+import { TOOL_RESULT_MAX_CHARS } from "../../constants";
 import { PackageNotFoundError } from "../../errors";
 import { logger } from "../../logger";
 import {
@@ -141,7 +141,7 @@ describe("get_workflow", () => {
 });
 
 describe("get_workflow: the reply stays within the tool-result limit", () => {
-   const text = "x".repeat(FCJ_MAX_CHARS);
+   const text = "x".repeat(TOOL_RESULT_MAX_CHARS);
    const source = { sourceContentSha: "s", definitionSha: "d" };
    const workflowOf = (skills: string) =>
       skills === "full"
@@ -161,10 +161,10 @@ describe("get_workflow: the reply stays within the tool-result limit", () => {
       });
       expect(payload.message).toContain("The full view would be");
       expect(payload.message).toContain(
-         `over the limit of ${FCJ_MAX_CHARS}, so this is the summary view`,
+         `over the limit of ${TOOL_RESULT_MAX_CHARS}, so this is the summary view`,
       );
       expect(payload.availableWorkflows).toEqual(WORKFLOWS);
-      expect(wire(result)).toBeLessThanOrEqual(FCJ_MAX_CHARS);
+      expect(wire(result)).toBeLessThanOrEqual(TOOL_RESULT_MAX_CHARS);
    });
 
    it("says the summary leaves out the listed files, and names get_skill_set and REST for them", async () => {
@@ -261,21 +261,21 @@ describe("get_workflow: the reply stays within the tool-result limit", () => {
          source,
       });
       expect(payload.message).toContain(
-         `over the limit of ${FCJ_MAX_CHARS}, so this keeps the instructions and each skill set's name and digest`,
+         `over the limit of ${TOOL_RESULT_MAX_CHARS}, so this keeps the instructions and each skill set's name and digest`,
       );
       expect(payload.message).toContain("skill entries and warnings");
       expect(payload.message).toContain("get_skill_set");
       expect(payload.message).toContain(
          "GET /api/v0/environments/env/packages/pkg/workflows/analyst?skills=summary",
       );
-      expect(wire(result)).toBeLessThanOrEqual(FCJ_MAX_CHARS);
+      expect(wire(result)).toBeLessThanOrEqual(TOOL_RESULT_MAX_CHARS);
    });
 
    it("keeps the instructions when only a long description keeps the summary from fitting", async () => {
       const result = await getWorkflow(undefined, {
          getWorkflow: () => ({
             ...withInstructions("Do the job.", "z"),
-            description: "d".repeat(FCJ_MAX_CHARS),
+            description: "d".repeat(TOOL_RESULT_MAX_CHARS),
          }),
       })(call);
       const payload = parse(result);
@@ -285,7 +285,7 @@ describe("get_workflow: the reply stays within the tool-result limit", () => {
          skillSets: [{ name: "main", digest: "d" }],
          source,
       });
-      expect(wire(result)).toBeLessThanOrEqual(FCJ_MAX_CHARS);
+      expect(wire(result)).toBeLessThanOrEqual(TOOL_RESULT_MAX_CHARS);
    });
 
    /** A workflow whose full view holds `chars` characters of real file text, and whose summary holds none. */
@@ -321,7 +321,7 @@ describe("get_workflow: the reply stays within the tool-result limit", () => {
    it("measures no reply twice on its way down the ladder", async () => {
       // File text just under the limit: the full view cannot be ruled out without measuring it.
       const handler = getWorkflow(undefined, {
-         getWorkflow: withFileText(FCJ_MAX_CHARS - 50),
+         getWorkflow: withFileText(TOOL_RESULT_MAX_CHARS - 50),
       });
       const measured = await measuredWhile(() => handler(call));
       expect(measured.length).toBeGreaterThan(1);
@@ -332,8 +332,11 @@ describe("get_workflow: the reply stays within the tool-result limit", () => {
 
    it("never measures a view whose file text alone is over the limit", async () => {
       const handler = getWorkflow(undefined, {
-         getWorkflow: withFileText(FCJ_MAX_CHARS + 1),
-         skillSetChars: () => ({ full: FCJ_MAX_CHARS + 1, summary: 100 }),
+         getWorkflow: withFileText(TOOL_RESULT_MAX_CHARS + 1),
+         skillSetChars: () => ({
+            full: TOOL_RESULT_MAX_CHARS + 1,
+            summary: 100,
+         }),
       });
       let result: Awaited<ReturnType<Handler>> | undefined;
       const measured = await measuredWhile(async () => {
@@ -347,15 +350,15 @@ describe("get_workflow: the reply stays within the tool-result limit", () => {
          undefined,
       );
       expect(payload.message).toContain("The full view would be at least");
-      expect(wire(result!)).toBeLessThanOrEqual(FCJ_MAX_CHARS);
+      expect(wire(result!)).toBeLessThanOrEqual(TOOL_RESULT_MAX_CHARS);
    });
 
    it("measures no oversized view, the summary included, when the sets' recorded sizes already overfill it", async () => {
       const handler = getWorkflow(undefined, {
          getWorkflow: () => withInstructions("Do the job.", text),
          skillSetChars: () => ({
-            full: FCJ_MAX_CHARS + 1,
-            summary: FCJ_MAX_CHARS + 1,
+            full: TOOL_RESULT_MAX_CHARS + 1,
+            summary: TOOL_RESULT_MAX_CHARS + 1,
          }),
       });
       let result: Awaited<ReturnType<Handler>> | undefined;
@@ -368,7 +371,7 @@ describe("get_workflow: the reply stays within the tool-result limit", () => {
       expect(parse(result!).message).toContain(
          "The summary view would be at least",
       );
-      expect(wire(result!)).toBeLessThanOrEqual(FCJ_MAX_CHARS);
+      expect(wire(result!)).toBeLessThanOrEqual(TOOL_RESULT_MAX_CHARS);
    });
 
    it("refuses a view that does not fit even without its skill entries, keeping its name and pin", async () => {
@@ -379,14 +382,14 @@ describe("get_workflow: the reply stays within the tool-result limit", () => {
       // Matched, not "no workflow matched": its name and pin stay, and nothing of its body.
       expect(payload.workflow).toEqual({ name: "analyst", source });
       expect(payload.message).toContain(
-         `over the limit of ${FCJ_MAX_CHARS}, so get_workflow cannot return it`,
+         `over the limit of ${TOOL_RESULT_MAX_CHARS}, so get_workflow cannot return it`,
       );
       expect(payload.message).toContain("get_skill_set");
       expect(payload.message).toContain(
          "GET /api/v0/environments/env/packages/pkg/workflows/analyst",
       );
       expect(payload.availableWorkflows).toEqual(WORKFLOWS);
-      expect(wire(result)).toBeLessThanOrEqual(FCJ_MAX_CHARS);
+      expect(wire(result)).toBeLessThanOrEqual(TOOL_RESULT_MAX_CHARS);
    });
 
    it("keeps every answer within the limit as a full view grows through it", async () => {
@@ -417,7 +420,7 @@ describe("get_workflow: the reply stays within the tool-result limit", () => {
                getWorkflow: (_name: string, skills: string) =>
                   withInstructions(
                      "Do the job.",
-                     "y".repeat(skills === "full" ? FCJ_MAX_CHARS : n),
+                     "y".repeat(skills === "full" ? TOOL_RESULT_MAX_CHARS : n),
                   ),
             }),
          call,
@@ -489,7 +492,7 @@ describe("get_workflow: the reply stays within the tool-result limit", () => {
          expect(payload.message).toContain(
             `${many.length - payload.availableWorkflows.length} of ${many.length} workflows are not listed`,
          );
-         expect(wire(result)).toBeLessThanOrEqual(FCJ_MAX_CHARS);
+         expect(wire(result)).toBeLessThanOrEqual(TOOL_RESULT_MAX_CHARS);
       }
       // A name beyond the cut is still resolved.
       const beyond = parse(await handler({ ...call, workflow: "analyst-999" }));
@@ -502,7 +505,7 @@ describe("get_workflow: the reply stays within the tool-result limit", () => {
             name: "analyst",
             skillSets: [],
             ...(skills === "full" && {
-               text: "y".repeat(FCJ_MAX_CHARS - 1500),
+               text: "y".repeat(TOOL_RESULT_MAX_CHARS - 1500),
             }),
          }),
       });
@@ -512,6 +515,8 @@ describe("get_workflow: the reply stays within the tool-result limit", () => {
       const requestId = '"'.repeat(1000);
       const escaped = await handler(call, { requestId });
       expect(parse(escaped).message).toContain("so this is the summary view");
-      expect(wire(escaped, requestId)).toBeLessThanOrEqual(FCJ_MAX_CHARS);
+      expect(wire(escaped, requestId)).toBeLessThanOrEqual(
+         TOOL_RESULT_MAX_CHARS,
+      );
    });
 });

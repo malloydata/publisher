@@ -3,9 +3,9 @@
 
 import { beforeAll, describe, expect, it } from "bun:test";
 import {
-   compileFcjFixture,
-   FCJ_DEEP_FILES,
-} from "../../test_helpers/fcj_fixture";
+   compilePerSourceFixture,
+   PER_SOURCE_DEEP_FILES,
+} from "../../test_helpers/per_source_fixture";
 import {
    buildCatalog,
    catalogInputOf,
@@ -122,7 +122,10 @@ describe("walkJoins", () => {
 describe("join walk on a compiled package", () => {
    let indexed: Catalog;
    beforeAll(async () => {
-      const { pkgIndex } = await compileFcjFixture(FCJ_DEEP_FILES, {});
+      const { pkgIndex } = await compilePerSourceFixture(
+         PER_SOURCE_DEEP_FILES,
+         {},
+      );
       indexed = buildCatalog(await catalogInputOf(pkgIndex));
    });
 

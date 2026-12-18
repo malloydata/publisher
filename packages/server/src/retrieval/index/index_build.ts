@@ -5,8 +5,13 @@
  * Stage 0 of find, connect, judge: build everything the request-time stages
  * search, once per package load.
  *
- *   catalog -> doc parts -> derived text -> value index -> questions ->
- *   vectors -> value vectors -> keyword index
+ *   catalog -> keyphrases -> value index -> vectors -> value vectors ->
+ *   keyword index
+ *
+ * A field is embedded by its keyphrase alone (keyphrases.ts), a source is
+ * never embedded, and
+ * keywords are scored over weighted name, summary and doc columns
+ * (keyword.ts).
  *
  * The build runs in a process-wide queue shared by every package (one
  * provider, one rate limit) and its result is held per Package
@@ -21,11 +26,10 @@
  */
 
 import type { ChatModel, EmbeddingModel } from "../llm/types";
-import type { FcjSettings } from "../../service/package_retrieval_settings";
+import type { PerSourceSettings } from "../../service/package_retrieval_settings";
 import type { PackageLookup } from "../../service/environment_ports";
 import type { DuckDBConnection } from "../../storage/duckdb/DuckDBConnection";
 import { logger } from "../../logger";
-import { humanizeName } from "./embedding_index";
 import { SyncRequestBudget } from "../llm/llm_calls";
 import type { PackageIndex } from "../model/types";
 import type { StoredSourceSummary } from "./source_summaries";
@@ -38,21 +42,14 @@ import {
    type CatalogReport,
 } from "../model/catalog";
 import { catalogReportLine, saveCatalog } from "./catalog_store";
-import { derivedText } from "./derived_text";
-import {
-   DEFAULT_DOC_PARTS_INSTRUCTIONS,
-   partsOf,
-   resolveDocParts,
-   type DocParts,
-} from "./doc_parts";
+import { resolveKeyphrases, type KeyphraseReport } from "./keyphrases";
 import { getDimensionValueSettings } from "../config";
-import { KeywordIndex } from "./keyword";
-import { QUESTIONS_INSTRUCTIONS } from "../llm/prompts/questions";
 import {
-   QUESTIONS_PER_NODE,
-   resolveQuestions,
-   wantsQuestions,
-} from "./questions";
+   CatalogKeywordIndex,
+   FIELD_KEYWORD_WEIGHTS,
+   KeywordIndex,
+   SOURCE_KEYWORD_WEIGHTS,
+} from "./keyword";
 import {
    buildValueIndex,
    ValueIndex,
@@ -73,25 +70,18 @@ import {
  */
 const UNSERVED_COPIES = 3;
 
+/**
+ * How long after a build that left keyphrases unwritten (the per-sync call
+ * budget ran out, or the provider failed) a request starts the next one,
+ * which writes more of them.
+ */
+const KEYPHRASE_RETRY_MS = 60 * 60 * 1000;
+
 /** What the build did, for the load log and the index-status endpoint. */
-interface FcjBuildReport {
+interface PerSourceBuildReport {
    catalog: CatalogReport;
    summaries: { stored: number; sources: number };
-   docParts: {
-      longDocs: number;
-      byModel: number;
-      byRules: number;
-      skipped?: string;
-      failure?: string;
-   };
-   questions: {
-      nodes: number;
-      written: number;
-      reused: number;
-      missing: number;
-      skipped?: string;
-      failure?: string;
-   };
+   keyphrases: KeyphraseReport;
    vectors: {
       rows: number;
       embedded: number;
@@ -117,56 +107,51 @@ interface FcjBuildReport {
    ms: number;
 }
 
-export interface FcjIndex {
+export interface PerSourceIndex {
    catalog: Catalog;
-   /** Derived search text by node key. */
-   derived: Map<string, string>;
-   /** Doc parts by node key. */
-   parts: Map<string, DocParts>;
-   /** Generated questions by node key; absent nodes have none. */
-   questions: Map<string, string[]>;
-   /** Embedding rows by node key, unit length. Empty with no provider. */
+   /** Each field's keyphrase by node key: the text its vector embeds. */
+   keyphrases: Map<string, string>;
+   /** Embedding rows by field node key, unit length. Empty with no provider. */
    vectors: Map<string, Facet[]>;
-   keyword: KeywordIndex;
-   /** Stored values of `#(index)` dimensions and doc value lists. */
+   keyword: CatalogKeywordIndex;
+   /** Stored values of `#(index)` dimensions. */
    values: ValueIndex;
    /**
     * When the earliest read of a live-source `#(index)` dimension comes due
     * again (value_refresh.ts), in epoch ms; absent with none.
     */
    valuesDueAt?: number;
+   /**
+    * When a build should try again for the keyphrases this one could not
+    * write (the call budget ran out, or the provider failed), in epoch ms;
+    * absent when none is missing for that reason.
+    */
+   keyphrasesDueAt?: number;
    /** One-line summary by source key, when stored. */
    summaries: Map<string, string>;
    /** The provider the vectors were made with; null when there is none. */
    provider: EmbeddingModel | null;
-   report: FcjBuildReport;
+   report: PerSourceBuildReport;
 }
 
 /** The model-facing steps, resolved by the caller from the package and the operator's LLM. */
-interface FcjLlm {
+interface PerSourceLlm {
    chat: ChatModel;
    concurrency: number;
    maxCallsPerSync: number;
-   docPartsInstructions?: string;
-   questionsInstructions?: string;
 }
 
-/** The text a node's `values` facet embeds, from the list its doc gives. */
-function valuesFacetText(node: CatalogNode, values: readonly string[]) {
-   return `${humanizeName(node.name) || node.name} values: ${values.join(", ")}`;
-}
-
-export async function buildFcjIndex(args: {
+export async function buildPerSourceIndex(args: {
    pkgIndex: PackageIndex;
    db: DuckDBConnection;
    provider: EmbeddingModel | null;
    environmentName: string;
    packageName: string;
-   settings: FcjSettings;
-   llm?: FcjLlm;
+   settings: PerSourceSettings;
+   llm?: PerSourceLlm;
    /** Stored source summaries by summaryKey(modelPath, source); see source_summaries.ts. */
    storedSummaries?: ReadonlyMap<string, StoredSourceSummary>;
-   /** Where `#(index)` dimensions are read from; absent: doc value lists only. */
+   /** Where `#(index)` dimensions are read from; absent: no values. */
    valueRead?: {
       environmentStore: PackageLookup;
       /** The read; indexValueFetcherFor in production, a stand-in in a spec. */
@@ -188,7 +173,7 @@ export async function buildFcjIndex(args: {
       progress: VectorProgress,
       lastWrittenAt?: number,
    ) => void;
-}): Promise<FcjIndex> {
+}): Promise<PerSourceIndex> {
    const started = Date.now();
    const { db, environmentName, packageName, settings } = args;
    const catalog = buildCatalog({
@@ -213,48 +198,40 @@ export async function buildFcjIndex(args: {
 
    const budget =
       args.budget ?? new SyncRequestBudget(args.llm?.maxCallsPerSync ?? 0);
-   const llmFor = (enabled: FcjSettings["docParts"]) =>
-      enabled !== false && args.llm ? args.llm : undefined;
 
-   // Doc parts.
-   const docLlm = llmFor(settings.docParts);
-   const docOutcome = await resolveDocParts({
-      docs: [...catalog.nodes.values()].map((n) => n.doc).filter(Boolean),
-      ...(docLlm
+   // Keyphrases: the one text embedded per field. Written by the model only
+   // when the package allows it and something will embed them.
+   const keyphraseLlm =
+      args.llm && settings.keyphrases !== false && args.provider
+         ? args.llm
+         : undefined;
+   const noKeyphraseLlm = !args.llm
+      ? "no LLM is configured"
+      : settings.keyphrases === false
+        ? "retrieval.perSource.keyphrases is false"
+        : "no embedding provider is configured: a keyphrase is only embedded";
+   const kp = await resolveKeyphrases({
+      catalog,
+      db,
+      environmentName,
+      packageName,
+      ...(keyphraseLlm
          ? {
               llm: {
-                 db,
-                 environmentName,
-                 packageName,
-                 chat: docLlm.chat,
-                 instructions:
-                    docLlm.docPartsInstructions ??
-                    DEFAULT_DOC_PARTS_INSTRUCTIONS,
-                 concurrency: docLlm.concurrency,
+                 chat: keyphraseLlm.chat,
+                 concurrency: keyphraseLlm.concurrency,
                  budget,
-                 ...(args.shouldStop ? { shouldStop: args.shouldStop } : {}),
               },
            }
-         : {}),
+         : { noLlmReason: noKeyphraseLlm }),
+      ...(args.shouldStop ? { shouldStop: args.shouldStop } : {}),
    });
-   const parts = new Map<string, DocParts>();
-   for (const node of catalog.nodes.values()) {
-      parts.set(node.key, partsOf(docOutcome.parts, node.doc));
-   }
+   const keyphrases = kp.keyphrases;
+   const keyphrasesDueAt = kp.incomplete
+      ? Date.now() + KEYPHRASE_RETRY_MS
+      : undefined;
 
-   // Derived text.
-   const textCtx = {
-      catalog,
-      whatOf: (n: CatalogNode) => parts.get(n.key)?.what ?? n.doc,
-      summaryOf: (k: string) => summaries.get(k),
-   };
-   const derived = new Map<string, string>();
-   for (const node of catalog.nodes.values()) {
-      derived.set(node.key, derivedText(node, textCtx));
-   }
-
-   // Value index. Before the questions, because the `values` wording shows a
-   // field's stored values on its line.
+   // Value index.
    let values = new ValueIndex([]);
    let valuesDueAt: number | undefined;
    // The operator's switch wins over the package's: with value search off,
@@ -262,15 +239,14 @@ export async function buildFcjIndex(args: {
    const valueSettings = getDimensionValueSettings();
    const operatorValues = valueSettings.enabled;
    const valueGivens = valueSettings.givens[packageName];
-   let valueReport: FcjBuildReport["values"] = {
+   let valueReport: PerSourceBuildReport["values"] = {
       skipped: operatorValues
-         ? "retrieval.fcj.values is false"
+         ? "retrieval.perSource.values is false"
          : "retrieval.dimensionValues.enabled is false in publisher.config.json",
    };
    if (settings.values && operatorValues) {
       const built = await buildValueIndex({
          catalog,
-         parts,
          cap: settings.valueCap,
          db,
          ...(args.valueRead
@@ -297,77 +273,15 @@ export async function buildFcjIndex(args: {
       valuesDueAt = built.valuesDueAt;
    }
 
-   // Questions.
-   const perNode = QUESTIONS_PER_NODE;
-   const questions = new Map<string, string[]>();
-   const qLlm = llmFor(settings.questions);
-   const questionNodes = searched.filter(wantsQuestions);
-   let questionReport: FcjBuildReport["questions"] = {
-      nodes: questionNodes.length,
-      written: 0,
-      reused: 0,
-      missing: questionNodes.length,
-      ...(qLlm
-         ? {}
-         : {
-              skipped:
-                 settings.questions === false
-                    ? "retrieval.fcj.questions is false"
-                    : "no LLM is configured",
-           }),
-   };
-   if (qLlm && questionNodes.length > 0) {
-      const run = await resolveQuestions({
-         nodes: questionNodes,
-         derivedOf: (n) => derived.get(n.key) ?? "",
-         perNode,
-         db,
-         environmentName,
-         packageName,
-         chat: qLlm.chat,
-         // A package prompt file wins over the default text.
-         instructions: qLlm.questionsInstructions ?? QUESTIONS_INSTRUCTIONS,
-         concurrency: qLlm.concurrency,
-         budget,
-         ...(args.shouldStop ? { shouldStop: args.shouldStop } : {}),
-      });
-      for (const [k, v] of run.output) questions.set(k, v);
-      questionReport = {
-         nodes: questionNodes.length,
-         written: run.generated,
-         reused: run.reused,
-         missing: run.missing,
-         ...(run.failure ? { failure: run.failure } : {}),
-         ...(run.capped
-            ? { skipped: "the per-sync LLM call limit ran out" }
-            : {}),
-      };
-   }
-
-   // Vectors.
+   // Vectors: one row per field, its keyphrase. A source has none.
    const rows: VectorRow[] = [];
    for (const node of searched) {
-      rows.push({
-         node: node.key,
-         facet: "derived",
-         text: derived.get(node.key)!,
-      });
-      (questions.get(node.key) ?? [])
-         .slice(0, perNode)
-         .forEach((q, i) =>
-            rows.push({ node: node.key, facet: `q${i + 1}`, text: q }),
-         );
-      const values = parts.get(node.key)?.values ?? [];
-      if (values.length > 0) {
-         rows.push({
-            node: node.key,
-            facet: "values",
-            text: valuesFacetText(node, values),
-         });
-      }
+      const text = keyphrases.get(node.key);
+      if (node.kind === "source" || !text) continue;
+      rows.push({ node: node.key, facet: "keyphrase", text });
    }
    let vectors = new Map<string, Facet[]>();
-   let vectorReport: FcjBuildReport["vectors"] = {
+   let vectorReport: PerSourceBuildReport["vectors"] = {
       rows: rows.length,
       embedded: 0,
       reused: 0,
@@ -414,17 +328,27 @@ export async function buildFcjIndex(args: {
       ...(args.shouldStop ? { shouldStop: args.shouldStop } : {}),
    });
 
-   // Keyword index, over the same texts.
-   const keyword = new KeywordIndex(
-      searched.map((node) => ({
-         key: node.key,
-         text: [
-            derived.get(node.key) ?? "",
-            ...(questions.get(node.key) ?? []),
-            ...(parts.get(node.key)?.values ?? []),
-         ].join(" "),
-      })),
+   // Keyword index: weighted columns, fields and sources apart. A field's
+   // name is its first two columns, at two weights.
+   const fieldKeywords = new KeywordIndex(
+      FIELD_KEYWORD_WEIGHTS,
+      searched
+         .filter((node) => node.kind !== "source")
+         .map((node) => ({
+            key: node.key,
+            columns: [node.name, node.name, node.doc],
+         })),
    );
+   const sourceKeywords = new KeywordIndex(
+      SOURCE_KEYWORD_WEIGHTS,
+      searched
+         .filter((node) => node.kind === "source")
+         .map((node) => ({
+            key: node.key,
+            columns: [node.name, summaries.get(node.key) ?? "", node.doc],
+         })),
+   );
+   const keyword = new CatalogKeywordIndex(fieldKeywords, sourceKeywords);
 
    // A stopping build may hold the model a replacement already superseded:
    // it leaves the stored catalog to the replacement.
@@ -435,11 +359,11 @@ export async function buildFcjIndex(args: {
             environmentName,
             packageName,
             catalog,
-            (k) => derived.get(k) ?? "",
+            (k) => keyphrases.get(k) ?? "",
          );
       } catch (error) {
          logger.warn(
-            "[get_context fcj] The catalog could not be written to its tables",
+            "[get_context] The catalog could not be written to its tables",
             {
                environmentName,
                packageName,
@@ -449,33 +373,17 @@ export async function buildFcjIndex(args: {
       }
    }
 
-   const report: FcjBuildReport = {
+   const report: PerSourceBuildReport = {
       catalog: catalog.report,
       summaries: { stored: summaries.size, sources: catalog.sources.size },
-      docParts: {
-         longDocs: docOutcome.longDocs,
-         byModel: docOutcome.byModel,
-         byRules: docOutcome.byRules,
-         ...(docLlm
-            ? {}
-            : {
-                 skipped:
-                    settings.docParts === false
-                       ? "retrieval.fcj.docParts is false: split by rules"
-                       : "no LLM is configured: split by rules",
-              }),
-         ...(docOutcome.run?.failure
-            ? { failure: docOutcome.run.failure }
-            : {}),
-      },
-      questions: questionReport,
+      keyphrases: kp.report,
       vectors: vectorReport,
       keywordDocs: keyword.size,
       values: valueReport,
       valueVectors: valueVectorReport,
       ms: Date.now() - started,
    };
-   logger.info("[get_context fcj] Built the search index", {
+   logger.info("[get_context] Built the search index", {
       environmentName,
       packageName,
       catalog: catalogReportLine(catalog.report),
@@ -483,13 +391,12 @@ export async function buildFcjIndex(args: {
    });
    return {
       catalog,
-      derived,
-      parts,
-      questions,
+      keyphrases,
       vectors,
       keyword,
       values,
       ...(valuesDueAt !== undefined ? { valuesDueAt } : {}),
+      ...(keyphrasesDueAt !== undefined ? { keyphrasesDueAt } : {}),
       summaries,
       provider: args.provider,
       report,
@@ -505,10 +412,10 @@ async function embedValues(args: {
    values: ValueIndex;
    enabled: boolean;
    shouldStop?: () => boolean;
-}): Promise<FcjBuildReport["valueVectors"]> {
+}): Promise<PerSourceBuildReport["valueVectors"]> {
    const started = Date.now();
    const texts = args.values.distinctValues();
-   const report: FcjBuildReport["valueVectors"] = {
+   const report: PerSourceBuildReport["valueVectors"] = {
       values: texts.length,
       embedded: 0,
       reused: 0,
@@ -517,7 +424,10 @@ async function embedValues(args: {
       ms: 0,
    };
    if (!args.enabled) {
-      return { ...report, skipped: "retrieval.fcj.valueEmbeddings is false" };
+      return {
+         ...report,
+         skipped: "retrieval.perSource.valueEmbeddings is false",
+      };
    }
    if (!args.provider) {
       return { ...report, skipped: "no embedding provider is configured" };
@@ -548,7 +458,7 @@ async function embedValues(args: {
    } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       logger.warn(
-         "[get_context fcj] The stored values could not be embedded; they are matched by spelling only",
+         "[get_context] The stored values could not be embedded; they are matched by spelling only",
          {
             environmentName: args.environmentName,
             packageName: args.packageName,

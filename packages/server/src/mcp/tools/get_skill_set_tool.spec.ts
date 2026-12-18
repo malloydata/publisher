@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { describe, expect, it, spyOn } from "bun:test";
-import { FCJ_MAX_CHARS } from "../../constants";
+import { TOOL_RESULT_MAX_CHARS } from "../../constants";
 import { PackageNotFoundError } from "../../errors";
 import { logger } from "../../logger";
 import {
@@ -208,7 +208,7 @@ describe("get_skill_set", () => {
 });
 
 describe("get_skill_set: the reply stays within the tool-result limit", () => {
-   const text = "x".repeat(FCJ_MAX_CHARS);
+   const text = "x".repeat(TOOL_RESULT_MAX_CHARS);
    const call = { scopes, skill_set: "main" };
    const setOf = (skills: string) =>
       skills === "full"
@@ -223,14 +223,14 @@ describe("get_skill_set: the reply stays within the tool-result limit", () => {
       expect(payload.skillSet.view).toBe("summary");
       expect(payload.message).toContain("The full view would be");
       expect(payload.message).toContain(
-         `over the limit of ${FCJ_MAX_CHARS}, so this is the summary view`,
+         `over the limit of ${TOOL_RESULT_MAX_CHARS}, so this is the summary view`,
       );
       expect(payload.message).toContain("skill_path");
       expect(payload.message).toContain(
          "GET /api/v0/environments/env/packages/pkg/skill-sets/main?skills=summary",
       );
       expect(payload.availableSkillSets).toEqual(SETS);
-      expect(wire(result)).toBeLessThanOrEqual(FCJ_MAX_CHARS);
+      expect(wire(result)).toBeLessThanOrEqual(TOOL_RESULT_MAX_CHARS);
    });
 
    it("leaves a full view that fits, and a summary that was asked for, as they are", async () => {
@@ -296,11 +296,11 @@ describe("get_skill_set: the reply stays within the tool-result limit", () => {
          source,
       });
       expect(payload.message).toContain(
-         `over the limit of ${FCJ_MAX_CHARS}, so this keeps the set's name, digest and source`,
+         `over the limit of ${TOOL_RESULT_MAX_CHARS}, so this keeps the set's name, digest and source`,
       );
       expect(payload.message).toContain("skill_path");
       expect(payload.availableSkillSets).toEqual(SETS);
-      expect(wire(result)).toBeLessThanOrEqual(FCJ_MAX_CHARS);
+      expect(wire(result)).toBeLessThanOrEqual(TOOL_RESULT_MAX_CHARS);
    });
 
    /** A set whose full view holds `chars` characters of real file text, and whose summary holds none. */
@@ -329,7 +329,7 @@ describe("get_skill_set: the reply stays within the tool-result limit", () => {
    it("measures no reply twice on its way down the ladder", async () => {
       // File text just under the limit: the full view cannot be ruled out without measuring it.
       const handler = getSkillSet(undefined, {
-         getSkillSet: withFileText(FCJ_MAX_CHARS - 50),
+         getSkillSet: withFileText(TOOL_RESULT_MAX_CHARS - 50),
       });
       const measured = await measuredWhile(() => handler(call));
       expect(measured.length).toBeGreaterThan(1);
@@ -339,7 +339,7 @@ describe("get_skill_set: the reply stays within the tool-result limit", () => {
    });
 
    it("measures no oversized view, the summary included, when the set's recorded sizes already overfill it", async () => {
-      const big = "z".repeat(FCJ_MAX_CHARS);
+      const big = "z".repeat(TOOL_RESULT_MAX_CHARS);
       const handler = getSkillSet(undefined, {
          getSkillSet: (name: string) => ({
             name,
@@ -349,8 +349,8 @@ describe("get_skill_set: the reply stays within the tool-result limit", () => {
             source,
          }),
          skillSetChars: () => ({
-            full: FCJ_MAX_CHARS + 1,
-            summary: FCJ_MAX_CHARS + 1,
+            full: TOOL_RESULT_MAX_CHARS + 1,
+            summary: TOOL_RESULT_MAX_CHARS + 1,
          }),
       });
       let result: Awaited<ReturnType<Handler>> | undefined;
@@ -363,16 +363,19 @@ describe("get_skill_set: the reply stays within the tool-result limit", () => {
       expect(parse(result!).message).toContain(
          "The summary view would be at least",
       );
-      expect(wire(result!)).toBeLessThanOrEqual(FCJ_MAX_CHARS);
+      expect(wire(result!)).toBeLessThanOrEqual(TOOL_RESULT_MAX_CHARS);
    });
 
    it("never measures a view or a file whose text alone is over the limit", async () => {
       const handler = getSkillSet(undefined, {
-         getSkillSet: withFileText(FCJ_MAX_CHARS + 1),
-         skillSetChars: () => ({ full: FCJ_MAX_CHARS + 1, summary: 100 }),
+         getSkillSet: withFileText(TOOL_RESULT_MAX_CHARS + 1),
+         skillSetChars: () => ({
+            full: TOOL_RESULT_MAX_CHARS + 1,
+            summary: 100,
+         }),
          getSkillSetFile: async (_name: string, path: string) => ({
             relative_filepath: path,
-            file_contents: "x".repeat(FCJ_MAX_CHARS + 1),
+            file_contents: "x".repeat(TOOL_RESULT_MAX_CHARS + 1),
             digest: "d",
             source,
          }),
@@ -387,7 +390,7 @@ describe("get_skill_set: the reply stays within the tool-result limit", () => {
       expect(parse(result!).message).toContain(
          "The full view would be at least",
       );
-      expect(wire(result!)).toBeLessThanOrEqual(FCJ_MAX_CHARS);
+      expect(wire(result!)).toBeLessThanOrEqual(TOOL_RESULT_MAX_CHARS);
       const file = await measuredWhile(async () => {
          result = await handler({ ...call, skill_path: "guide/SKILL.md" });
       });
@@ -419,7 +422,7 @@ describe("get_skill_set: the reply stays within the tool-result limit", () => {
       expect(skillFile.message).toContain(
          "GET /api/v0/environments/env/packages/pkg/skill-sets/main/skills/guide/assets/big.txt",
       );
-      expect(wire(result)).toBeLessThanOrEqual(FCJ_MAX_CHARS);
+      expect(wire(result)).toBeLessThanOrEqual(TOOL_RESULT_MAX_CHARS);
    });
 
    it("hints the REST path with each segment URL-encoded", async () => {
@@ -463,7 +466,9 @@ describe("get_skill_set: the reply stays within the tool-result limit", () => {
                   skills: [
                      {
                         relative_filepath: "a/SKILL.md",
-                        text: "y".repeat(skills === "full" ? FCJ_MAX_CHARS : n),
+                        text: "y".repeat(
+                           skills === "full" ? TOOL_RESULT_MAX_CHARS : n,
+                        ),
                      },
                   ],
                   source,
@@ -539,7 +544,7 @@ describe("get_skill_set: the reply stays within the tool-result limit", () => {
          expect(payload.message).toContain(
             `${many.length - payload.availableSkillSets.length} of ${many.length} skill sets are not listed`,
          );
-         expect(wire(result)).toBeLessThanOrEqual(FCJ_MAX_CHARS);
+         expect(wire(result)).toBeLessThanOrEqual(TOOL_RESULT_MAX_CHARS);
       }
       // A name beyond the cut is still resolved.
       const beyond = parse(await handler({ ...call, skill_set: "set-999" }));

@@ -7,7 +7,7 @@
  * importing the module that reads the registry.
  */
 
-import type { FcjIndex } from "./index_build";
+import type { PerSourceIndex } from "./index_build";
 import type { VectorProgress } from "./vectors";
 
 /** Which credential files had no key when a package's index was built. */
@@ -16,7 +16,7 @@ export interface CredentialLack {
    llm: boolean;
 }
 
-export type FcjState =
+export type PerSourceState =
    | {
         status: "building";
         startedAt: number;
@@ -33,7 +33,7 @@ export type FcjState =
      }
    | {
         status: "ready";
-        index: FcjIndex;
+        index: PerSourceIndex;
         /** When this index's vectors were last written; unset when it has none. */
         lastSyncedAt?: number;
         /**
@@ -47,6 +47,8 @@ export type FcjState =
          * behind this one, re-reading only the dimensions due.
          */
         valuesDueAt?: number;
+        /** See PerSourceIndex.keyphrasesDueAt: a request after it rebuilds. */
+        keyphrasesDueAt?: number;
         /**
          * Builds in a row that left values unread. Each doubles the wait
          * before the next ({@link valueRetryDelayMs}).

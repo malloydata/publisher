@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * When the fcj index of a package is built, and what a request sees meanwhile.
+ * When the per-source index of a package is built, and what a request sees meanwhile.
  *
  * One build per Package instance, queued at load (wired to the
  * package-loaded hook) and, failing that, by the first request. A request
@@ -20,7 +20,7 @@
  *
  * A build made while a credential file held no key (no embedding key: no
  * vectors; no LLM key, at the start or at any index-time LLM call: missing
- * questions, doc parts or summaries) records what it lacked on its ready
+ * keyphrases or summaries) records what it lacked on its ready
  * state. Every request that kicks the build, and every index-status read,
  * checks whether that key is in the file now, and if it is, builds again
  * while the index keeps serving ({@link keyArrived}). The check reads the
@@ -49,7 +49,7 @@ import type {
    PackageLookup,
 } from "../../service/environment_ports";
 import type { Package } from "../../service/package";
-import { fcjSettingsOf } from "../../service/package_retrieval_settings";
+import { perSourceSettingsOf } from "../../service/package_retrieval_settings";
 import { getDimensionValueSettings } from "../config";
 import { logger } from "../../logger";
 import { PROVIDER_FAILURE_COOLDOWN_MS } from "../shared";
@@ -62,25 +62,25 @@ import {
    loadSourceSummaries,
    resolveSourceSummaries,
 } from "./source_summaries";
-import type { CredentialLack, FcjState } from "./fcj_state";
-import { buildFcjIndex, type FcjIndex } from "./index_build";
+import type { CredentialLack, PerSourceState } from "./per_source_state";
+import { buildPerSourceIndex, type PerSourceIndex } from "./index_build";
 import type { VectorProgress } from "./vectors";
 import { indexValueFetcherFor } from "./values_index";
 import { valueRefreshOf } from "./value_refresh";
 
-export function fcjStateOf(
+export function perSourceStateOf(
    registry: RetrievalRegistry,
    pkg: Package,
-): FcjState | undefined {
+): PerSourceState | undefined {
    return registry.engineStates.get(pkg);
 }
 
 /** The chat model the index-time steps use, or null when the LLM is off. */
-function fcjChat(registry: RetrievalRegistry): ChatModel | null {
+function perSourceChat(registry: RetrievalRegistry): ChatModel | null {
    try {
       return registry.chat.model();
    } catch (error) {
-      logger.warn("[get_context fcj] The LLM client could not be built", {
+      logger.warn("[get_context] The LLM client could not be built", {
          error: error instanceof Error ? error.message : String(error),
       });
       return null;
@@ -91,7 +91,7 @@ function fcjChat(registry: RetrievalRegistry): ChatModel | null {
  * Queue a build of `pkg`'s index unless one is running, done, or failed
  * inside the cool-down. Never throws; the outcome lands in the state.
  */
-export function kickFcjBuild(args: {
+export function kickPerSourceBuild(args: {
    /** Holds the build state, the sync queue and what the build reads with. */
    registry: RetrievalRegistry;
    environmentStore: PackageLookup & Partial<EnvironmentPeek>;
@@ -115,7 +115,10 @@ export function kickFcjBuild(args: {
    ) {
       return;
    }
-   const building: FcjState = { status: "building", startedAt: Date.now() };
+   const building: PerSourceState = {
+      status: "building",
+      startedAt: Date.now(),
+   };
    states.set(pkg, building);
    void registry.embeddingSyncQueue.enqueue(async () => {
       // A package unloaded, deleted or replaced while this waited must stay gone.
@@ -141,7 +144,7 @@ export function kickFcjBuild(args: {
             // recording the lack, so the key's return builds again.
             if (!noCredentialIn(error) || !stillServed(args)) throw error;
             logger.info(
-               "[get_context fcj] A credential file lost its key during the first build; building without it",
+               "[get_context] A credential file lost its key during the first build; building without it",
                { environmentName, packageName },
             );
             delete building.progress;
@@ -162,7 +165,7 @@ export function kickFcjBuild(args: {
          }
       } catch (error) {
          const message = error instanceof Error ? error.message : String(error);
-         logger.warn("[get_context fcj] The search index could not be built", {
+         logger.warn("[get_context] The search index could not be built", {
             environmentName,
             packageName,
             error: message,
@@ -186,7 +189,7 @@ export function kickFcjBuild(args: {
  * the data bound by then.
  */
 export function refreshValuesAfterBind(
-   args: Parameters<typeof kickFcjBuild>[0],
+   args: Parameters<typeof kickPerSourceBuild>[0],
    /** Whether the bind reached any of these indexed dimensions. */
    reaches: (
       fields: { modelPath: string; sourceName: string; fieldName: string }[],
@@ -195,7 +198,7 @@ export function refreshValuesAfterBind(
    // No value is read with value search off, so there is nothing to refresh.
    if (
       !getDimensionValueSettings().enabled ||
-      !fcjSettingsOf(args.pkg.getRetrievalSettings?.()).values
+      !perSourceSettingsOf(args.pkg.getRetrievalSettings?.()).values
    ) {
       return;
    }
@@ -289,8 +292,8 @@ async function nameStillServed(
  * its build reuses every one whose input is unchanged.
  */
 async function droppedDuringBuild(
-   args: Parameters<typeof kickFcjBuild>[0],
-   states: WeakMap<Package, FcjState>,
+   args: Parameters<typeof kickPerSourceBuild>[0],
+   states: WeakMap<Package, PerSourceState>,
 ): Promise<boolean> {
    if (stillServed(args)) return false;
    states.delete(args.pkg);
@@ -303,7 +306,7 @@ async function droppedDuringBuild(
       );
    } catch (error) {
       logger.warn(
-         "[get_context fcj] The rows of a package removed during its index build could not be deleted",
+         "[get_context] The rows of a package removed during its index build could not be deleted",
          {
             environmentName: args.environmentName,
             packageName: args.packageName,
@@ -337,30 +340,32 @@ export function valueRetryDelayMs(failures: number): number {
  * values unread.
  */
 function readyState(
-   index: FcjIndex,
+   index: PerSourceIndex,
    environmentName: string,
    packageName: string,
    failuresBefore = 0,
    lastWrite?: number,
    lacked?: CredentialLack,
-): FcjState {
+): PerSourceState {
    // A build that never reported a write time (no vectors step) falls back to
    // when its vectors went live.
    const lastSyncedAt =
       index.vectors.size > 0 ? (lastWrite ?? Date.now()) : undefined;
    const values = index.report.values;
    const valuesDueAt = index.valuesDueAt;
+   const keyphrasesDueAt = index.keyphrasesDueAt;
    const synced = {
       ...(lastSyncedAt !== undefined ? { lastSyncedAt } : {}),
       ...(lacked && (lacked.embedding || lacked.llm) ? { lacked } : {}),
       ...(valuesDueAt !== undefined ? { valuesDueAt } : {}),
+      ...(keyphrasesDueAt !== undefined ? { keyphrasesDueAt } : {}),
    };
    const failed = "failed" in values ? values.failed : [];
    if (failed.length === 0) return { status: "ready", index, ...synced };
    const valueFailures = failuresBefore + 1;
    const retryAfterMs = valueRetryDelayMs(valueFailures);
    logger.warn(
-      "[get_context fcj] Some #(index) values could not be read; the index serves without them and reads them again after a cool-down",
+      "[get_context] Some #(index) values could not be read; the index serves without them and reads them again after a cool-down",
       {
          environmentName,
          packageName,
@@ -386,12 +391,12 @@ function readyState(
  * asked once a request.
  */
 function rebuildBehind(
-   args: Parameters<typeof kickFcjBuild>[0],
-   state: Extract<FcjState, { status: "ready" }>,
+   args: Parameters<typeof kickPerSourceBuild>[0],
+   state: Extract<PerSourceState, { status: "ready" }>,
 ): void {
    const { registry, environmentName, packageName, pkg } = args;
    const states = registry.engineStates;
-   const rebuilding: Extract<FcjState, { status: "ready" }> = {
+   const rebuilding: Extract<PerSourceState, { status: "ready" }> = {
       ...state,
       rebuilding: true,
    };
@@ -410,10 +415,10 @@ function rebuildBehind(
        */
       const keepWaitingFor = (kind: "embedding" | "llm") => {
          logger.info(
-            "[get_context fcj] A credential file holds no key for this rebuild; the earlier index keeps serving until the key is back",
+            "[get_context] A credential file holds no key for this rebuild; the earlier index keeps serving until the key is back",
             { environmentName, packageName, credential: kind },
          );
-         const restored: Extract<FcjState, { status: "ready" }> = {
+         const restored: Extract<PerSourceState, { status: "ready" }> = {
             ...state,
             lacked: {
                embedding:
@@ -480,7 +485,7 @@ function rebuildBehind(
          const retryAfterMs = valueRetryDelayMs(rebuildFailures);
          const message = error instanceof Error ? error.message : String(error);
          logger.warn(
-            "[get_context fcj] The search index could not be built again; the earlier index keeps serving and is built again after a cool-down",
+            "[get_context] The search index could not be built again; the earlier index keeps serving and is built again after a cool-down",
             { environmentName, packageName, retryAfterMs, error: message },
          );
          // The old index serves on, lacking what it lacked.
@@ -527,7 +532,7 @@ async function buildFor(
    lackedNow?: CredentialLack,
    /** The budget an earlier attempt of the same build already drew on. */
    spend: LlmSpend = {},
-): Promise<{ index: FcjIndex; lacked: CredentialLack }> {
+): Promise<{ index: PerSourceIndex; lacked: CredentialLack }> {
    const { registry, environmentStore, environmentName, packageName, pkg } =
       args;
    const pkgIndex = await getPackageIndex(
@@ -538,7 +543,7 @@ async function buildFor(
    );
    const db = args.catalog.getDuckDbConnection();
    const retrieval = pkg.getRetrievalSettings?.();
-   const settings = fcjSettingsOf(retrieval);
+   const settings = perSourceSettingsOf(retrieval);
    // A credential file with no key now: build without what it serves, and
    // build again when the key arrives (keyArrived).
    const lacked = lackedNow ?? credentialLack(registry);
@@ -562,12 +567,12 @@ async function buildFor(
       llmKeyLost = true;
    };
    // With no LLM key now the chat is still handed to the steps, with a
-   // budget of no calls: they reuse what is stored (questions, doc parts)
+   // budget of no calls: they reuse what is stored (keyphrases, summaries)
    // and ask for nothing, rather than dropping what the index had.
-   const baseChat = llmSettings ? fcjChat(registry) : null;
+   const baseChat = llmSettings ? perSourceChat(registry) : null;
    const chat = baseChat ? noticingNoKey(baseChat, noticeNoKey) : null;
    // One retrieval.llm.maxCallsPerSync for the whole build, every attempt
-   // of it: summaries, doc parts and questions all draw on it.
+   // of it: summaries and keyphrases both draw on it.
    const budget = lacked.llm
       ? new SyncRequestBudget(0)
       : (spend.budget ??= new SyncRequestBudget(
@@ -602,7 +607,7 @@ async function buildFor(
          });
       } catch (error) {
          logger.warn(
-            "[get_context fcj] Source summaries could not be written; building with what is stored",
+            "[get_context] Source summaries could not be written; building with what is stored",
             {
                environmentName,
                packageName,
@@ -623,7 +628,7 @@ async function buildFor(
          ),
       );
    }
-   const index = await buildFcjIndex({
+   const index = await buildPerSourceIndex({
       pkgIndex,
       db,
       provider,
@@ -636,17 +641,6 @@ async function buildFor(
                  chat,
                  concurrency: Math.max(1, llmSettings.concurrency),
                  maxCallsPerSync: llmSettings.maxCallsPerSync,
-                 ...(retrieval?.prompts.docParts
-                    ? {
-                         docPartsInstructions: retrieval.prompts.docParts.text,
-                      }
-                    : {}),
-                 ...(retrieval?.prompts.questions
-                    ? {
-                         questionsInstructions:
-                            retrieval.prompts.questions.text,
-                      }
-                    : {}),
               },
            }
          : {}),
@@ -765,7 +759,7 @@ export function credentialLack(registry: RetrievalRegistry): CredentialLack {
  */
 export function keyArrived(
    registry: RetrievalRegistry,
-   state: Extract<FcjState, { status: "ready" }>,
+   state: Extract<PerSourceState, { status: "ready" }>,
 ): boolean {
    return arrivedSince(state.lacked, () => credentialLack(registry));
 }
@@ -796,7 +790,7 @@ function arrivedSince(
  */
 function rebuildDue(
    registry: RetrievalRegistry,
-   state: Extract<FcjState, { status: "ready" }>,
+   state: Extract<PerSourceState, { status: "ready" }>,
 ): boolean {
    if (state.rebuilding) return false;
    let now: CredentialLack | undefined;
@@ -807,6 +801,11 @@ function rebuildDue(
       // failed rebuild's cool-down still ahead waits first.
       (state.valuesDueAt !== undefined &&
          Date.now() >= state.valuesDueAt &&
+         (state.rebuildAt === undefined || Date.now() >= state.rebuildAt)) ||
+      // Keyphrases the last build could not write (its call budget ran out,
+      // or the provider failed) are tried again.
+      (state.keyphrasesDueAt !== undefined &&
+         Date.now() >= state.keyphrasesDueAt &&
          (state.rebuildAt === undefined || Date.now() >= state.rebuildAt));
    const arrived =
       arrivedSince(state.lacked, current) &&
@@ -822,7 +821,7 @@ function rebuildDue(
  * vectors step has got (zero before it starts); once ready, what the index
  * serves. Zero with no build, or after a failed one.
  */
-export function fcjVectorProgressOf(
+export function perSourceVectorProgressOf(
    registry: RetrievalRegistry,
    pkg: Package,
 ): VectorProgress {
@@ -842,14 +841,14 @@ export function fcjVectorProgressOf(
    return {
       totalRows: index.report.vectors.rows,
       embeddedRows,
-      // Every node is searched and wants a row.
-      totalEntities: index.catalog.nodes.size,
+      // Every field wants a row, its keyphrase; a source has none.
+      totalEntities: index.keyphrases.size,
       embeddedEntities: index.vectors.size,
    };
 }
 
 /** When the package's vectors were last written, as ISO 8601; undefined before any were. */
-export function fcjLastSyncedAtOf(
+export function perSourceLastSyncedAtOf(
    registry: RetrievalRegistry,
    pkg: Package,
 ): string | undefined {
@@ -861,29 +860,29 @@ export function fcjLastSyncedAtOf(
    return at === undefined ? undefined : new Date(at).toISOString();
 }
 
-/** The state as the REST Package resource reports it, under `embeddingIndex.fcj`. */
-export function fcjStatusOf(
+/** The state as the REST Package resource reports it, under `embeddingIndex.perSource`. */
+export function perSourceStatusOf(
    registry: RetrievalRegistry,
    pkg: Package,
 ): Record<string, unknown> {
    const state = registry.engineStates.get(pkg);
-   if (!state) return { engine: "fcj", status: "indexing" };
+   if (!state) return { engine: "per-source", status: "indexing" };
    if (state.status === "building") {
       return {
-         engine: "fcj",
+         engine: "per-source",
          status: "indexing",
          startedAt: new Date(state.startedAt).toISOString(),
       };
    }
    if (state.status === "error") {
       return {
-         engine: "fcj",
+         engine: "per-source",
          status: "error",
          lastError: { message: state.message },
       };
    }
    return {
-      engine: "fcj",
+      engine: "per-source",
       status: "ready",
       build: state.index.report,
       ...(state.rebuildAt !== undefined

@@ -5,7 +5,7 @@ import { describe, expect, it } from "bun:test";
 import { QuerySlots } from "../query_concurrency";
 import type { PackageLookup } from "../service/environment_ports";
 import type { Package } from "../service/package";
-import { fcjStateOf } from "./index/engine_state";
+import { perSourceStateOf } from "./index/engine_state";
 import type { ChatModel } from "./llm/types";
 import { RetrievalRegistry } from "./registry";
 import { NO_CATALOG, RetrievalService } from "./service";
@@ -58,7 +58,7 @@ describe("RetrievalRegistry", () => {
          status: "building",
          startedAt: 1,
       });
-      expect(fcjStateOf(registry, loaded)?.status).toBe("building");
-      expect(fcjStateOf(registry, reloaded)).toBeUndefined();
+      expect(perSourceStateOf(registry, loaded)?.status).toBe("building");
+      expect(perSourceStateOf(registry, reloaded)).toBeUndefined();
    });
 });

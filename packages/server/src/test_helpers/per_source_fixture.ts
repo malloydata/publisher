@@ -38,7 +38,7 @@ import {
 } from "../retrieval/model/catalog";
 import { compileModelFiles, storeServing } from "./get_context_join_fixture";
 
-export const FCJ_FILES: Record<string, string> = {
+export const PER_SOURCE_FILES: Record<string, string> = {
    "shop.malloy": `
 #(doc) One row per order placed in the web shop.
 source: orders is duckdb.sql("select 1 as id, 10.0 as amount, 'fulfilled' as status, date '2024-01-01' as start_date, 'a@b.c' as customer_email") extend {
@@ -116,7 +116,7 @@ source: legs is duckdb.sql("select 1 as id, 1 as flight_id") extend {
  * `payments`: `eur_payments` documents itself, `plain_payments` does not (the
  * compiler then hands it its parent's notes as its own).
  */
-export const FCJ_PAYMENTS_FILES: Record<string, string> = {
+export const PER_SOURCE_PAYMENTS_FILES: Record<string, string> = {
    "payments.malloy": `
 #(doc) One row per merchant, 30 in all, carrying the account characteristics.
 source: merchants is duckdb.sql("select 'm1' as merchant, 'R' as account_type") extend {
@@ -166,7 +166,7 @@ source: plain_payments is payments extend {
  *   `manager` (a source cannot join itself, and named sources cannot form a
  *   cycle, because a join names a source defined before it).
  */
-export const FCJ_DEEP_FILES: Record<string, string> = {
+export const PER_SOURCE_DEEP_FILES: Record<string, string> = {
    "deep.malloy": `
 #(doc) One row per sales region.
 source: regions is duckdb.sql("select 1 as id, 'West' as name") extend {
@@ -217,7 +217,7 @@ source: staff is staff_base extend {
  * the field the question wants on the main one (`sales_lines`, which reaches
  * `stores` through the join `store`). No join links the two.
  */
-export const FCJ_PEERS_FILES: Record<string, string> = {
+export const PER_SOURCE_PEERS_FILES: Record<string, string> = {
    "retail.malloy": `
 #(doc) One row per store.
 source: stores is duckdb.sql("select 1 as id, 'Denver' as city_name") extend {
@@ -244,7 +244,7 @@ source: promotion_summary is duckdb.sql("select 1 as id, 3.0 as lift") extend {
 export async function openTempDb(
    create: (db: DuckDBConnection) => Promise<void>,
 ): Promise<{ db: DuckDBConnection; close: () => Promise<void> }> {
-   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "fcj-spec-"));
+   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "perSource-spec-"));
    const db = new DuckDBConnection(path.join(dir, "test.db"));
    await db.initialize();
    await create(db);
@@ -257,10 +257,10 @@ export async function openTempDb(
    };
 }
 
-export const FCJ_ENVIRONMENT = "env";
-export const FCJ_PACKAGE = "fixture";
+export const PER_SOURCE_ENVIRONMENT = "env";
+export const PER_SOURCE_PACKAGE = "fixture";
 
-export interface FcjFixture {
+export interface PerSourceFixture {
    /** The Package stand-in, with the `retrieval` settings the caller gave (the defaults by default). */
    pkg: unknown;
    pkgIndex: PackageIndex;
@@ -273,7 +273,7 @@ export interface FcjFixture {
  * the imported ones too (that is why one source can be a card per file), so
  * the fixture adds them the same way.
  */
-export const FCJ_IMPORTS: Record<
+export const PER_SOURCE_IMPORTS: Record<
    string,
    Array<{ from: string; source: string }>
 > = {
@@ -287,12 +287,12 @@ type ModelStandIn = {
 };
 
 /** Compile the fixture, build the entity index over it, and the catalog from that. */
-export async function compileFcjFixture(
-   files: Record<string, string> = FCJ_FILES,
+export async function compilePerSourceFixture(
+   files: Record<string, string> = PER_SOURCE_FILES,
    imports: Record<
       string,
       Array<{ from: string; source: string }>
-   > = FCJ_IMPORTS,
+   > = PER_SOURCE_IMPORTS,
    /** What the package's publisher.json `retrieval` block resolves to. */
    retrieval: PackageRetrievalSettings = DEFAULT_PACKAGE_RETRIEVAL,
    /**
@@ -301,7 +301,7 @@ export async function compileFcjFixture(
     * are not served (an unpublished source).
     */
    served?: readonly string[],
-): Promise<FcjFixture> {
+): Promise<PerSourceFixture> {
    const compiled = await compileModelFiles(files);
    const inner = compiled.pkg as {
       getPackagePath: () => string;
@@ -309,7 +309,7 @@ export async function compileFcjFixture(
       getModel: (path: string) => ModelStandIn | undefined;
    };
    const pkg = {
-      getPackageName: () => FCJ_PACKAGE,
+      getPackageName: () => PER_SOURCE_PACKAGE,
       getPackagePath: inner.getPackagePath,
       getRetrievalSettings: () => retrieval,
       defaultSkills: () => ({ skills: [], overrides: [] }),
@@ -339,8 +339,8 @@ export async function compileFcjFixture(
    const pkgIndex = await getPackageIndex(
       new WeakMap(),
       storeServing(pkg),
-      FCJ_ENVIRONMENT,
-      FCJ_PACKAGE,
+      PER_SOURCE_ENVIRONMENT,
+      PER_SOURCE_PACKAGE,
    );
    const catalog = buildCatalog(await catalogInputOf(pkgIndex));
    return { pkg, pkgIndex, catalog };

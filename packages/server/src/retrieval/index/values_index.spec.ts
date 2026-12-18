@@ -10,15 +10,14 @@ import {
 } from "../../errors";
 import { createCatalogTables } from "../../storage/duckdb/schema";
 import {
-   compileFcjFixture,
+   compilePerSourceFixture,
    openTempDb,
-   type FcjFixture,
-} from "../../test_helpers/fcj_fixture";
+   type PerSourceFixture,
+} from "../../test_helpers/per_source_fixture";
 import { readDefinitionOf } from "../model/catalog";
 import { compileModelFiles } from "../../test_helpers/get_context_join_fixture";
 import embeddings from "../../test_helpers/value_embeddings_fixture.json";
 import { normalizeText } from "../search/value_match";
-import type { DocParts } from "./doc_parts";
 import { toUnit } from "./vectors";
 import {
    buildValueIndex,
@@ -47,7 +46,7 @@ const DATA: Record<string, Array<{ value: string; count: number }>> = {
    ],
 };
 
-let fixture: FcjFixture;
+let fixture: PerSourceFixture;
 const asked: IndexValueRequest[] = [];
 const fetcher: IndexValueFetcher = async (req) => {
    asked.push(req);
@@ -59,10 +58,9 @@ const fetcher: IndexValueFetcher = async (req) => {
 };
 
 beforeAll(async () => {
-   fixture = await compileFcjFixture();
+   fixture = await compilePerSourceFixture();
 });
 
-const noParts = new Map<string, DocParts>();
 /** The environment's connections, as the read key sees them. */
 let connections: unknown[] = [{ name: "duckdb", type: "duckdb" }];
 const read = (f = fetcher) => ({
@@ -79,7 +77,6 @@ describe("value index build", () => {
       asked.length = 0;
       const { index, report } = await buildValueIndex({
          catalog: fixture.catalog,
-         parts: noParts,
          cap: 50_000,
          read: read(),
       });
@@ -94,7 +91,6 @@ describe("value index build", () => {
          dimensionsRead: 2,
          dimensionsReused: 0,
          valuesFromData: 5,
-         valuesFromDocs: 0,
          cut: [],
          skipped: [],
          failed: [],
@@ -104,7 +100,6 @@ describe("value index build", () => {
    it("keeps the most frequent values up to the cap and says which dimension was cut", async () => {
       const { report, index } = await buildValueIndex({
          catalog: fixture.catalog,
-         parts: noParts,
          cap: 2,
          read: read(),
       });
@@ -117,25 +112,13 @@ describe("value index build", () => {
       ]);
    });
 
-   it("never reads a gated source, and seeds a dimension from its doc's value list", async () => {
+   it("never reads a gated source", async () => {
       asked.length = 0;
       const cities = fixture.catalog.sources.get("cities@travel.malloy")!;
       cities.gated = true;
       try {
-         const parts = new Map<string, DocParts>([
-            [
-               "dimension:cities@travel.malloy:state",
-               {
-                  what: "State code.",
-                  values: ["CO", "IL"],
-                  rules: [],
-                  examples: [],
-               },
-            ],
-         ]);
-         const { report, index } = await buildValueIndex({
+         const { report } = await buildValueIndex({
             catalog: fixture.catalog,
-            parts,
             cap: 100,
             read: read(),
          });
@@ -147,10 +130,6 @@ describe("value index build", () => {
                   "its source has an access gate; values are read only through a query with the caller's givens",
             },
          ]);
-         expect(report.valuesFromDocs).toBe(2);
-         expect(
-            index.search("CO").map((m) => [m.dimension, m.value, m.how]),
-         ).toEqual([["dimension:cities@travel.malloy:state", "CO", "exact"]]);
       } finally {
          cities.gated = false;
       }
@@ -160,7 +139,6 @@ describe("value index build", () => {
       asked.length = 0;
       const { report } = await buildValueIndex({
          catalog: fixture.catalog,
-         parts: noParts,
          cap: 100,
          read: read(),
          readBudgetMs: 0,
@@ -181,7 +159,6 @@ describe("value index build", () => {
       };
       const { report } = await buildValueIndex({
          catalog: fixture.catalog,
-         parts: noParts,
          cap: 100,
          read: read(failing),
       });
@@ -200,7 +177,6 @@ describe("value index build", () => {
       };
       const { report, index } = await buildValueIndex({
          catalog: fixture.catalog,
-         parts: noParts,
          cap: 100,
          read: read(refusing),
       });
@@ -224,7 +200,6 @@ describe("value index build with a DuckDB instance being replaced", () => {
       };
       const transient = await buildValueIndex({
          catalog: fixture.catalog,
-         parts: noParts,
          cap: 100,
          read: read(refusing),
       });
@@ -236,7 +211,6 @@ describe("value index build with a DuckDB instance being replaced", () => {
 
       const invalidated = await buildValueIndex({
          catalog: fixture.catalog,
-         parts: noParts,
          cap: 100,
          read: read(async () => {
             throw new DuckDBInstanceUnrecoverableError();
@@ -262,7 +236,6 @@ describe("value index build with stored reads", () => {
    ) =>
       buildValueIndex({
          catalog: fixture.catalog,
-         parts: noParts,
          cap: 100,
          read: read(f),
          db,
@@ -359,7 +332,6 @@ describe("value index build with stored reads", () => {
       const buildBound = () =>
          buildValueIndex({
             catalog: fixture.catalog,
-            parts: noParts,
             cap: 100,
             read: bound(),
             db,
@@ -654,7 +626,6 @@ describe("value index build over a source whose gate splits its rows", () => {
       await withKey(async () => {
          const { report } = await buildValueIndex({
             catalog: fixture.catalog,
-            parts: noParts,
             cap: 100,
             read: read(keyed),
          });
@@ -674,7 +645,6 @@ describe("value index build over a source whose gate splits its rows", () => {
       await withKey(async () => {
          const { index, report } = await buildValueIndex({
             catalog: fixture.catalog,
-            parts: noParts,
             cap: 100,
             read: read(keyed),
             givens: { TENANT: ["acme", "globex"] },
@@ -713,7 +683,6 @@ describe("value index build over a source whose gate splits its rows", () => {
    it("names the config fix when a read needs a given nobody set", async () => {
       const { report } = await buildValueIndex({
          catalog: fixture.catalog,
-         parts: noParts,
          cap: 100,
          read: read(async (req) => {
             if (req.source === "cities")
@@ -746,7 +715,6 @@ describe("value matching", () => {
    beforeAll(async () => {
       ({ index } = await buildValueIndex({
          catalog: fixture.catalog,
-         parts: noParts,
          cap: 100,
          read: read(),
       }));
@@ -1002,7 +970,7 @@ export { obs }
    const COPY = "dimension:obs@m.malloy:species.species_name";
 
    it("reads it through the source that joins it, under that source's gate only", async () => {
-      const joined = await compileFcjFixture(FILES, {});
+      const joined = await compilePerSourceFixture(FILES, {});
       expect(joined.catalog.nodes.get(COPY)).toMatchObject({
          indexed: true,
          joinPath: "species",
@@ -1010,7 +978,6 @@ export { obs }
       const got: IndexValueRequest[] = [];
       const { index, report } = await buildValueIndex({
          catalog: joined.catalog,
-         parts: noParts,
          cap: 100,
          read: read(async (req) => {
             got.push(req);
@@ -1030,7 +997,7 @@ export { obs }
    });
 
    it("reads it the same way when the join is renamed", async () => {
-      const renamed = await compileFcjFixture(
+      const renamed = await compilePerSourceFixture(
          {
             "m.malloy": FILES["m.malloy"].replace(
                "join_one: species on sid = species.sid",
@@ -1042,7 +1009,6 @@ export { obs }
       const got: IndexValueRequest[] = [];
       const { index } = await buildValueIndex({
          catalog: renamed.catalog,
-         parts: noParts,
          cap: 100,
          read: read(async (req) => {
             got.push(req);
@@ -1061,7 +1027,7 @@ export { obs }
    });
 
    it("reads a join name that holds a dot as one segment", async () => {
-      const dotted = await compileFcjFixture(
+      const dotted = await compilePerSourceFixture(
          {
             "m.malloy": FILES["m.malloy"].replace(
                "join_one: species on sid = species.sid",
@@ -1073,7 +1039,6 @@ export { obs }
       const got: IndexValueRequest[] = [];
       await buildValueIndex({
          catalog: dotted.catalog,
-         parts: noParts,
          cap: 100,
          read: read(async (req) => {
             got.push(req);
@@ -1085,11 +1050,10 @@ export { obs }
 
    /** Build the index over `files` and say what it read and skipped. */
    const buildOver = async (files: Record<string, string>) => {
-      const fixture = await compileFcjFixture(files, {});
+      const fixture = await compilePerSourceFixture(files, {});
       const got: IndexValueRequest[] = [];
       const { index, report } = await buildValueIndex({
          catalog: fixture.catalog,
-         parts: noParts,
          cap: 100,
          read: read(async (req) => {
             got.push(req);
@@ -1190,11 +1154,10 @@ source: obs is`,
    });
 
    it("keeps the joining source's own gate rule", async () => {
-      const joined = await compileFcjFixture(FILES, {});
+      const joined = await compilePerSourceFixture(FILES, {});
       joined.catalog.sources.get("obs@m.malloy")!.gated = true;
       const { report } = await buildValueIndex({
          catalog: joined.catalog,
-         parts: noParts,
          cap: 100,
          read: read(),
       });

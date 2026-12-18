@@ -116,10 +116,10 @@
               ]
             },
             {
-              "name": "store_order_total",
+              "name": "order_shipping_total",
               "entity_type": "measure",
-              "entity_id": "measure:orders:store_order_total",
-              "description": "Order total of store orders only.",
+              "entity_id": "measure:orders:order_shipping_total",
+              "description": "Shipping charged on orders.",
               "data_type": "number",
               "matched_targets": [
                 {
@@ -128,10 +128,10 @@
               ]
             },
             {
-              "name": "web_order_total",
+              "name": "order_total",
               "entity_type": "measure",
-              "entity_id": "measure:orders:web_order_total",
-              "description": "Order total of web orders only.",
+              "entity_id": "measure:orders:order_total",
+              "description": "Sum of order totals, in US dollars.",
               "data_type": "number",
               "matched_targets": [
                 {
@@ -176,7 +176,7 @@
       "retrieval": "semantic",
       "retrieval_model": "replay-bag-of-words@64",
       "judge_model": "openai-compatible/replay-rules",
-      "engine": "fcj",
+      "engine": "per-source",
       "clusters": [
         {
           "query_from": {
@@ -200,8 +200,8 @@
               "measure:orders:min_order_total",
               "measure:orders:net_order_total",
               "measure:orders:order_discount_total",
-              "measure:orders:store_order_total",
-              "measure:orders:web_order_total"
+              "measure:orders:order_shipping_total",
+              "measure:orders:order_total"
             ]
           }
         },
@@ -256,112 +256,126 @@
       "freight cost",
       "order total"
     ],
-    "judge_calls": 6,
+    "judge_calls": 7,
     "judge": [
-      {
-        "call": "pick",
-        "system_sha256": "bb7b6bf926274323b49fd1b42f96c9604b929b7536d07920a309db862cf5efa8",
-        "prompt_sha256": "00dca01dfe39e2a4947b010a63ff9a83e2a6e82c6174cb4d566dc5715af46f17",
-        "reply": {
-          "picks": [
-            {
-              "target": 1,
-              "candidates": [
-                6,
-                1,
-                8,
-                2,
-                4,
-                9,
-                11,
-                12,
-                10,
-                3,
-                5,
-                7
-              ]
-            },
-            {
-              "target": 2,
-              "candidates": []
-            }
-          ]
-        }
-      },
-      {
-        "call": "pick",
-        "system_sha256": "bb7b6bf926274323b49fd1b42f96c9604b929b7536d07920a309db862cf5efa8",
-        "prompt_sha256": "230c74acef57a2fb895ea6cce3881b13dfca78fa11701d50b4acd15e2a573064",
-        "reply": {
-          "picks": [
-            {
-              "target": 1,
-              "candidates": [
-                5,
-                1,
-                8,
-                2,
-                3,
-                9,
-                4,
-                6,
-                7
-              ]
-            },
-            {
-              "target": 2,
-              "candidates": []
-            }
-          ]
-        }
-      },
-      {
-        "call": "pick",
-        "system_sha256": "bb7b6bf926274323b49fd1b42f96c9604b929b7536d07920a309db862cf5efa8",
-        "prompt_sha256": "4529ac09bd13f6b518904ef6ce1dc1e2774ff7fcf707f5b0d3668e368111bc64",
-        "reply": {
-          "stand_in_threw": "replay stand-in: the pick call for freight fails, as the case asks"
-        }
-      },
-      {
-        "call": "pick",
-        "system_sha256": "bb7b6bf926274323b49fd1b42f96c9604b929b7536d07920a309db862cf5efa8",
-        "prompt_sha256": "4529ac09bd13f6b518904ef6ce1dc1e2774ff7fcf707f5b0d3668e368111bc64",
-        "reply": {
-          "stand_in_threw": "replay stand-in: the pick call for freight fails, as the case asks"
-        }
-      },
       {
         "call": "order",
         "system_sha256": "9f40894afb1ad7f2fe5efb8eaa1854a21d6f03ac890ad3069e37e040ac666185",
-        "prompt_sha256": "b1e8a0e364afde18872d5752d864148eb2ba2916b70bb467b14c806313f0549a",
+        "prompt_sha256": "2eb035e4fa49f31c2e6ef07bedabf034bde06f5dc013b51a130559b0b2316bff",
         "reply": {
           "sources": [
             1,
             3,
             4,
-            2
+            2,
+            5
           ]
         }
       },
       {
         "call": "pick",
         "system_sha256": "bb7b6bf926274323b49fd1b42f96c9604b929b7536d07920a309db862cf5efa8",
-        "prompt_sha256": "fc3f32e40a2aa8622a10a6d124a5d7956ee1f6c601ec3b56003d5a1638e02215",
+        "prompt_sha256": "4529ac09bd13f6b518904ef6ce1dc1e2774ff7fcf707f5b0d3668e368111bc64",
+        "reply": {
+          "stand_in_threw": "replay stand-in: the pick call for freight fails, as the case asks"
+        }
+      },
+      {
+        "call": "pick",
+        "system_sha256": "bb7b6bf926274323b49fd1b42f96c9604b929b7536d07920a309db862cf5efa8",
+        "prompt_sha256": "4529ac09bd13f6b518904ef6ce1dc1e2774ff7fcf707f5b0d3668e368111bc64",
+        "reply": {
+          "stand_in_threw": "replay stand-in: the pick call for freight fails, as the case asks"
+        }
+      },
+      {
+        "call": "pick",
+        "system_sha256": "bb7b6bf926274323b49fd1b42f96c9604b929b7536d07920a309db862cf5efa8",
+        "prompt_sha256": "6e36945ff76fee8eae8294896716bdce2facf8e088b1580bc971a970b626533e",
         "reply": {
           "picks": [
             {
               "target": 1,
               "candidates": [
-                5,
                 1,
                 8,
-                3,
-                6,
-                9,
                 2,
                 4,
-                7
+                3,
+                10,
+                11,
+                7,
+                6,
+                9,
+                5
+              ]
+            },
+            {
+              "target": 2,
+              "candidates": []
+            }
+          ]
+        }
+      },
+      {
+        "call": "pick",
+        "system_sha256": "bb7b6bf926274323b49fd1b42f96c9604b929b7536d07920a309db862cf5efa8",
+        "prompt_sha256": "9997dd17b5ae980c919d7f58d402df4658571425e9d54bf4f1f905cf9b0082c4",
+        "reply": {
+          "picks": [
+            {
+              "target": 1,
+              "candidates": []
+            }
+          ]
+        }
+      },
+      {
+        "call": "pick",
+        "system_sha256": "bb7b6bf926274323b49fd1b42f96c9604b929b7536d07920a309db862cf5efa8",
+        "prompt_sha256": "ce38ffc8305dcd31aec97987bb1dcc55901a7e12eaddcb05943a1849fecef7ff",
+        "reply": {
+          "picks": [
+            {
+              "target": 1,
+              "candidates": [
+                1,
+                7,
+                2,
+                4,
+                3,
+                10,
+                5,
+                8,
+                9,
+                6
+              ]
+            },
+            {
+              "target": 2,
+              "candidates": []
+            }
+          ]
+        }
+      },
+      {
+        "call": "pick",
+        "system_sha256": "bb7b6bf926274323b49fd1b42f96c9604b929b7536d07920a309db862cf5efa8",
+        "prompt_sha256": "da255d02289478efddfe6f85617fffcac7c3cc0f267a3e7afadb7b35465b3b70",
+        "reply": {
+          "picks": [
+            {
+              "target": 1,
+              "candidates": [
+                1,
+                7,
+                2,
+                5,
+                4,
+                3,
+                8,
+                9,
+                6
               ]
             },
             {

@@ -56,7 +56,7 @@ import {
 } from "../model/types";
 import type { CatalogNode, CatalogSource } from "../model/catalog";
 import type { Target } from "./find";
-import type { FcjIndex } from "../index/index_build";
+import type { PerSourceIndex } from "../index/index_build";
 import { PERIOD_TARGET, type Grouped } from "./group";
 import type { RankedSource } from "./rerank";
 import { keptValues } from "./judge";
@@ -234,7 +234,7 @@ function joinedRow(
 }
 
 export interface FormatArgs {
-   index: FcjIndex;
+   index: PerSourceIndex;
    request: ResolvedRequest;
    pkgIndex: PackageIndex;
    targets: readonly Target[];
@@ -532,7 +532,7 @@ export async function format(args: FormatArgs): Promise<Formatted> {
  * one of them that box 6 serves is a result of the target, in served order.
  */
 export function sourceTargetHits(
-   index: FcjIndex,
+   index: PerSourceIndex,
    grouped: Grouped,
    targets: readonly Target[],
 ): Map<number, Set<string>> {

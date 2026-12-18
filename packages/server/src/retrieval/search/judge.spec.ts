@@ -3,9 +3,9 @@
 
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import {
-   buildFcjIndexFixture,
-   type FcjIndexFixture,
-} from "../../test_helpers/fcj_index_fixture";
+   buildPerSourceIndexFixture,
+   type PerSourceIndexFixture,
+} from "../../test_helpers/per_source_index_fixture";
 import { embedText } from "../../test_helpers/get_context_llm_harness";
 import { toUnit } from "../index/vectors";
 import {
@@ -25,13 +25,14 @@ import {
    renderOrderPrompt,
    renderPickPrompt,
    validateOrder,
+   optionNumbersByName,
    validateVerdict,
    valueLabels,
 } from "./judge";
 
-let f: FcjIndexFixture;
+let f: PerSourceIndexFixture;
 beforeAll(async () => {
-   f = await buildFcjIndexFixture();
+   f = await buildPerSourceIndexFixture();
 });
 afterAll(async () => f.close());
 
@@ -151,6 +152,62 @@ describe("the pick prompt", () => {
       ).toThrow("candidate 999 was not offered");
       expect(() => check({ picks: [{ target: 2, candidates: [] }] })).toThrow(
          "is not a target number (1 to 1)",
+      );
+   });
+
+   it("reads a candidate given by its field name as that option, so one shown under another target is dropped, not refused", () => {
+      // The storefront case: "margin rate" offered only product_count, and
+      // the model answered it with fields shown under "brand", by name.
+      const options = [
+         { number: 1, key: "measure:products:product_count", targets: [0] },
+         { number: 2, key: "dimension:products:brand", targets: [1] },
+         { number: 3, key: "dimension:products:retail_price", targets: [1] },
+         { number: 4, key: "dimension:products:cost", targets: [1] },
+      ];
+      const names = new Map([
+         ["product_count", 1],
+         ["brand", 2],
+         ["retail_price", 3],
+         ["cost", 4],
+      ]);
+      const targets = [
+         t(0, "measure", "margin rate"),
+         t(1, "dimension", "brand"),
+      ];
+      const check = validateVerdict(targets, options, new Map(), names);
+      expect(
+         check({
+            picks: [
+               { target: 1, candidates: ["retail_price", "cost", "brand"] },
+               { target: 2, candidates: [" brand "] },
+            ],
+         }),
+      ).toEqual({
+         picks: [
+            { target: 0, keys: [] },
+            { target: 1, keys: ["dimension:products:brand"] },
+         ],
+      });
+      // A name the prompt never showed is still refused, and re-asked.
+      expect(() =>
+         check({ picks: [{ target: 1, candidates: ["margin"] }] }),
+      ).toThrow('candidate "margin" was not offered');
+   });
+
+   it("leaves out a field name two options share, so it is never read as either", () => {
+      const targets = [t(0, "dimension", "airport code")];
+      const g = groups(targets)[0];
+      const options = judgeOptions(g, targets);
+      const names = optionNumbersByName(f.index, options);
+      expect(names.size).toBe(options.length);
+      for (const o of options) expect([...names.values()]).toContain(o.number);
+      const twin = {
+         ...options[0],
+         number: options.length + 1,
+         key: options[0].key,
+      };
+      expect(optionNumbersByName(f.index, [...options, twin]).size).toBe(
+         options.length - 1,
       );
    });
 

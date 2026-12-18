@@ -236,30 +236,9 @@ DOC_NOTE = re.compile(r"^#\(doc\)(?=\s|$)")
 INDEX_NOTE = re.compile(r"^#\(index\)(?=\s|$)")
 
 
-# The words that make the server file a sentence of a doc as a RULE (retrieval/index/doc_parts.ts, RULE),
-# and how it splits a doc into sentences (sentencesOf). A copy: the server does not say what text it
-# indexed for a field, so this is how a reader outside it can tell which sentences its word list leaves
-# out. It holds only for a server with no chat model configured: with one, the model splits the doc.
-# A doc of one sentence is never split, and a doc whose every sentence is a rule keeps its first.
-RULE_WORDS = re.compile(r"\b(must|always|never|only|do not|don't|exclude[sd]?|excluding|should|avoid|unless|"
-                        r"instead of|required|not include[sd]?|careful|beware|caution|warning|note that|"
-                        r"filter (on|by|to|for))\b", re.I)
-EXAMPLE_WORDS = re.compile(r"\brun:|->\s*\{|\bgroup_by:|\baggregate:|\bwhere:")
-SENTENCE_BREAK = re.compile(r"(?<=[.!?])\s+(?=[A-Z0-9\"'(`])")
-
-
-def rule_sentences(doc: str) -> list[tuple[str, str]]:
-    """The sentences of a doc the server's word list files as rules, each with the word that did it:
-    [(sentence, word)]. Such a sentence is kept for the picking model and is not embedded or
-    keyword-indexed. [] for a doc of one sentence, which is never split."""
-    sentences = [s.strip() for s in SENTENCE_BREAK.split(re.sub(r"\s+", " ", doc or "").strip()) if s.strip()]
-    if len(sentences) <= 1:
-        return []
-    rules = [(s, RULE_WORDS.search(s).group(1).lower()) for s in sentences
-             if not EXAMPLE_WORDS.search(s) and RULE_WORDS.search(s)]
-    kept = [s for s in sentences if not EXAMPLE_WORDS.search(s) and not RULE_WORDS.search(s)]
-    # Every sentence taken: the first is kept as what the field is.
-    return rules[1:] if not kept and rules and rules[0][0] == sentences[0] else rules
+# The record keeps `rule_sentences` and `rule_words` for runs on an older Publisher, which left a doc's
+# rule sentences out of its index. This Publisher's keyword index holds a field's whole doc, so no
+# sentence is left out and both are always empty here.
 
 
 def doc_of(field: dict[str, Any]) -> str:
@@ -320,12 +299,10 @@ def field_rows(source: str, fields: list[Any], model_path: str, prefix: str = ""
             continue
         n = notes(f)
         doc = doc_of(f)
-        rules = rule_sentences(doc)
         out.append({"model_path": model_path, "source": source, "name": f"{prefix}{f['name']}",
                     "kind": f["kind"], "described": any(DOC_NOTE.match(x) for x in n),
                     "indexed": f["kind"] == "dimension" and any(INDEX_NOTE.match(x) for x in n),
-                    "doc": doc, "rule_sentences": " | ".join(s for s, _ in rules),
-                    "rule_words": ", ".join(dict.fromkeys(w for _, w in rules)),
+                    "doc": doc, "rule_sentences": "", "rule_words": "",
                     "joined_source": ((joins or {}).get((model_path, source, prefix.split(".", 1)[0]), "")
                                       if prefix else ""),
                     "joins_read": joins is not None})

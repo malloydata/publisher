@@ -13,7 +13,7 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import request from "supertest";
-import { FCJ_MAX_CHARS } from "../constants";
+import { TOOL_RESULT_MAX_CHARS } from "../constants";
 import { PackageNotFoundError } from "../errors";
 import { logger } from "../logger";
 import { createMcpApp } from "../routes/mcp";
@@ -276,7 +276,7 @@ describe("package skills over the Publisher MCP endpoint", () => {
          .find((line) => line.startsWith("data: "))!
          .slice(6);
       expect(data).toContain(largeText);
-      expect(data.length).toBeLessThanOrEqual(FCJ_MAX_CHARS);
+      expect(data.length).toBeLessThanOrEqual(TOOL_RESULT_MAX_CHARS);
 
       const current = await modern(
          packageUrl,
@@ -287,7 +287,7 @@ describe("package skills over the Publisher MCP endpoint", () => {
       expect(current.body.result.isError).not.toBe(true);
       const payload = JSON.parse(current.body.result.content[0].resource.text);
       expect(payload.message).toContain("characters");
-      expect(current.text.length).toBeLessThanOrEqual(FCJ_MAX_CHARS);
+      expect(current.text.length).toBeLessThanOrEqual(TOOL_RESULT_MAX_CHARS);
    });
 
    it("serves tools, prompts, the report panel and get_skill to the v1 HTTP client", async () => {

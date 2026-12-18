@@ -216,7 +216,8 @@ def trace_of(payload: Any, in_response: Iterable[str]) -> dict[str, Any] | None:
     the model or as a top hit, and no cut of the last step took it), "picked_by_model" (for this target; None
     with no model), "cut_by" (CUT_WORDS, "" when served)}."""
     full = payload.get("retrieval_trace_full") if isinstance(payload, dict) else None
-    f = full.get("fcj") if isinstance(full, dict) else None
+    # "perSource" since the engine was renamed; "fcj" in a trace an older server wrote.
+    f = (full.get("perSource") or full.get("fcj")) if isinstance(full, dict) else None
     if not isinstance(f, dict) or not isinstance(f.get("search"), list):
         return None
     kept = [k.get("source") for k in (f.get("group") or {}).get("kept") or []]

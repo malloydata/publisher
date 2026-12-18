@@ -42,7 +42,7 @@
  * none.
  */
 
-import type { FcjIndex } from "../index/index_build";
+import type { PerSourceIndex } from "../index/index_build";
 import type { CatalogNode } from "../model/catalog";
 import { reachOf, type ReachEntry } from "../model/reach";
 import { joinedKey } from "./fields";
@@ -196,7 +196,7 @@ export const JOIN_PATHS_PER_FIELD = 3;
  * view, or a field that is itself a joined copy.
  */
 function joinedOffers(
-   index: FcjIndex,
+   index: PerSourceIndex,
    from: string,
    /** `from`'s {@link reachOf} at {@link JOIN_REACH_DEPTH}. */
    reach: ReadonlyMap<string, ReachEntry>,
@@ -226,7 +226,7 @@ function joinedOffers(
 
 /** Box 4: group `hits` by source and keep the most likely sources. */
 export function groupBySource(args: {
-   index: FcjIndex;
+   index: PerSourceIndex;
    hits: readonly Hits[];
    /** Box 1's scope, for the fields a kept source offers through its joins. */
    allow: (node: CatalogNode) => boolean;

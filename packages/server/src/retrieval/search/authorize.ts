@@ -17,8 +17,8 @@
 
 import { sourceContextKey } from "../model/package_entities";
 import type { CatalogNode } from "../model/catalog";
-import type { FcjIndex } from "../index/index_build";
-import type { FcjState } from "../index/fcj_state";
+import type { PerSourceIndex } from "../index/index_build";
+import type { PerSourceState } from "../index/per_source_state";
 import { callerKeyOf, lockedSourcesFor } from "../index/values_index";
 import {
    searchAnswer,
@@ -29,8 +29,8 @@ import {
    type SearchResult,
 } from "../model/types";
 import {
-   fcjSettingsOf,
-   type FcjSettings,
+   perSourceSettingsOf,
+   type PerSourceSettings,
 } from "../../service/package_retrieval_settings";
 import { skillsFor } from "./response";
 import { KINDS_BY_TARGET, type Target } from "./find";
@@ -42,7 +42,7 @@ import {
 /** Box 1's answer when the Call may be searched. */
 export interface Authorized {
    /** The package's model: its search index, read once here. */
-   index: FcjIndex;
+   index: PerSourceIndex;
    /** The Call's targets, in the caller's order. */
    targets: Target[];
    /** The scope: whether a node may be searched and returned. */
@@ -52,7 +52,7 @@ export interface Authorized {
    /** A value target was searched without its gated sources' values. */
    warnings: string[];
    /** The package's search settings in force. */
-   settings: FcjSettings;
+   settings: PerSourceSettings;
    /** The package's own pick instructions (`retrieval.prompts.judge`). */
    instructions?: string;
 }
@@ -133,7 +133,7 @@ export function inScope(
  * and the scope holds gated sources: their values were not searched.
  */
 export function gatedValueWarning(
-   index: FcjIndex,
+   index: PerSourceIndex,
    request: ResolvedRequest,
    targets: readonly Target[],
    allow: (node: CatalogNode) => boolean,
@@ -152,7 +152,7 @@ export async function authorize(args: {
    request: ResolvedRequest;
    pkgIndex: PackageIndex;
    /** The package's index build: its model, once ready. */
-   state: FcjState | undefined;
+   state: PerSourceState | undefined;
    /** The request's leading warnings, for a refusal. */
    warnings: readonly string[];
    /** How far the build has embedded, read only for an index still building. */
@@ -191,7 +191,7 @@ export async function authorize(args: {
       allow,
       callerKey,
       warnings: [...declared.warnings, ...(gated ? [gated] : [])],
-      settings: fcjSettingsOf(retrieval),
+      settings: perSourceSettingsOf(retrieval),
       ...(instructions ? { instructions } : {}),
    };
 }
@@ -199,14 +199,14 @@ export async function authorize(args: {
 /** The answer while the index is not ready: an error after a failed build, otherwise "indexing". */
 function unreadyAnswer(
    pkgIndex: PackageIndex,
-   state: FcjState | undefined,
+   state: PerSourceState | undefined,
    warnings: readonly string[],
    progress?: () => { embedded: number; total: number },
 ): SearchResult {
    if (state?.status === "error") {
       return searchFailure(
          {
-            message: `The fcj search index for this package could not be built: ${state.message}`,
+            message: `The per-source search index for this package could not be built: ${state.message}`,
             suggestions: [
                "Ask again in a minute; the build is retried by the next question after a short cool-down.",
                "The operator should read the server log.",

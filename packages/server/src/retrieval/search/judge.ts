@@ -35,7 +35,7 @@ import {
 } from "../llm/prompts/judge";
 import { humanizeName } from "../index/embedding_index";
 import type { ValueMatch } from "../index/values_index";
-import type { FcjIndex } from "../index/index_build";
+import type { PerSourceIndex } from "../index/index_build";
 import type { Target } from "./find";
 import type { SourceGroup } from "./group";
 import { fieldOf } from "./fields";
@@ -192,14 +192,14 @@ export function keptValues<T extends { value: string }>(
 }
 
 /** A source's one-line description: its name and stored summary, or its doc. */
-function sourceLine(index: FcjIndex, key: string): string {
+function sourceLine(index: PerSourceIndex, key: string): string {
    const source = index.catalog.sources.get(key);
    const summary = oneLine(index.summaries.get(key) ?? source?.node.doc ?? "");
    return `${source?.name ?? key}${summary ? ` - ${cut(summary, 300)}` : ""}`;
 }
 
 function optionLine(
-   index: FcjIndex,
+   index: PerSourceIndex,
    option: JudgeOption,
    valueNote: string | undefined,
 ): string {
@@ -215,6 +215,28 @@ function optionLine(
          : `: (no doc; name in words: ${humanizeName(field.name)})`,
       valueNote ? ` | ${valueNote}` : "",
    ].join("");
+}
+
+/**
+ * Each option's number by the field name its line shows (`[3] brand (...)`).
+ * A model sometimes answers with that name in place of the number; the
+ * check reads it as the option it names. A name two options share is left
+ * out, so it is never read as either.
+ */
+export function optionNumbersByName(
+   index: PerSourceIndex,
+   options: readonly JudgeOption[],
+): Map<string, number> {
+   const out = new Map<string, number>();
+   const shared = new Set<string>();
+   for (const o of options) {
+      const name = fieldOf(index.catalog, o.key)?.name;
+      if (!name) continue;
+      if (out.has(name)) shared.add(name);
+      else out.set(name, o.number);
+   }
+   for (const name of shared) out.delete(name);
+   return out;
 }
 
 /** The question as a prompt quotes it, or undefined when there is none. */
@@ -242,7 +264,7 @@ export function pickSystemPrompt(
 
 /** The pick call's user message for one kept source. Targets are numbered from 1 in the Call's order. */
 export function renderPickPrompt(
-   index: FcjIndex,
+   index: PerSourceIndex,
    group: SourceGroup,
    targets: readonly Target[],
    options: readonly JudgeOption[],
@@ -304,8 +326,19 @@ export function validateVerdict(
    options: readonly JudgeOption[],
    /** {@link valueLabels}: the value labels shown, empty when none were. */
    labels: ReadonlyMap<string, { key: string; value: string }> = new Map(),
+   /** {@link optionNumbersByName}: an option's number by the name it shows. */
+   names: ReadonlyMap<string, number> = new Map(),
 ) {
    const byNumber = new Map(options.map((o) => [o.number, o]));
+   // A candidate is an option's number, or the name its line shows.
+   const optionOf = (x: unknown) =>
+      byNumber.get(
+         typeof x === "number"
+            ? x
+            : typeof x === "string" && names.has(x.trim())
+              ? names.get(x.trim())!
+              : Number(x),
+      );
    return (value: unknown): JudgeVerdict => {
       if (typeof value !== "object" || value === null || Array.isArray(value)) {
          throw new Error('expected {"picks": [...]}');
@@ -331,7 +364,7 @@ export function validateVerdict(
          const target = targets[tn - 1].index;
          const keys: string[] = [];
          for (const x of Array.isArray(p.candidates) ? p.candidates : []) {
-            const o = byNumber.get(typeof x === "number" ? x : Number(x));
+            const o = optionOf(x);
             if (!o) {
                bad.push(`candidate ${JSON.stringify(x)} was not offered`);
                continue;
@@ -392,7 +425,7 @@ export function orderSystemPrompt(): string {
  * {@link ORDER_FIELDS_SHOWN} fields search found on it.
  */
 export function renderOrderPrompt(
-   index: FcjIndex,
+   index: PerSourceIndex,
    groups: readonly SourceGroup[],
    targets: readonly Target[],
    question?: string,

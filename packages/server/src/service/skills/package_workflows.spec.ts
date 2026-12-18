@@ -8,7 +8,7 @@ import os from "os";
 import { createHash } from "crypto";
 import path from "path";
 import {
-   FCJ_MAX_CHARS,
+   TOOL_RESULT_MAX_CHARS,
    GET_SKILL_ENVELOPE_RESERVE_CHARS,
 } from "../../constants";
 import { expectWarning } from "../../test_helpers/expect_warning";
@@ -1906,7 +1906,7 @@ describe("readPackageWorkflows", () => {
    });
 
    describe("a file get_skill cannot return whole", () => {
-      const tooLong = "x".repeat(FCJ_MAX_CHARS + 1);
+      const tooLong = "x".repeat(TOOL_RESULT_MAX_CHARS + 1);
       const warning = (file: string) =>
          `Package skill file '${CONVENTIONS}/${file}' may not come back whole from get_skill`;
 
@@ -1947,7 +1947,7 @@ describe("readPackageWorkflows", () => {
       it("is warned of one character past what the reply's envelope leaves, and not at it", () => {
          // Plain text escapes to itself, and the check counts the two quotes of each escaping.
          const room =
-            FCJ_MAX_CHARS -
+            TOOL_RESULT_MAX_CHARS -
             GET_SKILL_ENVELOPE_RESERVE_CHARS -
             "conventions".length -
             6;
@@ -1968,7 +1968,9 @@ describe("readPackageWorkflows", () => {
       });
 
       const room = (skill: string) =>
-         FCJ_MAX_CHARS - GET_SKILL_ENVELOPE_RESERVE_CHARS - skill.length;
+         TOOL_RESULT_MAX_CHARS -
+         GET_SKILL_ENVELOPE_RESERVE_CHARS -
+         skill.length;
       const defaultFindings = () =>
          texts(
             read(
@@ -3026,7 +3028,7 @@ describe("readPackageWorkflows", () => {
             () =>
                write(
                   `${CONVENTIONS}/references/long.md`,
-                  "x".repeat(FCJ_MAX_CHARS + 1),
+                  "x".repeat(TOOL_RESULT_MAX_CHARS + 1),
                ),
          ],
       ])("%s is %s of its set", (_label, code, needle, setup) => {

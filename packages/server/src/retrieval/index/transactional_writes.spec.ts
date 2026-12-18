@@ -21,9 +21,9 @@ import path from "path";
 import { DuckDBConnection } from "../../storage/duckdb/DuckDBConnection";
 import { initializeSchema } from "../../storage/duckdb/schema";
 import {
-   compileFcjFixture,
-   FCJ_PAYMENTS_FILES,
-} from "../../test_helpers/fcj_fixture";
+   compilePerSourceFixture,
+   PER_SOURCE_PAYMENTS_FILES,
+} from "../../test_helpers/per_source_fixture";
 import { failNthWrite } from "../../test_helpers/write_failure";
 import type { Catalog } from "../model/catalog";
 import { deleteEngineRows, ENGINE_TABLES, saveCatalog } from "./catalog_store";
@@ -32,8 +32,11 @@ import { deleteEnvironmentEmbeddings, deletePackageEmbeddings } from "./purge";
 let catalog: Catalog;
 let payments: Catalog;
 beforeAll(async () => {
-   ({ catalog } = await compileFcjFixture());
-   ({ catalog: payments } = await compileFcjFixture(FCJ_PAYMENTS_FILES, {}));
+   ({ catalog } = await compilePerSourceFixture());
+   ({ catalog: payments } = await compilePerSourceFixture(
+      PER_SOURCE_PAYMENTS_FILES,
+      {},
+   ));
 });
 
 let dir: string;

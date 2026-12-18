@@ -81,8 +81,8 @@
                "size": 45342
             },
             "scripts/check_findable.py": {
-               "digest": "sha256:10cf4807fedd6daf12f553c345cc19b3916a531f58c65c8d6f4f93583ed6f842",
-               "size": 46018
+               "digest": "sha256:6ea1b35a90bc315d9715dfa5442413ba3ac1e02a32d63e4455f0ea244b87bcad",
+               "size": 44343
             },
             "scripts/check_must_not_use.py": {
                "digest": "sha256:ebfdde72506c943f4f4062e04e74ecaccb28e917e1ed98894d6386947306614b",
@@ -526,8 +526,8 @@
                "size": 36028
             },
             "scripts/boxes/measure_rules.py": {
-               "digest": "sha256:f9753b6dbd20e77e72da44d6404052b6fccd03818820ba4339f20fc5a3e8b137",
-               "size": 48994
+               "digest": "sha256:561851015940ea907d04d762c12182e1b96d9307d126366f97b6e5d2bede7c3e",
+               "size": 49109
             },
             "scripts/boxes/measure_search.py": {
                "digest": "sha256:eb34761e73368130454c0234dbf68c3e8a37185581e49fbfcf1dc2579945e225",
@@ -774,8 +774,8 @@
                "size": 31369
             },
             "scripts/record.py": {
-               "digest": "sha256:46985819d9b0d968ffb321fa8abe7a67d09f5ce2fdb1a2c06419c39d24c1f0d0",
-               "size": 899918
+               "digest": "sha256:950c523c51777998fd9e7251d05bfd0ebdbdd42e45a35ab721d62b6f738ca6d4",
+               "size": 899708
             },
             "scripts/retrieval_replay.py": {
                "digest": "sha256:726cb189e51e3c80058c4177aa6c50cfd97358b55abca68a4842cec660ad5335",

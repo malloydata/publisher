@@ -4,40 +4,19 @@
 import { beforeAll, describe, expect, it } from "bun:test";
 import { createCatalogTables } from "../../storage/duckdb/schema";
 import {
-   compileFcjFixture,
-   FCJ_PAYMENTS_FILES,
+   compilePerSourceFixture,
    openTempDb,
-} from "../../test_helpers/fcj_fixture";
+} from "../../test_helpers/per_source_fixture";
 import type { Catalog } from "./catalog";
 import { referencedPaths } from "./catalog";
 import { catalogReportLine, saveCatalog } from "../index/catalog_store";
-import { derivedText, DERIVED_TEXT_MAX_WORDS } from "../index/derived_text";
 import { reachOf } from "./reach";
 
 let catalog: Catalog;
-let payments: Catalog;
 
 beforeAll(async () => {
-   ({ catalog } = await compileFcjFixture());
-   ({ catalog: payments } = await compileFcjFixture(FCJ_PAYMENTS_FILES, {}));
+   ({ catalog } = await compilePerSourceFixture());
 });
-
-const plainText = (key: string) =>
-   derivedText(catalog.nodes.get(key)!, {
-      catalog,
-      whatOf: (n) => n.doc,
-      summaryOf: () => undefined,
-   });
-
-const paymentsText = (
-   key: string,
-   summaryOf: (k: string) => string | undefined = () => undefined,
-) =>
-   derivedText(payments.nodes.get(key)!, {
-      catalog: payments,
-      whatOf: (n) => n.doc,
-      summaryOf,
-   });
 
 describe("catalog", () => {
    it("counts what the fixture declares", () => {
@@ -74,7 +53,7 @@ describe("catalog", () => {
    it("records an extension whose sources are defined in a file the package does not publish", async () => {
       // The index.malloy convention: only index.malloy is published, and the
       // sources it exports are defined in a file that is not.
-      const { catalog: curated } = await compileFcjFixture(
+      const { catalog: curated } = await compilePerSourceFixture(
          {
             "lines.malloy": `
 source: lines is duckdb.sql("select 1 as id, 'Shoes' as category") extend {
@@ -104,7 +83,7 @@ export { lines, lines_ext, lines_ext2 }
    it("finds a renamed import by its alias, with only the exported source's fields", async () => {
       // index.malloy's `orders` is lines.malloy's `internal_orders`;
       // lines.malloy's own `orders` is not exported.
-      const { catalog: curated } = await compileFcjFixture(
+      const { catalog: curated } = await compilePerSourceFixture(
          {
             "lines.malloy": `
 source: orders is duckdb.sql("select 2 as secret_id")
@@ -291,170 +270,9 @@ describe("catalog store", () => {
    });
 });
 
-describe("derived text", () => {
-   it("pins a plain field", () => {
-      expect(plainText("dimension:flights@travel.malloy:start_date")).toBe(
-         "start date. In flights: One row per scheduled flight.",
-      );
-   });
-
-   it("pins a field with a doc", () => {
-      expect(plainText("measure:flights@travel.malloy:flight_count")).toBe(
-         "flight count: Number of flights. In flights: One row per scheduled flight.",
-      );
-   });
-
-   it("pins a dependent measure with no doc of its own", () => {
-      expect(plainText("measure:orders@shop.malloy:net_sales")).toBe(
-         "net sales. Computed from sales (Order amount in dollars), is fulfilled (The order has shipped). In orders: One row per order placed in the web shop.",
-      );
-   });
-
-   it("pins a view", () => {
-      expect(plainText("view:orders@shop.malloy:fulfilled_sales")).toBe(
-         "fulfilled sales. Uses is fulfilled, net sales. In orders: One row per order placed in the web shop.",
-      );
-   });
-
-   it("pins a source, preferring a stored summary", () => {
-      expect(plainText("source:flights@travel.malloy:flights")).toBe(
-         "flights: One row per scheduled flight.",
-      );
-      expect(
-         derivedText(
-            catalog.nodes.get("source:flights@travel.malloy:flights")!,
-            {
-               catalog,
-               whatOf: (n) => n.doc,
-               summaryOf: (k) =>
-                  k === "flights@travel.malloy"
-                     ? "Scheduled flights, one per departure"
-                     : undefined,
-            },
-         ),
-      ).toBe("flights: Scheduled flights, one per departure.");
-   });
-
-   it("pins a field of a SQL join: its own doc, then the path with the join's first sentence", () => {
-      expect(
-         paymentsText(
-            "dimension:payments@payments.malloy:networks.network_name",
-         ),
-      ).toBe(
-         "network name: Network name as printed on the card. Reached from payments through networks: Card networks, one row per network. In payments: One row per payment transaction.",
-      );
-      expect(
-         paymentsText("dimension:payments@payments.malloy:networks.code"),
-      ).toBe(
-         "code. Reached from payments through networks: Card networks, one row per network. In payments: One row per payment transaction.",
-      );
-   });
-
-   it("pins a field a join adds to a catalog source, with that source's line", () => {
-      const node = payments.nodes.get(
-         "dimension:payments@payments.malloy:labelled.loud_name",
-      )!;
-      expect(node.joinedSourceKey).toBe("merchants@payments.malloy");
-      expect(paymentsText(node.key)).toBe(
-         "loud name: Merchant name in capitals. Reached from payments through labelled: Merchants with a display name. From merchants: One row per merchant, 30 in all, carrying the account characteristics. In payments: One row per payment transaction.",
-      );
-      // A SQL join is made from no source.
-      expect(
-         payments.nodes.get("dimension:payments@payments.malloy:networks.code")!
-            .joinedSourceKey,
-      ).toBeUndefined();
-   });
-
-   it("gives an extension its own doc and a separate line for its parent, never a stored summary", () => {
-      const summaries = (k: string) =>
-         k === "payments@payments.malloy"
-            ? "Payments, one row each"
-            : k === "eur_payments@payments.malloy"
-              ? "A summary written from the parent's notes"
-              : undefined;
-      expect(
-         paymentsText(
-            "source:eur_payments@payments.malloy:eur_payments",
-            summaries,
-         ),
-      ).toBe(
-         "eur payments: Payments settled in euros. One row per payment. Extends payments: Payments, one row each.",
-      );
-      expect(
-         paymentsText(
-            "measure:eur_payments@payments.malloy:eur_count",
-            summaries,
-         ),
-      ).toBe(
-         "eur count: Number of euro payments. In eur payments: Payments settled in euros. Extends payments: Payments, one row each.",
-      );
-   });
-
-   it("does not let the parent's doc read as an undocumented extension's", () => {
-      const plain = payments.sources.get("plain_payments@payments.malloy")!;
-      // The compiler hands the extension its parent's notes as its own; the
-      // index reads only the notes written on it (#1497).
-      expect(plain.node.entities[0].doc).toBe("");
-      expect(plain.node.doc).toBe("");
-      expect(plain.node.displayDoc).toBe("");
-      expect(paymentsText(plain.node.key)).toBe(
-         "plain payments. Extends payments: One row per payment transaction.",
-      );
-      expect(
-         paymentsText("dimension:plain_payments@payments.malloy:is_large"),
-      ).toBe(
-         "is large. Computed from eur amount. In plain payments. Extends payments: One row per payment transaction.",
-      );
-      // An extension that writes notes keeps exactly those.
-      expect(
-         payments.sources.get("eur_payments@payments.malloy")!.node.doc,
-      ).toBe("Payments settled in euros. One row per payment.");
-   });
-
-   it("caps the text after a joined field's own doc, so the cap cuts the context", () => {
-      const long = Array.from({ length: 110 }, (_, i) => `w${i}`).join(" ");
-      const key = "dimension:payments@payments.malloy:networks.network_name";
-      const text = derivedText(payments.nodes.get(key)!, {
-         catalog: payments,
-         whatOf: (n) => (n.key === key ? long : n.doc),
-         summaryOf: () => undefined,
-      });
-      expect(text.split(" ").length).toBe(DERIVED_TEXT_MAX_WORDS);
-      expect(text).toBe(
-         `network name: ${long}. Reached from payments through networks: Card networks, one`,
-      );
-   });
-
-   it("uses only the what-it-is part of a doc", () => {
-      expect(
-         derivedText(catalog.nodes.get("measure:orders@shop.malloy:sales")!, {
-            catalog,
-            whatOf: (n) =>
-               n.name === "sales" ? "Order amount in dollars" : n.doc,
-            summaryOf: () => undefined,
-         }),
-      ).toBe(
-         "sales: Order amount in dollars. Computed from amount. In orders: One row per order placed in the web shop.",
-      );
-   });
-
-   it("caps the text", () => {
-      const long = Array.from({ length: 300 }, (_, i) => `w${i}`).join(" ");
-      const text = derivedText(
-         catalog.nodes.get("measure:orders@shop.malloy:sales")!,
-         {
-            catalog,
-            whatOf: () => long,
-            summaryOf: () => undefined,
-         },
-      );
-      expect(text.split(" ").length).toBe(DERIVED_TEXT_MAX_WORDS);
-   });
-});
-
 describe("#(agent-hidden)", () => {
    it("has no effect: every definition of a statement it marks is served", async () => {
-      const { catalog: own } = await compileFcjFixture(
+      const { catalog: own } = await compilePerSourceFixture(
          {
             "m.malloy": `#(agent-hidden)
 source:

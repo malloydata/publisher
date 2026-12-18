@@ -25,7 +25,7 @@
       "retrieval": "semantic",
       "retrieval_model": "replay-bag-of-words@64",
       "judge_model": "openai-compatible/replay-rules",
-      "engine": "fcj",
+      "engine": "per-source",
       "clusters": [],
       "unresolved_targets": [
         {
@@ -62,7 +62,7 @@
       {
         "call": "order",
         "system_sha256": "9f40894afb1ad7f2fe5efb8eaa1854a21d6f03ac890ad3069e37e040ac666185",
-        "prompt_sha256": "44760799df569224fdb9d1c4e0751867d6b3bc67dcc8f0bca63ae7161849c86c",
+        "prompt_sha256": "36350e08e111c68c0db0b089775466a4a6121fe9416c3858fb208c044fefb16b",
         "reply": {
           "sources": [
             5,
@@ -76,7 +76,7 @@
       {
         "call": "pick",
         "system_sha256": "bb7b6bf926274323b49fd1b42f96c9604b929b7536d07920a309db862cf5efa8",
-        "prompt_sha256": "4fe62cc6fd7681148f1335280681edcc7f7693722c1e818a79a9673448482fca",
+        "prompt_sha256": "7fb82b06a855acffc4c49978906c12b79e3d6afed9fd7576aa73b2bce5ad50a1",
         "reply": {
           "picks": [
             {
@@ -89,7 +89,7 @@
       {
         "call": "pick",
         "system_sha256": "bb7b6bf926274323b49fd1b42f96c9604b929b7536d07920a309db862cf5efa8",
-        "prompt_sha256": "b56d9ef23b517b2874c196a02f8e38c3a805ad27cbd675949e59b571441ba563",
+        "prompt_sha256": "8fee8b382e083a642148cd698165de168dd712488c74e6a44d61e68b6e531063",
         "reply": {
           "picks": [
             {
@@ -102,7 +102,7 @@
       {
         "call": "pick",
         "system_sha256": "bb7b6bf926274323b49fd1b42f96c9604b929b7536d07920a309db862cf5efa8",
-        "prompt_sha256": "c645fa69ff9011d75c4304102020efe915b848da54a1aa4031c9f4eff0b30fe3",
+        "prompt_sha256": "e7c5ffcac27a0eb0008fb8c0cfe3ac2bbe157b3866eef8b76bdbb9f6d0710eee",
         "reply": {
           "picks": [
             {

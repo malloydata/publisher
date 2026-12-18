@@ -2,11 +2,21 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * An in-process BM25 keyword index over the catalog's search texts. It ranks
- * beside embedding closeness in the find stage and the two are fused by rank,
+ * An in-process BM25 keyword index over the catalog. It ranks beside
+ * embedding closeness in the find stage and the two are fused by rank,
  * because each finds what the other misses: closeness finds "revenue" for
  * "sales", keywords find `cust_id` for "customer id" and a rare word a
  * vector smears. Rebuilt in memory when the catalog is; nothing is stored.
+ *
+ * Each document has weighted columns, each column is scored by BM25 on its
+ * own, and a document's score is the weighted sum.
+ *
+ * - A field: its name, in two columns (1.0 and 0.4, so a name match weighs
+ *   1.4), and its full doc (0.2).
+ * - A source: its name (1.0), its one-line summary (0.4) and its doc (0.2).
+ *
+ * Fields and sources are separate indexes, so a field's words never change
+ * how a source scores.
  *
  * Names are split the way a person reads them (`cust_id` is "cust id",
  * `totalSales` is "total sales"), words are lowercased and reduced by a
@@ -72,60 +82,110 @@ interface KeywordHit {
 const K1 = 1.2;
 const B = 0.75;
 
-export class KeywordIndex {
-   private readonly docs: Array<{
-      key: string;
-      tf: Map<string, number>;
-      len: number;
-   }> = [];
-   private readonly df = new Map<string, number>();
-   private avgLen = 0;
+/** One column of a {@link KeywordIndex}: its documents' terms and their statistics. */
+class Column {
+   readonly tf: Array<Map<string, number>> = [];
+   readonly len: number[] = [];
+   readonly df = new Map<string, number>();
+   avgLen = 0;
 
-   constructor(entries: Iterable<{ key: string; text: string }>) {
-      let total = 0;
-      for (const { key, text } of entries) {
-         const tf = new Map<string, number>();
-         const ts = terms(text);
-         for (const t of ts) tf.set(t, (tf.get(t) ?? 0) + 1);
-         for (const t of tf.keys()) this.df.set(t, (this.df.get(t) ?? 0) + 1);
-         this.docs.push({ key, tf, len: ts.length });
-         total += ts.length;
+   add(text: string): void {
+      const tf = new Map<string, number>();
+      const ts = terms(text);
+      for (const t of ts) tf.set(t, (tf.get(t) ?? 0) + 1);
+      for (const t of tf.keys()) this.df.set(t, (this.df.get(t) ?? 0) + 1);
+      this.tf.push(tf);
+      this.len.push(ts.length);
+   }
+
+   finish(): void {
+      const total = this.len.reduce((a, b) => a + b, 0);
+      this.avgLen = this.len.length > 0 ? total / this.len.length : 0;
+   }
+
+   /** BM25 of document `i` for the query terms `q`. */
+   score(i: number, q: readonly string[], n: number): number {
+      const tf = this.tf[i]!;
+      let score = 0;
+      for (const t of q) {
+         const f = tf.get(t);
+         if (!f) continue;
+         const df = this.df.get(t) ?? 0;
+         const idf = Math.log(1 + (n - df + 0.5) / (df + 0.5));
+         const norm =
+            1 - B + B * (this.avgLen > 0 ? this.len[i]! / this.avgLen : 1);
+         score += idf * ((f * (K1 + 1)) / (f + K1 * norm));
       }
-      this.avgLen = this.docs.length > 0 ? total / this.docs.length : 0;
+      return score;
+   }
+}
+
+/** A BM25 index over documents of weighted columns. */
+export class KeywordIndex {
+   private readonly keys: string[] = [];
+   private readonly columns: Column[];
+
+   constructor(
+      readonly weights: readonly number[],
+      entries: Iterable<{ key: string; columns: readonly string[] }>,
+   ) {
+      this.columns = weights.map(() => new Column());
+      for (const { key, columns } of entries) {
+         this.keys.push(key);
+         this.columns.forEach((c, i) => c.add(columns[i] ?? ""));
+      }
+      for (const c of this.columns) c.finish();
    }
 
    get size(): number {
-      return this.docs.length;
+      return this.keys.length;
    }
 
    /**
-    * BM25 scores of the documents `allow` admits, best first, ties by key.
-    * A document with no query term is left out.
+    * Weighted BM25 scores of the documents `allow` admits, best first, ties
+    * by key. A document with no query term is left out.
     */
    search(query: string, allow: (key: string) => boolean): KeywordHit[] {
       const q = [...new Set(terms(query))];
       if (q.length === 0) return [];
-      const n = this.docs.length;
-      const idf = new Map(
-         q.map((t) => {
-            const df = this.df.get(t) ?? 0;
-            return [t, Math.log(1 + (n - df + 0.5) / (df + 0.5))];
-         }),
-      );
+      const n = this.keys.length;
       const hits: KeywordHit[] = [];
-      for (const doc of this.docs) {
-         if (!allow(doc.key)) continue;
+      this.keys.forEach((key, i) => {
+         if (!allow(key)) return;
          let score = 0;
-         for (const t of q) {
-            const f = doc.tf.get(t);
-            if (!f) continue;
-            const norm =
-               1 - B + B * (this.avgLen > 0 ? doc.len / this.avgLen : 1);
-            score += (idf.get(t) ?? 0) * ((f * (K1 + 1)) / (f + K1 * norm));
-         }
-         if (score > 0) hits.push({ key: doc.key, score });
-      }
+         this.columns.forEach((c, ci) => {
+            score += this.weights[ci]! * c.score(i, q, n);
+         });
+         if (score > 0) hits.push({ key, score });
+      });
       return hits.sort(
+         (a, b) =>
+            b.score - a.score || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0),
+      );
+   }
+}
+
+/** A field's columns: name, name again, doc. */
+export const FIELD_KEYWORD_WEIGHTS = [1.0, 0.4, 0.2] as const;
+/** A source's columns: name, one-line summary, doc. */
+export const SOURCE_KEYWORD_WEIGHTS = [1.0, 0.4, 0.2] as const;
+
+/** The catalog's two keyword indexes, searched as one: a target admits one kind or the other. */
+export class CatalogKeywordIndex {
+   constructor(
+      private readonly fields: KeywordIndex,
+      private readonly sources: KeywordIndex,
+   ) {}
+
+   get size(): number {
+      return this.fields.size + this.sources.size;
+   }
+
+   search(query: string, allow: (key: string) => boolean): KeywordHit[] {
+      return [
+         ...this.fields.search(query, allow),
+         ...this.sources.search(query, allow),
+      ].sort(
          (a, b) =>
             b.score - a.score || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0),
       );

@@ -66,23 +66,19 @@
         "stored": 1,
         "sources": 1
       },
-      "docParts": {
-        "longDocs": 0,
-        "byModel": 0,
-        "byRules": 0
-      },
-      "questions": {
-        "nodes": 5,
-        "written": 5,
+      "keyphrases": {
+        "fields": 5,
+        "fromDoc": 4,
         "reused": 0,
-        "missing": 0
+        "written": 1,
+        "fallback": 0
       },
       "vectors": {
-        "rows": 21,
-        "embedded": 21,
+        "rows": 5,
+        "embedded": 5,
         "reused": 0,
         "deleted": 0,
-        "charsEmbedded": 1198,
+        "charsEmbedded": 116,
         "dims": 64
       },
       "keywordDocs": 6,
@@ -90,7 +86,6 @@
         "dimensionsRead": 2,
         "dimensionsReused": 0,
         "valuesFromData": 6,
-        "valuesFromDocs": 0,
         "cut": [],
         "skipped": [],
         "failed": []
@@ -105,14 +100,14 @@
     },
     "traffic": {
       "embedding_calls": 2,
-      "embedded_texts": 27,
-      "embedded_texts_sha256": "da1df2ce4103171bc22ccede5c8fcc572743087d194096ac7f6951821e633bb9",
+      "embedded_texts": 11,
+      "embedded_texts_sha256": "a44c5cf17b67bec0f80513eb9bb15ece44459ceb7f16d2b8008a9021a0af0a66",
       "chat_calls_by_kind": {
-        "questions": 1,
+        "keyphrase": 1,
         "source_summary": 1
       },
       "chat_prompts_sha256": [
-        "questions 10d935c5569a8457f44d30d62beb902bdbfe416b3b7a690a656642f9a722d960",
+        "keyphrase dce547569aa339efbe717fd89b9f0d5371cd6bfb3838ee78999c97ee41541fc9",
         "source_summary 1582bba57aed74281a9f1e0381ba2845eda95ff8697cf946746364b945c0572e"
       ]
     }
@@ -184,23 +179,19 @@
         "stored": 10,
         "sources": 10
       },
-      "docParts": {
-        "longDocs": 0,
-        "byModel": 0,
-        "byRules": 0
-      },
-      "questions": {
-        "nodes": 74,
-        "written": 74,
+      "keyphrases": {
+        "fields": 79,
+        "fromDoc": 50,
         "reused": 0,
-        "missing": 0
+        "written": 29,
+        "fallback": 0
       },
       "vectors": {
-        "rows": 311,
-        "embedded": 311,
+        "rows": 79,
+        "embedded": 79,
         "reused": 0,
         "deleted": 0,
-        "charsEmbedded": 24053,
+        "charsEmbedded": 1801,
         "dims": 64
       },
       "keywordDocs": 89,
@@ -208,7 +199,6 @@
         "dimensionsRead": 0,
         "dimensionsReused": 0,
         "valuesFromData": 0,
-        "valuesFromDocs": 0,
         "cut": [],
         "skipped": [],
         "failed": []
@@ -222,24 +212,49 @@
       }
     },
     "retrieval_load_warnings": [
+      "publisher.json retrieval.fcj is renamed retrieval.perSource; it is read as retrieval.perSource for now. Fix: rename the key to \"perSource\".",
       "publisher.json retrieval.fcj.collapseCopies no longer does anything and is ignored: the search engine it tuned is gone; get_context now ranks by source with one judge call per source. Fix: remove the key.",
       "publisher.json retrieval.fcj.connect no longer does anything and is ignored: the search engine it tuned is gone; get_context now ranks by source with one judge call per source. Fix: remove the key.",
       "publisher.json retrieval.fcj.twinRule no longer does anything and is ignored: the search engine it tuned is gone; get_context now ranks by source with one judge call per source. Fix: remove the key."
     ],
     "traffic": {
-      "embedding_calls": 2,
-      "embedded_texts": 311,
-      "embedded_texts_sha256": "c54dfd6eaf4b7b21e54b6fc772d166d1aed27ca1b1339b4409bd51f257c9abb4",
+      "embedding_calls": 1,
+      "embedded_texts": 79,
+      "embedded_texts_sha256": "e20d0e99b64afa0b9e5402c796edf3bb9c1d48fbe8f7d2574f384c84fcccdd3e",
       "chat_calls_by_kind": {
-        "questions": 5,
+        "keyphrase": 29,
         "source_summary": 10
       },
       "chat_prompts_sha256": [
-        "questions 5305e4f8d2f5bf4dd23a50d7ba4d1dd589600434e9f20d4382b198e7944f6e6a",
-        "questions 798f832f35c229683e4e5106d811a9341df2dc0f250045eb18c7b38ee35c84ac",
-        "questions 9ce51ee8496ca51f45596e70b14499f11e090573b0bacad31e2ad0df74b61f9a",
-        "questions b56c0a642addb49dda8eb919344bd8c6d059003c5b888585305cb7704753701c",
-        "questions cc89ca78dd42cada01d4574744affe4bd37b1bcbf779fbac873f8ae1b7182657",
+        "keyphrase 0365dc8e349c063a6ef076e07449dd23411a9a52ed3f282b5959229d09cb8c88",
+        "keyphrase 116a74227727fad444ab0ed8ac6e351c8aa7e254211ca514cbf189ec46856ccb",
+        "keyphrase 18bee1c80ce77af7083a3afc7a7be2abff015fe3822c2b92c86eeb943ee0c98d",
+        "keyphrase 1b299ef9c98c5292cb8cd00b51a307a72eaff0996583b0184f5f41b65216c573",
+        "keyphrase 244720b96b667585b932fc6c3624342e1b42ef367a4896dacf5a82fd77553529",
+        "keyphrase 263da55dd0d899b2b9fa9b53153fbcaabfb438e24052619c1b341d53a94df94c",
+        "keyphrase 368fa24776d32b27343360bec29049342b94a22729f07d21ba45e65b4eeb6db1",
+        "keyphrase 398da105ff91317919eefa44232f45d03cefa693d4903127b2a72ad64dc0e3d8",
+        "keyphrase 41da584c1ed8f5c0be3f766f7186a5fbff2ca3654ab4a035bbd33fc1c32b281a",
+        "keyphrase 44b217c0664668d7783bb4955f5e123e9a4196114a41ad435323e9c12a1c6922",
+        "keyphrase 511d4026fb7df3a8386dc2a1bcf7be83be28d76a4071f9e8ad115dfe72a6b710",
+        "keyphrase 65fc823a740885dffab8a315ecaa9f44acf7c3a15251ce9429c1adcb75f471fb",
+        "keyphrase 676dd5e23ac4690eba91ee265a5df18ed51d30fa340c2bc016ccf4345f305771",
+        "keyphrase 6dbb10f3e12f943b74a9627167c837479bccf618a2fec1da63a78f5d8979a280",
+        "keyphrase 7e9606e92a24b331b1f609c168695aa986cfd58298efeef745a730a6d1a676b7",
+        "keyphrase 7fb043046380fdecacaf1f9f69394a6b2ca5105dd2c836c199d52950e9240eeb",
+        "keyphrase 88b48cf809a19b062d97c781b4fc593b234d942590c15c98f877f477edf852f1",
+        "keyphrase 894bf597ede3983dc3567cb3a4bcbdaa28b3af500e25aaa35561150ac0c40457",
+        "keyphrase 8bae34e9347c5bb0d4681a246d4d878901119ab17f3fb7709da716042bffb88f",
+        "keyphrase 96c8be718319f0b1274bcc18976c556294fb3ee0f2fa4226cd33de86bb81c8bd",
+        "keyphrase a267491932138efcfda87f78478b916ada5dc561cdda5a37aa7447924edd117f",
+        "keyphrase bf2cd61bff7aea5b574180466e9064afecd75035509b12c11df8a7ad3acb4138",
+        "keyphrase c1e6741c46d435834c2ede44a835cbfc7cad765fca85e9f75733b8f6279b7905",
+        "keyphrase c6b32cccaff68ca36cf423fcce7ef78496f46edcb051b7e0e61de12bc9c0a686",
+        "keyphrase c7ac2c5166da5ac258f5d3b112b0c8b924cdc93e637b0f95d71e04c52318942d",
+        "keyphrase deb22a1101e3df0ffff61126cad0f6b94f87001b2e50b02b822c54debfcb4aec",
+        "keyphrase e1533e23fd984f123a08a22b47dc5961ab2903147d5d7770264bb7754a03fd30",
+        "keyphrase f2580fd20be67dff80a0f96d4a49838e1c7d4acbf3a18d96c7578cf9b50094f8",
+        "keyphrase f5725d1324560c90f9e7add565ec9a7d74ddda790d0a58c7a8351034fb57e93a",
         "source_summary 25765409a15c4865db12469778374234ae359eec9c4a7a00d96fd2c296fa458d",
         "source_summary 28fcbe9641ab536a0ef5b7a5e191db22e4742bfe91875b8515ea3739914edde6",
         "source_summary 318bd904152d12696f83e05257afbcfff384c239c0fc7747174f5e528574298f",

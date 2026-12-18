@@ -33,11 +33,11 @@ import { type SourceCard } from "./response";
 import type { HeldResult } from "./held_results";
 
 /** Room kept for the rest of the payload (clusters, warnings) beside the cards. */
-export const FCJ_RESERVE_CHARS = 1_000;
+export const PER_SOURCE_RESERVE_CHARS = 1_000;
 /** A description is never shortened below this many characters. */
 const TRIM_FLOOR_CHARS = 200;
 
-interface FcjPage {
+interface PerSourcePage {
    cards: SourceCard[];
    /** Where the next page starts; absent on the last page. */
    nextOffset?: number;
@@ -59,7 +59,7 @@ export function pageAt(
    cards: readonly SourceCard[],
    offset: number,
    options: { maxChars: number; reserveChars: number; limit: number },
-): FcjPage {
+): PerSourcePage {
    const room = options.maxChars - options.reserveChars;
    // A JSON array costs 2 for the brackets plus one comma between cards.
    let used = 2;

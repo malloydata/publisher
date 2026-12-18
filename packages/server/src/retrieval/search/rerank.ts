@@ -42,7 +42,7 @@
  * answered: every pick call, or the ordering call. The order of the sources
  * is then search's.
  *
- * With no model configured, or the package's `retrieval.fcj.judge: false`,
+ * With no model configured, or the package's `retrieval.perSource.judge: false`,
  * the box serves box 4's sources the same way, without the warning.
  */
 
@@ -50,7 +50,7 @@ import { DEFAULT_RETRY, type RetryPolicy } from "../../service/http_retry";
 import type { ChatModel } from "../llm/types";
 import { parseAndValidate } from "../llm/json";
 import { concurrencyGate } from "../llm/llm_calls";
-import type { FcjIndex } from "../index/index_build";
+import type { PerSourceIndex } from "../index/index_build";
 import type { Target } from "./find";
 import { PERIOD_TARGET, type Grouped, type SourceGroup } from "./group";
 import { KINDS_BY_TARGET } from "./find";
@@ -64,6 +64,7 @@ import {
    renderOrderPrompt,
    renderPickPrompt,
    validateOrder,
+   optionNumbersByName,
    validateVerdict,
    valueLabels,
    type JudgePick,
@@ -320,7 +321,7 @@ function errorText(error: unknown): string {
 
 /** Box 5. Never throws for a model failure. */
 export async function rerank(args: {
-   index: FcjIndex;
+   index: PerSourceIndex;
    grouped: Grouped;
    targets: readonly Target[];
    /** The caller's `user_prompt`, read by both calls. */
@@ -449,7 +450,12 @@ export async function rerank(args: {
             options.length,
             labels.size,
          ),
-         validate: validateVerdict(job.asked, options, labels),
+         validate: validateVerdict(
+            job.asked,
+            options,
+            labels,
+            optionNumbersByName(index, options),
+         ),
          retry: ONE_TRY,
       };
    };
@@ -627,7 +633,7 @@ const NOT_SENT =
  * setting.
  */
 export function leftOutWarnings(
-   index: FcjIndex,
+   index: PerSourceIndex,
    calls: readonly PickCall[],
 ): string[] {
    const name = (s: string) => index.catalog.sources.get(s)?.name ?? s;

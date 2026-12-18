@@ -31,19 +31,28 @@ import { callerVisibleText } from "../package_relative_text";
  */
 export type StageEnabled = "auto" | boolean;
 
-const RETRIEVAL_KEYS = ["sourceSummary", "prompts", "fcj"] as const;
-const PROMPT_KEYS = [
-   "sourceSummary",
-   "judge",
-   "docParts",
-   "questions",
-] as const;
+const RETRIEVAL_KEYS = ["sourceSummary", "prompts", "perSource"] as const;
+/**
+ * The name `retrieval.perSource` had before it was renamed. A package that
+ * still uses it loads as if it said `perSource`, with a warning; when it
+ * says both, `perSource` wins.
+ */
+const RENAMED_PER_SOURCE_KEY = "fcj";
+
+/** The `perSource` block of a `retrieval` object, under its new name or its old one. */
+function perSourceBlock(obj: Record<string, unknown>): unknown {
+   const block = obj.perSource;
+   return block === undefined || block === null
+      ? obj[RENAMED_PER_SOURCE_KEY]
+      : block;
+}
+const PROMPT_KEYS = ["sourceSummary", "judge"] as const;
 export type PromptKey = (typeof PROMPT_KEYS)[number];
 const SOURCE_SUMMARY_KEYS = ["enabled"] as const;
 
 /**
  * Keys of `retrieval` that an earlier release read and this one does not: the
- * search it configured is gone, so there is one engine (`retrieval.fcj`). Each
+ * search it configured is gone, so there is one engine (`retrieval.perSource`). Each
  * still loads, whatever its value, and is reported by
  * {@link ignoredRetrievalWarnings}. The value is the sentence that says what
  * took its place.
@@ -51,18 +60,22 @@ const SOURCE_SUMMARY_KEYS = ["enabled"] as const;
 const IGNORED_RETRIEVAL_KEYS: Readonly<Record<string, string>> = {
    representation:
       "the search index no longer keeps a per-entity text representation.",
-   keyphrases: "the search index no longer writes keyphrases.",
+   keyphrases:
+      "retrieval.perSource.keyphrases now switches the index's keyphrases.",
    refine:
-      "the engine's judge step replaces it (retrieval.fcj.judge turns that step off).",
+      "the engine's judge step replaces it (retrieval.perSource.judge turns that step off).",
    rerank:
-      "the engine's judge step replaces it (retrieval.fcj.judge turns that step off).",
+      "the engine's judge step replaces it (retrieval.perSource.judge turns that step off).",
    sourceMatch:
-      "the engine's judge step replaces it (retrieval.fcj.judge turns that step off).",
+      "the engine's judge step replaces it (retrieval.perSource.judge turns that step off).",
 };
 
 /** Keys of `retrieval.prompts` that an earlier release read and this one does not. */
 const IGNORED_PROMPT_KEYS: Readonly<Record<string, string>> = {
-   keyphrase: "the search index no longer writes keyphrases.",
+   keyphrase: "the keyphrase prompt is fixed and no longer configurable.",
+   docParts:
+      "the search index no longer splits docs: a field's whole doc is searched.",
+   questions: "the search index no longer writes questions.",
    refine:
       "the refine step is gone; retrieval.prompts.judge replaces the judge's instructions.",
    rerank:
@@ -85,18 +98,21 @@ export interface SourceSummaryConfig {
 }
 
 /**
- * A package's search settings, from `retrieval.fcj`. Every key is optional
- * and has a default; see DEFAULT_FCJ_SETTINGS. Each is something a package
+ * A package's search settings, from `retrieval.perSource`. Every key is optional
+ * and has a default; see DEFAULT_PER_SOURCE_SETTINGS. Each is something a package
  * author has a reason to set: what the index build may send to the LLM or
  * the embedding provider, how many values it reads, and whether the final
  * ranking step runs.
  */
-export interface FcjSettings {
-   /** Index-time questions written by the LLM, embedded as extra rows. */
-   questions: StageEnabled;
-   /** Index-time split of a long doc by the LLM; a rule-based split otherwise. */
-   docParts: StageEnabled;
-   /** The value index of `#(index)` dimensions and doc value lists. */
+export interface PerSourceSettings {
+   /**
+    * Index-time keyphrases written by the LLM for a field whose doc is long
+    * or missing (retrieval/index/keyphrases.ts). `false` keeps the package's
+    * docs, code and field names off the chat provider at index time: each
+    * such field is searched by its doc, or its name in words.
+    */
+   keyphrases: StageEnabled;
+   /** The value index of `#(index)` dimensions. */
    values: boolean;
    /** Most distinct values indexed per dimension, the most frequent kept. */
    valueCap: number;
@@ -115,12 +131,12 @@ export interface FcjSettings {
 }
 
 /**
- * Keys of `retrieval.fcj` that an earlier release read and this one does
+ * Keys of `retrieval.perSource` that an earlier release read and this one does
  * not: the connect modes, their tuning and the experiments around them are
  * gone, so there is one engine (docs/retrieval.md). Each still loads,
  * whatever its value, and is reported by {@link ignoredRetrievalWarnings}.
  */
-const IGNORED_FCJ_KEYS: readonly string[] = [
+const IGNORED_PER_SOURCE_KEYS: readonly string[] = [
    "perTarget",
    "hopDiscount",
    "coverFraction",
@@ -150,9 +166,20 @@ const IGNORED_FCJ_KEYS: readonly string[] = [
    "judgeLlm",
 ];
 
-export const DEFAULT_FCJ_SETTINGS: FcjSettings = {
-   questions: "auto",
-   docParts: "auto",
+/**
+ * Keys of `retrieval.perSource` that switched an index-time step this release
+ * removed. Each still loads and is reported, with the sentence that says
+ * what happened to its step; both set to false read as `keyphrases: false`.
+ */
+const RETIRED_INDEX_STEP_KEYS: Readonly<Record<string, string>> = {
+   questions:
+      "the search index no longer writes questions. retrieval.perSource.keyphrases: false keeps a package's content off the chat provider at index time.",
+   docParts:
+      "the search index no longer splits docs. retrieval.perSource.keyphrases: false keeps a package's content off the chat provider at index time.",
+};
+
+export const DEFAULT_PER_SOURCE_SETTINGS: PerSourceSettings = {
+   keyphrases: "auto",
    values: true,
    valueCap: 5_000,
    valueEmbeddings: true,
@@ -160,8 +187,8 @@ export const DEFAULT_FCJ_SETTINGS: FcjSettings = {
 };
 
 export interface PackageRetrievalSettings {
-   /** The engine's knobs; absent means DEFAULT_FCJ_SETTINGS. */
-   fcj?: FcjSettings;
+   /** The engine's knobs; absent means DEFAULT_PER_SOURCE_SETTINGS. */
+   perSource?: PerSourceSettings;
    /**
     * Absent means the default: `{ enabled: "auto" }`. An index-time stage: the
     * search index build writes each source's summary, so it runs only on a
@@ -182,11 +209,11 @@ export function sourceSummaryConfigOf(
    return retrieval.sourceSummary ?? { enabled: "auto" };
 }
 
-/** The fcj knobs in force: the package's, or the defaults. */
-export function fcjSettingsOf(
+/** The perSource knobs in force: the package's, or the defaults. */
+export function perSourceSettingsOf(
    retrieval: PackageRetrievalSettings | undefined,
-): FcjSettings {
-   return retrieval?.fcj ?? DEFAULT_FCJ_SETTINGS;
+): PerSourceSettings {
+   return retrieval?.perSource ?? DEFAULT_PER_SOURCE_SETTINGS;
 }
 
 function fail(message: string): never {
@@ -274,15 +301,15 @@ function parseSourceSummary(raw: unknown): SourceSummaryConfig {
    };
 }
 
-const FCJ_KEYS = Object.keys(DEFAULT_FCJ_SETTINGS);
+const PER_SOURCE_KEYS = Object.keys(DEFAULT_PER_SOURCE_SETTINGS);
 
-/** A number setting of `retrieval.fcj`, with a message that says what fits. */
-function fcjNumber(
+/** A number setting of `retrieval.perSource`, with a message that says what fits. */
+function perSourceNumber(
    obj: Record<string, unknown>,
-   key: keyof FcjSettings,
+   key: keyof PerSourceSettings,
    check: { min: number; max: number; integer: boolean },
 ): number {
-   const value = obj[key] ?? DEFAULT_FCJ_SETTINGS[key];
+   const value = obj[key] ?? DEFAULT_PER_SOURCE_SETTINGS[key];
    const ok =
       typeof value === "number" &&
       Number.isFinite(value) &&
@@ -291,44 +318,56 @@ function fcjNumber(
       (!check.integer || Number.isSafeInteger(value));
    if (!ok) {
       fail(
-         `Invalid publisher.json retrieval.fcj.${key}: expected ${check.integer ? "an integer" : "a number"} from ${check.min} to ${check.max}, got ${describe(obj[key])}. ` +
-            `Fix: "${key}": ${JSON.stringify(DEFAULT_FCJ_SETTINGS[key])}`,
+         `Invalid publisher.json retrieval.perSource.${key}: expected ${check.integer ? "an integer" : "a number"} from ${check.min} to ${check.max}, got ${describe(obj[key])}. ` +
+            `Fix: "${key}": ${JSON.stringify(DEFAULT_PER_SOURCE_SETTINGS[key])}`,
       );
    }
    return value as number;
 }
 
-function fcjBoolean(
+function perSourceBoolean(
    obj: Record<string, unknown>,
-   key: keyof FcjSettings,
+   key: keyof PerSourceSettings,
 ): boolean {
-   const value = obj[key] ?? DEFAULT_FCJ_SETTINGS[key];
+   const value = obj[key] ?? DEFAULT_PER_SOURCE_SETTINGS[key];
    if (typeof value !== "boolean") {
       fail(
-         `Invalid publisher.json retrieval.fcj.${key}: expected true or false, got ${describe(obj[key])}. ` +
-            `Fix: "${key}": ${JSON.stringify(DEFAULT_FCJ_SETTINGS[key])}`,
+         `Invalid publisher.json retrieval.perSource.${key}: expected true or false, got ${describe(obj[key])}. ` +
+            `Fix: "${key}": ${JSON.stringify(DEFAULT_PER_SOURCE_SETTINGS[key])}`,
       );
    }
    return value as boolean;
 }
 
-function parseFcj(raw: unknown): FcjSettings {
+function parsePerSource(raw: unknown): PerSourceSettings {
    const obj = objectBlock(
       raw,
-      "retrieval.fcj",
-      [...FCJ_KEYS, ...IGNORED_FCJ_KEYS],
-      `"fcj": { "values": true }`,
+      "retrieval.perSource",
+      [
+         ...PER_SOURCE_KEYS,
+         ...IGNORED_PER_SOURCE_KEYS,
+         ...Object.keys(RETIRED_INDEX_STEP_KEYS),
+      ],
+      `"perSource": { "values": true }`,
    );
-   const int = (key: keyof FcjSettings, min: number, max: number) =>
-      fcjNumber(obj, key, { min, max, integer: true });
+   const int = (key: keyof PerSourceSettings, min: number, max: number) =>
+      perSourceNumber(obj, key, { min, max, integer: true });
+   // A package written for the release before switched its index-time LLM
+   // steps off with both of these; it keeps its content off the chat
+   // provider now, as keyphrases: false.
+   const optedOut =
+      obj.keyphrases === undefined &&
+      obj.questions === false &&
+      obj.docParts === false;
    return {
       // Unset means the default, which for these three is "auto".
-      questions: parseEnabled(obj.questions, "retrieval.fcj.questions"),
-      docParts: parseEnabled(obj.docParts, "retrieval.fcj.docParts"),
-      values: fcjBoolean(obj, "values"),
+      keyphrases: optedOut
+         ? false
+         : parseEnabled(obj.keyphrases, "retrieval.perSource.keyphrases"),
+      values: perSourceBoolean(obj, "values"),
       valueCap: int("valueCap", 1, 1_000_000),
-      valueEmbeddings: fcjBoolean(obj, "valueEmbeddings"),
-      judge: parseEnabled(obj.judge, "retrieval.fcj.judge"),
+      valueEmbeddings: perSourceBoolean(obj, "valueEmbeddings"),
+      judge: parseEnabled(obj.judge, "retrieval.perSource.judge"),
    };
 }
 
@@ -340,7 +379,7 @@ function parseFcj(raw: unknown): FcjSettings {
  * throws.
  */
 export function parsePackageRetrieval(raw: unknown): {
-   fcj?: FcjSettings;
+   perSource?: PerSourceSettings;
    sourceSummary?: SourceSummaryConfig;
    promptPaths: { [K in PromptKey]?: string };
 } {
@@ -350,13 +389,14 @@ export function parsePackageRetrieval(raw: unknown): {
    if (typeof raw !== "object" || Array.isArray(raw)) {
       fail(
          `Invalid publisher.json retrieval: expected an object, got ${describe(raw)}. ` +
-            `Fix: "retrieval": { "fcj": { "values": true } }`,
+            `Fix: "retrieval": { "perSource": { "values": true } }`,
       );
    }
    const obj = raw as Record<string, unknown>;
    const unknown = Object.keys(obj).filter(
       (k) =>
          !(RETRIEVAL_KEYS as readonly string[]).includes(k) &&
+         k !== RENAMED_PER_SOURCE_KEY &&
          !(k in IGNORED_RETRIEVAL_KEYS),
    );
    if (unknown.length > 0) {
@@ -370,8 +410,9 @@ export function parsePackageRetrieval(raw: unknown): {
       obj.sourceSummary === undefined || obj.sourceSummary === null
          ? undefined
          : parseSourceSummary(obj.sourceSummary);
-   const fcj =
-      obj.fcj === undefined || obj.fcj === null ? undefined : parseFcj(obj.fcj);
+   const block = perSourceBlock(obj);
+   const perSource =
+      block === undefined || block === null ? undefined : parsePerSource(block);
 
    const promptPaths: { [K in PromptKey]?: string } = {};
    if (obj.prompts !== undefined && obj.prompts !== null) {
@@ -406,7 +447,7 @@ export function parsePackageRetrieval(raw: unknown): {
       }
    }
    return {
-      ...(fcj ? { fcj } : {}),
+      ...(perSource ? { perSource } : {}),
       ...(sourceSummary ? { sourceSummary } : {}),
       promptPaths,
    };
@@ -427,16 +468,53 @@ export function ignoredRetrievalWarnings(raw: unknown): string[] {
          warnings.push(ignoredKeyWarning(`retrieval.${key}`, why));
       }
    }
-   const fcj = obj.fcj;
-   if (typeof fcj === "object" && fcj !== null && !Array.isArray(fcj)) {
-      for (const key of IGNORED_FCJ_KEYS) {
-         if ((fcj as Record<string, unknown>)[key] !== undefined) {
+   const old = obj[RENAMED_PER_SOURCE_KEY];
+   if (old !== undefined && old !== null) {
+      const both = obj.perSource !== undefined && obj.perSource !== null;
+      warnings.push(
+         both
+            ? `publisher.json retrieval.${RENAMED_PER_SOURCE_KEY} is ignored: retrieval.perSource, its new name, is also set and wins. Fix: remove retrieval.${RENAMED_PER_SOURCE_KEY}.`
+            : `publisher.json retrieval.${RENAMED_PER_SOURCE_KEY} is renamed retrieval.perSource; it is read as retrieval.perSource for now. Fix: rename the key to "perSource".`,
+      );
+   }
+   const perSource = perSourceBlock(obj);
+   // Named as the package wrote it, so the warning points at its own key.
+   const blockName =
+      obj.perSource === undefined || obj.perSource === null
+         ? RENAMED_PER_SOURCE_KEY
+         : "perSource";
+   if (
+      typeof perSource === "object" &&
+      perSource !== null &&
+      !Array.isArray(perSource)
+   ) {
+      for (const key of IGNORED_PER_SOURCE_KEYS) {
+         if ((perSource as Record<string, unknown>)[key] !== undefined) {
             warnings.push(
                ignoredKeyWarning(
-                  `retrieval.fcj.${key}`,
+                  `retrieval.${blockName}.${key}`,
                   "the search engine it tuned is gone; get_context now ranks by source with one judge call per source.",
                ),
             );
+         }
+      }
+      const block = perSource as Record<string, unknown>;
+      if (
+         block.keyphrases === undefined &&
+         block.questions === false &&
+         block.docParts === false
+      ) {
+         // The one use left of the old pair: it switches keyphrases off.
+         warnings.push(
+            `publisher.json retrieval.${blockName}.questions and retrieval.${blockName}.docParts are both false, which is read as retrieval.${blockName}.keyphrases: false: no field's content goes to the chat provider at index time. Fix: replace them with "keyphrases": false.`,
+         );
+      } else {
+         for (const [key, why] of Object.entries(RETIRED_INDEX_STEP_KEYS)) {
+            if (block[key] !== undefined) {
+               warnings.push(
+                  ignoredKeyWarning(`retrieval.${blockName}.${key}`, why),
+               );
+            }
          }
       }
    }
@@ -517,7 +595,7 @@ export async function readPackageRetrieval(
       }
    }
    return {
-      ...(parsed.fcj ? { fcj: parsed.fcj } : {}),
+      ...(parsed.perSource ? { perSource: parsed.perSource } : {}),
       ...(parsed.sourceSummary ? { sourceSummary: parsed.sourceSummary } : {}),
       prompts,
    };
@@ -539,6 +617,13 @@ export function assertRequiredStagesAvailable(
          `Invalid publisher.json retrieval.sourceSummary.enabled: true needs an LLM, and this server has none configured. ` +
             `Fix: set retrieval.llm in publisher.config.json and PUBLISHER_RETRIEVAL_LLM_API_KEY in the server's environment, ` +
             `or set "enabled": "auto" (on only when an LLM is configured) or false.`,
+      );
+   }
+   if (retrieval.perSource?.keyphrases === true) {
+      fail(
+         `Invalid publisher.json retrieval.perSource.keyphrases: true needs an LLM, and this server has none configured. ` +
+            `Fix: set retrieval.llm in publisher.config.json and PUBLISHER_RETRIEVAL_LLM_API_KEY in the server's environment, ` +
+            `or set "keyphrases": "auto" (on only when an LLM is configured) or false.`,
       );
    }
 }

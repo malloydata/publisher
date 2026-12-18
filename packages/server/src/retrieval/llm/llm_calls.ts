@@ -103,7 +103,7 @@ export class SyncBudgetReached extends Error {
 
 /**
  * The chat requests one index build may still send, shared by its LLM steps
- * (source summaries, doc parts, questions). Counts HTTP requests, so retries and
+ * (source summaries, keyphrases). Counts HTTP requests, so retries and
  * JSON-repair re-asks each count. A model that reports no requests (a test
  * double) counts one per job.
  */

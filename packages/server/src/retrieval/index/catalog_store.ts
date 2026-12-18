@@ -29,6 +29,7 @@ const NODE_SPEC: RowDiffSpec = {
       { name: "source_key" },
       { name: "name" },
       { name: "model_paths" },
+      // The field's keyphrase (keyphrases.ts); the column keeps its old name.
       { name: "derived_text" },
    ],
    stampColumns: ["updated_at"],
@@ -93,8 +94,11 @@ export async function saveCatalog(
 export const ENGINE_TABLES = [
    "catalog_nodes",
    "catalog_edges",
+   // Written by no build since field_keyphrases replaced them (migration
+   // 29); kept so a delete clears what an older release wrote there.
    "doc_parts",
    "node_questions",
+   "field_keyphrases",
    "catalog_embeddings",
    "dimension_values",
    "value_embeddings",

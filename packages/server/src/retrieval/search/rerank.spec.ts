@@ -3,9 +3,9 @@
 
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import {
-   buildFcjIndexFixture,
-   type FcjIndexFixture,
-} from "../../test_helpers/fcj_index_fixture";
+   buildPerSourceIndexFixture,
+   type PerSourceIndexFixture,
+} from "../../test_helpers/per_source_index_fixture";
 import { embedText } from "../../test_helpers/get_context_llm_harness";
 import { toUnit } from "../index/vectors";
 import type { ChatModel, JsonChatRequest } from "../llm/types";
@@ -26,9 +26,9 @@ import {
    unjudged,
 } from "./rerank";
 
-let f: FcjIndexFixture;
+let f: PerSourceIndexFixture;
 beforeAll(async () => {
-   f = await buildFcjIndexFixture();
+   f = await buildPerSourceIndexFixture();
 });
 afterAll(async () => f.close());
 
@@ -660,8 +660,15 @@ describe("rerank: a source target", () => {
          expect(c.prompt).not.toContain(JSON.stringify(SOURCE.text));
          expect(c.prompt).toContain(JSON.stringify(FIELD.text));
       }
-      // One call per source with a field-target hit, none for the rest.
-      const asked = g.sources.filter((s) => s.offers.has(FIELD.index));
+      // One call per source with a field-target hit of its own, none for the
+      // rest: a source whose hits all reach other sources through its joins
+      // (legs, through flight) is not asked.
+      const asked = g.sources.filter((s) =>
+         (s.offers.get(FIELD.index) ?? []).some((o) => !o.via),
+      );
+      expect(asked.length).toBeLessThan(
+         g.sources.filter((s) => s.offers.has(FIELD.index)).length,
+      );
       expect(picks.length).toBe(asked.length);
       const order = calls.filter((c) => c.kind === "order");
       expect(order).toHaveLength(1);

@@ -131,7 +131,7 @@ describe("getPackageEmbeddingStatus", () => {
       expect(status).toEqual({
          status: "indexing",
          ...ZERO_COUNTS,
-         fcj: { engine: "fcj", status: "indexing" },
+         perSource: { engine: "per-source", status: "indexing" },
       });
    });
 });

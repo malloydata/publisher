@@ -623,7 +623,7 @@ A crash before step 3 leaves `staging` rows and a run whose lease expires; the r
 
 | Table | Key | Owner (what GC walks) | Freshness |
 |---|---|---|---|
-| `doc_parts`, `node_questions` | `item_key` = sha256 of the input, plus model and prompt hash (already so, `retrieval/llm/llm_cache.ts:112-117`) | `derived_refs(effective_tree, kind, key)` | content-addressed, never stale |
+| `field_keyphrases` | `input_hash` = sha256 of the prompt and the field's own inputs, with `model` beside it (`retrieval/index/keyphrases.ts`) | `derived_refs(effective_tree, kind, key)` | content-addressed, never stale |
 | `source_summaries` | `input_hash` (already so, `retrieval/search/source_summaries.ts:479-510`) | `derived_refs` | never stale |
 | `catalog_embeddings`, `value_embeddings` | `content_hash` + `embedding_model` (already so, `retrieval/index/vectors.ts:140-171`) | `derived_refs` | never stale |
 | `dimension_values` | `(connection_fingerprint, source_entity_id, dimension_key)` | `derived_refs` by `source_entity_id` | **warehouse data**: carries `fetched_at`; refreshed when older than `retrieval.values.ttl` or on an explicit rebuild, instead of on every reload |
@@ -631,7 +631,7 @@ A crash before step 3 leaves `staging` rows and a run whose lease expires; the r
 | `catalog_nodes`, `catalog_edges` | dropped: nothing reads them; an operator who needs the graph gets a debug export rendered from memory, outside v1's day-one surface | | |
 | `entity_embeddings`, `entity_keyphrases` | dropped (dead since the facet rewrite) | | |
 
-`derived_refs` is the one new table: `(effective_tree | source_entity_id, kind, key)`. A build upserts the refs for the tree it indexed; GC deletes rows no live tree or source refers to. Package name stops being a key, so two loaded versions no longer overwrite each other, and a version whose files did not change skips the LLM, embedding and summary steps entirely because every ref already exists. The in-memory `FcjIndex` is still built per loaded version; what this removes is the warehouse re-read, the wholesale DELETE/INSERT and the shared lock. `get_context` stops kicking a build per call (`engine.ts:331-342`); builds start from `version.published`, and a read of an index that is not ready answers as it does today for a package still indexing. Dimension values are data; they sit under the same trust boundary as the catalog today, and nothing here changes who can read them through `get_context`, which is the row-level-access question tracked separately.
+`derived_refs` is the one new table: `(effective_tree | source_entity_id, kind, key)`. A build upserts the refs for the tree it indexed; GC deletes rows no live tree or source refers to. Package name stops being a key, so two loaded versions no longer overwrite each other, and a version whose files did not change skips the LLM, embedding and summary steps entirely because every ref already exists. The in-memory `PerSourceIndex` is still built per loaded version; what this removes is the warehouse re-read, the wholesale DELETE/INSERT and the shared lock. `get_context` stops kicking a build per call (`engine.ts:331-342`); builds start from `version.published`, and a read of an index that is not ready answers as it does today for a package still indexing. Dimension values are data; they sit under the same trust boundary as the catalog today, and nothing here changes who can read them through `get_context`, which is the row-level-access question tracked separately.
 
 #### Compiled models
 

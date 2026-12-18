@@ -3,9 +3,9 @@
 
 import { beforeAll, describe, expect, it } from "bun:test";
 import {
-   compileFcjFixture,
-   type FcjFixture,
-} from "../../test_helpers/fcj_fixture";
+   compilePerSourceFixture,
+   type PerSourceFixture,
+} from "../../test_helpers/per_source_fixture";
 import { DEFAULT_PACKAGE_RETRIEVAL } from "../../service/package_retrieval_settings";
 import { buildCatalog, catalogInputOf, type Catalog } from "./catalog";
 import { catalogReportLine } from "../index/catalog_store";
@@ -93,7 +93,7 @@ const FINES = [
    "measure:fines:driver.convictions.conviction_count",
 ];
 
-let f: FcjFixture;
+let f: PerSourceFixture;
 const catalogs = new Map<number, Catalog>();
 const catalogAt = async (cap: number) => {
    if (!catalogs.has(cap)) {
@@ -118,7 +118,12 @@ const fieldIds = (c: Catalog, source: string) =>
       .sort();
 
 beforeAll(async () => {
-   f = await compileFcjFixture(FILES, {}, DEFAULT_PACKAGE_RETRIEVAL, SERVED);
+   f = await compilePerSourceFixture(
+      FILES,
+      {},
+      DEFAULT_PACKAGE_RETRIEVAL,
+      SERVED,
+   );
 });
 
 describe("unservedCopies", () => {

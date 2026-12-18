@@ -10,11 +10,10 @@
 import { beforeAll, describe, expect, it, setSystemTime } from "bun:test";
 import { createCatalogTables } from "../../storage/duckdb/schema";
 import {
-   compileFcjFixture,
+   compilePerSourceFixture,
    openTempDb,
-   type FcjFixture,
-} from "../../test_helpers/fcj_fixture";
-import type { DocParts } from "./doc_parts";
+   type PerSourceFixture,
+} from "../../test_helpers/per_source_fixture";
 import {
    readDueAt,
    UNDECLARED_LIVE_INDEX_REFRESH_SECONDS,
@@ -64,9 +63,9 @@ describe("a live-source index's refresh rule", () => {
 });
 
 describe("a value index build under a refresh rule", () => {
-   let fixture: FcjFixture;
+   let fixture: PerSourceFixture;
    beforeAll(async () => {
-      fixture = await compileFcjFixture();
+      fixture = await compilePerSourceFixture();
    });
    const asked: string[] = [];
    // How long the live read takes, on a frozen clock.
@@ -82,7 +81,6 @@ describe("a value index build under a refresh rule", () => {
    ) =>
       buildValueIndex({
          catalog: fixture.catalog,
-         parts: new Map<string, DocParts>(),
          cap: 100,
          db,
          read: {

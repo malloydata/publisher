@@ -44,8 +44,8 @@ import {
    _setEmbeddingProviderForTests,
 } from "../../retrieval/llm/embedding_provider";
 import type { EnvironmentStore } from "../../service/environment_store";
-import { compileFcjFixture } from "../../test_helpers/fcj_fixture";
-import { fcjValueFetcher } from "../../test_helpers/fcj_index_fixture";
+import { compilePerSourceFixture } from "../../test_helpers/per_source_fixture";
+import { perSourceValueFetcher } from "../../test_helpers/per_source_index_fixture";
 import {
    callPayload,
    semanticHarness,
@@ -357,7 +357,7 @@ describe("get_context payload pin: ranked answers", () => {
    let harness: SemanticHarness;
    beforeAll(async () => {
       harness = await semanticHarness();
-      harness.registry.valueFetcherOverride = fcjValueFetcher;
+      harness.registry.valueFetcherOverride = perSourceValueFetcher;
    });
    afterAll(async () => {
       harness.registry.valueFetcherOverride = undefined;
@@ -376,22 +376,22 @@ describe("get_context payload pin: ranked answers", () => {
    };
 
    it("is indexing on the first call, with no results and a way forward", async () => {
-      const { pkg } = await compileFcjFixture();
+      const { pkg } = await compilePerSourceFixture();
       const { payload } = await callPayload(harness.handlerFor(pkg), params);
       expect(payload.retrieval).toBe("indexing");
       pin("ranked/indexing", payload);
    });
 
    it("is the engine's own answer once the index is built", async () => {
-      const { pkg } = await compileFcjFixture();
+      const { pkg } = await compilePerSourceFixture();
       const { payload } = await untilSemantic(harness.handlerFor(pkg), params);
       expect(payload.retrieval).toBe("semantic");
-      expect(payload.engine).toBe("fcj");
+      expect(payload.engine).toBe("per-source");
       pin("ranked/answer", payload);
    });
 
    it("scoped to a source, keeps to that source", async () => {
-      const { pkg } = await compileFcjFixture();
+      const { pkg } = await compilePerSourceFixture();
       const { payload } = await untilSemantic(harness.handlerFor(pkg), {
          search_targets: [target("dimension", "start date")],
          scopes: [{ ...scopes[0], source: "flights" }],
@@ -400,7 +400,7 @@ describe("get_context payload pin: ranked answers", () => {
    });
 
    it("says an error when the request is refused", async () => {
-      const { pkg } = await compileFcjFixture();
+      const { pkg } = await compilePerSourceFixture();
       const { payload, isError } = await callPayload(harness.handlerFor(pkg), {
          search_targets: [target("dimension")],
          offset: 3,
