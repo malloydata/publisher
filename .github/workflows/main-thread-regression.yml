@@ -74,6 +74,23 @@ jobs:
     timeout-minutes: 30
     # A draft PR waits for ready_for_review.
     if: ${{ github.event_name != 'pull_request' || github.event.pull_request.draft == false }}
+    # The extract-heavy fixture's extracts bind against a DuckLake destination,
+    # whose catalog is a Postgres database, and read a Postgres origin: each
+    # storm creates a database of its own here and drops it (storm.ts).
+    services:
+      postgres:
+        image: public.ecr.aws/docker/library/postgres:15
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: postgres
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+        ports:
+          - 5432:5432
     steps:
       - uses: actions/checkout@v4
         with:
@@ -143,6 +160,7 @@ jobs:
           CANDIDATE: ${{ steps.sides.outputs.candidate }}
           ROUNDS: ${{ steps.sides.outputs.rounds }}
           OUT: ${{ runner.temp }}/mtr
+          MTR_POSTGRES_URL: postgresql://postgres:postgres@localhost:5432/postgres
         run: |
           # The candidate "." is the checkout root, which run.ts builds in place.
           [ "$CANDIDATE" = "." ] && CANDIDATE="$GITHUB_WORKSPACE"

@@ -81,6 +81,16 @@ function run(over: Partial<StormResult> = {}): StormResult {
          builds: 4,
          byCaller: { getDatabaseInfo: 4 },
       },
+      extractLoad: {
+         ok: true,
+         fixture: "gen-extract",
+         extracts: 40,
+         loads: 3,
+         blockedMsOver50PerLoad: 300,
+         mainThreadCpuMsPerLoad: 900,
+         compilesPerLoad: 12,
+         maxBlockMs: 300,
+      },
       maxRssBytes: 1e9,
       ...over,
    };
@@ -217,6 +227,8 @@ describe("judge at the limits", () => {
          largeIndexedBlockedRatio: 1.4,
          largeIndexedBlockedFloorMs: 200,
          persistedIndexMainThreadReach: 0,
+         extractBlockedRatio: 1.4,
+         extractBlockedFloorMs: 200,
       });
    });
 
@@ -233,6 +245,7 @@ describe("judge at the limits", () => {
             builds: 0,
             byCaller: {},
          },
+         extractLoad: { ...run().extractLoad, ok: false, fixture: "" },
       });
       const range = {
          baselineRange: {
@@ -244,6 +257,7 @@ describe("judge at the limits", () => {
       for (const name of [
          "event-loop blocking per large indexed load vs baseline",
          "main-thread index-reach compiles on a persisted indexed load",
+         "event-loop blocking per extract-heavy load vs baseline",
       ]) {
          const c = v.checks.find((k) => k.name === name);
          expect(c?.outcome).toBe("pass");
@@ -317,6 +331,59 @@ describe("judge at the limits", () => {
             ],
          ).outcome,
       ).toBe("invalid");
+   });
+
+   it("fails an extract-heavy load that blocks more than 1.4x the baseline's, above 200 ms", () => {
+      const name = "event-loop blocking per extract-heavy load vs baseline";
+      const blocked = (ms: number, compilesPerLoad = 12) =>
+         run({
+            extractLoad: {
+               ...run().extractLoad,
+               blockedMsOver50PerLoad: ms,
+               compilesPerLoad,
+            },
+         });
+      // A binding that translates the shared source for every extract and
+      // every use: seconds per load in blocks, hundreds of compiles.
+      const v = judge([run()], [blocked(7000, 400)]);
+      expect(outcomeOf(v, name)).toBe("fail");
+      expect(v.checks.find((c) => c.name === name)?.detail).toContain(
+         "compiles per load 12 vs 400",
+      );
+      expect(outcomeOf(judge([run()], [blocked(420)]), name)).toBe("pass");
+      // Below the floor, any ratio passes.
+      expect(outcomeOf(judge([blocked(50)], [blocked(200)]), name)).toBe(
+         "pass",
+      );
+      // A side that did not load it is judged on the other checks alone.
+      const none = run({
+         extractLoad: { ...run().extractLoad, ok: false, fixture: "" },
+      });
+      expect(outcomeOf(judge([none], [blocked(9000)]), name)).toBeUndefined();
+      // A failed quiet load of the fixture is an invalid run.
+      expect(
+         judge(
+            [run()],
+            [run({ extractLoad: { ...run().extractLoad, ok: false } })],
+         ).outcome,
+      ).toBe("invalid");
+   });
+
+   it("says the extract-heavy check did not run when there is no Postgres for its catalog", () => {
+      const name = "event-loop blocking per extract-heavy load vs baseline";
+      const skipped = run({
+         extractLoad: {
+            ...run().extractLoad,
+            ok: false,
+            fixture: "",
+            skipped: "MTR_POSTGRES_URL is not set",
+         },
+      });
+      const v = judge([skipped], [skipped]);
+      const c = v.checks.find((k) => k.name === name);
+      expect(c?.outcome).toBe("pass");
+      expect(c?.value).toBe("not run: MTR_POSTGRES_URL is not set");
+      expect(v.outcome).toBe("pass");
    });
 
    it("passes exactly 1.3x CPU and fails just over", () => {

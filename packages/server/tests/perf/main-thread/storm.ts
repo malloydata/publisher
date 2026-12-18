@@ -32,19 +32,22 @@
  *     ad-hoc query (a positive control), then three identical re-binds of a
  *     bound version (expect no main-thread Malloy compile), and the first load
  *     of the indexed package (expect no QueryModel build per #(index)
- *     dimension). After it: `/status` polls after unloading versions (expect
- *     no load dispatch).
+ *     dimension), and loads of the extract-heavy package into an environment
+ *     with a DuckLake destination (`MTR_POSTGRES_URL`). After it: `/status`
+ *     polls after unloading versions (expect no load dispatch).
  *
  * `--preflight` instead publishes each fixture's first version once and
  * reports which ones this build loads, so `run.ts` can keep the A/B to the
  * packages both builds accept.
  */
 
+import { DuckDBInstance } from "@duckdb/node-api";
 import { spawn, type Subprocess } from "bun";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "fs";
 import os from "os";
 import path from "path";
-import type { FixtureSet } from "./fixtures";
+import { Client } from "pg";
+import { EXTRACT_ORIGIN_TABLE, type FixtureSet } from "./fixtures";
 
 // ── CLI ───────────────────────────────────────────────────────────────────
 const args = process.argv.slice(2);
@@ -184,6 +187,25 @@ export interface StormResult {
       builds: number;
       byCaller: Record<string, number>;
    };
+   /**
+    * Quiet loads of the extract-heavy fixture, from unloaded, in one probe
+    * window, into an environment whose DuckLake destination the extracts
+    * bind against: the event-loop time spent in blocks of 50 ms or more, and
+    * the main-thread Malloy translations, per load. The binding (the extract
+    * scan, re-root and plan) runs on the main thread. `skipped` says why the
+    * check did not run (no Postgres for the catalog); `fixture` is empty then.
+    */
+   extractLoad: {
+      ok: boolean;
+      fixture: string;
+      extracts: number;
+      loads: number;
+      blockedMsOver50PerLoad: number;
+      mainThreadCpuMsPerLoad: number;
+      compilesPerLoad: number;
+      maxBlockMs: number;
+      skipped?: string;
+   };
    maxRssBytes: number;
 }
 
@@ -315,6 +337,128 @@ async function stopServer(s: Server): Promise<void> {
    rmSync(s.root, { recursive: true, force: true });
 }
 
+// ── The extract-heavy fixture's origin and catalog ────────────────────────
+/**
+ * A Postgres server the harness may create and drop databases on. The
+ * extract-heavy fixture needs one: its extracts bind against a DuckLake
+ * destination, whose catalog is a Postgres database, and its spine reads a
+ * Postgres origin. Each storm and preflight creates a database of its own for
+ * both and drops it afterwards. Without it that fixture does not load and its
+ * check does not run, and the run says so (CI sets it: the workflow's
+ * Postgres service).
+ */
+const POSTGRES_URL = process.env.MTR_POSTGRES_URL;
+
+/** A per-run database holding the extract fixture's origin table and catalog. */
+interface ExtractCatalog {
+   /** An environment body that carries the origin and the destination. */
+   environment(name: string): Record<string, unknown>;
+   drop(): Promise<void>;
+}
+
+async function extractCatalog(label: string): Promise<ExtractCatalog> {
+   const url = new URL(POSTGRES_URL!);
+   const server = {
+      host: url.hostname,
+      port: Number(url.port || 5432),
+      userName: decodeURIComponent(url.username),
+      password: decodeURIComponent(url.password),
+   };
+   const client = (database: string) =>
+      new Client({
+         host: server.host,
+         port: server.port,
+         user: server.userName,
+         password: server.password,
+         database,
+      });
+   const adminDb = url.pathname.slice(1) || "postgres";
+   const database =
+      `mtr_${label.replace(/[^a-z0-9]/gi, "_")}_${process.pid}_${Date.now().toString(36)}`.toLowerCase();
+   const admin = client(adminDb);
+   await admin.connect();
+   try {
+      await admin.query(`CREATE DATABASE ${database}`);
+   } finally {
+      await admin.end();
+   }
+   const origin = client(database);
+   await origin.connect();
+   try {
+      await origin.query(
+         `CREATE TABLE ${EXTRACT_ORIGIN_TABLE} AS
+            SELECT i::bigint AS id, 'n' || i AS name FROM generate_series(1, 200) AS t(i)`,
+      );
+   } finally {
+      await origin.end();
+   }
+   const dataPath = mkdtempSync(path.join(os.tmpdir(), "mtr-lake-")) + path.sep;
+   // The server attaches an existing DuckLake and never creates one: create
+   // it, and the schema extracts are built in, as a host does.
+   const instance = await DuckDBInstance.create(":memory:");
+   const writer = await instance.connect();
+   try {
+      await writer.run(
+         "INSTALL ducklake; LOAD ducklake; INSTALL postgres; LOAD postgres;",
+      );
+      await writer.run(
+         `ATTACH 'ducklake:postgres:host=${server.host} port=${server.port} dbname=${database} user=${server.userName} password=${server.password}' AS credible (DATA_PATH '${dataPath}')`,
+      );
+      await writer.run("CREATE SCHEMA IF NOT EXISTS credible.extracts");
+   } finally {
+      writer.closeSync();
+      instance.closeSync();
+   }
+   const postgresConnection = { ...server, databaseName: database };
+   const catalog = { postgresConnection };
+   return {
+      environment: (name) => ({
+         name,
+         packages: [],
+         connections: [
+            { name: "pg", type: "postgres", postgresConnection },
+            {
+               name: "credible",
+               type: "ducklake",
+               managed: true,
+               ducklakeConnection: {
+                  catalog,
+                  storage: { bucketUrl: dataPath },
+               },
+            },
+         ],
+         storageDestinations: [
+            {
+               name: "credible",
+               type: "ducklake",
+               ducklakeConnection: {
+                  catalog,
+                  storage: { bucketUrl: dataPath },
+                  destinationSchema: "extracts",
+               },
+            },
+         ],
+      }),
+      drop: async () => {
+         rmSync(dataPath, { recursive: true, force: true });
+         const c = client(adminDb);
+         await c.connect();
+         try {
+            await c.query(`DROP DATABASE IF EXISTS ${database} WITH (FORCE)`);
+         } finally {
+            await c.end();
+         }
+      },
+   };
+}
+
+/** Why the extract-heavy fixture cannot run on this machine, if it cannot. */
+function extractUnavailable(): string | undefined {
+   return POSTGRES_URL
+      ? undefined
+      : "MTR_POSTGRES_URL is not set, so its extracts have no DuckLake catalog to bind against";
+}
+
 /**
  * Wait until the main thread is quiet: two consecutive one-second windows
  * with no Malloy compile, no QueryModel build and no load dispatched, so
@@ -440,6 +584,7 @@ async function preflight(o: StormOptions, set: FixtureSet): Promise<void> {
       loaded: [],
       refused: {},
    };
+   let catalog: ExtractCatalog | undefined;
    try {
       await call("POST", `${s.api}/environments`, {
          name: "mtr-preflight",
@@ -447,17 +592,37 @@ async function preflight(o: StormOptions, set: FixtureSet): Promise<void> {
          connections: [],
       });
       for (const f of set.fixtures) {
+         let env = "mtr-preflight";
+         if (f.kind === "extracts") {
+            const why = extractUnavailable();
+            if (why) {
+               result.refused[f.name] = why;
+               continue;
+            }
+            catalog ??= await extractCatalog(`${o.label}`);
+            const e = await call(
+               "POST",
+               `${s.api}/environments`,
+               catalog.environment("mtr-preflight-extracts"),
+            );
+            if (e.status < 200 || e.status >= 300) {
+               result.refused[f.name] =
+                  `its environment: ${e.status} ${e.body.slice(0, 300)}`;
+               continue;
+            }
+            env = "mtr-preflight-extracts";
+         }
          const v = f.versions[0];
-         const a = await call(
-            "POST",
-            `${s.api}/environments/mtr-preflight/packages`,
-            { name: f.name, location: v.dir },
-         );
+         const a = await call("POST", `${s.api}/environments/${env}/packages`, {
+            name: f.name,
+            location: v.dir,
+         });
          if (a.status >= 200 && a.status < 300) result.loaded.push(f.name);
          else result.refused[f.name] = `${a.status} ${a.body.slice(0, 300)}`;
       }
    } finally {
       await stopServer(s);
+      await catalog?.drop();
    }
    writeFileSync(o.out, JSON.stringify(result, null, 2));
    console.log(
@@ -604,6 +769,9 @@ async function getContext(s: Server, p: Placed): Promise<Answer> {
 /** Quiet loads of the largest indexed fixture (`largeIndexedLoad`). */
 const LARGE_INDEXED_LOADS = 3;
 
+/** Quiet loads of the extract-heavy fixture (`extractLoad`). */
+const EXTRACT_LOADS = 3;
+
 async function storm(o: StormOptions, set: FixtureSet): Promise<void> {
    const fixtures = set.fixtures.filter(
       (f) => !o.only || o.only.includes(f.name),
@@ -614,22 +782,25 @@ async function storm(o: StormOptions, set: FixtureSet): Promise<void> {
       (_, i) => `mtr-env-${String(i + 1).padStart(2, "0")}`,
    );
    const placement: Placed[] = envs.flatMap((env) =>
-      fixtures.flatMap((f) =>
-         f.versions.map((v) => ({
-            env,
-            pkg: f.name,
-            version: v.version,
-            dir: v.dir,
-            materializing: f.kind === "materializing",
-            rebindProbe: f.rebindProbe === true,
-         })),
-      ),
+      fixtures
+         .filter((f) => !f.quietOnly)
+         .flatMap((f) =>
+            f.versions.map((v) => ({
+               env,
+               pkg: f.name,
+               version: v.version,
+               dir: v.dir,
+               materializing: f.kind === "materializing",
+               rebindProbe: f.rebindProbe === true,
+            })),
+         ),
    );
    const manifestDir = mkdtempSync(path.join(os.tmpdir(), "mtr-manifests-"));
 
    const s = await startServer(o);
    const version = await serverVersion(s);
    let maxRss = 0;
+   let catalog: ExtractCatalog | undefined;
    try {
       // 1. Environments, and a manifest pair per materializing version.
       for (const env of envs) {
@@ -850,6 +1021,62 @@ async function storm(o: StormOptions, set: FixtureSet): Promise<void> {
          };
       }
 
+      // Quiet check: loads of the extract-heavy package, each from
+      // unloaded, in one window, into an environment of its own whose
+      // DuckLake destination its extracts bind against.
+      const extracting = fixtures.find((f) => f.kind === "extracts");
+      let extractLoad: StormResult["extractLoad"] = {
+         ok: false,
+         fixture: extracting?.name ?? "",
+         extracts: extracting?.extracts ?? 0,
+         loads: 0,
+         blockedMsOver50PerLoad: 0,
+         mainThreadCpuMsPerLoad: 0,
+         compilesPerLoad: 0,
+         maxBlockMs: 0,
+      };
+      const unavailable = extracting ? extractUnavailable() : undefined;
+      if (extracting && unavailable) {
+         extractLoad = { ...extractLoad, fixture: "", skipped: unavailable };
+      } else if (extracting) {
+         catalog = await extractCatalog(o.label);
+         const env = "mtr-extracts";
+         const made = await call(
+            "POST",
+            `${s.api}/environments`,
+            catalog.environment(env),
+         );
+         const v = extracting.versions[0];
+         const url = `${s.api}/environments/${env}/packages/${extracting.name}`;
+         quietMs.push(await waitQuiet(s));
+         const opened = await readProbe(s, true);
+         let ok = made.status >= 200 && made.status < 300;
+         for (let i = 0; ok && i < EXTRACT_LOADS; i++) {
+            if (i > 0) await call("DELETE", `${url}/versions/${v.version}`);
+            const a = await call(
+               "POST",
+               `${s.api}/environments/${env}/packages`,
+               { name: extracting.name, location: v.dir },
+            );
+            ok &&= a.status >= 200 && a.status < 300;
+         }
+         const loaded = await settle(s);
+         extractLoad = {
+            ...extractLoad,
+            ok,
+            loads: EXTRACT_LOADS,
+            blockedMsOver50PerLoad: Math.round(
+               loaded.blockedMsOver50 / EXTRACT_LOADS,
+            ),
+            mainThreadCpuMsPerLoad: Math.round(
+               (loaded.mainThreadCpuMs - opened.mainThreadCpuMs) /
+                  EXTRACT_LOADS,
+            ),
+            compilesPerLoad: Math.round(loaded.compiles / EXTRACT_LOADS),
+            maxBlockMs: loaded.maxBlockMs,
+         };
+      }
+
       const random = rng(o.seed);
       // The whole script is drawn up front, so it never depends on timing.
       const script = Array.from({ length: o.ops }, () => {
@@ -1047,6 +1274,7 @@ async function storm(o: StormOptions, set: FixtureSet): Promise<void> {
          indexedLoad,
          largeIndexedLoad,
          persistedIndexLoad,
+         extractLoad,
          maxRssBytes: maxRss,
       };
       writeFileSync(o.out, JSON.stringify(result, null, 2));
@@ -1058,11 +1286,15 @@ async function storm(o: StormOptions, set: FixtureSet): Promise<void> {
             `status-started loads ${result.statusLoads.loadDispatches}, ` +
             `main-thread QueryModel builds ${after.queryModelBuilds} (${after.queryModelMs} ms), ` +
             `indexed load ${indexedLoad.builds} builds for ${indexedLoad.indexedDimensions} #(index), ` +
-            `${largeIndexedLoad.fixture} blocked ${largeIndexedLoad.blockedMsOver50PerLoad} ms/load in blocks >= 50 ms`,
+            `${largeIndexedLoad.fixture} blocked ${largeIndexedLoad.blockedMsOver50PerLoad} ms/load in blocks >= 50 ms, ` +
+            (extractLoad.fixture
+               ? `${extractLoad.fixture} blocked ${extractLoad.blockedMsOver50PerLoad} ms/load (${extractLoad.compilesPerLoad} main-thread compiles/load)`
+               : `extract-heavy load not run: ${extractLoad.skipped ?? "fixture left out"}`),
       );
    } finally {
       await stopServer(s);
       rmSync(manifestDir, { recursive: true, force: true });
+      await catalog?.drop();
    }
 }
 
