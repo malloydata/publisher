@@ -119,9 +119,9 @@ A table that is not dropped is logged with the check that kept it (`Keeping a ta
 | `author_name` | The old name is an author's `name=`, which Publisher never drops (listed in `keptTables`). |
 | `destination_missing` | The old table is in a storage destination no longer configured (listed in `keptTables`). |
 
-### `storage=` is rewritten into an extract
+### `storage=` fails the load
 
-`storage=` on a source is rewritten at load into an extract of that destination's catalog, read only from its copy, never live ([extracts.md](extracts.md#rewritten-storage-declarations)). On a rollup, `storage=` is dropped with a `storage-rewritten` warning, and the rollup is built in its base's warehouse. Each `storage-rewritten` warning names its rewrite: **`storage=` will fail the load in a future release.** On a view or a named query, `storage=` fails the load (`materialize-retired-key`, `persist-retired-key`), with the `#(extract) into=` line to write instead. A `storage=` that names nothing (empty, only whitespace, a list or a block) fails the publish and the load with the route's `*-invalid` code. A source on a `managed` DuckLake connection is built in that connection, like any database table.
+`storage=` on a source or a rollup fails the load (`storage-retired`, since 0.28.0), naming the `#(extract) into=` note to write in its place: an extract of that destination's catalog, read only from its copy, never live ([extracts.md](extracts.md#retired-storage-declarations)). A rollup is told to remove it: it is built in its base's warehouse. On a view or a named query, `storage=` fails the load (`materialize-retired-key`, `persist-retired-key`), with the `#(extract) into=` line to write instead. A `storage=` that names nothing (empty, only whitespace, a list or a block) fails the publish and the load with the route's `*-invalid` code. A source on a `managed` DuckLake connection is built in that connection, like any database table.
 
 ### Opting a reader out: `#@ -persist`
 
@@ -990,9 +990,9 @@ The code says which outcome it is:
 
 | Outcome                                                                       | Codes                                                                                                                                                                                                                                |
 | ----------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Fails the load, never a warning                                               | `*-invalid`, `*-unknown-key`, `*-retired-key`, `*-unparseable`, `rollup-not-a-measure`, `rollup-unknown-grain`, `rollup-not-mergeable`, `materialization-table-collision`, `materialization-near-miss` |
+| Fails the load, never a warning                                               | `*-invalid`, `*-unknown-key`, `*-retired-key`, `*-unparseable`, `storage-retired`, `rollup-not-a-measure`, `rollup-unknown-grain`, `rollup-not-mergeable`, `materialization-table-collision`, `materialization-near-miss` |
 | Refused alone, severity `warn`, and a `refusedSources` record with its reason | `persist-not-built`, `materialize-not-built`, `rollup-not-built`, `persist-view-not-built`, `persist-query-not-built`, `materialize-view-not-built`, `materialize-query-not-built` |
-| Builds and serves, with a deprecation warning                                 | `deprecated-persist-keys`, `storage-rewritten`, `storage-rewritten-key` |
+| Builds and serves, with a deprecation warning                                 | `deprecated-persist-keys` |
 
 **A source with an unbound parameter is never stored.** A source that declares a parameter with no value (`source: s(x::number) is …`) is refused `free_parameter` on every mechanism (`#@ persist`, `#(materialize)`, a `#(rollup)` of it), whether or not its rows read the parameter, and its queries are answered live. A source whose parameters are all bound (`source: east is s(x is 1) -> { select: * }`) is an ordinary source.
 
@@ -1501,8 +1501,7 @@ route's `-invalid` code (`materialize-invalid`, `rollup-invalid`, `persist-view-
 in the group other than `window`, `fallback` and `max` with its unknown-key code. The same rule holds
 everywhere else a window or a fallback is written: a source served through its
 base's table that writes its own `#@ freshness` group fails with `persist-invalid`; a `storage=`
-declaration's fallback fails on its route (`persist-invalid`, `materialize-invalid`) before it is
-rewritten into an extract; `materialization.freshness` in `publisher.json` fails the package's load,
+declaration fails the load (`storage-retired`); `materialization.freshness` in `publisher.json` fails the package's load,
 and a publish answers 400, as for the same mistake on an annotation (every other unusable
 `publisher.json` key answers 424). An invalid value is never dropped or read as another one. A
 build manifest entry carries no window or fallback: a `freshnessWindowSeconds` or

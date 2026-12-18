@@ -161,18 +161,11 @@ export interface PlannedExtract {
    freshnessMaxSeconds?: number;
    /** The columns declared to compare exactly once extracted. */
    exactCompare: string[];
-   /** The retired `storage=` declaration it was generated from, when it was. */
-   generatedFrom?: ExtractPlanWire["generatedFrom"];
    /**
     * Its `#(extract)`'s `query_metadata`: its origin reads carry it over the
     * package's. Never on the wire.
     */
    queryMetadata?: Record<string, string>;
-   /**
-    * A generated extract's decision digest (extract_scan.ts), which its
-    * build records in its generation's snapshot tag. Never on the wire.
-    */
-   decision?: string;
    /**
     * The package-file patterns its address hashes (a CSV in the package),
     * as written: its build checks it read the files its load hashed
@@ -590,9 +583,6 @@ export function extractPlanWire(planned: PlannedExtract): ExtractPlanWire {
       address: planned.address,
       ...extractTargetFormOf(planned),
       modelPath: planned.modelPath,
-      ...(planned.generatedFrom
-         ? { generatedFrom: { ...planned.generatedFrom } }
-         : {}),
       exactCompare: [...planned.exactCompare],
    };
 }

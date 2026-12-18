@@ -70,9 +70,8 @@ one line in its registry entry.
 | `#(materialize)` on a view or named query: `inline=`, an incremental key, or beside `#@ persist` on the same object | `materialize-view-invalid`, `materialize-query-invalid` | fails the load |
 | `#(materialize) storage=` on a view or named query | `materialize-retired-key`, with the `#(extract) into=` rewrite | fails the load |
 | `#@ persist storage=` on a view or named query | `persist-retired-key`, with the `#(extract) into=` rewrite | fails the load |
-| `storage=` on a source (`#(materialize)` or `#@ persist`) | `storage-rewritten`, with the `#(extract) into=` rewrite | warns, and is served as that extract; will fail the load in a future release |
-| On a rewritten `storage=` source, `merge_key=` naming one column as a string, camelCase `queryMetadata`, a `freshness.*` key other than `window` and `max`, or `query_metadata` a bag of names and text cannot hold | `storage-rewritten-key` | warns: the first two are translated (`merge_key=["id"]`, `query_metadata`), the rest are dropped |
-| `storage="<dest>"` on a rollup | `storage-rewritten` | warns, and is dropped: the rollup is built in its base's warehouse |
+| `storage=` on a source (`#(materialize)` or `#@ persist`) | `storage-retired`, with the `#(extract) into=` rewrite | fails the load |
+| `storage="<dest>"` on a rollup | `storage-retired`: remove it, the rollup is built in its base's warehouse | fails the load |
 | `storage=""` on a rollup | `rollup-invalid` | fails the load |
 | `#(extract)` beside `#(materialize)` or `#@ persist` on the same object | `extract-and-stored` | fails the load |
 | An annotation walk that ran out of budget, so some notes were not checked | `annotation-walk-incomplete` | fails the load |
@@ -250,11 +249,10 @@ column compares is `#(column)`'s, with its own codes.
   the load, says so (`filter_note_warnings.ts`).
 - "Retired" has two outcomes in this release. `partition=`, `sharing=`, `schedule=`,
   `realization=`, and `storage=` on a `#(materialize)` view or named query, are retired keys and fail
-  the load. `storage=` everywhere else is retired but loads, rewritten into an extract with a
-  `storage-rewritten` warning ([extracts.md](extracts.md#rewritten-storage-declarations)), and
-  Publisher keys on an `#@ persist` source warn `deprecated-persist-keys`, and a bare `#@ persist`
-  warns `deprecated-persist`. `storage=` fails the load in a future release; both `#@ persist` forms
-  fail it in 0.28.0.
+  the load, and `storage=` everywhere else fails it as `storage-retired`
+  ([extracts.md](extracts.md#retired-storage-declarations)). Publisher keys on an `#@ persist`
+  source warn `deprecated-persist-keys`, and a bare `#@ persist` warns `deprecated-persist`; both
+  `#@ persist` forms fail it in 0.28.0.
 
 ## 5. Line base and severity
 
@@ -273,8 +271,8 @@ column compares is `#(column)`'s, with its own codes.
   Printed text uses the compiler's words, `error:` and `warning:` (and `publisher --check`'s
   `note:` for a materialized item's state), while the JSON and the API spell it `warn`.
 
-**Not yet.** Lines the materialization planner writes outside the annotation scan, such as the
-`storage-rewritten` warning, still lead `<file>:<line>:`. Both forms count from 1.
+**Not yet.** Lines the materialization planner writes outside the annotation scan, such as an
+extract's load line, still lead `<file>:<line>:`. Both forms count from 1.
 
 ## 6. Placement
 

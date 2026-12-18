@@ -34,30 +34,6 @@ export const DEPRECATIONS = [
 
    // ── Gated on Credible's service, slipped to 0.28.0 ─────────────────────────
    {
-      id: "storage-rewrite",
-      kind: "deprecation",
-      surface: "annotation",
-      oldForm: "`storage=` on `#(materialize)` or `#@ persist`",
-      replacement: "`#(extract) into=…`",
-      stage: "warns",
-      deprecatedIn: "0.19.0",
-      removeIn: "0.28.0",
-      waitsOn: {
-         party: SERVICE,
-         note: "the control plane models `storage=` placement (MaterializedSourceDao.java); customer packages that declare it are republished",
-         slips: [SLIP_TO_0_28],
-      },
-      uses: [
-         {
-            feature: "storage_rewrite",
-            countedAt:
-               "each `storage-rewritten` package warning, per package load accepted for serving",
-            findingCodes: ["storage-rewritten"],
-         },
-      ],
-      docs: "docs/extracts.md",
-   },
-   {
       id: "persist-origin",
       kind: "deprecation",
       surface: "api-value",

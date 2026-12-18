@@ -193,7 +193,6 @@ describe("the extracts contract", () => {
                "address",
                ...TARGET_FORM,
                "modelPath",
-               "generatedFrom",
                "exactCompare",
             ]),
          );
@@ -1095,49 +1094,22 @@ describe("the extracts contract", () => {
       }
    });
 
-   it("a retired storage= declaration is rewritten into a generated extract", () => {
+   it("a retired storage= declaration fails the load, naming the #(extract) to write", () => {
       for (const schemas of [v0, v1]) {
-         const gen = schemas.ExtractPlan.properties?.generatedFrom;
-         expect(gen?.type).toBe("object");
-         expect(sorted(gen?.required ?? [])).toEqual(
-            sorted(["modelPath", "annotation"]),
+         expect(schemas.ExtractPlan.properties?.generatedFrom).toBeUndefined();
+         expect(flat(schemas.ExtractPlan.description)).toContain(
+            "is retired: it fails the load (`storage-retired`), naming the `#(extract)` to write in its place.",
          );
-         expect(gen?.properties?.annotation?.enum).toEqual([
-            "materialize",
-            "persist",
-         ]);
-         expect(keys(gen ?? {})).toEqual(
-            sorted(["modelPath", "annotation", ...TARGET_FORM]),
-         );
-         expect(schemas.ExtractPlan.required ?? []).not.toContain(
-            "generatedFrom",
-         );
-         expect(flat(gen?.description)).toContain(
-            "fails the package's load instead of being refused alone, so it is never a `refusedSources` entry.",
-         );
-         expect(flat(gen?.description)).not.toContain("empty-`fix`");
       }
       const d = flat(docs);
       for (const phrase of [
-         "## Rewritten `storage=` declarations",
+         "## Retired `storage=` declarations",
          "`<file>__<target>__<4 hex of the model path>`, or `name=`'s leaf",
-         '`compare="exact"` on every column that compares case-insensitively at the origin, or whose comparison cannot be read',
-         "the connection's default project on a BigQuery table that names none (refused when the connection names none)",
-         "a cast on an unconstrained numeric, at the widest scale read",
-         '`` <file>:<line>: [storage-rewritten] <source>: `storage="<dest>"` is retired: write `#(extract) into="<managed>.<target>" …`. It is served as that extract now, so it never answers live and answers only once its extract is built; on a host that does not build extracts yet it will not answer. This will fail the load in a future release. ``',
-         "**In a future release `storage=` will fail the load**",
-         "A declaration the rewrite cannot convert for what its text says **fails the whole package's load**",
-         "A hand-written `#(extract)` follows the same outcome rule for the findings both can raise",
-         "A finding the origin's state raises refuses that extract alone, never the package's load: its readers answer 409 `SOURCE_REFUSED` (its own `extract-*` finding), `/status` reports it `refused` with its `finding`, and the rest of the package loads and serves.",
-         "the extract stays `bound` and keeps serving that generation, with a package warning naming the finding. What its next build does depends on the finding. One its load's column prediction makes (from Malloy's own result types, or its incremental settings: `extract-type-unmapped`, `extract-watermark-unsupported`) marks it refused in the build plan, so no build is attempted: a standalone run skips it, and a host's run whose instructions name it is refused when created (400 `build_instructions_invalid`). Any other leaves its build to run, and one whose origin still cannot be reached or described fails.",
-         "Under a host's run, whose manifest keeps naming that generation, neither changes what serves. A standalone run of every source that does not build it (it skips it, or its build fails) writes a manifest with no entry for the extract, so once that manifest binds it has no generation bound (a run that wrote no entry at all and failed a build fails instead, and the manifest bound before stays): it is refused (409 `SOURCE_REFUSED` (its own `extract-*` finding)) while a load still finds the finding, and awaits its build (409 `SOURCE_REFUSED` (`load-table-unbuilt`)) once a reload no longer does. A standalone run of named sources carries forward the entry of each extract it does not build, so the extract keeps serving that generation (until its `freshness.max=`, if any, passes) unless the run attempts to build it and that build fails. Findings from the text alone always fail the load.",
-         "A rollup (`#(rollup)`) over a rewritten base is refused alone (`rollup-not-built`, reason `extract_reader_stored`, naming both fixes: drop the rollup, or drop `storage=` from the base)",
-         "drops `storage=`, with a warning, and becomes a database-tier rollup in the base's warehouse",
-         "each rewritten declaration answers 409 `SOURCE_REFUSED` (`load-table-unbuilt`) until its first generation binds. There is no pre-build.",
-         "`<dest> has no managed DuckLake connection over its catalog: add one`",
+         "`` <file>:<line>: [storage-retired] <the declaration as written> on <q> is retired: write `<the #(extract) note>` in its place",
       ]) {
          expect(d).toContain(phrase);
       }
+      expect(d).not.toContain("storage-rewritten");
    });
 
    it("origins, identity and phase 1's settled wording", () => {
@@ -1170,7 +1142,7 @@ describe("the extracts contract", () => {
          "a file read by a path inside the package root, by that package-relative path and the size and sha256 of each file it matches, read once per package load (immutable within a version, so cached per version; an unversioned package's edited file is read again at its next reload, which watch mode runs on a save, and a build that reads a file edited since the load writes nothing and fails, asking for a reload, since its table's address names the file as the load read it); a file read by URL (a `file://` URL stays refused as an absolute path) as a warehouse table is by its name",
          "the ETag a build reads is recorded on the build as provenance, never in the address",
          "| `publisher` proxy | the remote's configured base URL, plus the remote environment and connection names, as written in the proxy's connection config (the parts of its `connectionUri`; its `accessToken` never). Read from the config alone, with no network call at load |",
-         "for a `.sql()` origin, hand-written or generated, its SQL text and the connection's identity",
+         "for a `.sql()` origin, its SQL text and the connection's identity",
          "An extract query is built for no caller, which is stricter than a stored table's build",
          "A joined source's gate counts, at any depth.",
          "not its `#(extract)` annotation's",
@@ -1253,16 +1225,15 @@ describe("the extracts contract", () => {
       expect(v1.ErrorReason.enum).toContain("EXTRACT_TIMEZONE_REFUSED");
       const d = flat(docs);
       for (const phrase of [
-         "Every finding is decided at load, the same way on a standalone server (whose bound generations are its own run store's) and a host (whose are its manifest's), for a hand-written extract and a generated one alike",
+         "Every finding is decided at load, the same way on a standalone server (whose bound generations are its own run store's) and a host (whose are its manifest's):",
          "| the origin's state: `extract-origin-unreachable`, `extract-origin-incompatible`, `extract-type-unmapped`, `extract-numeric-unconstrained`, `extract-collation-unacknowledged`, `extract-collation-unsupported`, `extract-watermark-unsupported` | that extract alone is refused: its readers fail `SOURCE_REFUSED` (its own `extract-*` finding), `/status` reports it `refused` with its `finding`, and the rest of the package serves |",
          "Every code is in exactly one row: none is decided by default.",
-         "A hand-written extract names every part itself. A rewritten `storage=` declaration fills only a BigQuery table's missing project",
+         "An extract names every part itself",
          "fails 400 `EXTRACT_TIMEZONE_REFUSED`, its message and `extract.field` naming the field",
          // The conservative reading: no stored truncation is carried to read time.
          "None is carried to read time, so every such read is refused, even where the timestamp itself is stored beside it; a stored timestamp read as itself is not.",
          "a truncation or an extraction of a timestamp (`d is ts.day`, `hour(ts)`, aggregated or not, a date's excepted)",
          "(`<table> AS a AT (VERSION => <snapshot>)`), or the read is wrapped in a subquery, since `<table> AT (…) AS a` does not parse",
-         "There is no pre-build.",
       ]) {
          expect(d).toContain(phrase);
       }
@@ -1292,7 +1263,6 @@ describe("the extracts contract", () => {
       const row = (begin: string) =>
          flat(docs.split("\n").find((l) => l.startsWith(begin)));
       for (const phrase of [
-         'a column given an inferred `compare="exact"` (a deny-list term fails open over it) that an access gate or a `where:` reads',
          "`<q>` is the target, rendered `q` for a named query, `s.v` for a view, and `s` for a query-shaped source",
          "A held extract is a `refusedSources` entry only when its column prediction refused it, since the build plan then never builds it.",
          "| `extract.base.generation` | exactly on an incremental generation |",
@@ -1427,9 +1397,7 @@ describe("the extracts contract", () => {
          "a client treats a reason it does not know as a generic build failure",
       );
       for (const phrase of [
-         "a column that compares punctuation-insensitively (`extract-collation-unsupported`), which no inferred `compare=` can acknowledge",
-         "a hand-written extract over such a column, and a rewritten declaration, is refused alone (`extract-collation-unsupported`)",
-         "That covers an unmappable column; a column that compares punctuation-insensitively (`extract-collation-unsupported`)",
+         "an extract over such a column is refused alone (`extract-collation-unsupported`)",
       ]) {
          expect(d).toContain(phrase);
       }
@@ -2647,8 +2615,6 @@ source: orders is pg.table('public.orders') -> {
          "It appears in `BuildPlan.refusedSources` with `reason` `extract_reader_stored` (v0) or `EXTRACT_READER_STORED` (v1)",
          "`<file>:<line>: [<code>] <message>` (severity `warn`, 1-based line)",
          "The refused source is not stored: a query on it runs over the extract's copy, never the origin.",
-         "over a rewritten base is refused alone (`rollup-not-built`, reason `extract_reader_stored`, naming both fixes: drop the rollup, or drop `storage=` from the base); the package keeps loading.",
-         "A stored table that is not an extract over a rewritten source is refused alone (its own mechanism's `*-not-built` code, reason `extract_reader_stored`); the package keeps loading.",
       ]) {
          expect(d).toContain(phrase);
       }

@@ -24,7 +24,6 @@ function resolve(dataAgeSeconds: number, expiresAt?: number) {
             address: ADDRESS,
             declared: "lake.x",
             queryName: "x",
-            generated: false,
             freshness: { windowSeconds: 3600 },
          },
       ],

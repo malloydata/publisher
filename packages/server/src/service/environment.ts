@@ -194,8 +194,6 @@ import {
    simulateBuild,
    simulationNoteMessage,
    snapshotsChangingTables,
-   gateReadsOfSource,
-   queryFilterReadsOfQuery,
 } from "./materialization";
 import {
    ownedDuckDBCallsInFlight,
@@ -2008,12 +2006,6 @@ export class Environment {
          destinationConfig: () => this.getStorageDestinationMalloyConfig(),
          root: this.environmentPath,
          snapshotsChangingTables,
-         gateReads: (struct, modelDef) => gateReadsOfSource(struct, modelDef),
-         queryFilterReads: (runnable) =>
-            queryFilterReadsOfQuery(runnable, new Set(), {
-               fromStage: 0,
-               namedMeasures: true,
-            }),
       };
    }
 

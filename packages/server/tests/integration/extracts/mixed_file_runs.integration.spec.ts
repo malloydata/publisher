@@ -2,8 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * One model file that declares an extract (a hand-written `#(extract)`, or a
- * retired `storage=` the load rewrites into one) beside a stored source that
+ * One model file that declares an extract (`#(extract)`) beside a stored source that
  * builds in its own warehouse (`#(materialize)`, or a keyed or bare
  * `#@ persist`): one run builds both. The run compiles its plan on the main
  * thread, where every file is read through the extract re-rooting reader;
@@ -59,39 +58,6 @@ const PACKAGES: Record<
       files?: Record<string, string>;
    }
 > = {
-   rewritten_persist: {
-      text: `#@ persist storage="lake"
-source: a is pg.table('public.orders') -> { select: id, amount }
-
-#@ persist
-source: b is pg2.table('public.amounts') -> { select: id, amount }
-`,
-      extract: "a",
-      destination: "lake",
-      stored: "b",
-   },
-   rewritten_keyed: {
-      text: `#@ persist storage="lake"
-source: a is pg.table('public.orders') -> { select: id, amount }
-
-#@ persist name="b_keyed"
-source: b is pg2.table('public.amounts') -> { select: id, amount }
-`,
-      extract: "a",
-      destination: "lake",
-      stored: "b",
-   },
-   rewritten_materialize: {
-      text: `#(materialize) storage="lake"
-source: a is pg.table('public.orders') -> { select: id, amount }
-
-#(materialize)
-source: b is pg2.table('public.amounts') -> { select: id, amount }
-`,
-      extract: "a",
-      destination: "lake",
-      stored: "b",
-   },
    extract_materialize: {
       text: `#(extract) into="credible.em_a"
 query: a is pg.table('public.orders') -> { select: id, amount }
@@ -135,17 +101,6 @@ query: a is pg.table('public.orders') -> { select: id, amount }
 
 #@ persist
 source: b is pg2.table('public.amounts') -> { select: id, amount }
-`,
-      extract: "a",
-      destination: "lake",
-      stored: "b",
-   },
-   duck_rewritten: {
-      text: `#@ persist storage="lake"
-source: a is duckdb.table('data/orders.csv') -> { select: id, amount }
-
-#@ persist
-source: b is duckdb.table('data/orders.csv') -> { select: id }
 `,
       extract: "a",
       destination: "lake",

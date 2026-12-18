@@ -304,13 +304,9 @@ is appended to it and the two halves would then be quoted inconsistently.
 ## A rollup's `storage=`
 
 A rollup is built in its base's warehouse, beside the base. A `storage=` on a rollup line
-(`#(rollup) storage=`) is dropped, with a `storage-rewritten`
-warning, and the rollup builds there all the same; in a future release it will fail the load, so
-remove it. An empty `storage=""` names nothing and is
-not dropped: it fails the publish and the load (`rollup-invalid`). A rollup over a base whose own `storage=`
-is rewritten into an extract ([Rewritten `storage=` declarations](extracts.md#rewritten-storage-declarations))
-is refused alone (`rollup-not-built`, reason `extract_reader_stored`): an extract's refresh would not rebuild it. Drop the
-rollup, or drop `storage=` from the base.
+(`#(rollup) storage=`) fails the load (`storage-retired`, since 0.28.0): remove it. An empty
+`storage=""` names nothing: it fails the publish and the load (`rollup-invalid`). A `storage=` on
+the base fails the load too ([Retired `storage=` declarations](extracts.md#retired-storage-declarations)).
 
 ## What a rollup stores
 

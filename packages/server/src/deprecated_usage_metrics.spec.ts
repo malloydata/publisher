@@ -281,15 +281,11 @@ describe("publisher_deprecated_usage_total", () => {
 
       it("counts the deprecated forms a loaded package's warnings name", async () => {
          recordDeprecatedFindings([
-            { code: "storage-rewritten" },
-            { code: "storage-rewritten" },
-            { code: "storage-rewritten-key" },
             { code: "deprecated-persist" },
             { code: "deprecated-persist-keys" },
             {},
          ]);
          recordDeprecatedFindings(undefined);
-         expect(await used("storage_rewrite")).toBe(2);
          // A bare `#@ persist` and a keyed one: both the directive.
          expect(await used("persist_directive")).toBe(2);
       });

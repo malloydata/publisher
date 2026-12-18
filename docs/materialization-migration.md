@@ -29,7 +29,7 @@ compared to live.
 | v1 spelling | v2 spelling | On `main` today |
 | --- | --- | --- |
 | `#@ persist name="t"` on a source | [`#(materialize) name="t"`](#database-build-into-the-sources-own-warehouse) | Read as that line since 0.25.0, with a `deprecated-persist-keys` warning; nothing rebuilds on upgrade ([Upgrading to 0.25.0](#upgrading-to-0250-persist-on-a-source-is-materialize)) |
-| `storage="lake"` on a source, view or named query | [`#(materialize)` in the warehouse, or `#(extract)` for a copy in a lake](#storage-a-copy-in-a-lake) | On a source, rewritten into an extract at load, with a `storage-rewritten` warning; will fail the load in a future release. On a view or named query, fails the load (`materialize-retired-key`, `persist-retired-key`) with the `#(extract)` line to write |
+| `storage="lake"` on a source, view or named query | [`#(materialize)` in the warehouse, or `#(extract)` for a copy in a lake](#storage-a-copy-in-a-lake) | Fails the load: on a source as `storage-retired` (0.28.0; 0.19.0 to 0.27.x rewrote it into an extract), naming the `#(extract)` to write; on a view or named query (`materialize-retired-key`, `persist-retired-key`) with the `#(extract)` line to write |
 | `#@ persist … refresh="incremental" watermark="col"` | [the same keys on `#(materialize)`](#incremental-refresh) | Read as that line since 0.25.0; on a source the v1 line warns (`deprecated-persist-keys`) |
 | `#@ preaggregate grain=["a", "b"]` or `#(preaggregate)` on a measure | [`#(rollup) grain=["a", "b"]`](#preaggregate), one line per grain | Required: either spelling fails the load (`preaggregate-retired`) |
 | `#@ persist name="t"` on a view or a named query | [`#(materialize) name="t"`](#persist-on-a-view) | Required: the v1 line fails the load (`persist-retired-key`) |
@@ -47,8 +47,7 @@ means: its own `#@` lines read together (a later `-key` clears an earlier key), 
 rest), the readable table name, freshness, `query_metadata`, the served copy and the schedule. A
 keyed line still warns `deprecated-persist-keys`, and does not fail the load until 0.28.0. A source that carries
 both `#@ persist` and `#(materialize)` still fails the load (`materialize-invalid`). A `#@ persist`
-with `storage=` is not read this way: it is rewritten at load into an extract, answered only from
-its copy, never live. `#@ persist` on a view or a named query is unchanged in 0.25.0. From 0.27.0
+with `storage=` is not read this way: it fails the load (`storage-retired`). `#@ persist` on a view or a named query is unchanged in 0.25.0. From 0.27.0
 every positive `#@ persist`, on a source, a view or a named query, warns `deprecated-persist`, and
 0.28.0 fails the load ([what is deprecated, and when](#what-is-deprecated-and-when)).
 
@@ -240,8 +239,6 @@ no future in v2:
 | `table-kept` | A source's table was renamed or moved, and its old table is kept rather than dropped: it is at an author's exact `name=`, which Publisher never drops; in a storage destination that is no longer configured; or left in another place under the name the source is served under now, which may be the very table served. The newest run lists it in `metadata.keptTables`. | For an author's `name=`: once nothing reads it, check that no remaining run, of any version, names a table with that name in any place, then drop it yourself through its connection. For a destination no longer configured: if it was renamed rather than removed, the table may still be served under the new name, so check before dropping it. For a table left under the served name (`may_be_served`): it may be the table served now; check whether its place and the served one are one before doing anything with it. Publisher never drops it. To clear the warning, delete the runs that built it (a delete is record-only); the next auto-run stops listing it. On Snowflake and MySQL, where a run never takes a kept table as gone, that is also how to clear the warning for a table dropped by hand. See [the rename rule](materialization.md#the-rename-rule). |
 | `materialize-pair-full-refresh` | An incremental pair table rebuilds in full on every refresh: a pair table has no delta, or its declaration is incomplete; the message names which. | Nothing, for the first; for the second, what the message names. |
 | `persist-view-not-built` | A persisted view cannot be built. | See [persisted views](materialization.md#persisted-views-materialization-v2). |
-| `storage-rewritten` | A `storage=` declaration on a source was rewritten into an extract, read only from its copy ([below](#storage-a-copy-in-a-lake)); or a rollup's `storage=` was dropped, and the rollup builds in its base's warehouse. `storage=` will fail the load in a future release. | Write the `#(extract)` the warning names, or drop `storage=`. |
-| `storage-rewritten-key` | A key on a rewritten `storage=` declaration was translated into the form its extract reads (`merge_key="id"` into `merge_key=["id"]`, `queryMetadata` into `query_metadata`), or dropped (`freshness.fallback=` or another `freshness.*` key an extract does not read, or `query_metadata` an extract's bag cannot hold); every other key is carried or fails the load ([extracts.md](extracts.md#rewritten-storage-declarations)). | Write the key as the warning says, or remove it. |
 
 A run can also refuse one source before writing anything, in the run's `failures` rather than as a
 package warning: `table_owned_elsewhere` when its `name=` holds a table another package marked, or
@@ -648,12 +645,10 @@ source: east_fresh is east_orders extend { dimension: region_upper is upper(regi
 ### `storage=`: a copy in a lake
 
 Publisher builds no table in a storage destination except an extract's. A `storage=` on a source,
-on `#@ persist` or `#(materialize)`, is rewritten at load into a generated
-extract into the managed DuckLake connection over the destination's catalog, with a
-`storage-rewritten` warning. It is then read only from its copy, never live, and answers 409
-`SOURCE_REFUSED` (`load-table-unbuilt`) until its first generation binds; a package with no managed DuckLake connection
-over the destination's catalog fails to load. [Rewritten `storage=` declarations](extracts.md#rewritten-storage-declarations)
-has the rules. A `storage=` on a view or a named query fails the load instead
+on `#@ persist` or `#(materialize)`, or on a `#(rollup)`, fails the load (`storage-retired`, since
+0.28.0; 0.19.0 to 0.27.x rewrote it into a generated extract), naming the `#(extract) into=` note
+to write in its place, into the managed DuckLake connection over the destination's catalog.
+[Retired `storage=` declarations](extracts.md#retired-storage-declarations) has the rules. A `storage=` on a view or a named query fails the load instead
 (`materialize-retired-key`, `persist-retired-key`), with the `#(extract) into=` line to write.
 
 Do not write `storage=` in new work. To keep a table in the source's own warehouse, drop `storage=`
@@ -705,9 +700,8 @@ The rewrite is exact:
   it cleared.
 
 A rollup the rewrite declares plans the same rollup and builds under the same readable table name
-the retired spelling built under. A rollup builds in its base's warehouse: a `storage=` on it is
-dropped, with a `storage-rewritten` warning (a rollup over a base whose own `storage=` is
-rewritten into an extract is refused, `rollup-not-built` with reason `extract_reader_stored`).
+the retired spelling built under. A rollup builds in its base's warehouse: a `storage=` on it fails the load
+(`storage-retired`).
 `namespace="x"` is retired too, on `#(rollup)` and in a retired spelling's rewrite: write
 `name="x.by_<grain>"`, whose container places the table where `namespace=` did and whose leaf
 starts its name (`x.by_<grain>__p<hash>`). No leaf keeps the readable name `namespace=` gave the
@@ -786,7 +780,7 @@ it. The build plan, the manifest and reuse all key on it.
   only for an extract; on any other source it answers 400 `BUILD_INSTRUCTIONS_INVALID`. Every other
   stored table builds in its source's own connection, a managed DuckLake connection's included.
 - **Read warning codes as open strings.** This page names `materialize-not-built`, `materialize-pair-full-refresh`,
-  `served-copy-not-served`, `persist-view-not-built`, `rollup-not-built` and `storage-rewritten`,
+  `served-copy-not-served`, `persist-view-not-built` and `rollup-not-built`,
   beside `materialization-connection-cannot-hold-table`. The
   load-failure codes (`materialize-invalid`, `materialize-unknown-key`, `materialize-unparseable`,
   `materialize-retired-key`, `materialization-table-collision`, `materialization-near-miss`) never
