@@ -216,6 +216,14 @@ export class PlanLifecycle {
    private staleSeq = 0;
    /** The re-derivation in flight, so refreshes run one at a time. */
    private refreshChain: Promise<boolean> = Promise.resolve(true);
+   /** Bumped as each derivation starts (a load's or a refresh's). */
+   private derivationsStarted = 0;
+   /**
+    * The derivation whose plan is in force, by when it started: a refresh
+    * installed after a later one finished (it waited for a lock) would put
+    * back an older plan, so it is dropped instead.
+    */
+   private derivationInForce = 0;
    /**
     * The package's extracts, as their binding plans them after each load:
     * the other half of the one plan, which {@link servedBuildPlan} joins to
@@ -458,6 +466,7 @@ export class PlanLifecycle {
       workerPlan: LoadPackageOutcome["buildPlan"],
    ): Promise<number | undefined> {
       const start = performance.now();
+      this.derivationInForce = ++this.derivationsStarted;
       const record = await this.derive(workerPlan);
       this.state = record
          ? { current: record, lastGood: record, serving: record, failed: false }
@@ -627,96 +636,177 @@ export class PlanLifecycle {
     * re-derivation runs in the load worker, which reads none, so it judges
     * every unbound upstream unread until the next bind or load checks it
     * again.
+    *
+    * With `install`, the outcome is derived in the chain but installed
+    * outside it, through `install`, which runs the install under the
+    * caller's lock and only if what it derived against is still current,
+    * resolving whether it ran it: a connection edit's refresh. Nothing
+    * changes when it does not run it, so the plan stays stale for the
+    * refresh that supersedes it. The chain is let go before `install` waits,
+    * so a refresh started under that lock (a run's re-plan) never waits on
+    * one waiting for it.
     */
-   refresh(
+   async refresh(
       derive: () => Promise<LoadPackageOutcome["buildPlan"]>,
       {
          retryFailed = false,
          isStale,
          keepOnFailure = false,
+         install,
       }: {
          retryFailed?: boolean;
          /** Whether the package serves an older model than its files. */
          isStale?: () => boolean;
          keepOnFailure?: boolean;
+         install?: (apply: () => void) => Promise<boolean>;
       } = {},
    ): Promise<boolean> {
-      const run = this.refreshChain.then(async () => {
-         // A retry of a failed re-derivation runs while the plan is
-         // unavailable but not stale (readers get 409, not a wait).
-         const retrying = retryFailed && this.state.failed;
-         if (!this.stale && !retrying) return !this.state.failed;
-         const seq = this.staleSeq;
-         let workerPlan: LoadPackageOutcome["buildPlan"];
-         let poolFailed = false;
-         try {
-            workerPlan = await derive();
-            // The files on disk now carry an invalid annotation, or the
-            // package serves an older model than its files: that plan is not
-            // this package's, so the re-derivation fails and no run builds it.
-            const invalid = workerPlan?.ok
-               ? loadGateText(workerPlan.packagePlan, {
-                    versionScoped: this.versionOwnsTables(),
-                 })
-               : "";
-            const stale = isStale?.() ?? false;
-            if (invalid || stale) {
-               workerPlan = failedPlan(
-                  invalid
-                     ? "The package's files carry an invalid materialization " +
-                          `annotation, which its load refuses:\n${invalid}`
-                     : "The package's files changed and its last reload " +
-                          "refused them, so it serves an older model; reload " +
-                          "it once they are fixed.",
-               );
-            }
-         } catch (err) {
-            poolFailed = true;
-            workerPlan = failedPlan(errMessage(err));
-         }
-         const record = await this.derive(workerPlan);
-         if (
-            !record &&
-            keepOnFailure &&
-            this.connectionsChangedSinceDerived.size === 0
-         ) {
-            // As it was. A connection edit marked since takes the failure
-            // as its own refresh would, below.
-         } else if (record) {
-            this.refreshFailedTransiently = false;
-            this.connectionsChangedSinceDerived.clear();
-            this.state = {
-               current: record,
-               lastGood: record,
-               serving: record,
-               failed: false,
-            };
-         } else {
-            this.refreshFailedTransiently = poolFailed;
-            const { lastGood } = this.state;
-            this.state = {
-               current: null,
-               lastGood,
-               serving: lastGood && {
-                  ...lastGood,
-                  databaseSourceEligibility: withoutChangedConnections(
-                     lastGood.databaseSourceEligibility,
-                     lastGood.plan,
-                     this.connectionsChangedSinceDerived,
-                  ),
-               },
-               failed: true,
-            };
-         }
-         if (seq === this.staleSeq && this.stale) {
-            this.stale.resolve();
-            this.stale = undefined;
-         }
-         this.onRefreshed();
-         return record !== undefined;
+      const prepared = this.refreshChain.then(() =>
+         this.prepareRefresh(derive, { retryFailed, isStale }),
+      );
+      if (install === undefined) {
+         const run = prepared.then((outcome) =>
+            "settled" in outcome
+               ? outcome.settled
+               : this.applyRefresh(outcome, keepOnFailure),
+         );
+         this.refreshChain = run.catch(() => false);
+         return run;
+      }
+      this.refreshChain = prepared.then(
+         () => true,
+         () => false,
+      );
+      const outcome = await prepared;
+      if ("settled" in outcome) return outcome.settled;
+      let derived = false;
+      const ran = await install(() => {
+         derived = this.applyRefresh(outcome, keepOnFailure);
       });
-      this.refreshChain = run.catch(() => false);
-      return run;
+      return ran && derived;
+   }
+
+   /**
+    * A refresh's derivation: the record `derive` gives (or undefined when it
+    * failed), with the staleness it started from, or `settled` when there
+    * was nothing to derive.
+    */
+   private async prepareRefresh(
+      derive: () => Promise<LoadPackageOutcome["buildPlan"]>,
+      {
+         retryFailed,
+         isStale,
+      }: { retryFailed: boolean; isStale?: () => boolean },
+   ): Promise<
+      | { settled: boolean }
+      | {
+           record: PlanRecord | undefined;
+           seq: number;
+           derivation: number;
+           poolFailed: boolean;
+        }
+   > {
+      // A retry of a failed re-derivation runs while the plan is
+      // unavailable but not stale (readers get 409, not a wait).
+      const retrying = retryFailed && this.state.failed;
+      if (!this.stale && !retrying) return { settled: !this.state.failed };
+      const seq = this.staleSeq;
+      const derivation = ++this.derivationsStarted;
+      let workerPlan: LoadPackageOutcome["buildPlan"];
+      let poolFailed = false;
+      try {
+         workerPlan = await derive();
+         // The files on disk now carry an invalid annotation, or the
+         // package serves an older model than its files: that plan is not
+         // this package's, so the re-derivation fails and no run builds it.
+         const invalid = workerPlan?.ok
+            ? loadGateText(workerPlan.packagePlan, {
+                 versionScoped: this.versionOwnsTables(),
+              })
+            : "";
+         const stale = isStale?.() ?? false;
+         if (invalid || stale) {
+            workerPlan = failedPlan(
+               invalid
+                  ? "The package's files carry an invalid materialization " +
+                       `annotation, which its load refuses:\n${invalid}`
+                  : "The package's files changed and its last reload " +
+                       "refused them, so it serves an older model; reload " +
+                       "it once they are fixed.",
+            );
+         }
+      } catch (err) {
+         poolFailed = true;
+         workerPlan = failedPlan(errMessage(err));
+      }
+      const record = await this.derive(workerPlan);
+      return { record, seq, derivation, poolFailed };
+   }
+
+   /**
+    * Install what {@link prepareRefresh} derived, unless a derivation that
+    * started after it is in force already. Returns whether it was derived.
+    */
+   private applyRefresh(
+      {
+         record,
+         seq,
+         derivation,
+         poolFailed,
+      }: {
+         record: PlanRecord | undefined;
+         seq: number;
+         derivation: number;
+         poolFailed: boolean;
+      },
+      keepOnFailure: boolean,
+   ): boolean {
+      if (derivation < this.derivationInForce) {
+         // A later derivation's plan is in force: it read the
+         // connections and files at least as they were for this one.
+         return !this.state.failed;
+      }
+      if (
+         !record &&
+         keepOnFailure &&
+         this.connectionsChangedSinceDerived.size === 0
+      ) {
+         // As it was. A connection edit marked since takes the failure
+         // as its own refresh would, below.
+      } else if (record) {
+         this.derivationInForce = derivation;
+         this.refreshFailedTransiently = false;
+         this.connectionsChangedSinceDerived.clear();
+         this.state = {
+            current: record,
+            lastGood: record,
+            serving: record,
+            failed: false,
+         };
+      } else {
+         this.derivationInForce = derivation;
+         this.refreshFailedTransiently = poolFailed;
+         const { lastGood } = this.state;
+         this.state = {
+            current: null,
+            lastGood,
+            serving: lastGood && {
+               ...lastGood,
+               databaseSourceEligibility: withoutChangedConnections(
+                  lastGood.databaseSourceEligibility,
+                  lastGood.plan,
+                  this.connectionsChangedSinceDerived,
+               ),
+            },
+            failed: true,
+         };
+      }
+      if (seq === this.staleSeq && this.stale) {
+         this.stale.resolve();
+         this.stale = undefined;
+      }
+      this.onRefreshed();
+      return record !== undefined;
    }
 
    /**

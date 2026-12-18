@@ -278,10 +278,12 @@ export interface VersionHost<P> {
    /** A version became served; `isLatest` says whether it is `latest`. */
    onVersionLoaded?(packageName: string, loaded: P, isLatest: boolean): void;
    /**
-    * `latest` moved to `versionId` (composite 7, any move): stop the
+    * `latest` moved to `versionId` (composite 7, any move: a `PUT …/latest`,
+    * or a publish that promoted it), once the move is written: stop the
     * package's builds of the shared tables for every other version
-    * (SD-F9(ii)). Called holding the lock the move holds; a signal only,
-    * it never waits for a run to settle, and never throws.
+    * (SD-F9(ii)), and re-arm the scheduler (SD-E6). Called holding the lock
+    * the move holds; a signal only, it never waits for a run to settle, and
+    * never throws.
     */
    latestMoved?(packageName: string, versionId: string): Promise<void>;
    /**

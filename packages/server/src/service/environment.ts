@@ -241,6 +241,10 @@ import {
    type ConfiguredPublishRetry,
 } from "./configured_publish_retry";
 import {
+   type PlanRefreshOutcome,
+   PlanRefreshQueue,
+} from "./plan_refresh_queue";
+import {
    type SlotLock,
    VersionRegistry,
    VersionService,
@@ -966,9 +970,11 @@ export class Environment {
    // several are held), then the package's placement lock (`packagePlacement`,
    // rank 47), under which only the store's connection is taken. Never take
    // one while holding a later one (AB/BA deadlock); the test-only held set
-   // (service/locks) fails a spec that does. No connection edit takes a
-   // package lock today (the plan refresh an edit starts runs under
-   // neither); the order is what any path that holds both must follow.
+   // (service/locks) fails a spec that does. A connection edit takes no
+   // package lock: the plan refreshes it starts (connectionsChanged) run from
+   // a fresh context, holding nothing, and take a package's lock only to
+   // install a plan. An environment PATCH is the one path that holds the
+   // connection lock and then a package's.
    /**
     * Each package's phase and the problems it carries (load and mount
     * failures, staleness), changed only through {@link transition}.
@@ -991,29 +997,28 @@ export class Environment {
     */
    private connectionChanges: { generation: number; names: string[] }[] = [];
    /**
-    * Packages waiting to re-derive their build plan (see
-    * schedulePlanRefresh), each with every connection the edits that queued
-    * it changed, for the refresh's log lines.
+    * The copies waiting to re-derive their build plan after a connection
+    * edit, and the retry of one the load pool failed (see
+    * {@link connectionsChanged}). Closed with the environment: no
+    * re-derivation is queued or retried after it, so a timer cannot fire
+    * against a package whose files are gone.
     */
-   private readonly planRefreshQueue = new Map<Package, Set<string>>();
-   /** Re-derivations running now, bounded by planRefreshConcurrency(). */
-   private planRefreshesRunning = 0;
-   /** Queued packages whose plan a failed re-derivation left unavailable. */
-   private readonly planRefreshRetrying = new Set<Package>();
-   /**
-    * Per package, failed re-derivations in a row and the timer of the next
-    * retry (backoffAfter: 2s doubling to 60s). Cleared when one succeeds.
-    */
-   private readonly planRefreshBackoff = new Map<
-      Package,
-      { failures: number; timer?: ReturnType<typeof setTimeout> }
-   >();
-   /**
-    * Set once this environment is closed (deleted, or the server is shutting
-    * down): no re-derivation is queued or retried after it, so a timer cannot
-    * fire against a package whose files are gone.
-    */
-   private planRefreshesClosed = false;
+   private readonly planRefreshes = new PlanRefreshQueue<Package>({
+      refresh: (pkg, retryFailed, derived) =>
+         this.refreshPlanOf(pkg, retryFailed, derived),
+      isDead: (pkg) => !this.isLoadedCopy(pkg),
+      isUnavailable: (pkg) => pkg.isBuildPlanUnavailable(),
+      concurrency: planRefreshConcurrency,
+      // A plan derived while the session broker turned an upstream read
+      // away left a source out as incomplete: its timed re-check (a
+      // version) or re-derivation reads it.
+      onDerived: (pkg) => this.reconcileIncompleteUpstream(pkg),
+      describe: (pkg) => ({
+         environmentName: this.environmentName,
+         packageName: pkg.getPackageName(),
+         versionId: pkg.getVersionId(),
+      }),
+   });
    /**
     * Every environment not yet closed, for {@link cancelAllPlanRefreshes}.
     * Weak, so an environment nobody closes (a test's) can still be collected.
@@ -1114,8 +1119,9 @@ export class Environment {
       | ((packageName: string) => Promise<void>)
       | null = null;
    // Called once `latest` moved, holding the move's lock: stops the
-   // package's shared-table builds of every other version (SD-F9(ii)). Set
-   // by EnvironmentStore (see setLatestMovedHook).
+   // package's shared-table builds of every other version (SD-F9(ii)) and
+   // re-arms the scheduler (SD-E6), each a listener of the store's. Set by
+   // EnvironmentStore (see setLatestMovedHook).
    private latestMovedHook:
       | ((packageName: string, versionId: string) => Promise<void>)
       | null = null;
@@ -1707,6 +1713,8 @@ export class Environment {
          },
          versionsOf: (packageName) =>
             this.statusSnapshot.versionsOf(packageName),
+         latestOf: (packageName) => this.statusSnapshot.latestOf(packageName),
+         planInstaller: () => this.planInstallerFor(_package),
          dataInliningLimit: (name) =>
             recordedInliningLimit(
                (
@@ -1783,6 +1791,23 @@ export class Environment {
       if (this.connectionChanges.length > CONNECTION_CHANGES_KEPT) {
          this.connectionChanges.shift();
       }
+      this.connectionsChanged(this.connectionGeneration, changed);
+   }
+
+   /**
+    * The connection-change event (docs/design/server-domain.md §3.2): the
+    * edit that made `generation` changed `changed`. Each loaded copy whose
+    * plan builds on one is marked stale at once, so readers wait for it, and
+    * queued to re-derive its plan outside its package's lock and install it
+    * under that lock, only while `generation` is still current (see
+    * {@link refreshPlanOf}). Takes no lock: the edit calls it holding the
+    * connection lock, and nothing here nests the package lock inside it.
+    */
+   private connectionsChanged(
+      generation: number,
+      changed: ReadonlySet<string>,
+   ): void {
+      if (generation !== this.connectionGeneration) return;
       const loaded = [
          ...this.packages.values(),
          ...(this.versionService?.cache.entries() ?? []).map(([, , v]) => v),
@@ -1828,59 +1853,116 @@ export class Environment {
 
    /**
     * Mark `_package`'s plan stale at once, so readers wait for it, and queue
-    * its re-derivation. Queued once however many edits land before it starts
-    * (it reads the connections as they are when it runs), and run at most
-    * PLAN_REFRESH_CONCURRENCY at a time, so one edit never recompiles every
-    * package together.
+    * its re-derivation (see {@link PlanRefreshQueue}).
     */
    private schedulePlanRefresh(
       _package: Package,
       changedConnections: Iterable<string>,
    ): void {
-      if (this.planRefreshesClosed) return;
+      if (this.planRefreshes.isClosed()) return;
       const changed = [...changedConnections];
       _package.markBuildPlanStale(changed);
-      // This edit's refresh supersedes a pending retry.
-      const backoff = this.planRefreshBackoff.get(_package);
-      if (backoff?.timer) clearTimeout(backoff.timer);
-      if (backoff) backoff.timer = undefined;
-      const queued = this.planRefreshQueue.get(_package);
-      if (queued) {
-         // Queued by an earlier edit: it runs once, for both.
-         for (const name of changed) queued.add(name);
-         return;
-      }
-      this.planRefreshQueue.set(_package, new Set(changed));
-      this.pumpPlanRefreshes();
+      this.planRefreshes.enqueue(_package, changed);
    }
 
    /**
-    * After a failed re-derivation, retry it with backoff: a transient failure
-    * (a load-worker timeout or crash) must not leave the package refusing runs
-    * until someone reloads it. A retry does not mark the plan stale, so
-    * readers get the 409 at once rather than wait; it stops once the package
-    * is reloaded, replaced or deleted (it is then not a loaded copy).
+    * One queued re-derivation of `pkg`'s plan: compiled in the load pool
+    * with no lock held, against the connections of the generation it
+    * started at, then installed under the package's lock by
+    * {@link installPlanIfCurrent}. A load or bind under the package's lock
+    * therefore reads one plan throughout.
     */
-   private schedulePlanRetry(_package: Package): void {
-      if (this.planRefreshesClosed) return;
-      const backoff = this.planRefreshBackoff.get(_package) ?? { failures: 0 };
-      backoff.failures++;
-      if (backoff.timer) clearTimeout(backoff.timer);
-      backoff.timer = setTimeout(() => {
-         backoff.timer = undefined;
-         if (this.planRefreshesClosed) return;
-         if (!this.isLoadedCopy(_package)) {
-            this.planRefreshBackoff.delete(_package);
-            return;
+   private async refreshPlanOf(
+      pkg: Package,
+      retryFailed: boolean,
+      derived: () => void,
+   ): Promise<PlanRefreshOutcome> {
+      const generation = this.connectionGeneration;
+      let declined: PlanRefreshOutcome | undefined;
+      const installed = await pkg.refreshBuildPlan({
+         retryFailed,
+         // A version's files never change; only the unversioned package a
+         // reload replaces can serve an older model than its files.
+         isStale: () => this.servesOlderModel(pkg),
+         install: async (apply) => {
+            derived();
+            declined = await this.installPlanIfCurrent(pkg, generation, apply);
+            return declined === undefined;
+         },
+      });
+      if (declined) return declined;
+      if (installed) return { kind: "derived" };
+      return pkg.materialization().plan.lastRefreshFailedTransiently()
+         ? { kind: "failedTransiently" }
+         : { kind: "failed" };
+   }
+
+   /**
+    * Under `pkg`'s package lock, `apply` the plan a refresh derived at
+    * `generation`, while `pkg` is still the copy served and no connection
+    * edit has landed since; otherwise why not. An edit since queued the
+    * package again when the plan in force builds on what it changed, and
+    * its refresh installs; when it did not, the outcome asks for that.
+    */
+   private async installPlanIfCurrent(
+      pkg: Package,
+      generation: number,
+      apply: () => void,
+   ): Promise<PlanRefreshOutcome | undefined> {
+      if (!this.isLoadedCopy(pkg)) return { kind: "gone" };
+      try {
+         return await this.withPackageLock(pkg.getPackageName(), async () => {
+            if (!this.isLoadedCopy(pkg)) return { kind: "gone" };
+            if (this.connectionGeneration !== generation) {
+               const since = this.connectionsChangedSince(generation);
+               // More edits landed than are kept: which connections they
+               // changed is not known, and the edit that queued it may have
+               // judged by a plan this one replaces, so it is queued again
+               // for every connection its plan builds on.
+               if (since === undefined) {
+                  return {
+                     kind: "superseded",
+                     requeue:
+                        pkg.materialization().plan.connectionNames() ?? [],
+                  };
+               }
+               return Environment.planUsesAny(pkg, since)
+                  ? { kind: "superseded" }
+                  : { kind: "superseded", requeue: since };
+            }
+            apply();
+            return undefined;
+         });
+      } catch (error) {
+         // The package is being deleted (its lock answers gone): its copy is
+         // no longer served.
+         if (this.isLoadedCopy(pkg)) throw error;
+         return { kind: "gone" };
+      }
+   }
+
+   /**
+    * The `install` for a plan refresh of `pkg` outside the queue (a timed
+    * re-derivation, a rebind after drift): installed by
+    * {@link installPlanIfCurrent} against the connection generation of now,
+    * and queued again when a connection edit superseded it and did not
+    * queue it itself.
+    */
+   private planInstallerFor(
+      pkg: Package,
+   ): (apply: () => void) => Promise<boolean> {
+      const generation = this.connectionGeneration;
+      return async (apply) => {
+         const outcome = await this.installPlanIfCurrent(
+            pkg,
+            generation,
+            apply,
+         );
+         if (outcome?.kind === "superseded" && outcome.requeue) {
+            this.planRefreshes.enqueue(pkg, outcome.requeue);
          }
-         if (!_package.isBuildPlanUnavailable()) return;
-         if (this.planRefreshQueue.has(_package)) return;
-         this.planRefreshRetrying.add(_package);
-         this.planRefreshQueue.set(_package, new Set());
-         this.pumpPlanRefreshes();
-      }, backoffAfter(backoff.failures));
-      backoff.timer.unref?.();
-      this.planRefreshBackoff.set(_package, backoff);
+         return outcome === undefined;
+      };
    }
 
    /** Whether `_package` is the copy this environment serves (unversioned or a cached version). */
@@ -1889,94 +1971,6 @@ export class Environment {
       return (this.versionService?.cache.entries() ?? []).some(
          ([, , version]) => version === _package,
       );
-   }
-
-   private pumpPlanRefreshes(): void {
-      if (this.planRefreshesClosed) return;
-      while (
-         this.planRefreshesRunning < planRefreshConcurrency() &&
-         this.planRefreshQueue.size > 0
-      ) {
-         const [[next, changed]] = this.planRefreshQueue;
-         this.planRefreshQueue.delete(next);
-         const retryFailed = this.planRefreshRetrying.delete(next);
-         this.planRefreshesRunning++;
-         // What the edits that queued this refresh changed, not only the
-         // latest edit's: an earlier edit's queued refresh is for its own.
-         const connections = [...changed].sort();
-         // Counted for the memory governor: a re-derivation compiles in the
-         // load pool outside any package load.
-         trackBackgroundWork(() =>
-            next.refreshBuildPlan({
-               retryFailed,
-               // A version's files never change; only the unversioned package
-               // a reload replaces can serve an older model than its files.
-               isStale: () => this.servesOlderModel(next),
-            }),
-         )
-            .then((derived) => {
-               if (derived) {
-                  const backoff = this.planRefreshBackoff.get(next);
-                  if (backoff?.timer) clearTimeout(backoff.timer);
-                  this.planRefreshBackoff.delete(next);
-                  // A plan derived while the session broker turned an
-                  // upstream read away left a source out as incomplete: its
-                  // timed re-check (a version) or re-derivation reads it.
-                  this.reconcileIncompleteUpstream(next);
-                  return;
-               }
-               if (
-                  !next.materialization().plan.lastRefreshFailedTransiently()
-               ) {
-                  // The plan compute itself failed (a model that no longer
-                  // compiles, a connection that does not resolve): it fails
-                  // the same way until the model or a connection changes, and
-                  // either re-derives it, so no retry loop recompiles it.
-                  const backoff = this.planRefreshBackoff.get(next);
-                  if (backoff?.timer) clearTimeout(backoff.timer);
-                  this.planRefreshBackoff.delete(next);
-                  logger.warn(
-                     "Build plan could not be re-derived after a connection change; run creation answers 409 until the next connection edit or a reload",
-                     {
-                        environmentName: this.environmentName,
-                        packageName: next.getPackageName(),
-                        versionId: next.getVersionId(),
-                        changedConnections: connections,
-                     },
-                  );
-                  return;
-               }
-               this.schedulePlanRetry(next);
-               logger.warn(
-                  "Build plan could not be re-derived after a connection change (the load pool failed); run creation answers 409 and the re-derivation is retried with backoff",
-                  {
-                     environmentName: this.environmentName,
-                     packageName: next.getPackageName(),
-                     versionId: next.getVersionId(),
-                     changedConnections: connections,
-                     failures: this.planRefreshBackoff.get(next)?.failures,
-                  },
-               );
-            })
-            .catch((err: unknown) => {
-               // Not expected (refreshBuildPlan resolves false on failure),
-               // but an unexpected throw retries the same way.
-               this.schedulePlanRetry(next);
-               logger.warn(
-                  "Build plan re-derivation after a connection change failed",
-                  {
-                     environmentName: this.environmentName,
-                     packageName: next.getPackageName(),
-                     changedConnections: connections,
-                     error: errMessage(err),
-                  },
-               );
-            })
-            .finally(() => {
-               this.planRefreshesRunning--;
-               this.pumpPlanRefreshes();
-            });
-      }
    }
 
    /**
@@ -3762,9 +3756,10 @@ export class Environment {
    }
 
    /**
-    * Attach (or detach with `null`) the callback run once `latest` moves,
-    * which stops the builds of the package's shared tables for every other
-    * version. A signal: it must not wait for runs to settle, nor throw.
+    * Attach (or detach with `null`) the callback run once `latest` moves:
+    * the store's listeners, which stop the builds of the package's shared
+    * tables for every other version and re-arm the scheduler. A signal: it
+    * must not wait for runs to settle, nor throw.
     */
    public setLatestMovedHook(
       hook: ((packageName: string, versionId: string) => Promise<void>) | null,
@@ -5533,7 +5528,7 @@ export class Environment {
       if (
          pkg.getVersionId() !== undefined ||
          this.closed ||
-         this.planRefreshesClosed ||
+         this.planRefreshes.isClosed() ||
          !holdsIncompleteUpstreamCheck(pkg)
       ) {
          this.incompleteUpstreamRefreshes.delete(pkg);
@@ -5542,7 +5537,9 @@ export class Environment {
       const attempt = prior ? prior.attempt + 1 : 0;
       const timer = setTimeout(
          () => {
-            if (this.planRefreshesClosed || !this.isLoadedCopy(pkg)) return;
+            if (this.planRefreshes.isClosed() || !this.isLoadedCopy(pkg)) {
+               return;
+            }
             pkg.markBuildPlanStale();
             const again = () => this.scheduleIncompleteUpstreamRefresh(pkg);
             locks.detach(() =>
@@ -5550,6 +5547,7 @@ export class Environment {
                   pkg.refreshBuildPlan({
                      keepOnFailure: true,
                      isStale: () => this.servesOlderModel(pkg),
+                     install: this.planInstallerFor(pkg),
                   }),
                ).then(again, again),
             );
@@ -5609,7 +5607,7 @@ export class Environment {
       slot.inputs.refusedCarried = undefined;
       if (
          this.closed ||
-         this.planRefreshesClosed ||
+         this.planRefreshes.isClosed() ||
          !this.needsTimedRecheck(loaded)
       ) {
          slot.inputs.refusedRecheck = undefined;
@@ -12464,21 +12462,15 @@ export class Environment {
     * finishes, but nothing is queued or retried after it.
     */
    public cancelPlanRefreshes(): void {
-      this.planRefreshesClosed = true;
+      this.planRefreshes.close();
       this.transientRetries.close();
       // Nothing publishes a refused configured package after this: remove
       // the remote copies kept for it.
       for (const [packageName, entry] of this.configuredPublishRetries) {
          if (entry.releaseMount) this.dropConfiguredPublishRetry(packageName);
       }
-      for (const backoff of this.planRefreshBackoff.values()) {
-         if (backoff.timer) clearTimeout(backoff.timer);
-      }
-      this.planRefreshBackoff.clear();
       // Every slot's timers and retry records go (§1.5, `closed`).
       for (const slot of this.everySlot()) slot.apply({ type: "closed" });
-      this.planRefreshQueue.clear();
-      this.planRefreshRetrying.clear();
       Environment.openEnvironments.delete(this.openEnvironmentRef);
    }
 

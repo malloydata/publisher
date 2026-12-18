@@ -1259,8 +1259,10 @@ package or version it sweeps `materialization.schedule.fired` (`info`),
 `materialization.schedule.skipped` with a `reason` (`run_active`, a run was already active, at
 `warn`; `publisher_json_unreadable` at `warn`; `invalid_policy` and `invalid_cron` at `debug`),
 `materialization.schedule.failed`, `materialization.schedule.sweep_failed` with a `stage`
-(`list_versions` or `package`), and `materialization.schedule.armed_from_now` (its last fire could
-not be read), each `warn` with the error's `code`.
+(`list_versions`, `read_latest` or `package`), and `materialization.schedule.armed_from_now` (its
+last fire could not be read), each `warn` with the error's `code`. At `read_latest` a package's
+`latest` could not be read, so its package-scoped schedule follows its newest active version for
+that sweep.
 
 Every materialization log line names the same things by the same fields: `runId` (the run),
 `destinationName` (an extract's storage destination), `code` (an error's code, where one is logged, on

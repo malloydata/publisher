@@ -163,6 +163,14 @@ export class StatusSnapshot {
       return this.versionRecords.get(packageName)?.versions;
    }
 
+   /**
+    * The package's `latest` as last read: null when it has none, undefined
+    * when its rows have not been read.
+    */
+   latestOf(packageName: string): string | null | undefined {
+      return this.versionRecords.get(packageName)?.latest;
+   }
+
    /** Whether the package has any version row. */
    isVersioned(packageName: string): boolean {
       return this.versionRecords.has(packageName);
