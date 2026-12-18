@@ -174,6 +174,9 @@ export class TableClaims {
       if (clash !== undefined) {
          throw new MaterializationConflictError(
             `Table ${clash} is one the versions of package ${packageName} share, which only an auto-run of its latest version rebuilds; name tables of your own in buildInstructions.`,
+            undefined,
+            // Lasts until the request names tables of its own.
+            false,
          );
       }
    }
