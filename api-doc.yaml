@@ -42,6 +42,22 @@ info:
     For worked examples, see the packages this server bundles
     (https://github.com/malloydata/publisher/tree/main/examples); the package format is documented in
     docs/packages.md (https://github.com/malloydata/publisher/blob/main/docs/packages.md).
+
+    ## Audience
+
+    `x-audience` says who calls an operation, or reads or writes a field. A host is a control plane
+    that places packages on workers, or a build runner (a process started with `role: build`).
+
+    - `x-audience: host` is for a host only. A gateway or router in front of Publisher withholds a
+      host-only operation from its customers, and strips a host-only field from what it passes
+      through. A `writeOnly` field marked `host` (a connection's secrets) is one a host writes and no
+      answer carries.
+    - `x-audience: [host, public]` is for both: a host calls it, and so do the gateway's customers.
+    - No mark is public only.
+
+    The mark names the caller; Publisher itself grants and refuses nothing by it, beyond this: every
+    operation a `role: build` process answers is marked `host`. What a host may rely on is
+    docs/host-integration.md (https://github.com/malloydata/publisher/blob/main/docs/host-integration.md).
   version: v0
 
 servers:
@@ -104,6 +120,7 @@ paths:
       tags:
         - publisher
       operationId: get-status
+      x-audience: host
       summary: Get server status and health information
       description: |
         Returns the current status of the Malloy Publisher server, including initialization state,
@@ -247,6 +264,7 @@ paths:
       tags:
         - environments
       operationId: create-environment
+      x-audience: host
       summary: Create a new environment
       description: |
         Creates a new Malloy environment with the specified configuration. An environment serves as a
@@ -327,6 +345,7 @@ paths:
       tags:
         - environments
       operationId: update-environment
+      x-audience: host
       summary: Update environment configuration
       description: |
         Updates the configuration and metadata of an existing environment. This allows you to
@@ -368,6 +387,7 @@ paths:
       tags:
         - environments
       operationId: delete-environment
+      x-audience: host
       summary: Delete an environment
       description: |
         Permanently deletes an environment and all its associated resources including packages,
@@ -467,6 +487,7 @@ paths:
       tags:
         - connections
       operationId: get-connection
+      x-audience: [host, public]
       summary: Get connection details
       description: |
         Retrieves detailed information about a specific database connection within an environment.
@@ -714,6 +735,7 @@ paths:
       tags:
         - connections
       operationId: list-schemas
+      x-audience: [host, public]
       summary: List database schemas
       description: |
         Retrieves a list of all schemas (databases) available in the specified connection.
@@ -759,6 +781,7 @@ paths:
       tags:
         - connections
       operationId: list-tables
+      x-audience: [host, public]
       summary: List tables in database
       description: |
         Retrieves a list of all tables and views available in the specified database schema.
@@ -1187,6 +1210,7 @@ paths:
       tags:
         - connections
       operationId: post-querydata
+      x-audience: [host, public]
       summary: Execute SQL query
       description: |
         Executes a SQL statement against the specified database connection and returns the results.
@@ -1952,6 +1976,7 @@ paths:
       tags:
         - packages
       operationId: create-package
+      x-audience: host
       summary: Create a new package
       description: |
         Creates a new Malloy package within the specified environment. A package serves as a
@@ -2154,6 +2179,7 @@ paths:
       tags:
         - packages
       operationId: get-package
+      x-audience: [host, public]
       summary: Get package details and metadata
       description: |
         Retrieves detailed information about a specific package, including its models, notebooks,
@@ -2711,6 +2737,7 @@ paths:
       tags:
         - versions
       operationId: delete-package-version
+      x-audience: host
       summary: Delete a version
       description: |
         Removes one version for good, where an archive only takes it out of service. The version
@@ -2769,6 +2796,7 @@ paths:
       tags:
         - versions
       operationId: get-package-version-inputs
+      x-audience: host
       summary: A published version's inputs
       description: |
         One row per `{connection, handle}` the version reads (docs/inputs.md, §7): the relation
@@ -2803,6 +2831,7 @@ paths:
       tags:
         - versions
       operationId: put-package-version-inputs
+      x-audience: host
       summary: Apply a host's binding record to a published version
       description: |
         A host's push of the version's binding record (docs/inputs.md, §3, "The binding record";
@@ -2972,6 +3001,7 @@ paths:
       tags:
         - versions
       operationId: set-package-version-manifest
+      x-audience: host
       summary: Bind a version to a build manifest
       description: |
         Sets the version's `manifestLocation`, the externally computed build manifest its persist
@@ -4026,6 +4056,7 @@ paths:
       tags:
         - packages
       operationId: get-package-status
+      x-audience: host
       summary: Read how this server holds a package right now
       description: |
         The package's serving state on this server: whether a compiled copy
@@ -4076,6 +4107,7 @@ paths:
       tags:
         - packages
       operationId: get-package-entities
+      x-audience: host
       summary: Read what every model of a loaded package declares, for an indexer
       description: |
         What every `.malloy` model of the package declares, in the form an
@@ -4141,6 +4173,7 @@ paths:
       tags:
         - packages
       operationId: get-package-build-plan
+      x-audience: host
       summary: Read the persist build plan of a loaded package
       description: |
         The persist build plan of the load: per persist source its
@@ -4860,6 +4893,7 @@ paths:
       tags:
         - connectionsTest
       operationId: test-connection-configuration
+      x-audience: [host, public]
       summary: Test database connection configuration
       description: |
         Validates a database connection configuration without adding it to any environment.
@@ -4909,6 +4943,7 @@ paths:
       tags:
         - materializations
       operationId: create-materialization
+      x-audience: host
       summary: Create a materialization
       description: |
         Creates a materialization and starts building. Behavior depends on the request
@@ -5059,6 +5094,7 @@ paths:
       tags:
         - materializations
       operationId: get-materialization
+      x-audience: host
       summary: Get a specific materialization
       description: >-
         A run's id is unique, so with no `versionId` the run is found whichever
@@ -5087,6 +5123,7 @@ paths:
       tags:
         - materializations
       operationId: materialization-action
+      x-audience: host
       summary: Perform an action on a materialization
       description: |
         Performs an action on a materialization. The action is specified via
@@ -6208,6 +6245,16 @@ components:
             This server's release version, for example "0.8.2". Use it to tell
             which build answered, for instance to rule out an old copy served
             from the npx cache.
+        bootId:
+          x-audience: host
+          type: string
+          readOnly: true
+          description: >-
+            One UUID per process start, drawn once when the server starts and
+            fixed until it exits. A different value on a later read means the
+            server restarted, even on the same host and pid; compare it across
+            reads to tell a restarted worker from a live one. The same value
+            names the process in a run's lease.
         versionPromotion:
           type: string
           enum: ["on-publish", "explicit"]
@@ -6307,6 +6354,7 @@ components:
                 type: integer
                 description: The version's inputs bound to the refusal provider.
               appliedGeneration:
+                x-audience: host
                 type: integer
                 description: >-
                   The generation of the binding record the version has applied
@@ -8265,6 +8313,7 @@ components:
             to the sha256 of the bytes the host wrote. See
             `PackageServingState.boundManifestDigest`.
         appliedGeneration:
+          x-audience: host
           type: integer
           description: >-
             Set only on a version's entry: the generation of the binding record
@@ -8354,6 +8403,7 @@ components:
             `versionPromotion: explicit`, before `PUT .../latest`). Set from the
             version's publisher.json at publish; never sent by a client.
         latestVersion:
+          x-audience: host
           oneOf:
             - $ref: "#/components/schemas/VersionIdPattern"
             - type: "null"
@@ -8460,6 +8510,7 @@ components:
             exposing everything — so this is the signal that a package is
             misconfigured; publishing such a package is rejected.
         materializationSummary:
+          x-audience: host
           readOnly: true
           $ref: "#/components/schemas/MaterializationSummary"
           description: >-
@@ -8703,6 +8754,7 @@ components:
             `#(authorize)`-gated source from listings while authorized callers
             can still query it by name.
         manifestLocation:
+          x-audience: host
           type: ["string", "null"]
           description: |
             Where the externally-computed manifest for this package is: a gs://
@@ -8761,6 +8813,7 @@ components:
             metadata is unavailable for this request (not loaded), which the
             caller must treat as "unknown", not as a removal.
         status:
+          x-audience: host
           allOf:
             - $ref: "#/components/schemas/PackageStatus"
           readOnly: true
@@ -8771,6 +8824,7 @@ components:
             moved): read `GET …/packages/{packageName}/status`
             (`PackageServingState.status`).
         contractLocation:
+          x-audience: host
           type: string
           minLength: 1
           writeOnly: true
@@ -8798,6 +8852,7 @@ components:
             `formatVersion`) publishes: that part compiles live, with the
             warning `load-contract-unreadable`.
         bindingRecord:
+          x-audience: host
           allOf:
             - $ref: "#/components/schemas/BindingRecord"
           writeOnly: true
@@ -8814,6 +8869,7 @@ components:
             contract is refused with 400, and the version is not published.
             The gateway admits it on the host's path only.
         contract:
+          x-audience: host
           readOnly: true
           allOf:
             - $ref: "#/components/schemas/ContractForms"
@@ -8825,6 +8881,7 @@ components:
             artifact and name as `contractLocation` on every later placement,
             bind and reload. Publisher never writes it into the package.
         inferredContracts:
+          x-audience: host
           type: array
           readOnly: true
           description: >-
@@ -8842,6 +8899,7 @@ components:
           items:
             $ref: "#/components/schemas/InferredContract"
         inputs:
+          x-audience: host
           type: array
           readOnly: true
           description: >-
@@ -8863,6 +8921,7 @@ components:
             would produce. A served package reports its plan at
             `GET …/packages/{packageName}/build-plan`.
         serveVerdicts:
+          x-audience: host
           type: array
           readOnly: true
           description: >-
@@ -8877,6 +8936,7 @@ components:
           items:
             $ref: "#/components/schemas/ServeVerdict"
         reloadMode:
+          x-audience: host
           type: string
           enum: [recompiled, reinstalled, unchanged]
           readOnly: true
@@ -8888,6 +8948,7 @@ components:
             is a published version, which is immutable, so nothing was
             recompiled or fetched and an edit on disk was not applied.
         servedRevision:
+          x-audience: host
           type: string
           readOnly: true
           description: >-
@@ -8895,6 +8956,7 @@ components:
             it otherwise from `GET …/packages/{packageName}/status`
             (`PackageServingState.servedRevision`).
         sourceContentSha:
+          x-audience: host
           type: string
           readOnly: true
           description: >-
@@ -12501,6 +12563,7 @@ components:
               publisher,
             ]
         withheldFields:
+          x-audience: host
           type: array
           items:
             type: string
@@ -12517,6 +12580,7 @@ components:
             credential. An editor should read it to label the boxes that are
             already filled. Ignored on write.
         managed:
+          x-audience: host
           type: boolean
           default: false
           description: >
@@ -12562,6 +12626,7 @@ components:
             impersonateServiceAccount values but the same fingerprint would
             share persisted-table ids.
         configEtag:
+          x-audience: host
           type: string
           description: >
             Optional, opaque entity tag for this connection's configuration,
@@ -12604,6 +12669,7 @@ components:
             inherited tag would differ from a config that writer itself just sent
             and make it re-push on every poll.
         sessionLimit:
+          x-audience: host
           type: integer
           minimum: 1
           deprecated: true
@@ -12634,6 +12700,7 @@ components:
             and its own statement), so at 1 one is refused. Applies to
             Postgres and SQL Server connections.
         buildStatementTimeoutMs:
+          x-audience: host
           type: integer
           minimum: 0
           maximum: 2147483647
@@ -12646,6 +12713,7 @@ components:
             build does. `statementTimeoutMilliseconds` still wins when it is
             lower. `0` sets none. Applies to Postgres connections.
         pooler:
+          x-audience: host
           type: string
           enum: [none, transaction]
           default: none
@@ -12722,6 +12790,7 @@ components:
         ducklakeConnection:
           $ref: "#/components/schemas/DucklakeConnection"
         publisherConnection:
+          x-audience: host
           $ref: "#/components/schemas/PublisherConnection"
 
     ConnectionProxy:
@@ -12765,12 +12834,14 @@ components:
           type: string
           description: SSH username on the bastion
         privateKey:
+          x-audience: host
           type: string
           description:
             PEM-encoded SSH private key used to authenticate to the bastion. The
             customer authorizes the matching public key in the bastion's
             authorized_keys; public-key auth only.
         privateKeyPass:
+          x-audience: host
           type: string
           description: Passphrase for the encrypted private key, if any.
         hostKey:
@@ -12819,9 +12890,11 @@ components:
           type: string
           description: PostgreSQL username for authentication
         password:
+          x-audience: host
           type: string
           description: PostgreSQL password for authentication
         connectionString:
+          x-audience: host
           type: string
           description:
             Complete PostgreSQL connection string (alternative to individual
@@ -12880,6 +12953,7 @@ components:
           type: string
           description: MySQL username for authentication
         password:
+          x-audience: host
           type: string
           description: MySQL password for authentication
 
@@ -12907,6 +12981,7 @@ components:
           type: string
           description: SQL Server login name
         password:
+          x-audience: host
           type: string
           description: SQL Server login password, for `sql` authentication
         authentication:
@@ -12929,6 +13004,7 @@ components:
           type: string
           description: Microsoft Entra application (client) ID, for `azure-service-principal`
         clientSecret:
+          x-audience: host
           type: string
           description: Microsoft Entra client secret, for `azure-service-principal`
         encrypt:
@@ -12965,6 +13041,7 @@ components:
           type: string
           description: GCS HMAC access key ID
         secret:
+          x-audience: host
           type: string
           description: GCS HMAC secret key
       required:
@@ -13012,6 +13089,7 @@ components:
           type: string
           description: "AWS access key ID (required for `provider: config`)"
         secretAccessKey:
+          x-audience: host
           type: string
           description: "AWS secret access key (required for `provider: config`)"
         region:
@@ -13033,6 +13111,7 @@ components:
             and is refused with `provider: credential_chain`, whose requests carry the host's credentials.
             No userinfo, query, fragment or whitespace.
         sessionToken:
+          x-audience: host
           type: string
           description: AWS session token for temporary credentials (optional)
 
@@ -13048,6 +13127,7 @@ components:
           enum: [service_principal, sas_token]
           description: Authentication method for Azure Storage
         sasUrl:
+          x-audience: host
           type: string
           description: >
             Full SAS URL including token; required for sas_token auth. Supports
@@ -13061,6 +13141,7 @@ components:
           type: string
           description: Azure AD application (client) ID (required for service_principal)
         clientSecret:
+          x-audience: host
           type: string
           description: Azure AD client secret (required for service_principal)
         accountName:
@@ -13157,6 +13238,7 @@ components:
               $ref: "#/components/schemas/GCSConnection"
               description: Google Cloud Storage connection configuration for data storage
             azureConnection:
+              x-audience: host
               $ref: "#/components/schemas/AzureStorageConnection"
               description: Azure Blob Storage connection configuration for data storage
         catalog:
@@ -13203,6 +13285,7 @@ components:
           required:
             - postgresConnection
         destinationSchema:
+          x-audience: host
           type: string
           description: >-
             Storage destinations only; ignored on a connection. The schema a
@@ -13217,6 +13300,7 @@ components:
             built into, so changing it on a destination re-points every bound
             table at once: rebuild or rebind as you change it.
         readableSchemas:
+          x-audience: host
           type: array
           items:
             type: string
@@ -13253,6 +13337,7 @@ components:
             restarts. Removing a schema from the list takes effect for
             already-loaded packages only after they reload.
         readOnly:
+          x-audience: host
           type: boolean
           default: true
           description: >
@@ -13284,6 +13369,7 @@ components:
           type: string
           description: BigQuery dataset location/region
         serviceAccountKeyJson:
+          x-audience: host
           type: string
           description: JSON string containing Google Cloud service account credentials
         impersonateServiceAccount:
@@ -13323,12 +13409,15 @@ components:
           type: string
           description: Snowflake username for authentication
         password:
+          x-audience: host
           type: ["string", "null"]
           description: Snowflake password for authentication
         privateKey:
+          x-audience: host
           type: string
           description: Snowflake private key for authentication
         privateKeyPass:
+          x-audience: host
           type: ["string", "null"]
           description: Passphrase for the Snowflake private key
         warehouse:
@@ -13373,9 +13462,11 @@ components:
           type: string
           description: Trino username for authentication
         password:
+          x-audience: host
           type: string
           description: Trino password for authentication
         peakaKey:
+          x-audience: host
           type: string
           description: Peaka API key for authentication with Peaka-hosted Trino clusters
 
@@ -13391,12 +13482,14 @@ components:
           type: string
           description: SQL warehouse HTTP path (e.g. /sql/1.0/warehouses/<warehouse-id>)
         token:
+          x-audience: host
           type: string
           description: Personal access token for authentication
         oauthClientId:
           type: string
           description: OAuth M2M client ID (service principal)
         oauthClientSecret:
+          x-audience: host
           type: string
           description: OAuth M2M client secret (service principal)
         defaultCatalog:
@@ -13406,6 +13499,7 @@ components:
           type: string
           description: Default schema to use for queries
         setupSQL:
+          x-audience: host
           type: string
           description: SQL statements to run when the connection is established
 
@@ -13414,6 +13508,7 @@ components:
       description: MotherDuck database connection configuration
       properties:
         accessToken:
+          x-audience: host
           type: string
           description: MotherDuck access token
         database:
@@ -13451,6 +13546,7 @@ components:
         resource knobs remain owned by Publisher.
       properties:
         setupSQL:
+          x-audience: host
           type: string
           description: >
             Optional initialization SQL script executed against the DuckDB
@@ -13668,12 +13764,14 @@ components:
           type: string
           description: Human-readable error message describing what went wrong
         refusalReason:
+          x-audience: host
           type: string
           description: >-
             With `reason: MATERIALIZATION_REFUSED`: the refusal's bounded
             reason, from the same open set as `RefusedSource.reason`. Absent
             otherwise.
         capType:
+          x-audience: host
           type: string
           description: >-
             On a 413 for a query result over a cap: which cap. `rows`
@@ -13737,6 +13835,7 @@ components:
                 connection (`sessions.total`). `lane` and `statements` are no
                 longer produced and stay listed for the deprecation window.
         heldBy:
+          x-audience: host
           type: object
           description: >-
             With `reason: TABLE_IN_USE` from a table drop: what on this server
@@ -13761,6 +13860,7 @@ components:
               type: string
               enum: [run, binding, manifest]
         activeMaterializationId:
+          x-audience: host
           type: string
           description: >-
             With `reason: MATERIALIZATION_CONFLICT` because a run of the
@@ -13768,11 +13868,13 @@ components:
             it (poll it) or stop it rather than parse the message. Absent for
             the other conflicts, and when the active run could not be read.
         activeVersion:
+          x-audience: host
           type: string
           description: >-
             With `activeMaterializationId`: the version that active run
             builds. Absent for a run of the unversioned package.
         packageScope:
+          x-audience: host
           type: string
           enum: [package, version]
           description: >-
@@ -13780,6 +13882,7 @@ components:
             materialization scope, that of its `latest` version (with no
             `latest`, that of an unarchived version).
         requestedScope:
+          x-audience: host
           type: string
           enum: [package, version]
           description: >-
@@ -13796,6 +13899,7 @@ components:
             says why). An open set: read an absent or unrecognized value as
             `awaiting_build`. Absent otherwise.
         extractFindings:
+          x-audience: host
           type: array
           items:
             $ref: "#/components/schemas/ExtractDeclarationFinding"
@@ -13804,6 +13908,7 @@ components:
             be bound (a publish, its dry run, a reload): each finding the
             message lists, in its order. Absent otherwise.
         inputFindings:
+          x-audience: host
           type: array
           description: >-
             With `reason: INPUTS_REFUSED` (a 424): every finding of the strict
@@ -13814,6 +13919,7 @@ components:
           items:
             $ref: "#/components/schemas/LoadFinding"
         appliedGeneration:
+          x-audience: host
           type: integer
           description: >-
             With `reason: INPUTS_GENERATION_STALE` (a 409): the generation of
@@ -14833,6 +14939,7 @@ components:
             the package writes. An auto-run learns its tables only when it
             starts building, so one that would write such a table fails then.
         buildInstructions:
+          x-audience: host
           oneOf:
             - $ref: "#/components/schemas/BuildInstructions"
             - type: "null"

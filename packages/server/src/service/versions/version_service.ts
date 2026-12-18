@@ -1595,10 +1595,13 @@ export class VersionService<P = unknown> {
                      (host.boundManifestOf(loaded) !== newManifest ||
                         options.manifestPreread)
                   ) {
+                     // A copy loaded around the row's write, which may carry
+                     // the mark its load's bind gave it: it leaves the cache
+                     // when the adopt fails, as an adopted one does below.
                      await this.adoptingOrUndone(
                         packageName,
                         existing,
-                        undefined,
+                        loaded,
                         () =>
                            host.bindVersionManifest(loaded, newManifest, {
                               strictOwner: true,
@@ -2813,6 +2816,12 @@ export class VersionService<P = unknown> {
                   await host.bindVersionManifest(loaded, manifestLocation, {
                      refuseOnFailure: true,
                   });
+               } else if (manifestLocation !== null && host.adoptBoundVersion) {
+                  // Bound as it loaded (this bind's own load, before the lock
+                  // or under it), which marks leniently: the bind adopts the
+                  // version strictly, as one that binds here does, so a store
+                  // that cannot record it refuses the bind.
+                  await host.adoptBoundVersion(loaded);
                }
                if (fresh !== undefined) {
                   const served = fresh;
@@ -2862,6 +2871,10 @@ export class VersionService<P = unknown> {
                (manifestLocation ? { location: manifestLocation } : undefined),
          );
       } catch (error) {
+         // The store could not record that the host owns the version: a
+         // copy this bind loaded carries the host's mark its load's bind
+         // gave it, which no rebind takes back, so it is never kept.
+         const hostMarkFailed = host.isHostMarkFailure?.(error) === true;
          // A copy this bind loaded that never served is released; the copy
          // loaded before serves on, as it was.
          // A copy loaded before the lock, for a version nothing else has
@@ -2870,6 +2883,7 @@ export class VersionService<P = unknown> {
          // the next read to load under a manifest this bind was refused.
          if (fresh !== undefined) {
             const keep =
+               !hostMarkFailed &&
                usable !== undefined &&
                written &&
                this.cache.peek(packageName, versionId) === undefined &&
@@ -2924,6 +2938,9 @@ export class VersionService<P = unknown> {
          // cache (its connections drain before release) and the next read
          // loads against the restored one (docs/inputs.md, decided
          // 2026-12-12).
+         // Or the store refused the host's mark: that copy carries the mark
+         // its load gave it, so it leaves the cache and the next read loads
+         // the version standalone, as the row says.
          // Or `resident` is no longer the copy cached: a memory unload let
          // a read load the version, after this bind's writes, against what
          // it proposed. That copy, or its load in flight, is treated as this
@@ -2936,7 +2953,7 @@ export class VersionService<P = unknown> {
          const evictLoadedHere =
             loadedHere &&
             loaded !== undefined &&
-            restoreContractLocation !== undefined;
+            (restoreContractLocation !== undefined || hostMarkFailed);
          if (evictLoadedHere) this.cache.evict(packageName, versionId);
          if (restoreContractLocation !== undefined) {
             this.cache.restoreNotLoaded(packageName, versionId, causeBefore);
