@@ -55,26 +55,26 @@ const ORDERS = `source: orders is warehouse.sql("""
   ) AS t(order_id, order_date, amount)
 """)`;
 
-const COUNTS = `#@ persist name="pe_counts"
+const COUNTS = `#(materialize) name="pe_counts"
 source: counts is orders -> {
   group_by: order_date
   aggregate: order_count is count()
 }`;
 
 /** `counts` as a stored query over another stored source, `base_c`. */
-const COUNTS_OVER_STORED = `#@ persist name="pe_base"
+const COUNTS_OVER_STORED = `#(materialize) name="pe_base"
 source: base_c is orders -> {
   group_by: order_date, order_id
 }
 
-#@ persist name="pe_counts"
+#(materialize) name="pe_counts"
 source: counts is base_c -> {
   group_by: order_date
   aggregate: order_count is count()
 }`;
 
 function daily(ext: string): string {
-   return `#@ persist name="pe_daily"
+   return `#(materialize) name="pe_daily"
 source: daily is orders -> {
   group_by: order_date
   aggregate: total_amount is amount.sum()
@@ -83,7 +83,7 @@ source: daily is orders -> {
 }`;
 }
 
-const ROLLUP = `#@ persist name="pe_rollup"
+const ROLLUP = `#(materialize) name="pe_rollup"
 source: rollup is daily -> {
   aggregate:
     grand_total is total_amount.sum()
@@ -123,11 +123,11 @@ const SHAPES: {
             ORDERS,
             COUNTS,
             daily(JOIN),
-            `#@ persist name="pe_top"
+            `#(materialize) name="pe_top"
 source: top is orders -> { group_by: order_date } extend {
   join_one: d is daily on order_date = d.order_date
 }`,
-            `#@ persist name="pe_rollup"
+            `#(materialize) name="pe_rollup"
 source: rollup is top -> {
   aggregate:
     t is d.total_amount.sum()
@@ -170,7 +170,7 @@ source: rollup is top -> {
             ORDERS,
             COUNTS,
             "source: counts_alias is counts",
-            `#@ persist name="pe_total"
+            `#(materialize) name="pe_total"
 source: total is counts_alias -> { aggregate: orders is order_count.sum() }`,
          ].join("\n\n"),
       },
@@ -204,7 +204,7 @@ source: total is counts_alias -> { aggregate: orders is order_count.sum() }`,
          "daily.malloy": [
             HEADER,
             `import "counts.malloy"`,
-            `#@ persist name="pe_daily"
+            `#(materialize) name="pe_daily"
 source: daily is orders2 -> {
   group_by: order_date
   aggregate: total_amount is amount.sum(), cc_sum is cc.order_count.sum()
@@ -226,7 +226,7 @@ source: daily is orders2 -> {
             HEADER,
             ORDERS,
             COUNTS,
-            `#@ persist name="pe_by_count"
+            `#(materialize) name="pe_by_count"
 source: by_count is orders extend { ${JOIN} } -> {
   group_by: c.order_count
   aggregate: total_amount is amount.sum()
@@ -243,7 +243,7 @@ source: by_count is orders extend { ${JOIN} } -> {
          "model.malloy": [
             HEADER,
             `import "counts.malloy"`,
-            `#@ persist name="pe_by_count"
+            `#(materialize) name="pe_by_count"
 source: by_count is orders extend { ${JOIN} } -> {
   group_by: c.order_count
   aggregate: total_amount is amount.sum()
