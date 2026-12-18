@@ -972,6 +972,9 @@ describe("EnvironmentStore Service", () => {
       // shared download (publishConfiguredPackages).
       const packageNames = ["first", "middle", "last"];
       const fakeGit = (() => ({
+         env() {
+            return this;
+         },
          clone: (
             _repoUrl: string,
             dir: string,
@@ -1021,6 +1024,7 @@ describe("EnvironmentStore Service", () => {
          return realCp(src, dest, opts);
       }) as typeof realCp);
 
+      const errorSpy = spyOn(logger, "error");
       try {
          const newEnvironmentStore = startedStore(
             new EnvironmentStore(serverRootPath, {
@@ -1041,11 +1045,14 @@ describe("EnvironmentStore Service", () => {
          expect(status.operationalState).toBe("serving");
          expect(status.loadErrors).toHaveLength(1);
          expect(status.loadErrors?.[0]?.package).toBe("middle");
-         expect(status.loadErrors?.[0]?.message).toContain(
+         // A failure it cannot place is reported by a fixed message, its detail is in the log.
+         expect(status.loadErrors?.[0]?.message).toBe("Internal server error.");
+         expect(JSON.stringify(errorSpy.mock.calls)).toContain(
             "simulated extract failure",
          );
       } finally {
          cpStub.restore();
+         errorSpy.mockRestore();
       }
    });
 
@@ -3355,7 +3362,7 @@ describe("parseGitHubUrl", () => {
       expect(parseGitHubUrl("https://gitlab.com/owner/repo")).toBeNull();
    });
 
-   it("is identical to the old regexes across a fuzzed input space", () => {
+   it("is identical to the old regexes across a fuzzed input space of GitHub locations, and refuses the rest", () => {
       const prefixes = [
          "https://github.com/",
          "http://github.com/",
@@ -3394,8 +3401,13 @@ describe("parseGitHubUrl", () => {
             for (const repo of repos) {
                for (const tail of tails) {
                   const input = `${prefix}${owner}/${repo}${tail}`;
+                  // The old regexes matched a GitHub host anywhere in the text; only a location that starts on one is GitHub's now.
+                  const onGitHub =
+                     /^(?:https:\/\/github\.com\/|git@github\.com:)/.test(
+                        input,
+                     );
                   expect(norm(parseGitHubUrl(input))).toEqual(
-                     norm(oldParseGitHubUrl(input)),
+                     onGitHub ? norm(oldParseGitHubUrl(input)) : null,
                   );
                   cases++;
                }

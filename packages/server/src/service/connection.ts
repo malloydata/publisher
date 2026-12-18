@@ -66,6 +66,7 @@ import {
    BadRequestError,
    DuckDBInstanceReplacingError,
    isLoadRefusal,
+   markSessionSetupFailure,
    sessionBrokerRefusal,
    TableNotFoundError,
    UnconfiguredConnectionError,
@@ -1503,8 +1504,14 @@ export class EnvironmentPooledPostgresConnection extends PooledPostgresConnectio
       // Behind a transaction-mode pooler a session setting lands on
       // whichever backend serves it, then on no one: none is run.
       if (this.behindPooler) return;
-      await super.connectionSetup(client);
-      await reapplyLaneSettings(client);
+      // Malloy runs it on the session ahead of each statement, so a failure
+      // in it is marked as the session's, never the statement's (#2664).
+      try {
+         await super.connectionSetup(client);
+         await reapplyLaneSettings(client);
+      } catch (err) {
+         throw markSessionSetupFailure(err);
+      }
    }
 
    private get behindPooler(): boolean {

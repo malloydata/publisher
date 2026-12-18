@@ -42,6 +42,9 @@ let store: EnvironmentStore | undefined;
 let clones = 0;
 
 const fakeGit = (() => ({
+   env() {
+      return this;
+   },
    clone: (
       _repoUrl: string,
       dir: string,

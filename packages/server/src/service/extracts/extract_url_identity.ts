@@ -24,6 +24,8 @@
  * read here: it is an absolute path, refused as outside the package.
  */
 
+import { redactLocation } from "../../redaction";
+
 /** Why a URL cannot name an extract's file. */
 export type UrlRefusal =
    | "unparsed"
@@ -73,20 +75,6 @@ export function urlIdentity(
    return { identity: u.toString() };
 }
 
-/** `url` for a message: without its userinfo, query or fragment. */
-export function shownUrl(url: string): string {
-   try {
-      const u = new URL(url);
-      u.username = "";
-      u.password = "";
-      u.search = "";
-      u.hash = "";
-      return u.toString();
-   } catch {
-      return url.replace(/[?#].*$/, "").replace(/\/\/[^/@]*@/, "//");
-   }
-}
-
 /**
  * The `extract-origin-unsupported` refusal of `q`'s read of `url` on `conn`,
  * in the contract's words.
@@ -97,7 +85,8 @@ export function urlRefusal(
    url: string,
    conn: string,
 ): { code: "extract-origin-unsupported"; message: string; why: string } {
-   const shown = shownUrl(url);
+   // A URL that does not parse is named by its host and path (showUnparsed), so the author finds it.
+   const shown = redactLocation(url, { anyScheme: true, showUnparsed: true });
    const code = "extract-origin-unsupported" as const;
    switch (refused) {
       case "unparsed":
