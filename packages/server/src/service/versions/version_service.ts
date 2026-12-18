@@ -490,6 +490,11 @@ interface PreloadedCopy<P> {
    row: Version;
 }
 
+/** The copy a manifest bind loaded into the cache ahead of the lock. */
+interface CachedBeforeLock<P> {
+   cached: P;
+}
+
 /** A manifest bind's load ahead of the lock to set a capture aside failed. */
 interface CaptureAsideFailed {
    captureAsideFailed: true;
@@ -2337,10 +2342,13 @@ export class VersionService<P = unknown> {
                            manifestLocation,
                         );
                      }
-                     if (pending && "fresh" in pending) {
-                        this.discardOffCache(packageName, pending);
+                     // A copy it cached ahead of the lock stays its own.
+                     if (pending && !("cached" in pending)) {
+                        if ("fresh" in pending) {
+                           this.discardOffCache(packageName, pending);
+                        }
+                        pending = undefined;
                      }
-                     pending = undefined;
                   }
                   this.pendingRebinds.set(key, current);
                   const preloaded = pending;
@@ -2390,7 +2398,9 @@ export class VersionService<P = unknown> {
       manifestLocation: string | null,
       contractLocation: string | undefined,
       bindingRecord: BindingRecord | undefined,
-   ): Promise<PreloadedCopy<P> | CaptureAsideFailed | undefined> {
+   ): Promise<
+      PreloadedCopy<P> | CaptureAsideFailed | CachedBeforeLock<P> | undefined
+   > {
       const host = this.requireHost();
       const { versionId } = before;
       if (manifestLocation !== null) host.prefetchManifest?.(manifestLocation);
@@ -2434,11 +2444,12 @@ export class VersionService<P = unknown> {
          this.cache.isLoading(packageName, versionId)
       ) {
          try {
-            await this.loadOrRefuse(packageName, versionId);
+            return {
+               cached: await this.loadOrRefuse(packageName, versionId),
+            };
          } catch (error) {
             throw loadTimeoutOf(error) ?? error;
          }
-         return undefined;
       }
       // Read with the copy: an evict while it loads bumps it, and the copy
       // is then not served (replaceCopy).
@@ -2481,7 +2492,7 @@ export class VersionService<P = unknown> {
       manifestLocation: string | null,
       contractLocation: string | undefined,
       bindingRecord: BindingRecord | undefined,
-      before?: PreloadedCopy<P> | CaptureAsideFailed,
+      before?: PreloadedCopy<P> | CaptureAsideFailed | CachedBeforeLock<P>,
       /** The request's read of `manifestLocation`, when its URL carried a credential. */
       preread?: ManifestPreread,
    ): Promise<P> {
@@ -2492,6 +2503,12 @@ export class VersionService<P = unknown> {
          before !== undefined && "captureAsideFailed" in before;
       const preloaded =
          before !== undefined && "fresh" in before ? before : undefined;
+      // A copy the bind loaded into the cache ahead of the lock (a read's
+      // load it joined, or its own for a binding record): this request's
+      // load, as one under the lock was, so a failed bind binds it to what
+      // the row names again.
+      const cachedBefore =
+         before !== undefined && "cached" in before ? before.cached : undefined;
       let current: Version;
       try {
          current = await this.getVersion(packageName, versionId);
@@ -2779,6 +2796,7 @@ export class VersionService<P = unknown> {
          const loadedHere =
             resident === undefined ||
             residentLeft ||
+            (cachedBefore !== undefined && resident === cachedBefore) ||
             this.cache.peek(packageName, versionId) !== resident;
          const evictLoadedHere =
             loadedHere &&
