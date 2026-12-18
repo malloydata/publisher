@@ -179,7 +179,7 @@ function notBuilt(parts: BuildPlanParts): string[][] {
 describe("a stored source declared under a dot-directory", () => {
    for (const mode of MODES) {
       for (const dir of [".shared", "..shared"]) {
-         it(`is not planned, and warns, under ${dir}/ (${mode})`, async () => {
+         it(`is not planned, warns, and is refused under ${dir}/ (${mode})`, async () => {
             const parts = await planPackage(
                {
                   [`${dir}/base.malloy`]: SHARED,
@@ -198,6 +198,11 @@ describe("a stored source declared under a dot-directory", () => {
             )?.message;
             expect(message).toContain("under a dot-directory");
             expect(message).toContain("served live");
+            // A host that reads only the build plan sees each refusal too.
+            expect(refusedOf(parts)).toEqual([
+               ["a", "dot_directory"],
+               ["c", "dot_directory"],
+            ]);
          });
       }
 
@@ -215,7 +220,10 @@ source: x is a extend { where: b > 0 }
             mode,
          );
          expect(outcome(parts)).toEqual({ planned: [], edges: [] });
-         expect(refusedOf(parts)).toEqual([["x", "upstream_table_unusable"]]);
+         expect(refusedOf(parts)).toEqual([
+            ["a", "dot_directory"],
+            ["x", "upstream_table_unusable"],
+         ]);
       });
 
       it(`refuses a persisted view over it (${mode})`, async () => {
@@ -235,6 +243,7 @@ source: s is a extend {
          );
          expect(outcome(parts)).toEqual({ planned: [], edges: [] });
          expect(refusedOf(parts)).toEqual([
+            ["a", "dot_directory"],
             ["s__v__view", "upstream_table_unusable"],
          ]);
       });
@@ -447,6 +456,7 @@ source: ord3 is ord2 extend {
          expect(outcome(parts).planned).toEqual([]);
          expect(refusedOf(parts)).toEqual([
             ["ord3__v__view", "upstream_table_unusable"],
+            ["orders", "dot_directory"],
          ]);
       });
 
@@ -472,6 +482,7 @@ source: ord2b is ord2 extend { dimension: c3 is c2 }
          expect(outcome(parts).planned).toEqual([]);
          expect(refusedOf(parts)).toEqual([
             ["ord3__v__view", "upstream_table_unusable"],
+            ["orders", "dot_directory"],
          ]);
       });
 
@@ -497,6 +508,7 @@ source: orders is raw -> { select: cat, amt }
          expect(outcome(parts).planned).toEqual([]);
          expect(refusedOf(parts)).toEqual([
             ["ord3__v__view", "upstream_table_unusable"],
+            ["orders", "dot_directory"],
          ]);
       });
 
@@ -511,7 +523,10 @@ source: x is ord2 extend { where: amt > 0 }
             mode,
          );
          expect(outcome(parts).planned).toEqual([]);
-         expect(refusedOf(parts)).toEqual([["x", "upstream_table_unusable"]]);
+         expect(refusedOf(parts)).toEqual([
+            ["orders", "dot_directory"],
+            ["x", "upstream_table_unusable"],
+         ]);
       });
    }
 });
