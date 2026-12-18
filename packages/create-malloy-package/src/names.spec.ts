@@ -42,6 +42,18 @@ function parsesAsSourceName(name: string): boolean {
    );
 }
 
+/**
+ * Every lexer word that could be a source name, with whether the parser takes
+ * it as one. Each verdict is a full translation, and the sweep makes hundreds,
+ * so they are made once, here at load, and shared by the drift tests: inside a
+ * test they ran twice and pushed it past the per-test timeout on a slow host.
+ */
+const LEXER_WORD_VERDICTS: ReadonlyMap<string, boolean> = new Map(
+   [...new Set(MalloyLexer.ruleNames.map((rule) => rule.toLowerCase()))]
+      .filter((word) => /^[a-z_][a-z0-9_]*$/.test(word))
+      .map((word) => [word, parsesAsSourceName(word)]),
+);
+
 describe("validatePackageName", () => {
    test("accepts ordinary names", () => {
       for (const name of ["sales", "retail-sales", "my_data", "a.b", "pkg1"]) {
@@ -181,11 +193,9 @@ describe("MALLOY_RESERVED drift against the installed @malloydata/malloy", () =>
    });
 
    test("covers every lexer word the parser refuses as a source name", () => {
-      const candidates = [
-         ...new Set(MalloyLexer.ruleNames.map((rule) => rule.toLowerCase())),
-      ].filter((word) => /^[a-z_][a-z0-9_]*$/.test(word));
-
-      const rejected = candidates.filter((word) => !parsesAsSourceName(word));
+      const rejected = [...LEXER_WORD_VERDICTS]
+         .filter(([, parses]) => !parses)
+         .map(([word]) => word);
       // Guards the sweep itself: if the probe stopped detecting errors this
       // would collapse to zero and the test would pass having checked nothing.
       expect(rejected.length).toBeGreaterThan(50);
@@ -198,16 +208,14 @@ describe("MALLOY_RESERVED drift against the installed @malloydata/malloy", () =>
 
    test("does not suffix lexer words that are legal source names", () => {
       // False positives cost the user a confusing rename, so keep the list tight.
-      const candidates = [
-         ...new Set(MalloyLexer.ruleNames.map((rule) => rule.toLowerCase())),
-      ].filter((word) => /^[a-z_][a-z0-9_]*$/.test(word));
-
-      const overReached = candidates.filter(
-         (word) =>
-            parsesAsSourceName(word) &&
-            !(word in MALLOY_STANDARD_FUNCTIONS) &&
-            toMalloyIdentifier(word) !== word,
-      );
+      const overReached = [...LEXER_WORD_VERDICTS]
+         .filter(
+            ([word, parses]) =>
+               parses &&
+               !(word in MALLOY_STANDARD_FUNCTIONS) &&
+               toMalloyIdentifier(word) !== word,
+         )
+         .map(([word]) => word);
       expect(overReached).toEqual([]);
    });
 });
