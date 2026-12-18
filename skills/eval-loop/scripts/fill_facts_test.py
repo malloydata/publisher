@@ -310,6 +310,22 @@ class ReviewedRules(unittest.TestCase):
         self.assertEqual({(r["candidate_id"], r["qid"]): r["routes_id"] for r in rows_}, rule)
         self.assertEqual({r["fact_rules"] for r in rows_}, {f"pin_rules.change_routes={pin_rules.CHANGE_ROUTES_VERSION}"})
 
+    def test_routes_equal_to_an_earlier_runs_are_read_not_stored_and_still_the_changes(self):
+        """R stores no Routes value the record already holds under the same id: a change whose routes equal an earlier
+        run's stores none, and its Scorecard reads that one. That is the change's routes, from its run's own rows."""
+        stored = self.change()
+        stored["candidate"] = [{**stored["candidate"][0], "routes_written": "q1"}]
+        stored["measurement"] = [{**m, "subject_id": "s1"} for m in stored["measurement"]]
+        stored["scorecard"] = [{**sc, "routes_id": "rt-x" if sc["scorecard_id"] == "sc-k" else None}
+                               for sc in stored["scorecard"]]
+        stored["routes"] = [{"routes_id": "rt-x", "subject_id": "s1", "at": "2026-03-01T00:00:00+00:00",
+                             "workflow_run_id": "wf-earlier"}]
+        stored["route"] = [{"routes_id": "rt-x", "qid": "q1", "seq": 1, "workflow_run_id": "wf-earlier"}]
+        rule = pin_rules.change_routes(stored["candidate"], stored["measurement"], stored["routes"], stored["route"],
+                                       stored["scorecard"])
+        self.assertEqual(rule, {(f"{WF}_c1", "q1"): "rt-x"})
+        self.assertEqual({k: r["routes_id"] for k, r in derive(stored)[facts.CANDIDATE_ROUTE[0]].items()}, rule)
+
     def test_a_hosted_fill_writes_the_routes_its_own_scorecard_read(self):
         """A run's own folder holds the Routes value its Scorecard read: that routes_id needs no other run and is
         written. Only the fallback to the Subject's newest routes, which may be another run's, waits for the whole

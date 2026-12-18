@@ -140,7 +140,8 @@ CHECK_ITEM = ("check_item", ("check_key", "qid"),
 CHECK_ITEM_RULE = ("compare_rules.check_reading", compare_rules.CHECK_READING_VERSION)
 # One row a change and a question whose routes were written again for its edit: the Routes value its page reads
 # (pin_rules.change_routes). A kind of row in the check_item table, every column a fact. The rule reads only the
-# routes the change's own workflow run stored, so a folder of that run and the whole record give the same answer.
+# routes the change's own workflow run stored or read, so a folder of that run and the whole record give the same
+# answer.
 CANDIDATE_ROUTE = ("candidate_route", ("candidate_id", "qid"),
                    [("candidate_id", "varchar"), ("workflow_run_id", "varchar"), ("target", "varchar"),
                     ("qid", "varchar"), ("routes_id", "varchar")])
@@ -507,7 +508,7 @@ def derive(read: Callable[[str], list[dict[str, Any]]], now: str | None = None) 
             put("scorecard", (s["scorecard_id"],), working_items=n["items"], working_found=n["found"])
 
     # The routes each change's page reads for the questions whose routes were written again for its edit.
-    for (cid, q), rid in pin_rules.change_routes(cands.values(), meas, routes, read("route")).items():
+    for (cid, q), rid in pin_rules.change_routes(cands.values(), meas, routes, read("route"), cards).items():
         put(CANDIDATE_ROUTE[0], (cid, q), candidate_id=cid, qid=q, routes_id=rid,
             workflow_run_id=cands[cid].get("workflow_run_id"), target=cands[cid].get("target"))
 

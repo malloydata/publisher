@@ -567,21 +567,35 @@ def newest_routes(rows: Iterable[dict[str, Any]], subject_id: str,
     return max(got, key=lambda r: str(r.get("at") or "")) if got else None
 
 
-CHANGE_ROUTES_VERSION = 2  # 2: only the routes the change's own workflow run wrote
+CHANGE_ROUTES_VERSION = 3  # 2: only the routes the change's own run wrote; 3: or that its Scorecards read
 
 
 def change_routes(candidates: Iterable[dict[str, Any]], measurements: Iterable[dict[str, Any]],
-                  routes: Iterable[dict[str, Any]], route_rows: Iterable[dict[str, Any]]) -> dict[tuple[str, str], str]:
+                  routes: Iterable[dict[str, Any]], route_rows: Iterable[dict[str, Any]],
+                  scorecards: Iterable[dict[str, Any]] = ()) -> dict[tuple[str, str], str]:
     """{(candidate_id, qid): routes_id}: for each change and each question whose routes were written again for its
-    edit (the candidate row's comma-joined `routes_written`), the newest Routes value (`at`) the change's own
-    workflow run stored for a model version (Subject) the change itself was measured on, never its baseline's,
-    that holds a route of the question. Another run's routes for the same version are not the ones written for this
-    edit, so every input is in the change's own run's rows: a folder of that run and the whole record give the same
-    answer. Two stored in the same second: the smallest routes_id, so every reader takes the same one."""
+    edit (the candidate row's comma-joined `routes_written`), the newest Routes value the change's own workflow run
+    stored, or read, for a model version (Subject) the change itself was measured on, never its baseline's, that
+    holds a route of the question. Read: a Scorecard of one of the change's own measurements in that run names it
+    (`routes_id`). R does not store a Routes value the record already holds under the same id, so a change whose
+    routes equal an earlier run's stores none and reads that one. Another run's routes for the same version are
+    not the ones written for this edit.
+
+    Newest by when the run last touched it: the `at` of a Scorecard of the run that read it, or of the routes row
+    when the run stored it. Both are the run's own rows, so a folder of that run and the whole record give the same
+    answer. Two in the same second: the smallest routes_id, so every reader takes the same one."""
     subjects: dict[str, set[str]] = {}
+    mine: dict[str, set[str]] = {}   # candidate -> the measurement ids of its own runs (not its baseline's)
     for m in measurements:
-        if (m.get("candidate_id") or "") and (m.get("role") or "") != "baseline" and m.get("subject_id"):
-            subjects.setdefault(m["candidate_id"], set()).add(m["subject_id"])
+        if (m.get("candidate_id") or "") and (m.get("role") or "") != "baseline":
+            if m.get("subject_id"):
+                subjects.setdefault(m["candidate_id"], set()).add(m["subject_id"])
+            mine.setdefault(m["candidate_id"], set()).add(f'{m.get("workflow_run_id") or ""}|{m.get("measurement_id") or ""}')
+    run_of_measurement = {m.get("measurement_id"): m.get("workflow_run_id") or "" for m in measurements}
+    read: dict[str, list[dict[str, Any]]] = {}   # measurement id -> the Scorecards made of it that name routes
+    for sc in scorecards:
+        if sc.get("routes_id") and sc.get("measurement_id"):
+            read.setdefault(sc["measurement_id"], []).append(sc)
     of_subject: dict[str, list[dict[str, Any]]] = {}
     for r in routes:
         if r.get("subject_id"):
@@ -594,11 +608,22 @@ def change_routes(candidates: Iterable[dict[str, Any]], measurements: Iterable[d
     for c in candidates:
         cid, written = c.get("candidate_id") or "", [q for q in str(c.get("routes_written") or "").split(",") if q]
         wf = c.get("workflow_run_id") or ""
+        touched: dict[str, float] = {}
+        for s in subjects.get(cid, ()):
+            for r in of_subject.get(s, []):
+                if (r.get("workflow_run_id") or "") == wf:
+                    touched[r["routes_id"]] = max(touched.get(r["routes_id"], float("-inf")), _seconds(r.get("at")))
+        for key in mine.get(cid, ()):
+            run, mid = key.split("|", 1)
+            if run != wf:
+                continue
+            for sc in read.get(mid, []):
+                if run_of_measurement.get(mid) == wf:
+                    touched[sc["routes_id"]] = max(touched.get(sc["routes_id"], float("-inf")), _seconds(sc.get("at")))
         for q in written:
-            held = [r for s in subjects.get(cid, ()) for r in of_subject.get(s, [])
-                    if q in has.get(r["routes_id"], ()) and (r.get("workflow_run_id") or "") == wf]
+            held = [rid for rid in touched if q in has.get(rid, ())]
             if held:
-                out[(cid, q)] = min(held, key=lambda r: (-_seconds(r.get("at")), r["routes_id"]))["routes_id"]
+                out[(cid, q)] = min(held, key=lambda rid: (-touched[rid], rid))
     return out
 
 
