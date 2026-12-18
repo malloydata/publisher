@@ -6100,12 +6100,11 @@ components:
     Sync:
       type: object
       description: "A dlt source with its settings and its write-only secrets, held by an environment. A sync is named by
-        the lake schema it lands in; it does not run on its own. A new sync needs `source` and `package`; an entry for a stored
-        sync may omit either, and the stored value is kept."
+        the lake schema it lands in; it does not run on its own. A new sync needs `source` and `package` (a write
+        without either is a 400), so only `name` is required here: an entry for a stored sync may omit anything else, and the
+        stored value is kept. `null` clears `settings`, `secrets` or one secret."
       required:
         - name
-        - source
-        - package
       additionalProperties: false
       properties:
         name:
@@ -6130,16 +6129,16 @@ components:
           description: "The package that owns the sync; nothing reads it yet. Required on a new
             sync; an entry that leaves it out keeps the stored one. Not a secret, and returned on a read."
         settings:
-          type: object
+          type: ["object", "null"]
           additionalProperties: true
           description: The source's non-secret settings, returned as written. A credential, or a URL that carries a query
-            string, userinfo or fragment, or a string a redaction pass would mask or a string, of any length, under a key that contains a secret's name (`stripe_api_key`; a few harmless compounds such as `token_type` excepted), belongs in `secrets`; a write whose `settings` holds one answers 400 `INVALID_REQUEST` naming the key
+            string, userinfo or fragment, or a string a redaction pass would mask or a string, of any length, under a key that contains a secret's name or anywhere below one (`stripe_api_key`; a few harmless compounds such as `token_type` excepted), belongs in `secrets`; a write whose `settings` holds one answers 400 `INVALID_REQUEST` naming the key
             in `details.field`.
         secrets:
-          type: object
+          type: ["object", "null"]
           writeOnly: true
           additionalProperties:
-            type: string
+            type: ["string", "null"]
           description: "The source's credentials, by the key the source reads (any name). Never returned and never logged. A
             key the entry leaves out keeps its stored value, a key sent replaces it, and a key sent as `null` or an
             empty string is removed; `secrets` sent `null` removes them all. An entry that changes `source` starts with no stored secrets, so it sends the ones it needs again. A write is refused with a 400 when a value is shorter than 8 characters (use the source's API token or a longer secret), holds a NUL byte or is over 128 KiB less 64 bytes, or when the values, merged with the stored ones, total over 1 MiB."
@@ -6745,8 +6744,9 @@ components:
         replica reports it), then drops it through the admin API's catalog
         route (`DELETE /catalogs/{catalog}/schemas/{schema}/tables/{table}`),
         which checks nothing. From 0.26.0 that admin route refuses a table in
-        a destination's build schema (`409 SCHEMA_IS_DESTINATION`) while an
-        environment on that server holds the destination, so a 0.26.0 host
+        a destination's build schema, or in a schema one of an environment's
+        syncs lands in (`409 SCHEMA_IS_DESTINATION`), while an environment on
+        that server holds the destination or the sync, so a 0.26.0 host
         uses `drop-storage-materialized-table`.
       required: [target, address, snapshot]
       properties:
