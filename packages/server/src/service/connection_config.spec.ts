@@ -1020,6 +1020,28 @@ describe("SSH proxy validation", () => {
       },
    );
 
+   it("warns at each load, once per connection, that its sessionLimit is ignored, and sizes nothing from it (j)", () => {
+      const warn = spyOn(logger, "warn");
+      try {
+         for (let i = 0; i < 2; i++) {
+            assembleEnvironmentConnections([
+               { ...directPg({}), name: "pg-retired-limit", sessionLimit: 2 },
+            ]);
+         }
+         const calls = warn.mock.calls.filter(([message]) =>
+            String(message).includes(
+               "Connection 'pg-retired-limit' sets sessionLimit, which is ignored",
+            ),
+         );
+         // Two loads, one warning each.
+         expect(calls).toHaveLength(2);
+         expect(String(calls[0][0])).toContain("sessions.queryPoolSize");
+         expect(String(calls[0][0])).toContain("sessions.buildPoolSize");
+      } finally {
+         warn.mockRestore();
+      }
+   });
+
    it.each([-1, 1.5, 2147483648])(
       "rejects buildStatementTimeoutMs %p, past what Postgres accepts too",
       (value) => {
@@ -1029,6 +1051,58 @@ describe("SSH proxy validation", () => {
             ]),
          ).toThrow(
             `Connection 'pg-direct' has buildStatementTimeoutMs ${JSON.stringify(value)}: expected a whole number of milliseconds from 0 (none) to 2147483647.`,
+         );
+      },
+   );
+
+   it.each(["queryPoolSize", "buildPoolSize"] as const)(
+      "refuses a %s below 1, or not a whole number",
+      (field) => {
+         for (const value of [0, -1, 1.5]) {
+            expect(() =>
+               assembleEnvironmentConnections([
+                  { ...directPg({}), [field]: value },
+               ]),
+            ).toThrow(
+               `Connection 'pg-direct' has ${field} ${JSON.stringify(value)}: expected a whole number of sessions, at least 1.`,
+            );
+         }
+         expect(() =>
+            assembleEnvironmentConnections([{ ...directPg({}), [field]: 1 }]),
+         ).not.toThrow();
+      },
+   );
+
+   it("accepts a retired sessionLimit, ignores it and warns once per load, naming the connection and the pool fields", () => {
+      const warn = spyOn(logger, "warn");
+      try {
+         assembleEnvironmentConnections([
+            { ...directPg({}), name: "pg-limited", sessionLimit: 3 },
+         ]);
+         const calls = warn.mock.calls.filter(([message]) =>
+            String(message).includes("sets sessionLimit"),
+         );
+         expect(calls).toHaveLength(1);
+         expect(String(calls[0][0])).toContain("Connection 'pg-limited'");
+         expect(String(calls[0][0])).toContain("queryPoolSize");
+         expect(String(calls[0][0])).toContain("buildPoolSize");
+      } finally {
+         warn.mockRestore();
+      }
+   });
+
+   it.each([0, -1, 1.5, "2"])(
+      "still refuses a retired sessionLimit of %p, as the schema does",
+      (value) => {
+         expect(() =>
+            assembleEnvironmentConnections([
+               {
+                  ...directPg({}),
+                  sessionLimit: value as unknown as number,
+               },
+            ]),
+         ).toThrow(
+            `Connection 'pg-direct' has sessionLimit ${JSON.stringify(value)}: expected a whole number of sessions, at least 1.`,
          );
       },
    );

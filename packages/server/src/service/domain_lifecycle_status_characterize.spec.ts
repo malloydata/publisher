@@ -95,11 +95,16 @@ function normalize(value: unknown, root: string): unknown {
 async function snapshot(): Promise<unknown> {
    const status = (await server.store.getStatus({
       includeLoading: true,
-   })) as { environments: Array<{ name?: string }>; databases?: unknown };
-   // The session broker is process-wide: its databases are whatever earlier
-   // specs in the same bun process left brokered, never this DuckDB-only
-   // server's.
+   })) as {
+      environments: Array<{ name?: string }>;
+      databases?: unknown;
+      connections?: unknown;
+   };
+   // The session broker is process-wide: its databases and connections are
+   // whatever earlier specs in the same bun process left brokered, never
+   // this DuckDB-only server's.
    delete status.databases;
+   delete status.connections;
    status.environments.sort((a, b) =>
       (a.name ?? "").localeCompare(b.name ?? ""),
    );

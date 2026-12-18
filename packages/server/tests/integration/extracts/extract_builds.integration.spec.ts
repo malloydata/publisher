@@ -251,12 +251,13 @@ describe.skipIf(!url)("extract builds", () => {
    let restoreSettings: (() => void) | undefined;
 
    beforeAll(async () => {
-      // The races below hold two builds of one database open at once, each
-      // with its attach's session reserved from the build lane. At the
-      // default cap of 5 that lane's ceiling is 1 and the second would wait
-      // out sessions.waitMs; at 10 it is 3.
+      // The races below hold two builds of one connection open at once, and
+      // each federated build reserves two slots of its source connection's
+      // build pool (its attach and its own statement). At the default pool
+      // of 2 the second would wait for the first, which waits at the read
+      // barrier for the second; at 4 both reach it.
       restoreSettings = installSettings({
-         env: { PUBLISHER_SESSIONS_PER_DATABASE: "10" },
+         env: { PUBLISHER_SESSIONS_BUILD_POOL_SIZE: "4" },
       }).restore;
       const parsed = new URL(url!);
       pg = {
