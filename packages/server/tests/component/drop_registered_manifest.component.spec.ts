@@ -329,12 +329,18 @@ describe("a drop against the manifests registered on this server", () => {
       const realWrite = repo.setVersionManifestPath.bind(repo);
       const write = spyOn(repo, "setVersionManifestPath").mockImplementation(
          async (envId, pkg, versionId, manifestPath) => {
-            await realWrite(envId, pkg, versionId, manifestPath);
+            const written = await realWrite(
+               envId,
+               pkg,
+               versionId,
+               manifestPath,
+            );
             if (versionId === "1.0.0" && manifestPath === next) {
                reachedWrite();
                await writeReleased;
                throw new Error("the bind failed");
             }
+            return written;
          },
       );
       try {
