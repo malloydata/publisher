@@ -104,6 +104,9 @@ describe("publisher/module-state", () => {
                "let pending = new Set();",
                'const lock = new KeyedLock("tableName");',
                "class Holder { static readonly open = new Set<string>(); }",
+               "const fromEmpty = new Map<string, number>([]);",
+               "class Hidden { static #byName = new Map(); }",
+               "class Hidden2 { static readonly #held = new WeakMap([]); }",
             ].join("\n"),
          ),
       ).toEqual([
@@ -112,6 +115,9 @@ describe("publisher/module-state", () => {
          "service/x.ts -> pending",
          "service/x.ts -> lock",
          "service/x.ts -> Holder.open",
+         "service/x.ts -> fromEmpty",
+         "service/x.ts -> Hidden.#byName",
+         "service/x.ts -> Hidden2.#held",
       ]);
    });
 
@@ -124,6 +130,7 @@ describe("publisher/module-state", () => {
                "const BY = new Map([[1, 2]]);",
                "function f() { const local = new Map(); return local; }",
                "class Holder { private readonly byName = new Map(); }",
+               "class Holder2 { #byName = new Map([]); }",
             ].join("\n"),
          ),
       ).toEqual([]);

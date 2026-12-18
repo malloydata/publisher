@@ -8492,7 +8492,8 @@ components:
             `materialization.schedule` cron holds in either scope: under
             `package` it fires once, for the newest active version, since the
             versions share their tables. Emitted whenever the package is
-            loaded; defaults to `package` when the manifest omits it.
+            loaded; defaults to `package` when the manifest declares neither
+            `materialization.scope` nor a root-level `scope`.
         explores:
           type: array
           deprecated: true
@@ -14442,7 +14443,8 @@ components:
                 directory under its name).
               * PACKAGE_SCOPE_CONFLICT (409): a publish, an unarchive, or a
                 move of `latest` to a version whose materialization scope
-                (`materialization.scope`, `package` when absent) differs from
+                (`materialization.scope`, else the deprecated root-level
+                `scope`, else `package`) differs from
                 that of the package's `latest` version (with no `latest` yet,
                 from that of any unarchived version). `packageScope` and `requestedScope` name
                 the two. To change a package's scope, delete the package and
