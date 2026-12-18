@@ -82,9 +82,10 @@ export interface VersionHost<P> {
     * serves live, never this server's own run store. Throws when it does not
     * load. `refreshSchemas`: a publish refetches the schemas it reads.
     * `accepted`: the load of a version already published, with no copy of
-    * it loaded (a placement, a restart, a manifest bind's load), which
+    * it loaded (a placement, a restart, a manifest bind's load), or of a new
+    * one a non-strict placement names (PublishOptions.accepted), which
     * refuses a model file that does not compile rather than failing
-    * (docs/inputs.md, §5); a publish's load is strict, and fails.
+    * (docs/inputs.md, §5); a strict publish's load fails.
     */
    loadVersion(
       packageName: string,
@@ -479,6 +480,13 @@ export interface PublishOptions<P> {
     * the version's load refetches the schemas it reads.
     */
    refreshSchemas?: boolean;
+   /**
+    * The request places a version its host already accepted (`strict=false`,
+    * or a placement with no `strict`): a new version's load refuses a model
+    * file that does not compile rather than failing (docs/inputs.md, §5). A
+    * version already published loads accepted whatever this says.
+    */
+   accepted?: boolean;
 }
 
 export interface PublishResult<P> {
@@ -1225,7 +1233,9 @@ export class VersionService<P = unknown> {
                         contentHash: staged.contentHash,
                         gitRef: gitRef ?? null,
                      },
-                     options.refreshSchemas || options.contractLocation
+                     options.refreshSchemas ||
+                        options.contractLocation ||
+                        options.accepted
                         ? {
                              ...(options.refreshSchemas
                                 ? { refreshSchemas: true }
@@ -1235,6 +1245,7 @@ export class VersionService<P = unknown> {
                                      contractLocation: options.contractLocation,
                                   }
                                 : {}),
+                             ...(options.accepted ? { accepted: true } : {}),
                           }
                         : undefined,
                   ),
