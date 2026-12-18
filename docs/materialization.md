@@ -1409,7 +1409,8 @@ answer, so past its bound its readers are refused.
   line, the model file's `##`, or `publisher.json`) fails to load with
   "`freshness.fallback="fail"` is no longer supported: remove it, or use "live" or "refuse"". Any
   other value outside `live` and `refuse` fails the same way (see "One grammar, checked at load"
-  below). A `freshnessFallback` on a build manifest entry, `fail` included, is ignored.
+  below). A build manifest entry has no fallback: a `freshnessFallback` a host still sends is
+  ignored, as any key an entry does not have is.
 - A table whose DuckLake catalog the worker cannot reach (a catalog missing from the worker's
   DuckDB instance) answers live unless its fallback is `refuse` (then the error is returned and
   nothing is read from the warehouse), and the path report names it `READ_FAILED`. The worker logs it at error level with code `ducklake_catalog_unavailable` and
@@ -1500,8 +1501,8 @@ declaration's fallback fails on its route (`persist-invalid`, `materialize-inval
 rewritten into an extract; `materialization.freshness` in `publisher.json` fails the package's load,
 and a publish answers 400, as for the same mistake on an annotation (every other unusable
 `publisher.json` key answers 424). An invalid value is never dropped or read as another one. A
-build manifest entry's `freshnessWindowSeconds` or `freshnessFallback` is not a declaration: it is
-ignored, whatever its value.
+build manifest entry carries no window or fallback: a `freshnessWindowSeconds` or
+`freshnessFallback` a host still sends is not a declaration, and is ignored, whatever its value.
 
 ## The persistence policy (the publish gate)
 

@@ -85,36 +85,6 @@ export const DEPRECATIONS = [
          "a value the server writes: it cannot see whether a client reads it",
       docs: "docs/materialization.md",
    },
-   {
-      id: "entry-freshness-fields",
-      kind: "deprecation",
-      surface: "api-field",
-      oldForm:
-         "`ManifestEntry.freshnessWindowSeconds` and `freshnessFallback`, ignored",
-      replacement: "the declaration's own freshness",
-      stage: "ignored",
-      deprecatedIn: "0.25.1",
-      removeIn: "0.28.0",
-      waitsOn: {
-         party: SERVICE,
-         note: "the service stops writing them once no cell rolls back below 0.25.1, and its stored manifests no longer carry them",
-         slips: [
-            {
-               ...SLIP_TO_0_28,
-               reason:
-                  "the service keeps writing them so a cell can roll back below 0.25.1, and stored manifests carry them",
-            },
-         ],
-      },
-      uses: [
-         {
-            feature: "entry_freshness_fields",
-            countedAt:
-               "each bound database entry that carries either, per bind, a host's manifest bind and a rebind included (service/materialization/binding_lifecycle.ts)",
-         },
-      ],
-      docs: "docs/freshness.md",
-   },
 
    // ── Gated, kept until 1.0.0 unless pulled forward ─────────────────────────
    {

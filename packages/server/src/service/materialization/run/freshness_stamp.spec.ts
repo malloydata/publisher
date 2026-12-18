@@ -173,8 +173,10 @@ describe("stampDataAsOf, on a standalone run", () => {
          {
             A: entry("A", {
                dataAsOf: earlier,
-               freshnessWindowSeconds: 60,
-               freshnessFallback: "live",
+               ...({
+                  freshnessWindowSeconds: 60,
+                  freshnessFallback: "live",
+               } as object),
             }),
          },
          index,
@@ -201,7 +203,7 @@ describe("stampDataAsOf, on a standalone run", () => {
          {
             A: entry("A", {
                dataAsOf: earlier,
-               freshnessWindowSeconds: 86_400,
+               ...({ freshnessWindowSeconds: 86_400 } as object),
             }),
             B: entry("B"),
             C: entry("C"),
@@ -260,8 +262,10 @@ describe("stampDataAsOf, on a standalone run", () => {
          {
             A: entry("A", {
                dataAsOf: "2026-11-16T10:00:00.000Z",
-               freshnessWindowSeconds: 60,
-               freshnessFallback: "live",
+               ...({
+                  freshnessWindowSeconds: 60,
+                  freshnessFallback: "live",
+               } as object),
             }),
          },
          index,

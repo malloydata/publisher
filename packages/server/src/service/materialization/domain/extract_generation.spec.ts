@@ -410,9 +410,11 @@ describe("an echoed entry stamped with freshness", () => {
       const stamped = readEchoedGeneration(
          {
             ...entryOf(4),
-            freshnessWindowSeconds: 3600,
-            freshnessFallback: "refuse",
-            ...({ freshnessMaxSeconds: 7200 } as object),
+            ...({
+               freshnessWindowSeconds: 3600,
+               freshnessFallback: "refuse",
+               freshnessMaxSeconds: 7200,
+            } as object),
          },
          expected,
       );
