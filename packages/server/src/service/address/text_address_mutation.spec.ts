@@ -6,8 +6,8 @@
  *
  * - each text mutation that moves what a build computes (today's address,
  *   its SQL, under this Malloy) moves the text address: the declaration, an
- *   ancestor, an imported file, a `given:` default, an `import` rename and a
- *   `%{}` embed;
+ *   ancestor, an imported file, a `given:` default, an `import` rename, a
+ *   `%{}` embed and a content key of the annotation (`inline=`);
  * - a respelling the build does not see moves neither: a comment, a note
  *   that defines no content, and `#@ persist` against `#(materialize)`;
  * - each Connection field, by the OpenAPI schema, moves the stored identity
@@ -113,6 +113,14 @@ const MUTATIONS: Record<
       },
       {
          "m.malloy": `${BASE}\n#(materialize)\nsource: stored is duckdb.sql("""SELECT * FROM %{ base -> { group_by: amount } }""")`,
+      },
+   ],
+   "inline=": [
+      {
+         "m.malloy": `source: dim is duckdb.sql("SELECT 'A' AS category, 5 AS more")\n#(materialize)\nsource: stored is ${ROWS} extend { join_one: dim on category = dim.category }`,
+      },
+      {
+         "m.malloy": `source: dim is duckdb.sql("SELECT 'A' AS category, 5 AS more")\n#(materialize) inline=["dim"]\nsource: stored is ${ROWS} extend { join_one: dim on category = dim.category }`,
       },
    ],
 };

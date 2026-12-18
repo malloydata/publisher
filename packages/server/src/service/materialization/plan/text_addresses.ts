@@ -13,6 +13,10 @@
  */
 
 import {
+   materializeContent,
+   type MaterializeContent,
+} from "../../address/annotation_key_classes";
+import {
    sourceColumnReads,
    type SourceColumnRead,
 } from "../../address/source_column_reads";
@@ -60,6 +64,8 @@ interface Declared {
    /** The definition its text is, by its name in its file. */
    text: string;
    rollup?: { grain: string[]; measures: string[] };
+   /** A `#(materialize)` source's annotation content keys, canonical. */
+   materialize?: MaterializeContent;
 }
 
 function declaredOf(
@@ -72,11 +78,20 @@ function declaredOf(
 ): Declared | undefined {
    switch (table.kind) {
       case "materialize":
-      case "pair":
+      case "pair": {
+         const { inline, pairBlocks } = table.materialize;
+         const content = materializeContent({
+            inline,
+            lanes: pairBlocks?.blocks.map((b) =>
+               [b.join, ...(b.hops ?? []).map((h) => h.join)].join("."),
+            ),
+         });
          return {
             reads: table.materialize.sourceName,
             text: table.materialize.sourceName,
+            ...(content ? { materialize: content } : {}),
          };
+      }
       case "rollup":
          return {
             reads: table.rollup.baseSourceName,
@@ -316,6 +331,9 @@ export function textAddressesOf(
             ...text,
             ...(declared.rollup
                ? { kind: "rollup" as const, rollup: declared.rollup }
+               : {}),
+            ...(declared.materialize
+               ? { materialize: declared.materialize }
                : {}),
          },
          tableFold: plan.tableFolds?.[sourceID],

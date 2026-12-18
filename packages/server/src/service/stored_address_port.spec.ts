@@ -157,6 +157,59 @@ source: orders is ${ROWS} extend {
    });
 });
 
+describe("a #(materialize) annotation's content keys", () => {
+   const DIM = `duckdb.sql("SELECT 'A' AS category, 5 AS amount")`;
+   const ITEMS = `duckdb.sql("SELECT 1 AS order_id, 'x' AS sku UNION ALL SELECT 1, 'y'")`;
+   const TAGS = `duckdb.sql("SELECT 1 AS order_id, 't' AS tag")`;
+   const model = (note: string) => `
+source: dim is ${DIM} extend { primary_key: category }
+source: items is ${ITEMS} extend { primary_key: sku }
+source: tags is ${TAGS} extend { primary_key: tag }
+${note}
+source: stored is ${ROWS} extend {
+  primary_key: id
+  join_one: dim on category = dim.category
+  join_many: items on id = items.order_id
+  join_many: tags on id = tags.order_id
+}
+`;
+   const stored = async (note: string) =>
+      (await textAddresses(await packageOf({ "m.malloy": model(note) })))
+         .stored;
+
+   it("moves when inline= stores a join_one's columns", async () => {
+      expect(await stored('#(materialize) inline=["dim"]')).not.toBe(
+         await stored("#(materialize)"),
+      );
+   });
+
+   it("moves when inline= makes it a pair table", async () => {
+      expect(await stored('#(materialize) inline=["items"]')).not.toBe(
+         await stored("#(materialize)"),
+      );
+   });
+
+   it("hashes inline= parsed: respelled or reordered, it moves nothing", async () => {
+      const spelled = await stored('#(materialize) inline=["dim", "items"]');
+      expect(await stored("#(materialize)  inline = [ items, dim, dim ]")).toBe(
+         spelled,
+      );
+   });
+
+   it("moves when the order of a pair table's paths, which sets its blocks, changes", async () => {
+      expect(await stored('#(materialize) inline=["tags", "items"]')).not.toBe(
+         await stored('#(materialize) inline=["items", "tags"]'),
+      );
+   });
+
+   it("moves nothing for a key that defines no content", async () => {
+      const plain = await stored('#(materialize) inline=["dim"]');
+      expect(
+         await stored('#(materialize) inline=["dim"] freshness.window="1h"'),
+      ).toBe(plain);
+   });
+});
+
 describe("a published version's package files", () => {
    const model = (read: string) => `
 #(materialize)
