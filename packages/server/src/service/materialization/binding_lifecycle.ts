@@ -49,7 +49,7 @@ import {
    withDeclaredFreshness,
    storeFailureFallbackOf,
 } from "./domain/freshness";
-import { entryGeneration } from "./domain/extract_generation";
+import { entryGeneration } from "./domain/generation";
 import { recordScopeFacts } from "./serve/scope_facts";
 import type { Connection, MalloyConfig } from "@malloydata/malloy";
 import { components } from "../../api";

@@ -15,12 +15,12 @@ import {
    autoGeneration,
    autoMode,
    chainedDataAsOf,
-   entryGeneration,
    extractFindingOf,
    extractManifestEntry,
    tableGeneration,
    type PlannedExtract,
 } from "./extract_generation";
+import { entryGeneration } from "./generation";
 import {
    checkExtractInstructions,
    readEchoedGeneration,
