@@ -13,7 +13,6 @@ import {
 import {
    asFetchFailure,
    folderKeyPrefix,
-   loggedLocation,
    nothingAt,
    pathInFolder,
    settledOrThrow,
@@ -80,7 +79,7 @@ export class S3PackageSource implements PackageSource {
             signal,
          );
          logger.info(
-            `Downloaded S3 zip file ${loggedLocation(s3Path)} to ${absoluteDirPath}`,
+            `Downloaded S3 zip file ${redactLocation(s3Path)} to ${absoluteDirPath}`,
          );
          return;
       }
@@ -157,7 +156,7 @@ export class S3PackageSource implements PackageSource {
          await writeBody(item.Body, entry.absolutePath).catch(failedIn);
       });
       logger.info(
-         `Downloaded S3 directory ${loggedLocation(s3Path)} to ${absoluteDirPath}`,
+         `Downloaded S3 directory ${redactLocation(s3Path)} to ${absoluteDirPath}`,
       );
    }
 }

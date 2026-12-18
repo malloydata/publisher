@@ -4,6 +4,7 @@
 import { components } from "../api";
 import { normalizeModelPath } from "../constants";
 import { InstalledFromLocationError } from "../errors";
+import { redactLocation } from "../redaction";
 
 type ApiPackage = components["schemas"]["Package"];
 
@@ -211,6 +212,6 @@ export function admitPatch(
    const changed = settingsAReloadWouldLose(body, target);
    if (changed.length === 0) return body;
    throw new InstalledFromLocationError(
-      `Package ${packageName} was installed from ${location}, and a reload fetches it again from there, which would discard this request's change to ${changed.join(", ")}. Make the change in the package's source and reload it, or publish it as a version.`,
+      `Package ${packageName} was installed from ${redactLocation(location)}, and a reload fetches it again from there, which would discard this request's change to ${changed.join(", ")}. Make the change in the package's source and reload it, or publish it as a version.`,
    );
 }

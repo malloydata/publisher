@@ -16,7 +16,7 @@ import {
    isCredentialRejection,
    objectStoreRefusalUrl,
 } from "./driver_errors";
-import { redactSecrets, redactSecretsDeep } from "./redaction";
+import { redactLocation, redactSecrets, redactSecretsDeep } from "./redaction";
 import { RetrievalSettingsError } from "./settings/errors";
 
 export { isConnectionFailure, isCredentialRejection };
@@ -3430,7 +3430,7 @@ export class ManifestBindFailedError extends Error {
            ? cause.message
            : String(cause);
       super(
-         `The build manifest ${manifestLocation} could not be bound ` +
+         `The build manifest ${redactLocation(manifestLocation)} could not be bound ` +
             `(${detail}), so it was not applied: the package serves what ` +
             `it served before.`,
          { cause },

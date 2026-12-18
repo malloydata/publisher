@@ -986,7 +986,7 @@ export class VersionService<P = unknown> {
             {
                ...options,
                sourceLocation: redactLocation(options.sourceLocation, {
-                  keepGitHubRef: true,
+                  recorded: true,
                }),
             },
          );

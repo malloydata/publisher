@@ -97,6 +97,26 @@ function masked(value: unknown, walk: Walk, depth: number): unknown {
    }
 }
 
+/** The fields that hold a package, manifest or contract location. */
+const LOCATION_FIELDS: ReadonlySet<string> = new Set([
+   "location",
+   "manifestLocation",
+   "sourceLocation",
+   "contractLocation",
+]);
+
+/** A field's value masked, a location field's as {@link redactLocation} shows it. */
+function maskedField(
+   key: string,
+   value: unknown,
+   walk: Walk,
+   depth: number,
+): unknown {
+   return LOCATION_FIELDS.has(key) && typeof value === "string"
+      ? maskedString(redactLocation(value))
+      : masked(value, walk, depth);
+}
+
 /**
  * An array's items or an object's own enumerable fields, masked: the original
  * when none changes and no cycle reached it, else a copy (a plain object for
@@ -124,7 +144,7 @@ function maskedFields(value: object, walk: Walk, depth: number): unknown {
             if (k !== keys[i] && !maskedKeys) maskedKeys = keys.slice(0, i);
             maskedKeys?.push(k);
             const v = record[keys[i]];
-            const m = masked(v, walk, depth + 1);
+            const m = maskedField(keys[i], v, walk, depth + 1);
             if (m !== v && !out) {
                out = keys.slice(0, i).map((key) => record[key]);
             }
@@ -226,7 +246,12 @@ const maskSignedUrlSecrets = winston.format((info) => {
       // A metadata key can quote a signed URL too.
       const outKey = maskedString(key);
       try {
-         out[outKey] = masked((info as Record<string, unknown>)[key], walk, 0);
+         out[outKey] = maskedField(
+            key,
+            (info as Record<string, unknown>)[key],
+            walk,
+            0,
+         );
       } catch {
          out[outKey] = UNREADABLE;
       }
@@ -434,11 +459,10 @@ export function redactSensitive(
    }
    const result: Record<string, unknown> = {};
    for (const [key, val] of Object.entries(value as Record<string, unknown>)) {
-      // A package's `location` or `manifestLocation` can carry userinfo or a signed URL's query.
+      // A location can carry userinfo or a signed URL's query.
       result[key] = isSecretFieldName(key)
          ? REDACTED
-         : (key === "location" || key === "manifestLocation") &&
-             typeof val === "string"
+         : LOCATION_FIELDS.has(key) && typeof val === "string"
            ? redactLocation(val)
            : redactSensitive(val, seen);
    }
