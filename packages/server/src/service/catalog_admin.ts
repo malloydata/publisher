@@ -528,6 +528,9 @@ const pgLiteral = (value: string) => sqlString(value, "postgres");
 /** Postgres's own identifier quoting, for SQL sent through `postgres_query`. */
 const pgIdent = (name: string) => quoteIdentifier(name, "postgres");
 
+/** The refusal a failed create's removal raises on a catalog that holds tables. */
+const HOLDS_TABLES = "the catalog holds tables";
+
 export class CatalogAdmin {
    /** This process's pool for heavy writes; specs hold a slot through it. */
    readonly slots: LoadSlots;
@@ -717,8 +720,10 @@ export class CatalogAdmin {
             `admin_create_${name}`,
          );
          let attached = false;
-         // The catalog this create's own ATTACH made, so a failure after it
-         // removes it: a half-made catalog would refuse a retry as existing.
+         // An ATTACH of this create's succeeded on a catalog the check did not
+         // find, so a failure after it removes the catalog, when it can show
+         // the catalog is its own (removeFailedCreate): a half-made catalog
+         // would refuse a retry as existing.
          let made = false;
          let failed = false;
          try {
@@ -745,6 +750,8 @@ export class CatalogAdmin {
             // Whatever made a catalog in the window the lock cannot close (a
             // creator outside this API, between the check and the attach) is
             // refused before anything is written into it, when it says so.
+            // One that does not, or a read here that fails, is not known to
+            // be another's: the cleanup below checks again before it removes.
             const recorded = await this.withCatalogDatabase((pg) =>
                this.metadata(pg, name),
             );
@@ -787,7 +794,12 @@ export class CatalogAdmin {
             // After the session that attached it is gone, still under the
             // create lock, so no other create meets it half-made.
             if (failed && made) {
-               await this.removeFailedCreate(name, owner, provisioned, drop);
+               await this.removeFailedCreate(name, {
+                  owner,
+                  provisioned,
+                  encrypted,
+                  execute: drop,
+               });
             }
          }
       });
@@ -796,51 +808,100 @@ export class CatalogAdmin {
    }
 
    /**
-    * Remove the catalog a failed create made: DuckLake's metadata tables in
-    * the catalog database, and their schema unless it was there before (an
-    * orchestrator's, provisioned for the catalog). It holds no table of its
-    * own yet, so no data file names it. As the schema's owner, as the attach
-    * acted. A removal that fails is logged; the create's own error is what
-    * surfaces.
+    * Remove the catalog a failed create made, failing closed: only one that
+    * records the encryption this create asked for and has never held a table
+    * (no row in `ducklake_table`, checked under a lock in the same
+    * transaction as the drop), so no data file names it. Anything else, or a
+    * check that cannot be read, is left, logged, and the create's own error
+    * surfaces. The lock serializes creates through this API, but not an
+    * outside creator (another tool, or a read-write DuckLake attach of this
+    * server's that makes a missing catalog) that made the catalog between the
+    * check and the ATTACH: such a catalog, if it matches and holds no table,
+    * is removed too, losing only its settings and schemas. It drops DuckLake's
+    * metadata tables, and their schema unless it was there before (an
+    * orchestrator's, provisioned for the catalog), as the schema's owner, as
+    * the attach acted.
     */
    private async removeFailedCreate(
       name: string,
-      owner: string | undefined,
-      provisioned: boolean,
-      execute: (
-         text: string,
-         values?: unknown[],
-      ) => Promise<Record<string, unknown>[]>,
+      {
+         owner,
+         provisioned,
+         encrypted,
+         execute,
+      }: {
+         owner: string | undefined;
+         provisioned: boolean;
+         encrypted: boolean;
+         execute: (
+            text: string,
+            values?: unknown[],
+         ) => Promise<Record<string, unknown>[]>;
+      },
    ): Promise<void> {
       const schema = pgIdent(name);
+      const leave = (reason: string, error?: unknown) =>
+         logger.warn(
+            "Left the catalog a failed create met: it could not be shown to be the create's own",
+            {
+               catalog: name,
+               reason,
+               ...(error !== undefined
+                  ? { error: redactSecrets(errMessage(error), "operator") }
+                  : {}),
+            },
+         );
+      let recorded: Record<string, string>;
       try {
-         const tables = await execute(
+         recorded = await this.metadata((sql) => execute(sql), name);
+      } catch (error) {
+         leave("its recorded settings could not be read", error);
+         return;
+      }
+      if ((recorded.encrypted === "true") !== encrypted) {
+         leave("it records other encryption than the create asked for");
+         return;
+      }
+      let tables: Record<string, unknown>[];
+      try {
+         tables = await execute(
             "SELECT tablename FROM pg_tables WHERE schemaname = $1 AND tablename LIKE 'ducklake\\_%'",
             [name],
          );
-         const statements = provisioned
-            ? tables.map(
-                 (t) =>
-                    `DROP TABLE IF EXISTS ${schema}.${pgIdent(String(t.tablename))}`,
-              )
-            : [`DROP SCHEMA IF EXISTS ${schema} CASCADE`];
+      } catch (error) {
+         leave("its tables could not be listed", error);
+         return;
+      }
+      const statements = provisioned
+         ? tables.map(
+              (t) =>
+                 `DROP TABLE IF EXISTS ${schema}.${pgIdent(String(t.tablename))}`,
+           )
+         : [`DROP SCHEMA IF EXISTS ${schema} CASCADE`];
+      try {
          await execute(
             [
                "BEGIN",
                ...(owner ? [`SET LOCAL ROLE ${pgIdent(owner)}`] : []),
+               `LOCK TABLE ${schema}.ducklake_table IN ACCESS EXCLUSIVE MODE`,
+               `DO $$ BEGIN IF EXISTS (SELECT 1 FROM ${schema}.ducklake_table) THEN RAISE EXCEPTION '${HOLDS_TABLES}'; END IF; END $$`,
                ...statements,
                "COMMIT",
             ].join("; "),
          );
-         logger.info("Removed the catalog a failed create made", {
-            catalog: name,
-         });
       } catch (error) {
-         logger.warn("Could not remove the catalog a failed create made", {
-            catalog: name,
-            error: redactSecrets(errMessage(error), "operator"),
-         });
+         await execute("ROLLBACK").catch(() => undefined);
+         leave(
+            errMessage(error).includes(HOLDS_TABLES)
+               ? "it holds tables"
+               : "the removal failed",
+            error,
+         );
+         return;
       }
+      logger.info("Removed the catalog a failed create made", {
+         catalog: name,
+      });
    }
 
    async updateCatalog(

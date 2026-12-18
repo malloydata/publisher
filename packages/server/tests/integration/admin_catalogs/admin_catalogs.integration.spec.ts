@@ -1273,6 +1273,74 @@ describe.skipIf(!SUPERUSER)(
          });
       }
 
+      const catalogLeft = async (name: string) =>
+         (
+            await superuserQuery(
+               `select 1 from information_schema.tables where table_schema = '${name}' and table_name = 'ducklake_metadata'`,
+            )
+         ).length === 1;
+
+      it("leaves a catalog whose recorded settings it cannot read after a failed create, and surfaces the create's error", async () => {
+         // Ownership cannot be shown, so nothing is removed.
+         const name = "ds_metadata_unread";
+         mkdirSync(join(root, name), { recursive: true });
+         const proto = CatalogAdmin.prototype as unknown as {
+            metadata: (...args: unknown[]) => Promise<unknown>;
+         };
+         const real = proto.metadata;
+         proto.metadata = () =>
+            Promise.reject(new Error("injected: metadata read failed"));
+         let error: unknown;
+         try {
+            await admin
+               .createCatalog({ name, dataPath: join(root, name) })
+               .catch((e) => (error = e));
+         } finally {
+            proto.metadata = real;
+         }
+         expect(String(error)).toContain("injected: metadata read failed");
+         expect(await catalogLeft(name)).toBe(true);
+      });
+
+      it("leaves a catalog that holds a table after a failed create", async () => {
+         // A table appears in the catalog before the create's setup fails, as
+         // it would in a catalog another creator made in the window.
+         const name = "ds_holds_table";
+         mkdirSync(join(root, name), { recursive: true });
+         const proto = IsolatedSessionConnection.prototype as unknown as {
+            runSQL: (sql: string, ...rest: unknown[]) => Promise<unknown>;
+         };
+         const real = proto.runSQL;
+         proto.runSQL = async function (this: unknown, sql: string, ...rest) {
+            if (/^CREATE SCHEMA IF NOT EXISTS/i.test(sql)) {
+               await real.call(
+                  this,
+                  `CREATE TABLE ${name}.main.t AS SELECT 1 AS id`,
+               );
+               throw new Error("injected: schema create failed");
+            }
+            return real.call(this, sql, ...rest);
+         };
+         let error: unknown;
+         try {
+            await admin
+               .createCatalog({
+                  name,
+                  dataPath: join(root, name),
+                  schemas: ["sales"],
+               })
+               .catch((e) => (error = e));
+         } finally {
+            proto.runSQL = real;
+         }
+         expect(String(error)).toContain("injected: schema create failed");
+         expect(await catalogLeft(name)).toBe(true);
+         const tables = await superuserQuery(
+            `select count(*)::int as n from ${name}.ducklake_table`,
+         );
+         expect(Number(tables[0]?.n)).toBe(1);
+      });
+
       describe("schemas", () => {
          const catalog = "ds_schemas";
          const csv = (dir: string, file: string, rowCount: number) => {
