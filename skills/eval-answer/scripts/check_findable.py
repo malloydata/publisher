@@ -4,6 +4,18 @@
   python3 check_findable.py --set <set-dir>   # server and names from its eval.toml
   python3 check_findable.py --set evals/faa-v1 --mcp-url http://localhost:4045/mcp \
       --environment samples --package faa
+  python3 check_findable.py --set <set-dir> --mcp-url https://<host>/mcp \
+      --mcp-header 'Authorization: Bearer <token>'   # a hosted server
+
+HOSTED
+
+Every call carries the --mcp-header headers (default: the
+EVAL_PUBLISHER_TOKEN bearer), or goes to --get-context-url over plain HTTP,
+the two ways retrieval_replay.py reaches a host. With no REST catalog to read
+(no --publisher, or a host that does not serve the models route), existence
+and kind are checked against get_context's own listing, every page. Each miss
+says which step of search lost it, from the trace the reply carries
+(measure_rules.trace_of), or "no trace: stage unknown" when it carries none.
 
 WHY THIS EXISTS, AND WHAT IT CATCHES THAT NOTHING ELSE DOES
 
@@ -79,7 +91,9 @@ from typing import Any
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import config  # noqa: E402
 from mcp_payload import entity_hits, unavailable_state  # noqa: E402
+from publisher_rest import auth_headers  # noqa: E402
 from score_retrieval import delivery, groups  # noqa: E402
+from boxes import measure_rules  # noqa: E402  (score_retrieval puts eval-loop's scripts on the path)
 
 # An entity kind, and the target type that can return it. The inverse of the
 # server's KINDS_BY_TARGET; `score_retrieval.KINDS_BY_TARGET` is the forward map
@@ -100,17 +114,38 @@ def phrase_for(name: str) -> str:
     return name.replace("_", " ").replace(".", " ").strip()
 
 
-def get_context(mcp_url: str, targets: list[dict[str, str]],
-                environment: str, package: str, timeout: int = 60) -> dict[str, Any]:
+class Transport:
+    """How a search reaches the server, set once by `main`: the headers every
+    call carries (an auth header for a hosted server, from --mcp-header or
+    EVAL_PUBLISHER_TOKEN) and, for a host whose retrieval is reachable over
+    plain HTTP, the REST get_context URL (--get-context-url) in place of MCP.
+    The same two ways retrieval_replay.py reaches a host. Module state rather
+    than an argument because `get_context` is the seam the tests and callers
+    substitute, and its signature stays the one they substitute."""
+    headers: dict[str, str] = {}
+    get_context_url: str | None = None
+
+
+TRANSPORT = Transport()
+
+
+def send(mcp_url: str, arguments: dict[str, Any], timeout: int = 60) -> dict[str, Any]:
+    """One get_context call with `arguments`, by TRANSPORT. Every call asks
+    for the server's trace of its ranking (measure_rules.TRACE_HEADERS), so
+    a miss can say which step lost the field; a server that sends none
+    (a hosted one, today) is read as having none."""
+    headers = {**measure_rules.TRACE_HEADERS, **TRANSPORT.headers}
+    if TRANSPORT.get_context_url:
+        req = urllib.request.Request(
+            TRANSPORT.get_context_url, data=json.dumps(arguments).encode(), method="POST",
+            headers={"content-type": "application/json", **headers})
+        return json.loads(urllib.request.urlopen(req, timeout=timeout).read().decode())
     body = {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
-            "params": {"name": "get_context",
-                       "arguments": {"search_targets": targets,
-                                     "scopes": [{"environment": environment,
-                                                 "package": package}]}}}
+            "params": {"name": "get_context", "arguments": arguments}}
     req = urllib.request.Request(
         mcp_url, data=json.dumps(body).encode(),
         headers={"content-type": "application/json",
-                 "accept": "application/json, text/event-stream"})
+                 "accept": "application/json, text/event-stream", **headers})
     raw = urllib.request.urlopen(req, timeout=timeout).read().decode()
     # The endpoint answers as SSE when the client accepts it; take the data line.
     for line in raw.splitlines():
@@ -123,6 +158,18 @@ def get_context(mcp_url: str, targets: list[dict[str, str]],
     content = d["result"]["content"]
     text = content[0].get("text") or content[0].get("resource", {}).get("text")
     return json.loads(text)
+
+
+def get_context(mcp_url: str, targets: list[dict[str, str]],
+                environment: str, package: str, timeout: int = 60) -> dict[str, Any]:
+    return send(mcp_url, {"search_targets": targets,
+                          "scopes": [{"environment": environment, "package": package}]}, timeout)
+
+
+def rest_get(url: str, timeout: int = 30) -> Any:
+    """A GET on the server's REST API, with the hosted token when one is set
+    (publisher_rest.auth_headers). A local Publisher takes none."""
+    return urllib.request.urlopen(urllib.request.Request(url, headers=auth_headers(url)), timeout=timeout)
 
 
 def add_fields(bucket: set[str], fields: list[Any], prefix: str = "") -> None:
@@ -149,9 +196,8 @@ def model_docs(rest_url: str, environment: str, package: str) -> list[dict[str, 
     cannot be read; a model path whose document cannot be read is skipped."""
     try:
         base = rest_url.rstrip("/")
-        req = urllib.request.Request(
-            f"{base}/api/v0/environments/{environment}/packages/{package}/models")
-        models = json.load(urllib.request.urlopen(req, timeout=30))
+        models = json.load(rest_get(
+            f"{base}/api/v0/environments/{environment}/packages/{package}/models"))
     except (urllib.error.URLError, OSError, json.JSONDecodeError):
         return None
     docs = []
@@ -160,10 +206,9 @@ def model_docs(rest_url: str, environment: str, package: str) -> list[dict[str, 
         if not path:
             continue
         try:
-            req = urllib.request.Request(
+            doc = json.load(rest_get(
                 f"{base}/api/v0/environments/{environment}/packages/{package}"
-                f"/models/{urllib.parse.quote(path)}")
-            doc = json.load(urllib.request.urlopen(req, timeout=30))
+                f"/models/{urllib.parse.quote(path)}"))
         except (urllib.error.URLError, OSError, json.JSONDecodeError):
             continue
         if isinstance(doc, dict):
@@ -285,7 +330,7 @@ def join_sources(rest_url: str, environment: str, package: str) -> dict[tuple[st
     url = (f"{rest_url.rstrip('/')}/api/v0/environments/{urllib.parse.quote(environment)}/packages/"
            f"{urllib.parse.quote(package)}/entities")
     try:
-        with urllib.request.urlopen(urllib.request.Request(url), timeout=30) as r:
+        with rest_get(url) as r:
             models = json.loads(r.read())
     except (urllib.error.URLError, OSError, ValueError):
         return None
@@ -380,14 +425,13 @@ def embedding_index(rest_url: str, environment: str, package: str,
     # Its own route; a server from before the route carries it on the
     # package resource instead.
     try:
-        with urllib.request.urlopen(f"{package_url}/embedding-index",
-                                    timeout=timeout) as r:
+        with rest_get(f"{package_url}/embedding-index", timeout) as r:
             index = json.loads(r.read())
     except urllib.error.HTTPError as e:
         if e.code != 404:
             return None
         try:
-            with urllib.request.urlopen(package_url, timeout=timeout) as r:
+            with rest_get(package_url, timeout) as r:
                 index = json.loads(r.read()).get("embeddingIndex")
         except (urllib.error.URLError, OSError, ValueError):
             return None
@@ -493,8 +537,7 @@ def stale_packages(rest_url: str, timeout: int = 30) -> set[tuple[str, str]] | N
     None when the status could not be read at all, which is "not checked".
     """
     try:
-        req = urllib.request.Request(f"{rest_url.rstrip('/')}/api/v0/status")
-        doc = json.load(urllib.request.urlopen(req, timeout=timeout))
+        doc = json.load(rest_get(f"{rest_url.rstrip('/')}/api/v0/status", timeout))
     except (urllib.error.URLError, OSError, json.JSONDecodeError):
         return None
     return {(e.get("environment") or "", e.get("package") or "")
@@ -532,9 +575,16 @@ def current_entities(rest_url: str, environment: str, package: str,
     return declared, None
 
 
+# What a miss in get_context's listing cannot say (listing_entities): the listing is what search can return.
+LISTING_CANNOT_TELL = "it cannot tell one that curation hides from one that is missing"
+
+
 def declared_findings(cases: list[dict[str, Any]],
-                      declared: dict[str, set[str]]) -> list[str]:
-    """Ids the compiled model does not declare, or declares as another kind."""
+                      declared: dict[str, set[str]], listed: bool = False) -> list[str]:
+    """Ids the compiled model does not declare, or declares as another kind. `listed`: `declared` is
+    get_context's listing (listing_entities), not the compiled model, so a miss is said as the listing's: it
+    lists no such field, which may be hidden by curation rather than missing. A listing with no join entries
+    says nothing of joins, so a dotted name it lacks never blames a join."""
     out = []
     for eid, qids in sorted(required_ids(cases).items()):
         parts = eid.split(":", 2)
@@ -546,7 +596,9 @@ def declared_findings(cases: list[dict[str, Any]],
             continue
         kind, src, name = parts
         if src not in declared:
-            out.append(f"{eid}: the compiled model has no source {src!r} "
+            out.append(f"{eid}: get_context lists no source {src!r}; {LISTING_CANNOT_TELL} "
+                       f"(required by {', '.join(qids)})" if listed else
+                       f"{eid}: the compiled model has no source {src!r} "
                        f"(required by {', '.join(qids)})")
             continue
         if f"{kind}:{name}" in declared[src]:
@@ -554,7 +606,7 @@ def declared_findings(cases: list[dict[str, Any]],
         # A DOTTED name is a join path. `compiled_entities` records every
         # field reached through a join under its path, so a miss above means a
         # hop or the leaf is wrong. Name the first hop that does not exist.
-        if "." in name:
+        if "." in name and not (listed and not any(k.startswith("join:") for k in declared[src])):
             *path, leaf = name.split(".")
             reached = ""
             for hop in path:
@@ -575,6 +627,9 @@ def declared_findings(cases: list[dict[str, Any]],
             out.append(f"{eid}: {src}.{name} is declared "
                        f"{'/'.join(other)}, not {kind}. `target_type` is a hard "
                        f"filter, so no {kind} search can return it "
+                       f"(required by {', '.join(qids)})")
+        elif listed:
+            out.append(f"{eid}: get_context lists no field {name!r} on {src}; {LISTING_CANNOT_TELL} "
                        f"(required by {', '.join(qids)})")
         else:
             out.append(f"{eid}: the compiled {src} source declares no field "
@@ -650,15 +705,17 @@ def check_targets(cases: list[dict[str, Any]], mcp_url: str, environment: str,
             got = {h["entity_id"] for h in entity_hits(payload)}
             # Delivered as score_retrieval counts it: the exact id, or the
             # same kind and name on a sibling source.
-            missing = [" | ".join(g) for g in req
-                       if not any(delivery(e, got) != "missing" for e in g)]
+            lost = [g for g in req if not any(delivery(e, got) != "missing" for e in g)]
+            missing = [" | ".join(g) for g in lost]
+            stages = {e: lost_at(payload, e) for g in lost for e in g}
             rows.append({"qid": c.get("qid"), "index": i, **sent,
-                         "groups": len(req), "missing": missing})
+                         "groups": len(req), "missing": missing, "lostAt": stages})
             if missing:
                 findings.append(
                     f"{c.get('qid')} searchTargets[{i}]: a `{sent['target_type']}` "
                     f"search for {sent.get('search_text')!r} does not return "
-                    f"{', '.join(missing)}")
+                    f"{', '.join(missing)}. Where: "
+                    + "; ".join(f"{e}: {st}" for e, st in stages.items()))
     return findings, rows
 
 
@@ -693,6 +750,75 @@ def uncovered(cases: list[dict[str, Any]], found: set[str]) -> dict[str, list[st
                     if short and c.get("qid", "?") not in qids:
                         qids.append(c.get("qid", "?"))
     return out
+
+
+# A listing that pages forever is a server fault, not a catalog: stop here.
+MAX_LISTING_PAGES = 500
+
+
+def listing_entities(mcp_url: str, environment: str, package: str,
+                     call: Any = None) -> dict[str, set[str]] | None:
+    """`{source: {"kind:name", ...}}` from get_context's own listing, or None.
+
+    The catalog a hosted server serves, for when its REST models route cannot
+    be read (no --publisher, or a host that does not serve it): a call with no
+    search targets and the package in `scopes` lists its sources, paged by
+    `next_offset`, and one with `scopes[].source` lists that source's fields,
+    its own and those reached through a join under their dotted path, paged by
+    `next_entity_offset`. It is what the server can return, so it is the
+    authority on what exists for search; it cannot say an entity is hidden by
+    curation rather than missing. None when the listing cannot be read."""
+    call = call or (lambda args: send(mcp_url, args))
+    scope = {"environment": environment, "package": package}
+
+    def pages(args: dict[str, Any], key: str, nxt: str):
+        offset = 0
+        for _ in range(MAX_LISTING_PAGES):
+            payload = call({**args, **({key: offset} if offset else {})})
+            if not isinstance(payload, dict):
+                return
+            yield payload
+            offset = payload.get(nxt)
+            if not isinstance(offset, int) or offset <= 0:
+                return
+    try:
+        cards = [c for page in pages({"scopes": [scope]}, "offset", "next_offset")
+                 for c in page.get("sources") or [] if isinstance(c, dict)]
+        out: dict[str, set[str]] = {}
+        for card in cards:
+            rid = (card.get("source_info") or {}).get("resource_id") or {}
+            src = rid.get("source")
+            if not src:
+                continue
+            bucket = out.setdefault(src, {f"source:{src}"})
+            one = {**scope, "source": src, **({"model_path": rid["model_path"]} if rid.get("model_path") else {})}
+            for page in pages({"scopes": [one]}, "entity_offset", "next_entity_offset"):
+                for c in page.get("sources") or []:
+                    for e in (c.get("entities") if isinstance(c, dict) else None) or []:
+                        parts = str((e or {}).get("entity_id") or "").split(":", 2)
+                        if len(parts) == 3 and parts[1] == src:
+                            bucket.add(f"{parts[0]}:{parts[2]}")
+    except (urllib.error.URLError, RuntimeError, OSError, ValueError):
+        return None
+    return out or None
+
+
+def lost_at(payload: Any, eid: str) -> str:
+    """Which step of the server's search lost `eid`, from the trace the reply
+    carries (measure_rules.trace_of): not a candidate of the search at all, or
+    a candidate that a later step cut, and which. "no trace: stage unknown"
+    when the reply carries none, which a hosted server's does not today."""
+    held = {h["entity_id"] for h in entity_hits(payload or {})}
+    trace = measure_rules.trace_of(payload, held)
+    if trace is None:
+        return "no trace: stage unknown"
+    for t in trace.get("targets") or []:
+        for c in t.get("candidates") or []:
+            if c.get("id") == eid:
+                cut = c.get("cut_by") or ""
+                return (f"lost after search, at rank {c.get('rank')}: "
+                        f"{measure_rules.CUT_WORDS.get(cut, cut or 'served for another target')}")
+    return "lost at search: not a candidate of the search"
 
 
 class Inconclusive(Exception):
@@ -743,6 +869,7 @@ def check(cases: list[dict[str, Any]], mcp_url: str, environment: str,
                      "requiredBy": qids})
         if route == "missing":
             unfound.append((eid, target, phrase))
+            rows[-1]["lostAt"] = lost_at(payload, eid)
     # A member of a `requiredAnyOf` group another member satisfies is a route
     # not taken: no case scores a miss for it, so it is a note on its row,
     # not a finding.
@@ -751,10 +878,11 @@ def check(cases: list[dict[str, Any]], mcp_url: str, environment: str,
         if not short.get(eid):
             next(r for r in rows if r["entity_id"] == eid)["coveredByGroup"] = True
             continue
+        stage = next(r for r in rows if r["entity_id"] == eid)["lostAt"]
         findings.append(
             f"{eid}: a `{target}` search for {phrase!r} does not return it, "
             f"so every case requiring it scores a retrieval miss forever "
-            f"(required by {', '.join(short[eid])})")
+            f"(required by {', '.join(short[eid])}). Where: {stage}")
     return findings, rows
 
 
@@ -777,6 +905,13 @@ def main(argv: list[str] | None = None) -> int:
                          "that a field exists and what KIND it is. That is the "
                          "authority; a grep over the .malloy text is wrong in "
                          "both directions.")
+    ap.add_argument("--mcp-header", action="append", default=[], metavar="'Name: value'",
+                    help="a header every get_context call carries, such as "
+                         "'Authorization: Bearer <token>' for a hosted server. "
+                         "Repeatable. Default: the EVAL_PUBLISHER_TOKEN bearer, when set")
+    ap.add_argument("--get-context-url", default=None,
+                    help="a REST get_context URL to search in place of MCP, for a host "
+                         "whose retrieval is reachable directly (as retrieval_replay.py)")
     ap.add_argument("--out", default=None,
                     help="write the per-entity rows as JSON")
     ap.add_argument("--index-wait", type=int, default=300,
@@ -785,6 +920,16 @@ def main(argv: list[str] | None = None) -> int:
                          "wait, which risks reading the lexical matcher as a "
                          "missing entity")
     a = ap.parse_args(argv)
+    headers: dict[str, str] = {}
+    for h in a.mcp_header:
+        name, sep, value = h.partition(":")
+        if not sep or not name.strip() or not value.strip():
+            print(f"Invalid --mcp-header {h!r}: expected 'Name: value'. "
+                  "Fix: --mcp-header 'Authorization: Bearer <token>'", file=sys.stderr)
+            return 2
+        headers[name.strip()] = value.strip()
+    TRANSPORT.headers = headers or auth_headers(a.get_context_url or a.mcp_url)
+    TRANSPORT.get_context_url = a.get_context_url
     cfg = config.load(a.set_dir)
     a.environment = cfg.need(a.environment, "model", "environment", "--environment")
     a.package = cfg.need(a.package, "model", "package", "--package")
@@ -826,14 +971,29 @@ def main(argv: list[str] | None = None) -> int:
             return EXIT_INCONCLUSIVE
 
     declared_out: list[str] = []
+    declared = None
+    listed = False
     if a.publisher:
         declared, warning = current_entities(a.publisher, a.environment, a.package)
         if warning:
             print(f"! {warning}", file=sys.stderr)
         if declared is not None:
-            declared_out = declared_findings(cases, declared)
             print(f"compiled model: {sum(len(v) for v in declared.values())} "
                   f"entities across {len(declared)} sources")
+    if declared is None and not (a.publisher and (a.environment, a.package) in (stale_packages(a.publisher) or set())):
+        # No REST catalog (a hosted server, or none named): the served one,
+        # from get_context's own listing, every page.
+        declared = listing_entities(a.mcp_url, a.environment, a.package)
+        listed = declared is not None
+        if declared is not None:
+            print(f"served catalog (get_context listing): "
+                  f"{sum(len(v) for v in declared.values())} entities across "
+                  f"{len(declared)} sources")
+        else:
+            print("! the served catalog could not be listed either; existence and kind "
+                  "were NOT checked", file=sys.stderr)
+    if declared is not None:
+        declared_out = declared_findings(cases, declared, listed)
 
     try:
         findings, rows = check(cases, a.mcp_url, a.environment, a.package)

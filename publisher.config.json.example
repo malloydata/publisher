@@ -6,13 +6,15 @@
   "host": null,
   "rateLimit": 0,
   "refuseOnDrift": true,
+  "inputs": {
+    "recheckSweepSeconds": 0
+  },
   "strictPublish": true,
   "contractLargeColumns": 5000,
   "contractLocationRoots": [],
   "frameAncestors": "'self'",
   "callerHeader": "x-publisher-caller",
   "versionPromotion": "on-publish",
-  "packageInlineFields": "off",
   "modelPage": "explorer",
   "rest": {
     "includeHiddenFilesAndSources": false

@@ -166,7 +166,7 @@ export const DEPRECATIONS = [
                "each extract's build instruction that names it alone, at the run's create",
             warning: {
                code: "deprecated-extract-generation-alias",
-               text: "An extract's build instruction names its generation as extract.generation. Deprecated in 0.26.0, refusal (400) planned for 0.27.0: send BuildInstruction.generation",
+               text: "An extract's build instruction names its generation as extract.generation. Deprecated in 0.26.0, refusal (400) planned for 0.28.0: send BuildInstruction.generation",
             },
          },
          {
@@ -174,7 +174,7 @@ export const DEPRECATIONS = [
             countedAt: "each bound extract entry that names it alone, per bind",
             warning: {
                code: "deprecated-extract-generation-entry",
-               text: "A bound extract entry names its generation only as extract.generation. Deprecated in 0.26.0, refusal planned for 0.27.0: the host should send the entry's generation as top-level generation",
+               text: "A bound extract entry names its generation only as extract.generation. Deprecated in 0.26.0, refusal planned for 0.28.0: the host should send the entry's generation as top-level generation",
             },
          },
       ],
@@ -201,31 +201,7 @@ export const DEPRECATIONS = [
             countedAt: "each such build instruction, at the run's create",
             warning: {
                code: "deprecated-build-instruction-destination",
-               text: "A build instruction names a destination for a stored table of a managed connection, which is ignored: the table is built in the connection. Deprecated in 0.26.0, refusal (400) planned for 0.27.0: omit destination for a stored table",
-            },
-         },
-      ],
-      docs: "docs/materialization.md",
-   },
-   {
-      id: "strict-upstreams",
-      kind: "deprecation",
-      surface: "api-field",
-      oldForm: "`buildInstructions.strictUpstreams`, accepted and ignored",
-      replacement: "omit it: every build is strict",
-      stage: "ignored",
-      deprecatedIn: "0.18.0",
-      removeIn: "0.27.0",
-      waitsOn: {
-         party: SERVICE,
-         note: "CreateRequests.java always sends `true`",
-      },
-      uses: [
-         {
-            feature: "strict_upstreams",
-            countedAt: "each run create that sends it",
-            warning: {
-               text: "buildInstructions options are deprecated and ignored: every build is strict",
+               text: "A build instruction names a destination for a stored table of a managed connection, which is ignored: the table is built in the connection. Deprecated in 0.26.0, refusal (400) planned for 0.28.0: omit destination for a stored table",
             },
          },
       ],
@@ -260,91 +236,6 @@ export const DEPRECATIONS = [
          },
       ],
       docs: "docs/freshness.md",
-   },
-   {
-      id: "drop-tables-false",
-      kind: "deprecation",
-      surface: "api-field",
-      oldForm: "`dropTables=false` on a materialization delete, accepted",
-      replacement: "omit it: a delete is record-only",
-      stage: "ignored",
-      deprecatedIn: "0.15.0",
-      removeIn: "0.27.0",
-      waitsOn: {
-         party: SERVICE,
-         note: "18 e2e tests send it",
-      },
-      uses: [
-         {
-            feature: "drop_tables_false",
-            countedAt: "each delete that sends it (route_params.ts)",
-         },
-      ],
-      docs: "docs/materialization.md",
-   },
-   {
-      id: "package-inline-fields",
-      kind: "deprecation",
-      surface: "setting",
-      oldForm:
-         "`PUBLISHER_PACKAGE_INLINE_FIELDS=on` and the deprecated `Package` fields it keeps inline",
-      replacement:
-         "`GET …/status`, `…/build-plan`, `…/entities`, `…/embedding-index`, `…/classification`",
-      stage: "accepted",
-      deprecatedIn: "0.12.1",
-      removeIn: "0.27.0",
-      waitsOn: {
-         party: SERVICE,
-         note: "DraftCheckpointService.java reads `Package.secureGivens`; WorkerPool.java reads `manifestBindingStatus`",
-      },
-      uses: [
-         {
-            feature: "package_inline_fields",
-            countedAt:
-               "each single-package response served with the fields inline (controller/package.controller.ts)",
-         },
-      ],
-      docs: "docs/configuration.md",
-   },
-   {
-      id: "watch-mode-routes",
-      kind: "deprecation",
-      surface: "api-route",
-      oldForm: "`/api/v0/watch-mode/{status,start,stop}`",
-      replacement: "the admin API's watch-mode routes",
-      stage: "accepted",
-      deprecatedIn: "0.10.1",
-      removeIn: "0.27.0",
-      waitsOn: {
-         party: SERVICE,
-         note: "dataplane-public-api-doc.yaml declares them; AGENTS.md §6 moves in the same PR. Publisher's own Console must move first too, which is ours, not the service's: it polls `GET /api/v0/watch-mode/status` from the Package and Model pages (packages/app useWatchedEnvironment.ts), and the admin route is on another listener, so it needs a main-API answer to read",
-      },
-      uses: [
-         {
-            feature: "watch_mode_routes",
-            countedAt:
-               "each request (routes/api.ts), which answers `Deprecation: true`; the Console's own status polls count too, so the label reaches zero only once the Console has moved",
-         },
-      ],
-      docs: "docs/configuration.md",
-   },
-   {
-      id: "agent-hidden-field",
-      kind: "deprecation",
-      surface: "api-field",
-      oldForm: "`SourceEntities.agentHidden`, always false",
-      replacement: "`index.malloy` curation",
-      stage: "accepted",
-      deprecatedIn: "0.23.0",
-      removeIn: "0.27.0",
-      waitsOn: {
-         party: SERVICE,
-         note: "the service spec copy and PublisherEntitiesTranslator.java:155",
-      },
-      uses: [],
-      uncountedBecause:
-         "a response field: the server cannot see whether a client reads it",
-      docs: "docs/discovery-and-access.md",
    },
 
    // ── Gated, kept until 1.0.0 unless pulled forward ─────────────────────────

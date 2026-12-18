@@ -94,10 +94,6 @@ function policyAt(
    });
 }
 
-async function flush(): Promise<void> {
-   for (let i = 0; i < 50; i++) await new Promise((r) => setTimeout(r, 0));
-}
-
 /** The `materialization.run.finished` events logged at any level. */
 function finishedEvents(spies: ReturnType<typeof spyOn>[]): unknown[] {
    return spies
@@ -133,7 +129,7 @@ describe("a swept run", () => {
    });
 
    async function open(policy: RunLeasePolicy) {
-      let fn: (() => void) | undefined;
+      let fn: (() => Promise<void>) | undefined;
       const manager = new StorageManager(
          { type: "duckdb", duckdb: { path: dbPath } },
          {
@@ -159,9 +155,9 @@ describe("a swept run", () => {
       } as never);
       return {
          manager,
+         // Resolves once the tick has settled: nothing waits on a guess.
          tick: async () => {
-            fn?.();
-            await flush();
+            await fn?.();
          },
       };
    }

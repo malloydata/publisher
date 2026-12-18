@@ -10,7 +10,7 @@ import { Express, NextFunction, Request, Response } from "express";
 import { Server } from "http";
 import { components } from "./api";
 import { shutdownSDK } from "./instrumentation";
-import type { ErrorReason } from "./errors";
+import type { ErrorReason, ErrorRetry, ErrorScope } from "./errors";
 import { errorCodeOf } from "./error_code";
 import { isStoreUnrecoverable } from "./liveness";
 import { logger } from "./logger";
@@ -476,6 +476,9 @@ export function drainingGuard(
       res.status(503).json({
          code: 503,
          reason: "SERVER_DRAINING" satisfies ErrorReason,
+         // This copy is shutting down; another copy answers.
+         retry: "other_replica" satisfies ErrorRetry,
+         scope: "copy" satisfies ErrorScope,
          message: "Service is draining",
          details: "The service is shutting down and hence is not available.",
       });

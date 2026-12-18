@@ -169,12 +169,12 @@ async function reachedOrSettled(
    ]);
 }
 
-function finding(): LoadFinding {
+function finding(code = "load-table-missing"): LoadFinding {
    return {
       id: "0123456789abcdef",
       scope: "source",
       cause: "origin",
-      code: "load-table-missing",
+      code,
       severity: "error",
       message: "The input of source t does not exist.",
       why: "Found by another replica.",
@@ -189,6 +189,7 @@ function record(
    handle: string,
    verdict: "bound" | "refused",
    extra: Record<string, unknown> = {},
+   code?: string,
 ) {
    return parseBindingRecord({
       generation,
@@ -198,7 +199,7 @@ function record(
             handle,
             verdict,
             reason: verdict === "refused" ? "refused" : "healed",
-            ...(verdict === "refused" ? { findings: [finding()] } : {}),
+            ...(verdict === "refused" ? { findings: [finding(code)] } : {}),
             ...extra,
          },
       ],
@@ -402,6 +403,34 @@ describe("a host's push of a version's binding record", () => {
          verdicts.mockRestore();
       }
    });
+
+   it.each(["load-type-field-missing", "load-type-field-mismatch"])(
+      "starts no timed re-check for a column's refusal a push set (%s)",
+      async (code) => {
+         const { env, loaded, connectionName, handle } = await served();
+         Object.assign(env as unknown as Record<string, number>, {
+            refusedRecheckBaseMs: 50,
+            refusedRecheckMaxMs: 50,
+         });
+         const recheck = spyOn(env, "recheckVersion");
+         const timers = refusedRechecksOf(env);
+         await controllerFor(env).putInputs(
+            ENV_NAME,
+            PKG,
+            "1.0.0",
+            record(1, connectionName, handle, "refused", {}, code),
+         );
+         expect(loaded.refusedInputCount()).toBe(1);
+         // The host owns the refusal: the column reads as the contract
+         // says, yet no timer re-checks the version to heal it against the
+         // host.
+         expect(timers.has(JSON.stringify([PKG, "1.0.0"]))).toBe(false);
+         await new Promise((resolve) => setTimeout(resolve, 300));
+         expect(recheck).not.toHaveBeenCalled();
+         expect(loaded.refusedInputCount()).toBe(1);
+      },
+      60_000,
+   );
 
    it("keeps a host's refusal across an eviction whose reload's check finishes, until a newer record heals it", async () => {
       const { env, loaded, connectionName, handle } = await served();

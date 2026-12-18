@@ -148,6 +148,8 @@ describe("internalErrorToHttpError", () => {
          message:
             "The database rejected the connection's credentials. Check the connection's user, password, key or token.",
          reason: "CONNECTION_AUTH_FAILED",
+         retry: "none",
+         scope: "all",
       });
    });
 
@@ -159,7 +161,12 @@ describe("internalErrorToHttpError", () => {
       ]) {
          const { status, json } = internalErrorToHttpError(error);
          expect(status).toBe(404);
-         expect(json).toEqual({ code: 404, message: error.message });
+         expect(json).toEqual({
+            code: 404,
+            message: error.message,
+            retry: "none",
+            scope: "all",
+         });
       }
    });
 
@@ -168,7 +175,12 @@ describe("internalErrorToHttpError", () => {
          new BadRequestError("bad input"),
       );
       expect(status).toBe(400);
-      expect(json).toEqual({ code: 400, message: "bad input" });
+      expect(json).toEqual({
+         code: 400,
+         message: "bad input",
+         retry: "none",
+         scope: "all",
+      });
    });
 
    it("maps AccessDeniedError to 403 (authorize gate)", () => {
@@ -180,6 +192,8 @@ describe("internalErrorToHttpError", () => {
          code: 403,
          message: 'Access denied for source "gated".',
          reason: "ACCESS_DENIED",
+         retry: "none",
+         scope: "all",
       });
    });
 
@@ -206,6 +220,8 @@ describe("internalErrorToHttpError", () => {
          code: 422,
          message: "refused",
          reason: "MATERIALIZATION_REFUSED",
+         retry: "none",
+         scope: "all",
          refusalReason: "reads_given",
       });
    });
@@ -219,6 +235,8 @@ describe("internalErrorToHttpError", () => {
          code: 409,
          message: "held",
          reason: "TABLE_OWNED_ELSEWHERE",
+         retry: "none",
+         scope: "all",
       });
       expect(
          internalErrorToHttpError(
@@ -228,6 +246,8 @@ describe("internalErrorToHttpError", () => {
          code: 409,
          message: "unknown",
          reason: "TABLE_OWNERSHIP_UNVERIFIED",
+         retry: "none",
+         scope: "all",
       });
    });
 
@@ -239,6 +259,8 @@ describe("internalErrorToHttpError", () => {
       expect(json).toEqual({
          code: 404,
          message: 'No queryable source "hidden".',
+         retry: "none",
+         scope: "all",
       });
    });
 
@@ -269,6 +291,8 @@ describe("internalErrorToHttpError", () => {
       expect(json).toEqual({
          code: 400,
          message: "line 2:29 Unknown function 'coutn'.",
+         retry: "none",
+         scope: "all",
          problems: [
             {
                message: "Unknown function 'coutn'.",
@@ -290,7 +314,12 @@ describe("internalErrorToHttpError", () => {
          new ModelCompilationError({ message: "compile failed" }),
       );
       expect(status).toBe(424);
-      expect(json).toEqual({ code: 424, message: "compile failed" });
+      expect(json).toEqual({
+         code: 424,
+         message: "compile failed",
+         retry: "none",
+         scope: "all",
+      });
    });
 
    it("maps TableNotFoundError to 404 with a machine-readable reason", () => {
@@ -302,6 +331,8 @@ describe("internalErrorToHttpError", () => {
          code: 404,
          message: "Not found: Table proj:ds.missing",
          reason: "TABLE_NOT_FOUND",
+         retry: "none",
+         scope: "all",
       });
    });
 
@@ -310,7 +341,12 @@ describe("internalErrorToHttpError", () => {
          new InvalidArgumentError("Improper table path: sal"),
       );
       expect(status).toBe(400);
-      expect(json).toEqual({ code: 400, message: "Improper table path: sal" });
+      expect(json).toEqual({
+         code: 400,
+         message: "Improper table path: sal",
+         retry: "none",
+         scope: "all",
+      });
    });
 
    it("omits reason entirely on errors that carry none", () => {
@@ -342,6 +378,8 @@ describe("internalErrorToHttpError", () => {
          code: 503,
          message,
          reason: "CONNECTION_POOL_EXHAUSTED",
+         retry: "same_target",
+         scope: "copy",
       });
       expect(headers).toEqual({ "Retry-After": "5" });
    });
@@ -389,6 +427,8 @@ describe("internalErrorToHttpError", () => {
          code: 413,
          message:
             "Query returned more than 100000 rows; refine the query or raise PUBLISHER_MAX_QUERY_ROWS.",
+         retry: "none",
+         scope: "all",
       });
    });
 
@@ -423,6 +463,8 @@ describe("internalErrorToHttpError", () => {
          code: 503,
          message: "Pod at max concurrent queries (32); retry later.",
          reason: "ADMISSION_REFUSED",
+         retry: "same_target",
+         scope: "copy",
       });
       expect(headers?.["Retry-After"]).toBeDefined();
    });
@@ -495,6 +537,8 @@ describe("internalErrorToHttpError", () => {
          code: 504,
          message:
             "Query exceeded PUBLISHER_QUERY_TIMEOUT_MS (300000ms) and was aborted.",
+         retry: "none",
+         scope: "all",
       });
    });
 });
@@ -510,6 +554,8 @@ describe("connection failure vs a rejected query", () => {
          message:
             "The database connection is down: the database could not be reached, so the query did not run.",
          reason: "CONNECTION_FAILED",
+         retry: "same_target",
+         scope: "all",
       });
    });
 
@@ -522,6 +568,8 @@ describe("connection failure vs a rejected query", () => {
          code: 424,
          message: 'No connection named "bq_demo" found in config',
          reason: "CONNECTION_NOT_FOUND",
+         retry: "none",
+         scope: "all",
       });
    });
 
@@ -547,6 +595,8 @@ describe("connection failure vs a rejected query", () => {
       expect(json).toEqual({
          code: 502,
          message: "Upstream connection error.",
+         retry: "none",
+         scope: "all",
       });
    });
 });
@@ -982,7 +1032,18 @@ describe("PackageVersionError", () => {
          );
          expect(answer).toEqual({
             status,
-            json: { code: status, message: `refused: ${reason}`, reason },
+            json: {
+               code: status,
+               message: `refused: ${reason}`,
+               reason,
+               retry:
+                  reason === "VERSION_BUILDING"
+                     ? "same_target"
+                     : reason === "VERSION_NOT_FOUND"
+                       ? "other_replica"
+                       : "none",
+               scope: reason === "VERSION_NOT_FOUND" ? "copy" : "all",
+            },
          });
       }
    });
@@ -1003,7 +1064,12 @@ describe("statementRejection", () => {
       expect(classified).toBeInstanceOf(InvalidArgumentError);
       expect(internalErrorToHttpError(classified!)).toEqual({
          status: 400,
-         json: { code: 400, message: 'column "sundance_name" does not exist' },
+         json: {
+            code: 400,
+            message: 'column "sundance_name" does not exist',
+            retry: "none",
+            scope: "all",
+         },
       });
    });
 
@@ -1168,7 +1234,7 @@ describe("statementRejection", () => {
          expect(classified).toBeInstanceOf(InvalidArgumentError);
          expect(internalErrorToHttpError(classified!)).toEqual({
             status: 400,
-            json: { code: 400, message },
+            json: { code: 400, message, retry: "none", scope: "all" },
          });
       }
       // Its other reasons are the connection's or the project's: they keep
@@ -1233,7 +1299,7 @@ describe("statementRejection", () => {
          ]);
          expect(internalErrorToHttpError(classified!)).toEqual({
             status: 400,
-            json: { code: 400, message },
+            json: { code: 400, message, retry: "none", scope: "all" },
          });
       }
    });
@@ -1312,6 +1378,8 @@ describe("snowflakeObjectMissing", () => {
             message:
                "Schema 'SALES_DB.FINANCE' does not exist, or the connection's role is not authorized to use it.",
             reason: "TABLE_NOT_FOUND",
+            retry: "none",
+            scope: "all",
          },
       });
    });

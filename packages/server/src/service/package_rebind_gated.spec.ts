@@ -11,8 +11,8 @@
  * the served models' own.
  *
  * The callers: `bindManifest` (a PATCH of `manifestLocation`),
- * `loadRunManifest` (a run's commit), `reloadAllModelsForPackage` and
- * `rebindPackageFromStore` are driven here on a real Environment. The rest
+ * `loadRunManifest` (a run's commit) and `rebindPackageFromStore` are
+ * driven here on a real Environment. The rest
  * reach the same check through `Package.reloadAllModels` (driven directly
  * here): `bindStoreEntries` and `bindLocalStoreOrLive` (a store restore or
  * a clear), `simulateAndBind` (simulated materialization), and
@@ -236,7 +236,12 @@ describe("a bind or commit after the package's files changed", () => {
       await refusedReload();
       const before = snapshot();
 
-      await env.reloadAllModelsForPackage("pkg", database("summary_a"));
+      await env.loadRunManifest({
+         packageName: "pkg",
+         database: database("summary_a"),
+         extracts: {},
+         commit: async () => {},
+      });
       servesTheLoad(before);
       expect(await total(pkg)).toBe(42);
 

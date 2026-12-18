@@ -133,7 +133,7 @@ export interface IncrementalRunContext {
     * The boundaries read when no {@link callerLedger} was supplied, indexed by
     * table the same way: each from the `ledger` on a manifest entry the
     * package's runs committed. A standalone run reads each incremental
-    * source's newest entry through supersession (materialization_scope.ts,
+    * source's newest entry through supersession (domain/serving_line.ts,
     * `newestIncrementalEntries`), so a table another version rebuilt, or a
     * later run recorded again, yields none and the source seeds; a host's run
     * that echoes no ledger reads what the host bound. A boundary is in force
@@ -145,7 +145,7 @@ export interface IncrementalRunContext {
    /**
     * Records, on the run's own record, that it is about to swap a full
     * rebuild of `physicalTableName` into place (RESEEDED_TABLES_KEY,
-    * materialization_scope.ts). Awaited before the swap, and a rebuild whose
+    * domain/serving_line.ts). Awaited before the swap, and a rebuild whose
     * record fails is not swapped in: a run that swapped and then stopped
     * before its manifest committed would otherwise leave the older boundary
     * in force over rows it does not describe. Absent: nothing recorded.

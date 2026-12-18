@@ -29,11 +29,6 @@ function policyAt(
    });
 }
 
-/** Let the sweep tick's promise chain finish. */
-async function flush(): Promise<void> {
-   for (let i = 0; i < 50; i++) await new Promise((r) => setTimeout(r, 0));
-}
-
 let dir: string;
 let dbPath: string;
 const managers: StorageManager[] = [];
@@ -52,7 +47,7 @@ afterEach(async () => {
 async function open(
    policy: RunLeasePolicy,
 ): Promise<{ manager: StorageManager; tick: () => Promise<void> }> {
-   let fn: (() => void) | undefined;
+   let fn: (() => Promise<void>) | undefined;
    const manager = new StorageManager(
       { type: "duckdb", duckdb: { path: dbPath } },
       {
@@ -70,9 +65,9 @@ async function open(
    await manager.initialize();
    return {
       manager,
+      // Resolves once the tick has settled: nothing waits on a guess.
       tick: async () => {
-         fn?.();
-         await flush();
+         await fn?.();
       },
    };
 }

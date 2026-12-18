@@ -1041,7 +1041,7 @@ const FRESHNESS_CHECK =
 const OTHER_WARNING_CODES: Readonly<Record<string, string>> = {
    "incremental-shared-address": SET_ASIDE,
    "deprecated-malloynb-notebook": DEPRECATION,
-   // A deprecated host input (0.26.0, refusal planned for 0.27.0): logged
+   // A deprecated host input (0.26.0, refusal planned for 0.28.0): logged
    // once per lineage and counted in publisher_deprecated_usage_total, and
    // a build instruction's also on the run's metadata.deprecations.
    "deprecated-build-instruction-destination": HOST_INPUT_DEPRECATION,

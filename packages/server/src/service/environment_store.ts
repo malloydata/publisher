@@ -713,8 +713,9 @@ interface EnvironmentHooks {
     * `latest` moved to `versionId`: one event for everything that follows a
     * package's `latest`, fanned out to each listener added with
     * {@link EnvironmentStore.addLatestMovedListener} (SD-F9(ii) stops the
-    * shared-table builds of every other version). A signal, called under
-    * the move's lock; never waits for a run to settle.
+    * shared-table builds of every other version; SD-E6's scheduler re-arms
+    * the package-scoped schedule). A signal, called under the move's lock;
+    * never waits for a run to settle.
     */
    latestMoved:
       | ((
@@ -804,16 +805,16 @@ const ATTACH_HOOK: {
             ((packageName, versionId) =>
                hook(env.getEnvironmentName(), packageName, versionId)),
       ),
+   versionUnarchived: (env, hook) =>
+      env.setVersionUnarchivedHook(
+         hook &&
+            ((packageName, versionId) => hook(env, packageName, versionId)),
+      ),
    latestMoved: (env, hook) =>
       env.setLatestMovedHook(
          hook &&
             ((packageName, versionId) =>
                hook(env.getEnvironmentName(), packageName, versionId)),
-      ),
-   versionUnarchived: (env, hook) =>
-      env.setVersionUnarchivedHook(
-         hook &&
-            ((packageName, versionId) => hook(env, packageName, versionId)),
       ),
    owedReclaim: (env, hook) =>
       env.setOwedReclaimHook(
@@ -4660,7 +4661,7 @@ export class EnvironmentStore
       await fs.promises.mkdir(absoluteTargetPath, { recursive: true });
 
       if (!packages || packages.length === 0) {
-         throw new PackageNotFoundError(
+         throw new BadRequestError(
             `No packages found for environment ${environmentName}`,
          );
       }
@@ -4673,11 +4674,11 @@ export class EnvironmentStore
 
       for (const _package of packages) {
          if (!_package.name) {
-            throw new PackageNotFoundError(`Package has no name specified`);
+            throw new BadRequestError(`Package has no name specified`);
          }
 
          if (!_package.location) {
-            throw new PackageNotFoundError(
+            throw new BadRequestError(
                `Package ${_package.name} has no location specified`,
             );
          }

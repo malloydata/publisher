@@ -28,10 +28,7 @@ import {
    type ReloadTrigger,
 } from "../package_state_metrics";
 import { components } from "../api";
-import {
-   getVersionPromotionMode,
-   isPackageInlineFieldsEnabled,
-} from "../config";
+import { getVersionPromotionMode } from "../config";
 import { recordDeprecatedUsage } from "../deprecated_usage_metrics";
 import {
    noteDeprecated,
@@ -308,9 +305,8 @@ export class PackageController {
             "rest",
             versionId,
          );
-         // The reload's receipt rides its own response, whatever
-         // PUBLISHER_PACKAGE_INLINE_FIELDS says, so a caller needs no second
-         // read that another reload could race.
+         // The reload's receipt rides its own response, so a caller needs no
+         // second read that another reload could race.
          metadata = {
             ...reloaded.metadata,
             reloadMode: reloaded.mode,
@@ -333,44 +329,13 @@ export class PackageController {
             },
          );
          metadata = _package.getPackageMetadata();
-         // Serving state (`GET …/status`), on a package response only while
-         // PUBLISHER_PACKAGE_INLINE_FIELDS is on.
-         if (isPackageInlineFieldsEnabled()) {
-            metadata.status = environment.describePackageStatus(packageName);
-         }
          // A published version also carries the package's current `latest`.
          if (metadata.versionId) {
             metadata = await environment.describePackage(_package);
          }
       }
 
-      // `GET …/embedding-index` and `GET …/classification`, on a package
-      // response only while PUBLISHER_PACKAGE_INLINE_FIELDS is on, on both
-      // paths, so `?reload=true` (the request that invalidates the index)
-      // carries them too. Classification only on this single-package read: a
-      // listing and the `/status` poll never walk fields.
-      const inline = isPackageInlineFieldsEnabled();
-      if (inline) recordDeprecatedUsage("package_inline_fields");
-      const embeddingIndex = inline
-         ? await this.embeddingIndexStatus(
-              environmentName,
-              packageName,
-              versionId,
-           )
-         : undefined;
-      const classification = inline
-         ? await this.inlineClassification(
-              environmentName,
-              packageName,
-              versionId,
-           )
-         : undefined;
-      return {
-         ...metadata,
-         ...(embeddingIndex ? { embeddingIndex } : {}),
-         ...(classification ? { classification } : {}),
-         ...captured,
-      };
+      return { ...metadata, ...captured };
    }
 
    /**
@@ -420,32 +385,6 @@ export class PackageController {
          ),
          versionId: version.versionId,
       };
-   }
-
-   /**
-    * The deprecated inline `classification`: absent when nothing published
-    * is classified or the package cannot be read, never a failed request.
-    */
-   private async inlineClassification(
-      environmentName: string,
-      packageName: string,
-      versionId: VersionRef = VersionRef.LATEST,
-   ): Promise<ApiClassificationSummary | undefined> {
-      try {
-         const pkg = await this.loadedPackage(
-            environmentName,
-            packageName,
-            versionId,
-         );
-         return pkg.getClassificationSummary();
-      } catch (error) {
-         logger.debug("Could not read the package's classification summary", {
-            environmentName,
-            packageName,
-            error: error instanceof Error ? error.message : String(error),
-         });
-         return undefined;
-      }
    }
 
    private environment(environmentName: string) {
@@ -560,7 +499,7 @@ export class PackageController {
       environmentName: string,
       packageName: string,
       versionId: VersionRef = VersionRef.LATEST,
-   ): Promise<NonNullable<ApiPackage["embeddingIndex"]>> {
+   ): Promise<components["schemas"]["PackageEmbeddingIndex"]> {
       // The version named, so an unknown one is a 404 and a pinned read
       // describes that version's index, not latest's.
       const pkg = await this.loadedPackage(
@@ -569,34 +508,6 @@ export class PackageController {
          versionId,
       );
       return this.retrieval.status(environmentName, packageName, pkg);
-   }
-
-   /**
-    * The package's semantic-index state (`lexical` with no embedding
-    * provider), or undefined when unreadable. Never fails the request: a
-    * reporting field must not turn a working GET into a 500.
-    */
-   private async embeddingIndexStatus(
-      environmentName: string,
-      packageName: string,
-      versionId: VersionRef = VersionRef.LATEST,
-   ): Promise<ApiPackage["embeddingIndex"] | undefined> {
-      try {
-         // The version named, as `GET …/embedding-index` reads it.
-         const pkg = await this.loadedPackage(
-            environmentName,
-            packageName,
-            versionId,
-         );
-         return await this.retrieval.status(environmentName, packageName, pkg);
-      } catch (error) {
-         logger.debug("Could not read the package's embedding index state", {
-            environmentName,
-            packageName,
-            error: error instanceof Error ? error.message : String(error),
-         });
-         return undefined;
-      }
    }
 
    /**
@@ -878,7 +789,7 @@ export class PackageController {
                   return {
                      ...pkg.getPackageMetadata(),
                      location: redactLocation(bodyLocation, {
-                        keepGitHubRef: true,
+                        recorded: true,
                      }),
                      ...(versionId !== undefined && { versionId }),
                      ...(buildPlan && { buildPlan }),

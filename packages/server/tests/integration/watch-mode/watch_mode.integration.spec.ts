@@ -27,7 +27,7 @@ import {
  * started over REST: production keeps the decoupled copy semantics.
  *
  * That mount decision is made in the `EnvironmentStore` constructor, before any
- * package loads, and `POST /watch-mode/start` resolves the env from the on-disk
+ * package loads, and the admin API's `PUT /watch-mode` resolves the env from the on-disk
  * `publisher.config.json`. Neither can be driven through the shared in-process
  * REST harness (one cached server + store for the whole file), so this suite
  * boots dedicated server subprocesses from source, each with its own
@@ -205,7 +205,7 @@ describe("Watch-mode source-edit live reload via --watch-env (E2E)", () => {
    // ── status lifecycle / validation ─────────────────────────────────
 
    it("auto-starts watching the configured env and reports enabled", async () => {
-      const res = await fetch(`${baseUrl}/api/v0/watch-mode/status`);
+      const res = await fetch(`${server!.adminUrl}/api/v0/watch-mode`);
       expect(res.status).toBe(200);
       const status = (await res.json()) as {
          enabled: boolean;
@@ -215,35 +215,54 @@ describe("Watch-mode source-edit live reload via --watch-env (E2E)", () => {
       expect(status.enabled).toBe(true);
       expect(status.environmentName).toBe(ENV_NAME);
       expect(status.watchingPath).toBe(path.dirname(server!.mountedPkgPath));
+      // The main API names it on /status, where the Console reads it.
+      const main = (await (await fetch(`${baseUrl}/api/v0/status`)).json()) as {
+         watchedEnvironment?: string;
+      };
+      expect(main.watchedEnvironment).toBe(ENV_NAME);
    });
 
-   it("accepts an explicit start for the already-watched env and stays enabled", async () => {
-      const res = await fetch(`${baseUrl}/api/v0/watch-mode/start`, {
-         method: "POST",
+   it("no longer serves the main API's watch-mode routes", async () => {
+      expect((await fetch(`${baseUrl}/api/v0/watch-mode/status`)).status).toBe(
+         404,
+      );
+      for (const sub of ["start", "stop"]) {
+         const res = await fetch(`${baseUrl}/api/v0/watch-mode/${sub}`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ environmentName: ENV_NAME }),
+         });
+         expect(res.status).toBe(404);
+      }
+   });
+
+   it("accepts an explicit set for the already-watched env and stays enabled", async () => {
+      const res = await fetch(`${server!.adminUrl}/api/v0/watch-mode`, {
+         method: "PUT",
          headers: { "Content-Type": "application/json" },
          body: JSON.stringify({ environmentName: ENV_NAME }),
       });
       expect(res.status).toBe(200);
       // ensureWatching is idempotent; confirm the watcher is still live for our env.
       const status = (await (
-         await fetch(`${baseUrl}/api/v0/watch-mode/status`)
+         await fetch(`${server!.adminUrl}/api/v0/watch-mode`)
       ).json()) as { enabled: boolean; environmentName: string };
       expect(status.enabled).toBe(true);
       expect(status.environmentName).toBe(ENV_NAME);
    });
 
-   it("rejects start for an unknown environment with 404", async () => {
-      const res = await fetch(`${baseUrl}/api/v0/watch-mode/start`, {
-         method: "POST",
+   it("rejects a set for an unknown environment with 404", async () => {
+      const res = await fetch(`${server!.adminUrl}/api/v0/watch-mode`, {
+         method: "PUT",
          headers: { "Content-Type": "application/json" },
          body: JSON.stringify({ environmentName: "does-not-exist" }),
       });
       expect(res.status).toBe(404);
    });
 
-   it("rejects start for an unsafe environment name with 400", async () => {
-      const res = await fetch(`${baseUrl}/api/v0/watch-mode/start`, {
-         method: "POST",
+   it("rejects a set for an unsafe environment name with 400", async () => {
+      const res = await fetch(`${server!.adminUrl}/api/v0/watch-mode`, {
+         method: "PUT",
          headers: { "Content-Type": "application/json" },
          body: JSON.stringify({ environmentName: "../etc" }),
       });
@@ -456,16 +475,20 @@ describe("Watch-mode source-edit live reload via --watch-env (E2E)", () => {
    });
 
    it("stops watching and reports disabled", async () => {
-      const stop = await fetch(`${baseUrl}/api/v0/watch-mode/stop`, {
-         method: "POST",
+      const stop = await fetch(`${server!.adminUrl}/api/v0/watch-mode`, {
+         method: "DELETE",
       });
-      expect(stop.status).toBe(200);
+      expect(stop.status).toBe(204);
 
       const status = (await (
-         await fetch(`${baseUrl}/api/v0/watch-mode/status`)
+         await fetch(`${server!.adminUrl}/api/v0/watch-mode`)
       ).json()) as { enabled: boolean; watchingPath: string };
       expect(status.enabled).toBe(false);
       expect(status.watchingPath).toBe("");
+      const main = (await (await fetch(`${baseUrl}/api/v0/status`)).json()) as {
+         watchedEnvironment?: string;
+      };
+      expect(main).not.toHaveProperty("watchedEnvironment");
    });
 });
 
@@ -496,8 +519,8 @@ describe("Watch-mode copy semantics without --watch-env (E2E)", () => {
    it("does not propagate a source edit even with a watcher started", async () => {
       // Starting the watcher succeeds (the env is in the config), but it watches
       // the copy, so editing the source never reaches what the server serves.
-      const start = await fetch(`${baseUrl}/api/v0/watch-mode/start`, {
-         method: "POST",
+      const start = await fetch(`${server!.adminUrl}/api/v0/watch-mode`, {
+         method: "PUT",
          headers: { "Content-Type": "application/json" },
          body: JSON.stringify({ environmentName: ENV_NAME }),
       });

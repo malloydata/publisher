@@ -53,6 +53,7 @@ import type { DropOccasion } from "../../../materialization_metrics";
 import {
    isSweptRun,
    Materialization,
+   OWES_DROPS_KEY,
 } from "../../../storage/DatabaseInterface";
 import { errMessage } from "../../../utils";
 import { parseEnvironmentName, parsePackageName } from "../../identity";
@@ -479,10 +480,19 @@ const SWEPT_RECLAIMED_KEY = "sweptReclaimed";
 
 /**
  * The tables swept auto-run `m` recorded writing that a reclaim of swept
- * runs drops ({@link Reclaimer.reclaimSweptRunTables}): Publisher-named ones,
- * since a table at an author's `name=` may have stood before the run wrote
- * it, and no extract generation, which only its version's reclaim drops.
- * Empty for any other run.
+ * runs drops ({@link Reclaimer.reclaimSweptRunTables}), never an extract
+ * generation, which only its version's reclaim drops:
+ * - a Publisher-named one, which no one but Publisher writes;
+ * - one at an author's `name=` that the run's own manifest names: the run
+ *   reached MANIFEST_ROWS_READY, so it built that table, after the
+ *   ownership check found the name free or this package's
+ *   (table_ownership.ts). A run swept before then may never have reached
+ *   the check, and the name may hold a table it did not write: kept.
+ *
+ * The keep rules of the reclaim still hold for each: a table a committed
+ * run names (the one the previous good build swapped onto the same name
+ * among them), one an active run writes, and one a loaded copy or a
+ * registered manifest binds. Empty for any other run.
  */
 function sweptTablesOwed(m: Materialization): WriteTarget[] {
    if (
@@ -492,9 +502,14 @@ function sweptTablesOwed(m: Materialization): WriteTarget[] {
    ) {
       return [];
    }
+   const built = new Set(
+      Object.values(m.manifest?.entries ?? {}).map(recordedTableKey),
+   );
    return writeTargetsIn(m.metadata ?? null).filter(
       (t) =>
-         hasReservedTableSuffix(t.physicalTableName) && !isExtractGeneration(t),
+         !isExtractGeneration(t) &&
+         (hasReservedTableSuffix(t.physicalTableName) ||
+            built.has(recordedTableKey(t))),
    );
 }
 
@@ -1428,11 +1443,17 @@ export class Reclaimer {
                   request.connectionFor,
                );
                if (owed.length > 0) {
-                  logger.warn("A retired run left tables it could not drop", {
-                     runId,
-                     packageName,
-                     tables: owed.map((e) => e.physicalTableName),
-                  });
+                  // Still owed: the run's record keeps naming them (its
+                  // recorded write targets), and the package's reclaim
+                  // tries them again.
+                  logger.warn(
+                     "A retired run left tables it could not drop; its record still names them, so a later reclaim of the package tries them again",
+                     {
+                        runId,
+                        packageName,
+                        tables: owed.map((e) => e.physicalTableName),
+                     },
+                  );
                }
             } catch (err) {
                logger.warn("Failed to drop a retired run's tables", {
@@ -3873,6 +3894,9 @@ export class Reclaimer {
     * its row clears the records naming them, leaving the tables to nothing.
     * Called holding the version's lock, so it neither takes the lock nor
     * waits: a run still settling is left, as reclaimOwnedRuns leaves it.
+    * A run naming a table whose drop failed, or whose ownership could not
+    * be read, is kept naming it, and the publish keeps it too
+    * (OWES_DROPS_KEY), so the version's next reclaim tries it again.
     * With no such runs, it reclaims nothing. Takes the Environment, never
     * looks it up: a configured package publishes while the store is still
     * initializing, and a lookup would wait for that. Best-effort: never
@@ -4416,8 +4440,10 @@ export class Reclaimer {
       /**
        * Keep a run whose tables only a binding kept, to be retried (an
        * archive or a delete). False before a publish of a freed version id
-       * (reclaimOwedNow), which deletes every run it tried, so the new
-       * version never binds the old version's tables.
+       * (reclaimOwedNow): a deleted version is bound by no copy, and every
+       * run it tried is deleted, so the new version never binds the old
+       * version's tables, except one still owing a drop, kept superseded
+       * and flagged for the publish to keep (OWES_DROPS_KEY).
        */
       keepVetoed: boolean,
    ): Promise<void> {
@@ -4588,14 +4614,17 @@ export class Reclaimer {
          // follow their fallback and its extracts are refused unbuilt.
          //
          // So does a table whose drop failed or whose ownership mark could
-         // not be read (`owed`): the run stays naming it, so the same retry
-         // tries it again rather than leaving it named by no run.
+         // not be read (`owed`), on every path: the run stays naming it, so
+         // a later reclaim tries it again rather than leaving it named by no
+         // run. Before a publish of a freed version id (`keepVetoed` false)
+         // the run is flagged so the publish keeps it (OWES_DROPS_KEY); the
+         // new version then reclaims it when it is archived or deleted.
          const bound = keepVetoed
             ? skipped.filter((e) =>
                  kept.boundOnly.has(leafReferenceKey(e.physicalTableName)),
               )
             : [];
-         const vetoed = keepVetoed ? [...bound, ...owed] : [];
+         const vetoed = [...bound, ...owed];
          if (vetoed.length > 0) {
             await this.repository.updateMaterialization(m.id, {
                manifest: {
@@ -4613,6 +4642,7 @@ export class Reclaimer {
                         ...vetoed.map((e) => e.physicalTableName),
                      ]),
                   ],
+                  ...(keepVetoed ? {} : { [OWES_DROPS_KEY]: true }),
                },
             });
             if (bound.length > 0) {
@@ -4633,9 +4663,7 @@ export class Reclaimer {
          }
          if (owed.length > 0) {
             logger.warn(
-               keepVetoed
-                  ? "Reclaiming a version left tables it could not drop; they are tried again"
-                  : "Reclaiming a version left tables it could not drop; they are not tried again",
+               "Reclaiming a version left tables it could not drop; they are tried again",
                {
                   environmentName,
                   packageName,

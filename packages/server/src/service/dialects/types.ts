@@ -240,6 +240,12 @@ export interface DestinationAttachMode {
     */
    encrypted?: boolean;
    dataInliningRowLimit?: number;
+   /**
+    * Called once the ATTACH statement itself has succeeded, before the setup
+    * after it (the storage secret among it), so a caller can tell a failed
+    * ATTACH from a failure that followed one.
+    */
+   onAttached?: () => void;
 }
 
 /**

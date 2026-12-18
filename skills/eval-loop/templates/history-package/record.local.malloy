@@ -9,53 +9,8 @@ source: workflow is duckdb.table('rows/workflow.parquet') extend {
   primary_key: `key`
 }
 
-#(doc) Every stored step row: one per workflow_run_id, seq and event.
-source: step is duckdb.table('rows/step.parquet') extend {
-  primary_key: `key`
-}
-
 #(doc) Every stored measurement row: one per run_id.
 source: measurement is duckdb.table('rows/measurement.parquet') extend {
-  primary_key: `key`
-}
-
-#(doc) Every stored measurement_void row: one per run_id.
-source: measurement_void is duckdb.table('rows/measurement_void.parquet') extend {
-  primary_key: `key`
-}
-
-#(doc) Every stored run_copy row: one per workflow_run_id and run_id.
-source: run_copy is duckdb.table('rows/run_copy.parquet') extend {
-  primary_key: `key`
-}
-
-#(doc) Every stored spend row: one per workflow_run_id and n.
-source: spend is duckdb.table('rows/spend.parquet') extend {
-  primary_key: `key`
-}
-
-#(doc) Every stored answer_override row: one per run_id, qid and attempt.
-source: answer_override is duckdb.table('rows/answer_override.parquet') extend {
-  primary_key: `key`
-}
-
-#(doc) Every stored judge_check row: one per workflow_run_id and run_id.
-source: judge_check is duckdb.table('rows/judge_check.parquet') extend {
-  primary_key: `key`
-}
-
-#(doc) Every stored tool_call row: one per run_id, qid, attempt and seq.
-source: tool_call is duckdb.table('rows/tool_call.parquet') extend {
-  primary_key: `key`
-}
-
-#(doc) Every stored search_target row: one per run_id, qid, attempt, seq and target_index.
-source: search_target is duckdb.table('rows/search_target.parquet') extend {
-  primary_key: `key`
-}
-
-#(doc) Every stored search_hit row: one per run_id, qid, attempt, seq, target_index and entity_id.
-source: search_hit is duckdb.table('rows/search_hit.parquet') extend {
   primary_key: `key`
 }
 
@@ -74,23 +29,8 @@ source: message is duckdb.table('rows/message.parquet') extend {
   primary_key: `key`
 }
 
-#(doc) Every stored issue row: one per run_id, issue_id and qid.
-source: issue is duckdb.table('rows/issue.parquet') extend {
-  primary_key: `key`
-}
-
 #(doc) Every stored check row: one per workflow_run_id and check_n.
 source: check is duckdb.table('rows/check.parquet') extend {
-  primary_key: `key`
-}
-
-#(doc) Every stored check_try_run row: one per workflow_run_id, check_n and run_id.
-source: check_try_run is duckdb.table('rows/check_try_run.parquet') extend {
-  primary_key: `key`
-}
-
-#(doc) Every stored check_try_split row: one per workflow_run_id, check_n, side and split.
-source: check_try_split is duckdb.table('rows/check_try_split.parquet') extend {
   primary_key: `key`
 }
 
@@ -99,18 +39,8 @@ source: candidate is duckdb.table('rows/candidate.parquet') extend {
   primary_key: `key`
 }
 
-#(doc) Every stored candidate_run row: one per candidate_id and run_id.
-source: candidate_run is duckdb.table('rows/candidate_run.parquet') extend {
-  primary_key: `key`
-}
-
 #(doc) Every stored candidate_target row: one per candidate_id and qid.
 source: candidate_target is duckdb.table('rows/candidate_target.parquet') extend {
-  primary_key: `key`
-}
-
-#(doc) Every stored candidate_event row: one per candidate_id and event.
-source: candidate_event is duckdb.table('rows/candidate_event.parquet') extend {
   primary_key: `key`
 }
 
@@ -159,11 +89,6 @@ source: source_size is duckdb.table('rows/source_size.parquet') extend {
   primary_key: `key`
 }
 
-#(doc) Every stored price_card row: one per workflow_run_id.
-source: price_card is duckdb.table('rows/price_card.parquet') extend {
-  primary_key: `key`
-}
-
 #(doc) Every stored set_version row: one per target and set_sha.
 source: set_version is duckdb.table('rows/set_version.parquet') extend {
   primary_key: `key`
@@ -171,16 +96,6 @@ source: set_version is duckdb.table('rows/set_version.parquet') extend {
 
 #(doc) Every stored set_member row: one per target, set_sha and qid.
 source: set_member is duckdb.table('rows/set_member.parquet') extend {
-  primary_key: `key`
-}
-
-#(doc) Every stored set_audit row: one per workflow_run_id.
-source: set_audit is duckdb.table('rows/set_audit.parquet') extend {
-  primary_key: `key`
-}
-
-#(doc) Every stored golden_pin row: one per workflow_run_id, qid and pin.
-source: golden_pin is duckdb.table('rows/golden_pin.parquet') extend {
   primary_key: `key`
 }
 
@@ -239,11 +154,6 @@ source: measurement_item is duckdb.table('rows/measurement_item.parquet') extend
   primary_key: `key`
 }
 
-#(doc) Every stored replay_call row: one per run_id, qid and seq.
-source: replay_call is duckdb.table('rows/replay_call.parquet') extend {
-  primary_key: `key`
-}
-
 #(doc) Every stored scorecard row: one per scorecard_id.
 source: scorecard is duckdb.table('rows/scorecard.parquet') extend {
   primary_key: `key`
@@ -256,16 +166,6 @@ source: comparison is duckdb.table('rows/comparison.parquet') extend {
 
 #(doc) Every stored comparison_item row: one per comparison_id and qid.
 source: comparison_item is duckdb.table('rows/comparison_item.parquet') extend {
-  primary_key: `key`
-}
-
-#(doc) Every stored search_need row: one per scorecard_id, qid and need.
-source: search_need is duckdb.table('rows/search_need.parquet') extend {
-  primary_key: `key`
-}
-
-#(doc) Every stored finding row: one per finding_id.
-source: finding is duckdb.table('rows/finding.parquet') extend {
   primary_key: `key`
 }
 
@@ -299,28 +199,13 @@ source: subject_field is duckdb.table('rows/subject_field.parquet') extend {
   primary_key: `key`
 }
 
-#(doc) Every stored query_run row: one per run_id, qid and seq.
-source: query_run is duckdb.table('rows/query_run.parquet') extend {
+#(doc) Every stored routes row: one per routes_id, a Routes value (its workload, subject, model version and when it was stored).
+source: routes is duckdb.table('rows/routes.parquet') extend {
   primary_key: `key`
 }
 
-#(doc) Every stored route row: one per routes_id, qid and seq.
+#(doc) Every stored route row: one per routes_id, qid and seq, a route of a question in a Routes value (its routes row).
 source: route is duckdb.table('rows/route.parquet') extend {
-  primary_key: `key`
-}
-
-#(doc) Every stored search_try row: one per scorecard_id, qid and try_n.
-source: search_try is duckdb.table('rows/search_try.parquet') extend {
-  primary_key: `key`
-}
-
-#(doc) Every stored try_field row: one per scorecard_id, qid and field.
-source: try_field is duckdb.table('rows/try_field.parquet') extend {
-  primary_key: `key`
-}
-
-#(doc) Every stored search_candidate row: one per run_id, qid, attempt, seq, target_index and entity_id.
-source: search_candidate is duckdb.table('rows/search_candidate.parquet') extend {
   primary_key: `key`
 }
 
@@ -328,3 +213,33 @@ source: search_candidate is duckdb.table('rows/search_candidate.parquet') extend
 // because Malloy has no union. A source that lists rows of different kinds together joins each kind
 // to its own slot (`on slot = 1`, `on slot = 2`, ...), so each slot's rows come back once.
 source: slots is duckdb.sql("""select 1 as slot union all select 2 union all select 3 union all select 4 union all select 5 union all select 6 union all select 7 union all select 8""")
+
+#(doc) Every stored workflow_event row: one thing a workflow run did or recorded. `from_table` says which kind (record.MERGED_INTO: step, spend, golden_pin, candidate_event, measurement_void, run_copy, answer_override, candidate_run, judge_check); `key` is the kind's key after its name, `kind_key` the kind's own key. A reader filters on from_table.
+source: workflow_event is duckdb.table('rows/workflow_event.parquet') extend {
+  primary_key: `key`
+}
+
+#(doc) Every stored check_item row: a question of a check, a run of a side, a side's split, or the Routes value a change's page reads for a question. `from_table` says which (check_item, check_try_run, check_try_split, candidate_route). A check's question rows are keyed on check_key ("<workflow_run_id>|<check_n>", or the run's label for a full quality measurement made outside any check) and qid; a candidate_route row on candidate_id and qid. A reader filters on from_table.
+source: check_item is duckdb.table('rows/check_item.parquet') extend {
+  primary_key: `key`
+}
+
+#(doc) Every stored search_try row: a try, a need, or a field under one search verdict. `from_table` says which (search_try, search_need, try_field). A reader filters on from_table.
+source: search_try is duckdb.table('rows/search_try.parquet') extend {
+  primary_key: `key`
+}
+
+#(doc) Every stored call row: a call an answerer made (tool_call), a query an answer ran (query_run), or a call a replay sent (replay_call), named in `from_table`. A reader filters on from_table.
+source: call is duckdb.table('rows/call.parquet') extend {
+  primary_key: `key`
+}
+
+#(doc) Every stored call_field row: a search target of a call (search_target), an entity it returned (search_hit), or one it ranked (search_candidate), named in `from_table`. A reader filters on from_table.
+source: call_field is duckdb.table('rows/call_field.parquet') extend {
+  primary_key: `key`
+}
+
+#(doc) Every stored finding row: a Finding, a script's or the diagnose agent's (an issue). `from_table` says which (finding, issue); `key` is the kind's key after its name, `kind_key` the kind's own key, and a Finding's id is `finding_id` on both. The questions a Finding names are its finding_item rows. A reader filters on from_table.
+source: finding is duckdb.table('rows/finding.parquet') extend {
+  primary_key: `key`
+}

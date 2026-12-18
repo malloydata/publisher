@@ -149,6 +149,8 @@ describe("createMainApp", () => {
          expect(refused.body).toEqual({
             code: 413,
             message: "request entity too large",
+            retry: "none",
+            scope: "all",
          });
       } finally {
          for (const spy of quiet) spy.mockRestore();

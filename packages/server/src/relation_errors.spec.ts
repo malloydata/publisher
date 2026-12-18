@@ -7,6 +7,8 @@ import {
    isDuckDBRelationMissing,
    isMissingRelation,
    isTableAbsent,
+   isTypeRejection,
+   startsInputRecheck,
 } from "./relation_errors";
 
 describe("isMissingRelation: a stored read's drift trigger and an input re-check's", () => {
@@ -47,6 +49,63 @@ describe("isMissingRelation: a stored read's drift trigger and an input re-check
       ]) {
          expect(isMissingRelation(new Error(message))).toBe(false);
       }
+   });
+});
+
+describe("isTypeRejection: a query's type error, which also starts an input re-check", () => {
+   it.each([
+      [
+         "DuckDB, an aggregate over a retyped column",
+         "Binder Error: No function matches the given name and argument types 'sum(VARCHAR)'. You might need to add explicit type casts.",
+      ],
+      [
+         "DuckDB, a comparison",
+         "Binder Error: Cannot compare values of type VARCHAR and type INTEGER_LITERAL - an explicit cast is required",
+      ],
+      [
+         "DuckDB, a cast of its values",
+         "Conversion Error: Could not convert string 'a' to INT32 when casting from source column amount",
+      ],
+      ["Postgres, by message", "function sum(text) does not exist"],
+      ["Postgres, an operator", "operator does not exist: text > integer"],
+      [
+         "BigQuery",
+         "No matching signature for aggregate function SUM for argument types: STRING.",
+      ],
+      ["Snowflake", "Numeric value 'abc' is not recognized"],
+   ])("%s", (_what, message) => {
+      expect(isTypeRejection(new Error(message))).toBe(true);
+      expect(startsInputRecheck(new Error(message))).toBe(true);
+   });
+
+   it("reads Postgres's SQLSTATE and Snowflake's sqlState", () => {
+      for (const code of ["42883", "42804"]) {
+         expect(isTypeRejection(Object.assign(new Error("x"), { code }))).toBe(
+            true,
+         );
+      }
+      expect(
+         isTypeRejection(Object.assign(new Error("x"), { sqlState: "22018" })),
+      ).toBe(true);
+   });
+
+   it("is not a failure that says nothing of a column's type", () => {
+      for (const message of [
+         "permission denied for table orders",
+         "Catalog Error: Scalar Function with name nope_fn does not exist!",
+         'Parser Error: syntax error at or near "FROM"',
+         "getaddrinfo ENOTFOUND db.example.com",
+         "Out of Memory Error: failed to allocate",
+      ]) {
+         expect(isTypeRejection(new Error(message))).toBe(false);
+         expect(startsInputRecheck(new Error(message))).toBe(false);
+      }
+      // A missing column still starts one.
+      expect(
+         startsInputRecheck(
+            new Error('Binder Error: Referenced column "amount" not found'),
+         ),
+      ).toBe(true);
    });
 });
 

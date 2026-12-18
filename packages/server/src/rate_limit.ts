@@ -3,7 +3,7 @@
 
 import type { Request, RequestHandler } from "express";
 import rateLimit from "express-rate-limit";
-import type { ErrorReason } from "./errors";
+import type { ErrorReason, ErrorRetry, ErrorScope } from "./errors";
 
 /**
  * Probes, metrics and the server status are never limited: they answer the
@@ -42,6 +42,9 @@ export function rateLimitMiddleware(perMinute: number): RequestHandler {
       message: {
          code: 429,
          reason: "RATE_LIMITED" satisfies ErrorReason,
+         // This server's own per-client bucket: retry once the minute rolls over.
+         retry: "same_target" satisfies ErrorRetry,
+         scope: "copy" satisfies ErrorScope,
          message: `Too many requests: this client exceeded ${perMinute} requests per minute.`,
       },
    });

@@ -301,6 +301,107 @@ describe("the owner matrix", () => {
       expect(await observe("sales", "1.0.0")).toEqual(STANDALONE);
    });
 
+   // A bind of a version not loaded loads its copy before the version's
+   // lock, under the manifest it names. That copy is adopted only by the
+   // bind, under the lock: one refused there leaves no owner behind.
+   async function coldBindRefusedUnderLock(
+      landing: (versionId: string) => Promise<unknown>,
+   ): Promise<string> {
+      await boot();
+      await publish("1.0.0");
+      await publish("1.1.0");
+      const versions = (await server!.environment("org")).getVersionService()!;
+      const target = "1.0.0";
+      versions.cache.evict("sales", target);
+      const internals = versions as unknown as {
+         withVersionWrite: (...args: unknown[]) => Promise<unknown>;
+      };
+      const original = internals.withVersionWrite;
+      let landed = false;
+      internals.withVersionWrite = async function (...args: unknown[]) {
+         // Between the copy's load and the bind's lock.
+         if (!landed) {
+            landed = true;
+            await landing(target);
+         }
+         return original.apply(versions, args);
+      };
+      let refused: unknown;
+      try {
+         refused = await versions
+            .setManifest("sales", target, manifestFile())
+            .catch((error: unknown) => error);
+      } finally {
+         internals.withVersionWrite = original;
+      }
+      await server!.settle();
+      expect(landed).toBe(true);
+      expect(refused).toBeInstanceOf(Error);
+      return target;
+   }
+
+   it("a bind of a version not loaded, archived after its copy loaded and before the lock, is refused and leaves it standalone everywhere", async () => {
+      const versions = () =>
+         server!.environment("org").then((org) => org.getVersionService()!);
+      const target = await coldBindRefusedUnderLock(async (v) =>
+         (await versions()).setArchived("sales", v, true),
+      );
+      await (await versions()).setArchived("sales", target, false);
+      expect(await observe("sales", target)).toEqual(STANDALONE);
+   });
+
+   it("a bind of a version not loaded, deleted while its copy binds before the lock, leaves nothing of the host for the same id published again", async () => {
+      await boot();
+      await publish("1.0.0");
+      await publish("1.1.0");
+      const org = await server!.environment("org");
+      const versions = org.getVersionService()!;
+      versions.cache.evict("sales", "1.0.0");
+      // The delete lands as the copy loaded ahead of the lock binds the
+      // manifest, before that bind could mark anything.
+      const coordinator = (org as unknown as Record<string, unknown>)
+         .bindingCoordinator as { apply: (...args: unknown[]) => unknown };
+      const apply = coordinator.apply;
+      let deleted = false;
+      coordinator.apply = async function (...args: unknown[]) {
+         if (!deleted && args[1] === "bindManifestUncounted") {
+            deleted = true;
+            await server!.versions.deleteVersion("org", "sales", "1.0.0");
+         }
+         return apply.apply(coordinator, args);
+      };
+      let refused: unknown;
+      try {
+         refused = await versions
+            .setManifest("sales", "1.0.0", manifestFile())
+            .catch((error: unknown) => error);
+      } finally {
+         coordinator.apply = apply;
+      }
+      await server!.settle();
+      expect(deleted).toBe(true);
+      expect(refused).toBeInstanceOf(Error);
+      await publish("1.0.0");
+      await server!.settle();
+      expect(await observe("sales", "1.0.0")).toEqual(STANDALONE);
+   });
+
+   it("a bind of a version not loaded adopts it under the lock: host-owned everywhere", async () => {
+      await boot();
+      await publish("1.0.0");
+      const versions = (await server!.environment("org")).getVersionService()!;
+      versions.cache.evict("sales", "1.0.0");
+      await versions.setManifest("sales", "1.0.0", manifestFile());
+      await server!.settle();
+      expect(await observe("sales", "1.0.0")).toEqual({
+         envSaysHostOwned: true,
+         copyMark: true,
+         rowHostOwned: true,
+         copyManifest: "manifest.json",
+         rowManifest: "manifest.json",
+      });
+   });
+
    it("an unversioned package has no row and no mark: its bound manifest alone makes it host-owned, and a clear ends it", async () => {
       server = await bootDomainServer([{ name: "dev", packages: ["u"] }], {
          PUBLISHER_WATCH: "dev",

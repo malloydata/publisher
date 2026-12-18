@@ -172,7 +172,7 @@ model, app, rows). Pins and readiness are in `reference/pinning-a-run.md`.
 
 The model server must watch the target, or every reload answers the published
 version unchanged and every candidate measures the base. `R begin` checks
-(`GET /api/v0/watch-mode/status`) and refuses with the fix: stop the server,
+(`watchedEnvironment` on `GET /api/v0/status`) and refuses with the fix: stop the server,
 then `E serve model --set <set> --watch-env <env>`, with `--reinit` once if
 the package was first loaded without watching. A watched package is a
 symlink under the server root's `publisher_data/<env>/`. The truth server

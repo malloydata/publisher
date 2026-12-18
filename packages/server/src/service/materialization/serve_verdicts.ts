@@ -90,6 +90,18 @@ export interface DeploymentFacts {
     * package-scoped schedule the scheduler arms.
     */
    versionsOf?(packageName: string): readonly Version[] | undefined;
+   /**
+    * The package's `latest` as this server last read it: null when it has
+    * none, undefined when not read.
+    */
+   latestOf?(packageName: string): string | null | undefined;
+   /**
+    * Where a plan re-derived in the background is installed: a wrapper for
+    * {@link PlanLifecycle.refresh}'s `install`, made when the refresh is
+    * asked for, that installs under the package's lock and only while no
+    * connection edit has landed since. Absent: installed as derived.
+    */
+   planInstaller?(): (apply: () => void) => Promise<boolean>;
 }
 
 /** What the verdicts read of the facade that holds them. */

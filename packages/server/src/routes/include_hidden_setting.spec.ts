@@ -72,6 +72,8 @@ const ROUTES: [method: "get" | "post", path: string][] = [
 
 const refusal = (method: string, path: string) => ({
    code: 400,
+   retry: "none",
+   scope: "all",
    message:
       `includeHiddenFilesAndSources=true is refused on ${method} ${path}: ` +
       `this server does not accept it. It shows what a package's ` +
