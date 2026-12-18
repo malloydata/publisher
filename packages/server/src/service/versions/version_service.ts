@@ -86,6 +86,9 @@ export interface VersionHost<P> {
     * one a non-strict placement names (PublishOptions.accepted), which
     * refuses a model file that does not compile rather than failing
     * (docs/inputs.md, §5); a strict publish's load fails.
+    * `aheadOfBind`: a copy a bind loads before its lock, under the manifest
+    * it names; binding that manifest as it loads adopts nothing, since the
+    * bind may yet be refused. The bind adopts it under the lock.
     */
    loadVersion(
       packageName: string,
@@ -99,6 +102,7 @@ export interface VersionHost<P> {
          refreshSchemas?: boolean;
          contractLocation?: string;
          accepted?: boolean;
+         aheadOfBind?: boolean;
       },
    ): Promise<P>;
    /** Release a loaded version's connections; it is no longer served. */
@@ -2120,6 +2124,26 @@ export class VersionService<P = unknown> {
       // Looked up before the lock, so a request naming a version that does
       // not exist leaves no lock behind.
       await this.getVersion(packageName, versionId);
+      const write = () =>
+         this.updateArchivedLocked(packageName, versionId, archived);
+      // No `latest` (explicit promotion, before the first): an unarchive's
+      // scope check reads the other versions in service, so two unarchives,
+      // or one and a publish, of different scopes would each pass it before
+      // the other's row commits. The package's lock, taken before the
+      // version's as such a publish takes it, makes check and commit one step.
+      if (!archived && (await this.latestOf(packageName)) === null) {
+         return host.withPackageLock(packageName, write);
+      }
+      return write();
+   }
+
+   /** {@link setArchived}'s write, under the version's lock. */
+   private updateArchivedLocked(
+      packageName: string,
+      versionId: string,
+      archived: boolean,
+   ): Promise<Version> {
+      const host = this.requireHost();
       return this.withVersionWrite(packageName, versionId, async () => {
          const current = await this.getVersion(packageName, versionId);
          if (current.archived === archived) {
@@ -3459,7 +3483,9 @@ export class VersionService<P = unknown> {
          packageName,
          store.versionPath(packageName, placed.dirName),
          manifestPath === undefined ? placed : { ...placed, manifestPath },
-         { accepted: true },
+         manifestPath === undefined
+            ? { accepted: true }
+            : { accepted: true, aheadOfBind: true },
       );
    }
 

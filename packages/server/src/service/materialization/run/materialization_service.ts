@@ -873,12 +873,16 @@ export class MaterializationService {
          // own signal stays the build's: its cleanup (a staging table's
          // DROP, the swap) must still run after a cancel, which a scope
          // signal would refuse; `signal: undefined` keeps a caller's out too.
+         // The scope names the run's environment, as an extract's does, so a
+         // DuckDB attach made under it reserves from the `build` pool of the
+         // connection of that name in that environment.
          buildOneSource: (options) =>
             withSessionScope(
                {
                   lane: "build",
                   path: "build",
                   reservations: new Map(),
+                  environment: options.environment.getEnvironmentName(),
                   signal: undefined,
                },
                () => buildSource(options),
@@ -1287,6 +1291,9 @@ export class MaterializationService {
                   ? `${target} is bound to a host manifest (${manifestLocation}): its tables are served from a host manifest, so a local run would build tables it cannot serve. Pass buildInstructions to build into tables the host names.`
                   : `${target} is bound to a host manifest (${manifestLocation}): its tables are served from a host manifest, so a local run would build tables it cannot serve. Clear its manifestLocation to build here, or pass buildInstructions to build into tables the host names.`
                : `${target} has been bound or built by a host: it serves the host's manifest or live, never a local run's tables, so a local run would build tables it cannot serve. Pass buildInstructions to build into tables the host names.`,
+            undefined,
+            // Lasts until the binding is cleared: a retry fails the same way.
+            false,
          );
       }
       const versions = environment.getVersionService();
