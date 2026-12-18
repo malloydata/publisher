@@ -1129,7 +1129,6 @@ The 1.0.0 release (step 8) is one release whose breaking changeset carries the m
 - `storage_rewrite` ([`storage-rewrite`](deprecations.md#storage-rewrite))
 - `entry_origin_preaggregate` ([`preaggregate-origin`](deprecations.md#preaggregate-origin))
 - `stale_ok` ([`stale-ok`](deprecations.md#stale-ok))
-- `build_instruction_destination` ([`build-instruction-destination`](deprecations.md#build-instruction-destination))
 - `entry_freshness_fields` ([`entry-freshness-fields`](deprecations.md#entry-freshness-fields))
 - `projects_routes` ([`projects-routes`](deprecations.md#projects-routes))
 - `filter_annotation` ([`filter-annotation`](deprecations.md#filter-annotation))
