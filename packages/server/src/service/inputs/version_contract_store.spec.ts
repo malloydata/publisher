@@ -38,6 +38,7 @@ import { Package as PackageClass } from "../package";
 import { VersionController } from "../../controller/version.controller";
 import { MISSING_CONFIRM_DELAY_MS } from "../../package_load/check_reads";
 import type { Package } from "../package";
+import { unrecordedAudit } from "../access_record";
 import type { VersionContract } from "./contract";
 import {
    peekVersionSlot,
@@ -2096,7 +2097,7 @@ describe("what a version's binding check reports", () => {
       );
       expect(timers.has(key)).toBe(true);
       // The store reads again: the timer's re-check checks the version
-      // against its stored contract and refuses the drift, then stops.
+      // against its stored contract and refuses the drift.
       const deadline = Date.now() + 30_000;
       let served = unchecked;
       while (served === unchecked && Date.now() < deadline) {
@@ -2108,7 +2109,13 @@ describe("what a version's binding check reports", () => {
       expect(served.getInputFindings().map((f) => f.code)).toContain(
          "load-type-field-missing",
       );
-      expect(timers.has(key)).toBe(false);
+      // The store read, the timer now follows the column's refusal, so the
+      // version heals once the column is back.
+      expect(
+         (
+            timers.get(key) as { copy: WeakRef<Package> } | undefined
+         )?.copy.deref(),
+      ).toBe(served);
    }, 60_000);
 
    it("refuses a table still missing on a second read, a few seconds after the first", async () => {
@@ -2213,6 +2220,101 @@ describe("what a version's binding check reports", () => {
       const calls = recheck.mock.calls.length;
       await new Promise((resolve) => setTimeout(resolve, 600));
       expect(recheck.mock.calls.length).toBe(calls);
+   }, 60_000);
+
+   /** Run `query` against `pkg`'s model, as a request would. */
+   function run(pkg: Package, query: string) {
+      return pkg.getModel("model.malloy")!.runQuery(unrecordedAudit(), {
+         query,
+         filterParams: {},
+         responseShape: "compact",
+      });
+   }
+
+   it("heals a dropped column's refusal on its own timer once the column is back, with no reload", async () => {
+      await publish(await newEnvironment(), csvSource("1.0.0"));
+      const data = path.join(envPath, PKG, "1.0.0", "data", "t.csv");
+      // A contract column is dropped while no copy is loaded.
+      fs.writeFileSync(data, "id,label\n1,a\n");
+      const env = await newEnvironment();
+      quickRefusedRechecks(env, 100);
+      const recheck = spyOn(env, "recheckVersion");
+      const refused = await version(env, "1.0.0");
+      expect(refused.refusedInputCount()).toBe(1);
+      expect(refused.getInputFindings().map((f) => f.code)).toContain(
+         "load-type-field-missing",
+      );
+      // The column comes back: the timer's re-check heals it, with no
+      // reload, route re-check or republish.
+      fs.writeFileSync(data, "id,label,extra\n1,a,x\n");
+      const served = () => env.getVersionService()!.cache.peek(PKG, "1.0.0");
+      expect(
+         await until(() => served()?.refusedInputCount() === 0, 30_000),
+      ).toBe(true);
+      expect(recheck.mock.calls.every((c) => c[2] === "timer")).toBe(true);
+      expect(served()!.inputsAnswer().inputs?.[0]).toMatchObject({
+         verdict: "bound",
+         reason: "healed",
+      });
+   }, 60_000);
+
+   it("refuses a retyped column after a query's type error, and heals it on its timer once the type is back", async () => {
+      await publish(await newEnvironment(), csvSource("1.0.0"));
+      const data = path.join(envPath, PKG, "1.0.0", "data", "t.csv");
+      const env = await newEnvironment();
+      quickRefusedRechecks(env, 100);
+      const loaded = await version(env, "1.0.0");
+      expect(loaded.refusedInputCount()).toBe(0);
+      // The warehouse retypes `id` (a number in the contract) to text under
+      // the loaded copy: the next query fails at the warehouse with a type
+      // error, not a missing column.
+      fs.writeFileSync(data, "id,label,extra\nx,a,x\n");
+      const failed = await run(loaded, "run: t -> { aggregate: s is id.sum() }")
+         .then(() => undefined)
+         .catch((e: unknown) => e);
+      expect(String(failed)).toMatch(/No function matches|sum\(VARCHAR\)/);
+      // That rejection re-checks the version, which refuses the retype.
+      const served = () => env.getVersionService()!.cache.peek(PKG, "1.0.0");
+      expect(
+         await until(() => served()?.refusedInputCount() === 1, 30_000),
+      ).toBe(true);
+      const findings = served()!.getInputFindings();
+      expect(findings.map((f) => f.code)).toContain("load-type-field-mismatch");
+      expect(
+         findings.find((f) => f.code === "load-type-field-mismatch")?.phase,
+      ).toBe("query");
+      // The type comes back: the timed re-check heals it, no reload.
+      fs.writeFileSync(data, "id,label,extra\n1,a,x\n");
+      expect(
+         await until(() => served()?.refusedInputCount() === 0, 30_000),
+      ).toBe(true);
+   }, 60_000);
+
+   it("starts at most one re-check a minute per version on queries' type errors", async () => {
+      await publish(await newEnvironment(), csvSource("1.0.0"));
+      const env = await newEnvironment();
+      const loaded = await version(env, "1.0.0");
+      // The re-check itself does nothing, so the copy queried stays the one
+      // served and only the rate limit holds the later queries back.
+      const recheck = spyOn(env, "recheckVersion").mockImplementation(
+         async () => loaded,
+      );
+      fs.writeFileSync(
+         path.join(envPath, PKG, "1.0.0", "data", "t.csv"),
+         "id,label,extra\nx,a,x\n",
+      );
+      for (let i = 0; i < 3; i++) {
+         await run(loaded, "run: t -> { aggregate: s is id.sum() }").catch(
+            () => undefined,
+         );
+      }
+      expect(recheck).toHaveBeenCalledTimes(1);
+      expect(recheck.mock.calls[0]?.slice(0, 3)).toEqual([
+         PKG,
+         "1.0.0",
+         "query",
+      ]);
+      recheck.mockRestore();
    }, 60_000);
 
    it("loads nothing for a timed re-check whose copy left service while it waited", async () => {
@@ -2361,7 +2463,7 @@ describe("what a version's binding check reports", () => {
       await Promise.all(recheck.mock.results.map((r) => r.value));
    }, 60_000);
 
-   it("re-checks on its timer only a refusal a missing table made", () => {
+   it("re-checks on its timer only a refusal a missing table or a dropped or retyped column made", () => {
       const holding = (code: string) => ({
          getInputVerdicts: () =>
             new Map([
@@ -2379,10 +2481,12 @@ describe("what a version's binding check reports", () => {
             ]),
       });
       expect(holdsTableRefusal(holding("load-table-missing"))).toBe(true);
-      // A reload does not change a declared type's problem or a refused
-      // extract.
+      // A contract column dropped or retyped, which a later read can find
+      // back.
+      expect(holdsTableRefusal(holding("load-type-field-missing"))).toBe(true);
+      expect(holdsTableRefusal(holding("load-type-field-mismatch"))).toBe(true);
+      // A reload does not change an unreadable table or a refused extract.
       expect(holdsTableRefusal(holding("load-table-unreadable"))).toBe(false);
-      expect(holdsTableRefusal(holding("load-type-field-missing"))).toBe(false);
    });
 
    it("re-checks on its timer a plan whose upstream check the session broker cut short", () => {
@@ -2575,6 +2679,58 @@ describe("what a version's binding check reports", () => {
       env.recheckAfterQueryRejection(PKG, "1.0.0");
       expect(recheck).toHaveBeenCalledTimes(1);
       await recheck.mock.results[0]?.value;
+   }, 60_000);
+
+   it("backs the query-started re-check off when one refuses nothing new, on a version already holding a refusal", async () => {
+      // Two sources: `t` loses a contract column, `u` stays healthy.
+      const dir = path.join(root, "sources", "two-1.0.0");
+      writePackageFiles(
+         dir,
+         {
+            "data/t.csv": "id,label,extra\n1,a,x\n",
+            "data/u.csv": "id,label\n1,a\n",
+            "model.malloy":
+               "source: t is duckdb.table('data/t.csv')\nsource: u is duckdb.table('data/u.csv')\n",
+         },
+         { manifest: { name: PKG, version: "1.0.0" } },
+      );
+      await publish(await newEnvironment(), dir);
+      fs.writeFileSync(
+         path.join(envPath, PKG, "1.0.0", "data", "t.csv"),
+         "id,label\n1,a\n",
+      );
+      const env = await newEnvironment();
+      // The timer stays out of the way.
+      quickRefusedRechecks(env, 3_600_000);
+      const holding = await version(env, "1.0.0");
+      expect(holding.refusedInputCount()).toBe(1);
+      const served = () => env.getVersionService()!.cache.peek(PKG, "1.0.0")!;
+      // A user's own type mistake on the healthy source: the warehouse
+      // rejects the cast of its values.
+      const mistake = "run: u -> { aggregate: s is sum(label::number) }";
+      const recheck = spyOn(env, "recheckVersion");
+      const failed = await run(served(), mistake).catch((e: unknown) => e);
+      expect(String(failed)).toMatch(/Conversion Error/);
+      expect(recheck).toHaveBeenCalledTimes(1);
+      const first = (await recheck.mock.results[0]?.value) as Package;
+      // The same refusal as before, and nothing new.
+      expect(first.refusedInputCount()).toBe(1);
+      const at = versionSlotField<number>(env, {
+         get: (slot) => slot.inputs.queryRecheck?.at,
+         set: (slot, value) => {
+            slot.inputs.queryRecheck = {
+               ...slot.inputs.queryRecheck,
+               at: value,
+            };
+         },
+      });
+      const key = JSON.stringify([PKG, "1.0.0"]);
+      // A minute and more later, the same mistake: backed off, it starts
+      // no re-check.
+      at.set(key, Date.now() - 61_000);
+      await run(served(), mistake).catch(() => undefined);
+      expect(recheck).toHaveBeenCalledTimes(1);
+      recheck.mockRestore();
    }, 60_000);
 
    it("marks the findings of a re-check a query started with phase query, and a route's with load", async () => {
