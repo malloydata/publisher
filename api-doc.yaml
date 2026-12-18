@@ -7058,8 +7058,8 @@ components:
             The source's non-secret settings (a start date, a list of
             endpoints). Round-tripped verbatim on a read, so a credential belongs in `secrets`:
             a write whose `settings` holds one is refused with a 400 naming the key. That is a value
-            under a key that names a secret, or a string, of any length, under a key that contains one
-            (`stripe_api_key`, `db_password`) other than a few harmless compounds (`token_type`, `max_tokens`, `bypass_cache`, `bypass_ssl`, `cookie_name`, `credential_type`, and a few others); a string a redaction pass would mask (a token, a
+            under a key that names a secret, or a string, of any length, under a key that contains one or
+            anywhere below one (`stripe_api_key`, `db_password`) other than a few harmless compounds (`token_type`, `max_tokens`, `bypass_cache`, `bypass_ssl`, `cookie_name`, `credential_type`, and a few others); a string a redaction pass would mask (a token, a
             `password=…`, a bearer header); and a URL with a query string, userinfo or fragment.
             A number or a flag under such a key (`bypass_cache: true`) is allowed.
         secrets:
@@ -18403,8 +18403,9 @@ components:
         replica reports it), then drops it through the admin API's catalog
         route (`DELETE /catalogs/{catalog}/schemas/{schema}/tables/{table}`),
         which checks nothing. From 0.26.0 that admin route refuses a table in
-        a destination's build schema (`409 SCHEMA_IS_DESTINATION`) while an
-        environment on that server holds the destination, so a 0.26.0 host
+        a destination's build schema, or in a schema one of an environment's
+        syncs lands in (`409 SCHEMA_IS_DESTINATION`), while an environment on
+        that server holds the destination or the sync, so a 0.26.0 host
         uses `drop-storage-materialized-table`.
       required: [target, address, snapshot]
       properties:

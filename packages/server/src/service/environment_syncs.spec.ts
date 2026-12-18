@@ -512,6 +512,29 @@ describe("syncs on an environment push", () => {
          );
       });
 
+      it("refuses a string anywhere below a key that contains a secret's name, in a list or an object", async () => {
+         await refused(
+            { api_tokens: ["Xk29fQ1pLm8Zr3Vt"] },
+            "api_tokens[0]",
+            "list of strings",
+         );
+         await refused(
+            { stripe_api_key: { live: "sk_live_Xk29fQ1pLm8Zr3Vt" } },
+            "stripe_api_key.live",
+            "object",
+         );
+         await refused(
+            { api_tokens: [{ value: "Xk29fQ1pLm8Zr3Vt" }] },
+            "api_tokens[0].value",
+            "list of objects",
+         );
+         await refused(
+            { accounts: { github_token: [["Xk29fQ1pLm8Zr3Vt"]] } },
+            "accounts.github_token[0][0]",
+            "nested lists",
+         );
+      });
+
       it("allows a value that is not a string under such a key, and one that merely holds the letters", async () => {
          const current = await openStore();
          await add(current, [
@@ -523,6 +546,8 @@ describe("syncs on an environment push", () => {
                   tokens_per_page: 50,
                   passthrough: null,
                   nested: { bypass_cache: false },
+                  api_tokens: [1, 2],
+                  credentials: { token_type: "bearer" },
                },
             },
          ]);

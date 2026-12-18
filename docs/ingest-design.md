@@ -423,7 +423,7 @@ lifted as `generation` was, with v0's `extract.snapshot` kept as an extract's al
   string at 128 KiB, `DLT_SECRET_<n>=` included;
 - secrets over 1 MiB in all for one sync, counted on the merged record;
 - any `settings` value that is a URL with a query string, userinfo or fragment, a string a redaction pass would mask,
-  a string of any length under a key that contains a secret's name (`stripe_api_key`, `dbpassword`), or a value under a
+  a string of any length under a key that contains a secret's name or anywhere below one (`stripe_api_key`, `dbpassword`, `api_tokens: ["…"]`), or a value under a
   key that is one, since `settings` is returned on a read and `secrets` is not. A number or a flag under a containing key
   (`bypass_cache: true`) is allowed, and so is a string under a key on the short list of harmless compounds
   (`token_type`, `max_tokens`, `bypass_cache`, `bypass_ssl` and the like; `HARMLESS_KEYS` in `sync_service.ts`). A URL that needs a token goes in `secrets`.

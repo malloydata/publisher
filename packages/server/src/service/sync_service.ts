@@ -100,11 +100,19 @@ export function refuseNestedSyncs(
    }
 }
 
-/** The path, through objects and arrays at any depth, of the first `settings` entry that `matches` its key (undefined in an array) and value. */
+/**
+ * The path, through objects and arrays at any depth, of the first `settings` entry that `matches` its key (undefined in an array),
+ * value and whether a key above it contains a secret's name.
+ */
 function findInSettings(
    value: unknown,
-   matches: (key: string | undefined, inner: unknown) => boolean,
+   matches: (
+      key: string | undefined,
+      inner: unknown,
+      below: boolean,
+   ) => boolean,
    path = "",
+   below = false,
 ): string | undefined {
    const entries = Array.isArray(value)
       ? value.map((inner, i) => [`${path}[${i}]`, undefined, inner] as const)
@@ -115,8 +123,13 @@ function findInSettings(
           )
         : [];
    for (const [at, key, inner] of entries) {
-      if (matches(key, inner)) return at;
-      const found = findInSettings(inner, matches, at);
+      if (matches(key, inner, below)) return at;
+      const found = findInSettings(
+         inner,
+         matches,
+         at,
+         below || holdsCredentialKey(key),
+      );
       if (found !== undefined) return found;
    }
    return undefined;
@@ -172,13 +185,22 @@ const HARMLESS_KEYS: ReadonlySet<string> = new Set([
    "privatekeyformat",
 ]);
 
-// Any value under a secret's name is refused, and so is any string, of any length, under a key that merely contains one (`stripe_api_key`, `dbpassword`, `sas_url`) unless the key is listed as harmless; a number or a flag under a containing key (`bypass_cache: true`) is not a credential.
-const namesCredential = (key: string | undefined, inner: unknown) =>
+/** Whether a settings key contains a secret's name and is not listed as harmless. */
+const holdsCredentialKey = (key: string | undefined) =>
    key !== undefined &&
-   (isSecretFieldName(normalizeSettingKey(key)) ||
-      (typeof inner === "string" &&
-         containsSecretName(key) &&
-         !HARMLESS_KEYS.has(normalizeSettingKey(key))));
+   containsSecretName(key) &&
+   !HARMLESS_KEYS.has(normalizeSettingKey(key));
+
+// Any value under a secret's name is refused, and so is any string, of any length, under a key that contains one (`stripe_api_key`, `dbpassword`, `sas_url`) or anywhere below such a key, unless the string's own key is listed as harmless; a number or a flag (`bypass_cache: true`) is not a credential.
+const namesCredential = (
+   key: string | undefined,
+   inner: unknown,
+   below: boolean,
+) =>
+   (key !== undefined && isSecretFieldName(normalizeSettingKey(key))) ||
+   (typeof inner === "string" &&
+      (below || (key !== undefined && containsSecretName(key))) &&
+      !(key !== undefined && HARMLESS_KEYS.has(normalizeSettingKey(key))));
 const isCredentialUrl = (_key: string | undefined, inner: unknown) =>
    typeof inner === "string" && isUrlWithCredential(inner);
 // The operator audience, which leaves a storage location alone.
