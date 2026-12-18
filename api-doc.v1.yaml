@@ -6131,9 +6131,16 @@ components:
         settings:
           type: ["object", "null"]
           additionalProperties: true
-          description: The source's non-secret settings, returned as written. A credential, or a URL that carries a query
-            string, userinfo or fragment, or a string a redaction pass would mask or a string, of any length, under a key that contains a secret's name or anywhere below one (`stripe_api_key`; a few harmless compounds such as `token_type` excepted), belongs in `secrets`; a write whose `settings` holds one answers 400 `INVALID_REQUEST` naming the key
-            in `details.field`.
+          description: >
+            The source's non-secret settings (a start date, a list of
+            endpoints). Round-tripped verbatim on a read, so a credential belongs in `secrets`:
+            a write whose `settings` holds one is refused with a 400 `INVALID_REQUEST` naming the key in `details.field`.
+            That is a value under a key that names a secret, or a string, of any length, under a key that contains one or
+            anywhere below one (`stripe_api_key`, `db_password`) other than a few harmless compounds (`token_type`, `max_tokens`, `bypass_cache`, `bypass_ssl`, `cookie_name`, `credential_type`, and a few others); a string a redaction pass would mask (a token, a
+            `password=…`, an `Authorization` value: any `Bearer …`, or a token-shaped `Basic …`, `Digest …` or `Token …`); a `value` beside a `name`, `key` or `header`
+            that contains a secret's name, in any case (`{name: "X-Api-Key", value: …}`, or a pair `["X-Api-Key", …]` that is a list item or has a hyphenated name); and a URL with a query string,
+            userinfo or fragment, `user:password@host` included.
+            A number or a flag under such a key (`bypass_cache: true`) is allowed, and so is a dlt `columns` hint keyed by a column name such as `password_hash`.
         secrets:
           type: ["object", "null"]
           writeOnly: true

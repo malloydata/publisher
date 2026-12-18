@@ -5,8 +5,8 @@ SPDX-License-Identifier: MIT
 
 # Ingest: dlt streams into one table each
 
-> **Status: partly shipped.** The `dlt-sync` skill ships; its `run` and the child protocol contract,
-> `docs/dlt-child-protocol.yaml`, are in #2685. D2's admin fixes (#2459, 0.25.0) and D1's `role` setting (#2583, 0.26.3)
+> **Status: partly shipped.** The `dlt-sync` skill ships (`check`, `run`, `reset`); its child protocol contract,
+> `docs/dlt-child-protocol.yaml`, is in #2685. D2's admin fixes (#2459, 0.25.0) and D1's `role` setting (#2583, 0.26.3)
 > ship. The environment's `syncs` field ships in 0.27.3 (#2687): its record, its write rules and its schema. Running a
 > sync, dlt ingest itself, is planned for 0.28.0 and is proposed
 > here. Routes, fields and codes of the proposed part are sketches until they are built, and a name in
@@ -424,11 +424,11 @@ lifted as `generation` was, with v0's `extract.snapshot` kept as an extract's al
 - a secret value under 8 characters, holding a NUL, or over 128 KiB less 64 bytes, since Linux caps one environment
   string at 128 KiB, `DLT_SECRET_<n>=` included;
 - secrets over 1 MiB in all for one sync, counted on the merged record;
-- any `settings` value that is a URL with a query string, userinfo or fragment, a string a redaction pass would mask (a token-shaped `Authorization` value such as `Bearer …` included),
-  a `value` beside a `name`, `key` or `header` that contains a secret's name (or the second of such a pair in a list), a string of any length under a key that contains a secret's name or anywhere below one (`stripe_api_key`, `dbpassword`, `api_tokens: ["…"]`), or a value under a
+- any `settings` value that is a URL with a query string, userinfo or fragment, a string a redaction pass would mask (any `Bearer …` value and a token-shaped `Basic …`, `Digest …` or `Token …` included),
+  a `value` beside a `name`, `key` or `header` that contains a secret's name, in any case (or the second of such a pair, in a list or with a hyphenated name), a string of any length under a key that contains a secret's name or anywhere below one (`stripe_api_key`, `dbpassword`, `api_tokens: ["…"]`), or a value under a
   key that is one, since `settings` is returned on a read and `secrets` is not. A number or a flag under a containing key
   (`bypass_cache: true`) is allowed, and so is a string under a key on the short list of harmless compounds
-  (`token_type`, `max_tokens`, `bypass_cache`, `bypass_ssl` and the like; `HARMLESS_KEYS` in `sync_service.ts`). A URL that needs a token goes in `secrets`.
+  (`token_type`, `max_tokens`, `bypass_cache`, `bypass_ssl` and the like; `HARMLESS_KEYS` in `sync_service.ts`) or is a dlt `columns` hint keyed by a column name (`password_hash`). A URL that needs a token goes in `secrets`.
 
 `secrets: {}` keeps the stored secrets and `secrets: null` clears them, as connections' rule says.
 

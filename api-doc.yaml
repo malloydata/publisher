@@ -7060,10 +7060,10 @@ components:
             a write whose `settings` holds one is refused with a 400 naming the key. That is a value
             under a key that names a secret, or a string, of any length, under a key that contains one or
             anywhere below one (`stripe_api_key`, `db_password`) other than a few harmless compounds (`token_type`, `max_tokens`, `bypass_cache`, `bypass_ssl`, `cookie_name`, `credential_type`, and a few others); a string a redaction pass would mask (a token, a
-            `password=…`, a token-shaped `Authorization` value such as `Bearer …` or `Basic …`); a `value` beside a `name`, `key` or `header`
-            that contains a secret's name (`{name: "X-Api-Key", value: …}`, or a pair `["X-Api-Key", …]` that is an item of a list); and a URL with a query string,
+            `password=…`, an `Authorization` value: any `Bearer …`, or a token-shaped `Basic …`, `Digest …` or `Token …`); a `value` beside a `name`, `key` or `header`
+            that contains a secret's name, in any case (`{name: "X-Api-Key", value: …}`, or a pair `["X-Api-Key", …]` that is a list item or has a hyphenated name); and a URL with a query string,
             userinfo or fragment, `user:password@host` included.
-            A number or a flag under such a key (`bypass_cache: true`) is allowed.
+            A number or a flag under such a key (`bypass_cache: true`) is allowed, and so is a dlt `columns` hint keyed by a column name such as `password_hash`.
         secrets:
           type: ["object", "null"]
           writeOnly: true
