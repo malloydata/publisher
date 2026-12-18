@@ -193,8 +193,8 @@ regression.
   (`packages/server/src/storage/migrations/0030_version_files.ts`, on `feat/0280-address-2`). The
   database records what was published, and the files are held to it.
   - A version's files are verified against it each time they are fetched again: at a re-publish of
-    an id that already exists, which compares the fetched tree and places no files, and at a
-    restore or re-fetch, which place them (`verifyFiles`, `versions/version_service.ts` l.3580;
+    an id that already exists, which compares the fetched tree and places files only if the
+    version's folder is missing, and at a restore or re-fetch, which place them (`verifyFiles`, `versions/version_service.ts` l.3580;
     `fetchForRestore`, `versions/version_store.ts` l.365; both on `feat/0280-address-2`). No load
     re-reads the files.
   - **A mismatch fails closed.** A publish answers `VERSION_CONFLICT`; a restore or re-fetch leaves
@@ -1049,7 +1049,7 @@ The adoption design (revisions 2–5) was roughly 1,500 lines more source. All o
 | R8 | A rollback doubles the cost, or binds a stale A1 entry | Stated plainly. The flip is planned as one-way. Hosts delete A1 entries after each commit |
 | R9 | A Malloy change to field usage moves addresses | The address capture fails on the bump. Epoch bump |
 | R10 | Engine semantics change under identical SQL | Not covered, as today |
-| R13 | A published version's files on disk differ from what was published, or a link reaches content the hash names only by its target | Links normalized at publish (D16); files verified against the version-row manifest whenever written to disk, failing closed (D6). Residual: a version placed before 0.28.0 with a link out of its package, after a re-publish backfills its manifest and until it is next placed (restore or re-fetch); the read folds only the link's path (§1.1) |
+| R13 | A published version's files on disk differ from what was published, or a link reaches content the hash names only by its target | Links normalized at publish (D16); files verified against the version-row manifest each time they are fetched again (a re-publish, a restore or a re-fetch), failing closed (D6). Residual: a version placed before 0.28.0 with a link out of its package, after a re-publish backfills its manifest and until it is next placed (restore or re-fetch); the read folds only the link's path (§1.1) |
 | R14 | An address misses an input the build reads | An untextable table fails closed (D21); in-place inputs followed (D23); givens resolved across the import closure (D22); the deletion oracle |
 
 **G2, answered by the service team (2026-12-14):**
