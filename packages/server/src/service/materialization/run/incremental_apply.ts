@@ -23,6 +23,7 @@
  * repeat, not a corruption.
  */
 
+import type { BuildStamp } from "./table_mark_sql";
 import { BuildCancelledError } from "../domain/build_cancelled";
 import { runAsInternalStatement } from "../../duckdb_lockdown";
 import { inMetadataLane, withCancelSignal } from "../../sessions/scope";
@@ -1553,6 +1554,21 @@ export interface DeltaTarget {
     * scripting block, see incremental_delta_strategy.ts).
     */
    runSignal?: AbortSignal;
+   /**
+    * Told the range a delta applies just before its script runs, and awaited:
+    * the run records it (target_checkpoints.ts), and a record that fails
+    * stops the delta, with the table and its boundary as they were.
+    */
+   beforeDelta?(range: {
+      start: WatermarkBound;
+      end: WatermarkBound;
+   }): Promise<void>;
+   /**
+    * The build stamp on the table (table_mark_sql.ts), read before a delta
+    * is trusted: undefined when it carries none, `unread` when the read
+    * failed.
+    */
+   readStamp?(): Promise<BuildStamp | "unread" | undefined>;
    /** The table as the CREATE quoted it, for the DML and the emptiness probe. */
    quotedTablePath: string;
    /** The same table as a LOGICAL (unquoted) path, for the column metadata read. */

@@ -14,6 +14,11 @@
  * store's unique index; every table write goes through its collaborators.
  */
 
+import {
+   extractTargetOf,
+   RunTargets,
+   type PlannedTarget,
+} from "./target_checkpoints";
 import { isGeneration } from "../domain/generation";
 import { trackBackgroundWork } from "../../background_work";
 import { errorCodeOf } from "../../../error_code";
@@ -39,7 +44,10 @@ import { isUsableTableName } from "./manifest_loader";
 import { logger } from "../../../logger";
 import { redactLocation } from "../../../redaction";
 import type { MaterializationMode } from "../../../materialization_metrics";
-import { Materialization } from "../../../storage/DatabaseInterface";
+import {
+   Materialization,
+   type MaterializationTarget,
+} from "../../../storage/DatabaseInterface";
 import { DuplicateActiveMaterializationError } from "../../../storage/duckdb/MaterializationRepository";
 import type { components } from "../../../api";
 import { withSpan } from "../../../telemetry";
@@ -156,6 +164,7 @@ import {
    type StaleLedgerEntry,
    validateInstructions,
    writeTargetsFor,
+   placedInstructions,
 } from "./run_instructions";
 import { packageRelativeText } from "../../../package_relative_text";
 import { buildSource } from "./source_build";
@@ -532,6 +541,36 @@ export function storedAnswerProblem(
    return undefined;
 }
 
+/**
+ * Every table a run means to build, as its record plans them: each stored
+ * instruction the package's plan places on a connection, and each extract
+ * generation.
+ */
+function plannedTargetsOf(
+   target: RunTarget,
+   derived: RunInstructions,
+): PlannedTarget[] {
+   const stored = placedInstructions(
+      target.pkg.getBuildPlan({ mechanism: "stored" }),
+      derived.instructions,
+   );
+   return [
+      ...stored.map(
+         ({ instruction, connectionName }): PlannedTarget => ({
+            sourceEntityId: instruction.sourceEntityId,
+            kind: "stored",
+            address: instruction.sourceEntityId,
+            ...(typeof instruction.generation === "number"
+               ? { generation: instruction.generation }
+               : {}),
+            physicalTableName: instruction.physicalTableName,
+            connectionName,
+         }),
+      ),
+      ...derived.extracts.map((o) => extractTargetOf(o)),
+   ];
+}
+
 /** The query context every statement of a run carries. */
 /**
  * A build scope's session path naming its run, `<kind>/<run id>`, so the
@@ -798,6 +837,8 @@ export class MaterializationService {
          lifecycle: this.lifecycle,
          dropManifestEntries: (...args) =>
             this.collaborators.dropManifestEntries(...args),
+         rebindLoadedVersions: (environmentName, packageName) =>
+            this.committer.rebindLoadedVersions(environmentName, packageName),
          // The locks a run's start takes for its active-run check, in the
          // same order (see createMaterialization), so a reclaim never
          // decides while a run starts, and never waits on a run's start
@@ -910,6 +951,14 @@ export class MaterializationService {
                   reservations: new Map(),
                   environment: options.environment.getEnvironmentName(),
                   signal: undefined,
+                  // Each Postgres backend the build's statements run on,
+                  // recorded on its target before the statement is sent.
+                  ...(options.checkpoint
+                     ? {
+                          onBuildSession: (backend) =>
+                             options.checkpoint!.handles({ backend }),
+                       }
+                     : {}),
                },
                () => buildSource(options),
             ),
@@ -1045,6 +1094,16 @@ export class MaterializationService {
          packageName,
          versionId,
       );
+   }
+
+   /**
+    * The tables run `id` builds and how far each build got
+    * (target_checkpoints.ts), for a run {@link getMaterialization} found.
+    */
+   async getMaterializationTargets(
+      id: string,
+   ): Promise<MaterializationTarget[]> {
+      return this.repository.listMaterializationTargets(id);
    }
 
    /**
@@ -2459,9 +2518,11 @@ export class MaterializationService {
       target: RunTarget,
       derived: RunInstructions,
       stored: StoredSoFar,
+      targets: RunTargets,
    ): MechanismBuilder {
       const { environment } = target;
       const builder = extractBuilder(derived.extracts, {
+         targets,
          owner: packageOwner(run.environmentName, run.packageName),
          environment,
          managedSchemas: async (connection) =>
@@ -2533,6 +2594,15 @@ export class MaterializationService {
       incremental: IncrementalRunContext | undefined,
       state: RunState,
    ): Promise<InstructedBuildResult> {
+      // Every table the run means to build, recorded before it builds any
+      // (target_checkpoints.ts). A run whose record cannot be written
+      // builds nothing.
+      const targets = new RunTargets(
+         this.repository,
+         run.id,
+         target.environmentId,
+      );
+      await targets.plan(plannedTargetsOf(target, derived));
       let extracts: MechanismBuilder | undefined;
       let built = await this.executeInstructedBuild(
          run,
@@ -2548,9 +2618,11 @@ export class MaterializationService {
                     target,
                     derived,
                     stored,
+                    targets,
                  );
                  return [extracts];
               },
+         targets,
       );
       if (derived.untouched && Object.keys(derived.untouched).length > 0) {
          built = {
@@ -2586,6 +2658,7 @@ export class MaterializationService {
       incremental: IncrementalRunContext | undefined,
       state: RunState,
       otherBuilders: InstructedBuildOptions["otherBuilders"],
+      targets: RunTargets,
    ): Promise<InstructedBuildResult> {
       const { id, packageName, opts, signal, orchestrated } = run;
       const { environmentId, environment, pkg, compiled } = target;
@@ -2623,6 +2696,17 @@ export class MaterializationService {
          priorRefusals: Object.values(derivedRefused),
          clearedTiers,
          ...(rebuiltToVerify ? { rebuiltToVerify } : {}),
+         targets,
+         // The repair's own check, read fresh as each build asks.
+         committedBuild: async (build) =>
+            this.reclaimer.committedBuildOf(
+               environment,
+               (await readRunHistory(
+                  this.repository,
+                  environmentId,
+                  packageName,
+               )) ?? [],
+            )(build),
          hostInstructed: orchestrated,
          freshness: (() => {
             const index = declaredFreshnessIndex(

@@ -15,6 +15,12 @@
  * marked as its own.
  */
 
+import {
+   isOpenTarget,
+   owesTargetRepair,
+   repairInterruptedRun,
+   TARGETS_REPAIRED_KEY,
+} from "./target_repair";
 import { errorCodeOf } from "../../../error_code";
 import {
    dropVerdict,
@@ -92,7 +98,12 @@ import {
    expireGenerationSnapshots,
    listStorageTables,
 } from "./storage_admin";
-import { backupNameOf, stagingNameOf } from "./build_table_names";
+import {
+   backupNameOf,
+   runBackupNameOf,
+   stagingNamesOf,
+} from "./build_table_names";
+import { isGeneration } from "../domain/generation";
 import { BuildEnvironment } from "./build_upstreams";
 import { statementRunOptions } from "./build_query_tag";
 import { isActiveRun } from "./run_status";
@@ -666,6 +677,15 @@ function activeWrites(listed: Materialization[], writer?: string): string[] {
       ]);
 }
 
+/** A build a committed manifest may name: its table, at its address and generation. */
+type CommittedBuild = {
+   physicalTableName: string;
+   address: string;
+   generation: number | null;
+   /** The attempt: only this run's commit counts (cut_swap.ts). */
+   run?: string;
+};
+
 /**
  * The key {@link tablesStillReferenced} holds a table segment under, so a
  * reclaim keeps any table a committed run names anywhere under that segment.
@@ -882,6 +902,9 @@ async function dropDatabaseTable(
                   // Its staging and backup names, which a crash part-way through a
                   // build can leave.
                   leftoversOf: entry.sourceEntityId,
+                  ...(isGeneration(entry.generation)
+                     ? { leftoverGeneration: entry.generation }
+                     : {}),
                },
             ),
       );
@@ -1266,6 +1289,16 @@ export class Reclaimer {
           */
          supersededGraceMs?: number;
          /**
+          * Bind the package's loaded copies again from the store
+          * (ManifestCommitter.rebindLoadedVersions): after a repair put a
+          * table back under its name, which the load, run before the repair,
+          * found empty and left unbound. Absent (a spec's): no rebind.
+          */
+         rebindLoadedVersions?: (
+            environmentName: string,
+            packageName: string,
+         ) => Promise<unknown>;
+         /**
           * How long one probe of a destination table may take
           * ({@link DESTINATION_PROBE_TIMEOUT_MS}).
           */
@@ -1505,6 +1538,15 @@ export class Reclaimer {
             try {
                const environmentId =
                   await this.resolveEnvironmentId(environmentName);
+               // What an interrupted run left part-built is repaired first:
+               // a swap cut short is put back, and a statement still running
+               // is cancelled before its staging table is dropped.
+               await this.repairSweptRuns(
+                  environmentName,
+                  environmentId,
+                  packageName,
+                  request,
+               );
                const owing = async () =>
                   (
                      (await readRunHistory(
@@ -1559,6 +1601,227 @@ export class Reclaimer {
             }
          },
       );
+   }
+
+   /**
+    * Repair what each swept run of the package left open in its warehouse
+    * (target_repair.ts), and mark a run whose every target is settled, so it
+    * is not read again. A run whose repair is owed is tried again at the
+    * next load or run. Under the package's locks, as the swept drops are, so
+    * no run of the package starts a swap meanwhile; a table a run of the
+    * package is writing (another active run's, or `inFlight`) is left to
+    * that run.
+    *
+    * A run whose repair put a table back under a served name is marked only
+    * after the package's loaded copies are bound again (outside the locks,
+    * as a rebind takes the package's lock), under the locks a second time:
+    * its mark then means the name answers from the table, not live. A
+    * rebind that fails leaves it unmarked; the next load binds afresh and
+    * finds its targets settled.
+    */
+   private async repairSweptRuns(
+      environmentName: string,
+      environmentId: string,
+      packageName: string,
+      request: { runId?: string; inFlight?: () => readonly string[] },
+   ): Promise<void> {
+      const listed =
+         (await readRunHistory(this.repository, environmentId, packageName)) ??
+         [];
+      const owing: Materialization[] = [];
+      // Left nothing open: marked under the locks, as the swept drops
+      // rewrite the same run's metadata there.
+      const closed: Materialization[] = [];
+      for (const m of listed) {
+         if (!isSweptRun(m) || !owesTargetRepair(m)) continue;
+         // Read first: nearly always, a swept run left nothing open. A
+         // store that cannot say is asked again at the next load or run.
+         let targets: Awaited<
+            ReturnType<typeof this.repository.listMaterializationTargets>
+         > = [];
+         try {
+            targets = await this.repository.listMaterializationTargets(m.id);
+         } catch {
+            continue;
+         }
+         (targets.some(isOpenTarget) ? owing : closed).push(m);
+      }
+      if (owing.length === 0 && closed.length === 0) return;
+      const environment = await this.deps.host.getEnvironment(
+         parseEnvironmentName(environmentName),
+         false,
+      );
+      // Resolved outside the locks: resolving may load the package, which
+      // takes the package's lock.
+      const resolvers = new Map<
+         string | null,
+         (name: string) => Promise<MalloyConnection | undefined>
+      >();
+      for (const version of new Set(owing.map((m) => m.version))) {
+         resolvers.set(
+            version,
+            await this.connectionResolverFor(environment, packageName, version),
+         );
+      }
+      // Runs whose repair put a table back under a served name: marked once
+      // the package is bound again, below.
+      const rebindFirst: Materialization[] = [];
+      // Any repair that put a name back, its run still owing or not.
+      let settledAny = false;
+      await this.underPackageLocks(
+         environment,
+         environmentId,
+         packageName,
+         async () => {
+            const now =
+               (await readRunHistory(
+                  this.repository,
+                  environmentId,
+                  packageName,
+               )) ?? [];
+            const inFlight = new Set([
+               ...activeWrites(now, request.runId),
+               ...(request.inFlight?.() ?? []),
+            ]);
+            for (const m of closed) await this.markTargetsRepaired(m.id);
+            const committed = this.committedBuildOf(environment, now);
+            for (const m of owing) {
+               let settledName = false;
+               const repaired = await repairInterruptedRun({
+                  run: m,
+                  store: this.repository,
+                  connectionFor: resolvers.get(m.version)!,
+                  committed,
+                  inFlight,
+                  onSettledName: () => {
+                     settledName = true;
+                     settledAny = true;
+                  },
+                  onWritable: (name, connection, fn) =>
+                     onWritableConnection(environment, name, connection, fn),
+               });
+               // Marked once nothing of it is open, settled now or left
+               // open by nothing, so no later load reads its targets again;
+               // one still owing is read again by the next load. One that
+               // put a name back waits for the rebind.
+               if (repaired === "owed") continue;
+               if (settledName) rebindFirst.push(m);
+               else await this.markTargetsRepaired(m.id);
+            }
+         },
+      );
+      if (!settledAny) return;
+      // A repair put a table back under a name the package's load found
+      // empty: that table waits on the load's unread retry, whose backoff
+      // may give up first. Bound again now, outside the locks, as a rebind
+      // takes the package's lock; only when a served name changed.
+      const rebind = this.deps.rebindLoadedVersions;
+      if (rebind) {
+         try {
+            await rebind(environmentName, packageName);
+         } catch (err) {
+            logger.warn("Could not rebind a package after repairing its run", {
+               environmentName,
+               packageName,
+               code: errorCodeOf(err),
+            });
+            return;
+         }
+      }
+      if (rebindFirst.length === 0) return;
+      // Marked under the locks, as the swept drops rewrite the same
+      // metadata there; no warehouse statement runs under them.
+      await this.underPackageLocks(
+         environment,
+         environmentId,
+         packageName,
+         async () => {
+            for (const m of rebindFirst) await this.markTargetsRepaired(m.id);
+         },
+      );
+   }
+
+   /**
+    * Mark swept run `runId` as owing no repair of its targets, so no later
+    * load or run reads them again. Under the package's locks: the swept
+    * drops rewrite the same metadata there. Best-effort: unmarked, it is
+    * read again and answers the same.
+    */
+   private async markTargetsRepaired(runId: string): Promise<void> {
+      try {
+         const current = await this.repository.getMaterializationById(runId);
+         if (!current) return;
+         await this.repository.updateMaterialization(runId, {
+            metadata: {
+               ...(current.metadata ?? {}),
+               [TARGETS_REPAIRED_KEY]: true,
+            },
+         });
+      } catch (err) {
+         logger.debug("Could not mark a swept run's targets repaired", {
+            code: errorCodeOf(err),
+         });
+      }
+   }
+
+   /**
+    * Whether a committed manifest names a target's own build (its table at
+    * its address and generation): a committed run of this store, or a
+    * manifest a host registered. `unknown` when the registered manifests
+    * cannot be read.
+    */
+   committedBuildOf(
+      environment: MaterializationEnvironment,
+      listed: readonly Materialization[],
+   ): (target: CommittedBuild) => Promise<boolean | "unknown"> {
+      const names = (
+         target: CommittedBuild,
+         entry: Pick<
+            ManifestEntry,
+            | "physicalTableName"
+            | "builtAddress"
+            | "sourceEntityId"
+            | "generation"
+         >,
+      ) =>
+         entry.physicalTableName === target.physicalTableName &&
+         (entry.builtAddress ?? entry.sourceEntityId) === target.address &&
+         entry.generation === target.generation;
+      return async (target: CommittedBuild) => {
+         // A committed run of this store names its own attempt: when the
+         // query names one, only that run's commit counts.
+         if (
+            listed.some(
+               (m) =>
+                  m.status === "MANIFEST_FILE_READY" &&
+                  (target.run === undefined || m.id === target.run) &&
+                  Object.values(m.manifest?.entries ?? {}).some((e) =>
+                     names(target, e),
+                  ),
+            )
+         ) {
+            return true;
+         }
+         const registered = await this.registeredManifestEntries(environment);
+         if ("unreadable" in registered) return "unknown";
+         // A stored table a host committed is in its manifest's database
+         // entries; an extract's, in its destination entries. An entry
+         // keyed by the host's own id, with no builtAddress, matches no
+         // content address, so it proves nothing either way.
+         const named =
+            registered.builds.some(
+               (b) =>
+                  b.physicalTableName === target.physicalTableName &&
+                  b.address === target.address &&
+                  b.generation === target.generation,
+            ) || registered.entries.some((e) => names(target, e));
+         // A host's manifest does not say which attempt it committed. One
+         // naming this build is taken as committing the build at the name:
+         // another attempt at the same generation (a re-send that rebuilt it
+         // over a rebuilt upstream) is the same build's SQL, complete, so
+         // the older copy is dropped rather than kept, owed, for good.
+         return named;
+      };
    }
 
    /** {@link reclaimSweptRunTables}'s decision and drops, under its locks. */
@@ -2108,15 +2371,14 @@ export class Reclaimer {
          .find(
             (e) =>
                !!e.physicalTableName &&
-               [stagingNameOf, backupNameOf].some((nameOf) =>
-                  atSite({
-                     ...e,
-                     physicalTableName: nameOf(
-                        e.physicalTableName,
-                        e.sourceEntityId,
-                     ),
-                  }),
-               ),
+               [
+                  ...stagingNamesOf(
+                     e.physicalTableName,
+                     e.sourceEntityId,
+                     isGeneration(e.generation) ? e.generation : undefined,
+                  ),
+                  backupNameOf(e.physicalTableName, e.sourceEntityId),
+               ].some((name) => atSite({ ...e, physicalTableName: name })),
          );
       if (copyOf) {
          throw new InvalidArgumentError(
@@ -2708,9 +2970,20 @@ export class Reclaimer {
       // best-effort: the table is gone whatever comes of them, and a copy
       // that cannot be dropped is logged and counted as a failed drop.
       if (leftoversOf) {
+         const recordedGeneration = evidence.recorded?.generation;
          for (const copy of [
-            stagingNameOf(physicalTableName, leftoversOf),
+            ...stagingNamesOf(
+               physicalTableName,
+               leftoversOf,
+               isGeneration(recordedGeneration)
+                  ? recordedGeneration
+                  : undefined,
+            ),
             backupNameOf(physicalTableName, leftoversOf),
+            // The named run's own backup name, its swap's.
+            ...(materializationId
+               ? [runBackupNameOf(physicalTableName, materializationId)]
+               : []),
          ]) {
             await DATABASE.drop(tier, { physicalTableName: copy }).catch(
                (err: unknown) => {
@@ -3413,6 +3686,8 @@ export class Reclaimer {
    ): Promise<
       | {
            entries: ManifestEntry[];
+           /** Each stored (database) entry's build: table, address, generation. */
+           builds: CommittedBuild[];
            names: string[];
            locations: Map<string, string>;
         }
@@ -3433,8 +3708,9 @@ export class Reclaimer {
          }
       }
       const entries: ManifestEntry[] = [];
+      const builds: CommittedBuild[] = [];
       const names: string[] = [];
-      if (all.size === 0) return { entries, names, locations };
+      if (all.size === 0) return { entries, builds, names, locations };
       const results = await Promise.allSettled(
          [...all.keys()].map((location) =>
             environment.readRegisteredManifest(location),
@@ -3450,15 +3726,22 @@ export class Reclaimer {
             };
          }
          const { tableNameManifest, extractEntries } = result.value;
-         for (const e of Object.values(tableNameManifest)) {
+         for (const [sourceEntityId, e] of Object.entries(tableNameManifest)) {
             names.push(e.tableName);
+            if (e.generation !== undefined) {
+               builds.push({
+                  physicalTableName: e.tableName,
+                  address: e.builtAddress ?? sourceEntityId,
+                  generation: e.generation,
+               });
+            }
          }
          for (const e of Object.values(extractEntries)) {
             entries.push(e);
             names.push(e.physicalTableName);
          }
       }
-      return { entries, names, locations };
+      return { entries, builds, names, locations };
    }
 
    /**

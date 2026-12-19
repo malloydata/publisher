@@ -476,6 +476,12 @@ export type RunStore = Pick<
    | "renewMaterializationLease"
    | "updateMaterialization"
    | "updateMaterializationFrom"
+   | "writeMaterializationTarget"
+   | "writeMaterializationTargets"
+   | "listMaterializationTargets"
+   | "findSwappedMaterializationTarget"
+   | "writeMaterializationTargetHandles"
+   | "listOwingMaterializationTargets"
 >;
 
 /**

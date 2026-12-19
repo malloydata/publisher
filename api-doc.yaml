@@ -15517,6 +15517,102 @@ components:
         updatedAt:
           type: string
           format: date-time
+        targets:
+          x-audience: host
+          type: array
+          description: >-
+            Each table the run builds, and how far its build got: on
+            `get-materialization` only, never on a listing; empty for a run
+            recorded before 0.28.0 and for one that built nothing. Each phase
+            is recorded before the warehouse step it guards, so after a crash
+            a target says which names and statements the run may have left
+            (see docs/local-state.md, "What a run records as it builds").
+            Ordered by `sourceEntityId`, then `physicalTableName`.
+          items:
+            $ref: "#/components/schemas/MaterializationTarget"
+
+    MaterializationTarget:
+      type: object
+      x-audience: host
+      description: >-
+        One table a run builds: a stored table (built under a staging name and
+        swapped onto its own) or an extract generation (its own table).
+      required:
+        [sourceEntityId, kind, address, physicalTableName, phase, updatedAt]
+      properties:
+        sourceEntityId:
+          type: string
+          description: The instruction's source entity, as the manifest keys its entry.
+        kind:
+          type: string
+          enum: [stored, extract]
+        address:
+          type: string
+          description: The address the table is built at, which its generation counts at.
+        generation:
+          type: integer
+          minimum: 1
+          description: >-
+            The build's generation, as its instruction named it (or a
+            standalone run minted it). Absent when none was named.
+        physicalTableName:
+          type: string
+          description: The table the build writes, as its instruction named it.
+        stagingTableName:
+          type: string
+          description: >-
+            The name a stored build writes before its swap. Absent on an
+            extract, on a delta, and on a target that has not begun.
+        phase:
+          type: string
+          enum: [planned, building, built, swapping, swapped, failed]
+          description: >-
+            `planned`: nothing written yet. `building`: a statement that
+            writes may be running (a staging CTAS, a delta, an extract
+            generation's write). `built`: the staging table is complete and
+            its contract read. `swapping`: the swap onto the served name may
+            be under way. `swapped`: the served name holds this build, and
+            `entry` says what it is. `failed`: the build stopped. A full
+            rebuild stops before its swap, leaving the served name holding
+            what it held before; a delta that committed before a later step
+            failed has changed the table. An open set: a client
+            treats a phase it does not know as `building`.
+        statementHandles:
+          type: object
+          additionalProperties: true
+          description: >-
+            Where the build's warehouse statements run, so a later boot can
+            cancel one a dead process left running: `connectionName`,
+            `publisherRun` (the run's tag, which every build statement
+            carries), for an extract its `storageDestinationName`, and on
+            Postgres `backend` (`pid`, `backendStart`, `applicationName`),
+            the backend a statement was sent to, recorded before it was sent.
+          properties:
+            connectionName:
+              type: string
+        entry:
+          $ref: "#/components/schemas/ManifestEntry"
+          description: The manifest entry, once `swapped`.
+        deltaRange:
+          type: object
+          description: >-
+            The range an incremental delta applies, recorded before its
+            statement runs: `start` and `end`, each a watermark as
+            `{malloyType, value}`.
+          additionalProperties: true
+        owes:
+          type: array
+          items:
+            type: string
+          description: >-
+            Tables this build left in the warehouse that a later repair or
+            re-send must settle, by name: a copy it parked and could not put
+            back, a staging table no stamp proves is its own, or the backup of
+            a swap another runner cut short that it could not settle. Absent
+            when it owes none.
+        updatedAt:
+          type: string
+          format: date-time
 
     BuildPlan:
       type: object
@@ -16947,8 +17043,12 @@ components:
             a stored instruction as optional. An entry's generation is the
             build that last wrote its table: a refresh that applied nothing
             keeps the previous one, so the number sent may be absent from the
-            manifest the run commits. 0.28.0 does not check it against an
-            earlier generation of the table; 0.29.0 may refuse a stored
+            manifest the run commits. From 0.28.0 a host's stored
+            instruction naming the same generation of the same address into
+            the same table as a build that already happened is a re-send: it
+            builds nothing and commits that build's entry, marked `reused:
+            "already_built"` (see `ManifestEntry.reused`). 0.28.0 refuses no
+            generation for being older; 0.29.0 may refuse a stored
             instruction whose generation is not newer than the newest
             Publisher has committed for the table's address. On an extract's instruction, when
             both are sent they must be equal, or the request answers 400. `extract.generation` is read as a
@@ -17468,6 +17568,10 @@ components:
             so the previous table is left as it was; an incremental delta,
             which writes in place, fails after its write, and its previous
             entry then understates the table's freshness, never its rows.
+            `cut_swap_unsettled` (a re-sent instruction found a swap another
+            runner cut short at its table, and could neither put the previous
+            table back nor prove the table at the name is a committed build;
+            nothing was written; `retryable`).
             `schema_incompatible` (a build whose upstream's stored table is
             not what it was planned or built over: an upstream table altered
             since its build). It
@@ -17996,6 +18100,22 @@ components:
             Absent for a non-incremental source, and for an incremental one
             whose source is empty (no boundary is derivable, so none is
             recorded).
+        reused:
+          type: string
+          description: >-
+            Set when this run built nothing for the entry because the build
+            it was instructed already happened: `already_built`, a re-sent
+            instruction for the same generation of the same address into the
+            same table. Either a host-instructed run on this server recorded
+            that build (the entry is that run's, its `builtAt` kept), or the
+            table's build stamp names it as a host-instructed build (the
+            entry is read back from the table, with `buildDurationMs` and
+            `queryCostBytes` null, and `builtAt` the time the stamp was
+            written, never later than the build's). A standalone run's build
+            never proves a re-send. An incremental table that only its stamp
+            proves is rebuilt in full instead, and carries no `reused`. An
+            open set: a client treats a value it does not know as reused.
+            From 0.28.0.
         refresh:
           type: string
           enum: [delta, full, none]
