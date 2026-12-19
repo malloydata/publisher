@@ -461,6 +461,18 @@ describe("a settle's two renames, recorded before the first (#2808)", () => {
       expect(w.statements.at(-1)).toBe(`clear ${BACKUP}`);
    });
 
+   it("clears the record when the first rename errors and the name still holds its table", async () => {
+      const w = cutAfterRenameIn((sql) =>
+         sql.startsWith(`ALTER TABLE "${PHYSICAL}"`),
+      );
+      const { owed } = await resend(w.connection, false, {
+         settleIntent: loggedIntent(w.statements),
+      });
+      expect(w.statements.at(-1)).toBe(`clear ${BACKUP}`);
+      expect(owed).toEqual([[BACKUP]]);
+      expect(w.tables).toEqual({ [PHYSICAL]: "cut g2", [BACKUP]: "g1" });
+   });
+
    it("keeps the record when the first rename errors but took effect (a DDL that timed out)", async () => {
       const w = cutAfterRenameIn();
       const runSQL = w.connection.runSQL.bind(w.connection);

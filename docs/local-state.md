@@ -303,8 +303,7 @@ empty, and the first load or run after its boot finishes the settle from that re
 kind of run, since the one actor that may change the table had already decided it: an empty name
 gets the backup back and the parked copy is dropped; a name already filled again leaves the
 parked copy dropped, or both copies owed when the backup still stands beside it. An empty name whose
-backup is gone is left, both owed, for a later load: whoever took the backup may be between the
-renames of its own swap, so the uncommitted parked copy is not put in over it. Each step reads what
+backup is gone is left, both owed: whoever took the backup may be between the renames of its own swap, so the uncommitted parked copy is not put in over it. The name stays empty until the next build of the table fills it (a host's re-send, or the next standalone run), and the next load then drops the parked copy. Each step reads what
 exists first, so running it again changes nothing. A record is kept only while its run's target is
 open: a settle refused while the server ran fails its run, whose re-send settles the name as any
 cut. Rolling back to 0.28.0 before that first load leaves the settle unfinished.
