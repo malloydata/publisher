@@ -682,6 +682,8 @@ type CommittedBuild = {
    physicalTableName: string;
    address: string;
    generation: number | null;
+   /** The attempt: only this run's commit counts (cut_swap.ts). */
+   run?: string;
 };
 
 /**
@@ -1674,6 +1676,8 @@ export class Reclaimer {
                   connectionFor: resolvers.get(m.version)!,
                   committed,
                   inFlight,
+                  onWritable: (name, connection, fn) =>
+                     onWritableConnection(environment, name, connection, fn),
                });
                // Marked once nothing of it is open, settled now or left
                // open by nothing, so no later load reads its targets again;
@@ -1732,10 +1736,13 @@ export class Reclaimer {
          (entry.builtAddress ?? entry.sourceEntityId) === target.address &&
          entry.generation === target.generation;
       return async (target: CommittedBuild) => {
+         // A committed run of this store names its own attempt: when the
+         // query names one, only that run's commit counts.
          if (
             listed.some(
                (m) =>
                   m.status === "MANIFEST_FILE_READY" &&
+                  (target.run === undefined || m.id === target.run) &&
                   Object.values(m.manifest?.entries ?? {}).some((e) =>
                      names(target, e),
                   ),
@@ -1745,7 +1752,23 @@ export class Reclaimer {
          }
          const registered = await this.registeredManifestEntries(environment);
          if ("unreadable" in registered) return "unknown";
-         return registered.entries.some((e) => names(target, e));
+         // A stored table a host committed is in its manifest's database
+         // entries; an extract's, in its destination entries. An entry
+         // keyed by the host's own id, with no builtAddress, matches no
+         // content address, so it proves nothing either way.
+         const named =
+            registered.builds.some(
+               (b) =>
+                  b.physicalTableName === target.physicalTableName &&
+                  b.address === target.address &&
+                  b.generation === target.generation,
+            ) || registered.entries.some((e) => names(target, e));
+         // A host's manifest does not say which attempt it committed. One
+         // naming this build is taken as committing the build at the name:
+         // another attempt at the same generation (a re-send that rebuilt it
+         // over a rebuilt upstream) is the same build's SQL, complete, so
+         // the older copy is dropped rather than kept, owed, for good.
+         return named;
       };
    }
 
@@ -3611,6 +3634,8 @@ export class Reclaimer {
    ): Promise<
       | {
            entries: ManifestEntry[];
+           /** Each stored (database) entry's build: table, address, generation. */
+           builds: CommittedBuild[];
            names: string[];
            locations: Map<string, string>;
         }
@@ -3631,8 +3656,9 @@ export class Reclaimer {
          }
       }
       const entries: ManifestEntry[] = [];
+      const builds: CommittedBuild[] = [];
       const names: string[] = [];
-      if (all.size === 0) return { entries, names, locations };
+      if (all.size === 0) return { entries, builds, names, locations };
       const results = await Promise.allSettled(
          [...all.keys()].map((location) =>
             environment.readRegisteredManifest(location),
@@ -3648,15 +3674,22 @@ export class Reclaimer {
             };
          }
          const { tableNameManifest, extractEntries } = result.value;
-         for (const e of Object.values(tableNameManifest)) {
+         for (const [sourceEntityId, e] of Object.entries(tableNameManifest)) {
             names.push(e.tableName);
+            if (e.generation !== undefined) {
+               builds.push({
+                  physicalTableName: e.tableName,
+                  address: e.builtAddress ?? sourceEntityId,
+                  generation: e.generation,
+               });
+            }
          }
          for (const e of Object.values(extractEntries)) {
             entries.push(e);
             names.push(e.physicalTableName);
          }
       }
-      return { entries, names, locations };
+      return { entries, builds, names, locations };
    }
 
    /**

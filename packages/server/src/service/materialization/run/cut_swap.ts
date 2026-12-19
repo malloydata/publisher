@@ -43,6 +43,12 @@ export interface CommittedBuildQuery {
    physicalTableName: string;
    address: string;
    generation: number;
+   /**
+    * The run that wrote the table at the name, when it is the cut build: a
+    * same-generation rebuild has the same table, address and generation as
+    * the build a manifest committed, so only the run tells them apart.
+    */
+   run?: string;
 }
 
 /** Whether a committed manifest names a build; `unknown` when that cannot be read. */
@@ -189,7 +195,8 @@ export async function settleCutSwap(args: {
             settled,
          };
       }
-      settled.push(backup.name);
+      // A backup kept, owed, is not settled: the target owing it keeps it.
+      if (!one.owes.includes(backup.name)) settled.push(backup.name);
       if (one.owes.length > 0) owesBeside = [...one.owes, ...owesBeside];
       servedStamp = await stampOf(physical).catch(() => "unread" as const);
    }
@@ -275,6 +282,7 @@ async function settleBesideServed(
             physicalTableName: physical,
             address,
             generation: servedStamp.generation,
+            ...(cutBuild ? { run: backup.run } : {}),
          });
       }
    } catch {

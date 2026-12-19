@@ -15603,8 +15603,10 @@ components:
             generation's write). `built`: the staging table is complete and
             its contract read. `swapping`: the swap onto the served name may
             be under way. `swapped`: the served name holds this build, and
-            `entry` says what it is. `failed`: the build stopped; the
-            served name holds what it held before. An open set: a client
+            `entry` says what it is. `failed`: the build stopped. A full
+            rebuild stops before its swap, leaving the served name holding
+            what it held before; a delta that committed before a later step
+            failed has changed the table. An open set: a client
             treats a phase it does not know as `building`.
         statementHandles:
           type: object

@@ -1013,33 +1013,27 @@ export class InstructedBuild {
          overStored !== undefined,
       );
       if (!built) return;
-      const materialize = compiled.tables[persistSource.sourceID]?.materialize;
-      const leafChecks = await runPairLeafKeyChecks(
-         pairLeafKeyChecksOf(materialize),
-         connection,
-         persistSource.name,
+      const provenanced = withBuiltProvenance(
+         run,
+         sourceEntityId,
+         withRollupUpstreamReuse(run, persistSource, sourceEntityId, built),
       );
-      const withLeaves = withLeafKeys(
-         withBuiltProvenance(
-            run,
-            sourceEntityId,
-            withRollupUpstreamReuse(run, persistSource, sourceEntityId, built),
-         ),
-         leafChecks,
-         materialize ? pairLeafContractKeys(materialize) : [],
-         run.rebuiltToVerify?.has(sourceEntityId) === true,
-      );
-      // Before the entry is reported, so its contract carries what they found.
-      const checked = withContractKeys(
-         withLeaves,
-         await checkBuiltKeys(
-            run,
-            persistSource,
-            graphConnectionName,
-            connection,
-            withLeaves,
-         ),
-      );
+      // A build answered "already built" from its record keeps the key
+      // checks its build recorded: checked now, they would describe today's
+      // inputs, not the table's. One read back from its stamp carries none,
+      // so its keys are checked now, the only evidence there is.
+      const checked =
+         built.reused === ALREADY_BUILT &&
+         !run.readBackAddresses?.has(sourceEntityId)
+            ? provenanced
+            : await this.checkedKeys(
+                 run,
+                 persistSource,
+                 graphConnectionName,
+                 connection,
+                 sourceEntityId,
+                 provenanced,
+              );
       const entry = withInstructedGeneration(checked, instruction);
       // The served name holds this build, and the entry says what it is.
       // Best-effort: the table is in place whatever comes of the write.
@@ -1316,6 +1310,9 @@ export class InstructedBuild {
             checkpoint,
          );
          if (proof && "entry" in proof) {
+            if (proof.readBack) {
+               (run.readBackAddresses ??= new Set()).add(sourceEntityId);
+            }
             return decoratedEntry(compiled, persistSource, proof.entry);
          }
          const buildInstruction: BuildInstruction = proof?.reseed
@@ -1425,6 +1422,44 @@ export class InstructedBuild {
          return undefined;
       }
       return entry;
+   }
+
+   /**
+    * A fresh build's entry with the key checks its table passed: the pair
+    * leaf checks, then the contract's own keys, before the entry is
+    * reported, so its contract carries what they found.
+    */
+   private async checkedKeys(
+      run: InstructedRun,
+      persistSource: PersistSource,
+      graphConnectionName: string,
+      connection: MalloyConnection,
+      sourceEntityId: string,
+      built: ManifestEntry,
+   ): Promise<ManifestEntry> {
+      const materialize =
+         run.compiled.tables[persistSource.sourceID]?.materialize;
+      const leafChecks = await runPairLeafKeyChecks(
+         pairLeafKeyChecksOf(materialize),
+         connection,
+         persistSource.name,
+      );
+      const withLeaves = withLeafKeys(
+         built,
+         leafChecks,
+         materialize ? pairLeafContractKeys(materialize) : [],
+         run.rebuiltToVerify?.has(sourceEntityId) === true,
+      );
+      return withContractKeys(
+         withLeaves,
+         await checkBuiltKeys(
+            run,
+            persistSource,
+            graphConnectionName,
+            connection,
+            withLeaves,
+         ),
+      );
    }
 
    /**

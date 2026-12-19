@@ -147,6 +147,7 @@ export interface InstructedBuildOptions {
       physicalTableName: string;
       address: string;
       generation: number;
+      run?: string;
    }) => Promise<boolean | "unknown">;
    /**
     * Auto-run only: the inline uniqueness checks' passes, read from the run
@@ -266,6 +267,11 @@ export interface InstructedRun
    heldBackBySibling?: boolean;
    /** Content addresses a source of this run built (not carried, not failed). */
    builtAddresses: Set<string>;
+   /**
+    * Addresses answered "already built" from an entry read back from the
+    * table's stamp, which carries no key checks of its build.
+    */
+   readBackAddresses?: Set<string>;
    builtSources: string[];
    // Keyed by physical table, not content address: the address says what a
    // table CONTAINS, the coordinate says which table it IS, and only the latter

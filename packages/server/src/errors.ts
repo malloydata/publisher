@@ -2531,9 +2531,10 @@ export class CutSwapUnsettledError extends Error {
    constructor(table: string, why: string) {
       super(
          `The table ${table} is not built: a swap another runner cut short ` +
-            `left its previous build beside it, and ${why}. Nothing was ` +
-            `written; a retry settles it once the other runner's repair, or ` +
-            `this one, has.`,
+            `left its previous build beside it, and ${why}. No build ` +
+            `started, but the settle may have moved tables at that name: the ` +
+            `run's targets say what it owes. A retry settles it once the ` +
+            `other runner's repair, or this one, has.`,
       );
       this.name = "CutSwapUnsettledError";
    }
