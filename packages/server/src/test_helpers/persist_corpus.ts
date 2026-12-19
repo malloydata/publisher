@@ -124,7 +124,8 @@ const asMalloyPersist = (text: string): string =>
       .split("\n")
       .map((line) => {
          const note = line.trimStart();
-         if (routeOfNote(note) !== "materialize") return line;
+         // A CRLF checkout leaves `\r` on each line; route without it.
+         if (routeOfNote(note.trimEnd()) !== "materialize") return line;
          const indent = line.slice(0, line.length - note.length);
          return `${indent}${note.replace(/^\S+/, "#@ persist")}`;
       })
