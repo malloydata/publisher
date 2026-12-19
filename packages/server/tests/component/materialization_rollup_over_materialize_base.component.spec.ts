@@ -582,8 +582,8 @@ source: clipped is raw extend {
          await rewrite(modelOf("sub", "", windowed));
          const started = Date.now();
          const second = await build();
-         // The rollup's edge to its base: a table of unknown age is rebuilt,
-         // not carried, and the rollup reads the rebuilt table.
+         // A windowed base of unknown age is rebuilt, not carried, and the
+         // rollup reads the rebuilt table.
          const rollup = rollupOf(second, "orders");
          expect(rollup.upstreamReuse).toBe("reused");
          expect(createdBy(rollup.physicalTableName)).not.toContain(RAW_MARK);

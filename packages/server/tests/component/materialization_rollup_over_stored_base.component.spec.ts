@@ -463,8 +463,8 @@ describe("a database rollup over a database #@ persist base", () => {
          await regrain('#(rollup) grain=["sub"]', base);
          const started = Date.now();
          const second = await build();
-         // The rollup's edge to its base: a table of unknown age is rebuilt,
-         // not carried, and the rollup reads the rebuilt table.
+         // A windowed base of unknown age is rebuilt, not carried, and the
+         // rollup reads the rebuilt table.
          const rollup = rollupOf(second, "daily") as Entry & {
             dataAsOf?: string;
          };
