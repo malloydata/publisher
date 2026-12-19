@@ -32,7 +32,7 @@ the full note for each change.
 
 | Situation                         | 0.27.x                         | 0.28.0                                                                                                                                                                                                                                | What to do              |
 | --------------------------------- | ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------- |
-| The store                         | No record of a version's files | Migration 0030 adds `versions.files`, each published version's file manifest (additive; the release before ignores it)                                                                                                                | Nothing                 |
+| The store                         | No record of a version's files | Migration 0031 adds `versions.files`, each published version's file manifest (additive; the release before ignores it)                                                                                                                | Nothing                 |
 | A version published before 0.28.0 | No file manifest               | Takes one, unchecked, the first time its files are written to disk again (a second publish, a restore). After the address flip, its stored tables that read a package file rebuild once then, as their files become hashed by content | Expect that one rebuild |
 
 ## 4. Check before you upgrade
