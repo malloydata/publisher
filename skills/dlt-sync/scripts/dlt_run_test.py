@@ -895,7 +895,8 @@ class RunCommandTests(unittest.TestCase):
         self.assertEqual(len(self.publisher.sql), 3)  # each stream's boundary and count at the start, and the replace's count again before its load
         self.assertIn('FROM "lake"."shop"."orders"', self.publisher.sql[0])
 
-    def test_the_callers_own_source_settings_do_not_reach_the_source(self):
+    def test_the_harness_drops_the_callers_own_source_settings_before_it_starts_the_cli(self):
+        # `inherited_env` is under test here, not the product: `run` reads a caller's SOURCES__ variables, as the test above passes one.
         with unittest.mock.patch.dict(os.environ, {"SOURCES__SHOP__ORDER_COUNT": "13"}):
             code, out, err = self.run_cli()
         self.assertEqual(code, 0, out + err)

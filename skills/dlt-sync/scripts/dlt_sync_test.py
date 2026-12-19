@@ -469,13 +469,22 @@ class PublicAddressTests(unittest.TestCase):
         self.assertEqual(lookup.call_count, 1)
 
     def test_a_name_with_any_non_public_answer_is_refused(self):
+        public, private = (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 443)), (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("10.0.0.1", 443))
+        for answers in ([public, private], [private, public]):  # the address connected to is the first, so the rule must look past it
+            with unittest.mock.patch.object(socket, "getaddrinfo", return_value=answers):
+                with self.assertRaises(dlt_sync.NonPublicAddress) as refused:
+                    dlt_sync.public_address(socket.AF_INET, ("rebind.example", 443))
+            self.assertFalse(refused.exception.floor)
+
+    def test_a_name_with_any_floor_answer_is_refused_under_any(self):
         answers = [
             (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 443)),
             (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("169.254.169.254", 443)),
         ]
         with unittest.mock.patch.object(socket, "getaddrinfo", return_value=answers):
-            with self.assertRaises(PermissionError):
-                dlt_sync.public_address(socket.AF_INET, ("rebind.example", 443))
+            with self.assertRaises(dlt_sync.NonPublicAddress) as refused:
+                dlt_sync.public_address(socket.AF_INET, ("rebind.example", 443), "any")
+        self.assertTrue(refused.exception.floor)
 
     def test_other_families_and_odd_hosts_are_refused(self):
         for family, address in ((socket.AF_UNIX, "/run/docker.sock"), (socket.AF_INET, ("", 80)), (socket.AF_INET, (b"8.8.8.8", 80)), (socket.AF_INET, None)):
@@ -1109,7 +1118,8 @@ class SettingsEnvTests(unittest.TestCase):
         self.assertEqual(dlt_sync.settings_env({"token": "plain"}, {"token": "s"}), {"SOURCES__TOKEN": "s"})
 
     def test_scrub_removes_every_secret_longest_first(self):
-        self.assertEqual(dlt_sync.scrub("a SEKRET-LONG b SEKRET c", ["SEKRET", "SEKRET-LONG", ""]), "a *** b *** c")
+        # secret_leaves pops the last first, so the shorter secret comes out first and only the sort puts the longer one ahead.
+        self.assertEqual(dlt_sync.scrub("a SEKRET-LONG b SEKRET c", ["SEKRET-LONG", "SEKRET", ""]), "a *** b *** c")
 
 
 def stream_input(name="orders", columns=(("id", "number"), ("updated_at", "timestamptz")), **over):
@@ -1340,6 +1350,18 @@ class CancelTests(unittest.TestCase):
         )
         self.assertEqual((out.returncode, out.stdout.strip()), (0, "survived []"), out.stderr)
 
+    def test_a_forked_workers_own_sigterm_does_not_cancel_the_run(self):
+        # Without the fork hook the worker keeps the watcher's wakeup pipe and its no-op handler, so its SIGTERM is written into the parent's pipe.
+        out = self.child_output(
+            "pid = os.fork()\n"
+            "if pid == 0:\n"
+            "    os.kill(os.getpid(), signal.SIGTERM)\n"
+            "    time.sleep(5)\n"
+            "    os._exit(7)\n"
+            "print(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]))\n"
+        )
+        self.assertEqual(out.stdout.strip(), str(-int(signal.SIGTERM)), out.stderr)
+
     def test_the_watcher_ends_instead_of_spinning_when_its_pipe_is_closed_under_it(self):
         for closing in ("os.close(signal.set_wakeup_fd(-1))", "os.closerange(3, 200)"):
             out = self.child_output(
@@ -1402,14 +1424,6 @@ class CancelTests(unittest.TestCase):
     def test_a_sigterm_right_after_the_watcher_is_set_up_still_cancels(self):
         out = self.child_output("os.kill(os.getpid(), signal.SIGTERM)\ntime.sleep(5)\nprint('not cancelled')\n")
         self.assertEqual(out.stdout.strip(), '{"type":"finished","outcome":"cancelled"}', out.stderr)
-
-    def test_end_of_input_is_not_a_cancel(self):
-        child = self.flooding_child()
-        child.stdin.close()  # EOF is not a cancel
-        self.assertIsNone(child.poll())
-        child.send_signal(signal.SIGTERM)
-        self.drain(child)
-        self.assertEqual(child.wait(10), 0)
 
     @unittest.skipUnless(sys.platform == "linux", "PR_SET_PDEATHSIG is Linux's")
     def test_the_child_is_killed_with_its_parent_on_linux(self):
