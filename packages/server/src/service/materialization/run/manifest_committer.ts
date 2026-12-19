@@ -55,6 +55,7 @@ import {
 } from "./manifest_loader";
 import { type RunLifecycle } from "./run_lifecycle";
 import { readRunHistory } from "./run_history";
+import { RESUME_OF_KEY } from "./run_resume";
 
 /**
  * What a run records when it reaches MANIFEST_FILE_READY about its manifest
@@ -272,14 +273,19 @@ export class ManifestCommitter {
          const write = async () => {
             const current = await this.repository.getMaterializationById(id);
             const superseded = current?.metadata?.[SUPERSEDED_TABLES_KEY];
-            // The deprecated inputs the run was created with: the final
-            // write replaces the metadata, so they are carried over too.
+            // The deprecated inputs the run was created with, and the run
+            // it resumes: the final write replaces the metadata, so they are
+            // carried over too.
             const deprecations = current?.metadata?.deprecations;
+            const resumeOf = current?.metadata?.[RESUME_OF_KEY];
             const record = {
                completedAt: new Date(),
                manifest,
                metadata: {
                   ...(deprecations !== undefined ? { deprecations } : {}),
+                  ...(resumeOf !== undefined
+                     ? { [RESUME_OF_KEY]: resumeOf }
+                     : {}),
                   ...metadata,
                   ...(superseded !== undefined
                      ? { [SUPERSEDED_TABLES_KEY]: superseded }

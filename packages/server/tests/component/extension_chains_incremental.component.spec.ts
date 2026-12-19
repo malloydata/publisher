@@ -194,6 +194,15 @@ const POSTGRES: Tier = {
 };
 
 /** One package over one warehouse, and the service that builds it. */
+/**
+ * A host's generation for each build it instructs: a new one every time,
+ * as a host mints them. The same generation of the same address into the
+ * same table again is a re-send, answered "already built"
+ * (already_built.ts).
+ */
+let lastHostGeneration = 0;
+const hostGeneration = () => ++lastHostGeneration;
+
 class Fixture {
    root = "";
    envPath = "";
@@ -337,7 +346,7 @@ class Fixture {
       await this.settle(created.id);
       return wire(
          await controller.getMaterialization(ENV, PKG, created.id),
-      ) as Materialization;
+      ) as unknown as Materialization;
    }
 
    async build(opts: object): Promise<Materialization> {
@@ -887,7 +896,7 @@ source: ext_rr is ev extend { dimension: big is amt > 5 }
                sourceEntityId: s.sourceEntityId,
                sourceID: s.sourceID,
                materializedTableId: `mt-${s.name}`,
-               generation: 1,
+               generation: hostGeneration(),
                physicalTableName: `${tier.prefix}host_${s.name}`,
                realization: "COPY",
                ...(reseed ? { reseed: true } : {}),
@@ -1075,7 +1084,7 @@ source: ext_rr is ev extend { dimension: big is amt > 5 }
                   sourceEntityId: s.sourceEntityId,
                   sourceID: s.sourceID,
                   materializedTableId: `mt-${s.name}`,
-                  generation: 1,
+                  generation: hostGeneration(),
                   physicalTableName: host(s.name),
                   realization: "COPY",
                })),
@@ -1262,7 +1271,7 @@ source: ext_rr is ev extend { dimension: big is amt > 5 }
                   sourceEntityId: s.sourceEntityId,
                   sourceID: s.sourceID,
                   materializedTableId: `mt-${s.name}`,
-                  generation: 1,
+                  generation: hostGeneration(),
                   physicalTableName: host(s.name),
                   realization: "COPY",
                })),
