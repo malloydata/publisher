@@ -126,14 +126,17 @@ describe("one -key policy on every route", () => {
          expect(failed).toContain(
             '#(materialize) on source "unknown" is invalid: `bogus=`',
          );
+         // The fixture's `#@ persist` source fails the load on its own.
          expect(failed.match(/\[[a-z-]+\]/g)).toEqual([
             "[materialize-unknown-key]",
+            "[persist-retired]",
             "[index-unknown-key]",
          ]);
          const loads = await load(
             `${HEADER}${fixture
                .replace("#(index) -bogus", "")
-               .replace("#(materialize) -bogus", "")}`,
+               .replace("#(materialize) -bogus", "")
+               .replace("#@ persist\n", "")}`,
          );
          expect(
             (loads.getPackageMetadata().warnings ?? [])
@@ -141,9 +144,6 @@ describe("one -key policy on every route", () => {
                // windows on purpose; that table's freshness check is not
                // about deletions.
                .filter((w) => w.code !== "freshness-shared-table-mismatch")
-               // Its bare `#@ persist` lines are deprecated, which is not
-               // about deletions either.
-               .filter((w) => w.code !== "deprecated-persist")
                .map(
                   (w) => `${w.severity} ${w.code} ${w.message.split(":")[0]}`,
                ),
@@ -238,23 +238,6 @@ describe("one -key policy on every route", () => {
                   }),
                ],
             ]);
-         }
-      },
-      { timeout: 60000 },
-   );
-
-   it(
-      "a #@ query_metadata group deleted, then written into, carries its later keys",
-      async () => {
-         for (const op of ["=", ":="]) {
-            const model = `${HEADER}source: raw is ${ROWS}\n#@ persist query_metadata.a="x"\n#@ -query_metadata\n#@ query_metadata.b${op}"y"\nsource: daily is raw -> { group_by: category; aggregate: total is amount.sum() }\n`;
-            const pkg = await load(model);
-            expect([
-               op,
-               Object.values(pkg.getBuildPlan()?.sources ?? {}).map(
-                  (s) => s.queryMetadata,
-               ),
-            ]).toEqual([op, [{ b: "y" }]]);
          }
       },
       { timeout: 60000 },
@@ -383,13 +366,15 @@ describe("one -key policy on every route", () => {
    );
 
    it(
-      "#@ -name on a persist source does not warn the key is deprecated",
+      "#@ -name on a #@ persist source fails as the bare directive, the deleted key unreported",
       async () => {
-         const pkg = await load(
+         const failed = await failure(
             `${HEADER}source: raw is ${ROWS}\n#@ persist\n#@ -name\nsource: daily is raw -> { group_by: category; aggregate: total is amount.sum() }\n`,
          );
-         // The bare directive is deprecated; the deleted key is not reported.
-         expect(codes(pkg)).toEqual(["warn deprecated-persist"]);
+         expect(failed.match(/\[[a-z-]+\]/g)).toEqual(["[persist-retired]"]);
+         expect(failed).toContain(
+            "write `#(materialize)` in place of the `#@ persist` line",
+         );
       },
       { timeout: 60000 },
    );

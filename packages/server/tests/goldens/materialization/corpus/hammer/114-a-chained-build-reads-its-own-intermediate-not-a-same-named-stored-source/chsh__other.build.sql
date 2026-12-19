@@ -5,35 +5,47 @@
 -- ==== source mid
 -- sourceID: mid@<hammer>/chsh/other.malloy
 -- connection: orders_pg
--- sourceEntityId: c60a1c296206c555bb268cc320acddc1e51ae519676e66ffc55a76af673caa7a
--- compiler key: c60a1c296206c555bb268cc320acddc1e51ae519676e66ffc55a76af673caa7a (the sourceEntityId)
+-- sourceEntityId: 742bdac8eb59da13113ea94d5e49488ce79d67718c6006bbce9ff78bfb37657e
+-- compiler key: 742bdac8eb59da13113ea94d5e49488ce79d67718c6006bbce9ff78bfb37657e (the sourceEntityId)
 -- build SQL:
+WITH __stage0 AS (
+  SELECT 
+     base."order_date" as "order_date",
+     max(base."amount") as "v"
+  FROM public.chsh_orders as base
+  GROUP BY 1
+  ORDER BY 1 desc NULLS LAST
+)
 SELECT 
    base."order_date" as "order_date",
-   max(base."amount") as "v"
-FROM public.chsh_orders as base
-GROUP BY 1
-ORDER BY 1 desc NULLS LAST
+   base."v" as "v"
+FROM __stage0 as base
 
 -- ==== source daily
 -- sourceID: daily@<hammer>/chsh/report.malloy
 -- connection: orders_pg
--- sourceEntityId: 14cd99945cf6383c589b20d1da469f2fb6dd934a468e023a6c8e0e821cbfc97e
--- compiler key: 14cd99945cf6383c589b20d1da469f2fb6dd934a468e023a6c8e0e821cbfc97e (the sourceEntityId)
+-- sourceEntityId: 7bfeac46a3495590da0e70a6f6ccf6e9ad36648ac10035223d32c382d82ab088
+-- compiler key: 7bfeac46a3495590da0e70a6f6ccf6e9ad36648ac10035223d32c382d82ab088 (the sourceEntityId)
 -- build SQL:
+WITH __stage0 AS (
+  SELECT 
+     base."order_date" as "order_date",
+     COALESCE(SUM(base."amount"),0) as "total_amount"
+  FROM public.chsh_orders as base
+  GROUP BY 1
+  ORDER BY 1 desc NULLS LAST
+)
 SELECT 
    base."order_date" as "order_date",
-   COALESCE(SUM(base."amount"),0) as "total_amount"
-FROM public.chsh_orders as base
-GROUP BY 1
-ORDER BY 1 desc NULLS LAST
+   base."total_amount" as "total_amount"
+FROM __stage0 as base
 
 -- ==== source rollup
 -- sourceID: rollup@<hammer>/chsh/report.malloy
 -- connection: orders_pg
 -- reads: daily@<hammer>/chsh/report.malloy
--- sourceEntityId: baeb6cb10acd9d2b5f362b3a0c0bd0288018046d5aa7b6becf25ba279a848f1c
--- compiler key: baeb6cb10acd9d2b5f362b3a0c0bd0288018046d5aa7b6becf25ba279a848f1c (the sourceEntityId)
+-- sourceEntityId: 626638a7f6636b13a3c86ac0426ea62d8c90a76e6c28379fba83fb12688fa3be
+-- compiler key: 626638a7f6636b13a3c86ac0426ea62d8c90a76e6c28379fba83fb12688fa3be (the sourceEntityId)
 -- build SQL:
 WITH __stage0 AS (
   SELECT 
@@ -46,14 +58,25 @@ WITH __stage0 AS (
 , __stage1 AS (
   SELECT 
      base."order_date" as "order_date",
-     COALESCE(SUM(base."total_amount"),0) as "v"
+     base."total_amount" as "total_amount"
   FROM __stage0 as base
+)
+, __stage2 AS (
+  SELECT 
+     base."order_date" as "order_date",
+     COALESCE(SUM(base."total_amount"),0) as "v"
+  FROM __stage1 as base
   GROUP BY 1
   ORDER BY 1 desc NULLS LAST
 )
+, __stage3 AS (
+  SELECT 
+     COALESCE(SUM(base."v"),0) as "grand_total"
+  FROM __stage2 as base
+)
 SELECT 
-   COALESCE(SUM(base."v"),0) as "grand_total"
-FROM __stage1 as base
+   base."grand_total" as "grand_total"
+FROM __stage3 as base
 -- build SQL with every other planned source built:
 WITH __stage0 AS (
   SELECT 
@@ -63,6 +86,11 @@ WITH __stage0 AS (
   GROUP BY 1
   ORDER BY 1 desc NULLS LAST
 )
+, __stage1 AS (
+  SELECT 
+     COALESCE(SUM(base."v"),0) as "grand_total"
+  FROM __stage0 as base
+)
 SELECT 
-   COALESCE(SUM(base."v"),0) as "grand_total"
-FROM __stage0 as base
+   base."grand_total" as "grand_total"
+FROM __stage1 as base

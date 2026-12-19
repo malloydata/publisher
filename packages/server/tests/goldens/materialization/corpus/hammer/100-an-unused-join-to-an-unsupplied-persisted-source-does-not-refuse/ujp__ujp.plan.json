@@ -1,76 +1,6 @@
 {
   "internal": {
-    "annotationFindings": [
-      {
-        "at": {
-          "range": {
-            "end": {
-              "character": 29,
-              "line": 4
-            },
-            "start": {
-              "character": 0,
-              "line": 4
-            }
-          },
-          "url": "<hammer>/ujp/ujp.malloy"
-        },
-        "code": "deprecated-persist-keys",
-        "key": "name",
-        "message": "#@ persist source \"counts\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. 0.28.0 fails the load (`persist-retired`)",
-        "model": "ujp.malloy",
-        "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"ujp_counts\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
-        "route": "@",
-        "subject": "counts"
-      },
-      {
-        "at": {
-          "range": {
-            "end": {
-              "character": 28,
-              "line": 10
-            },
-            "start": {
-              "character": 0,
-              "line": 10
-            }
-          },
-          "url": "<hammer>/ujp/ujp.malloy"
-        },
-        "code": "deprecated-persist-keys",
-        "key": "name",
-        "message": "#@ persist source \"daily\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. 0.28.0 fails the load (`persist-retired`)",
-        "model": "ujp.malloy",
-        "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"ujp_daily\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
-        "route": "@",
-        "subject": "daily"
-      },
-      {
-        "at": {
-          "range": {
-            "end": {
-              "character": 29,
-              "line": 20
-            },
-            "start": {
-              "character": 0,
-              "line": 20
-            }
-          },
-          "url": "<hammer>/ujp/ujp.malloy"
-        },
-        "code": "deprecated-persist-keys",
-        "key": "name",
-        "message": "#@ persist source \"rollup\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. 0.28.0 fails the load (`persist-retired`)",
-        "model": "ujp.malloy",
-        "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"ujp_rollup\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
-        "route": "@",
-        "subject": "rollup"
-      }
-    ],
+    "annotationFindings": [],
     "builds": [
       {
         "connectionName": "orders_pg",
@@ -111,7 +41,6 @@
         "persist": {
           "name": "ujp_counts"
         },
-        "persistSynonym": true,
         "sourceID": "counts@<hammer>/ujp/ujp.malloy",
         "sourceName": "counts",
         "storedColumns": [
@@ -143,7 +72,6 @@
         "persist": {
           "name": "ujp_daily"
         },
-        "persistSynonym": true,
         "sourceID": "daily@<hammer>/ujp/ujp.malloy",
         "sourceName": "daily",
         "storedColumns": [
@@ -208,7 +136,6 @@
         "persist": {
           "name": "ujp_rollup"
         },
-        "persistSynonym": true,
         "sourceID": "rollup@<hammer>/ujp/ujp.malloy",
         "sourceName": "rollup",
         "storedColumns": [
@@ -299,9 +226,9 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "e0c8608d950cd1f4e05681cf328f0e8220dce2ad4498722787626adba3fb9772",
+        "sourceEntityId": "9eb8c9305d03ed0882465bbad9cb9e5f73afb345d19747001537bf91955b1e2d",
         "sourceID": "counts@<hammer>/ujp/ujp.malloy",
-        "sql": "sha256:2a44a3a11402a3a7"
+        "sql": "sha256:b119c776104522ed"
       },
       "daily@<hammer>/ujp/ujp.malloy": {
         "annotationFields": {
@@ -332,9 +259,9 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "9e2946c24d93348533d887f4a1a76b78f6f3f4489f71eb0efec8d704340d4cd9",
+        "sourceEntityId": "b14cace58d9026a235dad2cf6fbe7b7da399fd3b3ec8a38151084acc7bd6584d",
         "sourceID": "daily@<hammer>/ujp/ujp.malloy",
-        "sql": "sha256:b7f056d69637eec7"
+        "sql": "sha256:f2de0f7df479df7e"
       },
       "rollup@<hammer>/ujp/ujp.malloy": {
         "annotationFields": {
@@ -361,9 +288,9 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "6296e0159a81ea1436716846404c383f0d729e331a186229bbea5e9755e0e784",
+        "sourceEntityId": "b20a505398089197bbafad2357b8b4ca2a756e8a1b9f5da2833454916db926e2",
         "sourceID": "rollup@<hammer>/ujp/ujp.malloy",
-        "sql": "sha256:ab3b3d534af515d2"
+        "sql": "sha256:b337c8735e574aff"
       }
     }
   }

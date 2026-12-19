@@ -248,10 +248,8 @@ source: p(
    });
 });
 
-describe("#@ persist on a table-shaped source, read as #(materialize)", () => {
-   it("fails the load for an own #@ persist line carrying an @env. reference", async () => {
-      // Malloy decides `persist` over every line; the ownership rule must
-      // agree, or the annotation becomes a silent no-op.
+describe("#(materialize) on a table-shaped source", () => {
+   it("fails the load for a retired #@ persist line, one carrying an @env. reference included", async () => {
       const parts = await planSingleModel(
          "t_env",
          `##! experimental.persistence
@@ -263,16 +261,19 @@ source: filtered is duckdb.table('t_env') extend { where: a > 0 }
          (parts.annotationFindings ?? [])
             .filter((f) => f.outcome === "malformed")
             .map((f) => [f.subject, f.code]),
-      ).toEqual([["filtered", "materialize-invalid"]]);
+      ).toEqual([
+         ["filtered", "materialize-invalid"],
+         ["filtered", "persist-retired"],
+      ]);
    });
 
    it("plans a persisted filtered pass-through of a table beside its query-shaped sibling", async () => {
       const parts = await planSingleModel(
          "t",
          `##! experimental.persistence
-#@ persist
+#(materialize)
 source: filtered is duckdb.table('t') extend { where: a > 0 }
-#@ persist
+#(materialize)
 source: rolled is duckdb.table('t') -> { group_by: a }
 `,
       );
@@ -590,12 +591,12 @@ describe("resolveFreshness", () => {
          name: "s",
          sourceEntityId: "bid",
          freshnessSchedule: {
-            freshness: { window: "1h", fallback: "stale_ok" },
+            freshness: { window: "1h", fallback: "refuse" },
          },
       });
       expect(resolveFreshness(source, null)).toEqual({
          window: "1h",
-         fallback: "stale_ok",
+         fallback: "refuse",
       });
    });
 
@@ -611,7 +612,7 @@ describe("resolveFreshness", () => {
          name: "s",
          sourceEntityId: "bid",
          freshnessSchedule: { freshness: { window: "1h" } },
-         modelFreshnessSchedule: { freshness: { fallback: "stale_ok" } },
+         modelFreshnessSchedule: { freshness: { fallback: "refuse" } },
       });
       const pkg = {
          schedule: null,
@@ -654,7 +655,7 @@ describe("resolveFreshness", () => {
          name: "s",
          sourceEntityId: "bid",
          freshnessSchedule: { freshness: { window: "1h", fallback: "fail" } },
-         modelFreshnessSchedule: { freshness: { fallback: "stale_ok" } },
+         modelFreshnessSchedule: { freshness: { fallback: "refuse" } },
       });
       const pkg = { schedule: null, freshness: { window: "24h" } };
       expect(resolveFreshness(source, pkg, { window: "2h" })).toEqual({
@@ -804,19 +805,17 @@ describe("BuildPlan.refusedSources", () => {
    afterEach(() => packages.cleanup());
 
    it(
-      "fails a source whose #@ route reads the server's environment, never building it, and keeps one with the same SQL apart",
+      "fails a source whose #(materialize) line reads the server's environment, never building it, and keeps one with the same SQL apart",
       async () => {
-         // `#@ persist` on a source is `#(materialize)`'s synonym: each
-         // source has a table of its own, so `leaky`'s refusal (an invalid
-         // line, which fails the load) costs `ok` nothing.
+         // Each `#(materialize)` source has a table of its own, so `leaky`'s
+         // refusal (an invalid line, which fails the load) costs `ok` nothing.
          const pkg = await packages.create(`##! experimental.persistence
 source: base is duckdb.sql("SELECT 1 AS amount")
 
-#@ persist
+#(materialize)
 source: ok is base -> { aggregate: c is count() }
 
-#@ persist name="leaky"
-#@ queryMetadata { owner=@env.PUBLISHER_SPEC_UNSET_VAR }
+#(materialize) name="leaky" query_metadata.owner=@env.PUBLISHER_SPEC_UNSET_VAR
 source: leaky is base -> { aggregate: c is count() }
 `);
 
@@ -955,7 +954,7 @@ source: mz_given is base -> { where: tenant = $tenant; aggregate: c is count() }
    it(
       "does NOT report a database gated source as refused once the row-level relaxation admits it (the storage-rules SourceEligibility.refused trap)",
       async () => {
-         // Plain `#@ persist` (no `storage=`): the entry point's own
+         // Plain `#(materialize)` (no `storage=`): the entry point's own
          // `#(access_filter)` gate classifies row_level + attributed, so the
          // database relaxation admits it. The OLD `SourceEligibility.refused`
          // (computed with the unconditional storage-tier assert) would report
@@ -1119,7 +1118,7 @@ export { notes }
          // #6293, phase 4), so nothing is left out.
          const pkg =
             await packages.create(`##! experimental { persistence composite_sources }
-#@ persist
+#(materialize)
 source: orders is duckdb.sql("""SELECT * FROM (VALUES (10, 'A')) AS t(amount, category)""") -> { select: * } extend {
   #(rollup) grain=["category"]
   measure: total is amount.sum()
@@ -1148,7 +1147,7 @@ source: orders is duckdb.sql("""SELECT * FROM (VALUES (10, 'A')) AS t(amount, ca
       async () => {
          const pkg = await packages.create({
             "a.malloy": `##! experimental { persistence composite_sources }
-#@ persist
+#(materialize)
 source: orders is duckdb.sql("""SELECT * FROM (VALUES (10, 'A')) AS t(amount, category)""") -> { select: * } extend {
   #(rollup) grain=["category"]
   measure: total is amount.sum()

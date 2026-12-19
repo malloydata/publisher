@@ -1,53 +1,6 @@
 {
   "internal": {
-    "annotationFindings": [
-      {
-        "at": {
-          "range": {
-            "end": {
-              "character": 30,
-              "line": 7
-            },
-            "start": {
-              "character": 0,
-              "line": 7
-            }
-          },
-          "url": "<hammer>/jt/jt.malloy"
-        },
-        "code": "deprecated-persist-keys",
-        "key": "name",
-        "message": "#@ persist source \"orders\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. 0.28.0 fails the load (`persist-retired`)",
-        "model": "jt.malloy",
-        "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"jt_orders_t\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
-        "route": "@",
-        "subject": "orders"
-      },
-      {
-        "at": {
-          "range": {
-            "end": {
-              "character": 31,
-              "line": 2
-            },
-            "start": {
-              "character": 0,
-              "line": 2
-            }
-          },
-          "url": "<hammer>/jt/jt.malloy"
-        },
-        "code": "deprecated-persist-keys",
-        "key": "name",
-        "message": "#@ persist source \"regions\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. 0.28.0 fails the load (`persist-retired`)",
-        "model": "jt.malloy",
-        "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"jt_regions_t\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
-        "route": "@",
-        "subject": "regions"
-      }
-    ],
+    "annotationFindings": [],
     "builds": [
       {
         "connectionName": "orders_pg",
@@ -56,8 +9,8 @@
           "regions@<hammer>/jt/jt.malloy": []
         },
         "order": [
-          "regions@<hammer>/jt/jt.malloy",
-          "orders@<hammer>/jt/jt.malloy"
+          "orders@<hammer>/jt/jt.malloy",
+          "regions@<hammer>/jt/jt.malloy"
         ]
       }
     ],
@@ -85,30 +38,9 @@
             "dimension": "region_id"
           }
         ],
-        "joinedStored": [
-          {
-            "carried": true,
-            "declaration": {
-              "range": {
-                "end": {
-                  "character": 1,
-                  "line": 5
-                },
-                "start": {
-                  "character": 8,
-                  "line": 3
-                }
-              },
-              "url": "<hammer>/jt/jt.malloy"
-            },
-            "sourceID": "regions@<hammer>/jt/jt.malloy",
-            "sourceName": "regions"
-          }
-        ],
         "persist": {
           "name": "jt_orders_t"
         },
-        "persistSynonym": true,
         "sourceID": "orders@<hammer>/jt/jt.malloy",
         "sourceName": "orders",
         "storedColumns": [
@@ -144,7 +76,6 @@
         "persist": {
           "name": "jt_regions_t"
         },
-        "persistSynonym": true,
         "sourceID": "regions@<hammer>/jt/jt.malloy",
         "sourceName": "regions",
         "storedColumns": [
@@ -185,11 +116,11 @@
           [
             {
               "dependsOn": [],
-              "sourceID": "regions@<hammer>/jt/jt.malloy"
+              "sourceID": "orders@<hammer>/jt/jt.malloy"
             },
             {
               "dependsOn": [],
-              "sourceID": "orders@<hammer>/jt/jt.malloy"
+              "sourceID": "regions@<hammer>/jt/jt.malloy"
             }
           ]
         ]
@@ -232,9 +163,9 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "564149a103dc700271633fbe82a9b0b1762021a99d6dfda750206ff461bd12e8",
+        "sourceEntityId": "dba3e33403180c698b0572df78bb1bd1b671a89a9065f6495df15813ad4b9a57",
         "sourceID": "orders@<hammer>/jt/jt.malloy",
-        "sql": "sha256:5c7588100ef75475"
+        "sql": "sha256:9aeb22506bd0da55"
       },
       "regions@<hammer>/jt/jt.malloy": {
         "annotationFields": {
@@ -265,9 +196,9 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "9c2f05a717fe2161bbb147f590d625da5de3a7bc7a8b4c0d4e5cffa38b83982f",
+        "sourceEntityId": "1a86ed704c023e3e1689b74d3eea88156607495adf3be97bdb255b124f382f14",
         "sourceID": "regions@<hammer>/jt/jt.malloy",
-        "sql": "sha256:9d2841e3691b367b"
+        "sql": "sha256:39bf1417252d3f12"
       }
     }
   }

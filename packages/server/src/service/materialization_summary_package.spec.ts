@@ -36,15 +36,15 @@ afterAll(() => restoreConnectionTypes());
 const ROWS = `duckdb.sql("select * from (values (1, 'east', 10), (2, 'west', 20)) as t(id, region, amount)")`;
 
 const ORDERS = `##! experimental.persistence
-#@ persist name="orders_t"
+#(materialize) name="orders_t"
 source: orders is ${ROWS} -> { select: * }
 
-#@ persist name="staging_t"
+#(materialize) name="staging_t"
 source: staging is ${ROWS} -> { group_by: region; aggregate: total is amount.sum() }
 
-// Its own name=: an extension that only inherited orders' #@ persist would
-// have no table of its own, and no item.
-#@ name="orders_public_t"
+// Its own #(materialize): an extension that declared none would have no
+// table of its own, and no item.
+#(materialize) name="orders_public_t"
 source: orders_public is orders extend {
    measure: total is amount.sum()
 }
@@ -415,11 +415,11 @@ source: orders is ${ROWS} -> { select: * }
    it("does not name a hidden source that shares an exported source's name in another file", async () => {
       loaded = await loadTempPackage({
          "a.malloy": `##! experimental.persistence
-#@ persist name="dup_a"
+#(materialize) name="dup_a"
 source: dup is ${ROWS} -> { select: * }
 `,
          "b.malloy": `##! experimental.persistence
-#@ persist name="dup_b"
+#(materialize) name="dup_b"
 source: dup is ${ROWS} -> { select: id }
 `,
          "index.malloy": `import "a.malloy"\nexport { dup }\n`,
@@ -435,10 +435,10 @@ source: dup is ${ROWS} -> { select: id }
    it("names a renamed export by the source it declares, not by its local name", async () => {
       loaded = await loadTempPackage({
          "m.malloy": `##! experimental.persistence
-#@ persist name="orders_t"
+#(materialize) name="orders_t"
 source: orders is ${ROWS} -> { select: * }
 
-#@ persist name="internal_orders_t"
+#(materialize) name="internal_orders_t"
 source: internal_orders is ${ROWS} -> { select: id }
 `,
          "index.malloy": `import { orders is internal_orders } from "m.malloy"\nexport { orders }\n`,

@@ -188,14 +188,14 @@ describe("compilePackageBuildPlan", () => {
       }
    });
 
-   it("plans a #@ persist source whatever the files declare about the persistence flag", async () => {
+   it("plans a #(materialize) source whatever the files declare about the persistence flag", async () => {
       // The persist leg's companion carries the flag, so neither a base that
       // declares no flag nor a declaring file without one costs the plan a
       // source.
       const pkg = await flagPackages.create({
          "base.malloy": `source: raw is duckdb.sql("select 1 as a")\n`,
          "agg.malloy": `import "base.malloy"
-#@ persist
+#(materialize)
 source: daily is raw -> { group_by: a }
 `,
       });
@@ -219,7 +219,7 @@ describe("compilePackageBuildPlan populates sourceGateOutcomes", () => {
    afterEach(() => packages.cleanup());
 
    it(
-      "records a row_level/attributed outcome for an ordinary #@ persist source's own gate",
+      "records a row_level/attributed outcome for an ordinary #(materialize) source's own gate",
       async () => {
          const pkg = await packages.create(`##! experimental.persistence
 ##! experimental.givens
@@ -230,7 +230,7 @@ given:
 source: base is duckdb.sql("select 1 as org_id")
 
 #(access_filter) org_id = $ORG
-#@ persist
+#(materialize)
 source: gated is base -> { select: org_id } extend {}
 `);
 
@@ -271,7 +271,7 @@ given:
 #(authorize) "org_id = 999"
 source: base is duckdb.sql("select 1 as org_id")
 
-#@ persist
+#(materialize)
 source: gated is base -> { select: org_id }
 `);
 

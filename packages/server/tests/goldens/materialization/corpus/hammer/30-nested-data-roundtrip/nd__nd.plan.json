@@ -1,30 +1,6 @@
 {
   "internal": {
-    "annotationFindings": [
-      {
-        "at": {
-          "range": {
-            "end": {
-              "character": 27,
-              "line": 4
-            },
-            "start": {
-              "character": 0,
-              "line": 4
-            }
-          },
-          "url": "<hammer>/nd/nd.malloy"
-        },
-        "code": "deprecated-persist-keys",
-        "key": "name",
-        "message": "#@ persist source \"daily\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. 0.28.0 fails the load (`persist-retired`)",
-        "model": "nd.malloy",
-        "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"nd_daily\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
-        "route": "@",
-        "subject": "daily"
-      }
-    ],
+    "annotationFindings": [],
     "builds": [
       {
         "connectionName": "orders_pg",
@@ -62,7 +38,6 @@
         "persist": {
           "name": "nd_daily"
         },
-        "persistSynonym": true,
         "sourceID": "daily@<hammer>/nd/nd.malloy",
         "sourceName": "daily",
         "storedColumns": [
@@ -141,9 +116,9 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "2b4a5fd3342d0b1021f845a61be2f630e13af7d2f8e203eaa1bad0ce7a2667c3",
+        "sourceEntityId": "bfe6279af2a7a8841c7b2c308555775fb83ddb80d3d4a9c63d53ad21ae8f8a2d",
         "sourceID": "daily@<hammer>/nd/nd.malloy",
-        "sql": "sha256:678faa76feba278d"
+        "sql": "sha256:0084ef1fd8b66ddb"
       }
     }
   }

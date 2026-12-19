@@ -20,23 +20,7 @@
       "orders_rollup:serves",
       "orders_rollup_x:serves"
     ],
-    "warnings": [
-      {
-        "code": "deprecated-persist-keys",
-        "message": "#@ persist source \"orders_base\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. 0.28.0 fails the load (`persist-retired`); write `#(materialize) name=\"orders_base\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
-        "subject": "orders_base"
-      },
-      {
-        "code": "deprecated-persist-keys",
-        "message": "#@ persist source \"orders_rollup\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. 0.28.0 fails the load (`persist-retired`); write `#(materialize) name=\"orders_rollup\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
-        "subject": "orders_rollup"
-      },
-      {
-        "code": "deprecated-persist-keys",
-        "message": "#@ persist source \"orders_rollup_x\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. 0.28.0 fails the load (`persist-retired`); write `#(materialize) name=\"orders_rollup_x\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
-        "subject": "orders_rollup_x"
-      }
-    ]
+    "warnings": []
   },
   "queries": [
     {
@@ -90,7 +74,7 @@
             "origin": "materialize",
             "outcome": "used",
             "sourceName": "orders_rollup",
-            "tableId": "b6534da2ba5d208bc5b68eb2c803c48c2b7b07e91c58e988059c3ddd45063463"
+            "tableId": "202664934aaffbb9650a550282e4fa1cacea869f8ec153cfea348fd0df64d6d2"
           }
         ],
         "notConsidered": [],
@@ -111,7 +95,7 @@
           "measuredOn": "table",
           "mode": "local",
           "origin": "materialize",
-          "tableId": "b6534da2ba5d208bc5b68eb2c803c48c2b7b07e91c58e988059c3ddd45063463",
+          "tableId": "202664934aaffbb9650a550282e4fa1cacea869f8ec153cfea348fd0df64d6d2",
           "tableSql": "sha256:2d9b9de45021c257",
           "tier": "database",
           "via": "served_copy"
@@ -174,7 +158,7 @@
             "origin": "materialize",
             "outcome": "used",
             "sourceName": "orders_rollup_x",
-            "tableId": "45a4da84fffc90542390bef0d62f1c943d873438f24950c85b63b050632755bd"
+            "tableId": "1a3bd096ce3e172e51ef090da9010d44e52124adb5bbda8e7d1db495cb03c91b"
           }
         ],
         "notConsidered": [
@@ -184,7 +168,7 @@
             "origin": "materialize",
             "relationship": "sibling",
             "sourceName": "orders_rollup",
-            "tableId": "b6534da2ba5d208bc5b68eb2c803c48c2b7b07e91c58e988059c3ddd45063463"
+            "tableId": "202664934aaffbb9650a550282e4fa1cacea869f8ec153cfea348fd0df64d6d2"
           }
         ],
         "query": {
@@ -204,7 +188,7 @@
           "measuredOn": "table",
           "mode": "local",
           "origin": "materialize",
-          "tableId": "45a4da84fffc90542390bef0d62f1c943d873438f24950c85b63b050632755bd",
+          "tableId": "1a3bd096ce3e172e51ef090da9010d44e52124adb5bbda8e7d1db495cb03c91b",
           "tableSql": "sha256:f249936b4c8814d0",
           "tier": "database",
           "via": "served_copy"
@@ -262,7 +246,7 @@
             "origin": "materialize",
             "outcome": "used",
             "sourceName": "orders_base",
-            "tableId": "97cee6ed0a8888fb660e2e917f3c4f607e64b96bf1a7a16fb0fa46ef2a3c72ef"
+            "tableId": "8c2bf9a494a8b47b9c6c6a775e60743cfd4d9aff10c10303af8020ffa8b5b370"
           }
         ],
         "notConsidered": [
@@ -272,7 +256,7 @@
             "origin": "materialize",
             "relationship": "below",
             "sourceName": "orders_rollup",
-            "tableId": "b6534da2ba5d208bc5b68eb2c803c48c2b7b07e91c58e988059c3ddd45063463"
+            "tableId": "202664934aaffbb9650a550282e4fa1cacea869f8ec153cfea348fd0df64d6d2"
           },
           {
             "built": true,
@@ -280,7 +264,7 @@
             "origin": "materialize",
             "relationship": "below",
             "sourceName": "orders_rollup_x",
-            "tableId": "45a4da84fffc90542390bef0d62f1c943d873438f24950c85b63b050632755bd"
+            "tableId": "1a3bd096ce3e172e51ef090da9010d44e52124adb5bbda8e7d1db495cb03c91b"
           }
         ],
         "query": {
@@ -299,7 +283,7 @@
           "measuredOn": "table",
           "mode": "local",
           "origin": "materialize",
-          "tableId": "97cee6ed0a8888fb660e2e917f3c4f607e64b96bf1a7a16fb0fa46ef2a3c72ef",
+          "tableId": "8c2bf9a494a8b47b9c6c6a775e60743cfd4d9aff10c10303af8020ffa8b5b370",
           "tableSql": "sha256:06c006c64dd1a32e",
           "tier": "database",
           "via": "served_copy"

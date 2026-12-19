@@ -242,7 +242,7 @@ source: secure_orders is orders -> { select: * }
          restoreSettings = installSettings({
             env: {},
          }).restore;
-         // `secure_orders` inherits `#@ persist` and stores into the same
+         // `secure_orders` inherits `#(materialize)` and stores into the same
          // table under its own lock: plan admits that table past it.
          loaded = await loadTempPackage({
             "orders.malloy": GATED.replace(
@@ -299,12 +299,12 @@ export { by_one }
          "orders.malloy": `##! experimental { persistence givens }
 given: REGION :: string
 
-#@ persist name="orders_t"
+#(materialize) name="orders_t"
 source: orders is ${ROWS} -> { select: * ; where: region = $REGION }
 `,
       });
       const warnings = loaded.pkg.getPackageMetadata().warnings ?? [];
-      // `#@ persist` on a source is `#(materialize)`'s synonym.
+      // `#(materialize)` on a source is `#(materialize)`'s synonym.
       const refused = warnings.filter(
          (w) => w.code === "materialize-not-built",
       );

@@ -195,8 +195,8 @@ inherits could not be verified on it, or an `#(access_filter)` it inherits reads
 own text moved, so the model needs fixing and givens do not help. The message names the reason class.
 
 A query sent with **`queryClass: index`** (the class a dimensional-index build sets) on a source that
-declares a stored table of its own (`#(materialize)` on the source, or its own `#@ persist`; not one
-it only inherits from a source it extends) is answered from that table or refused, never run live:
+declares a stored table of its own (`#(materialize)` on the source; an extension of
+one does not count) is answered from that table or refused, never run live:
 an index query reads every distinct value of the source, a full scan of the warehouse table the
 stored one exists to spare. With no ready table of it bound, the answer is a **409 with
 `reason: INDEX_SOURCE_UNBUILT`** and an `unbuiltReason`: `awaiting_build` (not built yet, or not

@@ -10,7 +10,7 @@ import { derivePackagePlan } from "./build_plan";
 /**
  * The plan-wide collision checks in `eligibility_collect.ts`: rollups that
  * never share one table, and a `#(materialize)` table another source also
- * writes, refused with its `#@ persist` partner.
+ * writes, refused with its `#(materialize)` partner.
  */
 
 const packages = planPackages({}, { keepIncrementalUnbuildable: true });
@@ -59,11 +59,11 @@ describe("rollups of same-named bases in two models", () => {
 
 describe("collidingMaterialize", () => {
    it(
-      "refuses a #(materialize) source and a #@ persist source on one table, each as invalid, naming the other",
+      "refuses a #(materialize) source and a #(materialize) source on one table, each as invalid, naming the other",
       async () => {
          const { c } = await packages.plan(`##! experimental.persistence
 ${BASE}
-#@ persist name="shared"
+#(materialize) name="shared"
 source: placed is orders_raw -> { select: * }
 
 #(materialize) name="shared"
@@ -94,7 +94,7 @@ source: orders is orders_raw extend { dimension: big is amount > 10 }
                }),
             },
             {
-               // `#@ persist` on a source is `#(materialize)`'s synonym.
+               // `#(materialize)` on a source is `#(materialize)`'s synonym.
                route: "materialize",
                outcome: "malformed",
                code: "materialization-table-collision",
@@ -117,14 +117,14 @@ source: orders is orders_raw extend { dimension: big is amount > 10 }
    );
 
    it(
-      "refuses a group of #@ persist sources on one table as #(materialize) sources",
+      "refuses a group of #(materialize) sources on one table as #(materialize) sources",
       async () => {
          const { c } = await packages.plan(`##! experimental.persistence
 ${BASE}
-#@ persist name="shared"
+#(materialize) name="shared"
 source: one is orders_raw -> { select: * }
 
-#@ persist name="shared"
+#(materialize) name="shared"
 source: two is orders_raw -> { select: id }
 `);
          expect(

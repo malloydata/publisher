@@ -9,11 +9,11 @@ Copyright (c) Credible Data Inc.
 SPDX-License-Identifier: MIT
 -->
 
-# An `@env.` reference in a `#@ persist` line fails the load
+# An `@env.` reference in a `#(materialize)` line fails the load
 
 A `#@` route with an `@env.` reference is dropped whole when its values are
 read, so a table it names would land where its author did not say. Since
-0.25.0 `#@ persist` on a source is a synonym of `#(materialize)` (#2395), so the
+0.25.0 `#(materialize)` on a source is a synonym of `#(materialize)` (#2395), so the
 line is an invalid materialization: `materialize-invalid` (formerly
 `persist-invalid`, renamed by #2395; docs/upgrading-to-0.25.md), which fails the
 load.
@@ -35,7 +35,7 @@ load.
 
 source: orders is orders_pg.table('public.per_orders')
 
-#@ persist name=@env.PER_TABLE_NAME
+#(materialize) name=@env.PER_TABLE_NAME
 source: by_region is orders -> { group_by: region }
 ```
 

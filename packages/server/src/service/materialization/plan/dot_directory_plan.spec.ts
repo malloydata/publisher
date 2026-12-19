@@ -140,7 +140,7 @@ function outcome(parts: BuildPlanParts) {
 
 const SHARED = `##! experimental { persistence }
 source: raw is duckdb.sql("SELECT 1 AS a, 2 AS b")
-#@ persist name="dd_a"
+#(materialize) name="dd_a"
 source: a is raw -> { group_by: a, b }
 #(materialize) name="dd_c"
 source: c is a extend { where: a > 0 }
@@ -280,10 +280,14 @@ source: both is raw -> { select: a }
          ).toEqual([["materialize-invalid", "both", "malformed"]]);
       });
 
-      it(`warns deprecated-persist-keys for a keyed #@ persist line (${mode})`, async () => {
+      it(`refuses a keyed #@ persist line, persist-retired (${mode})`, async () => {
          const parts = await planPackage(
             {
-               ".shared/base.malloy": SHARED,
+               ".shared/base.malloy": `##! experimental { persistence }
+source: raw is duckdb.sql("SELECT 1 AS a")
+#@ persist name="dk_a"
+source: a is raw -> { select: a }
+`,
                "m.malloy": importing(".shared", "a"),
             },
             ["m.malloy"],
@@ -291,9 +295,9 @@ source: both is raw -> { select: a }
          );
          expect(
             parts.annotationFindings
-               .filter((f) => f.code === "deprecated-persist-keys")
-               .map((f) => [f.subject, f.model]),
-         ).toEqual([["a", ".shared/base.malloy"]]);
+               .filter((f) => f.outcome === "malformed")
+               .map((f) => [f.code, f.subject, f.model]),
+         ).toEqual([["persist-retired", "a", ".shared/base.malloy"]]);
       });
 
       it(`reports a reached source's #@ line that does not parse (${mode})`, async () => {

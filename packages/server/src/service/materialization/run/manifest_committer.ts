@@ -271,14 +271,10 @@ export class ManifestCommitter {
          const write = async () => {
             const current = await this.repository.getMaterializationById(id);
             const superseded = current?.metadata?.[SUPERSEDED_TABLES_KEY];
-            // The deprecated inputs the run was created with: the final
-            // write replaces the metadata, so they are carried over too.
-            const deprecations = current?.metadata?.deprecations;
             const record = {
                completedAt: new Date(),
                manifest,
                metadata: {
-                  ...(deprecations !== undefined ? { deprecations } : {}),
                   ...metadata,
                   ...(superseded !== undefined
                      ? { [SUPERSEDED_TABLES_KEY]: superseded }

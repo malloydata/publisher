@@ -2530,7 +2530,6 @@
         "scope": "copy",
         "pool": {
           "connection": "pg",
-          "lane": "metadata",
           "class": "query",
           "catalogConnection": true,
           "cap": 4,
@@ -2558,7 +2557,6 @@
       "details": {
         "pool": {
           "connection": "pg",
-          "lane": "metadata",
           "class": "query",
           "catalogConnection": true,
           "cap": 4,
@@ -2596,7 +2594,6 @@
         "scope": "copy",
         "pool": {
           "connection": "pg",
-          "lane": "build",
           "class": "build",
           "cap": 2,
           "inUse": 2,
@@ -2623,7 +2620,6 @@
       "details": {
         "pool": {
           "connection": "pg",
-          "lane": "build",
           "class": "build",
           "cap": 2,
           "inUse": 2,

@@ -14,7 +14,7 @@
  * failed: `Invalid string 1`).
  *
  * Mechanisms: a persisted view and a persisted named query (read by Malloy's
- * manifest substitution), a `#(materialize)` source and a `#@ persist` source
+ * manifest substitution), a `#(materialize)` source and a `#(materialize)` source
  * (each through the served copy), and a `#(rollup)` rollup.
  *
  * The retype is read as a server that has not seen the table before reads it:
@@ -53,14 +53,14 @@ source: raw is warehouse.table('t') extend {
   measure: total is n.max()
 }
 source: viewed is raw extend {
-  #@ persist
+  #(materialize)
   view: v is { group_by: cat; aggregate: total; order_by: cat }
 }
-#@ persist
+#(materialize)
 query: q is raw -> { group_by: cat; aggregate: top is n.max(); order_by: cat }
 #(materialize)
 source: mat is warehouse.table('t')
-#@ persist
+#(materialize)
 source: per is warehouse.table('t') -> { select: cat, n, k is 1 }
 source: rolled is raw extend {
   #(rollup) grain=["cat"]
@@ -71,16 +71,16 @@ source: rolled is raw extend {
 
 source: raw2 is warehouse.table('t2') extend {
   measure: total2 is n.sum()
-  #@ persist
+  #(materialize)
   view: v2 is { group_by: cat, fl, d; aggregate: total2; order_by: cat }
   #(rollup) grain=["fl", "d"]
   measure: rc2 is count()
 }
-#@ persist
+#(materialize)
 query: q2 is raw2 -> { group_by: cat, fl, d; aggregate: total2; order_by: cat }
 #(materialize)
 source: mat2 is warehouse.table('t2')
-#@ persist
+#(materialize)
 source: per2 is warehouse.table('t2') -> { select: cat, n, fl, d, k is 1 }
 `;
 

@@ -1,76 +1,6 @@
 {
   "internal": {
-    "annotationFindings": [
-      {
-        "at": {
-          "range": {
-            "end": {
-              "character": 28,
-              "line": 4
-            },
-            "start": {
-              "character": 0,
-              "line": 4
-            }
-          },
-          "url": "<hammer>/tim/a.malloy"
-        },
-        "code": "deprecated-persist-keys",
-        "key": "name",
-        "message": "#@ persist source \"daily\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. 0.28.0 fails the load (`persist-retired`)",
-        "model": "a.malloy",
-        "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"tim_daily\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
-        "route": "@",
-        "subject": "daily"
-      },
-      {
-        "at": {
-          "range": {
-            "end": {
-              "character": 29,
-              "line": 4
-            },
-            "start": {
-              "character": 0,
-              "line": 4
-            }
-          },
-          "url": "<hammer>/tim/b.malloy"
-        },
-        "code": "deprecated-persist-keys",
-        "key": "name",
-        "message": "#@ persist source \"weekly\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. 0.28.0 fails the load (`persist-retired`)",
-        "model": "b.malloy",
-        "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"tim_weekly\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
-        "route": "@",
-        "subject": "weekly"
-      },
-      {
-        "at": {
-          "range": {
-            "end": {
-              "character": 30,
-              "line": 4
-            },
-            "start": {
-              "character": 0,
-              "line": 4
-            }
-          },
-          "url": "<hammer>/tim/c.malloy"
-        },
-        "code": "deprecated-persist-keys",
-        "key": "name",
-        "message": "#@ persist source \"monthly\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. 0.28.0 fails the load (`persist-retired`)",
-        "model": "c.malloy",
-        "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"tim_monthly\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
-        "route": "@",
-        "subject": "monthly"
-      }
-    ],
+    "annotationFindings": [],
     "builds": [
       {
         "connectionName": "orders_pg",
@@ -133,7 +63,6 @@
         "persist": {
           "name": "tim_daily"
         },
-        "persistSynonym": true,
         "sourceID": "daily@<hammer>/tim/a.malloy",
         "sourceName": "daily",
         "storedColumns": [
@@ -183,7 +112,6 @@
         "persist": {
           "name": "tim_monthly"
         },
-        "persistSynonym": true,
         "sourceID": "monthly@<hammer>/tim/c.malloy",
         "sourceName": "monthly",
         "storedColumns": [
@@ -234,7 +162,6 @@
         "persist": {
           "name": "tim_weekly"
         },
-        "persistSynonym": true,
         "sourceID": "weekly@<hammer>/tim/b.malloy",
         "sourceName": "weekly",
         "storedColumns": [
@@ -355,9 +282,9 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "77d1ee2d60220500033e17b15b7fe81dd68320356a8d460ec224f14100d5b3a6",
+        "sourceEntityId": "341bbe6525570ea3b02dec1c10cb91840627ec5da86e1fed4559dd3263271458",
         "sourceID": "daily@<hammer>/tim/a.malloy",
-        "sql": "sha256:b0b541e8be2c1128"
+        "sql": "sha256:c77f0430510857da"
       },
       "monthly@<hammer>/tim/c.malloy": {
         "annotationFields": {
@@ -384,9 +311,9 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "19a9328779b479a8922795b566ec8567a394b0b8983c3002cc38597017f06390",
+        "sourceEntityId": "5906c09c0ebba4ef1ce987093b864f1366b7c282cfb3b85705197bb529357ee2",
         "sourceID": "monthly@<hammer>/tim/c.malloy",
-        "sql": "sha256:c9330dfadbf7e498"
+        "sql": "sha256:3004e16bafb72d53"
       },
       "weekly@<hammer>/tim/b.malloy": {
         "annotationFields": {
@@ -417,9 +344,9 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "5ec6ceb979baf8d955182e10cc2e660837d7b414db4f0eaba3c68a51a87ece53",
+        "sourceEntityId": "1c7e434889b5dfccf28469e456d164ffb483be8187c9cc6a3bb7aa0b1c26be05",
         "sourceID": "weekly@<hammer>/tim/b.malloy",
-        "sql": "sha256:7371af31d2a59bf8"
+        "sql": "sha256:8952e7f3f8fc2769"
       }
     }
   }

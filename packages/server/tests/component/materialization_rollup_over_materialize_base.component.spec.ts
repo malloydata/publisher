@@ -4,7 +4,7 @@
 /**
  * A database rollup over a database `#(materialize)` base builds from the
  * base's stored table when the run holds it, rather than from the warehouse,
- * and stores the same rows, as one over a `#@ persist` base does
+ * and stores the same rows, as one over a `#(materialize)` base does
  * (materialization_rollup_over_stored_base.component.spec.ts). End to end
  * through a real Environment and MaterializationService on DuckDB:
  *
@@ -486,7 +486,7 @@ describe("a database rollup over a database #(materialize) base", () => {
       // stores neither, so its re-rooted copy cannot rename `mark` and does
       // not compile. Its rollup is refused at plan (upstream_table_unusable)
       // and answered live, never built from the warehouse, while the
-      // `#@ persist` and the other `#(materialize)` rollups still read their
+      // `#(materialize)` and the other `#(materialize)` rollups still read their
       // bases' tables.
       await setUp(`##! experimental.persistence
 source: raw is ${RAW}

@@ -17,16 +17,6 @@ WHERE base."amount">=100
 
 -- generated files
 
--- ==== <hammer>/pd/pd.malloy
-##! experimental.persistence
-
-source: orders is orders_pg.table('public.pd_orders')
-
-                               
-source: high_value is orders extend {
-  where: amount >= 100
-}
-
 -- ==== <hammer>/pd/pd.malloy.materialize.malloy
 ##! experimental.persistence
 import { high_value__mat__base is high_value } from 'pd.malloy'

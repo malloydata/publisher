@@ -1,30 +1,6 @@
 {
   "internal": {
-    "annotationFindings": [
-      {
-        "at": {
-          "range": {
-            "end": {
-              "character": 100,
-              "line": 4
-            },
-            "start": {
-              "character": 0,
-              "line": 4
-            }
-          },
-          "url": "<hammer>/ivk/ivk.malloy"
-        },
-        "code": "deprecated-persist-keys",
-        "key": "name",
-        "message": "#@ persist source \"events\": `name`, `refresh`, `watermark`, `merge_key`, `lookback` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. 0.28.0 fails the load (`persist-retired`)",
-        "model": "ivk.malloy",
-        "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"ivk_rows\" refresh=\"incremental\" watermark=\"loaded_at\" merge_key=\"id\" lookback=\"3h\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
-        "route": "@",
-        "subject": "events"
-      }
-    ],
+    "annotationFindings": [],
     "builds": [
       {
         "connectionName": "orders_pg",
@@ -68,7 +44,6 @@
           "refresh": "incremental",
           "watermark": "loaded_at"
         },
-        "persistSynonym": true,
         "sourceID": "events@<hammer>/ivk/ivk.malloy",
         "sourceName": "events",
         "storedColumns": [
@@ -157,9 +132,9 @@
           }
         ],
         "refresh": "incremental",
-        "sourceEntityId": "00d5a52424c0fa84173b7772dff51f6ea77ea3ed9a9b291a0b223199379256ff",
+        "sourceEntityId": "971043329a9131e6578c410fb125de259201504002885200fa7e294bac74b2dd",
         "sourceID": "events@<hammer>/ivk/ivk.malloy",
-        "sql": "sha256:1a87a29530e15a60"
+        "sql": "sha256:2727616ef2e518fe"
       }
     }
   }

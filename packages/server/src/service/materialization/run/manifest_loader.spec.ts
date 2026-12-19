@@ -118,7 +118,7 @@ describe("fetchManifestEntries", () => {
       const dataAsOf = "2026-07-07T00:00:00.000Z";
       for (const sent of [
          { freshnessWindowSeconds: 3600, freshnessFallback: "refuse" },
-         { freshnessWindowSeconds: 3600, freshnessFallback: "stale_ok" },
+         { freshnessWindowSeconds: 3600, freshnessFallback: "refuse" },
          { freshnessFallback: "fail" },
          { freshnessFallback: "bogus" },
          { freshnessWindowSeconds: 0 },

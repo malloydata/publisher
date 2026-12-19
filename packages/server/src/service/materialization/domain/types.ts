@@ -165,7 +165,7 @@ export interface BuildManifest {
  *                 one freshness fact a wire entry gives.
  *  - `freshnessWindowSeconds`  the declared window. Absent ⇒ un-gated.
  *  - `freshnessFallback`       what the source answers past the bound
- *                              (`live`, `refuse`; the retired `stale_ok` reads as `refuse`).
+ *                              (`live`, `refuse`).
  */
 export interface FreshnessAwareManifestEntry {
    tableName: string;
@@ -204,7 +204,7 @@ export interface FreshnessAwareManifestEntry {
    connectionName?: string;
    dataAsOf?: string;
    freshnessWindowSeconds?: number;
-   freshnessFallback?: "live" | "refuse" | "stale_ok";
+   freshnessFallback?: "live" | "refuse";
    /**
     * The table's declared `freshness.max`, in seconds, once a snapshot
     * stamps it (`domain/freshness.ts` `withDeclaredFreshness`).

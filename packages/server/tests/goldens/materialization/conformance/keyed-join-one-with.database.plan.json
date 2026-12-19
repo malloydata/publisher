@@ -1,53 +1,6 @@
 {
   "internal": {
-    "annotationFindings": [
-      {
-        "at": {
-          "range": {
-            "end": {
-              "character": 23,
-              "line": 3
-            },
-            "start": {
-              "character": 0,
-              "line": 3
-            }
-          },
-          "url": "<pkg>/m.malloy"
-        },
-        "code": "deprecated-persist-keys",
-        "key": "name",
-        "message": "#@ persist source \"cust\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. 0.28.0 fails the load (`persist-retired`)",
-        "model": "m.malloy",
-        "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"cust\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
-        "route": "@",
-        "subject": "cust"
-      },
-      {
-        "at": {
-          "range": {
-            "end": {
-              "character": 30,
-              "line": 10
-            },
-            "start": {
-              "character": 0,
-              "line": 10
-            }
-          },
-          "url": "<pkg>/m.malloy"
-        },
-        "code": "deprecated-persist-keys",
-        "key": "name",
-        "message": "#@ persist source \"order_facts\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. 0.28.0 fails the load (`persist-retired`)",
-        "model": "m.malloy",
-        "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"order_facts\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
-        "route": "@",
-        "subject": "order_facts"
-      }
-    ],
+    "annotationFindings": [],
     "builds": [
       {
         "connectionName": "duckdb",
@@ -88,7 +41,6 @@
         "persist": {
           "name": "cust"
         },
-        "persistSynonym": true,
         "sourceID": "cust@<pkg>/m.malloy",
         "sourceName": "cust",
         "storedColumns": [
@@ -131,30 +83,9 @@
             "dimension": "amount"
           }
         ],
-        "joinedStored": [
-          {
-            "carried": true,
-            "declaration": {
-              "range": {
-                "end": {
-                  "character": 1,
-                  "line": 8
-                },
-                "start": {
-                  "character": 8,
-                  "line": 4
-                }
-              },
-              "url": "<pkg>/m.malloy"
-            },
-            "sourceID": "cust@<pkg>/m.malloy",
-            "sourceName": "cust"
-          }
-        ],
         "persist": {
           "name": "order_facts"
         },
-        "persistSynonym": true,
         "sourceID": "order_facts@<pkg>/m.malloy",
         "sourceName": "order_facts",
         "storedColumns": [
@@ -194,22 +125,7 @@
       "order_facts@<pkg>/m.malloy": "m.malloy"
     }
   },
-  "loadWarnings": [
-    {
-      "code": "deprecated-persist-keys",
-      "message": "#@ persist source \"cust\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. 0.28.0 fails the load (`persist-retired`); write `#(materialize) name=\"cust\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
-      "model": "m.malloy",
-      "severity": "warn",
-      "subject": "cust"
-    },
-    {
-      "code": "deprecated-persist-keys",
-      "message": "#@ persist source \"order_facts\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. 0.28.0 fails the load (`persist-retired`); write `#(materialize) name=\"order_facts\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
-      "model": "m.malloy",
-      "severity": "warn",
-      "subject": "order_facts"
-    }
-  ],
+  "loadWarnings": [],
   "wirePlan": {
     "graphs": [
       {
@@ -259,9 +175,9 @@
         "preaggregate": null,
         "queryMetadata": null,
         "refresh": null,
-        "sourceEntityId": "d14b4a5efb2857d27e71fe2eaae8c5206671492506854fc37a6bfa2c53f2528e",
+        "sourceEntityId": "bf4286a91b893ea3bbeb2399ae99134474169fa1ea85a6dec9df7b2e2c845f59",
         "sourceID": "cust@<pkg>/m.malloy",
-        "sql": "sha256:8a0625f7f9864927"
+        "sql": "sha256:06d209c15bc097df"
       },
       "order_facts@<pkg>/m.malloy": {
         "annotationFields": {
@@ -294,9 +210,9 @@
         "preaggregate": null,
         "queryMetadata": null,
         "refresh": null,
-        "sourceEntityId": "f68477c5c4c6c8217554876309cf1fe3d9adc67f71f024f9e5ccfd74d6ad1bee",
+        "sourceEntityId": "ced04b2336c2cf76901620ecf674c5152d408fad1d03e7774cd61f272389778e",
         "sourceID": "order_facts@<pkg>/m.malloy",
-        "sql": "sha256:21e13ad9d9bed26f"
+        "sql": "sha256:8ef05e37e9bb47eb"
       }
     }
   }

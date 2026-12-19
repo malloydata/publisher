@@ -20,18 +20,7 @@
       "via_sql:serves",
       "注文:serves"
     ],
-    "warnings": [
-      {
-        "code": "deprecated-persist",
-        "message": "#@ persist source \"café\": `#@ persist` on a source is deprecated: write `#(materialize)`, which Publisher reads it as, and which plans, builds and serves it the same way. 0.28.0 fails the load (`persist-retired`); write `#(materialize)` in place of the `#@ persist` line (`#@ -persist` stays valid). A query-shaped source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
-        "subject": "café"
-      },
-      {
-        "code": "deprecated-persist",
-        "message": "#@ persist source \"via_sql\": `#@ persist` on a source is deprecated: write `#(materialize)`, which Publisher reads it as, and which plans, builds and serves it the same way. 0.28.0 fails the load (`persist-retired`); write `#(materialize)` in place of the `#@ persist` line (`#@ -persist` stays valid). A query-shaped source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
-        "subject": "via_sql"
-      }
-    ]
+    "warnings": []
   },
   "queries": [
     {
@@ -80,7 +69,7 @@
             "origin": "materialize",
             "outcome": "used",
             "sourceName": "café",
-            "tableId": "906722090c9ae623e7254ab13cf1d687ac6d844df492f8397cdae8f437d09bbe"
+            "tableId": "84c304a37b7fbbfcffe27a118ec0b2b1b4d2d6087a12db433fcc18f57862c963"
           }
         ],
         "notConsidered": [
@@ -109,7 +98,7 @@
           "measuredOn": "table",
           "mode": "local",
           "origin": "materialize",
-          "tableId": "906722090c9ae623e7254ab13cf1d687ac6d844df492f8397cdae8f437d09bbe",
+          "tableId": "84c304a37b7fbbfcffe27a118ec0b2b1b4d2d6087a12db433fcc18f57862c963",
           "tableSql": "sha256:d8762ab122ded980",
           "tier": "database",
           "via": "served_copy"
@@ -177,7 +166,7 @@
             "origin": "materialize",
             "relationship": "sibling",
             "sourceName": "café",
-            "tableId": "906722090c9ae623e7254ab13cf1d687ac6d844df492f8397cdae8f437d09bbe"
+            "tableId": "84c304a37b7fbbfcffe27a118ec0b2b1b4d2d6087a12db433fcc18f57862c963"
           }
         ],
         "query": {
@@ -253,7 +242,7 @@
             "origin": "materialize",
             "outcome": "used",
             "sourceName": "via_sql",
-            "tableId": "2405df3b7488da9e3e7d9cdeedb73b54628640971bb8f1bb5af19c95e29c6ede"
+            "tableId": "635f9b9a929091368b3ccee1bcbc7a1b3ae64736416461afaf01fb8bdfb254e9"
           }
         ],
         "notConsidered": [],
@@ -272,7 +261,7 @@
           "measuredOn": "table",
           "mode": "local",
           "origin": "materialize",
-          "tableId": "2405df3b7488da9e3e7d9cdeedb73b54628640971bb8f1bb5af19c95e29c6ede",
+          "tableId": "635f9b9a929091368b3ccee1bcbc7a1b3ae64736416461afaf01fb8bdfb254e9",
           "tableSql": "sha256:2d02156255496fdd",
           "tier": "database",
           "via": "served_copy"

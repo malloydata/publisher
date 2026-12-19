@@ -1,53 +1,6 @@
 {
   "internal": {
-    "annotationFindings": [
-      {
-        "at": {
-          "range": {
-            "end": {
-              "character": 28,
-              "line": 4
-            },
-            "start": {
-              "character": 0,
-              "line": 4
-            }
-          },
-          "url": "<hammer>/xwr/xwr.malloy"
-        },
-        "code": "deprecated-persist-keys",
-        "key": "name",
-        "message": "#@ persist source \"daily\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. 0.28.0 fails the load (`persist-retired`)",
-        "model": "xwr.malloy",
-        "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"xwr_daily\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
-        "route": "@",
-        "subject": "daily"
-      },
-      {
-        "at": {
-          "range": {
-            "end": {
-              "character": 30,
-              "line": 10
-            },
-            "start": {
-              "character": 0,
-              "line": 10
-            }
-          },
-          "url": "<hammer>/xwr/xwr.malloy"
-        },
-        "code": "deprecated-persist-keys",
-        "key": "name",
-        "message": "#@ persist source \"monthly\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. 0.28.0 fails the load (`persist-retired`)",
-        "model": "xwr.malloy",
-        "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"xwr_monthly\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
-        "route": "@",
-        "subject": "monthly"
-      }
-    ],
+    "annotationFindings": [],
     "builds": [
       {
         "connectionName": "orders_pg",
@@ -85,7 +38,6 @@
         "persist": {
           "name": "xwr_daily"
         },
-        "persistSynonym": true,
         "sourceID": "daily@<hammer>/xwr/xwr.malloy",
         "sourceName": "daily",
         "storedColumns": [
@@ -131,7 +83,6 @@
         "persist": {
           "name": "xwr_monthly"
         },
-        "persistSynonym": true,
         "sourceID": "monthly@<hammer>/xwr/xwr.malloy",
         "sourceName": "monthly",
         "storedColumns": [
@@ -213,9 +164,9 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "e817bcb8836ad7b5260b6688de97cee4a20dfef0d95184cfe88f139bf7b87660",
+        "sourceEntityId": "85fdca465a8a0859f110830adacbc847d64d633c70c06b7234e1bf73f8b168eb",
         "sourceID": "daily@<hammer>/xwr/xwr.malloy",
-        "sql": "sha256:b1dba16ebb6f774a"
+        "sql": "sha256:d2e32d440596fcdd"
       },
       "monthly@<hammer>/xwr/xwr.malloy": {
         "annotationFields": {
@@ -242,9 +193,9 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "19dcbac0cc53075f77122e67318fb52df0e92c9284c3c65323aff959e818d9f4",
+        "sourceEntityId": "4ccf1ecacb70232f6f8a2c8959a3dab6ea6bb165cc29a5ddd8969d2c65ba1b81",
         "sourceID": "monthly@<hammer>/xwr/xwr.malloy",
-        "sql": "sha256:4ac968ad7638f980"
+        "sql": "sha256:e8f76d61ed17a961"
       }
     }
   }

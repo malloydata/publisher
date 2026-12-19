@@ -6,8 +6,7 @@
  * refused only when no binding satisfies its contract" and "Expiry is a
  * contract break"; inputs PR 2b, I8): a stored table within its freshness
  * bound keeps serving over a refused upstream; past its bound, a `live`
- * fallback answers live only over a bound upstream, and `refuse` (and the
- * retired `stale_ok`) refuses with `load-table-expired`. A stored answer
+ * fallback answers live only over a bound upstream, and `refuse` refuses with `load-table-expired`. A stored answer
  * whose fallback refuses is never retried on the warehouse when its store
  * fails, a rollup over such a base included.
  *
@@ -242,7 +241,7 @@ describe("a stored table past its freshness bound", () => {
       expect(refused?.finding.code).toBe("load-type-field-missing");
    });
 
-   for (const fallback of ["refuse", "stale_ok"] as const) {
+   for (const fallback of ["refuse"] as const) {
       it(`under ${fallback}, answers 409 SOURCE_REFUSED with load-table-expired, upstream bound`, async () => {
          const pinned = pin(makeSnapshot([table(9000, fallback)]), NOW);
          const refused = await refusalOf(undefined, LIVE, pinned);

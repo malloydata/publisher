@@ -246,11 +246,11 @@ describe("the load worker and compilePackageBuildPlan plan alike", () => {
    });
 
    it("refuses a name= the readable name would rewrite in a version of a scope: version package, on both paths", async () => {
-      const model = `${RAW}#@ persist name="analytics.My-Table"
+      const model = `${RAW}#(materialize) name="analytics.My-Table"
 source: a is raw -> { group_by: c }
 #(materialize) name="2024_t"
 source: b is raw extend { where: id > 0 }
-#@ persist name="Plain_T"
+#(materialize) name="Plain_T"
 source: c is raw -> { group_by: id }
 source: d is raw extend {
   #(materialize) name="by__c"
@@ -305,7 +305,7 @@ source: orders is raw extend {
   primary_key: id
   join_many: lines on lines.order_id = id
 }
-#@ persist name='analytics."Orders"'
+#(materialize) name='analytics."Orders"'
 source: q is raw -> { group_by: c }
 `;
       const { main, worker } = await bothPaths(
@@ -320,7 +320,7 @@ source: q is raw -> { group_by: c }
       const malformed = main.annotationFindings
          .filter((f) => f.outcome === "malformed")
          .map((f) => [f.code, f.subject]);
-      // `#@ persist` on q is `#(materialize)`'s synonym: its unusable name=
+      // `#(materialize)` on q is `#(materialize)`'s synonym: its unusable name=
       // is that route's finding, once.
       expect(malformed.sort()).toEqual([
          ["materialize-invalid", "orders"],

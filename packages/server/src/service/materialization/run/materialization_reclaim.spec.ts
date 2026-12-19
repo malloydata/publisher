@@ -1453,7 +1453,7 @@ describe("reclaiming an archived version's tables", () => {
                "model.malloy": [
                   "##! experimental.persistence",
                   'source: base is warehouse.sql("SELECT 7 AS answer")',
-                  "#@ persist",
+                  "#(materialize)",
                   "source: summary is base -> { group_by: answer }",
                   "",
                ].join("\n"),

@@ -3,7 +3,7 @@
 
 /**
  * An unbound parameter is one source's own: four unnamed database
- * `#@ persist` sources with the same SQL, so one content address, one with
+ * `#(materialize)` sources with the same SQL, so one content address, one with
  * an unbound parameter (`pc`), two whose parameters are bound by their
  * defaults (`pd`, `pe`), and one with none (`pb`). Through the real package
  * path (load, plan, build, bind, query): `pc` is refused `free_parameter`,
@@ -27,16 +27,16 @@ import "raw.malloy"
 
 source: by_status is orders_raw -> { group_by: status, region; aggregate: n is count() }
 
-#@ persist
+#(materialize)
 source: pc(x::number) is by_status -> { select: status, region, n }
 
-#@ persist
+#(materialize)
 source: pd(x::number is 5) is by_status -> { select: status, region, n }
 
-#@ persist
+#(materialize)
 source: pe(y::string is "a") is by_status -> { select: status, region, n }
 
-#@ persist
+#(materialize)
 source: pb is by_status -> { select: status, region, n }
 `;
 

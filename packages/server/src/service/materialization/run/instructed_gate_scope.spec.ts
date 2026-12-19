@@ -68,10 +68,10 @@ source: via_join is trips extend {
 } -> { group_by: st.region_id; aggregate: trip_count }
 
 #(access_filter) subscriber_type = $SUB
-#@ persist
+#(materialize)
 source: gated_table is trips -> { group_by: subscriber_type, start_station_id; aggregate: trip_count }
 
-#@ persist
+#(materialize)
 source: open_table is trips -> { group_by: subscriber_type, start_day; aggregate: trip_count }
 #(access_filter) subscriber_type = $SUB
 source: gated_entry is open_table extend {}

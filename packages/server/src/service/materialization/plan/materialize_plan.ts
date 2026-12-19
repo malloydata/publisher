@@ -2140,7 +2140,7 @@ function materializeDeclarationOf(
    }
    if (tableOwnerOf(def, contents) === "both") {
       return new Declined(
-         "the source also carries its own #@ persist; declare one or the other",
+         "the source also carries its own #@ persist, which is retired; remove the #@ persist line",
          { malformed: MATERIALIZE_INVALID_CODE },
       );
    }
@@ -2806,14 +2806,14 @@ function chainExtensionTables(
       declarationOf(map.node(sourceID)?.def as SourceDefLike);
    const refused: MaterializeRefusal[] = [];
    for (const plan of plans) {
-      // A query over a `#@ persist` source whose table is its own output
-      // (`b is a -> { … }`) reads that table, as Malloy's own persistence
-      // read it; the bare re-root keeps its build's SQL, so its address.
-      // Not when the parent's build leaves a current-time term out: the
-      // query would consume rows that term excludes (an aggregate keeps no
-      // column to apply it to again at read), so it builds from the
-      // warehouse, as over a `#(materialize)` parent.
-      const found = queryOverSynonym(plan, map, byID);
+      // A query over a stored source (`b is a -> { … }`) reads its table:
+      // a `#(materialize)` parent re-rooted on its build source, a
+      // `#@ persist` one whose table is its own output on the bare re-root,
+      // which keeps its build's SQL, so its address. Not when the parent's
+      // build leaves a current-time term out: the query would consume rows
+      // that term excludes (an aggregate keeps no column to apply it to
+      // again at read), so it builds from the warehouse.
+      const found = queryOverStored(plan, map, byID);
       if (found) {
          const over = found.parent;
          const declaration = declarationOfID(over.sourceID);
@@ -3229,19 +3229,20 @@ export function storedParentOf(plan: MaterializePlan): StoredParent {
 }
 
 /**
- * The planned `#@ persist` source a `#@ persist` source's query reads
- * (`b is a -> { … }`, or a query over an extension of `a`), when that source
- * stores its own output: its table is what Malloy's own persistence read in
- * `b`'s build. The query may read it through sources between them that are
+ * The planned stored source a stored source's query reads (`b is a -> { … }`,
+ * or a query over an extension of `a`), whose table `b`'s build reads in
+ * place of `a`'s query. A `#(materialize)` parent is re-rooted on its build
+ * source; a `#@ persist` parent only when it stores its own output, as
+ * Malloy's own persistence read it. The query may read it through sources between them that are
  * not stored (`mid is a -> { select: * }`, `b is mid -> { … }`): each such
  * hop, a query or a refinement, is carried as written into the build copy,
  * where it reads the re-rooted `a`, so `b` builds over `a`'s table as the
  * direct form does (`between`, their sourceIDs, nearest first, when the
  * walk crossed a query hop; empty for the direct form). Undefined
- * for any other declaration, and when a stored source that is not such a
- * table, or a `#@ -persist`, sits between them.
+ * for any other declaration, and when a `#@ persist` source that is not such
+ * a table, or a `#@ -persist`, sits between them.
  */
-function queryOverSynonym(
+function queryOverStored(
    plan: MaterializePlan,
    map: SourceMap,
    byID: ReadonlyMap<string, MaterializePlan>,
@@ -3262,7 +3263,7 @@ function queryOverSynonym(
          }
          // `between` is the path only past a query hop: the direct form
          // (`b is a -> …`, `b is a_ext -> …`) keeps the path it had.
-         return planned.persistSynonym && storesOwnOutput(planned)
+         return !planned.persistSynonym || storesOwnOutput(planned)
             ? { parent: planned, between: hops === 0 ? [] : between }
             : undefined;
       }
@@ -3272,7 +3273,7 @@ function queryOverSynonym(
    return undefined;
 }
 
-/** How many query hops {@link queryOverSynonym} follows to a stored parent. */
+/** How many query hops {@link queryOverStored} follows to a stored parent. */
 const MAX_QUERY_HOPS = 16;
 
 /**
@@ -3684,14 +3685,14 @@ export function crossFileEntries(
       if (!own) continue;
       // A `#@ persist` source is its own build (see chainExtensionTables): it
       // reads another file's source's table only through its query.
-      // A query's base in another file: chained only over a `#@ persist`
-      // source whose table is its own output (crossFileParents), never
-      // refused for it.
+      // A query's base in another file: chained over a `#(materialize)`
+      // source, or a `#@ persist` one whose table is its own output
+      // (crossFileParents), never refused for it.
       const base = map.node(plan.sourceID)?.base;
       if (base?.hop === "query" && base.sourceID !== undefined) {
          // The query may read it through unstored query-shaped sources of
          // this file (`mid is a -> { select: * }`), carried in the copy as
-         // written (queryOverSynonym): the walk goes on through each one,
+         // written (queryOverStored): the walk goes on through each one,
          // and they are the path when it does.
          const walked: (TermUse | undefined)[] = [];
          let from: string | undefined = base.sourceID;
@@ -3826,7 +3827,7 @@ function declaresMaterialize(
  * With `throughQueries`, for a query over a `#@ persist` source, the walk
  * also goes on through each query-shaped source of the file that is not
  * stored (`mid is daily -> { select: * }`), to the source its query reads,
- * as {@link queryOverSynonym} walks one file: the sources between are
+ * as {@link queryOverStored} walks one file: the sources between are
  * carried in the parent file's copy as written.
  */
 export function chainWithinFile(

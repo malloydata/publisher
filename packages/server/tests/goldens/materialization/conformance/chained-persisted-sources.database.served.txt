@@ -16,11 +16,11 @@ type: orders_base__served is {
 
 import "raw.malloy"
 
-#@ persist name="orders_base"
-source: orders_base is duckdb.virtual('97cee6ed0a8888fb660e2e917f3c4f607e64b96bf1a7a16fb0fa46ef2a3c72ef')::orders_base__served
+#(materialize) name="orders_base"
+source: orders_base is duckdb.virtual('8c2bf9a494a8b47b9c6c6a775e60743cfd4d9aff10c10303af8020ffa8b5b370')::orders_base__served
 
-#@ persist name="orders_rollup"
-source: orders_rollup is duckdb.virtual('b6534da2ba5d208bc5b68eb2c803c48c2b7b07e91c58e988059c3ddd45063463')::orders_rollup__served
+#(materialize) name="orders_rollup"
+source: orders_rollup is duckdb.virtual('202664934aaffbb9650a550282e4fa1cacea869f8ec153cfea348fd0df64d6d2')::orders_rollup__served
 
 // ==== <pkg>/rollup.malloy
 ##! experimental { persistence }
@@ -33,5 +33,5 @@ type: orders_rollup_x__served is {
 
 import "base.malloy"
 
-#@ persist name="orders_rollup_x"
-source: orders_rollup_x is duckdb.virtual('45a4da84fffc90542390bef0d62f1c943d873438f24950c85b63b050632755bd')::orders_rollup_x__served
+#(materialize) name="orders_rollup_x"
+source: orders_rollup_x is duckdb.virtual('1a3bd096ce3e172e51ef090da9010d44e52124adb5bbda8e7d1db495cb03c91b')::orders_rollup_x__served

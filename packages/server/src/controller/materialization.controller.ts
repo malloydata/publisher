@@ -505,11 +505,9 @@ export class MaterializationController {
          ...(typeof instruction.reseed === "boolean"
             ? { reseed: instruction.reseed }
             : {}),
-         // The generation this build writes: an extract's, or a stored
-         // table's, written back on its entry. Checked by the run's create
-         // (domain/extract_instructions.ts), which reads
-         // `extract.generation` as an extract's deprecated alias.
-         // deprecation:extract-generation
+         // The generation a table built in generations writes (today an
+         // extract's), checked by the run's create
+         // (domain/extract_instructions.ts).
          ...(instruction.generation !== undefined
             ? { generation: instruction.generation as number }
             : {}),
@@ -530,7 +528,7 @@ export class MaterializationController {
          typeof v === "object" && v !== null && !Array.isArray(v);
       if (!isObject(raw)) {
          throw new BuildInstructionsInvalidError(
-            "Build instruction 'extract' must be an object, as extract: {generation: <n>}",
+            "Build instruction 'extract' must be an object, as extract: {mode: \"full\"}",
          );
       }
       if (raw.base !== undefined && !isObject(raw.base)) {
