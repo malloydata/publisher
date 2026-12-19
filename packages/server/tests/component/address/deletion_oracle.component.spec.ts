@@ -412,6 +412,21 @@ afterAll(async () => {
    await seeds.cleanup();
 });
 
+/**
+ * `text` with the directory `dir` (and its real path) replaced by `as`: as
+ * spelled, as JSON escapes it, and with forward slashes, the way a Windows
+ * path's file URL spells it.
+ */
+function maskDir(text: string, dir: string, as: string): string {
+   return [fs.realpathSync(dir), dir]
+      .flatMap((at) => [
+         JSON.stringify(at).slice(1, -1),
+         at,
+         at.replaceAll("\\", "/"),
+      ])
+      .reduce((masked, at) => masked.split(at).join(as), text);
+}
+
 /** Each planned table's text address and what it writes, by its source's name. */
 async function planned(
    files: Record<string, string>,
@@ -429,18 +444,11 @@ async function planned(
    for (const [id, table] of Object.entries(compiled.tables)) {
       out[table.source.name] = {
          text: compiled.textAddresses?.[id],
-         // As spelled, as JSON escapes it, and with forward slashes: a
-         // Windows path's backslashes come out each way.
-         writes: [fs.realpathSync(dir), dir]
-            .flatMap((at) => [
-               JSON.stringify(at).slice(1, -1),
-               at,
-               at.replaceAll("\\", "/"),
-            ])
-            .reduce(
-               (text, at) => text.split(at).join("<pkg>"),
-               writes(table as Parameters<typeof writes>[0]),
-            ),
+         writes: maskDir(
+            writes(table as Parameters<typeof writes>[0]),
+            dir,
+            "<pkg>",
+         ),
       };
    }
    return out;
@@ -514,7 +522,7 @@ describe("the deletion oracle over each package file a source reads", () => {
             );
             return isFailure(contents)
                ? "failed"
-               : computed(contents.stored).split(dir).join("<dir>");
+               : maskDir(computed(contents.stored), dir, "<dir>");
          } finally {
             await connection.close();
             fs.rmSync(dir, { recursive: true, force: true });

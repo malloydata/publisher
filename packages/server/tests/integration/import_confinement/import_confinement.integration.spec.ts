@@ -1146,55 +1146,67 @@ describe("a .. after a symlinked directory, resolved as the kernel resolves it",
       return answers;
    }
 
-   it("answers the same for a manifest whether the outside file exists or not", async () => {
-      const [present, absent] = await pair(
-         (folder, name) =>
-            viaLink(
-               folder,
-               JSON.stringify({ name: folder }),
-               "publisher.json",
-               name,
-            ),
-         "json",
-      );
-      expect(present).toBe(absent);
-      expect(present).not.toStartWith("2");
-   });
-
-   it("answers the same for an import whether the outside file exists or not", async () => {
-      const [present, absent] = await pair((folder, name) => {
-         const dir = viaLink(folder, BASE, "l.malloy", name);
-         fs.writeFileSync(
-            path.join(dir, "m.malloy"),
-            'import "l.malloy"\nsource: n2 is numbers\n',
+   // Windows resolves a `..` by its spelling, to the package's own file of
+   // that name, so the link is published as a copy and these hold on POSIX
+   // only; the live-link tests below hold on both.
+   it.skipIf(process.platform === "win32")(
+      "answers the same for a manifest whether the outside file exists or not",
+      async () => {
+         const [present, absent] = await pair(
+            (folder, name) =>
+               viaLink(
+                  folder,
+                  JSON.stringify({ name: folder }),
+                  "publisher.json",
+                  name,
+               ),
+            "json",
          );
-         return dir;
-      }, "malloy");
-      expect(present).toBe(absent);
-      // Removed, not a copy of the file inside: the import names nothing.
-      expect(present).toStartWith("424");
-      expect(present).not.toContain(IMPORT_OUTSIDE_PACKAGE_MESSAGE);
-   });
+         expect(present).toBe(absent);
+         expect(present).not.toStartWith("2");
+      },
+   );
 
-   it("answers the same for a model file whether the outside file exists or not", async () => {
-      const [present, absent] = await pair(
-         (folder, name) => viaLink(folder, BASE, "x.malloy", name),
-         "mdl",
-      );
-      expect(present).toBe(absent);
-      // Published without it, and without the directory link it reads through.
-      expect(present).toStartWith("200");
-      expectDropped(present, "x.malloy");
-      expectDropped(present, "x/y/sub");
-      const listed = present.split(" || ")[1];
-      expect(listed).toContain("ok.malloy");
-      expect(listed).not.toContain("x.malloy");
-      for (const folder of ["ddmdlp", "ddmdla"]) {
-         expect(
-            fs.existsSync(path.join(await packagePath(folder), "x.malloy")),
-         ).toBe(false);
-      }
-   });
+   it.skipIf(process.platform === "win32")(
+      "answers the same for an import whether the outside file exists or not",
+      async () => {
+         const [present, absent] = await pair((folder, name) => {
+            const dir = viaLink(folder, BASE, "l.malloy", name);
+            fs.writeFileSync(
+               path.join(dir, "m.malloy"),
+               'import "l.malloy"\nsource: n2 is numbers\n',
+            );
+            return dir;
+         }, "malloy");
+         expect(present).toBe(absent);
+         // Removed, not a copy of the file inside: the import names nothing.
+         expect(present).toStartWith("424");
+         expect(present).not.toContain(IMPORT_OUTSIDE_PACKAGE_MESSAGE);
+      },
+   );
+
+   it.skipIf(process.platform === "win32")(
+      "answers the same for a model file whether the outside file exists or not",
+      async () => {
+         const [present, absent] = await pair(
+            (folder, name) => viaLink(folder, BASE, "x.malloy", name),
+            "mdl",
+         );
+         expect(present).toBe(absent);
+         // Published without it, and without the directory link it reads through.
+         expect(present).toStartWith("200");
+         expectDropped(present, "x.malloy");
+         expectDropped(present, "x/y/sub");
+         const listed = present.split(" || ")[1];
+         expect(listed).toContain("ok.malloy");
+         expect(listed).not.toContain("x.malloy");
+         for (const folder of ["ddmdlp", "ddmdla"]) {
+            expect(
+               fs.existsSync(path.join(await packagePath(folder), "x.malloy")),
+            ).toBe(false);
+         }
+      },
+   );
 
    /**
     * Publish a plain package per name, then plant the two links in its
