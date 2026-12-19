@@ -46,7 +46,13 @@ interface FakeRun {
  * they settle.
  */
 function harness(opts: {
-   packages: { name: string; lastFireAt?: Date | null; cron?: string }[];
+   packages: {
+      name: string;
+      lastFireAt?: Date | null;
+      cron?: string;
+      manifestLocation?: string;
+      policyWarnings?: string[];
+   }[];
    maxRuns?: number;
    buildMs?: number;
 }) {
@@ -138,9 +144,9 @@ function harness(opts: {
             getPackageName: () => p.name,
             getPackageMetadata: () => ({
                materialization: { schedule: p.cron ?? HOURLY },
-               manifestLocation: null,
+               manifestLocation: p.manifestLocation ?? null,
             }),
-            persistencePolicyWarnings: () => [],
+            persistencePolicyWarnings: () => p.policyWarnings ?? [],
          })),
       peekVersion: () => undefined,
       getVersionService: () => null,
@@ -154,6 +160,7 @@ function harness(opts: {
       { tickIntervalMs: MINUTE, maxRuns: opts.maxRuns },
       new CronEvaluator(),
       () => 0,
+      () => now,
    );
    return {
       scheduler,
@@ -269,6 +276,12 @@ describe("MaterializationScheduler: the cap on scheduled runs in flight", () => 
       const h = harness({ packages: names(5), maxRuns: 0 });
       await h.tickAt(T0);
       expect(h.started()).toHaveLength(5);
+      // With no cap the runs in flight are still counted, and still
+      // forgotten as they settle.
+      await h.tickAt(T0 + MINUTE);
+      expect(h.scheduler.schedulerStatus(T0 + MINUTE).inFlight).toBe(5);
+      await h.tickAt(T0 + 11 * MINUTE);
+      expect(h.scheduler.schedulerStatus(T0 + 11 * MINUTE).inFlight).toBe(0);
    });
 
    it("logs the first hold of a capped schedule at info, a wait past one interval at warn once, and the rest at debug", async () => {
@@ -398,7 +411,11 @@ describe("MaterializationScheduler: a stuck schedule", () => {
                "publisher_materialization_schedules",
             ),
          ).toEqual([
+            { attributes: { state: "armed" }, value: 0 },
+            { attributes: { state: "due" }, value: 0 },
+            { attributes: { state: "held" }, value: 0 },
             { attributes: { state: "stuck" }, value: 2 },
+            { attributes: { state: "disarmed" }, value: 0 },
             { attributes: { state: "failing" }, value: 0 },
          ]);
       } finally {
@@ -532,7 +549,11 @@ describe("MaterializationScheduler: a failing schedule", () => {
                "publisher_materialization_schedules",
             ),
          ).toEqual([
+            { attributes: { state: "armed" }, value: 2 },
+            { attributes: { state: "due" }, value: 0 },
+            { attributes: { state: "held" }, value: 0 },
             { attributes: { state: "stuck" }, value: 0 },
+            { attributes: { state: "disarmed" }, value: 0 },
             { attributes: { state: "failing" }, value: 1 },
          ]);
       } finally {
@@ -605,5 +626,204 @@ describe("MaterializationScheduler: runs that never end fill the cap", () => {
          resetMaterializationTelemetryForTesting();
          await metrics.shutdown();
       }
+   });
+});
+
+describe("MaterializationScheduler: the state each schedule reports", () => {
+   const p1 = { environmentName: "e", packageName: "p1" };
+
+   it("reports armed, due, held behind its run, stuck, and each fire's outcome", async () => {
+      const h = harness({ packages: names(1) });
+      h.planned.set("p1", [{ outcome: "MANIFEST_FILE_READY", ms: 3 * HOUR }]);
+      // Declared, and no sweep has armed it yet.
+      expect(h.scheduler.scheduleStatus(p1, HOURLY)).toEqual({
+         cron: HOURLY,
+         state: "armed",
+         failureStreak: 0,
+      });
+      // Armed from its recorded fire at 23:00.
+      await h.tickAt(T0 - 30 * MINUTE);
+      expect(h.scheduler.scheduleStatus(p1, HOURLY, T0 - 30 * MINUTE)).toEqual({
+         cron: HOURLY,
+         state: "armed",
+         nextFireAt: "2026-01-01T00:00:00.000Z",
+         lastFireAt: "2025-12-31T23:00:00.000Z",
+         failureStreak: 0,
+      });
+      expect(h.scheduler.scheduleStatus(p1, HOURLY, T0).state).toBe("due");
+      await h.tickAt(T0);
+      expect(h.scheduler.scheduleStatus(p1, HOURLY, T0)).toEqual({
+         cron: HOURLY,
+         state: "armed",
+         nextFireAt: "2026-01-01T01:00:00.000Z",
+         lastFireAt: "2026-01-01T00:00:00.000Z",
+         lastRunId: "run-1",
+         lastOutcome: "fired",
+         failureStreak: 0,
+      });
+      // 01:00 comes while run-1 builds: held behind it.
+      await h.tickAt(T0 + HOUR);
+      expect(h.scheduler.scheduleStatus(p1, HOURLY, T0 + HOUR)).toMatchObject({
+         state: "held",
+         heldBy: "run-1",
+         lastOutcome: "held",
+         lastFireAt: "2026-01-01T01:00:00.000Z",
+      });
+      // Held through 02:00 as well: stuck.
+      await h.tickAt(T0 + 2 * HOUR);
+      expect(
+         h.scheduler.scheduleStatus(p1, HOURLY, T0 + 2 * HOUR),
+      ).toMatchObject({ state: "stuck", heldBy: "run-1" });
+      // run-1 commits at 03:00, and the held occurrence fires.
+      await h.tickAt(T0 + 3 * HOUR);
+      const after = h.scheduler.scheduleStatus(p1, HOURLY, T0 + 3 * HOUR);
+      expect(after).toMatchObject({
+         state: "armed",
+         lastRunId: "run-2",
+         lastOutcome: "fired",
+      });
+      expect(after.heldBy).toBeUndefined();
+      // run-2 commits.
+      await h.tickAt(T0 + 3 * HOUR + 30 * MINUTE);
+      expect(
+         h.scheduler.scheduleStatus(p1, HOURLY, T0 + 3 * HOUR + 30 * MINUTE),
+      ).toMatchObject({ lastRunId: "run-2", lastOutcome: "committed" });
+   });
+
+   it("reports a failed run and its streak", async () => {
+      const h = harness({ packages: names(1) });
+      h.planned.set("p1", [
+         { outcome: "FAILED", metadata: { errorRetryable: false } },
+      ]);
+      await h.minutes(T0, T0 + 15 * MINUTE);
+      expect(
+         h.scheduler.scheduleStatus(p1, HOURLY, T0 + 15 * MINUTE),
+      ).toMatchObject({
+         state: "armed",
+         lastRunId: "run-1",
+         lastOutcome: "failed",
+         failureStreak: 1,
+      });
+   });
+
+   it("reports a schedule held by the cap on runs in flight as held at_capacity", async () => {
+      const h = harness({ packages: names(2), maxRuns: 1 });
+      await h.tickAt(T0);
+      const p2 = h.scheduler.scheduleStatus(
+         { environmentName: "e", packageName: "p2" },
+         HOURLY,
+         T0,
+      );
+      expect(p2).toMatchObject({
+         state: "held",
+         reason: "at_capacity",
+         nextFireAt: "2026-01-01T00:00:00.000Z",
+      });
+      expect(p2.heldBy).toBeUndefined();
+   });
+
+   it("reports a declared schedule it does not arm as disarmed, with why", async () => {
+      const h = harness({
+         packages: [
+            { name: "hosted", manifestLocation: "gs://b/manifest.json" },
+            { name: "policy", policyWarnings: ["schedule beside a window"] },
+            { name: "badcron", cron: "every hour" },
+         ],
+      });
+      await h.tickAt(T0);
+      const of = (packageName: string, cron = HOURLY) =>
+         h.scheduler.scheduleStatus(
+            { environmentName: "e", packageName },
+            cron,
+         );
+      expect(of("hosted")).toEqual({
+         cron: HOURLY,
+         state: "disarmed",
+         reason: "host_owned",
+         failureStreak: 0,
+      });
+      expect(of("policy")).toMatchObject({
+         state: "disarmed",
+         reason: "invalid_policy",
+      });
+      expect(of("badcron", "every hour")).toMatchObject({
+         state: "disarmed",
+         reason: "invalid_cron",
+      });
+      // None fired, and none is armed.
+      expect(h.started()).toEqual([]);
+      expect(h.scheduler.schedules()).toEqual([]);
+   });
+
+   it("counts each fire by its outcome: fired, held, and retried", async () => {
+      const metrics = await startMetricsHarness();
+      resetMaterializationTelemetryForTesting();
+      try {
+         const h = harness({ packages: names(2), maxRuns: 1 });
+         h.planned.set("p1", [
+            { outcome: "FAILED", metadata: { errorRetryable: true } },
+         ]);
+         // 00:00: p1 fires, p2 is held by the cap (counted once, however
+         // many sweeps it waits); p1's run fails at 00:10 and is retried.
+         await h.minutes(T0, T0 + 30 * MINUTE);
+         const count = (outcome: string) =>
+            metrics.collectCounter(
+               "publisher_materialization_scheduled_fires_total",
+               { outcome },
+            );
+         expect(h.started()).toEqual(["p1@00:00", "p2@00:10", "p1@00:20"]);
+         expect(await count("fired")).toBe(2);
+         expect(await count("retried")).toBe(1);
+         expect(await count("held")).toBe(2);
+      } finally {
+         resetMaterializationTelemetryForTesting();
+         await metrics.shutdown();
+      }
+   });
+
+   it("counts its schedules by state for /status, failing beside the rest", async () => {
+      const h = harness({
+         packages: [
+            ...names(3),
+            { name: "policy", policyWarnings: ["schedule beside a window"] },
+         ],
+         maxRuns: 1,
+      });
+      await h.tickAt(T0);
+      expect(h.scheduler.schedulerStatus(T0)).toEqual({
+         enabled: true,
+         intervalMs: MINUTE,
+         maxRuns: 1,
+         inFlight: 1,
+         schedules: {
+            armed: 1,
+            due: 0,
+            held: 2,
+            stuck: 0,
+            disarmed: 1,
+            failing: 0,
+         },
+      });
+   });
+
+   it("reports a schedule a host's refusal disarmed until a fire is accepted", async () => {
+      const h = harness({ packages: names(1) });
+      h.createFaults.push(
+         new MaterializationConflictError("a host owns it", undefined, false),
+      );
+      await h.tickAt(T0);
+      expect(h.scheduler.scheduleStatus(p1, HOURLY, T0)).toEqual({
+         cron: HOURLY,
+         state: "disarmed",
+         reason: "host_owned",
+         lastFireAt: "2026-01-01T00:00:00.000Z",
+         lastOutcome: "host_owned",
+         failureStreak: 0,
+      });
+      await h.tickAt(T0 + HOUR);
+      expect(h.scheduler.scheduleStatus(p1, HOURLY, T0 + HOUR)).toMatchObject({
+         state: "armed",
+         lastOutcome: "fired",
+      });
    });
 });
