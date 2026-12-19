@@ -10,6 +10,7 @@ import { leafBudget } from "../domain/table_name";
 import {
    backupNameOf,
    generationStagingSuffix,
+   scratchNameOf,
    STAGING_ID_LEN,
    stagingNameOf,
    stagingNamesOf,
@@ -50,6 +51,16 @@ describe("a generation's staging name", () => {
             postgresCut(backupNameOf(leaf, ADDRESS)),
          );
       }
+   });
+
+   it("gives each run a scratch name of its own, the staging name's length, and never a staging or backup name", () => {
+      const a = scratchNameOf("orders", "run-a");
+      const b = scratchNameOf("orders", "run-b");
+      expect(a).toMatch(/^orders_r[0-9a-f]{11}$/);
+      expect(a.length).toBe(stagingNameOf("orders", ADDRESS, 2).length);
+      expect(a).not.toBe(b);
+      expect(a).not.toBe(stagingNameOf("orders", ADDRESS, 2));
+      expect(a).not.toBe(backupNameOf("orders", ADDRESS));
    });
 
    it("lists both staging names a crash can leave: the one without a generation, and the generation's", () => {

@@ -8,6 +8,7 @@
  * from its source. Pure.
  */
 
+import { createHash } from "node:crypto";
 import type { PersistSource } from "@malloydata/malloy";
 import { deriveAnnotationFields } from "./run_plan";
 
@@ -107,6 +108,21 @@ export function backupNameOf(
    sourceEntityId: string,
 ): string {
    return suffixedTableName(tableName, backupSuffix(sourceEntityId));
+}
+
+/**
+ * The scratch name run `runId` moves a served `tableName` aside to while it
+ * puts a backup back (an interrupted run's repair, or a re-send settling a
+ * swap another runner cut short): `_r` and 11 hex characters of the run's
+ * id, 13 characters like a staging name, and never one: no other runner
+ * builds under it, so no other runner's build drops it.
+ */
+export function scratchNameOf(tableName: string, runId: string): string {
+   const digest = createHash("sha256")
+      .update(runId)
+      .digest("hex")
+      .substring(0, STAGING_ID_LEN - 1);
+   return suffixedTableName(tableName, `_r${digest}`);
 }
 
 /**

@@ -479,6 +479,8 @@ export type RunStore = Pick<
    | "writeMaterializationTarget"
    | "writeMaterializationTargets"
    | "listMaterializationTargets"
+   | "findSwappedMaterializationTarget"
+   | "writeMaterializationTargetHandles"
 >;
 
 /**

@@ -515,6 +515,63 @@ describe.skipIf(!url)("a brokered Postgres statement", () => {
       }
    });
 
+   it("tells a build's scope which backend runs its statement, before the statement is sent", async () => {
+      const d = postgresSessionDriver({
+         clientConfig: { connectionString: url },
+         setup: async () => undefined,
+      });
+      const session = await d.open();
+      try {
+         const told: {
+            pid: number;
+            backendStart: string;
+            applicationName: string;
+         }[] = [];
+         await withSessionScope(
+            {
+               onBuildSession: async (backend) => {
+                  told.push(backend);
+               },
+            },
+            () => d.lend(session, "build", "build/run-9"),
+         );
+         const own = (
+            await session.client.query(
+               "SELECT pg_backend_pid() AS pid, backend_start::text AS start FROM pg_stat_activity WHERE pid = pg_backend_pid()",
+            )
+         ).rows[0] as { pid: number; start: string };
+         expect(told).toEqual([
+            {
+               pid: own.pid,
+               backendStart: own.start,
+               applicationName: "malloy-publisher/build/build/run-9",
+            },
+         ]);
+         // A query session tells no one.
+         await withSessionScope(
+            {
+               onBuildSession: async () => {
+                  throw new Error("never told");
+               },
+            },
+            () => d.lend(session, "query", "q"),
+         );
+         // A scope that does not take it fails the statement unsent.
+         await expect(
+            withSessionScope(
+               {
+                  onBuildSession: async () => {
+                     throw new Error("store refused");
+                  },
+               },
+               () => d.lend(session, "build", "build/run-9"),
+            ),
+         ).rejects.toThrow(/store refused/);
+      } finally {
+         d.close(session);
+      }
+   });
+
    it("is cancelled on the database when its scope aborts, and its session destroyed", async () => {
       const broker = new SessionBroker(() => ({
          queryPoolSize: 2,

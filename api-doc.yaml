@@ -15465,8 +15465,12 @@ components:
           type: object
           additionalProperties: true
           description: >-
-            Where the build's warehouse statements run: `connectionName`,
-            and for an extract its `storageDestinationName`.
+            Where the build's warehouse statements run, so a later boot can
+            cancel one a dead process left running: `connectionName`,
+            `publisherRun` (the run's tag, which every build statement
+            carries), for an extract its `storageDestinationName`, and on
+            Postgres `backend` (`pid`, `backendStart`, `applicationName`),
+            the backend a statement was sent to, recorded before it was sent.
           properties:
             connectionName:
               type: string

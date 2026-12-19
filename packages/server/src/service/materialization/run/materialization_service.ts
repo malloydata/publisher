@@ -949,6 +949,14 @@ export class MaterializationService {
                   reservations: new Map(),
                   environment: options.environment.getEnvironmentName(),
                   signal: undefined,
+                  // Each Postgres backend the build's statements run on,
+                  // recorded on its target before the statement is sent.
+                  ...(options.checkpoint
+                     ? {
+                          onBuildSession: (backend) =>
+                             options.checkpoint!.handles({ backend }),
+                       }
+                     : {}),
                },
                () => buildSource(options),
             ),

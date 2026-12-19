@@ -43,6 +43,9 @@ function loggingCheckpoint(
       failed: async () => {
          log.push("phase:failed");
       },
+      handles: async (extra) => {
+         log.push(`handles:${JSON.stringify(extra)}`);
+      },
    };
 }
 
@@ -262,8 +265,18 @@ describe("RunTargets", () => {
             t.statementHandles,
          ]),
       ).toEqual([
-         ["a", "planned", 2, { connectionName: "warehouse" }],
-         ["b", "building", 2, { connectionName: "warehouse" }],
+         [
+            "a",
+            "planned",
+            2,
+            { connectionName: "warehouse", publisherRun: run.id },
+         ],
+         [
+            "b",
+            "building",
+            2,
+            { connectionName: "warehouse", publisherRun: run.id },
+         ],
       ]);
    });
 

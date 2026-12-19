@@ -274,5 +274,8 @@ export function createDuckDBRepository(
       writeMaterializationTarget: (write) => targets.write(write),
       writeMaterializationTargets: (writes) => targets.writeAll(writes),
       listMaterializationTargets: (id) => targets.listByRun(id),
+      findSwappedMaterializationTarget: (query) => targets.findSwapped(query),
+      writeMaterializationTargetHandles: (key, handles) =>
+         targets.writeHandles(key, handles),
    };
 }

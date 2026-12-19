@@ -26,7 +26,8 @@ export class MaterializationTargetRepository {
 
    /**
     * Write one target's row. A write naming `kind` and `address` inserts
-    * the row, or updates the row of the same key;
+    * the row, or updates the row of the same key (its statement handles
+    * kept once recorded: they change only through {@link writeHandles});
     * any other write updates the row, and throws when there is none (a phase
     * for a target the run never planned). A field left out keeps its value.
     */
@@ -42,6 +43,53 @@ export class MaterializationTargetRepository {
       await this.db.transaction(async (tx) => {
          for (const write of writes) await writeTarget(tx, write);
       });
+   }
+
+   /** See ResourceRepository.findSwappedMaterializationTarget. */
+   async findSwapped(query: {
+      environmentId: string;
+      address: string;
+      generation: number;
+      physicalTableName: string;
+      excludeRunId: string;
+   }): Promise<MaterializationTarget | null> {
+      const rows = await this.db.all<Row>(
+         `SELECT ${COLUMNS} FROM materialization_targets
+           WHERE environment_id = ? AND address = ? AND generation = ?
+             AND physical_name = ? AND phase = 'swapped' AND entry IS NOT NULL
+             AND materialization_id <> ?
+           ORDER BY updated_at DESC LIMIT 1`,
+         [
+            query.environmentId,
+            query.address,
+            query.generation,
+            query.physicalTableName,
+            query.excludeRunId,
+         ],
+      );
+      return rows.length > 0 ? mapRow(rows[0]) : null;
+   }
+
+   /** See ResourceRepository.writeMaterializationTargetHandles. */
+   async writeHandles(
+      key: {
+         materializationId: string;
+         sourceEntityId: string;
+         physicalTableName: string;
+      },
+      handles: StatementHandles,
+   ): Promise<void> {
+      await this.db.run(
+         `UPDATE materialization_targets SET statement_handles = ?, updated_at = ?
+           WHERE materialization_id = ? AND source_entity_id = ? AND physical_name = ?`,
+         [
+            JSON.stringify(handles),
+            new Date().toISOString(),
+            key.materializationId,
+            key.sourceEntityId,
+            key.physicalTableName,
+         ],
+      );
    }
 
    /** A run's targets, ordered by source entity and table. */
@@ -81,7 +129,7 @@ async function writeTarget(
              phase = excluded.phase,
              generation = coalesce(excluded.generation, materialization_targets.generation),
              staging_name = coalesce(excluded.staging_name, materialization_targets.staging_name),
-             statement_handles = coalesce(excluded.statement_handles, materialization_targets.statement_handles),
+             statement_handles = coalesce(materialization_targets.statement_handles, excluded.statement_handles),
              entry = coalesce(excluded.entry, materialization_targets.entry),
              delta_range = coalesce(excluded.delta_range, materialization_targets.delta_range),
              updated_at = excluded.updated_at`,

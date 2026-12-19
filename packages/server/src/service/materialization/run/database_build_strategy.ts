@@ -66,7 +66,8 @@ import {
 } from "../domain/target_containers";
 import { readTargetContainerOrUnread } from "./target_container_read";
 import type { TargetCheckpoint } from "./target_checkpoints";
-import { stampStagingTable } from "./table_ownership";
+import { ownedTableMarkSql, stampStagingTable } from "./table_ownership";
+import type { BuildStamp } from "./table_mark_sql";
 import { databaseTableSite } from "./table_site";
 
 /**
@@ -403,26 +404,61 @@ async function stampStaging(
    request: DatabaseBuildRequest,
    stagingTableName: string,
 ): Promise<void> {
-   const generation = generationOf(request.instruction);
-   if (!request.stampAs || generation === undefined) return;
+   const build = stagingStamp(request);
+   // Written with the CTAS itself where the dialect commits them together.
+   if (!build || stampsWithCreate(request)) return;
    await stampStagingTable(
       databaseTableSite(request.connection, request.runOptions),
       stagingTableName,
-      request.stampAs.owner,
-      {
-         address: request.stampAs.address,
-         generation,
-         // A full build of an incremental table is a reseed.
-         reseed:
-            request.incrementalRefresh !== undefined ||
-            request.instruction.reseed === true,
-         // The run that wrote this staging table: what tells it from another
-         // runner's build of the same generation (target_repair.ts).
-         ...(request.stampAs.run !== undefined
-            ? { run: request.stampAs.run }
-            : {}),
-      },
+      request.stampAs!.owner,
+      build,
    );
+}
+
+/** The build a staging table is stamped with, or undefined when it names no generation. */
+function stagingStamp(request: DatabaseBuildRequest): BuildStamp | undefined {
+   const generation = generationOf(request.instruction);
+   if (!request.stampAs || generation === undefined) return undefined;
+   return {
+      address: request.stampAs.address,
+      generation,
+      // A full build of an incremental table is a reseed.
+      reseed:
+         request.incrementalRefresh !== undefined ||
+         request.instruction.reseed === true,
+      // The run that wrote this staging table: what tells it from another
+      // runner's build of the same generation (target_repair.ts).
+      ...(request.stampAs.run !== undefined
+         ? { run: request.stampAs.run }
+         : {}),
+   };
+}
+
+/** Whether the staging CTAS carries its stamp, committed with it. */
+function stampsWithCreate(request: DatabaseBuildRequest): boolean {
+   return (
+      capabilitiesOf(request.persistSource.dialectName).stampsWithCreate &&
+      stagingStamp(request) !== undefined
+   );
+}
+
+/**
+ * The statement that stamps `stagingTableName` with its build, appended to
+ * its CTAS where the dialect commits the two together; empty otherwise.
+ */
+function stampWithCreate(
+   request: DatabaseBuildRequest,
+   stagingTableName: string,
+): string {
+   const build = stagingStamp(request);
+   if (!build || !stampsWithCreate(request)) return "";
+   return `;\n${ownedTableMarkSql(
+      stagingTableName.split("."),
+      request.stampAs!.owner,
+      request.persistSource.dialectName,
+      undefined,
+      build,
+   )}`;
 }
 
 /** The generation an instruction builds, when it names one. */
@@ -482,10 +518,12 @@ async function createStaging(
    // A run cancelled before its read starts reads nothing; a driver
    // that honours the signal cancels the read in flight.
    if (signal?.aborted) throw new BuildCancelledError();
+   // On a dialect that commits them together, the stamp rides the CTAS.
+   const stamp = stampWithCreate(request, stagingTableName);
    const ctas = (selectSQL: string) =>
       withCancelSignal(signal, () =>
          connection.runSQL(
-            `CREATE TABLE ${quotedStaging} AS (${selectSQL})`,
+            `CREATE TABLE ${quotedStaging} AS (${selectSQL})${stamp}`,
             signal ? { ...runOptions, abortSignal: signal } : runOptions,
          ),
       );
