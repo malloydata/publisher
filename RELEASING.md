@@ -524,8 +524,9 @@ release: a release takes the newest commit that passed the release gates (macOS 
 main-thread check and the upgrade test). The stress test stays informational, since one flaky night
 should not hold a release. The upgrade test used to run nightly too; it is a gate since
 [#2223](https://github.com/malloydata/publisher/issues/2223), and a commit marked before then lacks
-`publisher/upgrade`, so it cannot release. Neither the main-thread check nor the upgrade test has a skip switch, on purpose: while
-one fails, the release takes the newest commit that passed it.
+`publisher/upgrade`, so it cannot release. Neither the main-thread check nor the upgrade test has a skip switch of its own, on purpose: while
+one fails, the release takes the newest commit that passed it (an admin's `skip_gates` skips every
+gate at once; see "A gate keeps failing", below).
 
 **A release is bad.**
 Move `latest` back, then fix forward. Run the `Release` workflow with the task `set-latest` and the
@@ -541,8 +542,8 @@ Docker Hub under its own number, and the image's tag for a bad minor line (`0.20
 of what shipped.
 
 **A gate keeps failing for reasons that are not the code.**
-Re-run the gate run; the newest mark on a commit wins. A run takes seven hosted runners, two of them
-macOS, whose capacity is the scarcer: a macOS job that waits too long for one is cancelled ("The job
+Re-run the gate run; the newest mark on a commit wins. A run takes nine hosted runners (seven macOS and
+Windows jobs, the main-thread check and the upgrade test), two of them macOS, whose capacity is the scarcer: a macOS job that waits too long for one is cancelled ("The job
 was not acquired by Runner of type hosted"), which fails the run. A runner outage on macOS or Windows
 holds releases until it ends. If a fix cannot wait, a repository admin can release past the gates: run the
 `Release` workflow with the task `release` and `skip_gates` checked. It releases `main`'s newest

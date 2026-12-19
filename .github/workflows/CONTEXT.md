@@ -136,7 +136,7 @@ counterpart, a frozen copy of the release's manifest loader, runs on every pull 
 `test:component`). None of `upgrade-test.yml`, `nightly.yml` and `hammer-nightly.yml` holds a
 secret or is a pull-request check. Each job writes its job summary from a JSON report (`hammer-report.json`, `upgrade-report.json`,
 `mixed-version-report.json`) that is uploaded with the logs (the hammer's on every run, the others'
-when they fail); post a nightly result from that report, never from raw logs.
+when they fail); post a result from that report, never from raw logs.
 
 `store-migrations.yml` is a pull-request check, run only when a pull request changes
 `packages/server/src/storage/**`, the store fixtures or tests, `hammer/store/**`, `hammer/upgrade/**`

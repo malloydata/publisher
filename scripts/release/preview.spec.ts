@@ -46,6 +46,27 @@ describe("the gate state of each commit since the last release", () => {
     });
   });
 
+  it("names the upgrade gate when it alone failed", async () => {
+    const [state] = await gateStates(
+      [commit("c")],
+      async () =>
+        new Map([
+          ["publisher/cross-platform", { state: "success" }],
+          ["publisher/main-thread", { state: "success" }],
+          [
+            "publisher/upgrade",
+            { state: "failure", target_url: "https://runs/up" },
+          ],
+        ]),
+      () => null,
+    );
+    expect(state).toMatchObject({
+      gate: "failed",
+      failures: ["publisher/upgrade"],
+      url: "https://runs/up",
+    });
+  });
+
   it("reads a commit the gates marked before the upgrade gate as no run, not passed", async () => {
     const [state] = await gateStates(
       [commit("c")],

@@ -192,6 +192,28 @@ function parseArgs(argv: string[]): Args {
 const releasedTier = (t: string | null | undefined): string | null =>
    t ? (KNOWN_DIFFERENCES.servedFrom[t] ?? t) : null;
 
+/**
+ * An npm command, tried up to three times: as a release gate, a registry
+ * hiccup must not read as an upgrade fault (a 2026-12-16 nightly failed on an
+ * ETARGET for a dependency npm had not yet served).
+ */
+async function npm(
+   cmd: string[],
+   opts: Parameters<typeof runOrThrow>[1],
+): ReturnType<typeof runOrThrow> {
+   for (let attempt = 1; ; attempt++) {
+      try {
+         return await runOrThrow(cmd, opts);
+      } catch (e) {
+         if (attempt >= 3) throw e;
+         log.info(
+            `${cmd.slice(0, 2).join(" ")} failed (attempt ${attempt} of 3), retrying in 20 s`,
+         );
+         await Bun.sleep(20_000);
+      }
+   }
+}
+
 /** Every request this test makes gives up after this long. */
 const FETCH_TIMEOUT_MS = 60_000;
 
@@ -294,7 +316,7 @@ async function main(): Promise<void> {
       // run through npx's shared cache, so the version is exact and the
       // process is the server itself (npx would sit between it and SIGTERM).
       if (!fromVersion) {
-         const r = await runOrThrow(
+         const r = await npm(
             ["npm", "view", "@malloy-publisher/server@latest", "version"],
             { timeoutMs: 60_000 },
          );
@@ -309,7 +331,7 @@ async function main(): Promise<void> {
       const releasedDir = path.join(workdir, "released");
       mkdirSync(releasedDir, { recursive: true });
       writeFileSync(path.join(releasedDir, "package.json"), '{"private":true}');
-      await runOrThrow(
+      await npm(
          [
             "npm",
             "install",
