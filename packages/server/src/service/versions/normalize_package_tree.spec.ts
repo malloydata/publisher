@@ -314,6 +314,32 @@ describe("normalizePackageTree", () => {
       expect(error).toBeInstanceOf(ArchiveTooLargeError);
    });
 
+   // A staged copy may hold a directory link as a file-type link, which
+   // Windows will not open: it is judged by the path it names.
+   it.skipIf(process.platform !== "win32")(
+      "copies a file-type link to an in-package directory, and drops one out alike whatever it leads to",
+      async () => {
+         const dir = root();
+         const outside = root();
+         plain(dir);
+         fs.symlinkSync("data/deep", path.join(dir, "deeper"), "file");
+         fs.symlinkSync(outside, path.join(dir, "away"), "file");
+         fs.symlinkSync(
+            path.join(outside, "nope"),
+            path.join(dir, "gone"),
+            "file",
+         );
+         expect(await normalizePackageTree(dir)).toEqual([
+            { path: "away", reason: "link-unresolved" },
+            { path: "gone", reason: "link-unresolved" },
+         ]);
+         expect(kind(path.join(dir, "deeper"))).toBe("dir");
+         expect(
+            fs.readFileSync(path.join(dir, "deeper", "p.csv"), "utf8"),
+         ).toBe("a\n");
+      },
+   );
+
    // Node reads a Windows junction as a link: it is judged as one.
    it.skipIf(process.platform !== "win32")(
       "treats a Windows junction as a link: copied inside the package, dropped out of it",

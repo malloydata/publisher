@@ -1088,11 +1088,9 @@ describe("a .. after a symlinked directory, resolved as the kernel resolves it",
 
    /**
     * The kernel's reading of `link` in `dir` finds a file only for a `pres.*`
-    * name. Windows resolves a `..` by its spelling, never through the link,
-    * so it is checked on POSIX only; the answers compared below hold on both.
+    * name. POSIX only: Windows resolves a `..` by its spelling.
     */
    function expectKernelReading(dir: string, link: string, name: string) {
-      if (process.platform === "win32") return;
       expect(fs.existsSync(path.join(dir, link))).toBe(
          name.startsWith("pres."),
       );

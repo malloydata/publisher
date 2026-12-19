@@ -46,6 +46,22 @@ export interface DroppedEntry {
 /** Directories never normalized: repository state, not package content. */
 const SKIPPED = new Set([".git"]);
 
+const WINDOWS = process.platform === "win32";
+
+/**
+ * Where the link at `source` leads, read from its text against its own
+ * directory, as Windows resolves a link (a `..` by its spelling). A staged
+ * copy may hold a directory link as a file-type link, which Windows will not
+ * open as a directory, so when the link itself does not resolve inside the
+ * package, the path it names is resolved instead.
+ */
+async function lexicalTarget(source: string): Promise<string> {
+   return path.resolve(
+      path.dirname(source),
+      await fs.promises.readlink(source),
+   );
+}
+
 /** Each link and special file under `root`, by its package-relative path, sorted. */
 async function linksAndSpecials(
    root: string,
@@ -235,13 +251,18 @@ export async function normalizePackageTree(
    const resolve = async (
       source: string,
    ): Promise<ResolvedFile | { dir: string } | { drop: DroppedReason }> => {
-      let real: string;
-      try {
-         real = await fs.promises.realpath(source);
-      } catch {
+      let real = await fs.promises.realpath(source).catch(() => undefined);
+      // Both arms, never only a failed resolve: a link resolved outside and
+      // one to nothing must be judged alike, or the outcome would say
+      // whether an outside path exists.
+      if (WINDOWS && (real === undefined || !within(realRoot, real))) {
+         real = await lexicalTarget(source)
+            .then((target) => fs.promises.realpath(target))
+            .catch(() => real);
+      }
+      if (real === undefined || !within(realRoot, real)) {
          return { drop: "link-unresolved" };
       }
-      if (!within(realRoot, real)) return { drop: "link-unresolved" };
       try {
          const stats = await fs.promises.stat(real);
          if (stats.isFile()) {
