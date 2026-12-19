@@ -377,6 +377,22 @@ export const DEPRECATIONS = [
       ],
       docs: "docs/materialization.md",
    },
+   {
+      id: "reseeded-tables-write",
+      kind: "deprecation",
+      surface: "manifest",
+      oldForm:
+         "`reseededTables` (`{ table, at }`) on a run record, still written beside each `rebuilt` record in `writes` so a 0.27.x server a cell rolls back to reseeds, rather than appends onto, a table a 0.28.0 run rebuilt",
+      replacement:
+         "the run's `writes` records marked `rebuilt`, which 0.28.0 reads; removed once 0.27.x is no longer a supported rollback target",
+      stage: "accepted",
+      deprecatedIn: "0.28.0",
+      removeIn: "0.29.0",
+      uses: [],
+      uncountedBecause:
+         "written by the server for the release it may roll back to: nothing sends it, and 0.28.0 never reads the copy",
+      docs: "docs/upgrading-to-0.28.md",
+   },
 
    // ── Gated, kept until 1.0.0 unless pulled forward ─────────────────────────
    {

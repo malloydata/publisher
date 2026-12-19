@@ -144,7 +144,9 @@ export const WRITES_KEY = "writes";
  * (`{ table, at }`, `at` an ISO time) and `writesTargets` (a target without
  * a generation). Still read, so what a run an earlier release recorded is
  * honoured; a write of the run's records folds its targets into
- * {@link WRITES_KEY} and leaves its reseeds as they were.
+ * {@link WRITES_KEY} and leaves its reseeds as they were. A rebuild is still
+ * written to `reseededTables` too ({@link withRebuiltRecord}), for a 0.27.x
+ * reader after a rollback.
  */
 const LEGACY_RESEEDS_KEY = "reseededTables";
 const LEGACY_TARGETS_KEY = "writesTargets";
@@ -210,6 +212,34 @@ export function withWriteRecord(
    return { ...rest, [WRITES_KEY]: [...writeRecordsIn(metadata), record] };
 }
 
+/**
+ * `metadata` with a `rebuilt` record of `record`'s table appended, and the
+ * same rebuild appended to `reseededTables` as `{ table, at }` (`at` the ISO
+ * time of `now`), the shape a 0.27.x server reads (v0.27.3
+ * domain/serving_line.ts `reseedsIn`).
+ *
+ * `reseededTables` is written for 0.27.x readers so a rollback below 0.28
+ * does not append onto a reseeded table; remove when 0.27.x is no longer a
+ * supported rollback target (deprecation:reseeded-tables-write). This
+ * release reads a rebuild through its `rebuilt` record, never through the
+ * copy ({@link rebuiltSince}).
+ */
+export function withRebuiltRecord(
+   metadata: Record<string, unknown> | null,
+   record: WriteTarget,
+   now: Date = new Date(),
+): Record<string, unknown> {
+   const written = withWriteRecord(metadata, { ...record, rebuilt: true });
+   const kept = metadata?.[LEGACY_RESEEDS_KEY];
+   return {
+      ...written,
+      [LEGACY_RESEEDS_KEY]: [
+         ...(Array.isArray(kept) ? kept : []),
+         { table: record.physicalTableName, at: now.toISOString() },
+      ],
+   };
+}
+
 function isWriteRecord(r: unknown): r is WriteRecord {
    if (typeof r !== "object" || r === null) return false;
    const w = r as Record<string, unknown>;
@@ -265,7 +295,10 @@ function legacyReseedsIn(
  *
  * A rebuild an earlier release recorded names no address or generation, only
  * when it was recorded; it is read as it was then, against the entry's
- * `builtAt`, so an upgrade reseeds nothing.
+ * `builtAt`, so an upgrade reseeds nothing. The copy this release writes
+ * beside a `rebuilt` record ({@link withRebuiltRecord}) is not read: a
+ * `reseededTables` record of a table the same run records as `rebuilt` is
+ * that copy.
  *
  * Tables are compared as {@link tableIdentity} does, so two names that may
  * be one table are taken as one: the safe direction, a seed.
@@ -285,13 +318,16 @@ export function rebuiltSince(
       .filter((m) => m.id !== excludeId)
       .sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime());
    for (const m of ordered) {
+      const rebuiltHere = new Set<string>();
       for (const r of writeRecordsIn(m.metadata)) {
          if (r.rebuilt !== true) continue;
          const key = tableIdentity(r.physicalTableName);
+         rebuiltHere.add(key);
          byTable.set(key, [...(byTable.get(key) ?? []), r]);
       }
       for (const r of legacyReseedsIn(m.metadata)) {
          const key = tableIdentity(r.table);
+         if (rebuiltHere.has(key)) continue;
          legacy.set(key, Math.max(legacy.get(key) ?? r.at, r.at));
       }
    }

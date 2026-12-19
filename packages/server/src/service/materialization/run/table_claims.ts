@@ -21,9 +21,8 @@ import {
    SUPERSEDED_TABLES_KEY,
    tableNamesIn,
    WRITES_TABLES_KEY,
-   withWriteRecord,
+   withRebuiltRecord,
    withWriteTargets,
-   type WriteRecord,
    type WriteTarget,
 } from "../domain/serving_line";
 import { BuildInstruction } from "../domain/types";
@@ -228,23 +227,22 @@ export class TableClaims {
    /**
     * Record, on run `id`, that it rebuilt `record`'s table in full, at the
     * generation it names (WRITES_KEY, `rebuilt`, domain/serving_line.ts),
-    * just before the rebuild's swap writes the served name. Not under the
+    * just before the rebuild's swap writes the served name, so the record
+    * exists whether the run then commits, fails or is cancelled. Also
+    * written to `reseededTables`, for 0.27.x readers so a rollback below
+    * 0.28 does not append onto a reseeded table; remove when 0.27.x is no
+    * longer a supported rollback target (withRebuiltRecord,
+    * deprecation:reseeded-tables-write). Not under the
     * package's table lock: it is written from inside a build, which may hold
     * an owned-name lock, and that lock comes after the table lock
     * (run/README.md). While a run builds, only it writes its own record:
     * markSuperseded and markHeldElsewhere write only runs whose manifests
     * name entries, which a building run's does not yet.
     */
-   async recordReseed(
-      id: string,
-      record: Omit<WriteRecord, "rebuilt">,
-   ): Promise<void> {
+   async recordReseed(id: string, record: WriteTarget): Promise<void> {
       const run = await this.repository().getMaterializationById(id);
       await this.repository().updateMaterialization(id, {
-         metadata: withWriteRecord(run?.metadata ?? null, {
-            ...record,
-            rebuilt: true,
-         }),
+         metadata: withRebuiltRecord(run?.metadata ?? null, record),
       });
    }
 

@@ -36,8 +36,9 @@ Two more host-facing changes, from the incremental history keyed by generation:
   `parent` names the parent's `generation`. Store and echo the entry whole, as before. A ledger
   written by 0.27.x proves nothing, so each incremental extension rebuilds in full once after its
   parent next moves.
-- **A run's write records** are one `writes` list in its metadata, in place of `reseededTables`
-  and `writesTargets` (still read).
+- **A run's write records** are one `writes` list in its metadata, in place of `writesTargets`
+  (still read). A full rebuild is also still written to `reseededTables`, for a rollback to 0.27.x;
+  0.28.0 reads it only from a run an earlier release recorded.
 - **Generations are compared, never clocks or run ids.** A refresh that applied nothing keeps its
   generation, so its readers do not rebuild. A host taking over a package a standalone server
   built numbers its generations above the ones that server minted, or each host build is read as
@@ -58,10 +59,12 @@ the field is a 400. Generations restart per address at 0.28.0, since every store
 re-addressed; never compare one across the upgrade.
 
 A 0.27.x server does not read what 0.28.0 records in a run's `writes` list (it reads
-`reseededTables` and `writesTargets`); 0.28.0 writes neither, and folds a record's `writesTargets`
-into `writes` when it rewrites it.
-After rolling back, reseed each incremental table (`reseed`) before its next delta, and expect the
-tables of a failed `scope: "version"` run that 0.28.0 recorded to be left for you to drop. A ledger
+`reseededTables` and `writesTargets`). Rollback to 0.27.2+ is safe for reseeded incremental tables:
+0.28.0 still writes `reseededTables` beside each full rebuild it swaps in, before the swap, so a
+0.27.x server reseeds such a table rather than appending onto it, even when the 0.28.0 run then
+failed or was cancelled. 0.28.0 does not write `writesTargets`, and folds a record's
+`writesTargets` into `writes` when it rewrites it, so expect the tables of a failed
+`scope: "version"` run that 0.28.0 recorded to be left for you to drop. A ledger
 0.27.x changes after the rollback holds `seededBy`, which 0.28.0 reads as proving nothing on the way
 back up, so its extensions rebuild once.
 
