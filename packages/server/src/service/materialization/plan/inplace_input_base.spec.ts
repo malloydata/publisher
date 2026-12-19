@@ -196,4 +196,94 @@ source: pq is py extend { dimension: c2 is upper(c) } -> { group_by: c2, label }
       },
       { timeout: 30000 },
    );
+
+   it(
+      "depends on a stored source that is not query-shaped, refined in place",
+      async () => {
+         const p = await planned(`#@ persist name="pa"
+source: pa is raw extend { dimension: c2 is upper(c) }
+
+#@ persist name="pq"
+source: pq is pa extend { dimension: c3 is lower(c2) } -> { group_by: c3 }`);
+         expect(p.dependsOn("pq")).toEqual(["pa"]);
+      },
+      { timeout: 30000 },
+   );
+
+   it(
+      "stops at a source that opts out with #@ -persist",
+      async () => {
+         const p = await planned(
+            THROUGH_UNSTORED.replace("source: mid", "#@ -persist\nsource: mid"),
+         );
+         expect(p.dependsOn("pw")).toEqual([]);
+      },
+      { timeout: 30000 },
+   );
+
+   it(
+      "still builds from the warehouse over a #(materialize) source",
+      async () => {
+         const p = await planned(`#(materialize) name="pa"
+source: pa is raw -> { group_by: id, c }
+
+#@ persist name="pq"
+source: pq is pa extend { dimension: c2 is upper(c) } -> { group_by: c2 }`);
+         expect(p.dependsOn("pq")).toEqual([]);
+      },
+      { timeout: 30000 },
+   );
+
+   it(
+      "goes on through an unstored source refined in place in the imported file",
+      async () => {
+         const p = await planned({
+            "a.malloy": [
+               HEADER,
+               RAW,
+               `#@ persist name="py"
+source: py is ${PY}
+
+source: mid is py extend { dimension: c2 is upper(c) } -> { group_by: id, c2, label }`,
+            ].join("\n\n"),
+            "b.malloy": [
+               HEADER,
+               'import "a.malloy"',
+               `#@ persist name="pw"
+source: pw is mid -> { group_by: c2 }`,
+            ].join("\n\n"),
+         });
+         expect(p.dependsOn("pw")).toEqual(["py"]);
+         const sql = p.buildSQL("pw", "py");
+         expect(sql).toContain("py_tbl");
+         expect(sql).not.toContain("Uptown Station");
+      },
+      { timeout: 30000 },
+   );
+
+   it(
+      "goes on through an unstored source refined in place in the importing file",
+      async () => {
+         const p = await planned({
+            "a.malloy": [
+               HEADER,
+               RAW,
+               `#@ persist name="py"\nsource: py is ${PY}`,
+            ].join("\n\n"),
+            "b.malloy": [
+               HEADER,
+               'import "a.malloy"',
+               `source: mid is py extend { dimension: c2 is upper(c) } -> { group_by: id, c2, label }
+
+#@ persist name="pw"
+source: pw is mid extend { dimension: c3 is lower(c2) } -> { group_by: c3, label }`,
+            ].join("\n\n"),
+         });
+         expect(p.dependsOn("pw")).toEqual(["py"]);
+         const sql = p.buildSQL("pw", "py");
+         expect(sql).toContain("py_tbl");
+         expect(sql).not.toContain("Uptown Station");
+      },
+      { timeout: 30000 },
+   );
 });
