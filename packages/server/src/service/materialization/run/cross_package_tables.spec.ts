@@ -151,12 +151,21 @@ describe("two packages on one warehouse connection", () => {
       );
    }
 
+   /**
+    * The ownership mark on `table`, less its build stamp (`build=`, which
+    * names the build that wrote it, build_stamp.spec.ts): who holds a name
+    * is what these cases read.
+    */
    async function comment(table: string): Promise<unknown> {
-      return (
+      const found = (
          await sql(
             `SELECT comment FROM duckdb_tables() WHERE table_name = '${table}'`,
          )
       )[0]?.comment;
+      expect(typeof found !== "string" || /build=\S+$/.test(found)).toBe(true);
+      return typeof found === "string"
+         ? found.replace(/ build=\S+$/, "")
+         : found;
    }
 
    /** What `source` answers in `packageName`. */

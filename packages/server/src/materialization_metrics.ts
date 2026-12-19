@@ -256,6 +256,10 @@ export const INCREMENTAL_STEP_REASONS = [
    "table_emptied",
    "shape_mismatch",
    "ledger_entry_malformed",
+   // The table's build stamp names a newer build than the one its recorded
+   // boundary describes: a reseed or a delta landed whose manifest the
+   // ledger never received.
+   "table_rebuilt_since_ledger",
    // Retired in 0.27.0 with the per-process ledger (a boundary is read off a
    // committed manifest): never counted, kept for one release so a query on
    // them reads zero rather than an unknown value.

@@ -253,6 +253,7 @@ describe("buildOneSource: incremental refresh", () => {
          // The generation the delta wrote, its instruction's. Nothing
          // recorded the one it started from, so no history is.
          generation: 1,
+         builtGeneration: 1,
       });
    });
 
@@ -382,10 +383,10 @@ describe("buildOneSource: incremental refresh", () => {
       const statements = runSQL.getCalls().map((c) => c.args[0] as string);
       // The full build, unchanged.
       expect(statements).toContain(
-         'CREATE TABLE "orders_v1_abcdef123456" AS (SELECT * FROM t)',
+         'CREATE TABLE "orders_v1_abcdef12g001" AS (SELECT * FROM t)',
       );
       expect(statements).toContain(
-         'DROP TABLE IF EXISTS "orders_v1";\nALTER TABLE "orders_v1_abcdef123456" RENAME TO "orders_v1";',
+         'DROP TABLE IF EXISTS "orders_v1";\nALTER TABLE "orders_v1_abcdef12g001" RENAME TO "orders_v1";',
       );
       // Set from the table it wrote, on the entry only: the boundary in force
       // until this manifest commits is the bound one, which lags (safe).
@@ -433,10 +434,10 @@ describe("buildOneSource: incremental refresh", () => {
 
       const statements = runSQL.getCalls().map((c) => c.args[0] as string);
       expect(statements).toEqual([
-         'DROP TABLE IF EXISTS "orders_v1_abcdef123456"',
-         'CREATE TABLE "orders_v1_abcdef123456" AS (SELECT * FROM t)',
+         'DROP TABLE IF EXISTS "orders_v1_abcdef12g001"',
+         'CREATE TABLE "orders_v1_abcdef12g001" AS (SELECT * FROM t)',
          // Postgres: the swap is one implicit transaction in one call.
-         'DROP TABLE IF EXISTS "orders_v1";\nALTER TABLE "orders_v1_abcdef123456" RENAME TO "orders_v1";',
+         'DROP TABLE IF EXISTS "orders_v1";\nALTER TABLE "orders_v1_abcdef12g001" RENAME TO "orders_v1";',
          // Then the built table's column types (database_native_types.ts).
          "SELECT row_to_json(c) AS row FROM (SELECT a.attname AS name, format_type(a.atttypid, a.atttypmod) AS type, a.attnum FROM pg_attribute a WHERE a.attrelid = to_regclass('\"orders_v1\"') AND a.attnum > 0 AND NOT a.attisdropped) c ORDER BY c.attnum",
       ]);
@@ -573,6 +574,7 @@ describe("buildOneSource: incremental refresh", () => {
             markRule: "zoneless_clock_minus_12h",
             advancedBy: "run-1",
             generation: 1,
+            builtGeneration: 1,
          });
       });
 

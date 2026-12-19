@@ -25,6 +25,7 @@
  */
 
 import { STORED_ADDRESS_SCHEME } from "../../address/stored_address";
+import { stampAddress } from "./table_mark_sql";
 import type { BoundBuild } from "../domain/types";
 import { entryGeneration, isGeneration } from "../domain/generation";
 import { captureDatabaseContract } from "./column_contract_capture";
@@ -578,6 +579,31 @@ export async function planSourceRefresh(params: {
          reason: `the delta could not be planned (${errMessage(err)})`,
       };
    }
+   // A build stamped on the table that is newer than the one the boundary
+   // describes (a reseed, or a delta, landed and its manifest never reached
+   // the ledger): the table no longer holds what the boundary says, so a
+   // delta from it could write a key twice. Rebuilt in full instead.
+   // A stamp that cannot be read proves nothing either way: rebuilt in full
+   // too, never a delta trusted blind.
+   const outgrown =
+      step.mode === "delta" || step.mode === "skip"
+         ? await stampAgainstLedger(target, lineage, ledgerEntry)
+         : undefined;
+   if (outgrown === "newer") {
+      step = {
+         mode: "seed",
+         reasonCode: "table_rebuilt_since_ledger",
+         reason:
+            "the table's build stamp names a newer build than the one its recorded boundary describes",
+      };
+   } else if (outgrown === "unread") {
+      step = {
+         mode: "seed",
+         reasonCode: "table_unreadable",
+         reason:
+            "the table's build stamp could not be read, so whether its recorded boundary still describes it is unknown",
+      };
+   }
    noteStep(context, lineage, ledgerEntry, step, params.sourceName);
    // A caller-supplied entry that does not describe its source is the caller's
    // error: fail the run rather than seed. Reachable only when a declaration
@@ -597,6 +623,39 @@ export async function planSourceRefresh(params: {
       );
    }
    return step;
+}
+
+/**
+ * The ledger extension key naming the generation of the build a boundary
+ * describes (the entry's own `generation`): what the delta guard compares
+ * the table's build stamp with.
+ */
+export const LEDGER_BUILT_GENERATION_KEY = "builtGeneration";
+
+/**
+ * The table's build stamp against the build `recorded` describes: `newer`
+ * when the stamp names a newer build at this source's address, `unread`
+ * when the stamp could not be read (the delta is not trusted: fail closed).
+ * Undefined, and the delta trusted as before stamps, for a boundary that
+ * names no build, a table with no stamp, or a target that reads none. A
+ * boundary that names no build was written before 0.28.0, and is never
+ * read for a 0.28.0 table: 0.28.0 re-addresses every stored table, so each
+ * is rebuilt in full once on upgrade, and that build's boundary names it.
+ */
+export async function stampAgainstLedger(
+   target: DeltaTarget,
+   lineage: IncrementalLineage,
+   recorded: RecordedBoundary | null,
+): Promise<"newer" | "unread" | undefined> {
+   const described = recorded?.extensions?.[LEDGER_BUILT_GENERATION_KEY];
+   if (!target.readStamp || !isGeneration(described)) return undefined;
+   const stamp = await target.readStamp();
+   if (stamp === "unread") return "unread";
+   return stamp !== undefined &&
+      stamp.address === stampAddress(lineage.sourceEntityId) &&
+      stamp.generation > described
+      ? "newer"
+      : undefined;
 }
 
 /**
@@ -1098,6 +1157,10 @@ export async function applyIncrementalStep(params: {
    // was planned or probed stops the run here, with the table and its boundary
    // as they were. One that arrives while the script runs can still commit.
    throwIfCancelled(target.runSignal ?? target.abortSignal);
+   await target.beforeDelta?.({ start: step.start, end: step.end });
+   // Again after the awaited checkpoint: a Snowflake script takes no abort
+   // signal, so one that arrived during the write must stop it here.
+   throwIfCancelled(target.runSignal ?? target.abortSignal);
    const startTime = performance.now();
    // One call, so the range replace's DELETE and INSERT commit or roll back
    // together (see deltaScript). A failure leaves the table and the boundary
@@ -1413,6 +1476,7 @@ export function ledgerExtensionKeys(
       seededGeneration: _carriedSeededGeneration,
       advances: _carriedAdvances,
       seededBy: _retiredSeededBy,
+      [LEDGER_BUILT_GENERATION_KEY]: _carriedBuiltGeneration,
       ...carried
    } = carriedLedgerExtensions(refresh, reseed) ?? {};
    const generation = isGeneration(written) ? written : undefined;
@@ -1435,6 +1499,11 @@ export function ledgerExtensionKeys(
               seededGeneration: chain.seededGeneration,
               advances: chain.advances,
            }
+         : {}),
+      // The build the boundary describes, which the delta guard compares
+      // the table's build stamp with (stampAgainstLedger).
+      ...(refresh && generation !== undefined
+         ? { [LEDGER_BUILT_GENERATION_KEY]: generation }
          : {}),
    };
    return Object.keys(keys).length > 0 ? keys : undefined;

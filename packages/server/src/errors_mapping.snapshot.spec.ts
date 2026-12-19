@@ -18,6 +18,7 @@ import {
    SkillSetNotFoundError,
    ChainedShapeNotCarriedError,
    ContractCaptureFailedError,
+   CutSwapUnsettledError,
    SchemaIncompatibleError,
    DefinitionChangedError,
    UpstreamConnectionUnprovenError,
@@ -563,6 +564,11 @@ const CASES: Array<[string, () => unknown]> = [
             "lake.orders_t",
             "its collations did not read",
          ),
+   ],
+   [
+      "CutSwapUnsettledError",
+      () =>
+         new CutSwapUnsettledError("lake.orders_t", "its backup did not move"),
    ],
    [
       "DefinitionChangedError",

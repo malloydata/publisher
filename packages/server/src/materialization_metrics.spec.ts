@@ -276,8 +276,9 @@ describe("materialization_metrics", () => {
          "cancelled",
          "swept",
       ]);
-      // 17, plus head_mismatch and base_snapshot_missing (an extract's),
-      // and address_scheme_changed (the flip's one reseed).
+      // 18 (table_rebuilt_since_ledger the newest), plus head_mismatch and
+      // base_snapshot_missing (an extract's), and address_scheme_changed (the
+      // flip's one reseed).
       expect(INCREMENTAL_STEP_REASONS).toHaveLength(20);
 
       // Each kind builds in one tier: a stored kind in `database`, an extract
