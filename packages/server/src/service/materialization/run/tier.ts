@@ -91,4 +91,11 @@ export interface DatabaseBuildRequest {
     * recorded.
     */
    checkpoint?: TargetCheckpoint;
+   /**
+    * Who the table is marked as built by, and the address the build is at:
+    * with the instruction's generation, the staging table is stamped with
+    * the build before its swap (table_mark_sql.ts, `BuildStamp`). Absent, or
+    * an instruction with no generation, stamps nothing.
+    */
+   stampAs?: { owner: string; address: string; run?: string };
 }

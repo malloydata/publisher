@@ -46,8 +46,9 @@ the [deprecation register](deprecations.md); each was counted by
 
 ### Rolling back
 
-A host that sends `generation` on stored instructions rolls back no further than 0.27.2: before it,
-the field is a 400. Generations restart per address at 0.28.0, since every stored table is
+0.28.0 is a no-rollback release: rolling back is a cold rebuild. 0.27.x reads a stored table's mark
+that carries a build stamp as no mark at all. A host that sends `generation` on stored instructions
+rolls back no further than 0.27.2: before it, the field is a 400. Generations restart per address at 0.28.0, since every stored table is
 re-addressed; never compare one across the upgrade.
 
 ## 4. Check before you upgrade
