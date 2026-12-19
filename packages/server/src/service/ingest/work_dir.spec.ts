@@ -19,7 +19,7 @@ import os from "os";
 import path from "path";
 import { logger } from "../../logger";
 import { operatorOwned } from "../../test_helpers/operator_owned";
-import { installSettings } from "../../test_helpers/settings_env";
+import { installSettings, syncFlags } from "../../test_helpers/settings_env";
 import { SOURCE_UNAVAILABLE_MESSAGES } from "./child_protocol";
 import {
    chmodDirectory,
@@ -49,9 +49,10 @@ afterEach(async () => {
    restore();
    // A test that failed a cleanup closed the work directory for the process: a clean startup opens it.
    restore = installSettings({
-      file: {
-         sync: { command: ["uv"], workDir: path.join(scratch, "reopened") },
-      },
+      argv: syncFlags({
+         command: ["uv"],
+         workDir: path.join(scratch, "reopened"),
+      }),
    }).restore;
    await prepareWorkDir();
    restore();
@@ -64,7 +65,9 @@ afterAll(() => {
 describe("emptyStaging", () => {
    function made() {
       restore = installSettings({
-         file: { sync: { workDir: path.join(scratch, `empty-${Date.now()}`) } },
+         argv: syncFlags({
+            workDir: path.join(scratch, `empty-${Date.now()}`),
+         }),
       }).restore;
       return createRunDirs("run-1", ["stripe"]).then(([dirs]) => dirs);
    }
@@ -129,7 +132,7 @@ describe("emptyStaging", () => {
       fs.rmSync(root, { recursive: true, force: true });
       restore();
       restore = installSettings({
-         file: { sync: { command: ["uv"], workDir: root } },
+         argv: syncFlags({ command: ["uv"], workDir: root }),
       }).restore;
       await prepareWorkDir();
       await expect(createRunDirs("run-3", ["stripe"])).resolves.toHaveLength(1);
@@ -138,7 +141,7 @@ describe("emptyStaging", () => {
    it("fails closed when the startup sweep cannot clear a leftover", async () => {
       const root = path.join(scratch, `sweep-${Date.now()}`);
       restore = installSettings({
-         file: { sync: { command: ["uv"], workDir: root } },
+         argv: syncFlags({ command: ["uv"], workDir: root }),
       }).restore;
       await prepareWorkDir();
       nest(path.join(root, "staging"), 40);
@@ -217,13 +220,13 @@ describe("stagedBytes", () => {
 });
 
 describe("run directories", () => {
-   function useWorkDir(extra: Record<string, unknown> = {}): string {
+   function useWorkDir(extra: { command?: string[] } = {}): string {
       const root = path.join(
          scratch,
          `work-${Math.random().toString(36).slice(2)}`,
       );
       restore = installSettings({
-         file: { sync: { workDir: root, ...extra } },
+         argv: syncFlags({ workDir: root, ...extra }),
       }).restore;
       return root;
    }
@@ -470,11 +473,9 @@ describe("run directories", () => {
 
    it("resolves a relative work directory, so every path is absolute", async () => {
       restore = installSettings({
-         file: {
-            sync: {
-               workDir: path.relative(".", path.join(scratch, "rel-work")),
-            },
-         },
+         argv: syncFlags({
+            workDir: path.relative(".", path.join(scratch, "rel-work")),
+         }),
       }).restore;
       const dirs = await one("run-1");
       expect(
@@ -905,7 +906,7 @@ describe("run directories", () => {
             restore();
             restore = installSettings({
                env: { PUBLISHER_SYNC_SOURCES_DIR: path.join(root, "sources") },
-               file: { sync: { command: ["uv"], workDir: root } },
+               argv: syncFlags({ command: ["uv"], workDir: root }),
             }).restore;
             await prepareWorkDir();
             expect(
@@ -921,7 +922,7 @@ describe("run directories", () => {
             fs.rmSync(path.join(root, "sources", "stripe.py"));
             restore();
             restore = installSettings({
-               file: { sync: { command: ["uv"], workDir: root } },
+               argv: syncFlags({ command: ["uv"], workDir: root }),
             }).restore;
             await prepareWorkDir();
             await expect(
@@ -938,7 +939,7 @@ describe("run directories", () => {
             restore = installSettings({
                cwd: server,
                env: { PUBLISHER_ROOT: server },
-               file: { sync: { command: ["uv"], workDir: root } },
+               argv: syncFlags({ command: ["uv"], workDir: root }),
             }).restore;
             await prepareWorkDir();
             seed(root);
@@ -949,7 +950,7 @@ describe("run directories", () => {
                   PUBLISHER_ROOT: server,
                   PUBLISHER_SYNC_SOURCES_DIR: path.join(server, "ops"),
                },
-               file: { sync: { command: ["uv"], workDir: root } },
+               argv: syncFlags({ command: ["uv"], workDir: root }),
             }).restore;
             await prepareWorkDir();
             expect(fs.existsSync(path.join(root, "sources", LEAF))).toBe(true);
@@ -967,7 +968,7 @@ describe("run directories", () => {
             const elsewhere = fs.mkdtempSync(path.join(scratch, "ops-"));
             restore = installSettings({
                env: { PUBLISHER_SYNC_SOURCES_DIR: elsewhere },
-               file: { sync: { command: ["uv"], workDir: root } },
+               argv: syncFlags({ command: ["uv"], workDir: root }),
             }).restore;
             await prepareWorkDir();
             for (const subtree of ["sources", "staging", "host"]) {
@@ -1156,12 +1157,10 @@ describe("sync.sourcesDir", () => {
             PUBLISHER_SYNC_SOURCES_DIR: options.via ? link : sources,
             PUBLISHER_ROOT: server,
          },
-         file: {
-            sync: {
-               workDir: options.workDir ?? path.join(server, "work"),
-               command: ["child"],
-            },
-         },
+         argv: syncFlags({
+            workDir: options.workDir ?? path.join(server, "work"),
+            command: ["child"],
+         }),
       }).restore;
       const real = fs.realpathSync(sources);
       const inRoots = (file: string) =>

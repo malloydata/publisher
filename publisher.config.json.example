@@ -114,11 +114,6 @@
     "schedulerEnabled": false,
     "schedulerIntervalMs": 60000
   },
-  "sync": {
-    "command": null,
-    "workDir": null,
-    "stagingMaxBytes": 21474836480
-  },
   "allow": {
     "proxyConnections": false,
     "duckdbSetupSql": false,

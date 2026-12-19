@@ -956,9 +956,9 @@ export const CONTRACT: Record<string, Case[]> = {
          expect: value(["uv", "run"]),
       },
       {
-         name: "the file's array",
+         name: "in the file fails",
          file: { sync: { command: ["uv", "run"] } },
-         expect: value(["uv", "run"]),
+         expect: fails("it is a variable or a flag only"),
       },
       {
          name: "blank is none",
@@ -968,6 +968,11 @@ export const CONTRACT: Record<string, Case[]> = {
    ],
    "sync.sourcesDir": [
       { name: "unset", expect: value(null) },
+      {
+         name: "in the file fails",
+         file: { sync: { sourcesDir: "/ops/sources" } },
+         expect: fails("it is a variable or a flag only"),
+      },
       {
          name: "PUBLISHER_SYNC_SOURCES_DIR",
          env: { PUBLISHER_SYNC_SOURCES_DIR: "/ops/sources" },
@@ -997,6 +1002,11 @@ export const CONTRACT: Record<string, Case[]> = {
          expect: value(1_048_576),
       },
       {
+         name: "in the file fails",
+         file: { sync: { stagingMaxBytes: 1048576 } },
+         expect: fails("it is a variable or a flag only"),
+      },
+      {
          name: "not a count",
          env: { PUBLISHER_SYNC_STAGING_MAX_BYTES: "lots" },
          expect: fails("PUBLISHER_SYNC_STAGING_MAX_BYTES"),
@@ -1016,6 +1026,11 @@ export const CONTRACT: Record<string, Case[]> = {
          name: "the flag",
          argv: ["--sync-work-dir", "/data/sync"],
          expect: value("/data/sync"),
+      },
+      {
+         name: "in the file fails",
+         file: { sync: { workDir: "/data/sync" } },
+         expect: fails("it is a variable or a flag only"),
       },
    ],
    "logs.enabled": [

@@ -71,6 +71,24 @@ export function installSettings(input: SettingsInput = {}): {
 }
 
 /**
+ * The flags that set `sync.*`, which a config file may not (launch settings
+ * only). `command` repeats its flag, so an element may hold a comma or start with a dash.
+ */
+export function syncFlags(sync: {
+   command?: string[];
+   workDir?: string;
+   stagingMaxBytes?: number;
+}): string[] {
+   return [
+      ...(sync.command ?? []).map((element) => `--sync-command=${element}`),
+      ...(sync.workDir === undefined ? [] : ["--sync-work-dir", sync.workDir]),
+      ...(sync.stagingMaxBytes === undefined
+         ? []
+         : ["--sync-staging-max-bytes", String(sync.stagingMaxBytes)]),
+   ];
+}
+
+/**
  * Run `fn` with the settings `input` describes, then put the previous ones
  * back, after `fn`'s promise settles when it returns one.
  */

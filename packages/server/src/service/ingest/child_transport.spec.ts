@@ -15,7 +15,7 @@ import os from "os";
 import path from "path";
 import { logger } from "../../logger";
 import { settings } from "../../settings";
-import { installSettings } from "../../test_helpers/settings_env";
+import { installSettings, syncFlags } from "../../test_helpers/settings_env";
 import { mentions } from "../../test_helpers/log_lines";
 import {
    CHILD_PROTOCOL,
@@ -47,9 +47,16 @@ afterAll(() => {
    fs.rmSync(scratch, { recursive: true, force: true });
 });
 
-/** Installs `sync.command` (in the file: an env var would split on commas). */
+/** Installs `sync.command`, by flag: an env var would split on commas. */
 function useCommand(...argv: string[]): void {
-   restore = installSettings({ file: { sync: { command: argv } } }).restore;
+   restore = installSettings({ argv: syncFlags({ command: argv }) }).restore;
+}
+/** Runs `source` as the child's script, from a file: a flag splits its value on commas. */
+let inlineScripts = 0;
+function useScript(source: string): void {
+   const file = path.join(scratch, `inline-${(inlineScripts += 1)}.js`);
+   fs.writeFileSync(file, source);
+   useCommand(process.execPath, file);
 }
 const useFixture = (name: string, ...args: string[]) =>
    useCommand(process.execPath, fixture(name), ...args);
@@ -201,7 +208,7 @@ describe("runChild over a command", () => {
             ["process.stdout.write('ARGV-MARKER secret text')", undefined],
          ] as const) {
             warn.mockClear();
-            useCommand(process.execPath, "-e", script);
+            useScript(script);
             await run();
             if (detail === undefined) expect(logged()).toEqual([]);
             else
@@ -442,9 +449,7 @@ describe("runChild over a command", () => {
 
    it("hands the child only the allowlisted environment, and its input on one line", async () => {
       const out = scratchFile("env.json");
-      useCommand(
-         process.execPath,
-         "-e",
+      useScript(
          `const l=require("fs");let b="";process.stdin.on("data",d=>{b+=d;if(b.includes("\\n")){l.writeFileSync(${JSON.stringify(out)},JSON.stringify({env:process.env,input:b}));process.stdout.write(JSON.stringify({type:"started",version:2})+"\\n"+JSON.stringify({type:"finished",outcome:"done"})+"\\n");}});`,
       );
       const previous = process.env.PUBLISHER_TEST_LEAK;
@@ -551,17 +556,9 @@ describe("runChild over a command", () => {
       "tells the child the request's network, %s",
       async (network) => {
          const out = scratchFile(`network-${network}.json`);
-         restore = installSettings({
-            file: {
-               sync: {
-                  command: [
-                     process.execPath,
-                     "-e",
-                     `const l=require("fs");let b="";process.stdin.on("data",d=>{b+=d;if(b.includes("\\n")){l.writeFileSync(${JSON.stringify(out)},b);process.stdout.write(JSON.stringify({type:"started",version:2})+"\\n"+JSON.stringify({type:"finished",outcome:"done"})+"\\n");}});`,
-                  ],
-               },
-            },
-         }).restore;
+         useScript(
+            `const l=require("fs");let b="";process.stdin.on("data",d=>{b+=d;if(b.includes("\\n")){l.writeFileSync(${JSON.stringify(out)},b);process.stdout.write(JSON.stringify({type:"started",version:2})+"\\n"+JSON.stringify({type:"finished",outcome:"done"})+"\\n");}});`,
+         );
          const { outcome } = await run(inputFor({ network }));
          expect(outcome).toEqual({ kind: "done" });
          expect(JSON.parse(fs.readFileSync(out, "utf8")).network).toBe(network);

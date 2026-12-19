@@ -8,7 +8,7 @@ import { spawnSync } from "child_process";
 import fs from "fs";
 import os from "os";
 import path from "path";
-import { installSettings } from "../../test_helpers/settings_env";
+import { installSettings, syncFlags } from "../../test_helpers/settings_env";
 import {
    CHILD_PROTOCOL,
    type RunEvent,
@@ -131,7 +131,7 @@ async function run(
    input: RunRequest,
 ): Promise<{ outcome: ChildOutcome; events: RunEvent[] }> {
    restore = installSettings({
-      file: { sync: { command: ["uv", "run", SCRIPT, "sync"] } },
+      argv: syncFlags({ command: ["uv", "run", SCRIPT, "sync"] }),
    }).restore;
    const events: RunEvent[] = [];
    const outcome = await runChild(input, {
