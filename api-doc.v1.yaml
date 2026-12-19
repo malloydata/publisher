@@ -214,8 +214,7 @@ info:
     - Every error is `{status, reason, message, requestId, details?}`. Branch on `status` and `reason`, never on
     `message`; treat a reason you do not know as the status's generic case. Each operation's error responses list the
     reasons it answers, and for a reason a client acts on, `details` is the component `Error.details` names for that
-    reason: a plain object, read by `reason`, not a union. An `INVALID_REQUEST` from a sync of an environment write
-    carries `sync` (`SyncInvalid`: the sync's `name` and the `field` at fault) instead of `details`. An error inside a successful response
+    reason: a plain object, read by `reason`, not a union. An error inside a successful response
     is an `EmbeddedError` (`message`, and a `reason` from that use's own list); every diagnostic, a compile problem, a
     load warning or a render log message, is a `Problem`, located by `modelPath` and a 0-based `range`.
 
@@ -474,8 +473,8 @@ paths:
         is exactly `{name}` keeps the stored entry whole, `configStamp` included. So an environment read and sent back,
         its server-set fields stripped, keeps every credential, and a destination's one secret is rotated by sending it
         alone. The environment's `syncs` list is such a list too: it replaces the stored syncs, each entry matched by
-        `name` and keeping its withheld `secrets` as above, and a new sync needs a `source` and a `package`. A sync the write refuses is a 400 `INVALID_REQUEST`, its `sync`
-        naming the sync (`name`) and the field at fault (`field`: `name`, `source`, `package`, `secrets`, `settings.<key>`). Use the connection routes to change one connection. Any change to the environment's
+        `name` and keeping its withheld `secrets` as above, and a new sync needs a `source` and a `package`. A sync the write refuses is a 400 `INVALID_REQUEST`, its `details.field`
+        naming the sync and the field (`syncs.<name>.<field>`, `syncs` for the list). Use the connection routes to change one connection. Any change to the environment's
         connections, destinations or syncs, by this route or the connection routes, advances its `revision`. With
         `?dryRun=true` it runs the write's checks, in the code the write runs them in, and stores, installs, lands and
         opens nothing, and answers 200 with the environment as the write would leave it: `syncs` as it would store them,
@@ -6284,13 +6283,6 @@ components:
             `ExtractUnavailableDetails`.
             Any other reason, a new one included, carries no `details` a client should read. The schema is a plain
             object, not a union, so every generator reads it the same way."
-        sync:
-          x-audience: host
-          $ref: "#/components/schemas/SyncInvalid"
-          description: "With `INVALID_REQUEST` from a sync an environment write refuses (`create-environment`,
-            `update-environment`, with or without `dryRun`): the sync and the field at fault, in place of `details`.
-            Absent otherwise, and absent when the refusal names no sync (a `syncs` that is not a list, an entry that is not
-            an object, a name that is not a string)."
       readOnly: true
 
     ErrorReason:
@@ -7895,24 +7887,6 @@ components:
           x-audience: [host, public]
           type: string
           description: The dotted path of the request field that failed validation (`postgres.port`), or the query parameter's name.
-      readOnly: true
-
-    SyncInvalid:
-      type: object
-      description: "`sync` of an `INVALID_REQUEST` that a sync of an environment write caused: the sync, and the field at fault."
-      required:
-        - name
-        - field
-      properties:
-        name:
-          x-audience: host
-          type: string
-          description: The sync's name as sent; the first one at fault.
-        field:
-          x-audience: host
-          type: string
-          description: "The field at fault: `name`, `source`, `package`, `settings` or `settings.<key>` (the path of the
-            key), `secrets` (never the key of a secret), or the name of a field the sync does not define."
       readOnly: true
 
     InvalidTransitionDetails:
