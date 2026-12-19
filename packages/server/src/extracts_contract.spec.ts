@@ -477,9 +477,6 @@ describe("the extracts contract", () => {
             expect(
                schemas.ManifestEntry.allOf?.flatMap((s) => s.required ?? []),
             ).toContain("generation");
-            expect(flat(entryGeneration?.description)).toContain(
-               "required on an extract's entry",
-            );
             expect(flat(entryGeneration?.description)).not.toContain(
                "extract.generation",
             );

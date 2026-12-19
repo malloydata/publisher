@@ -682,7 +682,7 @@ describe.skipIf(!url)("a brokered Postgres statement", () => {
             await new Promise((r) => setTimeout(r, 20));
          }
          expect(await running()).toBe(1);
-         expect(broker.status()[0]?.inUse).toBe(1);
+         expect(sessionTotals(broker)[0]?.inUse).toBe(1);
          const started = Date.now();
          controller.abort();
          const outcome = await Promise.race([
@@ -692,7 +692,7 @@ describe.skipIf(!url)("a brokered Postgres statement", () => {
          expect(outcome).toBeInstanceOf(Error);
          expect(Date.now() - started).toBeLessThan(3_000);
          // The stream's release gave the lease back.
-         expect(broker.status()[0]?.inUse).toBe(0);
+         expect(sessionTotals(broker)[0]?.inUse).toBe(0);
       } finally {
          await watcher.end();
          // A lease never given back would hold the pool's end for good.

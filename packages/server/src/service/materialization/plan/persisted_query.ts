@@ -216,10 +216,7 @@ export function persistQueryKeyFindings(
       findings.length === 0 &&
       readNotesIfAny(query.notes, "@")?.has("persist")
    ) {
-      const finding = persistRetired(
-         "query",
-         persistNoteAt(query.notes),
-      );
+      const finding = persistRetired("query", persistNoteAt(query.notes));
       findings.push({
          ...finding,
          message: `#@ persist query "${query.name}": ${finding.message}`,
