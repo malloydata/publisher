@@ -465,7 +465,8 @@ class IncompleteRecord(unittest.TestCase):
             history_model.main(["--record", "hosted", "--package", str(d / "app"), "--new-package", "--set",
                                 str(d / "set")])
         self.assertIn("# the app shows this version only on a server that watches its folder: start it once with "
-                      "eval.py serve truth --set <set> --watch-env truth --reinit (reference/optimizing-locally.md); "
+                      "eval.py serve truth --set <set> --watch-env truth, adding --reinit on a release before 0.28.0 "
+                      "(reference/optimizing-locally.md); "
                       "a server started without --watch-env keeps serving the version it published", err.getvalue())
 
 

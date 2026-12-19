@@ -60,22 +60,25 @@ The package directory format itself (`publisher.json` fields, models, data files
 [packages.md](packages.md).
 
 Do not author packages under `publisher_data/`. That is storage Publisher manages for itself: it
-publishes each configured package into it as a version (or symlinks it, under `--watch-env`), and
-`--init` deletes the whole tree.
+publishes each configured package into it as a version (under `--watch-env`, a local one is read
+from its source directory instead, and nothing is placed there for it), and `--init` deletes the
+whole tree.
 
 The publish is the part that surprises people: **without `--watch-env`, a package is served as
 the immutable version its `publisher.json` declares, so edits to your source directory are never
 read**, however many times you save or reload — a `?reload=true` still answers 200, with the
 version unchanged. Local authoring means starting the server with `--watch-env <env>`, which
-mounts the environment's local packages in place and live-reloads them. To ship an edit from a
-server that is not watching, bump the `version` and publish the package again.
+serves the environment's local packages from their source directories, where they are, and
+live-reloads them. To ship an edit from a server that is not watching, bump the `version` and
+publish the package again.
 
-Adding `--watch-env` to a _later_ boot is not enough on its own, and this is the one to watch for:
-the mount is decided when an environment is first loaded from config, so a package already
-published into `publisher_data/` stays a version, and the boot still logs `Watch mode active` over
-it. Pass `--watch-env <env> --init` once to re-mount (`--init` alone publishes again). After that,
-plain `--watch-env` boots keep watching. `publisher_data/<env>/<pkg>` shows which you got: a
-symlink is mounted, a folder of versions is published.
+`--watch-env` takes effect on any boot, with no `--init`: a package an earlier boot published into
+`publisher_data/` is served from its source while the flag is on, and its versions stay, so a boot
+without the flag serves them again. A configured package with no version and no copy there (one only
+a watched boot served) is published as its `publisher.json` version on the next boot without the
+flag, so it needs a `version`, and later edits reach an unwatched boot only with a new one. A
+package folder an older release linked to its source (a symlink, or a junction on Windows) is still
+read; nothing creates one any more.
 
 A `location` can also be a `https://github.com/...`, `gs://`, or `s3://` URL, which Publisher
 downloads. A GitHub location of the form `https://github.com/<owner>/<repo>/tree/<ref>/<path>` is
@@ -171,7 +174,7 @@ left to editors and never read.
 | `initializeStorage` | `PUBLISHER_INITIALIZE_STORAGE` | `--initialize-storage`, `--no-initialize-storage`, `--init` | `INITIALIZE_STORAGE` | `false` | Set to `true` (or pass `--init`) to **wipe persisted storage** (`publisher_data/`) and re-sync it from the config on boot. A first boot with empty storage loads the config automatically, so you only need this to reset state or pick up config changes. The search index (stored value reads, embeddings and LLM output) is kept, since each entry is reused only while what it was built from is unchanged; the rows of a package the config no longer lists are deleted. Also exposed as the `start:init` / `start:dev:init` scripts. |
 | `check` | `PUBLISHER_CHECK` | `--check`, `--no-check` |  | `false` | For CI. Reads the config as written (the `--config` file, or `publisher.config.json` in the server root; never the bundled samples and never stored state), loads every package it names into a temporary server root it deletes afterwards, prints one line per problem to stdout (`<file>:<line>:<col>: error: <message> [<env>/<package>]`), then `PUBLISHER_CHECK_OK`, `PUBLISHER_CHECK_FAILED` or `PUBLISHER_CHECK_ERROR` to stderr. Exits `0` when everything loaded, `1` when anything did not, and `2` when it could not check (no config, a config or setting that does not parse, storage that would not open). Binds no port, writes nothing to the server root, and writes no `.mcp.json`. See [Check mode](#check-mode-for-ci). |
 | `checkFailOnWarnings` | `PUBLISHER_CHECK_FAIL_ON_WARNINGS` | `--check-fail-on-warnings`, `--no-check-fail-on-warnings` |  | `false` | With `check`, also fail (exit `1`) when a package that loaded carries a `warn`-severity entry in its `warnings` (a render tag the renderer cannot apply, a refused `#@ persist`, a report that does not resolve, and the like). Off, those are printed as `warning:` lines and counted, and do not fail the check. A finding with severity `error` fails the check either way. Has no effect without `check`. |
-| `watchEnvironments` | `PUBLISHER_WATCH_ENVIRONMENTS` | `--watch-environments <name>`, `--watch-env <name>` | `PUBLISHER_WATCH` | _none_ | Dev only. Mount the named environment's local-dir packages in place (a symlink, not a copy) and watch them, so edits to your source recompile that package and live-reload any open pages. Repeat the flag or use a comma-separated list to mount several in place; only the first one auto-reloads. Leave unset in production, where packages are copied and stay decoupled from their source. |
+| `watchEnvironments` | `PUBLISHER_WATCH_ENVIRONMENTS` | `--watch-environments <name>`, `--watch-env <name>` | `PUBLISHER_WATCH` | _none_ | Dev only. Serve the named environment's local-dir packages from their source directories, where they are (nothing is linked or copied under publisher_data/), and watch them, so edits to your source recompile that package and live-reload any open pages. Takes effect on any boot, with no --init. Repeat the flag or use a comma-separated list to serve several in place; only the first one auto-reloads. Leave unset in production, where packages are copied and stay decoupled from their source. |
 | `mcp.port` | `PUBLISHER_MCP_PORT` | `--mcp-port <n>` | `MCP_PORT`, `--mcp_port` | `4040` | MCP HTTP port. Serves the MCP tools (`list_packages`, `get_context`, `execute_query`, `compile_model`, `reload_package`, `get_status`, `search_malloy_docs`, `search_database_schema`, `get_skill`, `get_workflow`, `get_skill_set`, `list_reports`, `show_report`, and the panel-only `report_api`) and the agent skills as MCP prompts. `list_packages` is listed first because it is where an agent starts: `get_context` requires an environment and package in its `scopes`, and those names come from there. |
 | `mcp.host` | `PUBLISHER_MCP_HOST` | `--mcp-host <addr>` | `MCP_HOST`, `--mcp_host` | `host` when given, else `127.0.0.1` | Host binding for the MCP server. Takes precedence over `PUBLISHER_HOST`. Set `0.0.0.0` to expose MCP on the network, behind an authenticating gateway. |
 | `mcp.corsOrigins` | `PUBLISHER_MCP_CORS_ORIGINS` | `--mcp-cors-origins <name>` | `MCP_CORS_ORIGINS` | _none_ | Comma-separated origins allowed to read a cross-origin response from the MCP endpoint; `*` allows any. Unset or empty sends no `Access-Control-Allow-Origin` at all. |

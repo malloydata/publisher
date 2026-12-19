@@ -737,19 +737,19 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
                "Running in development mode - proxying to React dev server at http://localhost:5173",
             );
          }
-         // `--watch-env` / PUBLISHER_WATCH: those envs' packages are mounted in
-         // place (see `loadEnvironmentIntoDisk`), so the watcher sees source edits.
+         // `--watch-env` / PUBLISHER_WATCH: those envs' packages are served
+         // from their source directories, so the watcher sees source edits.
          const watchEnvList = settings.get("watchEnvironments");
          if (watchEnvList.length > 0) {
             // WatchModeController holds one watcher, so only the first env
-            // auto-reloads; the rest are still mounted in place.
+            // auto-reloads; the rest are still served from their sources.
             if (watchEnvList.length > 1) {
                logger.warn(
                   `Multiple watch environments requested (${watchEnvList.join(
                      ", ",
                   )}); watch mode auto-reloads one at a time. Watching "${
                      watchEnvList[0]
-                  }". The others are mounted in place (their source is live) but will not auto-reload. Pass a single --watch-env (or one PUBLISHER_WATCH_ENVIRONMENTS value) to silence this.`,
+                  }". The others are served from their source directories (their source is live) but will not auto-reload. Pass a single --watch-env (or one PUBLISHER_WATCH_ENVIRONMENTS value) to silence this.`,
                );
             }
             const envName = watchEnvList[0];
@@ -757,7 +757,7 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
                await environmentStore.finishedInitialization;
                await watchModeController.ensureWatching(envName);
                logger.info(
-                  `Watch mode active for environment "${envName}" (in-place mount, source-edit live reload).`,
+                  `Watch mode active for environment "${envName}" (served from source, source-edit live reload).`,
                );
             } catch (error) {
                // Under simulation the ready gate started it, or exited.
