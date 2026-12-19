@@ -85,9 +85,12 @@ export const NORMALIZE_ENTRY_LIMIT = 100_000;
 export const NORMALIZE_BYTE_LIMIT = 8 * 1024 ** 3;
 
 /** Answered (413) when the copies a tree's links make pass a limit. */
-function tooLarge(): ArchiveTooLargeError {
+function tooLarge(limits: {
+   entries: number;
+   bytes: number;
+}): ArchiveTooLargeError {
    return new ArchiveTooLargeError(
-      `The package's links would copy past a fixed limit (${NORMALIZE_ENTRY_LIMIT.toLocaleString("en-US")} entries or 8 GiB); nothing was placed. Put fewer links to directories in the package.`,
+      `The package's links would copy past a fixed limit (${limits.entries.toLocaleString("en-US")} entries or ${limits.bytes.toLocaleString("en-US")} bytes); nothing was placed. Put fewer links to directories in the package.`,
    );
 }
 
@@ -132,6 +135,8 @@ export async function copyResolvedFile(
          code === "ELOOP" ||
          code === "EMLINK" ||
          code === "ENXIO" ||
+         // A socket swapped in, on macOS (Linux answers ENXIO).
+         code === "EOPNOTSUPP" ||
          code === "ENOTDIR"
       ) {
          throw new PackageTreeChangedError(code);
@@ -158,8 +163,12 @@ export async function copyResolvedFile(
                position,
             );
             if (bytesRead === 0) break;
-            await out.write(buffer, 0, bytesRead);
             position += bytesRead;
+            // Grown since it was resolved: never more than was counted.
+            if (source.size !== undefined && position > source.size) {
+               throw new PackageTreeChangedError("grew while it was copied");
+            }
+            await out.write(buffer, 0, bytesRead);
          }
       } finally {
          await out.close();
@@ -194,7 +203,7 @@ export async function normalizePackageTree(
       entriesWritten += 1;
       bytesWritten += bytes;
       if (entriesWritten > limits.entries || bytesWritten > limits.bytes) {
-         throw tooLarge();
+         throw tooLarge(limits);
       }
    };
    const copyFile = async (source: ResolvedFile, target: string) => {
@@ -274,6 +283,9 @@ export async function normalizePackageTree(
             };
          } else kind = { drop: "special-file" };
          if ("drop" in kind) {
+            // Counted too: a copied directory of removed links, reached
+            // through links that multiply, would otherwise grow unbounded.
+            charge(0);
             dropped.set(at, kind.drop);
          } else if ("file" in kind) {
             await copyFile(kind, target);

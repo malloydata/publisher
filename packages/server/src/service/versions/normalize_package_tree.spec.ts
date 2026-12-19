@@ -195,6 +195,24 @@ describe("normalizePackageTree", () => {
       ).toEqual([]);
    });
 
+   it("counts the links a copied directory removes, so they cannot fan out either", async () => {
+      const dir = root();
+      fs.mkdirSync(path.join(dir, "l0"));
+      for (let i = 0; i < 50; i++) {
+         fs.symlinkSync(`../nowhere-${i}`, path.join(dir, "l0", `d${i}`));
+      }
+      for (let i = 1; i <= 8; i++) {
+         fs.mkdirSync(path.join(dir, `l${i}`));
+         fs.symlinkSync(`../l${i - 1}`, path.join(dir, `l${i}`, "a"));
+         fs.symlinkSync(`../l${i - 1}`, path.join(dir, `l${i}`, "b"));
+      }
+      const error = await normalizePackageTree(dir, {
+         entries: 2_000,
+         bytes: 1024 ** 3,
+      }).catch((e: unknown) => e);
+      expect(error).toBeInstanceOf(ArchiveTooLargeError);
+   });
+
    it("refuses links whose copies pass the byte limit", async () => {
       const dir = root();
       fs.writeFileSync(path.join(dir, "big.csv"), "x".repeat(600));
@@ -282,6 +300,16 @@ describe("copyResolvedFile", () => {
          expect((error as PackageVersionError).status).toBe(409);
       },
    );
+
+   it("refuses a file that grew after it was resolved, past the size counted", async () => {
+      const dir = root();
+      fs.writeFileSync(path.join(dir, "x.csv"), "in");
+      const source = { ...resolved(path.join(dir, "x.csv")), size: 2 };
+      fs.appendFileSync(path.join(dir, "x.csv"), "more");
+      await expect(
+         copyResolvedFile(source, path.join(dir, "copy.csv")),
+      ).rejects.toBeInstanceOf(PackageTreeChangedError);
+   });
 
    it("refuses a file replaced by another after it was resolved", async () => {
       const dir = root();
