@@ -15,20 +15,18 @@
 // stderr. Exit code 0, or 2 on a usage error or a crash.
 //
 // Rules:
-//   `#@ persist` with a Publisher key (persistKeysRetiredFindings in
-//   annotation_reader.ts): persist-retired-key on a view or a named query,
-//   which fails the load; deprecated-persist-keys on a source, a warning.
-//   `storage=` on `#@ persist` or `#(materialize)`: on a source,
-//   storage-rewritten, a warning (still rewritten to an extract), when it
-//   names a destination, and persist-invalid or materialize-invalid when it
-//   names none; on a view or named query the load fails, persist-retired-key
+//   A positive `#@ persist` fails the load: with a Publisher key, the
+//   server's persistKeysRetiredFindings (annotation_reader.ts); bare,
+//   persist-retired. `storage=` on `#@ persist` or `#(materialize)`: on a
+//   source, storage-retired when it names a destination, and
+//   materialize-invalid when it names none; on a view or named query the load fails, persist-retired-key
 //   or materialize-retired-key. `#(materialize)` on a source: a key outside
 //   its closed set, deleted or written (`-bogus`, `bogus=`), is
 //   materialize-unknown-key, and a retired one written is
 //   materialize-retired-key (readRouteTag); deleting a key it reads or has
 //   retired declares nothing. On each `#(rollup)` declaration (a line, with
 //   any line that only deletes keys beside it: routeDeclarations): a
-//   non-empty value is storage-rewritten (dropped, with a warning);
+//   non-empty value is storage-retired, a load failure;
 //   `storage=""` is rollup-invalid. On every route, a `key=` after a `-key`
 //   deleted it is annotation-deleted-key-reset, a warning
 //   (deletedKeyResets). The retired `#(preaggregate)` and
@@ -120,7 +118,7 @@ function scanFile(file: string, out: Finding[]): void {
 
     const sigil = onRoute("@");
     if (placement === "source" && routeTag(sigil, "@")?.has("persist")) {
-      sourceStorage("@", sigil, "persist-invalid");
+      sourceStorage("@", sigil, "materialize-invalid");
     }
     const keyed = persistKeyFindings(group);
     for (const f of keyed) {

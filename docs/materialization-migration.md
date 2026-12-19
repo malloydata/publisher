@@ -137,7 +137,7 @@ file: declare the refinement it reads in that model (`import { orders } from "a.
 defines does not rebind that refinement, so the downstream is still refused.
 A rollup records as its upstreams only the stored sources its build SQL reads, so a joined
 source none of its fields reads is not one (from 0.25.0, #2480).
-An extension of a `#(materialize)` source inherits nothing: a `#@ name="x"` line on it, which
+An extension of a `#(materialize)` source stores no table of its own: a `#@ name="x"` line on it, which
 gave an extension of a `#@ persist` base its own table `x`, stores nothing now and says nothing.
 Write `#(materialize) name="x"` on the extension to keep that table.
 

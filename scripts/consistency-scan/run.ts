@@ -2,7 +2,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-// Runs the six 0.19.1 annotation scanners over a directory of packages and
+// Runs the six annotation scanners (0.19.1's rules, as of 0.28.0) over a directory of packages and
 // prints one report: each package's verdict (FAILS, WARNS or CLEAN), every
 // finding with its code and file:line, and a count per verdict and per code.
 //
