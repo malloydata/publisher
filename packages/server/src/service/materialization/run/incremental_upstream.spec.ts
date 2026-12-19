@@ -383,6 +383,16 @@ describe("an extension refreshed after its parent's own calls", () => {
       ).toEqual({ endAtMost: ts("2024-06-03 00:00:00") });
    });
 
+   it("never takes two runs that advanced the parent for one build, whatever generation a host repeated", () => {
+      const read = {
+         ...READ_G1,
+         generation: 3,
+         advancedBy: "run-a",
+      };
+      const parent = carried({ ...CHAIN, advancedBy: "run-b" }, 3);
+      expect(coordinate(parent, read)?.endAtMost).toBeUndefined();
+   });
+
    it("reseeds when the parent was rebuilt in full since", () => {
       const reseeded = carried({ seededGeneration: 4, advances: [] }, 4);
       expect(coordinate(reseeded, READ_G1)?.reseed?.reasonCode).toBe(
@@ -435,6 +445,20 @@ describe("an extension refreshed after its parent's own calls", () => {
          ],
          // A malformed list.
          [{ ...CHAIN, advances: [{ from: 1 }] }, READ_G1],
+         // A delta the list skips: 3 does not start from 2.
+         [
+            {
+               ...CHAIN,
+               advances: [
+                  adv(1, 2, "2024-05-25 00:00:00"),
+                  adv(5, 3, "2024-05-20 00:00:00"),
+               ],
+            },
+            READ_G1,
+         ],
+         // The generation keys, carried by a release before 0.28.0 that
+         // changed the entry since (it writes seededBy): a rollback.
+         [{ ...CHAIN, seededBy: "run-27" }, READ_G1],
       ];
       for (const [ledger, read] of cases) {
          expect([

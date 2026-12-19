@@ -257,6 +257,10 @@ function deltasSince(
          overflow: chain.advances.length >= LEDGER_ADVANCES_CAP,
       };
    }
+   // Each delta starts from the one before: a gap is a build not listed.
+   for (let i = 1; i < later.length; i++) {
+      if (later[i].from !== later[i - 1].generation) return no;
+   }
    let since: WatermarkBound | undefined;
    for (const a of later) {
       if (a.startType !== watermarkType) return no;
@@ -282,6 +286,18 @@ function readsBuild(
 ): boolean {
    if (entry === undefined) return false;
    if (entryGeneration(read) === undefined && read.builtAt === undefined) {
+      return false;
+   }
+   // Two runs that advanced the table are two builds, whatever generation
+   // a host sent each (a host that repeats one would otherwise make them
+   // one). A refresh that applied nothing keeps its advancedBy.
+   const readBy = (read as { advancedBy?: unknown }).advancedBy;
+   const entryBy = entry.ledger?.advancedBy;
+   if (
+      typeof readBy === "string" &&
+      typeof entryBy === "string" &&
+      readBy !== entryBy
+   ) {
       return false;
    }
    return sameBuild(

@@ -29,6 +29,20 @@ the [deprecation register](deprecations.md), each counted by `publisher_deprecat
 | `generation` on a `referenceManifest` entry                                                                                                                                  | Accepted, carried, read for nothing                                                   | Carried onto the run's manifest, and named in the `builtFrom` of a build over it                                                                                                                                                                                            | Echo it on every reference whose entry carries one: one without it costs its readers a rebuild, never a wrong row                                                                                              |
 | A bound stored table's manifest entry with no top-level `generation` (one written before 0.28.0)                                                                             | Valid                                                                                 | Still read, as a build of its own (never the same build as an entry that names one); counted (`stored_entry_without_generation`) and logged once per package and address (`deprecated-stored-entry-without-generation`). Refused in 0.29.0, with the stale-generation fence | Bind the entries 0.28.0 builds write, each with its generation, and keep `generation` on every stored entry you store and echo                                                                                 |
 
+Two more host-facing changes, from the incremental history keyed by generation:
+
+- **The ledger's history keys** (Publisher-owned, opaque) name builds by generation: `generation`,
+  `seededGeneration` (was `seededBy`) and `advances[]` as `{ from, generation, start, startType }`;
+  `parent` names the parent's `generation`. Store and echo the entry whole, as before. A ledger
+  written by 0.27.x proves nothing, so each incremental extension rebuilds in full once after its
+  parent next moves.
+- **A run's write records** are one `writes` list in its metadata, in place of `reseededTables`
+  and `writesTargets` (still read).
+- **Generations are compared, never clocks or run ids.** A refresh that applied nothing keeps its
+  generation, so its readers do not rebuild. A host taking over a package a standalone server
+  built numbers its generations above the ones that server minted, or each host build is read as
+  older than that server's last rebuild and rebuilds in full until its numbers pass it.
+
 ## 3. Operators
 
 ### Metrics
@@ -43,7 +57,17 @@ A host that sends `generation` on stored instructions rolls back no further than
 the field is a 400. Generations restart per address at 0.28.0, since every stored table is
 re-addressed; never compare one across the upgrade.
 
+A 0.27.x server does not read what 0.28.0 records in a run's `writes` list (it reads
+`reseededTables` and `writesTargets`), and 0.28.0 drops those keys from a run record it rewrites.
+After rolling back, reseed each incremental table (`reseed`) before its next delta, and expect the
+tables of a failed `scope: "version"` run that 0.28.0 recorded to be left for you to drop. A ledger
+0.27.x changes after the rollback holds `seededBy`, which 0.28.0 reads as proving nothing on the way
+back up, so its extensions rebuild once.
+
 ## 4. Check before you upgrade
+
+- Expect one full rebuild of each incremental extension after the upgrade, the first time its
+  parent moves: its recorded history is keyed by run until then.
 
 - Hosts: send `generation` on every stored build instruction before you upgrade (0.27.2 accepts it),
   and echo it on every `referenceManifest` entry.
