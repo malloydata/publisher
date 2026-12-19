@@ -542,7 +542,8 @@ export class VersionStore {
     *    folders, each with a publisher.json, and no publisher.json of its
     *    own: a new package's first publish placed it and crashed before its
     *    commit wrote the rows. A real package always has its own
-    *    publisher.json, and a symlink (a watch mount) is never touched.
+    *    publisher.json, and a symlink (an older release's watch mount) is
+    *    never touched.
     *  - Last, a pending placement's marker goes once a row owns its folder
     *    or the folder is known to be gone, and is kept otherwise.
     */
@@ -656,7 +657,8 @@ export class VersionStore {
       }
       for (const entry of entries) {
          const name = entry.name;
-         // A symlink is a watch mount, and a dot-folder the server's own.
+         // A symlink is an older release's watch mount, and a dot-folder the
+         // server's own.
          if (!entry.isDirectory() || name.startsWith(".")) continue;
          if (packagesWithRows.has(name)) continue;
          try {

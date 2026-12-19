@@ -53,7 +53,7 @@ import {
 import { backupNameOf, stagingNameOf } from "./build_table_names";
 import { transactionalSwapSql } from "./warehouse_sql";
 import { runAsInternalStatement } from "../../duckdb_lockdown";
-import { withCancelSignal } from "../../sessions/scope";
+import { enterSessionScope, withCancelSignal } from "../../sessions/scope";
 import { ContainerNotFoundError } from "../../../errors";
 import {
    containerOfTableName,
@@ -236,6 +236,12 @@ export class DatabaseTier {
          await dropStaging();
          throw err;
       }
+      // A stop that landed while the CTAS finished: the contract's reads
+      // would ask after it, and wait for a session as before.
+      if (signal?.aborted) {
+         await dropStaging();
+         throw new BuildCancelledError();
+      }
       // The column contract, read over the staging table before the swap:
       // a capture that fails drops it and leaves the previous table serving.
       let contract: ColumnContract;
@@ -262,6 +268,10 @@ export class DatabaseTier {
          await dropStaging();
          throw new BuildCancelledError();
       }
+      // From here the build finishes: a stop no longer ends a statement's
+      // wait for a session (the scope's `waitSignal`), so the swap's
+      // statements, and the reads after it, are never cut between.
+      enterSessionScope({ waitSignal: undefined });
       await noteReseedOrDrop(
          incrementalRefresh?.context,
          physicalTableName,

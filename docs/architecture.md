@@ -183,6 +183,14 @@ shrink.
 The module's [README](../packages/server/src/service/materialization/README.md) has the glossary, and
 each layer's README lists its modules and what reads them.
 
+## Hashing
+
+Every hash, digest and identity the server derives is built from five primitives: one hash function and one
+canonical encoding (`service/address/digest.ts`), the per-version file manifest, the connection's stored identity
+(`storedIdentity/1`), the source text closure and the frozen type spelling (`addressSpelling/1`).
+[design/hashing.md](design/hashing.md) lists them, which hash composes from which, and the hashes that keep a
+preimage of their own and why. `hash_ratchet.spec.ts` holds new code to them.
+
 ## Domain model and locks
 
 The server's state is a tree, and its locks follow the tree. [design/server-domain.md](design/server-domain.md) is

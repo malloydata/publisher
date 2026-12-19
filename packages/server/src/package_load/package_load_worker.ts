@@ -39,7 +39,6 @@ import type { ApiPackageWarning } from "../service/classification";
 import * as fs from "fs";
 import * as path from "path";
 import { AsyncLocalStorage } from "node:async_hooks";
-import { createHash } from "node:crypto";
 import { parentPort, threadId, workerData } from "node:worker_threads";
 import { fileURLToPath, pathToFileURL } from "url";
 
@@ -81,7 +80,7 @@ import {
    PackageScope,
    materializationWithQueryMetadata,
    parsePackageMaterialization,
-   materializationKeyFindings,
+   refuseUnknownMaterializationKeys,
    queryBoundaryActive,
    assertQueryMetadataStrings,
    resolveExplores,
@@ -235,6 +234,7 @@ import {
    indexFreshnessFactsOf,
    modelAnnotationFactsOf,
 } from "../service/annotation_facts";
+import { sha256Hex } from "../service/address/digest";
 
 if (!parentPort) {
    throw new Error(
@@ -1355,6 +1355,9 @@ async function readPackageMetadata(
    // Scope has two homes (canonical `materialization.scope`, deprecated root);
    // an invalid value or a conflict throws.
    const scope = resolvePackageScope(parsed.scope, parsed.materialization);
+   // A key under `materialization` nothing reads fails the load (freshness
+   // v1, checks 7 and 8).
+   refuseUnknownMaterializationKeys(parsed.materialization);
    // Query metadata migrates the other way (canonical root, deprecated
    // `materialization.queryMetadata`); a conflict only warns.
    const queryMetadata = resolvePackageQueryMetadata(
@@ -1411,11 +1414,7 @@ async function readPackageMetadata(
       // the load by name, and a prompt edit takes effect on reload.
       retrieval: await readPackageRetrieval(packagePath, parsed.retrieval),
       // Findings with a code, which a manifestWarning has none of.
-      manifestFindings: [
-         ...agentsNotReadFindings(parsed),
-         // Keys under `materialization` nothing reads (freshness v1).
-         ...materializationKeyFindings(parsed.materialization),
-      ],
+      manifestFindings: agentsNotReadFindings(parsed),
       workflowsRead,
       walked,
    };
@@ -1794,7 +1793,8 @@ function digestRenderTagResults(
          REFERENCE_ID,
          'reference_id = \\"\\"',
       );
-      return createHash("sha256").update(json).digest("hex");
+      // Its own JSON, kept: a per-load comparison of render-tag results.
+      return sha256Hex(json);
    } catch {
       return undefined;
    }
@@ -1950,10 +1950,7 @@ async function compileNotebookModel(
 
    const { runtime, urlReader } = buildRuntimeForModel(job, malloyConfig);
    const fileContents = await readPackageURL(job.packagePath, modelURL);
-   files.notebookShas.set(
-      urlKey(modelURL.href),
-      createHash("sha256").update(fileContents).digest("hex"),
-   );
+   files.notebookShas.set(urlKey(modelURL.href), sha256Hex(fileContents));
    const { materializer, cells } = await compileNotebookCells(
       runtime,
       importBaseURL,
@@ -2261,7 +2258,35 @@ async function loadPackage(
       translationsStored: files.stats.stored,
       translationsReused: files.stats.reused,
    };
-   const refused = workerLoadRefusal(job, models, buildPlan, versionScoped);
+   // The package's `#(index)` dimensions, as the freshness checks read
+   // them: walked off the main thread, and only when something reads them.
+   const indexFreshnessFacts = () =>
+      buildPlan?.ok
+         ? indexFreshnessFactsOf(
+              models.map((m) => [
+                 m.modelPath,
+                 {
+                    annotationFacts: () =>
+                       modelAnnotationFactsOf(
+                          (m.sourceInfos ?? []) as Malloy.SourceInfo[],
+                          m.modelDef as
+                             | { contents?: Record<string, unknown> }
+                             | undefined,
+                       ),
+                 },
+              ]),
+              buildPlan.packagePlan.plan,
+              buildPlan.packagePlan.freshnessFacts,
+           )
+         : [];
+   const refused = workerLoadRefusal(
+      job,
+      models,
+      buildPlan,
+      versionScoped,
+      packageMetadata.materialization ?? null,
+      indexFreshnessFacts,
+   );
    if (refused) {
       return {
          type: "load-package-result",
@@ -2287,22 +2312,7 @@ async function loadPackage(
    // for a job that reads them (a compile), not every served load.
    const indexFreshness =
       job.withIndexFreshness && buildPlan?.ok
-         ? indexFreshnessFactsOf(
-              models.map((m) => [
-                 m.modelPath,
-                 {
-                    annotationFacts: () =>
-                       modelAnnotationFactsOf(
-                          (m.sourceInfos ?? []) as Malloy.SourceInfo[],
-                          m.modelDef as
-                             | { contents?: Record<string, unknown> }
-                             | undefined,
-                       ),
-                 },
-              ]),
-              buildPlan.packagePlan.plan,
-              buildPlan.packagePlan.freshnessFacts,
-           )
+         ? indexFreshnessFacts()
          : undefined;
    const loadEnd = performance.now();
    const fileDigests = fileTextDigests(files);

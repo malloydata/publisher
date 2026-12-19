@@ -19,11 +19,11 @@ import {
    type URLReader,
 } from "@malloydata/malloy";
 import type { DataStyles } from "@malloydata/render";
-import { createHash } from "crypto";
 import * as path from "path";
 import { fileURLToPath, pathToFileURL } from "url";
 import { MODEL_FILE_SUFFIX } from "../constants";
 import { dataStylesForFile } from "../data_styles";
+import { sha256Hex } from "../service/address/digest";
 
 type TextReader = {
    readURL: (url: URL) => Promise<string>;
@@ -244,7 +244,7 @@ export function fileTextDigests(
    for (const [url, text] of files.texts) {
       const key = urlKey(url);
       if (!key.startsWith("file:")) continue;
-      digests[key] = createHash("sha256").update(text).digest("hex");
+      digests[key] = sha256Hex(text);
    }
    return digests;
 }

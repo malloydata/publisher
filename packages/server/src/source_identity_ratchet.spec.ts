@@ -44,7 +44,7 @@ const ALLOWED: Record<string, number> = {
    "service/filter_binding_guard.ts": 1,
    "service/materialization/binding_lifecycle.ts": 1,
    "service/materialization/plan/rollup_plan.ts": 1,
-   "service/materialization/run/materialization_scheduler.ts": 2,
+   "service/materialization/run/materialization_scheduler.ts": 1,
    "service/materialization/run/reclaimer.ts": 3,
    // A version slot's lock key (`package@version`), not a sourceID: moved
    // here from version_service.ts's two lock-map keys (SD-Q14); and the

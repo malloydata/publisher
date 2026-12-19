@@ -344,26 +344,49 @@ export function collisionGateLines(
 }
 
 /**
- * The freshness checks over a derived plan (plan/freshness_checks.ts): each
- * a package warning for one release, beside {@link planCollisions}. When
- * they fail the load, {@link loadGateText} takes the `enforceable` ones as
- * lines, as it takes the collisions; a structural chain link stays a
- * warning.
- * deprecation:freshness-check-warnings
+ * The freshness checks over a derived plan (plan/freshness_checks.ts): the
+ * `enforceable` ones fail the publish and the load
+ * ({@link freshnessGateLines}); a structural chain link stays a warning.
  */
 export function freshnessGateFindings(
    gated: Pick<GatedPlan, "plan" | "freshnessFacts">,
    materialization: CheckedMaterialization | null | undefined,
    indexes: readonly IndexFreshnessFact[] = [],
    scheduleGap?: ScheduleGap,
+   /** See the checks' `underPolicy`: judge `materialization` as proposed. */
+   underPolicy = false,
 ): FreshnessCheckFinding[] {
    return freshnessCheckFindings({
+      underPolicy,
       ...(scheduleGap ? { scheduleGap } : {}),
       plan: gated.plan,
       ...(gated.freshnessFacts ? { facts: gated.freshnessFacts } : {}),
       indexes,
       materialization: materialization ?? null,
    });
+}
+
+/**
+ * The freshness findings that fail the publish and the load, one coded line
+ * each: every `enforceable` one. A structural chain link is not among them;
+ * it stays a package warning.
+ */
+export function freshnessGateLines(
+   findings: readonly FreshnessCheckFinding[],
+): string[] {
+   return findings
+      .filter((f) => f.enforceable)
+      .map((f) =>
+         codedLine(
+            // Located as every other gate line is, by its model, which
+            // a package compile reads back off the `<model>.malloy: `
+            // prefix.
+            f.model && !f.message.startsWith(`${f.model}: `)
+               ? `${f.model}: ${f.message}`
+               : f.message,
+            f.code,
+         ),
+      );
 }
 
 /**

@@ -165,6 +165,7 @@ import { uncarryLostTables, uncarryUnownedTables } from "./table_ownership";
 import { isRollupOrigin } from "../domain/table_plans";
 import { readRunHistory } from "./run_history";
 import { withSessionScope } from "../../sessions/scope";
+import { buildSessionWaitUntil } from "./build_session_wait";
 import { locks } from "../../locks";
 
 /** What a run is asked to do: createMaterialization's options, resolved. */
@@ -888,7 +889,9 @@ export class MaterializationService {
          // connection of that name in that environment.
          // Its path names the run, so a Postgres session's
          // `application_name` (`malloy-publisher/build/build/<run>`) finds
-         // a statement a dead process left running.
+         // a statement a dead process left running. A statement waits
+         // for a build session as long as a build statement may run, and a
+         // stop or the run deadline ends a wait under way (`waitSignal`).
          buildOneSource: (options) =>
             withSessionScope(
                {
@@ -900,6 +903,8 @@ export class MaterializationService {
                   reservations: new Map(),
                   environment: options.environment.getEnvironmentName(),
                   signal: undefined,
+                  waitSignal: options.signal,
+                  waitUntil: buildSessionWaitUntil,
                },
                () => buildSource(options),
             ),
@@ -2492,7 +2497,8 @@ export class MaterializationService {
       // build in a scope of its own (AsyncLocalStorage, so it is the async
       // build that carries it), its reservations its own, as builds are
       // serial. Its DuckDB attach reserves from the `build` pool of the
-      // origin connection of that name in the run's environment.
+      // origin connection of that name in the run's environment, and a
+      // read waits for a build session as a materialize build's does.
       return {
          ...builder,
          build: (node: ExtractNode) =>
@@ -2503,6 +2509,8 @@ export class MaterializationService {
                   reservations: new Map(),
                   environment: run.environmentName,
                   signal: undefined,
+                  waitSignal: run.signal,
+                  waitUntil: buildSessionWaitUntil,
                },
                () => builder.build(node),
             ),
