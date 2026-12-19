@@ -15561,14 +15561,44 @@ components:
                 "Interrupted: the server shut down"), a later boot found it
                 unsettled ("Interrupted: the server restarted during this
                 run"), or its lease lapsed. A host retries it, or lets its
-                next scheduled run rebuild it. `RUN_TIMED_OUT`: the run passed
+                next scheduled run rebuild it. From 0.28.0 a standalone run so
+                interrupted is resumed once when its package next loads
+                (`resumedBy`). `RUN_INTERRUPTED_REPEATEDLY` (from 0.28.0): a
+                resume (`resumeOf`) interrupted in turn; a run is resumed at
+                most once, so it is not resumed, and `errorRetryable` is
+                `false`: nothing retries it on its own. A build requested
+                again by hand can succeed. `RUN_TIMED_OUT`: the run passed
                 `materialization.runTimeoutSeconds` and was ended (`error`
                 "Timed out: the run passed materialization.runTimeoutSeconds",
                 `timedOut` `true`); building it again would likely run as
                 long, so `errorRetryable` is `false`, and a scheduled run's
-                retry is its schedule's next occurrence. Either is FAILED,
+                retry is its schedule's next occurrence. Each is FAILED,
                 never CANCELLED, which says someone asked for the run to
                 stop. See the run codes in docs/api-overview.md.
+            resumeOf:
+              x-audience: [host, public]
+              type: string
+              description: >-
+                On a run that resumes a standalone run a crash or a shutdown
+                interrupted: that run's id. It keeps each table that run had
+                swapped into place (`reused: "resumed"` on its entry) and
+                builds the rest. From 0.28.0.
+            resumedBy:
+              x-audience: [host, public]
+              type: string
+              description: >-
+                On an interrupted standalone run: the id of the run that
+                resumed it. From 0.28.0.
+            resumeSkipped:
+              x-audience: [host, public]
+              type: string
+              description: >-
+                On an interrupted run: why it was not resumed. An open set:
+                `host_instructed` (its host re-sends it), `repeated` (it was
+                itself a resume), `superseded` (a later run of its package
+                and version was created), `nothing_recorded` (it recorded no
+                table it builds), `refused` (the resume could not be
+                created). From 0.28.0.
             keptTables:
               type: array
               description: >-
@@ -18223,9 +18253,12 @@ components:
             `queryCostBytes` null, and `builtAt` the time the stamp was
             written, never later than the build's). A standalone run's build
             never proves a re-send. An incremental table that only its stamp
-            proves is rebuilt in full instead, and carries no `reused`. An
-            open set: a client treats a value it does not know as reused.
-            From 0.28.0.
+            proves is rebuilt in full instead, and carries no `reused`.
+            `resumed`: a run that resumes an interrupted one
+            (`metadata.resumeOf`) kept the table that run had already
+            swapped into place, while its build stamp still names that
+            build; the entry is that run's. An open set: a client treats a
+            value it does not know as reused. From 0.28.0.
         refresh:
           type: string
           enum: [delta, full, none]
