@@ -85,10 +85,10 @@ describe("normalizePackageTree", () => {
       );
       try {
          expect(await normalizePackageTree(dir)).toEqual([
-            { path: "data/gone.csv", reason: "link-dangling" },
-            { path: "data/out.csv", reason: "link-out-of-package" },
+            { path: "data/gone.csv", reason: "link-unresolved" },
+            { path: "data/out.csv", reason: "link-unresolved" },
             { path: "data/s.sock", reason: "special-file" },
-            { path: "data/up", reason: "link-loop" },
+            { path: "data/up", reason: "link-unresolved" },
          ]);
       } finally {
          await new Promise<void>((resolve) => server.close(() => resolve()));
@@ -97,6 +97,48 @@ describe("normalizePackageTree", () => {
          expect(fs.existsSync(path.join(dir, "data", gone))).toBe(false);
       }
       expect(kind(path.join(dir, "data", "o.csv"))).toBe("file");
+   });
+
+   it("reports a link out alike whether its target exists, is missing or cannot be read", async () => {
+      const dir = root();
+      const outside = root();
+      plain(dir);
+      fs.writeFileSync(path.join(outside, "x.csv"), "x\n");
+      // Each name as long as `out.csv`, so the entries differ only in path.
+      fs.symlinkSync(
+         path.join(outside, "x.csv"),
+         path.join(dir, "data", "out.csv"),
+      );
+      fs.symlinkSync(
+         path.join(outside, "y.csv"),
+         path.join(dir, "data", "abs.csv"),
+      );
+      const locked = path.join(outside, "locked");
+      const posix = process.platform !== "win32";
+      if (posix) {
+         fs.mkdirSync(locked);
+         fs.writeFileSync(path.join(locked, "x.csv"), "x\n");
+         fs.symlinkSync(
+            path.join(locked, "x.csv"),
+            path.join(dir, "data", "lck.csv"),
+         );
+         fs.chmodSync(locked, 0);
+      }
+      try {
+         const dropped = await normalizePackageTree(dir);
+         expect(dropped).toEqual([
+            { path: "data/abs.csv", reason: "link-unresolved" },
+            ...(posix
+               ? [{ path: "data/lck.csv", reason: "link-unresolved" as const }]
+               : []),
+            { path: "data/out.csv", reason: "link-unresolved" },
+         ]);
+      } finally {
+         if (posix) fs.chmodSync(locked, 0o755);
+      }
+      for (const gone of ["out.csv", "abs.csv", "lck.csv"]) {
+         expect(fs.existsSync(path.join(dir, "data", gone))).toBe(false);
+      }
    });
 
    it("judges the links inside a copied directory too", async () => {
@@ -147,10 +189,10 @@ describe("normalizePackageTree", () => {
       fs.symlinkSync("a", path.join(dir, "0"));
       const dropped = await normalizePackageTree(dir);
       expect(dropped).toEqual([
-         { path: "0/gone.csv", reason: "link-dangling" },
-         { path: "0/out.csv", reason: "link-out-of-package" },
-         { path: "a/gone.csv", reason: "link-dangling" },
-         { path: "a/out.csv", reason: "link-out-of-package" },
+         { path: "0/gone.csv", reason: "link-unresolved" },
+         { path: "0/out.csv", reason: "link-unresolved" },
+         { path: "a/gone.csv", reason: "link-unresolved" },
+         { path: "a/out.csv", reason: "link-unresolved" },
       ]);
       expect(fs.readdirSync(path.join(dir, "0"))).toEqual([]);
    });
@@ -163,7 +205,7 @@ describe("normalizePackageTree", () => {
       fs.symlinkSync("../d2", path.join(dir, "d1", "to2"));
       fs.symlinkSync("../d1", path.join(dir, "d2", "to1"));
       const dropped = await normalizePackageTree(dir);
-      expect(dropped.every((d) => d.reason === "link-loop")).toBe(true);
+      expect(dropped.every((d) => d.reason === "link-unresolved")).toBe(true);
       expect(dropped.length).toBeGreaterThan(0);
       expect(kind(path.join(dir, "d1", "to2"))).toBe("dir");
       expect(
@@ -275,7 +317,7 @@ describe("normalizePackageTree", () => {
          );
          fs.symlinkSync(outside, path.join(dir, "away"), "junction");
          expect(await normalizePackageTree(dir)).toEqual([
-            { path: "away", reason: "link-out-of-package" },
+            { path: "away", reason: "link-unresolved" },
          ]);
          expect(kind(path.join(dir, "deeper"))).toBe("dir");
          expect(

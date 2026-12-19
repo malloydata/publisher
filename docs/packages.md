@@ -321,7 +321,9 @@ places it:
   at, so the version serves the file itself;
 - a link that leads out of the package, a link to nothing, a link that leads back into itself,
   and any special file (a socket, a FIFO) are removed. Each one is reported as a
-  `package-link-dropped` package warning naming its path, never where it pointed.
+  `package-link-dropped` package warning naming its path, never where it pointed. Every link
+  removed is reported the same way, whatever it led to, so a publish never says whether a path
+  outside the package exists.
 
 To serve such a file, put the file itself in the package. A link is judged where the package
 was fetched to, so an absolute link to a path in the package's source directory leads out of the

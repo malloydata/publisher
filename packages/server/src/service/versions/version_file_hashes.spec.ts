@@ -99,28 +99,67 @@ describe("a kept manifest", () => {
    });
 });
 
+/** The one wording of every removed link, whatever it led to. */
+const LINK_MESSAGE = (file: string) =>
+   `${file} was removed when this version was published: it is a link that leads to no file or directory in the package. A published version holds only regular files and directories, and a link inside the package is published as a copy of its target. Fix: put the file itself in the package.`;
+
 describe("a manifest across normalizing", () => {
    const plainNow: VersionFiles = {
       files: new Map([
          ["in.csv", { size: 1, sha256: "aa" }],
          ["o.csv", { size: 1, sha256: "aa" }],
       ]),
-      refused: new Map([["out.csv", "dropped: link-out-of-package"]]),
+      refused: new Map([["out.csv", "dropped: link-unresolved"]]),
    };
 
    it("records each dropped entry by path, a dot path left out", () => {
       const files = withDropped({ files: new Map(), refused: new Map() }, [
-         { path: "out.csv", reason: "link-out-of-package" },
-         { path: ".hidden/x", reason: "link-dangling" },
+         { path: "out.csv", reason: "link-unresolved" },
+         { path: ".hidden/x", reason: "link-unresolved" },
       ]);
       expect([...files.refused]).toEqual([
-         ["out.csv", "dropped: link-out-of-package"],
+         ["out.csv", "dropped: link-unresolved"],
       ]);
       expect(droppedEntryWarnings(files)).toEqual([
-         expect.objectContaining({
+         {
             code: "package-link-dropped",
             subject: "out.csv",
-         }),
+            message: LINK_MESSAGE("out.csv"),
+            severity: "warn",
+         },
+      ]);
+   });
+
+   it("words a special file apart from a link", () => {
+      const files = withDropped({ files: new Map(), refused: new Map() }, [
+         { path: "s.sock", reason: "special-file" },
+      ]);
+      expect(droppedEntryWarnings(files)).toEqual([
+         {
+            code: "package-link-dropped",
+            subject: "s.sock",
+            message:
+               "s.sock was removed when this version was published: it is not a regular file. A published version holds only regular files and directories, and a link inside the package is published as a copy of its target. Fix: put the file itself in the package.",
+            severity: "warn",
+         },
+      ]);
+   });
+
+   it("words a reason an earlier build stored as every removed link is worded", () => {
+      // Stored before every link had one reason: read alike, so a manifest
+      // never says whether a path outside the package exists.
+      const files: VersionFiles = {
+         files: new Map(),
+         refused: new Map([
+            ["dang.csv", "dropped: link-dangling"],
+            ["loop", "dropped: link-loop"],
+            ["out.csv", "dropped: link-out-of-package"],
+         ]),
+      };
+      expect(droppedEntryWarnings(files).map((w) => w.message)).toEqual([
+         LINK_MESSAGE("dang.csv"),
+         LINK_MESSAGE("loop"),
+         LINK_MESSAGE("out.csv"),
       ]);
    });
 
@@ -146,7 +185,7 @@ describe("a manifest across normalizing", () => {
             ["d/x.csv", { size: 1, sha256: "aa" }],
             ["d/sub/y.csv", { size: 1, sha256: "bb" }],
          ]),
-         refused: new Map([["d/out.csv", "dropped: link-out-of-package"]]),
+         refused: new Map([["d/out.csv", "dropped: link-unresolved"]]),
       };
       expect(versionFilesDiffer(unfollowed, copied)).toEqual([]);
    });
@@ -156,7 +195,7 @@ describe("a manifest across normalizing", () => {
       // placed tree is the same, without it, either way.
       const dangling: VersionFiles = {
          ...plainNow,
-         refused: new Map([["out.csv", "dropped: link-dangling"]]),
+         refused: new Map([["out.csv", "dropped: link-unresolved"]]),
       };
       expect(versionFilesDiffer(plainNow, dangling)).toEqual([]);
       const kept: VersionFiles = {

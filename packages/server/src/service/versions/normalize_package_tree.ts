@@ -14,7 +14,8 @@
  *   is inside is a loop.
  * - A link out of the package, a dangling one, a loop, and any special file
  *   (a FIFO, a socket, a device) are removed, each reported by path, never
- *   its target.
+ *   its target. The three kinds of link share one reason, so the report
+ *   never says whether a path outside the package exists.
  * - The copies are bounded (entries, bytes, the longest path): links that
  *   multiply refuse the publish (413) rather than fill the disk.
  *
@@ -28,9 +29,13 @@ import { ArchiveTooLargeError, PackageVersionError } from "../../errors";
 
 /** Why an entry was removed from a staged tree. */
 export type DroppedReason =
-   | "link-out-of-package"
-   | "link-dangling"
-   | "link-loop"
+   /**
+    * A link that leads to no file or directory inside the package: out of
+    * it, to nothing, or back into itself. One reason for all three, so what
+    * a publish reports never depends on whether a path outside the package
+    * exists.
+    */
+   | "link-unresolved"
    | "special-file";
 
 export interface DroppedEntry {
@@ -234,11 +239,10 @@ export async function normalizePackageTree(
       let real: string;
       try {
          real = await fs.promises.realpath(source);
-      } catch (error) {
-         const code = (error as NodeJS.ErrnoException).code;
-         return { drop: code === "ELOOP" ? "link-loop" : "link-dangling" };
+      } catch {
+         return { drop: "link-unresolved" };
       }
-      if (!within(realRoot, real)) return { drop: "link-out-of-package" };
+      if (!within(realRoot, real)) return { drop: "link-unresolved" };
       try {
          const stats = await fs.promises.stat(real);
          if (stats.isFile()) {
@@ -252,7 +256,7 @@ export async function normalizePackageTree(
          if (stats.isDirectory()) return { dir: real };
          return { drop: "special-file" };
       } catch {
-         return { drop: "link-dangling" };
+         return { drop: "link-unresolved" };
       }
    };
 
@@ -308,11 +312,11 @@ export async function normalizePackageTree(
                .catch(treeChanged);
             // Checked again here, as each file is: the tree may have moved.
             if (!within(realRoot, real)) {
-               dropped.set(at, "link-out-of-package");
+               dropped.set(at, "link-unresolved");
                continue;
             }
             if (holding.has(real)) {
-               dropped.set(at, "link-loop");
+               dropped.set(at, "link-unresolved");
                continue;
             }
             await copyPlain(real, target, at, new Set([...holding, real]));
@@ -357,7 +361,7 @@ export async function normalizePackageTree(
                path.basename(link),
             );
             if (within(to.dir, linkReal)) {
-               dropped.set(link, "link-loop");
+               dropped.set(link, "link-unresolved");
                continue;
             }
             await copyPlain(to.dir, spot, link, new Set([to.dir]));
