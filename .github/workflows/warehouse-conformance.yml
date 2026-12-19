@@ -4,17 +4,16 @@
 # Materialization conformance against real warehouses: every conformance shape
 # that is plain Malloy, plus warehouse-typed ones (integers past 2^53, NUMERIC,
 # zoned timestamps, a quoted mixed-case name, arrays and structs), built and
-# served on BigQuery and Snowflake, in the warehouse and in a DuckLake that
-# reads from it, each served answer compared with live.
+# served on BigQuery and Snowflake, in the warehouse, each served answer
+# compared with live.
 # packages/server/tests/component/r4/warehouse_conformance.component.spec.ts
 # is the suite; its header says what it covers and how to read a failure.
 #
 # Credentials:
 #  - BigQuery: BQ_PRESTO_TRINO_KEY, a service-account key this repo already
 #    uses, set up as connection-integration-tests.yml does. It creates a dataset per run in the
-#    key's own project, so it needs bigquery.datasets.create there (and
-#    bigquery.readsessions.create for the storage= tier's Storage Read API
-#    passthrough); the run's first step says which is missing.
+#    key's own project, so it needs bigquery.datasets.create there; the
+#    run's first step says when it is missing.
 #    If it may not, the repository variable WAREHOUSE_CONFORMANCE_BQ_DATASET
 #    can name a dataset it can create tables in, and the run uses run-prefixed
 #    tables there.
@@ -30,12 +29,11 @@
 # file then stays on disk until the cleanup step: the test and the checks
 # read it, and so could any later step's code, which on a pull request is the
 # pull request's own. Containment here is masking and the artifact checks,
-# not isolation from the code under test. The driver is fetched before the
-# key file exists. The account is set on the masking, test, cleanup and check
-# steps. The test's output goes to the job log alone; the artifact is the
-# spec's JSON report and summary, scrubbed, and checked for a PEM header, for
-# any piece of either key, and for the account in any case before it is
-# posted or uploaded.
+# not isolation from the code under test. The account is set on the
+# masking, test, cleanup and check steps. The test's output goes to the job
+# log alone; the artifact is the spec's JSON report and summary, scrubbed,
+# and checked for a PEM header, for any piece of either key, and for the
+# account in any case before it is posted or uploaded.
 #
 # Cost: a few hundred rows in all. Every native BigQuery job carries
 # maximumBytesBilled (1 GiB); the warehouse is shared with Malloy's CI, so the
@@ -61,7 +59,7 @@ on:
         required: false
         default: ""
       variants:
-        description: "Only these variants, comma-separated (storage, database, materialize, materialize_database)"
+        description: "Only these variants, comma-separated (database, materialize_database)"
         required: false
         default: ""
   pull_request:
@@ -117,29 +115,12 @@ jobs:
       matrix:
         dialect: [bigquery, snowflake]
 
-    # The storage= tier's DuckLake keeps its catalog here.
-    services:
-      postgres:
-        image: postgres:16
-        env:
-          POSTGRES_USER: postgres
-          POSTGRES_PASSWORD: postgres
-          POSTGRES_DB: lake_catalog
-        options: >-
-          --health-cmd pg_isready
-          --health-interval 10s
-          --health-timeout 5s
-          --health-retries 5
-        ports:
-          - 5432:5432
-
     env:
       WAREHOUSE_CONFORMANCE_DIALECTS: ${{ matrix.dialect }}
       WAREHOUSE_CONFORMANCE_RUN_ID: ${{ github.run_id }}x${{ github.run_attempt }}
       WAREHOUSE_CONFORMANCE_OUT: ${{ github.workspace }}/warehouse-conformance
       WAREHOUSE_CONFORMANCE_SHAPES: ${{ inputs.shapes }}
       WAREHOUSE_CONFORMANCE_VARIANTS: ${{ inputs.variants }}
-      PUBLISHER_TEST_POSTGRES_URL: postgresql://postgres:postgres@localhost:5432/lake_catalog
       WAREHOUSE_CONFORMANCE_BQ_DATASET: ${{ vars.WAREHOUSE_CONFORMANCE_BQ_DATASET }}
       # Malloy CI's Snowflake setup (malloydata/malloy db-snowflake.yaml); the
       # account and key are set on the steps that use them.
@@ -208,45 +189,6 @@ jobs:
             exit 0
           fi
           echo "ready=true" >> "$GITHUB_OUTPUT"
-
-      # The storage= tier reads Snowflake through DuckDB's snowflake extension,
-      # which needs the ADBC driver beside it; INSTALL does not bring it, and
-      # without it every snowflake_query() fails. Installed as the Dockerfile
-      # installs it (its adbc-driver stage and the copy beside each extension):
-      # the same release, digests and shim. Before the key is written, so no
-      # key file is on disk while it fetches.
-      - name: Install the ADBC Snowflake driver
-        if: steps.snowflake.outputs.ready == 'true'
-        env:
-          ADBC_SNOWFLAKE_VERSION: 1.12.0
-          ADBC_SNOWFLAKE_SHA256_AMD64: 9f3b44bd2c5d1a84acd1dadf7b9995e47bad78ca37f799c9e8460ac196fd319c
-          ADBC_HEADER_SHA256: b6ce3eb8394d4877af1693654d34bc11648a2dfb1f0eacc0c47d062ca69feb71
-        run: |
-          set -euo pipefail
-          (cd packages/server && bun scripts/bake-duckdb-extensions.js)
-          work="$RUNNER_TEMP/adbc"
-          mkdir -p "$work/out" "$work/stub"
-          curl -fsSL --retry 8 --retry-delay 3 --retry-max-time 180 --retry-all-errors \
-            -o "$work/adbc-snowflake.tar.gz" \
-            "https://github.com/adbc-drivers/snowflake/releases/download/go/v${ADBC_SNOWFLAKE_VERSION}/snowflake_linux_amd64_v${ADBC_SNOWFLAKE_VERSION}.tar.gz"
-          echo "${ADBC_SNOWFLAKE_SHA256_AMD64}  $work/adbc-snowflake.tar.gz" | sha256sum -c -
-          tar -xzf "$work/adbc-snowflake.tar.gz" -C "$work" libadbc_driver_snowflake.so
-          mv "$work/libadbc_driver_snowflake.so" "$work/out/libadbc_driver_snowflake.real.so"
-          shim=packages/server/adbc-shim
-          echo "${ADBC_HEADER_SHA256}  $shim/adbc.h" | sha256sum -c -
-          gcc -O2 -Wall -Wextra -shared -fPIC -o "$work/out/libadbc_driver_snowflake.so" "$shim/shim.c" -ldl
-          gcc -O2 -Wall -Wextra -o "$work/selftest" "$shim/selftest.c" -ldl
-          (cd "$work/out" && "$work/selftest" "$work/out/libadbc_driver_snowflake.so")
-          gcc -O2 -Wall -Wextra -I"$shim" -shared -fPIC -o "$work/stub/libadbc_driver_snowflake.real.so" "$shim/stub_driver.c"
-          ADBC_REAL_DRIVER="$work/stub/libadbc_driver_snowflake.real.so" "$work/selftest" "$work/out/libadbc_driver_snowflake.so"
-          # Beside every snowflake extension, and one pair per extension.
-          find "$HOME/.duckdb/extensions" -name snowflake.duckdb_extension -printf '%h\n' \
-            | while read -r d; do cp "$work/out/libadbc_driver_snowflake.so" "$work/out/libadbc_driver_snowflake.real.so" "$d/"; done
-          ext=$(find "$HOME/.duckdb/extensions" -name snowflake.duckdb_extension | wc -l)
-          shims=$(find "$HOME/.duckdb/extensions" -name libadbc_driver_snowflake.so | wc -l)
-          real=$(find "$HOME/.duckdb/extensions" -name libadbc_driver_snowflake.real.so | wc -l)
-          echo "snowflake extensions: $ext, shims: $shims, drivers: $real"
-          test "$ext" -gt 0 && test "$shims" -eq "$ext" && test "$real" -eq "$ext"
 
       # The key is decoded, re-wrapped and converted here, in a step of its
       # own, and every line of every form it takes is masked before any later

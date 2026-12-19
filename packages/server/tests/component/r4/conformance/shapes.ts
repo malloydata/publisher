@@ -655,8 +655,7 @@ source: nested is orders_raw -> {
                   reason:
                      "Snowflake stores the database table's nest as ARRAY/VARIANT, so the served copy declines the source and it answers live",
                },
-               // The local Postgres stand-in, on both tiers.
-               "postgres:materialize": POSTGRES_NEST,
+               // The local Postgres stand-in.
                "postgres:materialize_database": POSTGRES_NEST,
             },
          },

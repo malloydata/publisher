@@ -4,22 +4,19 @@
 /**
  * The conformance fixture against real warehouses: every shape of
  * conformance.component.spec.ts that is plain Malloy, plus warehouse-typed
- * shapes of its own, built and served on BigQuery and Snowflake, each in the
- * warehouse (`database`, `materialize_database`: the database tier) and in
- * a DuckLake destination that reads from the warehouse (`storage`,
- * `materialize`: the `storage=` tier). Every served answer must equal live,
- * rows and result metadata, at the tier the shape names, as on DuckDB.
+ * shapes of its own, built and served on BigQuery and Snowflake, in the
+ * warehouse, under each variant the DuckDB fixture serves (shapes.ts
+ * `VARIANTS`). Every served answer must equal live, rows and result
+ * metadata, at the tier the shape names, as on DuckDB.
  *
  * Local engines cannot find what only a warehouse does: how its driver
- * returns a big integer, a NUMERIC or a zoned timestamp, how it folds a
- * quoted name, and what its passthrough hands DuckDB. So this runs the
+ * returns a big integer, a NUMERIC or a zoned timestamp, and how it folds a
+ * quoted name. So this runs the
  * production path end to end (conformance/warehouse/warehouse_runner.ts):
  * a real Environment and MaterializationService, no stand-ins.
  *
  * Gated on credentials (conformance/warehouse/targets.ts names them): a
  * warehouse with none is skipped, and says why in the skipped test's name.
- * The `storage=` tier also needs `PUBLISHER_TEST_POSTGRES_URL` for its
- * DuckLake catalog; without it those cases are skipped, saying so.
  *
  * Each run creates its own schema or dataset (`pub_whc_<UTC stamp>_<run>`),
  * fills it with the deterministic fixture (conformance/warehouse/
@@ -44,11 +41,7 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { Environment } from "../../../src/service/environment";
-import {
-   expectedSkipFailure,
-   judge,
-   type Verdict,
-} from "./conformance/warehouse/compare";
+import { judge, type Verdict } from "./conformance/warehouse/compare";
 import { createFixtureTables } from "./conformance/warehouse/fixture_data";
 import {
    createScratch,
@@ -63,8 +56,6 @@ import {
 import {
    expectedTier,
    renderWarehouseFiles,
-   staleWarehouseExpects,
-   tierOf,
    warehouseGapFor,
    warehouseShapes,
    warehouseVariants,
@@ -73,10 +64,9 @@ import {
    type CaseRun,
    WarehouseHarness,
 } from "./conformance/warehouse/warehouse_runner";
-import type { Variant } from "./conformance/shapes";
+import { type Variant, VARIANTS } from "./conformance/shapes";
 
 const RUN_GAPS = process.env.CONFORMANCE_GAPS === "run";
-const CATALOG_URL = process.env.PUBLISHER_TEST_POSTGRES_URL;
 const OUT =
    process.env.WAREHOUSE_CONFORMANCE_OUT ??
    path.join(os.tmpdir(), "warehouse-conformance");
@@ -85,10 +75,9 @@ const OUT =
 const SETUP_MS = 10 * 60_000;
 const CASE_MS = 20 * 60_000;
 
-const VARIANT_CODE: Record<Variant, string> = {
-   storage: "s",
+/** A case's tag: the shape's index, then its variant's code. */
+const VARIANT_CODE: Partial<Record<Variant, string>> = {
    database: "v",
-   materialize: "m",
    materialize_database: "mc",
 };
 
@@ -97,11 +86,8 @@ interface ResultRow {
    dialect: Dialect;
    shape: string;
    variant: Variant;
-   tier: "database" | "storage";
    query: string;
    expect: string;
-   /** Why this warehouse expects another tier than the DuckDB fixture does. */
-   expectBecause?: string;
    /** `pass`, `fail`, `gap` (declared, still failing), `gap-closed` (declared, now passing), `skipped`. */
    status: "pass" | "fail" | "gap" | "gap-closed" | "skipped";
    answeredBy?: string;
@@ -112,14 +98,6 @@ interface ResultRow {
 }
 
 const { targets, skipped } = discoverTargets();
-
-// Runs with no credentials too: a warehouse's own expectation that names a
-// shape or query no longer there would otherwise surface only on the nightly.
-describe("warehouse conformance: its own expectations", () => {
-   it("name shapes and queries that exist", () => {
-      expect(staleWarehouseExpects()).toEqual([]);
-   });
-});
 
 for (const s of skipped) {
    console.log(`warehouse conformance: ${s.dialect} skipped, ${s.reason}`);
@@ -179,8 +157,6 @@ for (const target of targets) {
             await createFixtureTables(connection, scratch);
             harness = new WarehouseHarness(
                target,
-               name,
-               CATALOG_URL,
                scratch.ownsContainer ? scratch.container : undefined,
             );
             await harness.open();
@@ -215,15 +191,13 @@ for (const target of targets) {
 
       warehouseShapes().forEach((shape, index) => {
          for (const variant of warehouseVariants(shape)) {
-            const tag = `c${index}${VARIANT_CODE[variant]}`;
-            const tier = tierOf(variant);
-            const noLake = tier === "storage" && !CATALOG_URL;
+            const tag = `c${index}${VARIANT_CODE[variant] ?? variant}`;
             describe(`${shape.name} [${variant}]`, () => {
                let run: CaseRun | undefined;
                const verdicts: (Verdict | undefined)[] = [];
 
                beforeAll(async () => {
-                  if (setupError || noLake || !harness || !scratch) return;
+                  if (setupError || !harness || !scratch) return;
                   run = await harness.run({
                      tag,
                      files: renderWarehouseFiles(shape, variant, scratch, tag),
@@ -236,39 +210,22 @@ for (const target of targets) {
                   });
                   cases.push({ shape: shape.name, variant, tag, run });
                   shape.queries.forEach((q, i) => {
-                     const { want, because, skip } = expectedTier(
-                        shape,
-                        q,
-                        variant,
-                        dialect,
-                     );
+                     const want = expectedTier(q, variant);
                      const verdict: Verdict = run!.loadError
                         ? {
                              failure: `load: ${run!.loadError}`,
                              answeredBy: "-",
                              tolerated: [],
                           }
-                        : judge(run!.live[i], run!.served[i], want, variant);
-                     // A warehouse's own expected-live case: live's answer
-                     // alone proves nothing, so the copy must have been built
-                     // and declined for the reason named.
-                     if (skip && !verdict.failure) {
-                        verdict.failure = expectedSkipFailure(
-                           run!.served[i],
-                           skip,
-                           run!.build?.status,
-                        );
-                     }
+                        : judge(run!.live[i], run!.served[i], want);
                      verdicts[i] = verdict;
                      const gap = warehouseGapFor(shape, q, variant, dialect);
                      results.push({
                         dialect,
                         shape: shape.name,
                         variant,
-                        tier,
                         query: q.name,
                         expect: want,
-                        ...(because ? { expectBecause: because } : {}),
                         status: gap
                            ? verdict.failure
                               ? "gap"
@@ -287,23 +244,8 @@ for (const target of targets) {
                }, CASE_MS);
 
                shape.queries.forEach((q, i) => {
-                  const { want } = expectedTier(shape, q, variant, dialect);
+                  const want = expectedTier(q, variant);
                   const title = `${q.name}: ${want}, equal to live`;
-                  if (noLake) {
-                     results.push({
-                        dialect,
-                        shape: shape.name,
-                        variant,
-                        tier,
-                        query: q.name,
-                        expect: want,
-                        status: "skipped",
-                        detail:
-                           "no PUBLISHER_TEST_POSTGRES_URL for the DuckLake catalog",
-                     });
-                     it.skip(`${title} [skipped: the storage= tier needs PUBLISHER_TEST_POSTGRES_URL for its DuckLake catalog]`, () => {});
-                     return;
-                  }
                   const gap = warehouseGapFor(shape, q, variant, dialect);
                   const test = () => {
                      expect(setupError).toBeUndefined();
@@ -322,8 +264,8 @@ for (const target of targets) {
          }
       });
 
-      // Every case above can skip (a filter that matches nothing, a tier with
-      // no lake), and every skip reads green: a run that answered no query
+      // Every case above can skip (a filter that matches nothing), and
+      // every skip reads green: a run that answered no query
       // proves nothing, so it fails.
       it("answered at least one query", () => {
          expect(setupError).toBeUndefined();
@@ -387,7 +329,7 @@ function tableCell(text: string): string {
    return text.replace(/\\/g, "\\\\").replace(/\|/g, "\\|");
 }
 
-/** One cell of the summary: how a shape fared on one tier. */
+/** One cell of the summary: how a shape fared under one variant. */
 function cell(rows: ResultRow[]): string {
    if (rows.length === 0) return "-";
    const count = (s: ResultRow["status"]) =>
@@ -450,12 +392,12 @@ function writeReport(
       ...notes.map((n) => `- ${n}`),
       ...(dropError ? [`- **scratch drop failed**: ${String(dropError)}`] : []),
       "",
-      "| shape | database tier | storage= tier |",
-      "| --- | --- | --- |",
+      `| shape | ${VARIANTS.join(" | ")} |`,
+      `| --- |${VARIANTS.map(() => " --- |").join("")}`,
       ...shapes.map((s) => {
-         const of = (tier: string) =>
-            results.filter((r) => r.shape === s && r.tier === tier);
-         return `| ${tableCell(s)} | ${cell(of("database"))} | ${cell(of("storage"))} |`;
+         const of = (variant: Variant) =>
+            results.filter((r) => r.shape === s && r.variant === variant);
+         return `| ${tableCell(s)} | ${VARIANTS.map((v) => cell(of(v))).join(" | ")} |`;
       }),
       "",
    ];

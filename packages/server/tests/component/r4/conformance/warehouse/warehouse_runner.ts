@@ -3,12 +3,10 @@
 
 /**
  * Runs one warehouse conformance case through the production path, end to
- * end: a real Environment whose `wh` connection is the warehouse and whose
- * `lake` destination is a DuckLake on a Postgres catalog, the package loaded
- * by the load pool, every query answered live, a real MaterializationService
- * run (database tables built in the warehouse with the native driver,
- * `storage=` tables read through DuckDB's warehouse passthrough into the
- * lake), the run's own bind, and every query answered again.
+ * end: a real Environment whose `wh` connection is the warehouse, the package
+ * loaded by the load pool, every query answered live, a real
+ * MaterializationService run (database tables built in the warehouse with
+ * the native driver), the run's own bind, and every query answered again.
  *
  * Unlike the DuckDB fixture's runner (src/test_helpers/conformance/
  * package_runner.ts), which builds every table by hand on DuckDB, nothing
@@ -16,7 +14,6 @@
  * served copy reads is what a deployment would see.
  */
 
-import { PostgresConnection } from "@malloydata/db-postgres";
 import type { GivenValue } from "@malloydata/malloy";
 import * as fs from "fs";
 import * as os from "os";
@@ -35,17 +32,14 @@ import { DuckDBConnection as StorageDuckDB } from "../../../../../src/storage/du
 import { createDuckDBRepository } from "../../../../../src/storage/duckdb/DuckDBRepository";
 import { initializeSchema } from "../../../../../src/storage/duckdb/schema";
 import {
+   answerOf,
    freshLoadPool,
    type Outcome,
-   type Row,
    withSwitch,
 } from "../../../../../src/test_helpers/conformance/package_runner";
 import { serviceOverEnvironment } from "../../../../../src/test_helpers/materialization_service_harness";
 import { writePackageFiles } from "../../../../../src/test_helpers/temp_package";
 import type { WarehouseTarget } from "./targets";
-
-/** The storage destination every `storage=` source in a shape names. */
-export const LAKE = "lake";
 
 /** Settled run statuses. */
 const TERMINAL = ["MANIFEST_FILE_READY", "FAILED", "CANCELLED"];
@@ -55,7 +49,7 @@ const RUN_DEADLINE_MS = 15 * 60_000;
 
 /** One case: a rendered package and the queries to answer, live then served. */
 export interface WarehouseCase {
-   /** Short and unique: names the environment and the lake's catalog schema. */
+   /** Short and unique: names the environment. */
    tag: string;
    files: Record<string, string>;
    queries: {
@@ -71,7 +65,7 @@ export interface WarehouseCase {
 export interface CaseBuild {
    status: string;
    error?: string;
-   /** Each manifest entry's source and table, `storage=` ones with their destination. */
+   /** Each manifest entry's source and table. */
    tables: string[];
    /** The run's metadata, trimmed: refusals and the bind's outcome. */
    metadata?: unknown;
@@ -87,43 +81,18 @@ export interface CaseRun {
    verdicts: string[];
 }
 
-/** libpq key=value form of a postgres:// URL, as DuckLake's catalog config takes it. */
-function postgresParts(url: string) {
-   const u = new URL(url);
-   return {
-      host: u.hostname,
-      port: Number(u.port || 5432),
-      databaseName: u.pathname.replace(/^\//, ""),
-      userName: decodeURIComponent(u.username),
-      password: decodeURIComponent(u.password),
-   };
-}
-
-/**
- * The harness for one warehouse: the run repository every case's service
- * records in, and the Postgres the lakes' catalogs live in.
- */
+/** The harness for one warehouse: the run repository every case's service records in. */
 export class WarehouseHarness {
    private db?: StorageDuckDB;
    private repo?: ResourceRepository;
    private env?: Environment;
    private service?: MaterializationService;
-   private catalog?: PostgresConnection;
 
    constructor(
       private readonly target: WarehouseTarget,
-      /** This run's name, which every lake catalog schema starts with. */
-      private readonly runName: string,
-      /** A postgres:// URL for the DuckLake catalogs; without one there is no `storage=` tier. */
-      private readonly catalogUrl: string | undefined,
       /** The run's own schema, every case connection's default (Snowflake). */
       private readonly scratchSchema?: string,
    ) {}
-
-   /** Whether `storage=` cases can run: a DuckLake needs its Postgres catalog. */
-   get hasLake(): boolean {
-      return !!this.catalogUrl;
-   }
 
    async open(): Promise<void> {
       this.db = new StorageDuckDB(":memory:");
@@ -137,28 +106,20 @@ export class WarehouseHarness {
             return this.env;
          },
       );
-      if (this.catalogUrl) {
-         this.catalog = new PostgresConnection({
-            name: "lake_catalog",
-            connectionString: this.catalogUrl,
-         });
-      }
    }
 
    async close(): Promise<void> {
-      await this.catalog?.close().catch(() => undefined);
       await this.db?.close().catch(() => undefined);
    }
 
    /** Run one case; never throws. */
    async run(c: WarehouseCase): Promise<CaseRun> {
       const out: CaseRun = { live: [], served: [], warnings: [], verdicts: [] };
-      const restore = withSwitch("cutover", c.env);
+      const restore = withSwitch(c.env);
       const root = fs.realpathSync(
          fs.mkdtempSync(path.join(os.tmpdir(), `whconf-${c.tag}-`)),
       );
       const envName = `whc_${c.tag}`;
-      const catalogSchema = `${this.runName}_${c.tag}`.toLowerCase();
       let pkg: Package | undefined;
       // This case's own: a previous case whose hook timed out may still be
       // settling, and must not clear or reach this one's environment.
@@ -170,31 +131,9 @@ export class WarehouseHarness {
          writePackageFiles(path.join(envPath, "pkg"), c.files, {
             manifest: { name: "pkg", description: "warehouse conformance" },
          });
-         const destinations = [];
-         if (this.catalog) {
-            await this.catalog.runSQL(
-               `CREATE SCHEMA IF NOT EXISTS "${catalogSchema}"`,
-            );
-            const dataPath = path.join(root, "lake");
-            fs.mkdirSync(dataPath, { recursive: true });
-            destinations.push({
-               name: LAKE,
-               type: "ducklake",
-               ducklakeConnection: {
-                  catalog: {
-                     postgresConnection: postgresParts(this.catalogUrl!),
-                     metadataSchema: catalogSchema,
-                  },
-                  storage: { bucketUrl: `${dataPath}/` },
-               },
-            });
-         }
-         env = await Environment.create(
-            envName,
-            envPath,
-            [this.target.connection(this.scratchSchema)],
-            destinations as never,
-         );
+         env = await Environment.create(envName, envPath, [
+            this.target.connection(this.scratchSchema),
+         ]);
          // The run service reads the environment through this.
          this.env = env;
          await this.db!.run(
@@ -229,9 +168,6 @@ export class WarehouseHarness {
          await env?.closeAllConnections().catch(() => undefined);
          if (this.env === env) this.env = undefined;
          restore();
-         await this.catalog
-            ?.runSQL(`DROP SCHEMA IF EXISTS "${catalogSchema}" CASCADE`)
-            .catch(() => undefined);
          fs.rmSync(root, { recursive: true, force: true });
       }
       return out;
@@ -271,12 +207,7 @@ export class WarehouseHarness {
          status: m.status,
          ...(m.error ? { error: m.error } : {}),
          tables: entries.map(
-            (e) =>
-               `${String(e.sourceName)} -> ${String(e.physicalTableName)}${
-                  e.storageDestinationName
-                     ? ` @${String(e.storageDestinationName)}`
-                     : ""
-               }`,
+            (e) => `${String(e.sourceName)} -> ${String(e.physicalTableName)}`,
          ),
          ...(m.metadata ? { metadata: m.metadata } : {}),
       };
@@ -289,33 +220,6 @@ function sleep(ms: number): Promise<void> {
 
 function message(error: unknown): string {
    return error instanceof Error ? error.message : String(error);
-}
-
-/** `value` with every `reference_id = "…"` (minted per compile) blanked. */
-function withoutReferenceIds(value: unknown): unknown {
-   if (value === undefined) return value;
-   return JSON.parse(
-      JSON.stringify(value).replace(/reference_id = \\"[^"\\]*\\"/g, ""),
-   );
-}
-
-/** A leg's skip in a path report's `considered`, as package_runner reads it. */
-function skipOf(
-   kind: "view" | "materialized",
-   considered: readonly unknown[] | undefined,
-) {
-   const skip = (considered ?? []).find(
-      (c) =>
-         (c as { kind?: unknown }).kind === kind &&
-         (c as { outcome?: unknown }).outcome === "skipped",
-   ) as { reason?: unknown; detail?: unknown } | undefined;
-   if (!skip) return {};
-   return {
-      [kind === "view" ? "viewSkip" : "servedSkip"]: {
-         ...(typeof skip.reason === "string" ? { reason: skip.reason } : {}),
-         ...(typeof skip.detail === "string" ? { detail: skip.detail } : {}),
-      },
-   };
 }
 
 /** One query against the package, as the DuckDB fixture's runner answers it. */
@@ -336,28 +240,7 @@ async function runQuery(
          } as never,
          QueryPrivileges.of({ includeHiddenFilesAndSources: true }),
       );
-      return {
-         answer: {
-            rows: result.compactResult as unknown as Row[],
-            fields: (result.result?.schema?.fields ?? []).map((f) => ({
-               name: f.name,
-               kind: (f as { kind?: string }).kind,
-               type: withoutReferenceIds((f as { type?: unknown }).type),
-               annotations: (
-                  (f as { annotations?: { value: string }[] }).annotations ?? []
-               ).map((a) =>
-                  a.value.trim().replace(/reference_id = "[^"]*"/g, ""),
-               ),
-            })),
-            servedFrom: result.servedFrom ?? null,
-            servedBy: result.path?.servedBy?.kind ?? "live",
-            ...(result.path?.servedBy?.via
-               ? { via: result.path.servedBy.via }
-               : {}),
-            ...skipOf("view", result.path?.considered),
-            ...skipOf("materialized", result.path?.considered),
-         },
-      };
+      return { answer: answerOf(result) };
    } catch (error) {
       return { error: message(error) };
    }
