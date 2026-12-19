@@ -64,6 +64,12 @@ export interface StoredText {
    rollup?: { grain: readonly string[]; measures: readonly string[] };
    /** A `#(materialize)` annotation's content keys, canonical (`materializeContent`). */
    materialize?: MaterializeContent;
+   /**
+    * A view the source re-annotates through `include:` but an ancestor
+    * declares, by its name: the text is the re-annotating source's, whose
+    * ancestors hold the view's body.
+    */
+   inheritedView?: string;
 }
 
 /** One upstream input's columns as the fold reads them: `[name, native type]`. */
@@ -157,6 +163,9 @@ export function storedTextAddress(
                     ],
                  ],
               ]
+            : []),
+         ...(input.text.inheritedView !== undefined
+            ? [["inherited view", input.text.inheritedView]]
             : []),
       ],
       ["upstream", input.upstream],

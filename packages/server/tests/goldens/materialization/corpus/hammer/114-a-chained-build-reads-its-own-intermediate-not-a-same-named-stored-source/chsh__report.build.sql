@@ -5,8 +5,8 @@
 -- ==== source mid
 -- sourceID: mid@<hammer>/chsh/other.malloy
 -- connection: orders_pg
--- sourceEntityId: c60a1c296206c555bb268cc320acddc1e51ae519676e66ffc55a76af673caa7a
--- compiler key: c60a1c296206c555bb268cc320acddc1e51ae519676e66ffc55a76af673caa7a (the sourceEntityId)
+-- sourceEntityId: 5daa5590c8e3e2bcc4f8d16617655ecb73efce37276cfd04822d1e300bd971ad
+-- compiler key: c60a1c296206c555bb268cc320acddc1e51ae519676e66ffc55a76af673caa7a
 -- build SQL:
 SELECT 
    base."order_date" as "order_date",
@@ -18,8 +18,8 @@ ORDER BY 1 desc NULLS LAST
 -- ==== source daily
 -- sourceID: daily@<hammer>/chsh/report.malloy
 -- connection: orders_pg
--- sourceEntityId: 14cd99945cf6383c589b20d1da469f2fb6dd934a468e023a6c8e0e821cbfc97e
--- compiler key: 14cd99945cf6383c589b20d1da469f2fb6dd934a468e023a6c8e0e821cbfc97e (the sourceEntityId)
+-- sourceEntityId: 3d0ffae57ee6463adb68f0a1baa249d747d1d02cacc4cbc5d97539e1cfb826d4
+-- compiler key: 14cd99945cf6383c589b20d1da469f2fb6dd934a468e023a6c8e0e821cbfc97e
 -- build SQL:
 SELECT 
    base."order_date" as "order_date",
@@ -32,8 +32,8 @@ ORDER BY 1 desc NULLS LAST
 -- sourceID: rollup@<hammer>/chsh/report.malloy
 -- connection: orders_pg
 -- reads: daily@<hammer>/chsh/report.malloy
--- sourceEntityId: baeb6cb10acd9d2b5f362b3a0c0bd0288018046d5aa7b6becf25ba279a848f1c
--- compiler key: baeb6cb10acd9d2b5f362b3a0c0bd0288018046d5aa7b6becf25ba279a848f1c (the sourceEntityId)
+-- sourceEntityId: c0be4ff8721f7a9b909c6746690272787bf0a3709c10142fb6aa3cb2b6d14652
+-- compiler key: baeb6cb10acd9d2b5f362b3a0c0bd0288018046d5aa7b6becf25ba279a848f1c
 -- build SQL:
 WITH __stage0 AS (
   SELECT 

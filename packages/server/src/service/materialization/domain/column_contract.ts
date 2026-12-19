@@ -37,7 +37,6 @@ import { capabilitiesOf, STORAGE_DIALECT } from "./dialect";
 import { integerReadAsFloat, losslessWidening } from "./lossless_widening";
 import { releaseSpelling } from "./native_synonyms";
 import { spelledNative } from "./native_type";
-import { canonicalJson, sha256Hex, short } from "../../address/digest";
 
 /** The contract shape this release writes and reads. */
 const CONTRACT_VERSION = 1;
@@ -424,23 +423,6 @@ export function spelledType(
    dialect: string | undefined,
 ): string {
    return spelledNative(committedNativeType(nativeType, dialect));
-}
-
-/**
- * A digest of what a reader of the table depends on: each column's name,
- * native type (spelled) and collation, in table order. Two contracts with
- * the same columns digest alike whatever else they carry, so a downstream's
- * `builtFrom[].contractDigest` moves only when its upstream's table did.
- */
-export function contractDigest(contract: ColumnContract): string {
-   const canonical = contract.columns.map((c) => [
-      c.name,
-      spelledType(c.nativeType, contract.dialect),
-      c.collation,
-   ]);
-   // spelledType, kept: manifest entries store it. It moves onto
-   // addressSpelling/1 at the 0.28.0 flip.
-   return short(sha256Hex(canonicalJson(canonical)), 32);
 }
 
 /** Whether the key check named `key` ({@link contractKeyName}) is recorded as passed. */

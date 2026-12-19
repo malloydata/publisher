@@ -5,8 +5,8 @@
 -- ==== source daily
 -- sourceID: daily@<hammer>/nd/nd.malloy
 -- connection: orders_pg
--- sourceEntityId: 2b4a5fd3342d0b1021f845a61be2f630e13af7d2f8e203eaa1bad0ce7a2667c3
--- compiler key: 2b4a5fd3342d0b1021f845a61be2f630e13af7d2f8e203eaa1bad0ce7a2667c3 (the sourceEntityId)
+-- sourceEntityId: 65ff5864e69456de3490a9472e43abdc47d0ea74eac4ff057fe0300240ff2d8f
+-- compiler key: 2b4a5fd3342d0b1021f845a61be2f630e13af7d2f8e203eaa1bad0ce7a2667c3
 -- build SQL:
 WITH __stage0 AS (
   SELECT

@@ -5,8 +5,8 @@
 -- ==== source orders
 -- sourceID: orders@<hammer>/pa/pa.malloy
 -- connection: orders_pg
--- sourceEntityId: 92d61a9306e44a690f5cf72f43d6fc00acf3c3f2d0c9298a70d7cdd211b05067
--- compiler key: 92d61a9306e44a690f5cf72f43d6fc00acf3c3f2d0c9298a70d7cdd211b05067 (the sourceEntityId)
+-- sourceEntityId: 5e0d72cec9cc28e22d6819648c52a83befd0f3a4e56ca696cde992594998ea3d
+-- compiler key: 92d61a9306e44a690f5cf72f43d6fc00acf3c3f2d0c9298a70d7cdd211b05067
 -- build SQL:
 SELECT 
    base."order_id" as "order_id",
@@ -19,8 +19,8 @@ FROM public.pa_orders as base
 -- sourceID: orders__rollup__category__389984bb@<hammer>/pa/pa.malloy.preaggregate.malloy
 -- connection: orders_pg
 -- reads: orders@<hammer>/pa/pa.malloy
--- sourceEntityId: 04803cb53503036fdb1f5e6b1b64ca6941a7f419563f2b6f31e222f7825a5bdc
--- compiler key: 04803cb53503036fdb1f5e6b1b64ca6941a7f419563f2b6f31e222f7825a5bdc (the sourceEntityId)
+-- sourceEntityId: d058c670b74c293adcb179d7d839d25e958366cc7f90d831f366605df1802389
+-- compiler key: 04803cb53503036fdb1f5e6b1b64ca6941a7f419563f2b6f31e222f7825a5bdc
 -- build SQL:
 WITH __stage0 AS (
   SELECT 
@@ -41,8 +41,8 @@ ORDER BY 2 desc NULLS LAST
 -- sourceID: orders__rollup__region__85a0fa84@<hammer>/pa/pa.malloy.preaggregate.malloy
 -- connection: orders_pg
 -- reads: orders@<hammer>/pa/pa.malloy
--- sourceEntityId: 4f696de650cac5319e7ccbb2bf531fd7ba3c436d45ac7cea6a9ff42c8dce83f3
--- compiler key: 4f696de650cac5319e7ccbb2bf531fd7ba3c436d45ac7cea6a9ff42c8dce83f3 (the sourceEntityId)
+-- sourceEntityId: 2efae985af4cc2188f1e01479e8399bb6c15effa7e8a0129d2cb1cfca587bc69
+-- compiler key: 4f696de650cac5319e7ccbb2bf531fd7ba3c436d45ac7cea6a9ff42c8dce83f3
 -- build SQL:
 WITH __stage0 AS (
   SELECT 

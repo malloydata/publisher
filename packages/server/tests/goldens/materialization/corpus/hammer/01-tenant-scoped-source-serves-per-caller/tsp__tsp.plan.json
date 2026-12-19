@@ -172,6 +172,7 @@
     "refusedSources": {},
     "sources": {
       "orders@<hammer>/tsp/tsp.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {
           "name": "tsp_orders_t"
         },
@@ -198,7 +199,7 @@
         "preaggregate": null,
         "queryMetadata": null,
         "refresh": null,
-        "sourceEntityId": "b70997a611486d9e251b1e3bf78bf04e973b4429213e5933e3a99c2cd7c2ab56",
+        "sourceEntityId": "5d3194d3b8ec27222f8735302cf2fb013f4d5afe6682bf1c9d7185b3d81287a8",
         "sourceID": "orders@<hammer>/tsp/tsp.malloy",
         "sql": "sha256:f3b1330a0aa4163e",
         "strippedTerms": [

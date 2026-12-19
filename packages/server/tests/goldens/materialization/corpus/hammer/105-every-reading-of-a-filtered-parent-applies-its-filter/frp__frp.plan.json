@@ -374,6 +374,7 @@
     "refusedSources": {},
     "sources": {
       "deals@<hammer>/frp/frp.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {
           "name": "frp_deals_t"
         },
@@ -410,11 +411,12 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "9dce68668f4c9afdd11326365c251098976f35118dcac86137845d120b1606eb",
+        "sourceEntityId": "a5386c0c3fc5717c287236d4658adf2052d61a70a19577058b1fd05f7e458299",
         "sourceID": "deals@<hammer>/frp/frp.malloy",
         "sql": "sha256:74410f416dfdb875"
       },
       "x@<hammer>/frp/frp.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {
           "name": "frp_x"
         },
@@ -439,11 +441,12 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "83831f3a9aa8a6acd61b001f72557a76b91abf07a388b09cfb13f139d4188f7d",
+        "sourceEntityId": "2945218be21e27914a5017ca4ac742b58a7fa9493f2e65bb7e462f31ddbdbba8",
         "sourceID": "x@<hammer>/frp/frp.malloy",
         "sql": "sha256:787c119fc325a94c"
       },
       "y@<hammer>/frp/frp.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {
           "name": "frp_y"
         },
@@ -468,11 +471,12 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "d256b2d677d1669f14fabbc68e182911b847491cc66693b57dc1ea147546bd71",
+        "sourceEntityId": "016b76d79e64e569eb655bfeb164de13b44dce47998a6c683fc14da5139bbb6d",
         "sourceID": "y@<hammer>/frp/frp.malloy",
         "sql": "sha256:867732553290df63"
       },
       "z@<hammer>/frp/frp.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {
           "name": "frp_z"
         },
@@ -501,7 +505,7 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "7fb062ba34fdf1e0f477bf692648688cde2a49d50e1465ea3cb238400364d387",
+        "sourceEntityId": "ca401cc686a854f991a9a42098bd54d29576bc0e80f7f3e404696c6605fefe66",
         "sourceID": "z@<hammer>/frp/frp.malloy",
         "sql": "sha256:3ec65c68bd07eb44"
       }

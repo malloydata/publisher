@@ -228,12 +228,13 @@ describe("a connection edit's plan refresh", () => {
       await v1.whenBuildPlanCurrent();
       expect(calls).toBe(2);
       expect(servingPlan(v1)).not.toBe(before);
-      expect(addresses(v1)).not.toEqual(beforeAddresses);
+      // A fingerprint feeds no stored address: the new plan's are the same.
+      expect(addresses(v1)).toEqual(beforeAddresses);
    }, 30_000);
 
    it("is queued again, for every connection its plan builds on, when more edits landed meanwhile than are kept", async () => {
       const { env, v1 } = await publishedVersion();
-      const beforeAddresses = addresses(v1);
+      const before = servingPlan(v1);
       const original = Package.prototype.refreshBuildPlan;
       let calls = 0;
       spyOn(Package.prototype, "refreshBuildPlan").mockImplementation(
@@ -263,7 +264,7 @@ describe("a connection edit's plan refresh", () => {
       await editConnection(env, "data-2");
       await v1.whenBuildPlanCurrent();
       expect(calls).toBe(2);
-      expect(addresses(v1)).not.toEqual(beforeAddresses);
+      expect(servingPlan(v1)).not.toBe(before);
    }, 30_000);
 });
 

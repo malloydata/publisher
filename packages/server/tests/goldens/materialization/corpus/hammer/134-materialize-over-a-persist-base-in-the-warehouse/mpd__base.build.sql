@@ -5,8 +5,8 @@
 -- ==== source all_orders
 -- sourceID: all_orders@<hammer>/mpd/base.malloy
 -- connection: orders_pg
--- sourceEntityId: 390ee9396b08621def081a1385855d3f46b88513a7af58cc0430b188c954aba8
--- compiler key: 390ee9396b08621def081a1385855d3f46b88513a7af58cc0430b188c954aba8 (the sourceEntityId)
+-- sourceEntityId: fd287dc2d7f9ce0491694a6c177cc6cfccffa5b42edaff918b50bb31f3105a27
+-- compiler key: 390ee9396b08621def081a1385855d3f46b88513a7af58cc0430b188c954aba8
 -- build SQL:
 SELECT 
    base."amount" as "amount",
@@ -19,8 +19,8 @@ FROM public.mpd_orders as base
 -- sourceID: east@<hammer>/mpd/base.malloy
 -- connection: orders_pg
 -- reads: all_orders@<hammer>/mpd/base.malloy
--- sourceEntityId: 7028fe978bf2068792831dd783a1695450d768bcdae303147a400ab5ddcf7792
--- compiler key: 7028fe978bf2068792831dd783a1695450d768bcdae303147a400ab5ddcf7792 (the sourceEntityId)
+-- sourceEntityId: 58878fa727ad7d3153cd6dfacc581556a1ec0a24e4024e01c220b114f538811b
+-- compiler key: 7028fe978bf2068792831dd783a1695450d768bcdae303147a400ab5ddcf7792
 -- build SQL:
 WITH __stage0 AS (
   SELECT 
@@ -50,8 +50,8 @@ WHERE base."region"='east'
 -- sourceID: west@<hammer>/mpd/top.malloy
 -- connection: orders_pg
 -- reads: all_orders@<hammer>/mpd/base.malloy
--- sourceEntityId: 5ff875198b388835613f3d47208c6941c6c2eec3833cc1a8b7bbfce0ddf54017
--- compiler key: 5ff875198b388835613f3d47208c6941c6c2eec3833cc1a8b7bbfce0ddf54017 (the sourceEntityId)
+-- sourceEntityId: bef9f2f5a9a621cbeada3d5fccb3dcda7efd561e64419684e55aec632030bc36
+-- compiler key: 5ff875198b388835613f3d47208c6941c6c2eec3833cc1a8b7bbfce0ddf54017
 -- build SQL:
 WITH __stage0 AS (
   SELECT 

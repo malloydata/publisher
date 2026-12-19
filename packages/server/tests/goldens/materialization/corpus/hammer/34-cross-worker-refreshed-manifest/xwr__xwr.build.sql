@@ -5,8 +5,8 @@
 -- ==== source daily
 -- sourceID: daily@<hammer>/xwr/xwr.malloy
 -- connection: orders_pg
--- sourceEntityId: e817bcb8836ad7b5260b6688de97cee4a20dfef0d95184cfe88f139bf7b87660
--- compiler key: e817bcb8836ad7b5260b6688de97cee4a20dfef0d95184cfe88f139bf7b87660 (the sourceEntityId)
+-- sourceEntityId: f0643fb22fd1004797993f9e065c26b052d7fae89298143861c475fabe300183
+-- compiler key: e817bcb8836ad7b5260b6688de97cee4a20dfef0d95184cfe88f139bf7b87660
 -- build SQL:
 SELECT 
    base."order_date" as "order_date",
@@ -19,8 +19,8 @@ ORDER BY 1 desc NULLS LAST
 -- sourceID: monthly@<hammer>/xwr/xwr.malloy
 -- connection: orders_pg
 -- reads: daily@<hammer>/xwr/xwr.malloy
--- sourceEntityId: 19dcbac0cc53075f77122e67318fb52df0e92c9284c3c65323aff959e818d9f4
--- compiler key: 19dcbac0cc53075f77122e67318fb52df0e92c9284c3c65323aff959e818d9f4 (the sourceEntityId)
+-- sourceEntityId: 6bc9d3372d1b210e1cd0f0d8a7b1ad8e735b4b6a4d2babcb292ede3bd68eef03
+-- compiler key: 19dcbac0cc53075f77122e67318fb52df0e92c9284c3c65323aff959e818d9f4
 -- build SQL:
 WITH __stage0 AS (
   SELECT 

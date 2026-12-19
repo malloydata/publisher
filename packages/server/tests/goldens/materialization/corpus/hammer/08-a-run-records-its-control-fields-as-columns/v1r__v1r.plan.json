@@ -71,6 +71,7 @@
     "refusedSources": {},
     "sources": {
       "totals@<hammer>/v1r/v1r.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {
           "name": "totals"
         },
@@ -89,7 +90,7 @@
         "preaggregate": null,
         "queryMetadata": null,
         "refresh": null,
-        "sourceEntityId": "a7384ce325a9dee91415a382bc56f636eb74c5dbb71d8f894aab2edaf99e5258",
+        "sourceEntityId": "29f2e1de496683320a29e341335c6883558dbdf20522b69477799d3b5b104a3f",
         "sourceID": "totals@<hammer>/v1r/v1r.malloy",
         "sql": "sha256:ade51531968bcd42"
       }

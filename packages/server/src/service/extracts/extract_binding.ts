@@ -52,6 +52,7 @@
  * package, so an edit's targets are the ones its compile binds.
  */
 
+import { globRe } from "./glob_re";
 import {
    describeTurnedAwayByBroker,
    markTurnedAwayAs,
@@ -997,22 +998,6 @@ function withUrlsNormalized(
       queryText: normalized(d.queryText),
       ancestors: d.ancestors.map((a) => ({ ...a, text: normalized(a.text) })),
    };
-}
-
-/** `pattern` (a package-relative path, `*`, `?` and `**` allowed) as a regular expression. */
-export function globRe(pattern: string): RegExp {
-   let re = "";
-   for (let i = 0; i < pattern.length; i++) {
-      const c = pattern[i];
-      if (c === "*" && pattern[i + 1] === "*") {
-         re += ".*";
-         i++;
-         if (pattern[i + 1] === "/") i++;
-      } else if (c === "*") re += "[^/]*";
-      else if (c === "?") re += "[^/]";
-      else re += c.replace(/[.+^${}()|[\]\\]/g, "\\$&");
-   }
-   return new RegExp(`^${re}$`);
 }
 
 /** The largest package file an extract names by content: hashed at load. */

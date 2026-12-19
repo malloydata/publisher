@@ -142,6 +142,7 @@
     },
     "sources": {
       "r@<hammer>/uxp/uxp.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {
           "name": "uxp_r"
         },
@@ -166,7 +167,7 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "b05ff593c05baa5c661267ddc1867e6e45221c23710dd944fe0ad9bc4b18b85c",
+        "sourceEntityId": "2690c5b8c3df2b01c26ab2c32034917106d400d6ddcd6e41ac953181d1e0dcc2",
         "sourceID": "r@<hammer>/uxp/uxp.malloy",
         "sql": "sha256:66a5240dddbb1bee"
       }

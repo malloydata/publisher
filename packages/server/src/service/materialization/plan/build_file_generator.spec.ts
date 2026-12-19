@@ -13,7 +13,7 @@ import {
    planPackages,
 } from "../../../test_helpers/materialization_fixture";
 import { derivePackagePlan } from "./build_plan";
-import { addressSQL, buildSQLOf, computeSourceEntityId } from "./addressing";
+import { addressSQL, buildSQLOf, plannedAddressOf } from "./addressing";
 import { compilePackageBuildPlan } from "./build_plan_compile";
 
 /**
@@ -1263,7 +1263,7 @@ source: orders is orders_raw
    );
 
    it(
-      "presents the generated source under the author's name and sourceID, at the generated source's own address",
+      "presents the generated source under the author's name and sourceID, at the author's text address",
       async () => {
          const c = await compiled(`##! experimental.persistence
 ${BASE}
@@ -1280,14 +1280,13 @@ source: orders is orders_raw extend { dimension: big is amount > 10 }
          expect(source.sourceID).toBe(p.sourceID);
          expect(p.sourceID.startsWith("orders@")).toBe(true);
          expect(materializePlansIn(c)?.[p.sourceID]).toBe(p);
-         // The generated source it presents: the companion's, at the same
-         // address and SQL, so no key the control plane holds moves.
+         // The generated source it presents: the companion's, with the same
+         // SQL, at the author's declaration's text address.
          const generated = Object.getPrototypeOf(source) as typeof source;
          expect(generated.name).toBe("orders__mat");
          const target = targetsIn(c)?.[p.sourceID];
-         expect(
-            computeSourceEntityId(source, c.connectionDigests, target),
-         ).toBe(computeSourceEntityId(generated, c.connectionDigests, target));
+         const address = plannedAddressOf(c, p.sourceID, source);
+         expect(address).toBe(c.textAddresses?.[p.sourceID] as string);
          expect(addressSQL(source, target)).toBe(addressSQL(generated, target));
          // The graph names the author's source too.
          expect(c.builds.flatMap((b) => b.order)).toContain(p.sourceID);
@@ -1299,7 +1298,7 @@ source: orders is orders_raw extend { dimension: big is amount > 10 }
          );
          expect(names.sort()).toEqual(["by_region", "orders"]);
          expect(outcome.plan?.sources[p.sourceID]?.sourceEntityId).toBe(
-            computeSourceEntityId(generated, c.connectionDigests, target),
+            address,
          );
          expect(JSON.stringify(outcome.plan)).not.toContain("__mat");
       },

@@ -35,10 +35,8 @@ import {
    addressSQL,
    buildSQLOf,
    compilerBuildId,
-   computeSourceEntityId,
    plannedSources,
 } from "./materialization/plan/addressing";
-import { addressText } from "./materialization/plan/addressing";
 import {
    closeCorpus,
    type CorpusModel,
@@ -137,12 +135,6 @@ function movedFields(
    const legacySQL = source.getSQL();
    const what: string[] = [];
    if (addressSQL(source) !== legacySQL) what.push("sql");
-   if (
-      computeSourceEntityId(source, digests) !==
-      source.makeBuildId(digest, addressText(legacySQL))
-   ) {
-      what.push("sourceEntityId");
-   }
    if (compilerBuildId(source) !== source.makeBuildId(digest, legacySQL)) {
       what.push("compilerBuildId");
    }

@@ -404,6 +404,9 @@ export class ManifestCommitter {
                ...(entry.builtAddress !== undefined
                   ? { builtAddress: entry.builtAddress }
                   : {}),
+               ...(entry.addressScheme !== undefined
+                  ? { addressScheme: entry.addressScheme }
+                  : {}),
                // The stored tables its build read, as a load from the store
                // binds them (manifest_loader.ts): read admission judges a
                // column read through a query-shaped base by them.

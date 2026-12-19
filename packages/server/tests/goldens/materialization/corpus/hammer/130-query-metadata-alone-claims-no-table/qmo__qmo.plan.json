@@ -183,6 +183,7 @@
     "refusedSources": {},
     "sources": {
       "mq@<hammer>/qmo/qmo.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {
           "name": "qmo_mq"
         },
@@ -219,11 +220,12 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "d30367c39bb0b372836bfb71bcff977377f333a248185ed28edfa3daa39f3a0d",
+        "sourceEntityId": "4c7eebe9742699a82d5ffe6e599a2e85413b8ee40e3dc55e37fdf2e8b497f2fb",
         "sourceID": "mq@<hammer>/qmo/qmo.malloy",
         "sql": "sha256:fb11c2e51988c849"
       },
       "qm_base@<hammer>/qmo/qmo.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {
           "name": "qmo_base"
         },
@@ -260,7 +262,7 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "59c3fb84a443df9e2ca278535e6d7bf8b22c4081fc9842d5a5cb0f139b8fa717",
+        "sourceEntityId": "dfbaa640c415534af44b0c3ecbf3fad26fb3b50befae5738a4408627ee1ee1f9",
         "sourceID": "qm_base@<hammer>/qmo/qmo.malloy",
         "sql": "sha256:2961eacf43ec1f0f"
       }

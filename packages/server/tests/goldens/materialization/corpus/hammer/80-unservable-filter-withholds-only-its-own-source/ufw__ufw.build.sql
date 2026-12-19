@@ -5,7 +5,7 @@
 -- ==== source big_orders
 -- sourceID: big_orders@<hammer>/ufw/ufw.malloy
 -- connection: orders_pg
--- sourceEntityId: b3a7b4387305e65a36cc06104d98177215fbab151e1c3a6efdff636e75d03094
+-- sourceEntityId: e0d50ea5b11bf6b945381eeb528185556dddc0bc16c0dc9e9f6b242d53742b33
 -- compiler key: ce93f068a04f2bc1d492bc4e4076e4254c853603a798d714265a7f93370a6b08
 -- build SQL:
 SELECT order_id, amount, region_id FROM public.ufw_orders
@@ -13,7 +13,7 @@ SELECT order_id, amount, region_id FROM public.ufw_orders
 -- ==== source north_orders
 -- sourceID: north_orders@<hammer>/ufw/ufw.malloy
 -- connection: orders_pg
--- sourceEntityId: 44589c74b782738c623f171e7e7c544148c90a3890ccf366d4970854621b76ac
+-- sourceEntityId: 5d0f530e2598ab3731a1b59d7fb6e793179f1826a67c2427784d81691780a510
 -- compiler key: ce93f068a04f2bc1d492bc4e4076e4254c853603a798d714265a7f93370a6b08
 -- build SQL:
 SELECT order_id, amount, region_id FROM public.ufw_orders

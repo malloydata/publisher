@@ -68,7 +68,7 @@ source: stored is base extend {
 `;
 
 describe("a build's plan computes each table's text address", () => {
-   it("computes one per planned table, beside its address", async () => {
+   it("computes one per planned table, and it is the table's address", async () => {
       const pkg = await packageOf({ "m.malloy": MODEL });
       const compiled = await compilePackageBuildPlan(pkg);
       const ids = Object.keys(compiled.tables);
@@ -77,7 +77,7 @@ describe("a build's plan computes each table's text address", () => {
          const text = compiled.textAddresses?.[id];
          expect(typeof text).toBe("string");
          expect(text as string).toMatch(/^[0-9a-f]{64}$/);
-         expect(text).not.toBe(compiled.addresses?.[id]);
+         expect(compiled.addresses?.[id]).toBe(text as string);
       }
    });
 

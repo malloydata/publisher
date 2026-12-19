@@ -218,6 +218,7 @@
     },
     "sources": {
       "by_region@<hammer>/ppd/ppd.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {
           "name": "ppd_by_region"
         },
@@ -246,11 +247,12 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "f6d0d83dd93c3646eac596da34fa50c71d39ff74397c1df6b15c050b1dacb808",
+        "sourceEntityId": "0152ae1eb6a50fa2386ca594667a4d33f22645e844a852bae658e4d278f0ceaa",
         "sourceID": "by_region@<hammer>/ppd/ppd.malloy",
         "sql": "sha256:c30312edb117871b"
       },
       "by_region_lake@<hammer>/ppd/ppd.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {
           "name": "ppd_lake"
         },
@@ -279,7 +281,7 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "22ade7cfc28d62953e008ba3e028be94029151144772f7ad39523dd43e659133",
+        "sourceEntityId": "93225f1b9314ef0f1bc859d99c1285f0c859917a7554c3571d3ebc90731d02a2",
         "sourceID": "by_region_lake@<hammer>/ppd/ppd.malloy",
         "sql": "sha256:c30312edb117871b"
       }

@@ -280,6 +280,7 @@
     "refusedSources": {},
     "sources": {
       "daily@<hammer>/chsh/report.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {
           "name": "chsh_daily"
         },
@@ -308,11 +309,12 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "14cd99945cf6383c589b20d1da469f2fb6dd934a468e023a6c8e0e821cbfc97e",
+        "sourceEntityId": "3d0ffae57ee6463adb68f0a1baa249d747d1d02cacc4cbc5d97539e1cfb826d4",
         "sourceID": "daily@<hammer>/chsh/report.malloy",
         "sql": "sha256:9d203a753d7632e0"
       },
       "mid@<hammer>/chsh/other.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {
           "name": "chsh_other_mid"
         },
@@ -341,11 +343,12 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "c60a1c296206c555bb268cc320acddc1e51ae519676e66ffc55a76af673caa7a",
+        "sourceEntityId": "5daa5590c8e3e2bcc4f8d16617655ecb73efce37276cfd04822d1e300bd971ad",
         "sourceID": "mid@<hammer>/chsh/other.malloy",
         "sql": "sha256:b658c4e1ea3b11cf"
       },
       "rollup@<hammer>/chsh/report.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {
           "name": "chsh_rollup"
         },
@@ -370,7 +373,7 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "baeb6cb10acd9d2b5f362b3a0c0bd0288018046d5aa7b6becf25ba279a848f1c",
+        "sourceEntityId": "c0be4ff8721f7a9b909c6746690272787bf0a3709c10142fb6aa3cb2b6d14652",
         "sourceID": "rollup@<hammer>/chsh/report.malloy",
         "sql": "sha256:92864589a7c8f98e"
       }

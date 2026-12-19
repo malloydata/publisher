@@ -34,10 +34,8 @@ import { extractTextDigest } from "./service/extracts/extract_scan";
 import { generatedTableName } from "./service/extracts/storage_rewrite";
 import { sameContractInputs } from "./service/inputs/contract";
 import { loadFindingId } from "./service/inputs/binding_check";
-import {
-   contractDigest,
-   parseContract,
-} from "./service/materialization/domain/column_contract";
+import { contractDigest } from "./service/address/contract_digest";
+import { parseContract } from "./service/materialization/domain/column_contract";
 import { materializeTableName } from "./service/materialization/plan/materialize_plan";
 import { rollupName } from "./service/materialization/plan/rollup_plan";
 import { queryKey } from "./service/materialization/reads/stored_upstream";

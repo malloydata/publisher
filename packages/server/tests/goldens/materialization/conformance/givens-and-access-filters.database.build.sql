@@ -5,8 +5,8 @@
 -- ==== source gated
 -- sourceID: gated@<pkg>/m.malloy
 -- connection: duckdb
--- sourceEntityId: 8c98767eac2f2caa728cf31081e45f40c637955c2a62deaea2247369207b6792
--- compiler key: 8c98767eac2f2caa728cf31081e45f40c637955c2a62deaea2247369207b6792 (the sourceEntityId)
+-- sourceEntityId: b20e4e68950954623c93d8e149ea035dbb3409145bfd2d1d565530a6c2acc907
+-- compiler key: 8c98767eac2f2caa728cf31081e45f40c637955c2a62deaea2247369207b6792
 -- build SQL:
 SELECT 
    base."id" as "id",
@@ -26,8 +26,8 @@ FROM (
 -- ==== source scoped
 -- sourceID: scoped@<pkg>/m.malloy
 -- connection: duckdb
--- sourceEntityId: 439322f15aaa7b722da31ed15c9726c991147a06d9a3d3ee61b698b270b2f4f9
--- compiler key: 439322f15aaa7b722da31ed15c9726c991147a06d9a3d3ee61b698b270b2f4f9 (the sourceEntityId)
+-- sourceEntityId: 886b8939f32302219519e4c6dc9456be508cc24dbc2baa8c867e81483ac922b2
+-- compiler key: 439322f15aaa7b722da31ed15c9726c991147a06d9a3d3ee61b698b270b2f4f9
 -- build SQL:
 SELECT 
    base."id" as "id",

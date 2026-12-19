@@ -5,8 +5,8 @@
 -- ==== source raw
 -- sourceID: raw@<hammer>/sc/sc.malloy
 -- connection: orders_pg
--- sourceEntityId: cd0a260337a2b968dead4b34503d642b77c6be6882ea97807ca5db4a6bb3cee4
--- compiler key: cd0a260337a2b968dead4b34503d642b77c6be6882ea97807ca5db4a6bb3cee4 (the sourceEntityId)
+-- sourceEntityId: 28c8c0304aed7c9cb5c9f430562002d64bae972be18b791135d3e9d5c5d28a57
+-- compiler key: cd0a260337a2b968dead4b34503d642b77c6be6882ea97807ca5db4a6bb3cee4
 -- build SQL:
 SELECT order_date, amount FROM public.sc_orders
 

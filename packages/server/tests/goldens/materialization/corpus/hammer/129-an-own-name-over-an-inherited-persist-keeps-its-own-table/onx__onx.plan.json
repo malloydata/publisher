@@ -158,6 +158,7 @@
     "refusedSources": {},
     "sources": {
       "named@<hammer>/onx/onx.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {
           "name": "onx_named"
         },
@@ -186,11 +187,12 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "ef97927677a2ebbc7880fb96a8bd76de728a4f8a8ec784108fc1c9c6110089c8",
+        "sourceEntityId": "c67be44bb899edd36f8621c6ad6e137ad0a5e6f8eb11b39462173c75068fcbad",
         "sourceID": "named@<hammer>/onx/onx.malloy",
         "sql": "sha256:9ca61fd8221c755a"
       },
       "z_daily@<hammer>/onx/onx.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {
           "name": "z_daily"
         },
@@ -219,7 +221,7 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "79429f9e70eec112a3557fb48c642abb9f72202b0b25e95210ac406f00b2a5bc",
+        "sourceEntityId": "919e5d4cea76ce16cbf9062ca69821e3c6e6a0ac02099a6e3a2ff4cafeef2bc1",
         "sourceID": "z_daily@<hammer>/onx/onx.malloy",
         "sql": "sha256:9ca61fd8221c755a"
       }

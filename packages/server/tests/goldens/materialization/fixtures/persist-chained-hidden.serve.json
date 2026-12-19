@@ -64,7 +64,7 @@
             "origin": "materialize",
             "outcome": "used",
             "sourceName": "customers_hidden",
-            "tableId": "e201ceaf6812d2eb1a1fd36a43cee466300f3540098013c0d0eb24d60a75f064"
+            "tableId": "946ecab8d076fbfc4328d92d8d936cfd6df65ea15edf1fee6b0efe8e2ecf96b4"
           }
         ],
         "notConsidered": [
@@ -74,7 +74,7 @@
             "origin": "materialize",
             "relationship": "below",
             "sourceName": "west_spend",
-            "tableId": "f00b9c12fbf1334a5f57a674598c3026223c7009fb28793e4a1b12e121aa4572"
+            "tableId": "cd9336c15efa0c092d5b96ad4f94a916de3b977d592066d3c5ea099f14b15b5c"
           }
         ],
         "query": {
@@ -89,7 +89,7 @@
           "measuredOn": "table",
           "mode": "local",
           "origin": "materialize",
-          "tableId": "e201ceaf6812d2eb1a1fd36a43cee466300f3540098013c0d0eb24d60a75f064",
+          "tableId": "946ecab8d076fbfc4328d92d8d936cfd6df65ea15edf1fee6b0efe8e2ecf96b4",
           "tableSql": "sha256:9eb1585e74295f6b",
           "tier": "database",
           "via": "served_copy"
@@ -136,7 +136,7 @@
             "origin": "materialize",
             "outcome": "used",
             "sourceName": "west_spend",
-            "tableId": "f00b9c12fbf1334a5f57a674598c3026223c7009fb28793e4a1b12e121aa4572"
+            "tableId": "cd9336c15efa0c092d5b96ad4f94a916de3b977d592066d3c5ea099f14b15b5c"
           }
         ],
         "notConsidered": [],
@@ -152,7 +152,7 @@
           "measuredOn": "table",
           "mode": "local",
           "origin": "materialize",
-          "tableId": "f00b9c12fbf1334a5f57a674598c3026223c7009fb28793e4a1b12e121aa4572",
+          "tableId": "cd9336c15efa0c092d5b96ad4f94a916de3b977d592066d3c5ea099f14b15b5c",
           "tableSql": "sha256:fc2aa53e592b1acd",
           "tier": "database",
           "via": "served_copy"

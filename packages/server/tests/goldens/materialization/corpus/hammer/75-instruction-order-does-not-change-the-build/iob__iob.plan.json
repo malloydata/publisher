@@ -185,6 +185,7 @@
     "refusedSources": {},
     "sources": {
       "daily@<hammer>/iob/iob.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {
           "name": "iob_daily"
         },
@@ -213,11 +214,12 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "0416b96383e1693279bed5c6e6571eb4dc9d61869c7d0d21d4b3de0f37952c3c",
+        "sourceEntityId": "0947240b96050b3c3879f92d154f5258d504001dd378a165db07732fc1744be3",
         "sourceID": "daily@<hammer>/iob/iob.malloy",
         "sql": "sha256:f5d8c102b7116ac7"
       },
       "rollup@<hammer>/iob/iob.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {
           "name": "iob_rollup"
         },
@@ -242,7 +244,7 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "f2fb2227eff44a9017d6606a3f354fd44ea476f4aba3bc952a9cf144acaa30cc",
+        "sourceEntityId": "ba0d16f3cc83aae9451ebcea55c807271b4ecf52f1937f630ee1a44e3b2691ff",
         "sourceID": "rollup@<hammer>/iob/iob.malloy",
         "sql": "sha256:f1d2e5a65741c38b"
       }
