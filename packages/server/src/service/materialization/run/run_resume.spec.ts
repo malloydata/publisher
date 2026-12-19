@@ -182,6 +182,8 @@ function resumerOver(
    opts: {
       create?: (o: ResumeCreateOptions) => Promise<Materialization>;
       stopping?: () => boolean;
+      /** Called as the pass reads a run's targets. */
+      onTargets?: () => void;
    } = {},
 ) {
    const byId = new Map(runs.map((r) => [r.id, r]));
@@ -191,7 +193,10 @@ function resumerOver(
          [...byId.values()].sort(
             (a, b) => b.createdAt.getTime() - a.createdAt.getTime(),
          ),
-      listMaterializationTargets: async (id: string) => targets[id] ?? [],
+      listMaterializationTargets: async (id: string) => {
+         opts.onTargets?.();
+         return targets[id] ?? [];
+      },
       getMaterializationById: async (id: string) => byId.get(id) ?? null,
       updateMaterialization: async (
          id: string,
@@ -342,6 +347,39 @@ describe("RunResumer", () => {
       await resumer.resumePackage("e", "pkg");
       expect(created).toHaveLength(1);
       expect(created[0].trigger).toBe("scheduler");
+   });
+
+   it("creates no resume when the shutdown begins while the pass reads a run's targets", async () => {
+      const r = run("r1", 0);
+      let stop = () => {};
+      const { resumer, created, byId } = resumerOver(
+         [r],
+         { r1: [target("swapped")] },
+         { onTargets: () => stop() },
+      );
+      stop = () => resumer.stop();
+      await resumer.resumePackage("e", "pkg");
+      expect(created).toHaveLength(0);
+      expect(byId.get("r1")!.metadata?.resumeSkipped).toBeUndefined();
+      expect(byId.get("r1")!.metadata?.resumedBy).toBeUndefined();
+   });
+
+   it("a create the shutdown stops is no refusal: the next boot decides", async () => {
+      const r = run("r1", 0);
+      let stop = () => {};
+      const { resumer, byId } = resumerOver(
+         [r],
+         { r1: [target("swapped")] },
+         {
+            create: async () => {
+               stop();
+               throw new Error("interrupted by the shutdown");
+            },
+         },
+      );
+      stop = () => resumer.stop();
+      await resumer.resumePackage("e", "pkg");
+      expect(byId.get("r1")!.metadata?.resumeSkipped).toBeUndefined();
    });
 
    it("resumes nothing once a shutdown has begun, even a pass already under way", async () => {

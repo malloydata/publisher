@@ -307,6 +307,9 @@ export class RunResumer {
             },
          );
       } catch (err) {
+         // A create the shutdown stopped as it began is not a refusal: the
+         // next boot decides.
+         if (this.halted) return;
          // One attempt: a create that is refused is not offered again.
          await this.mark(run, { [RESUME_SKIPPED_KEY]: "refused" });
          logger.warn("Could not resume an interrupted run", {

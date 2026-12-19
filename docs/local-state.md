@@ -481,8 +481,8 @@ table (`nothing_recorded`), or when the resume cannot be created, for example it
 longer `latest` (`refused`). Any later run of the same package and version supersedes it,
 whichever sources that run built: the rule is conservative, and a source the later run did not build
 is rebuilt by the next run of it. A run the scheduler fired resumes as a scheduled run; a fire that
-meets the resume is held behind it, as behind any run. Nothing is resumed once a shutdown has begun:
-a run the shutdown would interrupt as it is created is left for the next boot.
+meets the resume is held behind it, as behind any run. Nothing is resumed once a shutdown has begun: a resume not yet being created is left for the next
+boot, and one whose create the shutdown stops is not recorded as refused.
 
 `materialization.resumeOnBoot` (`PUBLISHER_MATERIALIZATION_RESUME_ON_BOOT`,
 `--no-materialization-resume-on-boot`) turns it off: an interrupted run then stays `FAILED`,
