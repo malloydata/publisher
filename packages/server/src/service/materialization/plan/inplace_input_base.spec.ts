@@ -206,6 +206,7 @@ source: pa is raw extend { dimension: c2 is upper(c) }
 #@ persist name="pq"
 source: pq is pa extend { dimension: c3 is lower(c2) } -> { group_by: c3 }`);
          expect(p.dependsOn("pq")).toEqual(["pa"]);
+         expect(p.buildSQL("pq", "pa")).toContain("pa_tbl");
       },
       { timeout: 30000 },
    );
@@ -217,6 +218,9 @@ source: pq is pa extend { dimension: c3 is lower(c2) } -> { group_by: c3 }`);
             THROUGH_UNSTORED.replace("source: mid", "#@ -persist\nsource: mid"),
          );
          expect(p.dependsOn("pw")).toEqual([]);
+         const sql = p.buildSQL("pw", "py");
+         expect(sql).toContain("Uptown Station");
+         expect(sql).not.toContain("py_tbl");
       },
       { timeout: 30000 },
    );
@@ -230,6 +234,9 @@ source: pa is raw -> { group_by: id, c }
 #@ persist name="pq"
 source: pq is pa extend { dimension: c2 is upper(c) } -> { group_by: c2 }`);
          expect(p.dependsOn("pq")).toEqual([]);
+         const sql = p.buildSQL("pq", "pa");
+         expect(sql).toContain("Uptown Station");
+         expect(sql).not.toContain("pa_tbl");
       },
       { timeout: 30000 },
    );
@@ -283,6 +290,47 @@ source: pw is mid extend { dimension: c3 is lower(c2) } -> { group_by: c3, label
          const sql = p.buildSQL("pw", "py");
          expect(sql).toContain("py_tbl");
          expect(sql).not.toContain("Uptown Station");
+      },
+      { timeout: 30000 },
+   );
+
+   it(
+      "depends on that source when the reader is #(materialize)",
+      async () => {
+         const p = await planned(`#@ persist name="pa"
+source: pa is raw -> { group_by: id, c, label }
+
+#(materialize) name="pq"
+source: pq is pa extend { dimension: c2 is upper(c) } -> { group_by: c2 }`);
+         expect(p.dependsOn("pq")).toEqual(["pa"]);
+         expect(p.buildSQL("pq", "pa")).toContain("pa_tbl");
+      },
+      { timeout: 30000 },
+   );
+
+   it(
+      "stops at a source that opts out with #@ -persist in the importing file",
+      async () => {
+         const p = await planned({
+            "a.malloy": [
+               HEADER,
+               RAW,
+               `#@ persist name="py"\nsource: py is ${PY}`,
+            ].join("\n\n"),
+            "b.malloy": [
+               HEADER,
+               'import "a.malloy"',
+               `#@ -persist
+source: mid is py extend { dimension: c2 is upper(c) } -> { group_by: id, c2, label }
+
+#@ persist name="pw"
+source: pw is mid extend { dimension: c3 is lower(c2) } -> { group_by: c3, label }`,
+            ].join("\n\n"),
+         });
+         expect(p.dependsOn("pw")).toEqual([]);
+         const sql = p.buildSQL("pw", "py");
+         expect(sql).toContain("Uptown Station");
+         expect(sql).not.toContain("py_tbl");
       },
       { timeout: 30000 },
    );
