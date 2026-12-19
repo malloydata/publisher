@@ -76,7 +76,7 @@ export function workerLoadRefusal(
       return undefined;
    }
    if (models.some((model) => model.compilationError)) return undefined;
-   if (materialization?.schedule) return undefined;
+   if (materialization?.schedule != null) return undefined;
    const nameProblems: PersistNameProblem[] = [];
    for (const model of models) {
       if (!model.modelPath.endsWith(MODEL_FILE_SUFFIX)) continue;

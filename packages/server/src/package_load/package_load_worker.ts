@@ -55,7 +55,6 @@ import { overlayKey } from "../service/overlay_key";
 import { ModelCompilationError, PackageManifestError } from "../errors";
 import { deserializeError, serializeError } from "./error_wire";
 import { workerLoadRefusal } from "./load_refusal";
-
 import {
    compileOrder,
    dataStylesForModel,
