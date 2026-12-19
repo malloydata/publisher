@@ -49,9 +49,10 @@ the [deprecation register](deprecations.md); each was counted by
 
 ### Metrics
 
-| Metric                                                                        | 0.28.0                                                       |
-| ----------------------------------------------------------------------------- | ------------------------------------------------------------ |
-| `publisher_deprecated_usage_total{feature="stored_entry_without_generation"}` | New: a bound stored entry that names no generation, per bind |
+| Metric                                                                                  | 0.28.0                                                                                                    |
+| --------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
+| `publisher_deprecated_usage_total{feature="stored_entry_without_generation"}`           | New: a bound stored entry that names no generation, per bind                                              |
+| `publisher_materialization_incremental_step_total{reason="table_rebuilt_since_ledger"}` | New `reason`: a delta rebuilt in full because the table's build stamp names a newer build than its ledger |
 
 ### Rolling back
 

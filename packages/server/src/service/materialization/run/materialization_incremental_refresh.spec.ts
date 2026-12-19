@@ -248,6 +248,7 @@ describe("buildOneSource: incremental refresh", () => {
          sourceEntityId: "abcdef1234567890",
          // The run that changed the table.
          advancedBy: "run-1",
+         builtGeneration: 1,
       });
    });
 
@@ -564,6 +565,7 @@ describe("buildOneSource: incremental refresh", () => {
             coveredThrough: "2024-07-01",
             markRule: "zoneless_clock_minus_12h",
             advancedBy: "run-1",
+            builtGeneration: 1,
          });
       });
 
