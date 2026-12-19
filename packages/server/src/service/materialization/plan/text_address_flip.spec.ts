@@ -102,6 +102,43 @@ source: s is ${ROWS} -> { group_by: category }
    });
 });
 
+describe("a refuse-declared table with no text address", () => {
+   const refusedOf = async (fallback: "refuse" | "live") => {
+      const pkg = await packages.create({
+         "m.malloy": `##! experimental { persistence }
+#(materialize) freshness.window="1d" freshness.fallback="${fallback}"
+source: s is ${ROWS} -> { group_by: category }
+`,
+      });
+      const compiled = await compilePackageBuildPlan({
+         ...pkg,
+         storedAddressPort: async () => ({
+            ...(await pkg.storedAddressPort!())!,
+            texts: new Map(),
+         }),
+      });
+      const [refused] = Object.values(
+         derivePackagePlan(compiled, null).plan!.refusedSources ?? {},
+      );
+      return refused;
+   };
+
+   it("keeps its declared freshness on the refusal, and is never live", async () => {
+      const refused = await refusedOf("refuse");
+      expect(refused).toMatchObject({
+         reason: "address_unresolved",
+         freshness: { fallback: "refuse" },
+         neverLive: true,
+      });
+   });
+
+   it("answers live when declared live", async () => {
+      const refused = await refusedOf("live");
+      expect(refused.reason).toBe("address_unresolved");
+      expect(refused.neverLive).toBeUndefined();
+   });
+});
+
 describe("a view an include: re-annotates, which an ancestor declares", () => {
    const view = (
       base: string,

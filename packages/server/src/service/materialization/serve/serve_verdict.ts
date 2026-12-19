@@ -18,6 +18,7 @@
  */
 
 import { refusesPastBound } from "../domain/freshness";
+import { heldRefused } from "../domain/never_live";
 import type { components } from "../../../api";
 import { SQL_EMBED_FIX } from "../domain/source_decline";
 import type { Tier } from "../domain/vocabulary";
@@ -463,7 +464,12 @@ export function computeServeVerdicts(facts: ServeVerdictFacts): ServeVerdict[] {
          tier: "database",
          verdict: "live",
          reason: "refused",
-         message: refusedMessage(refused.message, base?.sourceName),
+         message:
+            base === undefined && heldRefused(refused)
+               ? `Not built, and its freshness.fallback is refuse, so queries ` +
+                 `on it are refused (409 SOURCE_REFUSED, load-table-unbuilt) ` +
+                 `until a plan addresses it: ${refused.message}`
+               : refusedMessage(refused.message, base?.sourceName),
          fixes: [
             "Remove what the refusal names, or drop the annotation if the source is not meant to be materialized.",
          ],

@@ -12811,6 +12811,14 @@ components:
         does not have to resend a credential it could not read; a field left
         out keeps its stored value, a field sent replaces it, and a field sent
         empty clears it.
+
+        The principal a connection runs as (its user, role, impersonated
+        service account, service principal or access key, and the grants it
+        is given) is not part of a stored table's identity: one stored table
+        serves every principal on the connection, built with what its first
+        builder could see. A connection whose principals see different rows
+        must not use stored tables, or must be split into one connection per
+        visibility class (docs/materialization.md).
       properties:
         resource:
           type: string

@@ -386,7 +386,7 @@ describe("a refused source declared refuse, with no address", () => {
       });
    });
 
-   it("is left live when its fallback is live, and to the extract binder when it is an extract", async () => {
+   it("is left live when its fallback is live, when its refusal is terminal, and to the extract binder when it is an extract", async () => {
       const { source } = recordingSource(() => READ);
       const b = await lifecycle(
          source,
@@ -396,6 +396,11 @@ describe("a refused source declared refuse, with no address", () => {
                "ex@m.malloy": {
                   ...refused("refuse", "extract"),
                   sourceID: "ex@m.malloy",
+               },
+               "gated@m.malloy": {
+                  ...refused("refuse"),
+                  sourceID: "gated@m.malloy",
+                  reason: "access_filter",
                },
             } as never,
          }),

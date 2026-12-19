@@ -50,6 +50,7 @@ import {
    storeFailureFallbackOf,
 } from "./domain/freshness";
 import { entryGeneration } from "./domain/extract_generation";
+import { heldRefused } from "./domain/never_live";
 import { recordScopeFacts } from "./serve/scope_facts";
 import type { Connection, MalloyConfig } from "@malloydata/malloy";
 import { components } from "../../api";
@@ -1088,23 +1089,17 @@ export class BindingLifecycle implements BoundTables {
             });
          }
       }
-      // A refused source declared `refuse` (one whose address could not be
-      // computed, `address_unresolved`, or whose upstream was not read) has
-      // no table and no address: it is held under its own handle, never
-      // built, so a query that reaches it is refused, never answered live.
-      // An extract's refusal is the extract binder's.
+      // A refused source declared `refuse` whose address could not be
+      // computed (`address_unresolved`) or whose upstream was not read
+      // (`upstream_unread`) has no table and no address: it is held under
+      // its own handle, unbuilt, so a query that reaches it is refused,
+      // never answered live (docs/addressing-design.md §4.1). An extract's
+      // refusal is the extract binder's.
       const planned = this.plan.servingPlan()?.sources ?? {};
       for (const [sourceID, refused] of Object.entries(
          this.plan.servingPlan()?.refusedSources ?? {},
       )) {
-         if (
-            Object.hasOwn(planned, sourceID) ||
-            refused.tier === "extract" ||
-            refused.extractFinding !== undefined ||
-            // Answered from the extract's copy it reads, never live.
-            refused.reason === "extract_reader_stored" ||
-            !refusesPastBound(refused.freshness?.fallback)
-         ) {
+         if (Object.hasOwn(planned, sourceID) || !heldRefused(refused)) {
             continue;
          }
          out.set(unaddressedHandle(sourceID), {

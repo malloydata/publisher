@@ -370,7 +370,14 @@ export type FinishedBuildPlan = CompiledBuildPlan &
          | "modelGateLines"
          | "omittedSources"
       >
-   >;
+   > & {
+      /**
+       * Each table a refusal pass of {@link finishBuildPlan} dropped, by
+       * sourceID, as it was planned: its refusal's `freshness` (and so its
+       * `neverLive`) is read from it ({@link withRefusedFreshness}).
+       */
+      refusedTables?: Readonly<Record<string, TablePlan>>;
+   };
 
 function wireTerm(term: DynamicTerm): WireStrippedTerm {
    return { code: term.code, givens: term.givens };
@@ -2106,6 +2113,36 @@ function markNeverLive(
    }
 }
 
+/**
+ * The `freshness` and `neverLive` of each refused source that has none: one
+ * a refusal pass of {@link finishBuildPlan} dropped (an address that could
+ * not be computed, an upstream not read, and the rest) is projected from
+ * its finding, which carries neither. Read from the table as planned, so a
+ * source declared `refuse` stays never live while it is refused.
+ */
+function withRefusedFreshness(
+   refusedSources: Record<string, WireRefusedSource> | undefined,
+   tables: Readonly<Record<string, TablePlan>>,
+   packageMaterialization: WirePackageMaterialization | null,
+): void {
+   for (const [id, refused] of Object.entries(refusedSources ?? {})) {
+      const table = tables[id];
+      if (refused.freshness !== undefined || !table) continue;
+      const freshness = resolveFreshness(
+         table.source,
+         packageMaterialization,
+         table.rollup?.freshness,
+      );
+      if (!freshness) continue;
+      const { neverLive: _was, ...rest } = refused;
+      refusedSources![id] = {
+         ...rest,
+         freshness,
+         ...neverLiveOf(freshness),
+      };
+   }
+}
+
 /** A plan entry's `freshnessMaxSeconds`, present only when declared. */
 function maxField(max: number | undefined): { freshnessMaxSeconds?: number } {
    return max !== undefined ? { freshnessMaxSeconds: max } : {};
@@ -3021,7 +3058,17 @@ function applyRefusals<T extends Omit<FinishedBuildPlan, "connections">>(
                  ),
               }
             : current;
-      const without = withoutSources(withdrawn, findings, dropped);
+      const without = {
+         ...withoutSources(withdrawn, findings, dropped),
+         refusedTables: {
+            ...current.refusedTables,
+            ...Object.fromEntries(
+               [...dropped]
+                  .filter((id) => current.tables[id] !== undefined)
+                  .map((id) => [id, current.tables[id]]),
+            ),
+         },
+      };
       // Left out without a refusal: the plan says it could not plan them.
       const kept =
          omitted && omitted.size > 0
@@ -3529,6 +3576,11 @@ export function derivePackagePlan(
       counts,
    );
    const { refusalNotices } = projected;
+   withRefusedFreshness(
+      projected.plan?.refusedSources,
+      { ...compiled.refusedTables, ...compiled.tables },
+      materializationConfig,
+   );
    const annotationFindings = [
       ...projected.annotationFindings,
       ...staleOkRetiredFindings(
