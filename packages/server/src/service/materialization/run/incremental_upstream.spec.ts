@@ -391,6 +391,18 @@ describe("an extension refreshed after its parent's own calls", () => {
       };
       const parent = carried({ ...CHAIN, advancedBy: "run-b" }, 3);
       expect(coordinate(parent, read)?.endAtMost).toBeUndefined();
+      // On the step path, the parent refreshed in this run too.
+      const stepped = coordinate(parentOf({ builtThisRun: true }), read, {
+         mode: "skip",
+         priorBuild: {
+            generation: 3,
+            builtAddress: "parent-addr",
+            ledger: { advancedBy: "run-b" } as never,
+         },
+         prior: ts("2024-06-03 00:00:00"),
+         priorChain: CHAIN,
+      });
+      expect(stepped?.reseed?.reasonCode).toBe("upstream_generation_skipped");
    });
 
    it("reseeds when the parent was rebuilt in full since", () => {
@@ -455,6 +467,15 @@ describe("an extension refreshed after its parent's own calls", () => {
                ],
             },
             READ_G1,
+         ],
+         // A read that is no build on the chain: the delta after it
+         // started from an earlier generation.
+         [
+            {
+               seededGeneration: 1,
+               advances: [adv(1, 3, "2024-05-25 00:00:00")],
+            },
+            { ...READ_G1, generation: 2 },
          ],
          // The generation keys, carried by a release before 0.28.0 that
          // changed the entry since (it writes seededBy): a rollback.

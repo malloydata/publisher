@@ -678,7 +678,20 @@ function priorBuildOf(
 ): BoundBuild | undefined {
    const generation = ledgerGeneration(recorded?.extensions);
    if (generation !== undefined) {
-      return { generation, builtAddress: lineage.sourceEntityId };
+      return {
+         generation,
+         builtAddress: lineage.sourceEntityId,
+         // The run that wrote it, so a read of another run's build is
+         // never taken for it (incremental_upstream.ts, `readsBuild`).
+         ...(priorAdvancedBy !== undefined
+            ? {
+                 // Only advancedBy: nothing reads the rest off a prior build.
+                 ledger: {
+                    advancedBy: priorAdvancedBy,
+                 } as BoundBuild["ledger"],
+              }
+            : {}),
+      };
    }
    if (priorAdvancedBy === undefined) return undefined;
    return [
@@ -1398,9 +1411,14 @@ export function ledgerExtensionKeys(
    const keys: Record<string, unknown> = {
       ...carried,
       ...(advancedBy ? { advancedBy } : {}),
-      ...(refresh && generation !== undefined ? { generation } : {}),
+      // Only beside an advancedBy: a release before 0.28.0 that deltas
+      // over an entry with one writes seededBy, which marks these keys as
+      // no longer describing the table (domain/incremental.ts).
+      ...(refresh && generation !== undefined && advancedBy
+         ? { generation }
+         : {}),
       ...(parent ? { parent } : {}),
-      ...(chain
+      ...(chain && advancedBy
          ? {
               seededGeneration: chain.seededGeneration,
               advances: chain.advances,

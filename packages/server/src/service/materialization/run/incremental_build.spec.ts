@@ -599,6 +599,18 @@ describe("indexCallerLedger and ledgerFields: the entry is opaque to hosts", () 
                   2,
                ),
             ).toEqual({ advancedBy: "r2", generation: 2, ...priorChain });
+            // With no advancedBy to write beside them, none: a release
+            // before 0.28.0 that deltas over such an entry writes no
+            // seededBy, so nothing would show the keys gone stale.
+            expect(
+               ledgerExtensionKeys(
+                  withStep({ mode: "skip", priorBuild: at(2), priorChain }),
+                  undefined,
+                  undefined,
+                  "none",
+                  2,
+               ),
+            ).toBeUndefined();
             const echoed = refresh([
                {
                   ...ENTRY,

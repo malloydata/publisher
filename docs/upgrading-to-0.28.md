@@ -58,7 +58,8 @@ the field is a 400. Generations restart per address at 0.28.0, since every store
 re-addressed; never compare one across the upgrade.
 
 A 0.27.x server does not read what 0.28.0 records in a run's `writes` list (it reads
-`reseededTables` and `writesTargets`), and 0.28.0 drops those keys from a run record it rewrites.
+`reseededTables` and `writesTargets`); 0.28.0 writes neither, and folds a record's `writesTargets`
+into `writes` when it rewrites it.
 After rolling back, reseed each incremental table (`reseed`) before its next delta, and expect the
 tables of a failed `scope: "version"` run that 0.28.0 recorded to be left for you to drop. A ledger
 0.27.x changes after the rollback holds `seededBy`, which 0.28.0 reads as proving nothing on the way

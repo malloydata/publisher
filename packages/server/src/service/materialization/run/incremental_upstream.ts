@@ -257,6 +257,9 @@ function deltasSince(
          overflow: chain.advances.length >= LEDGER_ADVANCES_CAP,
       };
    }
+   // The first delta after the read starts from it, or the read is no
+   // build on this chain.
+   if (later[0].from !== g) return no;
    // Each delta starts from the one before: a gap is a build not listed.
    for (let i = 1; i < later.length; i++) {
       if (later[i].from !== later[i - 1].generation) return no;
