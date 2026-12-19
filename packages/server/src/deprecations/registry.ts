@@ -370,22 +370,7 @@ export const DEPRECATIONS = [
       docs: "docs/publisher-v1.md",
    },
 
-   // ── Time-boxed: deprecated now, removed in 0.28.0 ─────────────────────────
-   {
-      id: "freshness-check-warnings",
-      kind: "deprecation",
-      surface: "log-code",
-      oldForm:
-         "the freshness checks that warn for one release (`freshness-max-below-window` and the other `freshness-*` checks of plan/freshness_checks.ts and package_manifest.ts)",
-      replacement: "a load failure, from 0.28.0, when freshness is enforced",
-      stage: "warns",
-      deprecatedIn: "0.26.0",
-      removeIn: "0.28.0",
-      uses: [],
-      uncountedBecause:
-         "each is a coded package warning, which names its source on the package's `warnings`",
-      docs: "docs/freshness.md",
-   },
+   // ── Time-boxed: deprecated now, removed in a later release ───────────────
    {
       id: "content-manifest-location",
       kind: "deprecation",

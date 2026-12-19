@@ -4103,9 +4103,8 @@ export class Package implements LoadGatedPackage {
             : []),
          // Legal but probably unintended, e.g. a typo'd merge_key=.
          ...this.mz.incrementalPolicyAdvisories(),
-         // Freshness settings that contradict each other (freshness v1):
-         // each warns for one release, then fails the load.
-         // deprecation:freshness-check-warnings
+         // A freshness chain link that is only structural (freshness v1);
+         // every other freshness finding fails the load.
          ...this.mz.freshnessCheckWarnings(),
          ...materializationConfigWarnings({
             declarations: this.queryMetadataDeclarations(),

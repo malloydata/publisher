@@ -60,6 +60,7 @@ import type { BuildPlanPackage } from "./domain/plan_input";
 import {
    collisionGateLines,
    freshnessGateFindings,
+   freshnessGateLines,
    invalidFindingLines,
    loadGateText,
    nearMissGateLines,
@@ -1517,17 +1518,17 @@ export class PackageMaterialization {
    /**
     * The freshness checks' findings (plan/freshness_checks.ts) over the
     * plan in force, its facts, the package's `materialization` and its
-    * models' `#(index)` dimensions, as package warnings: each warns for one
-    * release before it fails the load.
+    * models' `#(index)` dimensions that only warn: a structural chain link.
+    * Every other one fails the load ({@link loadGateText}).
     */
    freshnessCheckWarnings(): ApiPackageWarning[] {
       return warnings.freshnessCheckWarnings(this.freshnessCheckFindings());
    }
 
    /**
-    * The findings behind {@link freshnessCheckWarnings}, each with whether
-    * it fails the load once the checks are enforced (a structural chain
-    * link never does). None while the plan is failed: a package whose plan
+    * The findings behind {@link freshnessCheckWarnings} and the load gate,
+    * each with whether it fails the load (a structural chain link never
+    * does). None while the plan is failed: a package whose plan
     * fails is not checked. Over the stored entries and the planned
     * extracts: the plan the memo holds changes when either does.
     */
@@ -1610,10 +1611,13 @@ export class PackageMaterialization {
     * The load gate's text, or "" when the package is valid: the one text
     * (plan/load_gate_text.ts) over this load's plan, its models' own lines
     * and the raw text's `name=` problems, the same a run over the files, a
-    * re-derivation and a package compile read off the plan they derive.
+    * re-derivation and a package compile read off the plan they derive;
+    * then each enforceable freshness finding ({@link freshnessCheckFindings}),
+    * which reads the package's `materialization` too, as a package compile
+    * does (`loadVerdictOfPlan`).
     */
    loadGateText(nameProblems: readonly PersistNameProblem[]): string {
-      return loadGateText(
+      const plan = loadGateText(
          {
             plan: this.plan.buildPlan,
             annotationFindings: this.plan.annotationFindings,
@@ -1630,6 +1634,9 @@ export class PackageMaterialization {
             versionScoped: this.plan.versionOwnsTables(),
          },
       );
+      return [plan, ...freshnessGateLines(this.freshnessCheckFindings())]
+         .filter(Boolean)
+         .join("\n");
    }
 
    /** Each model's misspelled materialization routes, one line each. */

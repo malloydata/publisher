@@ -83,7 +83,7 @@ import {
    PackageScope,
    materializationWithQueryMetadata,
    parsePackageMaterialization,
-   materializationKeyFindings,
+   refuseUnknownMaterializationKeys,
    queryBoundaryActive,
    assertQueryMetadataStrings,
    resolveExplores,
@@ -1360,6 +1360,9 @@ async function readPackageMetadata(
    // Scope has two homes (canonical `materialization.scope`, deprecated root);
    // an invalid value or a conflict throws.
    const scope = resolvePackageScope(parsed.scope, parsed.materialization);
+   // A key under `materialization` nothing reads fails the load (freshness
+   // v1, checks 7 and 8).
+   refuseUnknownMaterializationKeys(parsed.materialization);
    // Query metadata migrates the other way (canonical root, deprecated
    // `materialization.queryMetadata`); a conflict only warns.
    const queryMetadata = resolvePackageQueryMetadata(
@@ -1416,11 +1419,7 @@ async function readPackageMetadata(
       // the load by name, and a prompt edit takes effect on reload.
       retrieval: await readPackageRetrieval(packagePath, parsed.retrieval),
       // Findings with a code, which a manifestWarning has none of.
-      manifestFindings: [
-         ...agentsNotReadFindings(parsed),
-         // Keys under `materialization` nothing reads (freshness v1).
-         ...materializationKeyFindings(parsed.materialization),
-      ],
+      manifestFindings: agentsNotReadFindings(parsed),
       workflowsRead,
       walked,
    };

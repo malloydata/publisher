@@ -3187,7 +3187,6 @@ export class ExtractBinder {
             message: `${d.modelPath}:${d.at.line + 1}: ${(originStateVerdict(finding, true) as { warning: string }).warning}`,
          });
       }
-      out.push(...(this.adopted?.freshnessWarnings ?? []));
       for (const [key, { declaration: d, notices }] of this.noticed) {
          if (!served.has(key)) continue;
          for (const n of notices) {

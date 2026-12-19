@@ -68,12 +68,21 @@ afterEach(() => {
    fs.rmSync(root, { recursive: true, force: true });
 });
 
-async function load(model: string): Promise<Package> {
+async function load(
+   model: string,
+   materialization?: Record<string, unknown>,
+): Promise<Package> {
    const envPath = path.join(root, "env");
    writePackageFiles(
       path.join(envPath, "pkg"),
       { "model.malloy": model },
-      { manifest: { name: "pkg", description: "fixture" } },
+      {
+         manifest: {
+            name: "pkg",
+            description: "fixture",
+            ...(materialization ? { materialization } : {}),
+         } as never,
+      },
    );
    const env = await Environment.create("testEnv", envPath, []);
    await env.addPackage("pkg");
@@ -126,27 +135,31 @@ describe("one -key policy on every route", () => {
          expect(failed).toContain(
             '#(materialize) on source "unknown" is invalid: `bogus=`',
          );
-         // The fixture's `#@ persist` source fails the load on its own.
-         expect(failed.match(/\[[a-z-]+\]/g)).toEqual([
+         // The fixture's `#@ persist` source fails the load on its own, and
+         // its sources build one SQL with different windows on purpose; that
+         // table's freshness check is not about deletions.
+         expect(
+            failed
+               .match(/\[[a-z-]+\]/g)
+               ?.filter((c) => c !== "[freshness-shared-table-mismatch]"),
+         ).toEqual([
             "[materialize-unknown-key]",
             "[persist-retired]",
             "[index-unknown-key]",
          ]);
+         // Under a package default window the regrouped source's 2h agrees
+         // with every other source's, so the package loads.
          const loads = await load(
             `${HEADER}${fixture
                .replace("#(index) -bogus", "")
                .replace("#(materialize) -bogus", "")
                .replace("#@ persist\n", "")}`,
+            { freshness: { window: "2h" } },
          );
          expect(
-            (loads.getPackageMetadata().warnings ?? [])
-               // The fixture's sources build one SQL with different
-               // windows on purpose; that table's freshness check is not
-               // about deletions.
-               .filter((w) => w.code !== "freshness-shared-table-mismatch")
-               .map(
-                  (w) => `${w.severity} ${w.code} ${w.message.split(":")[0]}`,
-               ),
+            (loads.getPackageMetadata().warnings ?? []).map(
+               (w) => `${w.severity} ${w.code} ${w.message.split(":")[0]}`,
+            ),
          ).toEqual(["warn annotation-deleted-key-reset line 18"]);
       },
       { timeout: 60000 },

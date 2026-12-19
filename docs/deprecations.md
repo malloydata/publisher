@@ -42,7 +42,6 @@ minor removes does not turn `main` red before that release is cut. To change an 
 
 | Removed in | Entries |
 |---|---|
-| 0.28.0 | [`freshness-check-warnings`](#freshness-check-warnings) |
 | 0.29.0 | [`content-manifest-location`](#content-manifest-location), [`address-leftover-sweep`](#address-leftover-sweep) |
 | 1.0.0 | [`sessions-per-database`](#sessions-per-database), [`connection-session-limit`](#connection-session-limit), [`filter-annotation`](#filter-annotation), [`package-patch`](#package-patch), [`combined-package-name`](#combined-package-name), [`setting-aliases`](#setting-aliases), [`retired-settings`](#retired-settings), [`explores-keys`](#explores-keys), [`malloynb`](#malloynb), [`agents-and-skills-dir`](#agents-and-skills-dir), [`agent-hidden-and-filters-annotations`](#agent-hidden-and-filters-annotations), [`old-report-forms`](#old-report-forms), [`fail-tombstones`](#fail-tombstones), [`frozen-config-and-environments-block`](#frozen-config-and-environments-block), [`preaggregate-annotation`](#preaggregate-annotation), [`permanent-guards`](#permanent-guards) |
 | v0-retirement | [`projects-routes`](#projects-routes) |
@@ -51,7 +50,7 @@ minor removes does not turn `main` red before that release is cut. To change an 
 
 | Status | Entries | Meaning |
 |---|---|---|
-| due | 2 | due: removed in the release named |
+| due | 1 | due: removed in the release named |
 | waits-on-service | 0 | waits on a host: removed in the release named once the host has moved, or slipped |
 | slipped | 1 | slipped: moved to a later release by a dated slip |
 | kept | 15 | kept until 1.0.0 or the v0 retirement |
@@ -61,7 +60,6 @@ minor removes does not turn `main` red before that release is cut. To change an 
 
 | Entry | Old form | Replacement | Kind | Today | Deprecated in | Removed in | Waits on | Counted |
 |---|---|---|---|---|---|---|---|---|
-| <a id="freshness-check-warnings"></a>`freshness-check-warnings` | the freshness checks that warn for one release (`freshness-max-below-window` and the other `freshness-*` checks of plan/freshness_checks.ts and package_manifest.ts) | a load failure, from 0.28.0, when freshness is enforced ([freshness.md](freshness.md)) | deprecation | warns | 0.26.0 | 0.28.0 | none | not counted: each is a coded package warning, which names its source on the package's `warnings` |
 | <a id="address-leftover-sweep"></a>`address-leftover-sweep` | a staging or backup copy a 0.27 build left under a stored table's old address, which the 0.28 leftover sweep drops | none: every stored table has its text address from 0.28.0, and a build drops its own copies ([upgrading-to-0.28.md](upgrading-to-0.28.md)) | deprecation | accepted | 0.28.0 | 0.29.0 | none | not counted: nothing sends it: a crashed 0.27 build left it, and each drop is counted as a reclaim |
 | <a id="content-manifest-location"></a>`content-manifest-location` | `manifestLocation` in the `publisher.json` of a package with no versions, read from the content and bound at every load | `PUT …/versions/{version}/manifest`, on a published version: a request to this server names the manifest ([security-posture.md](security-posture.md)) | deprecation | accepted | 0.27.0 | 0.29.0 | publisher: the install record, which keeps a location a request named apart from content: an unversioned `PATCH` writes `manifestLocation` into `publisher.json` and is kept until 1.0.0, so removing the content read first would stop binding what a request named. The record holds only `location` today. slipped 0.28.0 → 0.29.0 on 2026-12-18 (the install record does not yet hold a request-named `manifestLocation`; Kyle Nesbit) | not counted: read as a stored value (a PATCH writes it there too), so a load cannot tell content from a request |
 | <a id="agent-hidden-and-filters-annotations"></a>`agent-hidden-and-filters-annotations` | `#(agent-hidden)` and `##(filters)` | `index.malloy` curation; `given:` ([annotation-reference.md](annotation-reference.md)) | tombstone | ignored | 0.23.0 | 1.0.0 | none | not counted: a package warning names each use on the package's `warnings` |
