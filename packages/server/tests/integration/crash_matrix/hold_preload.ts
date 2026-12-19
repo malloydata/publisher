@@ -88,7 +88,9 @@ if (seed) {
  * Postgres connection swap by renaming aside, as a warehouse whose DDL is
  * not transactional does (`SWAP_RENAMES_ASIDE`). `CRASH_HOLD_AT=race-cut`
  * holds a swap of a `race…_t` table after its second rename, before the
- * backup's drop. `CRASH_PAUSE_AT` names the points a process stops at,
+ * backup's drop; `CRASH_HOLD_AT=race-settle-parked` holds a settle of a
+ * cut-short swap after it parks the table at a `race…_t` name under its
+ * scratch name, before it renames the backup back. `CRASH_PAUSE_AT` names the points a process stops at,
  * printing `CRASH_HELD <point>`, until the spec writes
  * `<CRASH_ARM_FILE>.release-<point>`:
  *
@@ -137,6 +139,15 @@ if (process.env.CRASH_RENAME_ASIDE) {
          )
       ) {
          process.stderr.write("CRASH_HELD race-cut\n");
+         return never;
+      }
+      if (
+         process.env.CRASH_HOLD_AT === "race-settle-parked" &&
+         process.env.CRASH_ARM_FILE &&
+         fs.existsSync(process.env.CRASH_ARM_FILE) &&
+         /^ALTER TABLE "(race\d_t)" RENAME TO "\1_r[0-9a-f]{11}"$/.test(text)
+      ) {
+         process.stderr.write("CRASH_HELD race-settle-parked\n");
          return never;
       }
       const drop =
