@@ -390,6 +390,12 @@ export class MaterializationScheduler {
       for (const key of [...this.state.keys()]) {
          if (!seen.has(key)) this.state.delete(key);
       }
+      // A schedule that left the sweep starts its count afresh if it comes
+      // back, so its catch-up is not given up early. A read still in flight
+      // for it may count once more; the next sweep's prune drops that too.
+      for (const key of [...this.anchorReadFailures.keys()]) {
+         if (!seen.has(key)) this.anchorReadFailures.delete(key);
+      }
    }
 
    /**
@@ -428,6 +434,7 @@ export class MaterializationScheduler {
             // Not a standalone-schedulable package (no cron, orchestrated,
             // or invalid policy/cron) — drop any stale arming state.
             this.state.delete(key);
+            this.anchorReadFailures.delete(key);
             return;
          }
          seen.add(key);

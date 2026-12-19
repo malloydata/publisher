@@ -78,6 +78,8 @@ function harness(
    const createFaults: Error[] = [];
    /** How many reads of the last fire fail before one answers. */
    const anchorFaults = { remaining: 0 };
+   /** Whether the package is loaded, which a spec may change. */
+   const loaded = { value: true };
    /** The package's cron, which a spec may edit. */
    const cron = { value: HOURLY };
    /** With `next` set, the next read of the last fire waits for `release`. */
@@ -165,7 +167,7 @@ function harness(
    };
    const env = {
       getEnvironmentName: () => "e",
-      getLoadedPackages: () => [pkg],
+      getLoadedPackages: () => (loaded.value ? [pkg] : []),
       peekVersion: () => undefined,
       getVersionService: () => null,
    };
@@ -194,6 +196,7 @@ function harness(
       anchorFaults,
       anchorStall,
       cron,
+      loaded,
       plannedOutcomes,
       /** The scheduler's runs, by when each began. */
       started: () =>
@@ -449,6 +452,18 @@ describe("MaterializationScheduler: a due occurrence whose create failed", () =>
       expect(h.started()).toEqual([]);
       await h.tickAt(T0 + HOUR + 21 * MINUTE);
       expect(h.started()).toEqual(["01:21"]);
+   });
+
+   it("counts failed reads of the last fire afresh once the package has left the sweep", async () => {
+      const h = harness({ lastFireAt: new Date(T0) });
+      h.anchorFaults.remaining = 3;
+      await h.minutes(T0 + HOUR + 20 * MINUTE, T0 + HOUR + 21 * MINUTE);
+      // Unloaded, then loaded again: its third failed read is its first.
+      h.loaded.value = false;
+      await h.tickAt(T0 + HOUR + 22 * MINUTE);
+      h.loaded.value = true;
+      await h.minutes(T0 + HOUR + 23 * MINUTE, T0 + HOUR + 24 * MINUTE);
+      expect(h.started()).toEqual(["01:24"]);
    });
 
    it("arms from now after three failed reads of the last fire", async () => {
