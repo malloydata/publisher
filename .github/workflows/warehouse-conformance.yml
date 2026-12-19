@@ -16,7 +16,8 @@
 #    run's first step says when it is missing.
 #    If it may not, the repository variable WAREHOUSE_CONFORMANCE_BQ_DATASET
 #    can name a dataset it can create tables in, and the run uses run-prefixed
-#    tables there.
+#    tables there. Deferred to 0.28.x: the BigQuery leg skips, with a notice,
+#    until that variable is set or WAREHOUSE_CONFORMANCE_BQ_ENABLED is true.
 #  - Snowflake: SNOW_CI_ACCOUNT and SNOW_CI_KEY, new to this repo and shared
 #    with malloydata/malloy's CI: its key-pair user MALLOY_CI with role
 #    MALLOY_CI_ROLE, on the shared warehouse MALLOY_CI_WH.
@@ -167,9 +168,19 @@ jobs:
         if: matrix.dialect == 'bigquery'
         env:
           BQ_PRESTO_TRINO_KEY: ${{ secrets.BQ_PRESTO_TRINO_KEY }}
+          BQ_ENABLED: ${{ vars.WAREHOUSE_CONFORMANCE_BQ_ENABLED }}
         run: |
           set -euo pipefail
           umask 077
+          # Deferred to 0.28.x: the key's account may not create a dataset
+          # in its project. Runs only once a dataset is named or the leg is
+          # turned on.
+          if [ -z "${WAREHOUSE_CONFORMANCE_BQ_DATASET:-}" ] && [ "${BQ_ENABLED:-}" != "true" ]; then
+            msg="BigQuery leg skipped: it needs bigquery.datasets.create on the key's project, or the repository variable WAREHOUSE_CONFORMANCE_BQ_DATASET naming a dataset it can create tables in. Set either that variable or WAREHOUSE_CONFORMANCE_BQ_ENABLED=true to run it."
+            echo "::notice title=BigQuery deferred::$msg"
+            echo "reason=$msg" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           if [ -z "$BQ_PRESTO_TRINO_KEY" ]; then
             echo "BQ_PRESTO_TRINO_KEY is not available to this run"
             exit 0
@@ -279,9 +290,15 @@ jobs:
 
       - name: Skip without credentials
         if: steps.bigquery.outputs.ready != 'true' && steps.snowflake.outputs.ready != 'true'
+        env:
+          REASON: ${{ steps.bigquery.outputs.reason }}
         run: |
           echo "### Warehouse conformance: ${{ matrix.dialect }}" >> "$GITHUB_STEP_SUMMARY"
-          echo "Skipped: this run has no ${{ matrix.dialect }} credentials." >> "$GITHUB_STEP_SUMMARY"
+          if [ -n "$REASON" ]; then
+            echo "$REASON" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "Skipped: this run has no ${{ matrix.dialect }} credentials." >> "$GITHUB_STEP_SUMMARY"
+          fi
 
       # Its output goes to the job log only, where the runner applies the
       # masks; it is never copied into the artifact.
