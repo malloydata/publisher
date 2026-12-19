@@ -472,7 +472,9 @@ export function computeServeVerdicts(facts: ServeVerdictFacts): ServeVerdict[] {
             ? `Refused (409 SOURCE_REFUSED, load-table-unbuilt): ${refused.message}`
             : refusedMessage(refused.message, base?.sourceName),
          fixes: [
-            "Remove what the refusal names, or drop the annotation if the source is not meant to be materialized.",
+            held
+               ? "Reload the package, or refresh its plan, once what the refusal names is cleared; or drop the annotation if the source is not meant to be materialized."
+               : "Remove what the refusal names, or drop the annotation if the source is not meant to be materialized.",
          ],
          ...(base ? { readsThrough: base } : {}),
       });
