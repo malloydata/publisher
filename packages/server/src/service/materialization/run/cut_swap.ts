@@ -72,6 +72,7 @@ export type CommittedBuild = (
  */
 export interface SettleIntent {
    record(intent: { parked: string; backup: string }): Promise<void>;
+   /** Clear the record: the target back to the phase it had, owing `owes`. */
    clear(owes: string[]): Promise<void>;
 }
 
@@ -279,7 +280,7 @@ async function settleBesideServed(
    backup: { name: string; run: string },
 ): Promise<CutSwapSettled> {
    const { physicalTableName: physical, address } = args;
-   const { exec, quoted, renameTo, refuse } = ops;
+   const { exec, exists, quoted, renameTo, refuse } = ops;
    const perRun = backup.name;
    const owesBeside: string[] = [];
    if (servedStamp === "unread") {
@@ -363,12 +364,13 @@ async function settleBesideServed(
          `ALTER TABLE ${quoted(physical)} RENAME TO ${renameTo(parked)}`,
       );
    } catch {
-      return cleared(
-         refuse("the table at its name could not be moved aside", [
-            perRun,
-            ...owesBeside,
-         ]),
-      );
+      const why = "the table at its name could not be moved aside";
+      // A rename that errored may still have committed (a warehouse DDL
+      // timed out): cleared only when the name still holds its table.
+      if (await exists(physical).catch(() => false)) {
+         return cleared(refuse(why, [perRun, ...owesBeside]));
+      }
+      return refuse(why, [parked, perRun, ...owesBeside]);
    }
    try {
       await exec(
@@ -384,7 +386,7 @@ async function settleBesideServed(
             "A cut-short swap's settle could neither put back the backup nor the table it parked; the name is empty",
             { physicalTableName: physical, parked, backup: perRun },
          );
-         // Left recorded: a later boot finishes it.
+         // Not cleared: a later load finishes it while the record stands.
          return refuse(
             "neither its backup nor its parked table could be put back",
             [parked, perRun, ...owesBeside],
@@ -424,9 +426,11 @@ export interface ParkedSettleFinished {
  *
  * - the name is empty and the backup is there: the backup is renamed back
  *   (the settle finished), then the parked table dropped;
- * - the name is empty, the backup gone and the parked table there: the
- *   parked table is renamed back (the settle undone), so the name is never
- *   left empty when something can fill it;
+ * - the name is empty, the backup gone and the parked table there: not
+ *   done, both owed: whoever took the backup may be between its own two
+ *   renames, so the uncommitted parked build is not put in over it; a later
+ *   load reads it again (with no backup recorded, the parked table goes
+ *   back);
  * - the name holds a table and the parked table is there with no backup:
  *   the backup was put back, and the parked table is dropped;
  * - the name holds a table and the backup is still beside it: the park
@@ -466,6 +470,16 @@ export async function finishParkedSettle(args: {
       return { done: false, restored: false, owes: recorded };
    }
    let restored = false;
+   if (!served && !hasBackup && hasParked && backup !== undefined) {
+      // The backup was taken by another actor, which may be between its
+      // own two renames (a runner's swap): putting the uncommitted parked
+      // build in now could serve it over that swap. Left for a later load.
+      logger.warn(
+         "A cut-short settle's backup is gone and its table's name is empty; left for a later load",
+         { physicalTableName: physical, parked, backup },
+      );
+      return { done: false, restored: false, owes: recorded };
+   }
    if (!served) {
       const from = hasBackup ? backup! : hasParked ? parked : undefined;
       if (from === undefined) {

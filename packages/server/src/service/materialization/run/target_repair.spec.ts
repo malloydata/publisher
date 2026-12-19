@@ -602,13 +602,16 @@ describe("a settle a crash stopped between its two renames (#2808)", () => {
       });
    }
 
-   it("undoes it when the backup is gone: the parked build goes back under the name", async () => {
+   it("leaves an empty name whose backup is gone, still parked and owed, for a later load", async () => {
       const w = fakeWarehouse("snowflake", { [PARKED]: "cut" });
-      const { outcome } = await repair(parkedTarget(), w.connection, {
+      const { outcome, writes } = await repair(parkedTarget(), w.connection, {
          hostInstructed: true,
       });
-      expect(outcome).toBe("settled");
-      expect(w.tables).toEqual({ [PHYSICAL]: "cut" });
+      expect(outcome).toBe("owed");
+      expect(writes.map((x) => [x.phase, x.owes])).toEqual([
+         ["parked", [PARKED, CUT_BACKUP]],
+      ]);
+      expect(w.tables).toEqual({ [PARKED]: "cut" });
    });
 
    it("stays recorded, owing both, when the rename back fails", async () => {

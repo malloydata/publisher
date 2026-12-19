@@ -284,7 +284,12 @@ async function repairStoredTarget(
                   }),
             },
          });
+         // What the settle owes now, and this run's scratch copy until
+         // the drop below succeeds.
+         const scratch = scratchNameOf(target.physicalTableName, run.id);
+         const keepScratch = owes.includes(scratch);
          owes.splice(0, owes.length, ...settled.owes);
+         if (keepScratch && !owes.includes(scratch)) owes.push(scratch);
          if ((settled.settled?.length ?? 0) > 0) args.onSettledName?.();
          if (settled.refuse !== undefined) return false;
       }
@@ -293,6 +298,10 @@ async function repairStoredTarget(
       await exec(
          `DROP TABLE IF EXISTS ${TablePath.renderManifest(scratchNameOf(target.physicalTableName, run.id), dialect)}`,
       );
+      const scratchAt = owes.indexOf(
+         scratchNameOf(target.physicalTableName, run.id),
+      );
+      if (scratchAt >= 0) owes.splice(scratchAt, 1);
       const staging = await stagingOwner(connection, target);
       if (staging === "other") {
          owes.push(target.stagingTableName!);
