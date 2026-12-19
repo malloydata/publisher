@@ -18,6 +18,7 @@ import {
    DROP_OCCASIONS,
    KEY_CHECK_KINDS,
    KEY_CHECK_OUTCOMES,
+   observeSchedules,
    recordQueryWalk,
    recordAnnotationFindings,
    recordAttributionSkipped,
@@ -504,6 +505,8 @@ const EMISSIONS: Record<string, () => void> = {
       recordPinExcluded("expired"),
    publisher_materialization_simulation_reads_total: () =>
       recordSimulationReads("timed_out", 2),
+   publisher_materialization_schedules: () =>
+      observeSchedules(() => ({ stuck: 1, failing: 0 })),
 };
 
 /** Every instrument name `materialization_metrics.ts` passes to a lazy constructor. */
@@ -512,9 +515,11 @@ function declaredInstruments(): string[] {
       path.join(__dirname, "materialization_metrics.ts"),
       "utf8",
    );
-   return [...text.matchAll(/lazy(?:Counter|Histogram)\(\s*"([a-z_]+)"/g)].map(
-      (m) => m[1],
-   );
+   return [
+      ...text.matchAll(
+         /(?:lazy(?:Counter|Histogram)|createObservableGauge)\(\s*"([a-z_]+)"/g,
+      ),
+   ].map((m) => m[1]);
 }
 
 describe("every materialization instrument", () => {
