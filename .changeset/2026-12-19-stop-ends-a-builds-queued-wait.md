@@ -1,0 +1,7 @@
+---
+"@malloy-publisher/server": patch
+---
+
+A stop or the run deadline ends a build's queued wait for a database session
+
+A run stopped, or past `materialization.runTimeoutSeconds`, while one of its build's statements waited for a `build` session (behind other builds on the same connection) kept waiting until a session came free, holding its place under the scheduler's cap. Now every statement of the build still queued gives up its wait at once, an extract's origin read and its attach included, and the run settles. Nothing already given a session is cancelled beyond what a stop cancelled before, a statement that asks after the stop (the build's cleanup) waits as before, and from the swap onto the served name the build finishes. See `docs/database-sessions.md` §3.

@@ -1056,6 +1056,12 @@ export class SessionBroker {
             : "query"
          : classOf(lane);
       const signal = scope?.signal;
+      // Only a wait under way when the run stops gives up: a statement that
+      // asks after it (the build's cleanup) waits as before.
+      const waitSignal =
+         scope?.waitSignal && !scope.waitSignal.aborted
+            ? scope.waitSignal
+            : undefined;
       const limits = this.limits();
       // A load's, publish's or bind's read waits until its own deadline;
       // every other caller, sessions.waitMs.
@@ -1090,6 +1096,7 @@ export class SessionBroker {
          const queue = gen.queues[cls];
          const wait: { timer?: ReturnType<typeof setTimeout> } = {};
          let onAbort: (() => void) | undefined;
+         let onWaitAbort: (() => void) | undefined;
          let settled = false;
          const waiter: Waiter<S> = {
             conn,
@@ -1124,6 +1131,8 @@ export class SessionBroker {
             detach: () => {
                clearTimeout(wait.timer);
                if (onAbort) signal?.removeEventListener("abort", onAbort);
+               if (onWaitAbort)
+                  waitSignal?.removeEventListener("abort", onWaitAbort);
                const at = queue.indexOf(waiter);
                if (at >= 0) queue.splice(at, 1);
             },
@@ -1153,6 +1162,15 @@ export class SessionBroker {
                this.pump(conn);
             };
             signal.addEventListener("abort", onAbort, { once: true });
+         }
+         if (waitSignal) {
+            // Until the waiter settles with its lease: a login under way is
+            // abandoned as a scope signal's is (lendTo gives the lease back).
+            onWaitAbort = () => {
+               waiter.settle({ error: abortError(waitSignal) });
+               this.pump(conn);
+            };
+            waitSignal.addEventListener("abort", onWaitAbort, { once: true });
          }
          this.pump(conn);
          if (queue.includes(waiter) && queue.length - 1 >= limits.queueMax) {
