@@ -133,6 +133,9 @@ export function wrapMessage({ branch, step, total, pr }) {
   return `train(${branch}): #${pr}, step ${step} of ${total}\n\n${SKIP_CI}`;
 }
 
+// A trailer carrying a CI-skip marker would stop CI on the last merge.
+const CI_SKIP =
+  /\[(?:skip ci|ci skip|no ci|skip actions|actions skip)\]|skip-checks:\s*true/i;
 const TRAILER = /^(?:Signed-off-by|Co-authored-by):[ \t]*\S.*$/i;
 
 /** The distinct `Signed-off-by:` and `Co-authored-by:` lines of commit
@@ -144,7 +147,7 @@ export function collectTrailers(messages) {
     for (const raw of String(message).split("\n")) {
       const line = raw.trim();
       const key = line.toLowerCase();
-      if (!TRAILER.test(line) || seen.has(key)) continue;
+      if (!TRAILER.test(line) || CI_SKIP.test(line) || seen.has(key)) continue;
       seen.add(key);
       out.push(line);
     }
@@ -393,7 +396,9 @@ export function boardingOrder(m) {
       at.set(e.pr, order.length);
       order.push({ ...e });
     } else {
-      order[i] = { ...order[i], ...e };
+      const { trailers, ...rest } = e;
+      order[i] = { ...order[i], ...rest };
+      if (trailers !== undefined) order[i].trailers = trailers;
     }
   };
   for (const s of m.steps ?? []) {
@@ -604,6 +609,17 @@ export class Train {
         .filter(Boolean)
         .map((l) => JSON.parse(l)),
     );
+  }
+
+  /** A manifest written before trailers were recorded: read them now, so the
+   * squash does not drop them. */
+  withTrailers(m) {
+    return {
+      ...m,
+      steps: m.steps.map((s) =>
+        s.trailers === undefined ? { ...s, trailers: this.trailers(s.pr) } : s,
+      ),
+    };
   }
 
   build({ base, prs }) {
@@ -841,7 +857,7 @@ export class Train {
     const m = this.load();
     if (m.status !== "built")
       throw new Error(`the train is ${m.status}, not built`);
-    const plan = mergePlan(m, { main });
+    const plan = mergePlan(this.withTrailers(m), { main });
     if (!execute) {
       this.log(`# dry run: ${m.steps.length} steps; nothing is run`);
       this.log(HOLD_LINE);
@@ -1548,7 +1564,7 @@ export class Train {
     this.log(
       `# the replay's final tree is checkpoint ${c.sha?.slice(0, 12) ?? ""} tree ${c.tree}`,
     );
-    const plan = mergePlan(r, { main });
+    const plan = mergePlan(this.withTrailers(r), { main });
     if (!execute) {
       this.log(
         "# dry run: nothing is pushed or merged; maintainer runs --execute",

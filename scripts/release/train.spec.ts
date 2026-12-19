@@ -92,6 +92,13 @@ describe("collectTrailers", () => {
       "Signed-off-by: C <c@x.io>",
     ]);
   });
+  it("drops a trailer carrying a CI-skip marker", () => {
+    expect(
+      collectTrailers([
+        "x\n\nCo-authored-by: B [skip ci] <b@x.io>\nSigned-off-by: A <a@x.io>",
+      ]),
+    ).toEqual(["Signed-off-by: A <a@x.io>"]);
+  });
   it("is empty when no commit has one", () => {
     expect(collectTrailers(["fix: a\n\nSigned-off-by in prose"])).toEqual([]);
     expect(collectTrailers([])).toEqual([]);
