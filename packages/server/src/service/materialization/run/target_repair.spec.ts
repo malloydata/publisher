@@ -127,6 +127,7 @@ async function repair(
    } = {},
 ) {
    const writes: MaterializationTargetWrite[] = [];
+   let namesSettled = 0;
    const outcome = await repairInterruptedRun({
       run: {
          id: "run-1",
@@ -144,8 +145,11 @@ async function repair(
          : {}),
       ...(options.inFlight ? { inFlight: new Set(options.inFlight) } : {}),
       sleep: async () => {},
+      onSettledName: () => {
+         namesSettled += 1;
+      },
    });
-   return { outcome, writes };
+   return { outcome, writes, namesSettled };
 }
 
 /** The stamp a build of `generation` by `run` carries, renamed in from its staging table. */
@@ -172,13 +176,28 @@ describe("a standalone run's swap cut short where the swap is two renames", () =
          [BACKUP]: "previous",
          [STAGING]: "new",
       });
-      const { outcome, writes } = await repair(
+      const { outcome, writes, namesSettled } = await repair(
          target("swapping"),
          w.connection,
       );
       expect(outcome).toBe("settled");
       expect(w.tables).toEqual({ [PHYSICAL]: "previous" });
       expect(writes.map((x) => [x.phase, x.owes])).toEqual([["failed", []]]);
+      // The name changed under what the package's load bound: rebound.
+      expect(namesSettled).toBe(1);
+   });
+
+   it("says no served name changed when it only drops the run's staging table", async () => {
+      const w = fakeWarehouse("snowflake", {
+         [PHYSICAL]: "previous",
+         [STAGING]: "new",
+      });
+      const { outcome, namesSettled } = await repair(
+         target("built"),
+         w.connection,
+      );
+      expect(outcome).toBe("settled");
+      expect(namesSettled).toBe(0);
    });
 
    it("puts the previous table back over the run's own build when no committed manifest names it: never rolled forward", async () => {

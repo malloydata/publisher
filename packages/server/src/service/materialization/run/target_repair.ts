@@ -95,6 +95,12 @@ export async function repairInterruptedRun(args: {
     * serve attach is read-only, its read-write session
     * (onWritableConnection). Absent: the connection itself.
     */
+   /**
+    * Called when a settle put a table back under its served name (or
+    * dropped a backup beside a committed build): what the package bound at
+    * its load may be stale, whatever the run's overall result.
+    */
+   onSettledName?: () => void;
    onWritable?: <T>(
       connectionName: string,
       connection: MalloyConnection,
@@ -222,6 +228,7 @@ async function repairStoredTarget(
             ...(args.committed ? { committed: args.committed } : {}),
          });
          owes.push(...settled.owes);
+         if ((settled.settled?.length ?? 0) > 0) args.onSettledName?.();
          if (settled.refuse !== undefined) return false;
       }
       // A scratch name only this run uses: a copy a settle of an earlier
