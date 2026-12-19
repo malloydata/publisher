@@ -1,6 +1,6 @@
 name: Feature request
 description: Something Publisher should do that it does not.
-labels: [enhancement]
+labels: [enhancement, triage]
 body:
   - type: textarea
     id: problem

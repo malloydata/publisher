@@ -1,6 +1,6 @@
 name: Bug report
 description: Something in Publisher does not work as documented.
-labels: [bug]
+labels: [bug, triage]
 body:
   - type: markdown
     attributes:
