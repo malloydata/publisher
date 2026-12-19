@@ -196,47 +196,77 @@ source: over_extract is duckdb.table('orders__xaaaaaaaaaaaaaaaa') -> { group_by:
 });
 
 describe("a refuse-declared source whose upstream has no reading", () => {
-   const refusedOf = async (table: string) => {
+   /** Its refusal, each of `unread` failing its catalog read and every other table read. */
+   const refusedOf = async (
+      from: string,
+      tables: string[],
+      unread: string[],
+   ) => {
       const pkg = await packages.create(
          `##! experimental.persistence
 #(materialize) name="r" freshness.window="1d" freshness.fallback="refuse"
-source: r is duckdb.table('${table}') -> { group_by: cat }
+source: r is ${from}
 `,
          {
-            readUpstreamSchemas: async (tables: UpstreamTable[]) =>
+            readUpstreamSchemas: async (read: UpstreamTable[]) =>
                Object.fromEntries(
-                  tables.map((t) => [
+                  read.map((t) => [
                      upstreamTableKey(t),
-                     {
-                        unread: "catalog_query_failed",
-                     } as UpstreamSchemaReading,
+                     (unread.includes(t.table)
+                        ? { unread: "catalog_query_failed" }
+                        : {
+                             columns: [{ name: "cat", type: "VARCHAR" }],
+                          }) as UpstreamSchemaReading,
                   ]),
                ),
          },
       );
       const duckdb = await pkg.getMalloyConnection("duckdb");
-      await duckdb.runSQL(
-         `CREATE OR REPLACE TABLE ${table} AS SELECT 'a' AS cat`,
-      );
+      for (const table of tables) {
+         await duckdb.runSQL(
+            `CREATE OR REPLACE TABLE ${table} AS SELECT 'a' AS cat`,
+         );
+      }
       const compiled = await compilePackageBuildPlan(pkg);
       const [refused] = Object.values(
          derivePackagePlan(compiled, null).plan!.refusedSources ?? {},
       );
       return refused;
    };
+   const X = "orders__xaaaaaaaaaaaaaaaa";
 
    it("is held never live until a read addresses it", async () => {
-      const refused = await refusedOf("t");
+      const refused = await refusedOf(
+         "duckdb.table('t') -> { group_by: cat }",
+         ["t"],
+         ["t"],
+      );
       expect(refused).toMatchObject({
          reason: "upstream_unread",
          neverLive: true,
       });
    });
 
-   it("is not held when it reads an extract's address, which no read resolves", async () => {
-      const refused = await refusedOf("orders__xaaaaaaaaaaaaaaaa");
+   it("is not held when the unread table is an extract's address, which no read resolves", async () => {
+      const refused = await refusedOf(
+         `duckdb.table('${X}') -> { group_by: cat }`,
+         [X],
+         [X],
+      );
       expect(refused.reason).toBe("upstream_unread");
+      expect(refused.message).toContain("an extract's address");
       expect(refused.neverLive).toBeUndefined();
       expect(refused.freshness).toBeUndefined();
+   });
+
+   it("is held when an extract-named table was read and another is unread", async () => {
+      const refused = await refusedOf(
+         `duckdb.table('t') extend { join_one: x is duckdb.table('${X}') on cat = x.cat } -> { group_by: cat; aggregate: n is x.count() }`,
+         ["t", X],
+         ["t"],
+      );
+      expect(refused.reason).toBe("upstream_unread");
+      expect(refused.message).not.toContain("an extract's address");
+      expect(refused.neverLive).toBe(true);
    });
 });

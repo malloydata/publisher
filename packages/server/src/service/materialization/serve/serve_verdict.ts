@@ -468,12 +468,11 @@ export function computeServeVerdicts(facts: ServeVerdictFacts): ServeVerdict[] {
          tier: "database",
          verdict: "live",
          reason: "refused",
-         message:
-            held
-               ? `Not built, and its freshness.fallback is refuse, so queries ` +
-                 `on it are refused (409 SOURCE_REFUSED, load-table-unbuilt) ` +
-                 `until a plan addresses it: ${refused.message}`
-               : refusedMessage(refused.message, base?.sourceName),
+         message: held
+            ? `Not built, and its freshness.fallback is refuse, so queries ` +
+              `on it are refused (409 SOURCE_REFUSED, load-table-unbuilt) ` +
+              `until a plan addresses it: ${refused.message}`
+            : refusedMessage(refused.message, base?.sourceName),
          fixes: [
             "Remove what the refusal names, or drop the annotation if the source is not meant to be materialized.",
          ],

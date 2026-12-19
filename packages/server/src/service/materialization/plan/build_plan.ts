@@ -2124,17 +2124,18 @@ function withRefusedFreshness(
    refusedSources: Record<string, WireRefusedSource> | undefined,
    tables: Readonly<Record<string, TablePlan>>,
    packageMaterialization: WirePackageMaterialization | null,
+   readings: UpstreamSchemaReadings | undefined,
 ): void {
    for (const [id, refused] of Object.entries(refusedSources ?? {})) {
       const table = tables[id];
       if (refused.freshness !== undefined || !table) continue;
-      // A source over an extract's address is never built, whatever reads
-      // it, so it is answered from the extract as in 0.27, never held.
+      // A source refused for an unread extract's address reads one no build
+      // writes and no later read resolves, so it is never held: it is
+      // answered from the extract, as in 0.27.
       if (
          refused.reason === "upstream_unread" &&
-         (upstreamTablesOf(table.source) ?? []).some((t) =>
-            namesExtractAddress(t.table),
-         )
+         readings &&
+         unreadOverExtract(unreadTablesOf(table.source, readings))
       ) {
          continue;
       }
@@ -3590,6 +3591,7 @@ export function derivePackagePlan(
       projected.plan?.refusedSources,
       { ...compiled.refusedTables, ...compiled.tables },
       materializationConfig,
+      compiled.upstreamSchemas,
    );
    const annotationFindings = [
       ...projected.annotationFindings,
@@ -4006,6 +4008,24 @@ export function notBuiltOfMechanism(
    return { route, code: notBuilt };
 }
 
+/** The tables `source`'s build reads that have a failed reading ({@link isFailedRead}). */
+function unreadTablesOf(
+   source: TablePlan["source"],
+   readings: UpstreamSchemaReadings,
+) {
+   return (upstreamTablesOf(source) ?? []).filter((t) => {
+      const reading = readings[upstreamTableKey(t)];
+      return reading !== undefined && "unread" in reading
+         ? isFailedRead(reading.unread)
+         : false;
+   });
+}
+
+/** Whether an unread table is an extract's address, which no build writes. */
+function unreadOverExtract(unread: readonly { table: string }[]): boolean {
+   return unread.some((t) => namesExtractAddress(t.table));
+}
+
 /** What answers a source over an extract's reader, in place of "live". */
 const ANSWERED_FROM_EXTRACT =
    "so it is answered from the extract it reads (never from the extract's " +
@@ -4035,12 +4055,7 @@ function upstreamUnread(
    const dropped = new Set<string>();
    const omitted = new Map<string, string>();
    for (const [sourceID, { source }] of Object.entries(compiled.tables)) {
-      const unread = (upstreamTablesOf(source) ?? []).filter((t) => {
-         const reading = readings[upstreamTableKey(t)];
-         return reading !== undefined && "unread" in reading
-            ? isFailedRead(reading.unread)
-            : false;
-      });
+      const unread = unreadTablesOf(source, readings);
       if (unread.length === 0) continue;
       dropped.add(sourceID);
       // Every read this server's session broker turned away: the check did
@@ -4089,7 +4104,7 @@ function upstreamUnread(
             ? [`"${t.table}": ${redactSecrets(reading.detail)}`]
             : [];
       });
-      const overExtract = unread.some((t) => namesExtractAddress(t.table));
+      const overExtract = unreadOverExtract(unread);
       // A source over an extract's reader is answered from its author's
       // model, which reads the extract's own table and never its origin, so
       // "live" would mislead: it says what answers it instead.
