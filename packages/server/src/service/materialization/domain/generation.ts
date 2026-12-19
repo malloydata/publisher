@@ -83,6 +83,54 @@ export function generationAddress(entry: {
    return typeof address === "string" && address !== "" ? address : undefined;
 }
 
+/** An entry, or a record of one read, as {@link buildIdentity} names its build. */
+export type BuildCarrier = GenerationCarrier & {
+   extract?: { address?: unknown };
+   builtAddress?: unknown;
+   builtAt?: string | null;
+};
+
+/**
+ * Which build an entry names, as a key two entries share only when they
+ * name one build: the address its generation counts at
+ * ({@link generationAddress}, else `filedAt`, the address it is filed or
+ * was read under) and its generation. Never a clock: a refresh that applied
+ * nothing keeps its build's generation, and so its identity. Undefined for
+ * a generation counted at no known address, which names no build another
+ * can be.
+ *
+ * An entry that names no generation was written before stored generations:
+ * it is named by its `builtAt` alone, so two such entries are one build when
+ * their `builtAt`s are equal. An entry that names a generation is never one
+ * build with one that names none.
+ * deprecation:stored-entry-without-generation
+ */
+export function buildIdentity(
+   entry: BuildCarrier,
+   filedAt?: string,
+): string | undefined {
+   const generation = entryGeneration(entry);
+   if (generation === undefined) {
+      return JSON.stringify(["builtAt", entry.builtAt ?? null]);
+   }
+   const address = generationAddress(entry) ?? filedAt;
+   return address === undefined
+      ? undefined
+      : JSON.stringify([address, generation]);
+}
+
+/**
+ * Whether `a` and `b` name one build ({@link buildIdentity}), each with the
+ * address it is filed or was read under.
+ */
+export function sameBuild(
+   a: { entry: BuildCarrier; at?: string },
+   b: { entry: BuildCarrier; at?: string },
+): boolean {
+   const identity = buildIdentity(a.entry, a.at);
+   return identity !== undefined && identity === buildIdentity(b.entry, b.at);
+}
+
 /**
  * The generation a standalone run builds at each address: one past every
  * generation `known` names at it ({@link generationAddress}), 1 at an

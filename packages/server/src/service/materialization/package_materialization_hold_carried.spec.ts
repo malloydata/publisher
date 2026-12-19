@@ -114,6 +114,36 @@ describe("a standalone run holds the tables it would carry to their contracts", 
       m.binding.dispose();
    });
 
+   it("names it until a run would carry another build of its table", async () => {
+      const m = await facade();
+      const at = (entry: ManifestEntry, more: Partial<ManifestEntry>) => ({
+         altered: { ...entry, ...more } as ManifestEntry,
+      });
+      const first = at(built("altered"), {
+         builtAddress: "altered",
+         generation: 2,
+      });
+      await m.binding.holdCarriedToContracts(first);
+      // The first run to read the report binds it to the build it carries.
+      expect([...m.binding.incompatibleTables(first)]).toEqual(["altered"]);
+      expect([...m.binding.incompatibleTables(first)]).toEqual(["altered"]);
+      // The same build, finished again by a refresh that wrote nothing.
+      const again = at(built("altered"), {
+         builtAddress: "altered",
+         generation: 2,
+         builtAt: "2026-11-01T06:00:00.000Z",
+      });
+      expect([...m.binding.incompatibleTables(again)]).toEqual(["altered"]);
+      // Another build of the table replaces the one judged.
+      const next = at(built("altered"), {
+         builtAddress: "altered",
+         generation: 3,
+         builtAt: "2026-11-02T00:00:00.000Z",
+      });
+      expect([...m.binding.incompatibleTables(next)]).toEqual([]);
+      m.binding.dispose();
+   });
+
    it("never judges a table it cannot read, or one with no contract, moved", async () => {
       const m = await facade();
       const gone = built("no_such_table");
