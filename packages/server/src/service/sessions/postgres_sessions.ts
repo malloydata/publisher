@@ -350,7 +350,19 @@ export function postgresSessionDriver(
             await session.client
                .query(BUILD_CLIENT_CHECK_SQL)
                .catch((err: unknown) => {
-                  if (refusesClientCheck(err)) clientCheckRefused = true;
+                  if (refusesClientCheck(err)) {
+                     clientCheckRefused = true;
+                     return;
+                  }
+                  // The session itself failed (the connection's own error, a
+                  // terminated backend, class 08 or 57P, which arrives
+                  // before the client's own `error` and `end`): the lend
+                  // fails as the lane settings' would, so the broker
+                  // replaces the session rather than lend a dead one. Any
+                  // other database answer leaves the session usable.
+                  if (session.closed || brokeSession(session, err)) {
+                     throw markSessionSetupFailure(err);
+                  }
                });
          }
       },
