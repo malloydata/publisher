@@ -890,10 +890,14 @@ var t = Date.now(); while (Date.now() - t < ms) {} return ms;
          if (asideServed !== 1) {
             // A binding made before the repair put the table back? A
             // reload binds again.
-            await fetch(`${pkgApi("aside")}?reload=true`);
-            notes.push(
-               `aside: after a reload the server answers ${JSON.stringify(await servedValue("aside"))}`,
-            );
+            try {
+               const reload = await fetch(`${pkgApi("aside")}?reload=true`);
+               notes.push(
+                  `aside: after a reload (${reload.status}) the server answers ${JSON.stringify(await servedValue("aside"))}`,
+               );
+            } catch (e) {
+               notes.push(`aside: the reload diagnostic failed: ${String(e)}`);
+            }
          }
          expect(asideServed).toBe(1);
          expect(await tablesLike(tableOf("aside"))).toEqual([tableOf("aside")]);
