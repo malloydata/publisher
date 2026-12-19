@@ -209,6 +209,56 @@ describe("watch mode by location", () => {
       ]);
    }, 30_000);
 
+   it("deletes a watched package that has published versions as a versioned one goes: every version, with its cleanup, and leaves the source", async () => {
+      await boot(false);
+      const env = await boot(true);
+      await env.getPackage(parsePackageName(PKG));
+      const deleted: string[] = [];
+      const previous = (
+         env as unknown as {
+            versionDeletedHook: ((p: string, v: string) => void) | null;
+         }
+      ).versionDeletedHook;
+      env.setVersionDeletedHook((packageName, versionId) => {
+         deleted.push(`${packageName}@${versionId}`);
+         previous?.(packageName, versionId);
+      });
+      await env.deletePackage(PKG, {
+         removeRecords: () => store!.deletePackageFromDatabase(ENV, PKG),
+      });
+      // Each deleted version's builds are stopped and its tables reclaimed.
+      expect(deleted).toEqual([`${PKG}@1.0.0`]);
+      expect(
+         (await env.getVersionService()!.versionRecords(PKG)).versions,
+      ).toEqual([]);
+      expect(env.getVersionService()!.cache.loadedVersionsOf(PKG)).toEqual([]);
+      expect(present(packageFolder())).toBe(false);
+      expect((await env.listPackages()).map((p) => p.name)).toEqual([]);
+      expect(env.isLive(PKG)).toBe(false);
+      expect(fs.readdirSync(source).sort()).toEqual([
+         "model.malloy",
+         "publisher.json",
+      ]);
+   }, 60_000);
+
+   it("keeps a watched package listed and served from its source when its last version is deleted", async () => {
+      await boot(false);
+      const env = await boot(true);
+      await env.getPackage(parsePackageName(PKG));
+      const result = await env.getVersionService()!.deleteVersion(PKG, "1.0.0");
+      expect(result.packageRemoved).toBe(false);
+      expect(
+         (await env.getVersionService()!.versionRecords(PKG)).versions,
+      ).toEqual([]);
+      expect((await env.listPackages()).map((p) => p.name)).toEqual([PKG]);
+      expect(
+         (await env.getPackage(parsePackageName(PKG))).getPackagePath(),
+      ).toBe(source);
+      // And on the next boot too: its row stayed.
+      const again = await boot(true);
+      expect((await again.listPackages()).map((p) => p.name)).toEqual([PKG]);
+   }, 60_000);
+
    it("refuses an install over a watched package, which serves its source", async () => {
       const env = await boot(true);
       await env.getPackage(parsePackageName(PKG));

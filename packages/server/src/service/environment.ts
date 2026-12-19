@@ -11872,7 +11872,7 @@ export class Environment {
          options.versioned === true ||
          (versions !== null &&
             (versions.cache.loadedVersionsOf(packageName).length > 0 ||
-               (await versions.isVersioned(packageName))))
+               (await versions.hasVersionRecords(packageName))))
       );
    }
 
@@ -12169,17 +12169,45 @@ export class Environment {
             // Nor may a restore an earlier boot could not finish bring it back.
             await this.discardPendingRestores(packageName);
 
-            const _package = this.resident(packageName);
+            let _package = this.resident(packageName);
+            // A watched package that also has published versions (an
+            // unwatched boot published them) is served from its source, and
+            // goes as a versioned package does: its served copy is unloaded
+            // here, then every version is removed and cleaned up below.
+            if (
+               _package !== undefined &&
+               this.isLive(packageName) &&
+               (await this.versionService?.hasVersionRecords(packageName))
+            ) {
+               this.assertNotLoadingForDelete(packageName);
+               this.transition(packageName, { type: "beginUnload" });
+               const served = _package;
+               this.retireConnectionGeneration(`package ${packageName}`, () =>
+                  served.releaseConnections(),
+               );
+               this.dropResident(packageName);
+               this.applyToSlot(packageName, undefined, { type: "delete" });
+               this.packageDeletions.set(
+                  packageName,
+                  this.packageDeletionCount(packageName) + 1,
+               );
+               await fs.promises
+                  .rm(this.installRecordPath(packageName), { force: true })
+                  .catch(() => {});
+               _package = undefined;
+            }
             if (!_package) {
                // A versioned package: every version goes, loaded or loading, with
                // the folder that holds them all. Only one: the folder of a
                // package that merely failed to load is kept, as before.
+               // Decided by the records, not by what is served: a watched
+               // package's versions are not served, and still go.
                const versions = this.versionService;
                const versioned =
                   versions !== null &&
                   (options.versioned === true ||
                      versions.cache.loadedVersionsOf(packageName).length > 0 ||
-                     (await versions.isVersioned(packageName)));
+                     (await versions.hasVersionRecords(packageName)));
                // The folder goes aside before the rows (#2345): a crash or a
                // failed remove after the rows must not leave version folders
                // no row names, which the next boot reads as rows the store
@@ -12279,19 +12307,7 @@ export class Environment {
                }
                return;
             }
-            // A guard for anything that bypasses the package lock.
-            if (this.lifecycle.phaseOf(packageName) === "loading") {
-               logger.error("Package loading. Can't unload.", {
-                  environmentName: this.environmentName,
-                  packageName,
-               });
-               throw new Error(
-                  "Package loading. Can't unload. " +
-                     this.environmentName +
-                     " " +
-                     packageName,
-               );
-            }
+            this.assertNotLoadingForDelete(packageName);
             this.transition(packageName, { type: "beginUnload" });
 
             // Drained so in-flight queries finish before the handle is released.
@@ -12337,6 +12353,22 @@ export class Environment {
                error,
             });
          }
+      }
+   }
+
+   /** A guard for anything that bypasses the package lock. */
+   private assertNotLoadingForDelete(packageName: string): void {
+      if (this.lifecycle.phaseOf(packageName) === "loading") {
+         logger.error("Package loading. Can't unload.", {
+            environmentName: this.environmentName,
+            packageName,
+         });
+         throw new Error(
+            "Package loading. Can't unload. " +
+               this.environmentName +
+               " " +
+               packageName,
+         );
       }
    }
 

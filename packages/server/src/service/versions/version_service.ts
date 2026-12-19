@@ -890,6 +890,15 @@ export class VersionService<P = unknown> {
       return (await this.recordsOf(packageName)).versions.size > 0;
    }
 
+   /**
+    * Whether the package has any published version on record, served or
+    * not: true for a watched package that has versions, whose delete must
+    * remove and clean up each of them.
+    */
+   async hasVersionRecords(packageName: string): Promise<boolean> {
+      return (await this.recordsOf(packageName)).versions.size > 0;
+   }
+
    /** The package's `latest` version, or null. */
    async latestOf(packageName: string): Promise<string | null> {
       return (await this.recordsOf(packageName)).latest;
@@ -2231,7 +2240,9 @@ export class VersionService<P = unknown> {
     * and the tables it alone owns reclaimed, as an archive reclaims them: a
     * refused delete has changed nothing. Deleting the package's only version
     * deletes the package, once no publish of another version of it is in
-    * flight; `packageRemoved` says whether that happened now.
+    * flight; `packageRemoved` says whether that happened now. Not a watched
+    * package's: it is served from its source directory, so it stays, listed
+    * and serving, with no versions.
     */
    async deleteVersion(
       packageName: string,
@@ -2247,6 +2258,7 @@ export class VersionService<P = unknown> {
       await this.getVersion(packageName, versionId);
       let packageGone = false;
       let purgeAttempted = false;
+      const keepsPackage = await host.isWatchMounted(packageName);
       // The package's last version takes the package with it, so what the
       // package's auto-runs built (its `scope: package` tables among them,
       // whose run records go with the package's rows) is reclaimed first,
@@ -2275,7 +2287,7 @@ export class VersionService<P = unknown> {
             this.environmentId,
             packageName,
          );
-         if (all.length <= 1) {
+         if (all.length <= 1 && !keepsPackage) {
             if (!packageLocked) throw new LastVersionUnlocked();
             await host.reclaimRemovedPackage?.(packageName);
          }
@@ -2311,6 +2323,7 @@ export class VersionService<P = unknown> {
                   {
                      within,
                      allowed: () =>
+                        !keepsPackage &&
                         (this.publishesInFlight.get(packageName) ?? 0) === 0,
                   },
                ),
@@ -2350,6 +2363,7 @@ export class VersionService<P = unknown> {
       // Read first without a lock; a delete that finds otherwise under the
       // version's lock starts again under the package's.
       const lastFirst =
+         !keepsPackage &&
          (await this.registry.listVersions(this.environmentId, packageName))
             .length <= 1;
       let deleted: Awaited<ReturnType<typeof deleteLocked>>;
@@ -2372,7 +2386,7 @@ export class VersionService<P = unknown> {
       }
       const packageRemoved = packageGone
          ? await this.finishPackageRemoval(packageName, purgeAttempted)
-         : deleted.wasLast
+         : deleted.wasLast && !keepsPackage
            ? await this.removePackageIfEmpty(packageName)
            : false;
       return { version: deleted.version, packageRemoved };
