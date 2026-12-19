@@ -92,7 +92,10 @@ function swappingTarget(): MaterializationTarget {
    };
 }
 
-function harness(rebind: () => Promise<unknown>) {
+function harness(
+   rebind: () => Promise<unknown>,
+   extraTargets: MaterializationTarget[] = [],
+) {
    const run = {
       id: "run-1",
       status: "FAILED",
@@ -100,15 +103,19 @@ function harness(rebind: () => Promise<unknown>) {
       version: "1.0.0",
       metadata: {},
    } as unknown as Materialization;
-   let targets = [swappingTarget()];
+   let targets = [swappingTarget(), ...extraTargets];
    const repository = {
       listMaterializations: async () => [run],
       listMaterializationTargets: async () => targets,
-      writeMaterializationTarget: async (w: { phase: string }) => {
-         targets = targets.map((t) => ({
-            ...t,
-            phase: w.phase as MaterializationTarget["phase"],
-         }));
+      writeMaterializationTarget: async (w: {
+         sourceEntityId: string;
+         phase: string;
+      }) => {
+         targets = targets.map((t) =>
+            t.sourceEntityId === w.sourceEntityId
+               ? { ...t, phase: w.phase as MaterializationTarget["phase"] }
+               : t,
+         );
       },
       getMaterializationById: async () => run,
       updateMaterialization: async (
@@ -131,7 +138,8 @@ function harness(rebind: () => Promise<unknown>) {
    });
    const connection = cutWarehouse();
    Object.assign(reclaimer, {
-      connectionResolverFor: async () => async () => connection,
+      connectionResolverFor: async () => async (name: string) =>
+         name === "wh" ? connection : undefined,
    });
    const repair = () =>
       (
@@ -174,6 +182,24 @@ describe("a repair that puts a table back under its served name", () => {
          throw new Error("rebind failed");
       });
       await h.repair();
+      expect(h.marked()).toBe(false);
+   });
+
+   it("rebinds even when another target of the run stays owed, and leaves it unmarked", async () => {
+      let rebinds = 0;
+      // A target on a connection that cannot be reached stays owed.
+      const unreachable = {
+         ...swappingTarget(),
+         sourceEntityId: "other",
+         physicalTableName: "items",
+         stagingTableName: "items_staging",
+         statementHandles: { connectionName: "gone", publisherRun: "run-1" },
+      };
+      const h = harness(async () => {
+         rebinds += 1;
+      }, [unreachable]);
+      await h.repair();
+      expect(rebinds).toBe(1);
       expect(h.marked()).toBe(false);
    });
 });

@@ -1666,6 +1666,8 @@ export class Reclaimer {
       // Runs whose repair put a table back under a served name: marked once
       // the package is bound again, below.
       const rebindFirst: Materialization[] = [];
+      // Any repair that put a name back, its run still owing or not.
+      let settledAny = false;
       await this.underPackageLocks(
          environment,
          environmentId,
@@ -1693,6 +1695,7 @@ export class Reclaimer {
                   inFlight,
                   onSettledName: () => {
                      settledName = true;
+                     settledAny = true;
                   },
                   onWritable: (name, connection, fn) =>
                      onWritableConnection(environment, name, connection, fn),
@@ -1707,7 +1710,7 @@ export class Reclaimer {
             }
          },
       );
-      if (rebindFirst.length === 0) return;
+      if (!settledAny) return;
       // A repair put a table back under a name the package's load found
       // empty: that table waits on the load's unread retry, whose backoff
       // may give up first. Bound again now, outside the locks, as a rebind
@@ -1725,6 +1728,7 @@ export class Reclaimer {
             return;
          }
       }
+      if (rebindFirst.length === 0) return;
       // Marked under the locks, as the swept drops rewrite the same
       // metadata there; no warehouse statement runs under them.
       await this.underPackageLocks(
