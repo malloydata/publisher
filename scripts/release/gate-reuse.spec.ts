@@ -77,17 +77,24 @@ describe("decide", () => {
     ...over,
   });
 
-  it("reuses each passing gate, newest record first", () => {
+  it("reuses each passing gate, across records", () => {
+    const newest = record([mark("publisher/main-thread")]);
+    const older = record([mark("publisher/cross-platform")]);
+    const reused = decide([newest, older], { tree: TREE, hash: HASH });
+    expect(Object.keys(reused).sort()).toEqual([
+      "publisher/cross-platform",
+      "publisher/main-thread",
+    ]);
+  });
+
+  it("lets the newest verdict settle a gate: an older success never outranks a newer failure", () => {
     const newest = record([mark("publisher/main-thread", "failure")]);
     const older = record([
       mark("publisher/cross-platform"),
       mark("publisher/main-thread"),
     ]);
     const reused = decide([newest, older], { tree: TREE, hash: HASH });
-    expect(Object.keys(reused).sort()).toEqual([
-      "publisher/cross-platform",
-      "publisher/main-thread",
-    ]);
+    expect(Object.keys(reused)).toEqual(["publisher/cross-platform"]);
   });
 
   it("reuses nothing from another tree or other gate workflows", () => {

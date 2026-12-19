@@ -229,10 +229,12 @@ jobs:
           touch "$MARKS"
           node scripts/release/gate-reuse.mjs record --sha "$GITHUB_SHA" \
             --marks "$MARKS" --out "$RUNNER_TEMP/gate-marks/marks.json"
-      - uses: actions/upload-artifact@v4
+      # A rerun of `mark` (rerun-preempted.yml) replaces the first record.
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: ${{ !cancelled() }}
         with:
           name: gate-marks
+          overwrite: true
           path: ${{ runner.temp }}/gate-marks/marks.json
           retention-days: 14
 

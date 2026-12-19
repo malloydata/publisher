@@ -221,6 +221,8 @@ export function mergePlan(manifest, { main = "main" } = {}) {
       { step: s.step, waitHead: { pr: s.pr, sha: wrap } },
       {
         step: s.step,
+        // GitHub works out mergeability after a push; retried, never twice merged.
+        retry: { pr: s.pr },
         run: [
           "gh",
           "pr",
@@ -249,11 +251,16 @@ export function mergePlan(manifest, { main = "main" } = {}) {
     );
     before = s.tree;
   }
-  plan.push({
-    check: `origin/${main}`,
-    tree: manifest.headTree,
-    what: "the train's head",
-  });
+  plan.push(
+    {
+      check: `origin/${main}`,
+      tree: manifest.headTree,
+      what: "the train's head",
+    },
+    // The last merge's push may change only paths the gates ignore; a
+    // dispatch gates main either way, and reuses the train's run.
+    { run: ["gh", "workflow", "run", "release-gates.yml", "--ref", main] },
+  );
   return plan;
 }
 
@@ -637,8 +644,15 @@ export class Train {
           throw new Error(`#${a.waitHead.pr}'s head did not become ${want}`);
       } else {
         const [cmd, ...args] = a.run.map(sub);
-        const out = this.sh(cmd, args).out;
-        if (a.capture) vars[a.capture] = out;
+        let r = this.sh(cmd, args, { allowFail: Boolean(a.retry) });
+        for (let i = 1; a.retry && r.status !== 0; i++) {
+          if (this.pr(a.retry.pr).state === "MERGED") break;
+          if (i === 5)
+            throw new Error(`${cmd} ${args[0]} ${args[1]}: ${r.err}`);
+          await this.sleep(5000);
+          r = this.sh(cmd, args, { allowFail: true });
+        }
+        if (a.capture) vars[a.capture] = r.out;
       }
     }
     this.log(

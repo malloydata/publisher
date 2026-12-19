@@ -97,6 +97,17 @@ describe("mergePlan", () => {
     ]);
   });
 
+  it("ends by dispatching main's gates", () => {
+    expect(plan[plan.length - 1].run).toEqual([
+      "gh",
+      "workflow",
+      "run",
+      "release-gates.yml",
+      "--ref",
+      "main",
+    ]);
+  });
+
   it("merges in order, each at the commit it pushed, and never pushes main", () => {
     const merges = plan.filter(
       (a) => a.run?.[1] === "pr" && a.run[2] === "merge",
@@ -136,7 +147,10 @@ describe("mergePlan", () => {
 });
 
 describe("merge --execute against a fake git and gh", () => {
-  function fake(m: ReturnType<typeof manifest>, { wrongAt = 0 } = {}) {
+  function fake(
+    m: ReturnType<typeof manifest>,
+    { wrongAt = 0, failOnce = 0 } = {},
+  ) {
     let mainTree = m.base.tree;
     const heads = new Map<number, string>();
     const calls: string[] = [];
@@ -177,6 +191,10 @@ describe("merge --execute against a fake git and gh", () => {
       }
       if (cmd === "gh" && args[1] === "merge") {
         const s = m.steps.find((x) => x.pr === Number(args[2]))!;
+        if (s.step === failOnce) {
+          failOnce = 0;
+          return { status: 1, out: "", err: "not mergeable" };
+        }
         mainTree = s.step === wrongAt ? "someone-else" : s.tree;
         return ok();
       }
@@ -207,6 +225,15 @@ describe("merge --execute against a fake git and gh", () => {
     expect(calls.find((c) => c.startsWith("gh pr merge 101"))).toContain(
       "--match-head-commit wrap-",
     );
+  });
+
+  it("retries a merge GitHub is not ready for", async () => {
+    const m = manifest(2);
+    const { sh, calls } = fake(m, { failOnce: 1 });
+    expect(
+      (await train(m, sh, "/nonexistent").merge({ execute: true })).status,
+    ).toBe("merged");
+    expect(calls.filter((c) => c.startsWith("gh pr merge 101")).length).toBe(2);
   });
 
   it("stops at the first step whose tree does not match", async () => {
@@ -458,6 +485,29 @@ describe("build on a real repository", () => {
     expect(readFileSync(path.join(dir, "MANIFEST.md"), "utf8")).toContain(
       "| 3 | #3 PR 3 |",
     );
+
+    // What merge does with each step: a commit of the step's tree on main's
+    // head and the train commit squashes onto main as exactly that tree.
+    git(work, "checkout", "-q", "-B", "sim", "origin/main");
+    for (const s of m.steps) {
+      const head = git(work, "rev-parse", "HEAD");
+      const wrap = git(
+        work,
+        "commit-tree",
+        s.tree,
+        "-p",
+        head,
+        "-p",
+        s.commit,
+        "-m",
+        "w",
+      );
+      expect(git(work, "merge-base", "--is-ancestor", s.prHead, wrap)).toBe("");
+      git(work, "merge", "-q", "--squash", wrap);
+      git(work, "commit", "-q", "-m", `squash ${s.pr}`);
+      expect(git(work, "rev-parse", "HEAD^{tree}")).toBe(s.tree);
+    }
+    git(work, "checkout", "-q", "train/test");
 
     expect(t.interdiff(2)).toBe("");
     expect(t.interdiff(3)).toContain("++from 3, resolved");

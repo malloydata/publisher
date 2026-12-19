@@ -378,6 +378,11 @@ The safety rules, which `merge --execute` enforces:
   must be step k's. The first mismatch stops the train: someone else merged, or a head moved.
 - **`main` ends on the tested tree**: after the last step, `main`'s tree must be the train's head's.
   Nothing pushes to `main` directly, and nothing force-pushes.
+- **A stop is fixed forward.** Someone merging to `main` mid-train shows up as a mismatch after
+  that step has landed (the squash cannot be undone); stop, and land the rest as a new train on the
+  new `main`. Never revert to make the trees match.
+- At the end it dispatches `release-gates.yml` on `main`, so `main` is gated (by reuse) even when the
+  last PR changes only paths the gates ignore.
 
 The cost rules:
 

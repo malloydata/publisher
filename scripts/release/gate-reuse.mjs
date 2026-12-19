@@ -116,10 +116,15 @@ export function candidateRuns(runs, { tree, now, days, repoName, runId }) {
  */
 export function decide(records, { tree, hash, baselines = {} }) {
   const reused = {};
+  const settled = new Set();
   for (const record of records) {
     if (record?.tree !== tree || record?.workflowsHash !== hash) continue;
     for (const mark of record.marks ?? []) {
-      if (mark.state !== "success" || reused[mark.context]) continue;
+      // The newest record with a verdict settles a context: an older success
+      // never outranks a newer failure of the same tree.
+      if (settled.has(mark.context)) continue;
+      settled.add(mark.context);
+      if (mark.state !== "success") continue;
       if (!mark.url) continue;
       if (mark.context in BASELINED) {
         const baseline = baselineOf(mark.description);
@@ -253,7 +258,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
         },
         latestOf: async (pkg) => {
           const response = await fetch(
-            `https://registry.npmjs.org/-/package/${pkg}/dist-tags`,
+            `https://registry.npmjs.org/-/package/${pkg.replace("/", "%2f")}/dist-tags`,
           );
           if (!response.ok) throw new Error(`npm ${response.status}`);
           const latest = (await response.json()).latest;
