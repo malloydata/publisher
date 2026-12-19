@@ -57,6 +57,7 @@ class FakePublisher:
         self.sql = []
         self.listing = []  # what `GET .../loads` lists, newest first
         self.sql_status = 200
+        self.connection = {"name": "lake", "type": "ducklake", "ducklakeConnection": {"catalog": {"metadataSchema": "dlt_sync"}}}  # what the serving API's connection read answers
         self.rows_in_objects = None  # reads the objects at the moment of the load, when set
         self.columns_in_objects = None  # their columns, as {name: [values]}, when set
         outer = self
@@ -109,6 +110,11 @@ class FakePublisher:
             if table is None:
                 return 404, {"reason": "TABLE_NOT_FOUND", "message": "no such table"}
             return 200, {"schema": sync, "name": stream, "partitionedBy": [], "rowCount": table["rows"] + 3, "columns": [{"name": n, "type": t} for n, t in table["columns"].items()]}
+        found = re.fullmatch(r"/api/v0/environments/([\w-]+)/connections/(\w+)", path)
+        if found:
+            if self.connection is None:
+                return 404, {"reason": "CONNECTION_NOT_FOUND", "message": "no such connection"}
+            return 200, self.connection
         found = re.fullmatch(r"/api/v0/environments/([\w-]+)/connections/(\w+)/sqlQuery", path)
         if found:
             self.sql.append(body["sqlStatement"])
@@ -303,6 +309,33 @@ class BoundaryTests(RunTestCase):
         self.assertEqual(self.fake_source.pulls[0][1][0], datetime(2026, 5, 30, 11, tzinfo=UTC))  # the boundary less the hour's lag
         self.assertEqual(self.keys(), ["run1:orders:r0"])
         self.assertEqual(events.failures, 0)
+
+
+class LakeIdentityTests(RunTestCase):
+    def check(self):
+        dlt_sync.check_same_lake(self.admin(), "dlt-sync", "lake", "dlt_sync")
+
+    def test_a_connection_over_the_catalog_run_writes_passes(self):
+        self.check()
+        self.assertEqual([path for _, path, _, _ in self.publisher.requests], ["/api/v0/environments/dlt-sync/connections/lake"])
+
+    def test_a_connection_over_another_catalog_is_refused_with_how_to_fix_it(self):
+        self.publisher.connection["ducklakeConnection"]["catalog"]["metadataSchema"] = "other_lake"
+        with self.assertRaises(Refusal) as refused:
+            self.check()
+        self.assertIn("reads the catalog 'other_lake', not the catalog 'dlt_sync'", str(refused.exception))
+        self.assertIn("catalog.metadataSchema is 'dlt_sync'", refused.exception.fix)
+
+    def test_a_connection_with_no_metadata_schema_a_non_ducklake_one_and_a_missing_one_are_refused(self):
+        del self.publisher.connection["ducklakeConnection"]["catalog"]["metadataSchema"]
+        with self.assertRaisesRegex(Refusal, "reads the default catalog"):
+            self.check()
+        self.publisher.connection = {"name": "lake", "type": "duckdb"}
+        with self.assertRaisesRegex(Refusal, "is not a ducklake connection"):
+            self.check()
+        self.publisher.connection = None
+        with self.assertRaisesRegex(Refusal, "refused the read of connection 'lake'"):
+            self.check()
 
 
 class CommitTests(RunTestCase):
@@ -901,6 +934,22 @@ class RunCommandTests(unittest.TestCase):
             code, out, err = self.run_cli()
         self.assertEqual(code, 0, out + err)
         self.assertEqual([rows for stream, rows in self.publisher.rows_in_objects if stream == "orders"], [[(True, 10)]])
+
+    def test_a_connection_over_another_catalog_stops_the_run_before_anything_is_written(self):
+        self.publisher.connection["ducklakeConnection"]["catalog"]["metadataSchema"] = "other_lake"
+        code, out, err = self.run_cli()
+        self.assertEqual(code, 1, out + err)
+        self.assertIn("reads the catalog 'other_lake'", err)
+        self.assertIn("fix: serve environment", err)
+        self.assertEqual([r for r in self.publisher.requests if r[0] != "GET"], [])
+
+    def test_a_table_already_at_the_column_cap_refuses_a_run_that_adds_a_column(self):
+        columns = {"id": "BIGINT", "updated_at": "TIMESTAMP WITH TIME ZONE", **{f"extra_{i}": "VARCHAR" for i in range(dlt_sync.MAX_COLUMNS - 2)}}
+        self.publisher.tables[("shop", "orders")] = {"columns": columns, "rows": 10, "cursor_max": "2025-01-01 09:00:00+00"}
+        code, out, err = self.run_cli("--streams", "orders")
+        self.assertEqual(code, 1, out + err)
+        self.assertIn(f"stream orders would have {dlt_sync.MAX_COLUMNS + 4} columns, over the limit of {dlt_sync.MAX_COLUMNS}", err + out)
+        self.assertEqual(self.publisher.loads, [])
 
     def test_an_end_alone_resumes_from_the_table_rather_than_from_the_floor(self):
         self.publisher.tables[("shop", "orders")] = {"columns": {"id": "BIGINT", "updated_at": "TIMESTAMP WITH TIME ZONE"}, "rows": 10, "cursor_max": "2025-01-01 09:00:00+00"}

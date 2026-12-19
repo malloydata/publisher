@@ -775,6 +775,7 @@ class ChildStream:
     boundary: Any
     interval: Mapping[str, Any] | None
     partial: bool = False  # `columns` types some fields and the rest pass as their values come (`run --type`), rather than being all of them
+    stored: tuple[str, ...] = ()  # the columns the table already holds (`run`), which count toward the column cap with the range's
 
 
 @dataclass(frozen=True)
@@ -1617,7 +1618,7 @@ def stream_plan(run: ChildRun, stream: ChildStream, found: Pullable) -> tuple[st
             if column not in stream.columns:
                 raise Refusal(f"{column} is not among the declared fields of {stream.name}", "declare it in the source's type", "type-mismatch")
     if stream.columns:
-        check_columns(stream.columns, (), replace(spec, cursor=None))  # the rules `check_range` applies to what a pull staged, on what the type declares
+        check_columns(stream.columns, stream.stored, replace(spec, cursor=None))  # the rules `check_range` applies to what a pull staged, on what the type declares
     if spec.mode == "replace":
         return None, [(to_bound(FLOOR, "timestamp"), to_bound(run.as_of, "timestamp"))]
     declared = stream.columns[spec.cursor] if typed else stream.columns.get(spec.cursor) or stream.cursor_type
@@ -1639,14 +1640,14 @@ def discard_staged(files: Iterable[Staged], budget: Budget) -> None:
         budget.release(held)  # only after the unlink: a file still on disk is still counted
 
 
-def check_range(run: ChildRun, spec: Spec, files: Sequence[Staged]) -> list[dict[str, Any]]:
+def check_range(run: ChildRun, stream: ChildStream, spec: Spec, files: Sequence[Staged]) -> list[dict[str, Any]]:
     """The range's rules on its staged files, and its `objects`; every path is checked by realpath against staging.dir/out."""
     columns: dict[str, str] = {}
     for staged in files:
         for name, kind in staged.columns.items():
             columns.setdefault(name, kind)
     # The cursor's declared type, not its Arrow type, is checked by the host: a date cursor is staged as a date.
-    check_columns(columns, (), replace(spec, cursor=None))
+    check_columns(columns, stream.stored, replace(spec, cursor=None))
     for staged in files:
         if not inside(staged.path, run.out_dir):
             raise Refusal("a staged file lies outside staging.dir/out")
@@ -1679,7 +1680,7 @@ def run_stream(run: ChildRun, stream: ChildStream, found: Pullable | BaseExcepti
         for index, (low, high) in enumerate(ranges):
             window = None if cursor_type is None else (window_value(low, cursor_type, first=index == 0), window_value(high, cursor_type))
             staged = pull(found, window, f"{stream.name}.r{index}")
-            objects = check_range(run, spec, staged)
+            objects = check_range(run, stream, spec, staged)
             wire.emit("range_complete", stream=stream.name, range=index, **{"from": low, "to": high}, objects=objects)
             staged = []
     except Exception as error:  # noqa: BLE001 - the code is classified from the cause chain, never from its text
@@ -2106,6 +2107,7 @@ class TableState:
     kind: str | None  # the cursor column's type as the table holds it
     boundary: int | str | None  # the newest cursor value, as `plan_ranges` takes a boundary
     exists: bool = True  # the table is there to be read; a replace re-reads its count only then
+    columns: tuple[str, ...] = ()  # the table's column names
 
 
 NO_TABLE = TableState(0, None, None, False)
@@ -2285,6 +2287,22 @@ def read_progress(api: Admin, environment: str, connection: str, sql: str) -> tu
     return row.get("cursor_max"), int(row["n"])
 
 
+def check_same_lake(api: Admin, environment: str, connection: str, catalog: str) -> None:
+    """Refuses unless the connection the progress is read through is a ducklake over the catalog the loads write: a catalog is named by its `metadataSchema`, which the admin API sets to the catalog's name.
+
+    Another lake's table of the same name would otherwise give the wrong boundary and count, and a merge would skip rows. The Postgres database is not compared: the route does not return it."""
+    fix = f"serve environment {environment!r} with a ducklake connection {connection!r} whose catalog.metadataSchema is {catalog!r}, or pass --environment, --connection and --catalog that agree"
+    try:
+        found = api.get(f"/environments/{_segment(environment)}/connections/{_segment(connection)}")
+    except ApiError as error:
+        raise Refusal(f"Publisher's serving API refused the read of connection {connection!r} in environment {environment!r}: {error}", fix) from None
+    ducklake = found.get("ducklakeConnection") if isinstance(found, dict) else None
+    schema = ((ducklake or {}).get("catalog") or {}).get("metadataSchema")
+    if schema != catalog:
+        what = "is not a ducklake connection" if not ducklake else f"reads the catalog {schema!r}" if schema else "reads the default catalog"
+        raise Refusal(f"connection {connection!r} in environment {environment!r} {what}, not the catalog {catalog!r} that `run` writes", fix)
+
+
 def table_state(admin: Admin, api: Admin, args: argparse.Namespace, sync: str, spec: Spec, now: datetime) -> TableState:
     """What the table holds, read from the table itself: it keeps no state beside it, and a snapshot expiry changes none of it."""
     columns = read_table(admin, args.catalog, sync, spec.stream)
@@ -2300,9 +2318,9 @@ def table_state(admin: Admin, api: Admin, args: argparse.Namespace, sync: str, s
             )
     top, rows = read_progress(api, args.environment, args.connection, progress_sql(args.connection, sync, spec.stream, spec.cursor, kind, now))
     if top is None or kind is None:
-        return TableState(rows, kind, None)
+        return TableState(rows, kind, None, columns=tuple(columns))
     newest = cursor_instant(top, kind)
-    return TableState(rows, kind, int(newest.timestamp()) if kind == "number" else to_bound(newest, kind))
+    return TableState(rows, kind, int(newest.timestamp()) if kind == "number" else to_bound(newest, kind), columns=tuple(columns))
 
 
 def ensure_catalog(admin: Admin, catalog: str) -> str:
@@ -2527,6 +2545,7 @@ def run_command(args: argparse.Namespace) -> int:
 
         run_id = uuid.uuid4().hex
         data_path = ensure_catalog(admin, args.catalog)
+        check_same_lake(api, args.environment, args.connection, args.catalog)
         admin.call("PUT", f"/catalogs/{_segment(args.catalog)}/schemas/{_segment(sync)}")
         staging_base = staging_dir(data_path, sync, run_id)
         stage_root = staging_base / "out"
@@ -2546,7 +2565,7 @@ def run_command(args: argparse.Namespace) -> int:
                 # A number cursor's `--type` only picks the window's unit: the column stays the integer it comes, which Publisher's merge needs.
                 columns = {column: type_ for column, type_ in columns.items() if not (column == planned.spec.cursor and type_ == "number")}
             states[name] = state
-            streams.append(ChildStream(name, columns, kind, state.boundary, start.interval, partial=bool(columns)))  # `--type` types the columns it names and leaves the rest as they come
+            streams.append(ChildStream(name, columns, kind, state.boundary, start.interval, partial=bool(columns), stored=state.columns))  # `--type` types the columns it names and leaves the rest as they come
         run = ChildRun(now, args.network, False, source, {}, secrets, sources_dir, str(staging_base), RUN_MAX_BYTES, tuple(streams))
         budget = Budget(RUN_MAX_BYTES, scratch=start.workdir / "scratch", local=True)
         STAGING_BUDGET = budget
