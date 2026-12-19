@@ -71,8 +71,8 @@ export function installSettings(input: SettingsInput = {}): {
 }
 
 /**
- * The flags that set `sync.*`, which a config file may not (launch settings
- * only). `command` repeats its flag, so an element may hold a comma or start with a dash.
+ * The flags that set `sync.*`, which a config file may not (a variable and a
+ * flag only). `command` repeats its flag, one element each, so an element may start with a dash; a flag's value splits on commas, so no element holds one.
  */
 export function syncFlags(sync: {
    command?: string[];

@@ -2572,5 +2572,41 @@ describe("?dryRun=true on an environment write", () => {
             "127.0.0.1",
          );
       });
+
+      it("answers a create as a real POST of the same body leaves the environment", async () => {
+         const current = await openStore();
+         const app = routes(current);
+         const body = {
+            name: "fresh_env",
+            readme: "would-be readme",
+            connections: [
+               lake(),
+               { ...lake(), postgresConnection: { host: "other" } },
+            ],
+            storageDestinations: [ducklake("dest", {}, {})],
+            syncs: [{ name: "orders", source: "builtin:url", package: "shop" }],
+         };
+         const dry = await request(app)
+            .post("/api/v0/environments?dryRun=true")
+            .send(body);
+         expect(dry.status).toBe(200);
+         const real = await request(app)
+            .post("/api/v0/environments")
+            .send(body);
+         expect(real.status).toBe(200);
+         const after = (
+            await request(app).get("/api/v0/environments/fresh_env")
+         ).body;
+         for (const field of [
+            "name",
+            "resource",
+            "readme",
+            "connections",
+            "storageDestinations",
+            "syncs",
+         ]) {
+            expect(dry.body[field], field).toEqual(after[field]);
+         }
+      });
    });
 });

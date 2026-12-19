@@ -540,11 +540,6 @@ export function resetAdmissionTelemetryForTesting(): void {
    resetInstrumentsForTesting();
 }
 
-/**
- * Judges a metadata PATCH under the package lock: `body` against `target`,
- * the metadata of the package it is applied to. Returns the body to apply, or
- * throws to refuse it.
- */
 /** What {@link Environment.refuseUpdate} leaves for the update to build from. */
 interface CheckedUpdate {
    /** The destinations the update leaves; absent when the body carried none. */
@@ -577,6 +572,11 @@ function environmentView(
    };
 }
 
+/**
+ * Judges a metadata PATCH under the package lock: `body` against `target`,
+ * the metadata of the package it is applied to. Returns the body to apply, or
+ * throws to refuse it.
+ */
 export type AdmitUpdate = (body: ApiPackage, target: ApiPackage) => ApiPackage;
 
 /** A fetched manifest's extract entries. */

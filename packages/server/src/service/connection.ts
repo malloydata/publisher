@@ -1870,19 +1870,6 @@ function proxyRemoteType(
       : {};
 }
 
-/**
- * @param isUpdateConnectionRequest Forces a DuckLake re-ATTACH even when the
- *   catalog is already attached, so a generation replacing one after a config
- *   change rebinds to the new catalog DSN and storage secrets rather than the
- *   prior attach state. Only the DuckLake branch reads it.
- * @param options.origin "storage-destination" for the operator's own storage
- *   destinations, which the S3 credential-chain policy treats differently.
- * @param options.onDuckDBReopened Called when a DuckDB connection was closed
- *   so the next lookup reopens it, because its instance died or a DuckLake
- *   one was found without its catalog on its locked instance: anything
- *   memoized against the closed connection (a compiled serve shape) must be
- *   dropped.
- */
 /** `connections` as an environment holds them over `destinations`: each checked and cloned, the refusals a write makes; builds and registers nothing. */
 export function assembleOverDestinations(
    connections: ApiConnection[],
@@ -1897,6 +1884,19 @@ export function assembleOverDestinations(
    );
 }
 
+/**
+ * @param isUpdateConnectionRequest Forces a DuckLake re-ATTACH even when the
+ *   catalog is already attached, so a generation replacing one after a config
+ *   change rebinds to the new catalog DSN and storage secrets rather than the
+ *   prior attach state. Only the DuckLake branch reads it.
+ * @param options.origin "storage-destination" for the operator's own storage
+ *   destinations, which the S3 credential-chain policy treats differently.
+ * @param options.onDuckDBReopened Called when a DuckDB connection was closed
+ *   so the next lookup reopens it, because its instance died or a DuckLake
+ *   one was found without its catalog on its locked instance: anything
+ *   memoized against the closed connection (a compiled serve shape) must be
+ *   dropped.
+ */
 export function buildEnvironmentMalloyConfig(
    connections: ApiConnection[] = [],
    environmentPath: string = "",

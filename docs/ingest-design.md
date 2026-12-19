@@ -255,12 +255,12 @@ builder's and the skill's, and the parity case in `dlt_publisher_live_test.py` i
 ## 7. Execution and security
 
 **Publisher runs `sync.command` as a [pipeline child](external-pipelines.md#2-the-child-contract) per (run, sync);**
-unset, ingests fail `ingest-child-not-configured`. Every `sync.*` setting is launch-only: an environment variable or a
-flag, never config, REST or a push. Behind a host, a build runner is that Publisher, started with `role: build`
+unset, ingests fail `ingest-child-not-configured`. Every `sync.*` setting is an environment variable or a
+flag only, never config, REST or a push. Behind a host, a build runner is that Publisher, started with `role: build`
 (`serve | build | admin`), the server-pieces PR's setting, shipped in 0.26.3 (#2583; D1).
 
 - **Whose code runs:** never a package's. A sync's `source` is `builtin:<name>`, in the `-dlt` image, or
-  `<name>.py:<fn>` inside `sync.sourcesDir`, a launch setting; a path is refused when the sync is written, and a missing file fails the run, never the write.
+  `<name>.py:<fn>` inside `sync.sourcesDir`, a variable and a flag only; a path is refused when the sync is written, and a missing file fails the run, never the write.
 - **Credentials:** the sync's write-only `secrets`, which reach the child as `DLT_SECRET_<n>` variables, named in
   the request.
 - **Behind a host,** the child's isolation is the build runner's
