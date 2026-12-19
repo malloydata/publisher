@@ -202,6 +202,7 @@ for (const shape of SHAPES) {
                   physicalTableName: "th_rollup__g2",
                   materializedTableId: "mt-th-rollup-g2",
                   realization: "COPY",
+                  generation: 2,
                },
             ],
             referenceManifest,

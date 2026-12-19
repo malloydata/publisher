@@ -70,9 +70,9 @@ describe("a query over a stored parent, through the parent's join", () => {
                .map((s) => [s.name, s.sourceEntityId.slice(0, 12)])
                .sort(),
          ).toEqual([
-            ["counts", "db765e053b57"],
-            ["daily", "bc90b94ab1b2"],
-            ["rollup", "f4176a3a7bb6"],
+            ["counts", "8a9e4c328831"],
+            ["daily", "94e20f7c973c"],
+            ["rollup", "fe34cbd3f3c1"],
          ]);
       });
    }
