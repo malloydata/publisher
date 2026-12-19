@@ -90,7 +90,7 @@ function tooLarge(limits: {
    bytes: number;
 }): ArchiveTooLargeError {
    return new ArchiveTooLargeError(
-      `The package's links would copy past a fixed limit (${limits.entries.toLocaleString("en-US")} entries or ${limits.bytes.toLocaleString("en-US")} bytes); nothing was placed. Put fewer links to directories in the package.`,
+      `The package's links would copy past a fixed limit (${limits.entries.toLocaleString("en-US")} entries, ${limits.bytes.toLocaleString("en-US")} bytes, or the longest path the file system holds); nothing was placed. Put fewer links to directories in the package.`,
    );
 }
 
@@ -212,7 +212,7 @@ export async function normalizePackageTree(
    /** An entry gone since it was listed: the tree changed under the publish. */
    const treeChanged = (error: unknown): never => {
       const code = (error as NodeJS.ErrnoException).code;
-      if (code === "ENOENT" || code === "ENOTDIR") {
+      if (code === "ENOENT" || code === "ENOTDIR" || code === "ELOOP") {
          throw new PackageTreeChangedError(code);
       }
       throw error;
@@ -270,7 +270,9 @@ export async function normalizePackageTree(
       let entries: fs.Dirent[];
       try {
          entries = await fs.promises.readdir(from, { withFileTypes: true });
-      } catch {
+      } catch (error) {
+         // Gone or swapped since it was resolved: never copied as empty.
+         treeChanged(error);
          return;
       }
       for (const entry of entries) {
@@ -345,7 +347,9 @@ export async function normalizePackageTree(
          } else {
             // A link to a directory that holds it would copy without end.
             const linkReal = path.join(
-               await fs.promises.realpath(path.dirname(path.join(root, link))),
+               await fs.promises
+                  .realpath(path.dirname(path.join(root, link)))
+                  .catch(treeChanged),
                path.basename(link),
             );
             if (within(to.dir, linkReal)) {
@@ -360,8 +364,17 @@ export async function normalizePackageTree(
          await fs.promises.rm(path.join(root, link), { force: true });
       }
       for (const { link, from } of placed) {
-         await fs.promises.rename(from, path.join(root, link));
+         await fs.promises
+            .rename(from, path.join(root, link))
+            .catch(treeChanged);
       }
+   } catch (error) {
+      // Copies nest a link's path inside another's, so a few long names
+      // can pass the longest path the file system holds: a limit, too.
+      if ((error as NodeJS.ErrnoException).code === "ENAMETOOLONG") {
+         throw tooLarge(limits);
+      }
+      throw error;
    } finally {
       await fs.promises.rm(scratch, { recursive: true, force: true });
    }

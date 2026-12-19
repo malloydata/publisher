@@ -231,6 +231,21 @@ describe("normalizePackageTree", () => {
       expect(error).toBeInstanceOf(ArchiveTooLargeError);
    });
 
+   it("refuses links whose copies nest past the longest path, as a limit", async () => {
+      const dir = root();
+      const name = (i: number) => `${"d".repeat(200)}${i}`;
+      for (let i = 0; i < 12; i++) fs.mkdirSync(path.join(dir, name(i)));
+      fs.writeFileSync(path.join(dir, name(11), "f.csv"), "x");
+      for (let i = 0; i < 11; i++) {
+         fs.symlinkSync(
+            `../${name(i + 1)}`,
+            path.join(dir, name(i), `${"l".repeat(200)}`),
+         );
+      }
+      const error = await normalizePackageTree(dir).catch((e: unknown) => e);
+      expect(error).toBeInstanceOf(ArchiveTooLargeError);
+   });
+
    it("refuses links whose copies pass the byte limit", async () => {
       const dir = root();
       fs.writeFileSync(path.join(dir, "big.csv"), "x".repeat(600));
