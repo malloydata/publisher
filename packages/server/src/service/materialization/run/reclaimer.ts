@@ -101,6 +101,7 @@ import {
 import {
    backupNameOf,
    runBackupNameOf,
+   stagingNameOf,
    stagingNamesOf,
 } from "./build_table_names";
 import { isGeneration } from "../domain/generation";
