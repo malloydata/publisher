@@ -321,6 +321,7 @@ read a value you do not know as the status's generic case. Every value the serve
 | `VERSION_NOT_LATEST`              | 409                | An auto-run of a version other than `latest` in a package whose versions share their tables. |
 | `DELETE_INCOMPLETE`               | 503                | A package or environment delete could not reclaim what it owns: a build still running, or a warehouse table whose drop failed or whose ownership could not be read. Nothing was removed; send the delete again to finish it (since 0.27.0). |
 | `ENVIRONMENT_FOLDER_SHARED`       | 409                | An environment delete whose folder is also another registered environment's (their names differ only in letter case, on a case-insensitive file system), or holds it, or lies inside it. Deleting it would delete the other's files, so nothing was removed (since 0.27.0). |
+| `PACKAGE_TREE_CHANGED`            | 409                | The package's files changed while the version was being published (a file swapped for a link or for another file). Nothing was placed; publish again (since 0.28.0). |
 | `VERSION_ARCHIVED`                | 410                | The version is archived. |
 | `VERSION_REGISTRY_UNBOUND`        | 409                | The environment's version registry is not bound yet, so it cannot publish a version. Retry once the environment is added. |
 

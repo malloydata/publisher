@@ -11,6 +11,9 @@
 import { PostgresConnection } from "@malloydata/db-postgres";
 import type { Connection } from "@malloydata/malloy";
 import { afterEach, describe, expect, it } from "bun:test";
+import * as fs from "fs";
+import * as os from "os";
+import * as path from "path";
 import {
    DIGEST_IDENTITY_PREFIX,
    UnknownConnectionKeys,
@@ -33,6 +36,17 @@ import {
    type VersionFiles,
 } from "./versions/package_content_hash";
 import { packageFilesIdentity } from "./extracts/extract_binding";
+
+/** Whether the temporary directory's file system folds case, as macOS's does by default. */
+function caseInsensitive(): boolean {
+   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "case-"));
+   try {
+      fs.writeFileSync(path.join(dir, "a"), "");
+      return fs.existsSync(path.join(dir, "A"));
+   } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+   }
+}
 
 const packages = textAddressPackages();
 afterEach(async () => {
@@ -108,6 +122,67 @@ describe("a build's plan computes each table's text address", () => {
       expect(two.stored).not.toBe(one.stored);
    });
 
+   describe("hashes the given a source reads, through selective imports", () => {
+      const b = (k: string) =>
+         `##! experimental.givens\ngiven: K :: number is ${k}`;
+      const C = `##! experimental.givens\ngiven: K :: number is 99\nsource: x is ${ROWS}`;
+      const both = async (
+         model: string,
+         files: Record<string, string> = {},
+      ): Promise<{ text: [string, string]; today: [string, string] }> => {
+         const at = (k: string) =>
+            packageOf({
+               "b.malloy": b(k),
+               "c.malloy": C,
+               ...files,
+               "m.malloy": model,
+            });
+         const one = await at("2");
+         const two = await at("3");
+         const address = async (pkg: typeof one) => {
+            const compiled = await compilePackageBuildPlan(pkg);
+            const id = Object.keys(compiled.tables).find(
+               (k) => compiled.tables[k].source.name === "stored",
+            ) as string;
+            return [
+               compiled.textAddresses?.[id] as string,
+               compiled.addresses?.[id] as string,
+            ];
+         };
+         const [t1, a1] = await address(one);
+         const [t2, a2] = await address(two);
+         return { text: [t1, t2], today: [a1, a2] };
+      };
+
+      it("past a file whose unselected given shares its name", async () => {
+         const moved = await both(
+            `##! experimental.givens\nimport { x } from "c.malloy"\nimport { K } from "b.malloy"\n#(materialize)\nsource: stored is ${ROWS} -> { group_by: k is amount * $K }`,
+         );
+         // What the build computes moves, and so must the text address.
+         expect(moved.today[1]).not.toBe(moved.today[0]);
+         expect(moved.text[1]).not.toBe(moved.text[0]);
+      });
+
+      it("under a rename", async () => {
+         const moved = await both(
+            `##! experimental.givens\nimport { J is K } from "b.malloy"\n#(materialize)\nsource: stored is ${ROWS} -> { group_by: k is amount * $J }`,
+         );
+         expect(moved.today[1]).not.toBe(moved.today[0]);
+         expect(moved.text[1]).not.toBe(moved.text[0]);
+      });
+
+      it("read by an ancestor in another file", async () => {
+         const moved = await both(
+            `##! experimental.givens\nimport { src } from "a.malloy"\n#(materialize)\nsource: stored is src -> { group_by: k }`,
+            {
+               "a.malloy": `##! experimental.givens\nimport "b.malloy"\nsource: src is ${ROWS} extend { dimension: k is amount * $K }`,
+            },
+         );
+         expect(moved.today[1]).not.toBe(moved.today[0]);
+         expect(moved.text[1]).not.toBe(moved.text[0]);
+      });
+   });
+
    it("follows an input written in place to the source it refines", async () => {
       const model = (parent: string) => `
 #(materialize)
@@ -134,6 +209,23 @@ source: pq is pa extend { dimension: x is 1 } -> { group_by: tag, x }
       expect(compiled.addressReads?.[pq]?.input).toBe("pa");
    });
 
+   it("gives none to a virtual() source, which cannot be keyed", async () => {
+      const compiled = await compilePackageBuildPlan(
+         await packageOf({
+            "m.malloy": `##! experimental.virtual_source\n#(materialize)\nsource: stored is duckdb.virtual('v1') extend { dimension: x is 1 }`,
+         }),
+      );
+      const [id] = Object.keys(compiled.tables);
+      // As its stored address is refused.
+      expect(compiled.addresses?.[id]).toEqual({
+         unaddressable: expect.stringContaining("cannot be keyed"),
+      });
+      expect(compiled.textAddresses?.[id]).toEqual({
+         untextable:
+            "it reads virtual() source v1 on connection duckdb, which cannot be keyed",
+      });
+   });
+
    it("hashes a rollup's grain however it is spelled", async () => {
       const model = (rollup: string) => `
 source: orders is ${ROWS} extend {
@@ -154,6 +246,59 @@ source: orders is ${ROWS} extend {
       );
       expect(Object.values(respelled)).toEqual(Object.values(spelled));
       expect(Object.values(regrained)).not.toEqual(Object.values(spelled));
+   });
+});
+
+describe("a #(materialize) annotation's content keys", () => {
+   const DIM = `duckdb.sql("SELECT 'A' AS category, 5 AS amount")`;
+   const ITEMS = `duckdb.sql("SELECT 1 AS order_id, 'x' AS sku UNION ALL SELECT 1, 'y'")`;
+   const TAGS = `duckdb.sql("SELECT 1 AS order_id, 't' AS tag")`;
+   const model = (note: string) => `
+source: dim is ${DIM} extend { primary_key: category }
+source: items is ${ITEMS} extend { primary_key: sku }
+source: tags is ${TAGS} extend { primary_key: tag }
+${note}
+source: stored is ${ROWS} extend {
+  primary_key: id
+  join_one: dim on category = dim.category
+  join_many: items on id = items.order_id
+  join_many: tags on id = tags.order_id
+}
+`;
+   const stored = async (note: string) =>
+      (await textAddresses(await packageOf({ "m.malloy": model(note) })))
+         .stored;
+
+   it("moves when inline= stores a join_one's columns", async () => {
+      expect(await stored('#(materialize) inline=["dim"]')).not.toBe(
+         await stored("#(materialize)"),
+      );
+   });
+
+   it("moves when inline= makes it a pair table", async () => {
+      expect(await stored('#(materialize) inline=["items"]')).not.toBe(
+         await stored("#(materialize)"),
+      );
+   });
+
+   it("hashes inline= parsed: respelled or reordered, it moves nothing", async () => {
+      const spelled = await stored('#(materialize) inline=["dim", "items"]');
+      expect(await stored("#(materialize)  inline = [ items, dim, dim ]")).toBe(
+         spelled,
+      );
+   });
+
+   it("moves when the order of a pair table's paths, which sets its blocks, changes", async () => {
+      expect(await stored('#(materialize) inline=["tags", "items"]')).not.toBe(
+         await stored('#(materialize) inline=["items", "tags"]'),
+      );
+   });
+
+   it("moves nothing for a key that defines no content", async () => {
+      const plain = await stored('#(materialize) inline=["dim"]');
+      expect(
+         await stored('#(materialize) inline=["dim"] freshness.window="1h"'),
+      ).toBe(plain);
    });
 });
 
@@ -239,6 +384,36 @@ source: orders is duckdb.table('${read}') extend { measure: n is count() }
       ]);
    });
 
+   it("folds the version id for a read no file of the manifest matches", async () => {
+      const pkg = await packageOf(
+         { "m.malloy": model("data/o.csv"), "data/o.csv": "id\n1\n" },
+         "1.0.0",
+         true,
+      );
+      const port = await (
+         pkg.storedAddressPort as () => ReturnType<typeof storedAddressPortOf>
+      )();
+      // A case-insensitive file system reads data/o.csv for it.
+      expect(await port.packageFiles("duckdb", "'DATA/O.CSV'")).toEqual([
+         { path: "DATA/O.CSV", versionId: "1.0.0" },
+      ]);
+   });
+
+   it.if(caseInsensitive())(
+      "moves with a file a case-folded read reads",
+      async () => {
+         const read = (csv: string, versionId: string) =>
+            packageOf(
+               { "m.malloy": model("DATA/O.CSV"), "data/o.csv": csv },
+               versionId,
+               true,
+            ).then(textAddresses);
+         expect((await read("id\n2\n", "2.0.0")).orders).not.toBe(
+            (await read("id\n1\n", "1.0.0")).orders,
+         );
+      },
+   );
+
    it("names a file by path in a package that is not a published version", async () => {
       const pkg = await packageOf({
          "m.malloy": model("data/o.csv"),
@@ -269,6 +444,61 @@ source: orders is duckdb.table('${read}') extend { measure: n is count() }
       expect(await port.packageFiles("duckdb", "../outside.csv")).toEqual([]);
       expect(await port.packageFiles("pg", "data/o.csv")).toEqual([]);
       expect(port.foldVersionId).toBeUndefined();
+   });
+});
+
+describe("a read on the sandbox that is not a table read", () => {
+   // Its SQL may name any file of the package, so a published version folds
+   // every file of its manifest, or its id where that stands for them.
+   const READS: Record<string, string> = {
+      ".sql()": `#(materialize)\nsource: stored is duckdb.sql("""SELECT * FROM 'data/o.csv'""") -> { group_by: id }`,
+      "read_csv() in .sql()": `#(materialize)\nsource: stored is duckdb.sql("""SELECT * FROM read_csv('data/o.csv')""") -> { group_by: id }`,
+      "an ancestor's .sql()": `source: o is duckdb.sql("""SELECT * FROM 'data/o.csv'""")\n#(materialize)\nsource: stored is o -> { group_by: id }`,
+   };
+
+   const stored = async (
+      model: string,
+      csv: string,
+      versionId?: string,
+      kept?: true,
+   ) =>
+      (
+         await textAddresses(
+            await packageOf(
+               { "m.malloy": model, "data/o.csv": csv },
+               versionId,
+               kept,
+            ),
+         )
+      ).stored;
+
+   it.each(Object.entries(READS))(
+      "%s: moves when a file of the version changes",
+      async (_, model) => {
+         expect(await stored(model, "id\n2\n", "2.0.0", true)).not.toBe(
+            await stored(model, "id\n1\n", "1.0.0", true),
+         );
+         // Versions whose files are equal share it.
+         expect(await stored(model, "id\n1\n", "2.0.0", true)).toBe(
+            await stored(model, "id\n1\n", "1.0.0", true),
+         );
+      },
+   );
+
+   it.each(Object.entries(READS))(
+      "%s: folds the version id with no manifest kept",
+      async (_, model) => {
+         expect(await stored(model, "id\n2\n", "2.0.0")).not.toBe(
+            await stored(model, "id\n1\n", "1.0.0"),
+         );
+      },
+   );
+
+   it("folds nothing outside a published version: its SQL names the path", async () => {
+      const model = READS[".sql()"];
+      expect(await stored(model, "id\n2\n")).toBe(
+         await stored(model, "id\n1\n"),
+      );
    });
 });
 

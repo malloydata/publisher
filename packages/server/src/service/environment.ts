@@ -260,6 +260,7 @@ import {
 import type { UnloadCause } from "./versions/version_cache";
 import { versionSpellingKey } from "../semver";
 import { isVersionFault } from "./versions/load_fault";
+import { decodeVersionFiles } from "./versions/version_file_hashes";
 import { StatusSnapshot } from "./status_snapshot";
 import { recordedInliningLimit } from "./dialects/ducklake_inlining";
 import { getPackageLoadWorkerCount } from "../package_load/package_load_pool";
@@ -7035,6 +7036,8 @@ export class Environment {
          hostOwned: boolean;
          contentHash?: string;
          gitRef?: string | null;
+         /** Its file manifest as published (`Version.fileManifest`). */
+         fileManifest?: string | null;
       },
       refreshSchemas: boolean = false,
       contractLocation?: string,
@@ -7136,6 +7139,10 @@ export class Environment {
                !ownerChanged
             ) {
                loaded = compiled;
+               // What its stored tables' addresses fold for its files.
+               compiled.useVersionFiles(
+                  decodeVersionFiles(version.fileManifest),
+               );
                // From here a record applied before the copy reaches the
                // cache is applied to it as well (applyBindingRecord).
                slot.copies.accepted = new WeakRef(compiled);
