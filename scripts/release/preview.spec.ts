@@ -17,6 +17,7 @@ const marks = (cross: string, main: string) =>
       { state: cross, target_url: `https://runs/${cross}` },
     ],
     ["publisher/main-thread", { state: main, target_url: "https://runs/mt" }],
+    ["publisher/upgrade", { state: main, target_url: "https://runs/up" }],
   ]);
 
 describe("the gate state of each commit since the last release", () => {
@@ -43,6 +44,19 @@ describe("the gate state of each commit since the last release", () => {
       failures: ["publisher/cross-platform"],
       url: "https://runs/failure",
     });
+  });
+
+  it("reads a commit the gates marked before the upgrade gate as no run, not passed", async () => {
+    const [state] = await gateStates(
+      [commit("c")],
+      async () =>
+        new Map([
+          ["publisher/cross-platform", { state: "success" }],
+          ["publisher/main-thread", { state: "success" }],
+        ]),
+      () => null,
+    );
+    expect(state.gate).toBe("none");
   });
 
   it("reads a finished run that left no mark as no run", async () => {
