@@ -57,38 +57,44 @@ info:
     - A `GET` changes no record. It may load the version, or start work a `profile=light` publish deferred, which only
     `VersionStatus` and the deferred part's own `status` show. `:reload` recompiles a version from its files against the
     warehouse's current schemas and makes no version: on a live package it is the edit loop, on any other version a
-    schema refresh. Publishing a version, from the recorded location or a new one, is `POST …/versions`; loading and
-    unloading a version on this server are `:load` and `:unload`, which change no record (memory state is
+    schema refresh. Publishing a version is `PUT …/versions/{versionId}` when the caller names it, or `POST …/versions`
+    from the recorded location or a new one. A host places a version on this server with the same idempotent `PUT`,
+    sent again after a restart or an eviction, and `:unload` drops it, which changes no record (memory state is
     `VersionStatus.status`, never a field of `Version`).
 
     - `/status`, a version's `status`, the versions list, the version record, `:unload` and `…/index` never load a
     version that is not loaded; every other content read loads it on demand, as each such operation's description says.
     A version that cannot load (its models no longer compile, or its stored content cannot be read) answers 424
-    `VERSION_LOAD_FAILED` with `details.problems` on every operation that loads it, `:load` and a run included, and its
+    `VERSION_LOAD_FAILED` with `details.problems` on every operation that loads it, the version `PUT` and a run included, and its
     `VersionStatus.status` reads `failed`; the next such operation tries the load again. `:reload` is the exception:
     compiling is what it is asked to do, so a compile that fails is its 400 `COMPILE_ERROR`, and the version keeps
-    serving its last good compile with `VersionStatus.stale` and `error` set. `:load`, `:unload` and `:reload` each
+    serving its last good compile with `VersionStatus.stale` and `error` set. `:unload` and `:reload` each
     answer the version's `VersionStatus`, whose `warnings` are the load's non-fatal findings. A version loads whole: no
     listing shows a model that failed while the rest serve. A `{path}` that names no file of the version answers 404
     `NOT_FOUND` on every operation, `:compile` at every scope included.
 
-    - State changes are fields: `PATCH …/versions/{versionId}` with `archived`, `pinned` or `manifestLocation`; `PATCH
-    …/packages/{packageName}` with `latestVersionId`; `PATCH …/runs/{runId}` with `status: "cancelled"`. What is not a
-    field of a record is an action: `POST` with a `:verb` suffix on the resource it acts on (`:load`, `:unload`,
-    `:reload`, `:query`, `:compile`, `:run-sql`), so an action can never collide with a child's name; an unsaved
+    - State changes are fields: `PATCH …/versions/{versionId}` with `archived` or `pinned`, or with a host's write-only
+    `serving` alone; `PATCH …/packages/{packageName}` with `latestVersionId`; `PATCH …/runs/{runId}` with `status:
+    "cancelled"`. What is not a field of a record is an action: `POST` with a `:verb` suffix on the resource it acts on
+    (`:unload`, `:reload`, `:query`, `:compile`, `:run-sql`), so an action can never collide with a child's name; an unsaved
     connection is tested with `?dryRun=true` on create or update.
 
     - `PATCH` is JSON merge-patch: present fields are set, `null` unsets, absent fields are untouched, lists replace. A
     merge-patch body, its nested objects included, is not checked against the schema's `required`, and its `null` clears
     an optional field although no schema spells `null`. An orchestrator pushes an environment's desired state as a
-    `PATCH` whose `connections` list replaces the stored one. `PUT` is used only by the report write, which replaces a
-    file. `POST` on a collection answers 201 with the resource and a `Location`; `DELETE` answers 204. A create or a
+    `PATCH` whose `connections` list replaces the stored one. A version's `serving` is the one exception to the
+    merge-patch rule, on the version `PATCH` and `PUT` alike: it is replaced whole, never merged; whenever it is sent,
+    it is checked against `ServingState`'s `required` (`servingGeneration` and `entries`); and `serving: null` answers
+    400 `INVALID_REQUEST`, since nothing clears it: the unbound state is `entries: []` at a newer `servingGeneration`. `PUT`
+    is used only by the report write, which replaces a file, and the version `PUT`, which publishes or places one
+    version, idempotently. `POST` on a collection answers 201 with the resource and a `Location`; `DELETE` answers 204. A create or a
     write takes its own resource's writable fields; an action that takes input (`:query`, `:compile`, `:run-sql`) takes
-    an `…Request` body, since it creates no resource, and `:reload`, `:load` and `:unload` take none.
+    an `…Request` body, since it creates no resource, and `:reload` and `:unload` take none.
 
     - Every mutable resource but a report carries a `revision`, returned as `ETag` on reads; every `PATCH` and every
     `DELETE` of a revisioned resource accepts `If-Match` and answers 412 when the resource has moved on (`drop-table`
-    takes none: a table has no revision). A report is revisioned by its `contentHash`,
+    takes none: a table has no revision). A version's `serving` is outside `revision` and `If-Match`: writing it never
+    advances the version's `revision`, and its fence is `serving.servingGeneration` (409 `SERVING_GENERATION_STALE`). A report is revisioned by its `contentHash`,
     which is the report write's precondition in place of `If-Match`: a stale one answers 409 `CONTENT_CHANGED`, since
     the precondition travels in the body, not a header.
 
@@ -107,8 +113,10 @@ info:
     - `x-audience` says who calls an operation, or reads or writes a field. A host is a control plane that places
     packages on workers, or a build runner (a `role: build` process). `x-audience: host` is for a host only: a gateway
     in front of Publisher withholds the operation from its customers and strips the field from what it passes through.
-    `x-audience: [host, public]` is for both. No mark is public only. The mark names the caller; Publisher itself
-    grants and refuses nothing by it.
+    `x-audience: [host, public]` is for both. No mark is public only. Every field an error body can carry, in `Error`
+    and in each `details` component, is marked explicitly, `[host, public]` included, so that no error field reaches
+    customers only because nobody decided; a spec check fails on an unmarked one. The mark names the caller; Publisher
+    itself grants and refuses nothing by it.
 
     - A write body is the resource itself, one schema for reading and writing it. `required` names only what a client
     sends: a server-set field is never in it, nor a field with a `default`, though every read carries both, and a
@@ -148,7 +156,7 @@ info:
     prefix. One word, one meaning: `origin` is provenance (what made the object), `kind` is what it is (a persisted
     source's `persist`, `materialize`, `view`, `query` or `rollup`), `live` is the pseudo-version and, as a serving value, an answer read from the source
     warehouse rather than a stored table (`Freshness.fallback`, a query path's `live`), a version other than `live` is a stored version, a source discovery shows is exposed, and `manifest`
-    is a run's manifest, or an external file of the same entries that `manifestLocation` names; a report's structure is
+    is only a run's; a report's structure is
     its `layout`. A connection's own settings keep their warehouse's words.
 
     - Every timestamp is an RFC 3339 `date-time` in UTC, read-only, and absent until it has a value, never `null`. An
@@ -227,7 +235,7 @@ info:
     Publisher authenticates nobody. Put it behind the gateway that authenticates your users before exposing it beyond
     localhost; see `docs/security-posture.md`. No operation here answers `401`: a gateway may answer `401` or `403` on
     its own before a request reaches Publisher, in its own body shape. Each operation declares only the codes its shape
-    can produce: `404` when it names a resource, `409` on writes and on `:reload`, `:load` and `:unload`, `412` when it
+    can produce: `404` when it names a resource, `409` on writes and on `:reload` and `:unload`, `412` when it
     takes `If-Match`, `413` when it takes a body or its result can exceed a cap (`RESULT_TOO_LARGE`), `403` on a
     resource write under `resources.readOnly` and on an `#(authorize)` gate, `410` when it uses an archived version's
     content (a content read, an action on it, the report write, a run, or `latestVersionId`'s target), never on that
@@ -455,8 +463,9 @@ paths:
         withheld field (a credential, `setupSql`) is kept unless the entry sends it or sends `null`, and an entry that
         is exactly `{name}` keeps the stored entry whole, `configStamp` included. So an environment read and sent back,
         its server-set fields stripped, keeps every credential, and a destination's one secret is rotated by sending it
-        alone. Use the connection routes to change one connection. Any change to the environment's connections or
-        destinations, by this route or the connection routes, advances its `revision`."
+        alone. The environment's `syncs` list is such a list too: it replaces the stored syncs, each entry matched by
+        `name` and keeping its withheld `secrets` as above, and a new sync needs a `source` and a `package`. Use the connection routes to change one connection. Any change to the environment's
+        connections, destinations or syncs, by this route or the connection routes, advances its `revision`."
       parameters:
         - $ref: "#/components/parameters/ifMatch"
         - $ref: "#/components/parameters/requestId"
@@ -1089,8 +1098,8 @@ paths:
         hash) nothing is made and it answers 200 with that version. Whether `latestVersionId` moves to it is
         `ServerStatus.versionPromotion`. The body is a `Version`, `Version`'s writable fields: `location` to publish
         from a new location, which moves the package's recorded `location` to it (the one way to move it),
-        `manifestLocation` to bind on publish, and `pinned`; a body with `archived: true` answers 400 `INVALID_REQUEST`,
-        since a new version cannot be archived. A publish that moves the package's `location` or `latestVersionId`
+        and `pinned`; a body with `archived: true` answers 400 `INVALID_REQUEST`, since a new version cannot be
+        archived, and so does one with `serving`, since a host places a version with the version `PUT`. A publish that moves the package's `location` or `latestVersionId`
         advances the package's `revision`. A live package answers 409 `PACKAGE_IS_LIVE` (use `:reload`). A declared
         version that differs from a stored one only by letter case or leading zeros answers 409 `VERSION_CONFLICT`; a
         `publisher.json` with no `version` answers 400 `PACKAGE_VERSION_MISSING`, and one that is not a semantic version
@@ -1171,7 +1180,7 @@ paths:
         "424":
           $ref: "#/components/responses/DependencyFailed"
           description: "Something the operation depends on failed, so nothing changed. Fix the dependency; retrying
-            fails the same way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `CONNECTION_SETUP_CRASHED`, `MANIFEST_UNAVAILABLE`,
+            fails the same way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `CONNECTION_SETUP_CRASHED`,
             `PACKAGE_FETCH_FAILED`."
         "429":
           $ref: "#/components/responses/RateLimited"
@@ -1189,14 +1198,8 @@ paths:
             `packageLoad.timeoutMs` from the request's arrival, or its compile ran past twice `packageLoad.jobTimeoutMs`
             (`PACKAGE_LOAD_TIMEOUT`): it was cancelled (a git clone killed, an S3 request aborted, its worker job and
             a cancel sent to the database for each of its Postgres statements, an attempt that can fail to arrive; a GCS download is only no longer waited on, and a statement on a database other than Postgres runs to its end) with nothing committed, and
-            the message names the phase it was in. One exception: publishing a version this server already holds with a
-            new `manifestLocation` records the location before the version loads, and a load that then runs out of
-            time leaves it recorded; the message says so. A client that disconnects cancels it the same way until it
-            commits: once such a publish has recorded its `manifestLocation`, its bind runs to the end despite a
-            disconnect, so the location never names a binding the version did not adopt. A bind of a version already
-            loaded that runs out of time is not this 504: as any bind failure, the publish answers 200, the version's
-            status (`GET …/versions/{versionId}/status`) reads `manifestBinding.status` `bind_failed`, and the location
-            stays recorded."
+            the message names the phase it was in. A client that disconnects cancels it the same way until it
+            commits."
 
 
   /environments/{environmentName}/packages/{packageName}/versions/{versionId}:reload:
@@ -1212,7 +1215,7 @@ paths:
       description: "Recompiles the version now, with the schema cache bypassed, replaces its compiled-model store entry,
         and answers when it is done, with the compile errors if it failed (the version then keeps serving its last good
         compile, and its status says `stale`); a version whose stored content cannot be read answers 424
-        `VERSION_LOAD_FAILED`. It answers the version's status, as `:load` and `:unload` do: for a live package, the
+        `VERSION_LOAD_FAILED`. It answers the version's status, as `:unload` does: for a live package, the
         receipt that the edit is served (`contentHash`, `loadId`), with the load's `warnings`. It changes no record, so
         it sends no `ETag`; a `PATCH` after it sends the `ETag` of `GET …/versions/{versionId}`. A compile that fails
         answers 400 `COMPILE_ERROR`, not 424, because compiling is what a reload is asked to do. On a live package
@@ -1358,20 +1361,138 @@ paths:
       parameters:
         - $ref: "#/components/parameters/requestId"
         - $ref: "#/components/parameters/ifNoneMatch"
+    put:
+      operationId: put-version
+      x-audience: [host, public]
+      tags:
+        - versions
+      summary: Publish or place this version, idempotently
+      description: "Says \"this version exists here, with this content\". The body is a `Version`: its `location` (absent,
+        the package's recorded location) and, from a host, its write-only `serving`. This server holds a version when
+        it has the version's record, loaded or not. A version it lacks is fetched from the location, published (its
+        record keeps the content hash of what was fetched) and loaded, and answers 201; `{versionId}` must equal the
+        `version` the fetched `publisher.json` declares, or the request answers 400 `INVALID_REQUEST`, and a server-made
+        id (`<root>+edit.N`, `<root>+republish.N`) is never `PUT` by a client, a host included: a host's version takes
+        no report write, so the host publishes an edit as a new version under an id it chooses (see the report write). A version it holds is never fetched
+        again: its content is the content its record's hash names, so content changed at its location since is not
+        seen, the held content stands, and 409 `VERSION_CONFLICT` is a fetch's answer only. The `location` is compared
+        with the recorded one in its recorded form, which drops a signed `https://` link's signature, so a freshly
+        signed link to the same object matches; any other answers 400 `INVALID_REQUEST` (`location` is immutable).
+        `strict` governs only the load that publishes a version this server lacks, which captures the contract; a held
+        version loads against the contract it already holds, and nothing is captured again. If the held version is not loaded (evicted, or `:unload`), the
+        `PUT` loads it from its stored content, as a hydrate when the compiled-model store has an entry, and answers
+        200 when it is `ready`, or 424 `VERSION_LOAD_FAILED`; there is no `:load`. An author's publish sends no
+        `serving` and is strict, the default: it loads strictly, captures the input contract (read it with `GET
+        …/versions/{versionId}/contract`) and answers the `Version`. A `PUT` with no `serving` keeps the serving state
+        the version holds: it never unbinds, and unbinding is explicit, `serving: {entries: []}`. A host's placement
+        sends `?strict=false` and `serving`. The `PUT` never rebinds: on a version this server holds, `serving` must be absent
+        or equal the held serving state, a host's resend, which answers 200 and changes nothing. A newer
+        `servingGeneration`, or one for a held version that has none, answers 409 `SERVING_GENERATION_AHEAD` with
+        `details.servingGeneration` naming the held one (absent when none), and applies nothing, the load included: a held
+        copy that is not loaded stays unloaded, and the host sends the `PATCH`, which records the state on it, then
+        the `PUT` again. Rebinding is the host-only `PATCH`. An
+        older one, or the held generation with other state, is stale (`ServingState.servingGeneration` states the
+        rule). A new version moves `latestVersionId` by `ServerStatus.versionPromotion`; a version
+        this server already holds never moves it, unless the package has no `latest`. A live package answers 409
+        `PACKAGE_IS_LIVE`, and a fetched version whose declared id differs from a stored one only by letter case or
+        leading zeros 409 `VERSION_CONFLICT`. Synchronous: it answers when the publish or placement commits and the version is
+        `ready`, under the publish deadline, and 503 with `Retry-After` under memory back-pressure; a host that times
+        out reads the outcome back from `/status`."
+      parameters:
+        - $ref: "#/components/parameters/strict"
+        - $ref: "#/components/parameters/requestId"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/Version"
+      responses:
+        "200":
+          description: "This server already held the version: nothing was fetched, the version is `ready` (loaded from
+            its stored content if it was not loaded), and it serves the serving state it held, which a `serving` in the
+            request equals."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Version"
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/RequestId"
+            ETag:
+              $ref: "#/components/headers/ETag"
+        "201":
+          description: Published or placed.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/RequestId"
+            Location:
+              $ref: "#/components/headers/Location"
+            ETag:
+              $ref: "#/components/headers/ETag"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Version"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+          description: "The request is malformed, or the Malloy or SQL in it was refused. `reason`: `INVALID_REQUEST`,
+            `COMPILE_ERROR`, `PACKAGE_VERSION_MISSING`, `PACKAGE_VERSION_INVALID`."
+        "403":
+          $ref: "#/components/responses/Forbidden"
+          description: "Refused by policy: under `resources.readOnly`, a `PUT` that would publish a version or apply
+            serving state. A `PUT` that writes nothing (a held version, with no `serving` or the held one) only loads,
+            and is answered under read-only too. Read-only is checked first: under it, a `PUT` whose `serving` differs
+            from the held state answers 403, never 409 `SERVING_GENERATION_AHEAD` or `SERVING_GENERATION_STALE`, since
+            no rebind is possible on that server. `reason`: `READ_ONLY`."
+        "404":
+          $ref: "#/components/responses/NotFound"
+          description: "Something the request names does not exist. `reason`: `NOT_FOUND`, `ENVIRONMENT_NOT_FOUND`, `PACKAGE_NOT_FOUND`."
+        "409":
+          $ref: "#/components/responses/Conflict"
+          description: "The request conflicts with the state of what it names. `reason`: `PACKAGE_IS_LIVE`, `VERSION_CONFLICT`,
+            `SERVING_GENERATION_STALE`, `SERVING_GENERATION_AHEAD`."
+        "413":
+          $ref: "#/components/responses/PayloadTooLarge"
+          description: "The request body, or on a query or SQL operation the result, exceeds a size limit. Each operation names
+            its reasons: `PAYLOAD_TOO_LARGE` is the request body (send less); `RESULT_TOO_LARGE` is the result (narrow
+            the query or lower `rowLimit`; `details.capType` says which cap). `reason`: `PAYLOAD_TOO_LARGE`."
+        "424":
+          $ref: "#/components/responses/DependencyFailed"
+          description: "Something the operation depends on failed, so nothing changed. Fix the dependency; retrying fails the same
+            way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `CONNECTION_SETUP_CRASHED`, `PACKAGE_FETCH_FAILED`,
+            `VERSION_LOAD_FAILED`."
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "500":
+          $ref: "#/components/responses/Internal"
+        "502":
+          $ref: "#/components/responses/DatabaseUnreachable"
+          description: "The database, or the host the package location is fetched from, could not be reached, so nothing
+            was made. Retry once, then report it. `reason`: `CONNECTION_FAILED`, `PACKAGE_FETCH_FAILED`."
+        "503":
+          $ref: "#/components/responses/Unavailable"
+        "504":
+          $ref: "#/components/responses/GatewayTimeout"
     patch:
       operationId: update-version
       x-audience: host
       tags:
         - versions
       summary: Update a version's lifecycle fields
-      description: "JSON merge-patch over `archived`, `pinned` and `manifestLocation`, each independent. A live package's
-        `live` refuses every `PATCH` with 409 `PACKAGE_IS_LIVE`. Loading and unloading are `:load` and `:unload`, not
-        fields of the record. `archived: true` is refused with 409 while the version is `latest` (`VERSION_IS_LATEST`),
-        the package's last active version, archived versions not counting (`VERSION_IS_LAST_ACTIVE`), or while a run is
-        building it (`VERSION_BUILDING`). `manifestLocation` binds an external manifest (`null` clears it and the
-        version serves from the warehouse, and stays live through a reload or a restart: once a host has bound a
-        version, the server never binds its own runs' tables to it again); a bind failure leaves the previous binding and answers 424
-        `MANIFEST_UNAVAILABLE`."
+      description: "JSON merge-patch over `archived` and `pinned`, each independent; or, from a host, a rebind: `serving`
+        alone, replaced whole. A live package's `live` refuses every `PATCH` with 409 `PACKAGE_IS_LIVE`. Placing and
+        unloading are the version `PUT` and `:unload`, not fields of the record. `archived: true` is refused with 409
+        while the version is `latest` (`VERSION_IS_LATEST`), the package's last active version, archived versions not
+        counting (`VERSION_IS_LAST_ACTIVE`), or while a run is building it (`VERSION_BUILDING`). A rebind applies the
+        serving state with no reload of the package's files; `serving.entries: []` is the unbound state, in which the
+        version serves live, and once a host has bound a version the server never binds its own runs' tables to it
+        again. A `PATCH` that carries `serving` beside any other field answers 400 `INVALID_REQUEST`. `serving` is
+        outside `revision` and `If-Match`: a rebind ignores `If-Match` and never advances `revision`, and its fence is
+        the stale rule `ServingState.servingGeneration` states. A rebind of a version this server holds but has not
+        loaded records the serving state and applies it at the next load. A rebind of a version this server does not
+        hold (has no record of) answers 404 `VERSION_NOT_FOUND`, so a `PATCH` never places a copy: the host sends the
+        `PUT`. Runners are not admitted to the `PATCH`: a runner never rebinds."
       parameters:
         - $ref: "#/components/parameters/ifMatch"
         - $ref: "#/components/parameters/requestId"
@@ -1405,7 +1526,7 @@ paths:
         "409":
           $ref: "#/components/responses/Conflict"
           description: "The request conflicts with the state of what it names. `reason`: `PACKAGE_IS_LIVE`, `VERSION_IS_LATEST`,
-            `VERSION_IS_LAST_ACTIVE`, `VERSION_BUILDING`."
+            `VERSION_IS_LAST_ACTIVE`, `VERSION_BUILDING`, `SERVING_GENERATION_STALE`."
         "412":
           $ref: "#/components/responses/PreconditionFailed"
         "413":
@@ -1416,7 +1537,7 @@ paths:
         "424":
           $ref: "#/components/responses/DependencyFailed"
           description: "Something the operation depends on failed, so nothing changed. Fix the dependency; retrying fails the same
-            way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `CONNECTION_SETUP_CRASHED`, `MANIFEST_UNAVAILABLE`."
+            way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `CONNECTION_SETUP_CRASHED`."
         "429":
           $ref: "#/components/responses/RateLimited"
         "500":
@@ -1469,61 +1590,6 @@ paths:
           $ref: "#/components/responses/Unavailable"
 
 
-  /environments/{environmentName}/packages/{packageName}/versions/{versionId}:load:
-    parameters:
-      - $ref: "#/components/parameters/environmentName"
-      - $ref: "#/components/parameters/packageName"
-      - $ref: "#/components/parameters/versionId"
-    post:
-      operationId: load-version
-      x-audience: host
-      tags:
-        - versions
-      summary: Load a version on this server, and wait
-      description: "Loads the version into this server's memory if it is not loaded, without reading any content and
-        without changing it, and answers when it is `ready` (as a hydrate when the compiled-model store has an entry). A
-        loaded version answers at once. Changes no record: memory state is `VersionStatus.status`. A version that cannot
-        load answers 424 `VERSION_LOAD_FAILED` with `details.problems`, and its status reads `failed`. `live` answers
-        409 `PACKAGE_IS_LIVE`, since a watched package is loaded while it is watched."
-      responses:
-        "200":
-          description: Loaded; the version's status, `ready`.
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/VersionStatus"
-          headers:
-            X-Request-Id:
-              $ref: "#/components/headers/RequestId"
-        "400":
-          $ref: "#/components/responses/BadRequest"
-          description: "The request is malformed, or the Malloy or SQL in it was refused. `reason`: `INVALID_REQUEST`."
-        "404":
-          $ref: "#/components/responses/NotFound"
-          description: "Something the request names does not exist. `reason`: `NOT_FOUND`, `ENVIRONMENT_NOT_FOUND`, `PACKAGE_NOT_FOUND`, `VERSION_NOT_FOUND`."
-        "409":
-          $ref: "#/components/responses/Conflict"
-          description: "The request conflicts with the state of what it names. `reason`: `PACKAGE_IS_LIVE`."
-        "410":
-          $ref: "#/components/responses/Gone"
-        "424":
-          $ref: "#/components/responses/DependencyFailed"
-          description: "Something the operation depends on failed, so nothing changed. Fix the dependency; retrying fails the same
-            way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `CONNECTION_SETUP_CRASHED`, `VERSION_LOAD_FAILED`."
-        "429":
-          $ref: "#/components/responses/RateLimited"
-        "500":
-          $ref: "#/components/responses/Internal"
-        "502":
-          $ref: "#/components/responses/DatabaseUnreachable"
-        "503":
-          $ref: "#/components/responses/Unavailable"
-        "504":
-          $ref: "#/components/responses/GatewayTimeout"
-      parameters:
-        - $ref: "#/components/parameters/requestId"
-
-
   /environments/{environmentName}/packages/{packageName}/versions/{versionId}:unload:
     parameters:
       - $ref: "#/components/parameters/environmentName"
@@ -1536,7 +1602,7 @@ paths:
         - versions
       summary: Unload a version from this server
       description: Drains the version's in-flight queries and drops it from this server's memory; the next content read or
-        `:load` loads it again. An unloaded version answers at once. Changes no record. 409 `VERSION_BUILDING` while a
+        the version `PUT` loads it again. An unloaded version answers at once. Changes no record. 409 `VERSION_BUILDING` while a
         run is building it; `live` answers 409 `PACKAGE_IS_LIVE`.
       responses:
         "200":
@@ -2011,8 +2077,17 @@ paths:
         - reports
       summary: Write a report's text, making a new version
       description: "The report builder's save. The text must carry a model-level `## artifact` tag. The root
-        `index.malloy`, anything under `public/`, a file that is not a report, and a report whose `readOnly` is set
-        answer 409 `FILE_NOT_WRITABLE`. The text is compiled first (400 `COMPILE_ERROR` with `problems`). On a stored
+        `index.malloy`, anything under `public/`, a file that is not a report, a report whose `readOnly` is set, and
+        any report of a host-owned version (its `owner` is `host:<id>`, the version owner of
+        docs/design/server-domain.md §1.4, declared on publish or adopted, never inferred from `boundFrom`, so a host
+        version with nothing bound yet, or with `entries: []`, is host-owned too) answer 409 `FILE_NOT_WRITABLE`, and
+        that version's reports read `readOnly: true`. Until SD-H4, a bind on a `standalone` version adopts it as
+        `host:legacy`, so its reports become read-only; from SD-H4, an operator's bind leaves a `standalone` version
+        standalone and writable. A host that wants its versions host-owned from the first `PUT` declares the owner on
+        publish, or through the environment's `defaultVersionOwner`; otherwise a version starts `standalone`. So a server
+        mints `<root>+edit.N` only for a standalone version: a host makes an edit as an ordinary publish of a new
+        version, under an id it chooses, from the parent's content with the report text applied, and never places a
+        server-made id. On a standalone server the edit chain below is unchanged. The text is compiled first (400 `COMPILE_ERROR` with `problems`). On a stored
         version the write makes version `<root>+edit.N`, where `<root>` is the parent's semantic version without build
         metadata and `N` counts the edits made from that root, so an edit of `1.4.0+edit.3` is `1.4.0+edit.4` and never
         has two `+` groups (the parent is `Version.parentVersionId`); it moves `latestVersionId` to it unless
@@ -2737,6 +2812,53 @@ paths:
       description: Loads the version when it is not loaded (a hydrate when the compiled-model store has an entry).
 
 
+  /environments/{environmentName}/packages/{packageName}/versions/{versionId}/contract:
+    parameters:
+      - $ref: "#/components/parameters/environmentName"
+      - $ref: "#/components/parameters/packageName"
+      - $ref: "#/components/parameters/versionId"
+    get:
+      operationId: get-version-contract
+      x-audience: host
+      tags:
+        - versions
+      summary: Read the input contract this server holds for a version
+      description: "The version's input contract as this server holds it, in both forms, with its `origin`: `host`, read
+        from the `contractLocation` a host named in the version's `serving` (read now, so a changed location answers the
+        contract at the new one); `captured`, the version's own capture, which a strict publish stored in the same
+        commit as the version, for a version no host has bound a contract location to. A host reads it after an
+        author's strict `PUT`, writes it to its own bucket, and names that location in its first rebind. Loads nothing,
+        compiles nothing and writes nothing: a version that is not loaded stays unloaded, an evicted or unloaded one
+        answers its stored capture, and an archived version answers too. A version that holds none answers 404
+        `NOT_FOUND`."
+      parameters:
+        - $ref: "#/components/parameters/requestId"
+      responses:
+        "200":
+          description: The contract this server holds for the version.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/VersionContract"
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/RequestId"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+          description: "The request is malformed, or the Malloy or SQL in it was refused. `reason`: `INVALID_REQUEST`."
+        "404":
+          $ref: "#/components/responses/NotFound"
+          description: "Something the request names does not exist (`ENVIRONMENT_NOT_FOUND`, `PACKAGE_NOT_FOUND`,
+            `VERSION_NOT_FOUND`), or the version holds no contract (`NOT_FOUND`). `reason`: `NOT_FOUND`,
+            `ENVIRONMENT_NOT_FOUND`, `PACKAGE_NOT_FOUND`, `VERSION_NOT_FOUND`."
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "500":
+          $ref: "#/components/responses/Internal"
+        "503":
+          $ref: "#/components/responses/Unavailable"
+
+
   /environments/{environmentName}/packages/{packageName}/versions/{versionId}/classification:
     parameters:
       - $ref: "#/components/parameters/environmentName"
@@ -3288,6 +3410,7 @@ paths:
       - $ref: "#/components/parameters/runId"
     get:
       operationId: get-run-manifest
+      x-audience: host
       tags:
         - materialization
       summary: Read what the run produced
@@ -4098,6 +4221,17 @@ components:
         each `/` literally and percent-encode only within a segment (a space as `%20`). The server decodes `%2F` within
         `{path}` as `/` and accepts both spellings, since most generated clients encode a path parameter whole; clients
         should send `/` literally. An action's `:verb` follows the last segment."
+    strict:
+      name: strict
+      in: query
+      required: false
+      schema:
+        type: boolean
+        default: true
+      description: "How the version `PUT` loads: `true`, the default, loads strictly and captures the input contract, as an
+        author's publish does; `false` is a host's placement, which loads against the contract its `serving` names.
+        Explicit only: no body field makes a load lenient. It governs only the load that publishes a version this
+        server lacks; a version it already holds loads against the contract it holds, whatever `strict` says."
     dryRun:
       name: dryRun
       in: query
@@ -4629,7 +4763,7 @@ components:
                 - run
                 - external
               description: "What bound the table, in `ManifestBinding.boundFrom`'s words: `run`, a run's committed
-                manifest; `external`, the manifest `Version.manifestLocation` names."
+                manifest; `external`, a host's `Version.serving` (its `entries`)."
             runId:
               type: string
               description: The run whose manifest entry this binding points at. Present exactly when `boundFrom` is
@@ -4666,6 +4800,7 @@ components:
       required:
         - sourceEntityId
         - tableName
+        - generation
       properties:
         sourceEntityId:
           type: string
@@ -4683,16 +4818,24 @@ components:
             generation is written into (see `ExtractInstruction`). On any other instruction it is refused (400
             `INVALID_REQUEST`, naming `destinationName`); a stored table builds only in its source's own connection.
         generation:
+          x-audience: host
           type: integer
           format: int64
           minimum: 1
           description: >-
-            The generation this build writes, for a table built in
-            generations (today an extract's): the suffix of its table's name
-            for a full generation, the next number of the address's one
-            sequence for an incremental one. Required on an extract's
-            instruction, and refused (400) on any other. It is the only place
-            v1 names the generation: `ExtractInstruction` carries none.
+            The generation this build writes. On an extract's instruction:
+            the suffix of its table's name for a full generation, the next
+            number of the address's one sequence for an incremental one;
+            required. On a stored table's instruction: the host's number for
+            this build of the table, counted per its built address, written
+            back, as it came, as the `generation` of the manifest entry the
+            build produces; required, and not checked against an earlier
+            generation of the table (a later release may refuse one that is
+            not newer than the newest committed for its address). An entry's
+            generation is the build that last wrote its table: a refresh that
+            applied nothing keeps the previous one. A value that is not an integer of 1 or
+            more is refused (400). It is the only place v1 names the
+            generation: `ExtractInstruction` carries none.
         extract:
           $ref: "#/components/schemas/ExtractInstruction"
           description: >-
@@ -4716,11 +4859,6 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/BuildInstruction"
-        upstreamTables:
-          type: array
-          description: Already-materialized upstreams the built sources may read but which this run does not rebuild.
-          items:
-            $ref: "#/components/schemas/UpstreamTable"
         incrementalBoundaries:
           type: array
           description: The incremental boundaries for this run, supplied by a caller that owns the ledger. Present (even empty),
@@ -5068,6 +5206,7 @@ components:
         - problems
       properties:
         problems:
+          x-audience: [host, public]
           type: array
           items:
             $ref: "#/components/schemas/Problem"
@@ -5357,6 +5496,7 @@ components:
         the write that recreates it sends no `contentHash`."
       properties:
         currentContentHash:
+          x-audience: [host, public]
           type: string
           description: SHA-256 (hex) of the file's current text. Absent when the file no longer exists.
       readOnly: true
@@ -6057,11 +6197,21 @@ components:
             a writer)."
           items:
             $ref: "#/components/schemas/Destination"
+        syncs:
+          type: array
+          description: "The environment's dlt sources, a sibling of `connections` and `destinations`. A sync lands in the
+            lake schema its name gives, so no connection holds one, and deleting a connection leaves them. Read and
+            written as `connections` is: on `PATCH`, the whole list, which replaces what is stored, each entry merging
+            into its stored sync by `name` as a connection entry does: what it omits is kept, an entry that is exactly
+            `{name}` keeps the sync whole, and a new sync needs a `source`. Absent means untouched. A read shows each
+            sync without its `secrets`."
+          items:
+            $ref: "#/components/schemas/Sync"
         revision:
           $ref: "#/components/schemas/Revision"
           description: The environment's revision. It advances on any change to the environment's own fields, its
-            connections or its destinations, whichever route made it, so `If-None-Match` never answers 304 over a
-            changed connection and an `If-Match` push fails with 412 after a concurrent connection edit.
+            connections, its destinations or its syncs, whichever route made it, so `If-None-Match` never answers 304
+            over a changed connection and an `If-Match` push fails with 412 after a concurrent connection edit.
           readOnly: true
         createdAt:
           type: string
@@ -6071,7 +6221,64 @@ components:
           type: string
           format: date-time
           readOnly: true
-          description: When the environment, one of its connections or one of its destinations last changed.
+          description: When the environment, one of its connections, one of its destinations or one of its syncs last changed.
+
+    Sync:
+      type: object
+      description: "A dlt source with its settings and its write-only secrets, held by an environment. A sync is named by
+        the lake schema it lands in; it does not run on its own. A new sync needs `source` and `package` (a write
+        without either is a 400), so only `name` is required here: an entry for a stored sync may omit anything else, and the
+        stored value is kept. `null` clears `settings`, `secrets` or one secret."
+      required:
+        - name
+      additionalProperties: false
+      properties:
+        name:
+          type: string
+          pattern: ^[a-z][a-z0-9_]{0,62}$
+          x-immutable: true
+          description: "Names the sync within its environment, and its lake schema: lowercase letters, digits and
+            underscores, starting with a letter, at most 63 characters. `main`, `memory`, `system`, `temp`,
+            `information_schema`, `pg_catalog`, `materialized` and `staging` are reserved."
+        source:
+          type: string
+          minLength: 1
+          pattern: "^builtin:[a-z][a-z0-9_]*$"
+          description: >
+            The dlt source the sync reads: `builtin:<name>`, a source the dlt
+            child ships. Anything else, a file source included, is refused with
+            400 `INVALID_REQUEST`. A write may change it, and the stored sync takes the new one,
+            with none of the stored secrets unless the entry sends them again.
+        package:
+          type: string
+          minLength: 1
+          description: "The package that owns the sync; nothing reads it yet. Required on a new
+            sync; an entry that leaves it out keeps the stored one. Not a secret, and returned on a read."
+        settings:
+          type: ["object", "null"]
+          additionalProperties: true
+          description: >
+            The source's non-secret settings (a start date, a list of
+            endpoints). Round-tripped verbatim on a read, so a credential belongs in `secrets`:
+            a write whose `settings` holds one is refused with a 400 `INVALID_REQUEST` naming the key in `details.field`.
+            That is a value under a key that names a secret, or a string, of any length, under a key that contains one or
+            anywhere below one (`stripe_api_key`, `db_password`) other than a few harmless compounds (`token_type`, `max_tokens`, `bypass_cache`, `bypass_ssl`, `cookie_name`, `credential_type`, and a few others); a string a redaction pass would mask (a token, a
+            `password=…`, an `Authorization` value: any `Bearer …`, or a token-shaped `Basic …`, `Digest …` or `Token …`); a `value`, `header_value` or `val` beside a `name`, `key`, `header`,
+            `header_name` or `param` that contains a secret's name, in any case (`{name: "X-Api-Key", value: …}`); the second of a pair whose first item contains a secret's name (`["X-Api-Key", …]`) when the pair is a list item or its
+            name is hyphenated, or, under a key ending in `header` or `headers`, when its name is a credential's exact name (`Authorization`); and a URL with a query string, userinfo or fragment, `user:password@host` included.
+            A number or a flag under such a key (`bypass_cache: true`) is allowed, as is an http(s) URL under `token_url` or `access_token_url`, and an object hint in a dlt `columns` map
+            keyed by a column name that contains a secret's name (`password_hash: {data_type: "text"}`); a column named as a secret (`password`), or a string directly under a column name, is still refused.
+        secrets:
+          type: ["object", "null"]
+          writeOnly: true
+          additionalProperties:
+            type: ["string", "null"]
+          description: "The source's credentials, by the key the source reads (any name). Never returned and never logged. A
+            key the entry leaves out keeps its stored value, a key sent replaces it, and a key sent as `null` or an
+            empty string is removed; `secrets` sent `null` removes them all. An entry that changes `source` starts with no stored secrets, so it sends the ones it needs again. A write is refused with a 400 when a value is shorter than 8 characters (use the source's API token or a longer secret), holds a NUL byte or is over 128 KiB less 64 bytes, or when the values, merged with the stored ones, total over 1 MiB."
+        withheldFields:
+          $ref: "#/components/schemas/WithheldFields"
+          readOnly: true
 
     EnvironmentList:
       type: object
@@ -6133,18 +6340,23 @@ components:
         - requestId
       properties:
         status:
+          x-audience: [host, public]
           type: integer
           description: The HTTP status, repeated in the body.
         requestId:
+          x-audience: [host, public]
           type: string
           description: The request's id, as its `X-Request-Id` response header carries it. Quote it when reporting the error; it
             names the server's log lines and access record for this request.
         reason:
+          x-audience: [host, public]
           $ref: "#/components/schemas/ErrorReason"
         message:
+          x-audience: [host, public]
           type: string
           description: What went wrong, for a person.
         retry:
+          x-audience: [host, public]
           type: string
           enum: [none, same_target, other_replica]
           description: "Whether to send the request again, and where; decide a retry on this and `scope`, never on `reason`.
@@ -6153,12 +6365,14 @@ components:
             after the `Retry-After` when one is sent; with `scope: copy`, another copy may answer it sooner.
             `other_replica`: this copy cannot answer it now; send it to another copy."
         scope:
+          x-audience: host
           type: string
           enum: [copy, all]
           description: "Whose the failure is. `copy`: this copy's own state (its memory, its sessions, its disk, a load only it
             ran), so another copy may answer differently. `all`: the request, the package, or a dependency every copy shares
             (the database, the object store), so every copy answers the same."
         details:
+          x-audience: [host, public]
           type: object
           description: "Present for the reasons a client acts on, absent for the rest; its shape is the named component
             for the `reason`, so a client reads `reason` first and then reads `details` as that component.
@@ -6166,6 +6380,7 @@ components:
             `REVISION_MISMATCH`: `RevisionMismatchDetails`. `INVALID_TRANSITION`: `InvalidTransitionDetails`.
             `INVALID_REQUEST`: `InvalidRequestDetails`, when one field is at fault. `TABLE_IN_USE`: `TableInUseDetails`. `CONFLICT`: `InvalidRequestDetails`,
             when one field's value is taken. `RESULT_TOO_LARGE`: `ResultTooLargeDetails`. `CONTENT_CHANGED`: `ContentChangedDetails`.
+            `SERVING_GENERATION_STALE`, `SERVING_GENERATION_AHEAD`: `ServingGenerationDetails`.
             `SOURCE_REFUSED` for an extract's reader, `EXTRACT_REFINEMENT_REFUSED`, `EXTRACT_TIMEZONE_REFUSED`:
             `ExtractUnavailableDetails`.
             Any other reason, a new one included, carries no `details` a client should read. The schema is a plain
@@ -6209,10 +6424,12 @@ components:
         database itself out of room or lost its session; another server meets the same database, so wait and retry.
         ADMISSION_REFUSED is for server-wide causes only. PACKAGE_LOAD_TIMEOUT (504, no `Retry-After`) means a package
         load (a publish, a reload) ran past `packageLoad.timeoutMs`, or its compile past twice
-        `packageLoad.jobTimeoutMs`, and was cancelled with nothing committed (save a same-version publish's new
-        `manifestLocation`, recorded before its load, and the input contract a published version's first load
-        captured and stored before the deadline passed, each of which the message names); the message names the
-        phase and the setting. EXTRACT_DECLARATIONS_UNREADABLE (503, no `Retry-After`) means a
+        `packageLoad.jobTimeoutMs`, and was cancelled with nothing committed (save the input contract a published
+        version's first load captured and stored before the deadline passed, which the message names); the message
+        names the phase and the setting. SERVING_GENERATION_STALE (409): the stale rule
+        `ServingState.servingGeneration` states; nothing was applied. SERVING_GENERATION_AHEAD (409): a version
+        `PUT` named a newer serving generation than the one held, and a `PUT` never rebinds; nothing was applied,
+        and the host rebinds with the `PATCH`. EXTRACT_DECLARATIONS_UNREADABLE (503, no `Retry-After`) means a
         route on a managed connection was refused because the version's `#(extract)` declarations could not be read; a
         retry fails the same way until the version reloads (`:reload`) with models that load.
         BUILD_PLAN_UNAVAILABLE (409) means the version's build plan could not be derived, or it serves an older model
@@ -6301,6 +6518,8 @@ components:
         - PACKAGE_IS_LIVE
         - RESOURCE_NOT_EMPTY
         - IDEMPOTENCY_KEY_REUSED
+        - SERVING_GENERATION_STALE
+        - SERVING_GENERATION_AHEAD
         - MANIFEST_UNAVAILABLE
         - CONTRACT_UNREADABLE
         - VERSION_LOAD_FAILED
@@ -6384,8 +6603,8 @@ components:
             it; an edited query, or an edited definition it reads, has a new
             one. Tables are reused only within one package. Each build writes
             a new generation of the address: a full one in the table
-            `<address>__g<generation>`, an incremental one in `base.entry`'s
-            table, `<address>__g<k>` (`ExtractInstruction`).
+            `<address>__g<generation>`, an incremental one in its base
+            generation's table, `<address>__g<k>` (`ExtractInstruction`).
         queryName:
           type: string
           description: >-
@@ -6448,8 +6667,8 @@ components:
         generation it chooses for this build. Required on an instruction
         whose `sourceEntityId` is an extract's plan entry, and refused (400)
         on any other. The instruction's `tableName` must be
-        `<address>__g<generation>` for a full generation, and `base.entry`'s
-        table (`<address>__g<k>`) for an incremental one, bare (the table is written in the
+        `<address>__g<generation>` for a full generation, and the base
+        generation's table (`<address>__g<k>`) for an incremental one, bare (the table is written in the
         destination's `destinationSchema`), for
         the plan's `ExtractPlan.address`, and its `destinationName` the storage
         destination over the target connection's catalog; otherwise the
@@ -6473,21 +6692,23 @@ components:
         generation adds no table, so the tags find it). An incremental generation (`refresh`
         `incremental`) is the base generation's table plus one DuckLake
         snapshot holding the delta: its table name is the base's, the table
-        of `base.entry`, `<address>__g<k>` where k is the full generation that
+        of the base generation's entry, `<address>__g<k>` where k is the full generation that
         began the chain (never `__g<base.generation>` when the base is itself
-        incremental), and it takes the next generation number. The host passes the base generation's manifest entry in
-        `base.entry`, and a chained extract's upstream generations' entries in
-        `upstreams`, each as the build that wrote it reported it (v0 the whole entry; v1 the external-manifest form, read-only fields left out); an upstream built in the same run is
-        read at its new generation instead. These carry a snapshot and a
-        generation the build must read, which `referenceManifest` (v0) and
-        `upstreamTables` (v1) cannot hold, so they are a second way to pass
-        upstreams, for extracts only.
+        incremental), and it takes the next generation number. The build reads
+        the base generation's entry, and a chained extract's upstream
+        generations' entries, from the serving entries of the copy that runs it
+        (`Version.serving.entries` as its placement or current serving
+        generation holds them), each matched by its build identity, the address
+        and `generation`: the serving entries are a build's one upstream
+        channel. An upstream built in the same run is read at its new
+        generation instead. v0 passes them on the instruction instead
+        (`base.entry`, `upstreams`) until it is retired.
 
 
         An incremental build always extends the table's head: DuckLake
         commits land on a table's current head, so inside the commit's
         transaction the build checks that the base table's latest snapshot
-        equals `base.entry.extract.snapshot` (every generation's entry carries
+        equals the base entry's `extract.snapshot` (every generation's entry carries
         one, a full base's the snapshot that created the table). A head that
         is not that snapshot, a base snapshot missing from the table, or a
         failed merge-key check (with `merge_key=`, every key of the staged
@@ -6523,19 +6744,15 @@ components:
         `watermark`.
 
 
-        Each echoed entry is checked. A `400` (v0 `reason`
-        `BUILD_INSTRUCTIONS_INVALID`; v1 `INVALID_REQUEST`, its
-        `InvalidRequestDetails` naming the field) answers: `base.entry` whose
-        `generation` is not `base.generation`, whose `extract.address`
-        or `extract.target` is not this version's plan's, whose table name
-        does not follow the name rule for that generation and its `base`, or
-        whose destination is not the one over the target's catalog; and an
-        `upstreams` entry whose `extract.target` is not one this extract
-        reads, whose `extract.address` is not that upstream's plan address in
-        this version, or whose name or destination breaks the same rules. A
-        `failures` entry answers what only the catalog can tell: a
-        `base.entry` snapshot that does not exist on that table, and a head
-        that is not that snapshot.
+        The entries a build reads are checked. A `400` (`INVALID_REQUEST`,
+        its `InvalidRequestDetails` naming the field) answers a
+        `base.generation` for which the copy's serving entries hold no entry
+        at this extract's `extract.address`, or one whose table name does not
+        follow the name rule for that generation or whose destination is not
+        the one over the target's catalog; a chained extract whose upstream has
+        no serving entry is not built. A `failures` entry answers what only the
+        catalog can tell: a base snapshot that does not exist on that table,
+        and a head that is not that snapshot.
       properties:
         refresh:
           type: string
@@ -6550,31 +6767,18 @@ components:
             one over a stored table, is built `full` whichever is asked.
         base:
           type: object
-          description: With `refresh` `incremental`, the generation it extends. Refused (400) otherwise.
-          required: [generation, entry]
+          description: >-
+            With `refresh` `incremental`, the generation it extends; its entry
+            is the copy's serving entry at this extract's address and that
+            generation, whose snapshot the build extends and which must be the
+            table's head. Refused (400) otherwise.
+          required: [generation]
           properties:
             generation:
               type: integer
               format: int64
               minimum: 1
               description: The base generation, whose table the delta is committed onto.
-            entry:
-              $ref: "#/components/schemas/ManifestEntry"
-              description: >-
-                The base generation's manifest entry, as the build that wrote it reported it (v0 the whole entry; v1 the external-manifest form, read-only fields left out): the
-                build reads the snapshot it extends, which must be the table's
-                head. Checked as the instruction's description says.
-        upstreams:
-          type: array
-          description: >-
-            For a chained extract: the manifest entry of each upstream
-            generation it reads, as the build that wrote it reported it (v0 the whole entry; v1 the external-manifest form, read-only fields left out), which the build reads at
-            that generation (and snapshot). Checked as the instruction's
-            description says. An upstream built in the same run is
-            read at the generation just written and needs no entry here. The
-            build records each in its own entry's `extract.upstreams`.
-          items:
-            $ref: "#/components/schemas/ManifestEntry"
 
     ExtractManifestFields:
       type: object
@@ -6602,8 +6806,8 @@ components:
         derives it from the resolved fallback).
 
 
-        A manifest with no entries (v0 `{"entries": {}}`, v1 an external
-        manifest `[]`) is a valid bind: it replaces the previous manifest, and
+        A manifest with no entries (v0 `{"entries": {}}`, v1
+        `Version.serving.entries: []`) is a valid bind: it replaces the previous manifest, and
         every target reports `awaiting_build` (readers 409 `SOURCE_REFUSED` (`load-table-unbuilt`)).
         That is how a host unbinds a version's extracts.
 
@@ -6664,9 +6868,10 @@ components:
         replica reports it), then drops it through the admin API's catalog
         route (`DELETE /catalogs/{catalog}/schemas/{schema}/tables/{table}`),
         which checks nothing. From 0.26.0 that admin route refuses a table in
-        a destination's build schema (`409 SCHEMA_IS_DESTINATION`) while an
-        environment on that server holds the destination, so a 0.26.0 host
-        uses `drop-storage-materialized-table`.
+        a destination's build schema (`409 SCHEMA_IS_DESTINATION`), and from
+        0.27.3 in a schema one of an environment's syncs lands in, while an
+        environment on that server holds the destination or the sync, so a
+        0.26.0 host uses `drop-storage-materialized-table`.
       required: [target, address, snapshot]
       properties:
         target:
@@ -6754,8 +6959,9 @@ components:
       type: object
       description: >-
         An `extract.upstreams` entry of kind `extract`: the generation of
-        another extract a chained extract's build read.
-      required: [kind, target, generation]
+        another extract a chained extract's build read, named by its build
+        identity, `address` and `generation`.
+      required: [kind, target, address, generation]
       properties:
         kind:
           type: string
@@ -6763,6 +6969,9 @@ components:
         target:
           type: string
           description: The upstream's target.
+        address:
+          type: string
+          description: The upstream's `extract.address`, the address its generations are counted under.
         generation:
           type: integer
           format: int64
@@ -6776,7 +6985,7 @@ components:
         the strict upstream rule. Its build is the one named, and the
         extract's `dataAsOf` is no newer than the start of the run (or
         incremental refresh) that built it.
-      required: [kind, sourceEntityId, physicalTableName, builtAt]
+      required: [kind, sourceEntityId, physicalTableName, builtAddress, generation]
       properties:
         kind:
           type: string
@@ -6787,12 +6996,17 @@ components:
         physicalTableName:
           type: string
           description: The stored table the build read, as its manifest entry names it.
-        builtAt:
+        builtAddress:
           type: string
-          format: date-time
+          description: Its manifest entry's `builtAddress`, the address the table was built at.
+        generation:
+          x-audience: host
+          type: integer
+          format: int64
+          minimum: 1
           description: >-
-            Its manifest entry's `builtAt`: which build of the table the
-            extract read.
+            Its manifest entry's `generation`: with `builtAddress`, which build
+            of the table the extract read.
 
     ExtractStatus:
       type: object
@@ -6805,11 +7019,12 @@ components:
         until each serving replica's `/status` reports, for each of the
         version's targets, `state: bound` with `generation` equal to the
         generation the host built (so `manifestGeneration` equal to
-        `generation`), AND the version's bound-manifest digest (v0
-        `boundManifestDigest`, v1 `manifestBinding.digest`) equals the sha256
-        of the bytes the host wrote. The bound URI alone is not sufficient: a
-        host that rewrites one URI in place cannot tell two builds apart by
-        it.
+        `generation`), AND the version's applied serving generation
+        (`VersionStatus.serving.servingGeneration`) equals the one the host
+        bound. The host hashes nothing: the entries travel inline in
+        `Version.serving`, and a serving generation names exactly one serving
+        state on a copy, since the same generation with other state is refused
+        (`SERVING_GENERATION_STALE`); `servingStateHash` is there to confirm it.
       required: [target, modelPath, address, state]
       properties:
         target:
@@ -7414,27 +7629,34 @@ components:
       required: [target, modelPath]
       properties:
         target:
+          x-audience: [host, public]
           type: string
           description: The target, `<connection>.<name>` as `into=` names it.
         queryName:
+          x-audience: [host, public]
           type: string
           description: >-
             The target, when it is a named query: its name. Exactly one target
             form is present: `queryName` (a named query), `sourceName` and
             `viewName` (a view), or `sourceName` alone (a query-shaped source).
         sourceName:
+          x-audience: [host, public]
           type: string
           description: The target's source, when it is a view (with `viewName`) or a query-shaped source (alone).
         viewName:
+          x-audience: [host, public]
           type: string
           description: The target's view, when it is a view of `sourceName`.
         modelPath:
+          x-audience: [host, public]
           type: string
           description: Version-relative path of the file that declares it.
         findingCode:
+          x-audience: [host, public]
           $ref: "#/components/schemas/ExtractFindingCode"
           description: For an extract refused when the package loaded (an `extract-*` finding), the refusing finding's code. Absent otherwise.
         field:
+          x-audience: [host, public]
           type: string
           description: >-
             With `EXTRACT_TIMEZONE_REFUSED`, the stored zone-dependent field
@@ -7688,20 +7910,17 @@ components:
             type: string
           description: The source's `merge_key=` dimensions, in declared order. A delta merges on them when present, and replaces
             the watermark range when absent (a keyless source).
-        advancedByRunId:
-          type: string
-          readOnly: true
-          description: The run that last moved the boundary.
         advancedAt:
           type: string
           format: date-time
-          description: When the boundary last moved.
+          description: When the boundary last moved. The build that moved it is the entry's own `generation`, since a
+            delta is a new generation and a refresh that applies nothing keeps both.
           readOnly: true
 
     IncrementalBoundaryInput:
       description: An `IncrementalBoundary` a previous run reported, with the table it belongs to and the source
-        definition it was measured under, as a caller that owns the ledger sends it back, without `advancedByRunId` and
-        `advancedAt`, which the server sets.
+        definition it was measured under, as a caller that owns the ledger sends it back, without `advancedAt`, which the
+        server sets.
       allOf:
         - $ref: "#/components/schemas/TableAddress"
         - type: object
@@ -7752,6 +7971,7 @@ components:
         - field
       properties:
         field:
+          x-audience: [host, public]
           type: string
           description: The dotted path of the request field that failed validation (`postgres.port`), or the query parameter's name.
       readOnly: true
@@ -7763,6 +7983,7 @@ components:
         - currentStatus
       properties:
         currentStatus:
+          x-audience: host
           $ref: "#/components/schemas/RunStatus"
       readOnly: true
 
@@ -7868,9 +8089,9 @@ components:
             - bound
             - bind_failed
           description: "`unbound`: nothing is bound (`boundFrom: none`), and the version serves from the warehouse.
-            `bound`: the tables `boundFrom` names are applied. `bind_failed`: the configured manifest could not be
-            fetched or bound, so the version keeps serving the binding it had, which `boundFrom` with `runId` or
-            `location` names."
+            `bound`: the tables `boundFrom` names are applied. `bind_failed`: a run's manifest could not be bound, so
+            the version keeps serving the binding it had, which `boundFrom` with `runId` or `servingGeneration`
+            names. A host's `serving` is applied whole or refused, never left half bound."
         boundFrom:
           type: string
           enum:
@@ -7878,61 +8099,63 @@ components:
             - external
             - none
           description: "What the served binding came from. `run`: a committed run of this server bound its manifest
-            (`runId` names it). `external`: a host bound the manifest `Version.manifestLocation` names (`location` names
-            the one applied); it holds until `manifestLocation` is cleared, no run of this server rebinds the version
-            meanwhile, and after a clear the version serves live, through reloads and restarts too. `none`: nothing is
-            bound."
+            (`runId` names it). `external`: a host bound the entries of its `Version.serving` (`servingGeneration`
+            names the one applied); it holds until a host's `serving.entries` is `[]`, no run of this server rebinds
+            the version meanwhile, and then the version serves live, through reloads and restarts too. `none`: nothing
+            is bound."
         runId:
           type: string
           description: "The run whose manifest is bound. Present exactly when `boundFrom` is `run`."
-        location:
-          type: string
-          description: "The manifest actually bound, which after a failed rebind differs from the configured one.
-            Present exactly when `boundFrom` is `external`."
-        digest:
-          type: string
-          description: "The sha256 (lowercase hex) of the bound manifest's bytes as the object stores them (a leading
-            byte-order mark included; a GCS object stored with Content-Encoding gzip, decompressed). Present exactly
-            when `location` is. A host that rewrites one location in place for every build confirms a bind it sent by
-            `status` `bound` AND this equal to the sha256 of the bytes it wrote: the location alone cannot tell two
-            builds apart. Reported only once queries serve from the binding; a refused bind keeps reporting, and
-            serving, the binding from before it. A manifest that is not UTF-8 is refused."
+        servingGeneration:
+          type: integer
+          format: int64
+          description: "The serving generation of the host's `serving` applied. Present exactly when `boundFrom` is
+            `external`."
         entryCount:
           type: integer
-          description: The entries of the bound manifest the version serves.
+          description: The bound entries the version serves.
       readOnly: true
 
     ManifestEntry:
-      description: "One source a run built, and the table it landed in. An external manifest, the file
-        `manifestLocation` names, is a JSON array of these with the read-only fields left out (`lateRows` and
-        `mergeKeyNotUnique` are not read-only: a host passes them through exactly as Publisher wrote them): each entry carries the
-        table's address (`tableName`, and `connectionName` or `destinationName`), `sourceEntityId` and `sourceName`,
-        and may carry `modelPath`, `kind`, `columns`, `rowCount`, `callerTableId`, `dataAsOf` and
-        `extract`, so the file validates against this schema. An extract's entry (one with `extract`) must carry
+      description: "One source a run built, and the table it landed in. A host's `Version.serving.entries` are these with
+        the read-only fields left out (`lateRows` and `mergeKeyNotUnique` are not read-only: a host passes them through
+        exactly as Publisher wrote them): each entry carries the table's address (`tableName`, and `connectionName` or
+        `destinationName`), `sourceEntityId`, `sourceName` and its build identity, and may carry `modelPath`, `kind`,
+        `columns`, `rowCount`, `callerTableId`, `dataAsOf` and `extract`, so it validates against this schema. The build
+        identity is the address the table was built at (`builtAddress` on a stored entry, `extract.address` on an
+        extract's) and `generation`, both required on every entry: two entries name the same build exactly when both
+        are equal. Generations are ordered only within one address, where they increase; generations of different
+        addresses are never compared or ordered. An extract's entry (one with `extract`) must carry
         `dataAsOf`, echoed unchanged from the run's manifest that built it; one without binds nothing for its target,
         which reports `awaiting_build` with `problem`. A run's manifest also carries `dataAsOf` on every database entry it
         built or carried with one: the start of the run that built or last refreshed the table (or the oldest table that
         build read), which an extract over the table measures its age from; a host echoes it. The server sets the rest,
-        `tableId` when it binds the file; a run's manifest carries `tableId` on every entry. A stored entry a run
-        built also carries `builtAddress`, which a host echoes unchanged."
+        `tableId` when it binds the entries; a run's manifest carries `tableId` on every entry."
       allOf:
         - $ref: "#/components/schemas/TableAddress"
         - type: object
           required:
             - sourceEntityId
             - sourceName
+            - generation
           properties:
             generation:
+              x-audience: host
               type: integer
               format: int64
               minimum: 1
               description: >-
-                The generation of a table built in generations (today an
-                extract's), as the build instruction chose it: required on an
-                extract's entry, which `ExtractManifestFields` names no
-                generation in. Publisher orders nothing by it: a host may bind
-                an older generation again (a rollback to the last good table)
-                by echoing its entry.
+                The build generation that last wrote this entry's table, counted
+                per built address (`builtAddress`, or an extract's
+                `extract.address`), as the build instruction chose it or, for a
+                standalone run, as Publisher minted it. A carry-forward, a reuse
+                and a refresh that applied nothing keep it; a delta is a new one.
+                Echoed unchanged. A host may bind an older extract generation
+                again (a rollback to the last good table) by echoing its entry,
+                since each full extract generation is a table of its own; a
+                stored table's generations overwrite one table, so an older
+                stored entry is never a rollback, and a bind may decline a stored
+                entry older than the newest bound for its `builtAddress`.
             extract:
               $ref: "#/components/schemas/ExtractManifestFields"
               description: >-
@@ -7945,13 +8168,13 @@ components:
               description: Content address of the source definition; the identity across plan, instructions, manifest and bindings.
             builtAddress:
               type: string
-              description: "From 0.26.0: the content address (`sourceEntityId`) the table was built at, written by every build of a
-                stored table, a persisted view or query, and a rollup. Not read-only: a host stores it and echoes it
+              description: "The content address (`sourceEntityId`) the table was built at, written by every build of a stored
+                table, a persisted view or query, and a rollup, and required on every entry that has no `extract`. Not read-only: a host stores it and echoes it
                 unchanged, never computing or editing it, and never files an entry under another `sourceEntityId`. A
                 bind declines an entry whose `builtAddress` is not its `sourceEntityId`: its table was built for another
                 definition (a source's pre-edit table filed under the source's new address), so the source is unbound and
-                follows its declared fallback (live, or `409 SOURCE_REFUSED` under `freshness.fallback=refuse`), and the decline is logged and counted with reason `address_moved`. An entry without it binds as
-                before. Absent on an extract's entry, whose generation is matched to its address by `extract.address`."
+                follows its declared fallback (live, or `409 SOURCE_REFUSED` under `freshness.fallback=refuse`), and the decline is logged and counted with reason `address_moved`.
+                Absent on an extract's entry, whose generation is matched to its address by `extract.address`."
             sourceName:
               type: string
             modelPath:
@@ -8539,7 +8762,7 @@ components:
         generation:
           type: integer
           format: int64
-          description: The generation bound here, for a generational table (today an extract). Present with `physicalTableName`.
+          description: The build generation bound here, the entry's `generation`, counted per built address. Present with `physicalTableName`.
         manifestGeneration:
           type: integer
           format: int64
@@ -8679,9 +8902,11 @@ components:
         - character
       properties:
         line:
+          x-audience: [host, public]
           type: integer
           minimum: 0
         character:
+          x-audience: [host, public]
           type: integer
           minimum: 0
       readOnly: true
@@ -8854,11 +9079,14 @@ components:
         - message
       properties:
         severity:
+          x-audience: [host, public]
           $ref: "#/components/schemas/Severity"
         message:
+          x-audience: [host, public]
           type: string
           description: What the problem is, for a person.
         code:
+          x-audience: [host, public]
           type: string
           description: "A stable kebab-case name of the check that made the problem (for example `field-not-found`,
             `report-layout-unknown`, `materialize-reads-current-time` or `persist-reads-current-time` on a stored relation served as of its
@@ -8866,29 +9094,35 @@ components:
             `report-…` code of its own). Absent when the check names none. The set is open: treat a code you do
             not know as a problem like any other."
         modelPath:
+          x-audience: [host, public]
           type: string
           description: The version-relative path of the file the problem is in. A problem in text a compile check appended (scope
             `append`) names the model the text extends, and its `range` counts on from that model's last line. Absent
             for a finding on no file.
         sourceName:
+          x-audience: [host, public]
           type: string
           description: The source the problem is about, when it is about one.
         connection:
+          x-audience: [host, public]
           type: string
           description: "The connection the problem is about, when it names one: on `extract-destination-unconfigured`, the
             connection an `#(extract)` declaration's `into=` names, which the environment does not configure (or is still
             creating), or for which no storage destination builds extracts."
         subject:
+          x-audience: [host, public]
           type: string
           description: "What a finding that is not about one source is about: the query or view a render finding sits on, a
             report's name or the `source.dimension` a `# drill` is declared on, or, for a skill set or workflow finding, the
             set's or the workflow's name (see `code`). Absent when a finding sits on none of those, either because it spans
             several, in which case the message names them, or because it is about the lint itself."
         range:
+          x-audience: [host, public]
           $ref: "#/components/schemas/Range"
           description: Where in `modelPath` the problem is. Absent when the problem has no position.
           readOnly: true
         replacement:
+          x-audience: [host, public]
           type: string
           description: A suggested fix, the text that replaces `range`. Absent when the problem has no mechanical fix.
       readOnly: true
@@ -9190,8 +9424,19 @@ components:
             $ref: "#/components/schemas/QueryPathExtract"
         tableId:
           type: string
-          description: The table that answered. Each generation of a table is its own table, so this also names the generation.
-            Absent when `kind` is `live`.
+          description: "The physical table that answered, not the build: a full extract generation writes a table of its
+            own, but an extract's incremental generations share their base's table and a stored table's generations
+            share its one table, so `builtAddress` and `generation` name the build. Absent when `kind` is `live`."
+        builtAddress:
+          type: string
+          description: "With `generation`, the build identity of the table that answered: the address it was built at
+            (the entry's `builtAddress`, or an extract's `extract.address`). Absent when `kind` is `live` or `extract`,
+            whose `extracts` name their own."
+        generation:
+          type: integer
+          format: int64
+          description: The build generation of the table that answered, counted per `builtAddress`, as on its manifest
+            entry. Absent when `builtAddress` is.
         dataAsOf:
           type: string
           format: date-time
@@ -9416,9 +9661,11 @@ components:
         - end
       properties:
         start:
+          x-audience: [host, public]
           $ref: "#/components/schemas/Position"
           readOnly: true
         end:
+          x-audience: [host, public]
           $ref: "#/components/schemas/Position"
           readOnly: true
       readOnly: true
@@ -9622,7 +9869,7 @@ components:
           type: boolean
           default: false
           description: The report builder cannot write this file back, so it opens read-only (a report whose tiles it cannot
-            splice). The report write refuses it the same way.
+            splice, or any report of a host-owned version, one whose `owner` is `host:<id>`). The report write refuses it the same way.
           readOnly: true
         contentHash:
           type: string
@@ -9750,18 +9997,23 @@ components:
         then retry the drop on the same server, never another replica."
       properties:
         heldBy:
+          x-audience: host
           type: object
           required: [packageName, loaded, via]
           properties:
             packageName:
+              x-audience: host
               type: string
             versionId:
+              x-audience: host
               type: string
               description: The version; absent for the package's unversioned slot.
             loaded:
+              x-audience: host
               type: boolean
               description: Whether a copy of it is in memory on this server.
             via:
+              x-audience: host
               type: string
               enum: [run, binding, manifest]
               description: "`run`: a committed run of it names the table, or it would serve one as its newest run.
@@ -9777,6 +10029,7 @@ components:
         - capType
       properties:
         capType:
+          x-audience: [host, public]
           type: string
           enum:
             - rows
@@ -9802,6 +10055,7 @@ components:
         - currentRevision
       properties:
         currentRevision:
+          x-audience: [host, public]
           $ref: "#/components/schemas/Revision"
           readOnly: true
       readOnly: true
@@ -10150,8 +10404,9 @@ components:
         readOnly:
           type: boolean
           description: "Whether `resources.readOnly` is on, so every environment, connection, package, version and report write
-            answers 403 `READ_ONLY`. Runs, `:reload`, `:load` and `:unload` stay available: they change what is built or
-            served, not the catalog."
+            answers 403 `READ_ONLY`. Runs, `:reload` and `:unload` stay available: they change what is built or
+            served, not the catalog. So does a version `PUT` that writes nothing, on a version this server holds with no
+            `serving` or the serving state it holds: it only loads the version, the replacement for `:load`."
         versionPromotion:
           type: string
           enum:
@@ -10780,9 +11035,11 @@ components:
       required: [connection, table]
       properties:
         connection:
+          x-audience: [host, public]
           type: string
           description: The managed connection `into=` names.
         table:
+          x-audience: [host, public]
           type: string
           description: The table name `into=` names on it, as written.
 
@@ -11411,27 +11668,167 @@ components:
           writeOnly: true
       additionalProperties: false
 
-    UpstreamTable:
-      description: An already-materialized upstream a run may read but does not rebuild, by its table address.
-      allOf:
-        - $ref: "#/components/schemas/TableAddress"
-        - type: object
-          required:
-            - sourceEntityId
-          properties:
-            sourceEntityId:
-              type: string
-              description: The upstream source's content address.
-            tableId:
-              type: string
-              description: The table's stable identity, the `tableId` of the manifest entry that built it, when the
-                caller has it.
+    ServingState:
+      type: object
+      description: "What a host binds to a version on this server: one serving generation of its serving state, sent whole
+        on the version's `PUT` (a placement, which never rebinds) or alone on its `PATCH` (a rebind, the one carrier
+        of one), and replaced whole, never merged.
+        Write-only, and outside `revision` and `If-Match`: its fence is `servingGeneration`. The applied state is read
+        on `VersionStatus.serving`. `entries: []` is the unbound state, in which the version serves live; there is no
+        clear of its own, and `serving: null` answers 400 `INVALID_REQUEST`. Its `required` is checked whenever it is
+        sent, on a merge-patch too, the one exception to the merge-patch rule."
+      required:
+        - servingGeneration
+        - entries
+      properties:
+        servingGeneration:
+          type: integer
+          format: int64
+          minimum: 1
+          description: "Which bind of serving state the host has applied to this version: the version's one bind counter,
+            increasing per version, minted by the host (a standalone server mints one for each of its own commits). v0's
+            `appliedGeneration`, the binding record's generation, widened to the whole serving state. Never an entry's
+            `generation`, which counts builds per built address. The stale rule, for the version `PUT` and `PATCH`
+            alike: a `serving` whose `servingGeneration` is not newer than the one this server holds for the version
+            answers 409 `SERVING_GENERATION_STALE`, with `details.servingGeneration` naming the held one, and applies
+            nothing, except the held serving state sent again at its generation (the same `servingStateHash`), a retry
+            that answers 200 and changes nothing. This is v0's `INPUTS_GENERATION_STALE` rule, applied to the whole
+            serving state."
+        entries:
+          type: array
+          description: The whole bound set, as the builds returned them, each with its build identity echoed unchanged.
+          items:
+            $ref: "#/components/schemas/ManifestEntry"
+        handles:
+          type: array
+          description: The binding record's verdicts, one per handle, with no generation of their own.
+          items:
+            $ref: "#/components/schemas/ServingHandle"
+        contractLocation:
+          type: string
+          description: "The input contract's object-storage location. Optional: without it the copy loads with the
+            `load-contract-absent` warning, and nothing refuses it."
+        contractHash:
+          type: string
+          description: The SHA-256 (lowercase hex) of the contract's bytes at `contractLocation`, so a generation names exactly
+            one contract.
+      additionalProperties: false
+
+    ServingHandle:
+      type: object
+      description: "One verdict of a version's binding record: a handle the version reads, bound or refused."
+      required:
+        - connectionName
+        - handle
+        - verdict
+        - reason
+      properties:
+        connectionName:
+          type: string
+          minLength: 1
+        handle:
+          type: string
+          minLength: 1
+          description: The handle as the version's inputs list it. A handle under the prefix `stored:`, reserved for built
+            tables, is refused with 400.
+        verdict:
+          type: string
+          enum:
+            - bound
+            - refused
+        reason:
+          type: string
+          enum:
+            - fixture
+            - provider
+            - environment
+            - runtime-default
+            - refused
+            - healed
+          description: "`refused` with `verdict: refused`. With `bound`, only `runtime-default` or `healed`."
+        target:
+          type: string
+          minLength: 1
+          description: The relation the handle is bound to; only the one it resolves to now.
+        findings:
+          type: array
+          description: "With `verdict: refused`, required and not empty: the error findings that refused it."
+          items:
+            $ref: "#/components/schemas/Problem"
+
+    AppliedServingState:
+      type: object
+      readOnly: true
+      description: "The serving state this server has applied to its copy of the version: a per-copy fact, so it is on
+        `VersionStatus`, never on `Version`. Absent when no host has bound one."
+      required:
+        - servingGeneration
+        - servingStateHash
+        - appliedAt
+      properties:
+        servingGeneration:
+          type: integer
+          format: int64
+          description: The serving generation applied.
+        servingStateHash:
+          type: string
+          description: The SHA-256 (lowercase hex) of the whole serving state applied, which a retry at the same generation
+            must match.
+        entryCount:
+          type: integer
+          description: The entries bound.
+        contractLocation:
+          type: string
+        contractHash:
+          type: string
+        appliedAt:
+          type: string
+          format: date-time
+
+    ServingGenerationDetails:
+      type: object
+      description: "`details` of a `SERVING_GENERATION_STALE` or a `SERVING_GENERATION_AHEAD`: the serving generation
+        this server holds for the version."
+      properties:
+        servingGeneration:
+          x-audience: host
+          type: integer
+          format: int64
+          minimum: 1
+          description: "The serving generation held. Absent when the version holds no serving state, which only a
+            `SERVING_GENERATION_AHEAD` reports; a `SERVING_GENERATION_STALE` always carries it."
+      readOnly: true
+
+    VersionContract:
+      type: object
+      readOnly: true
+      description: The input contract this server holds for a version, in both forms, with where it came from.
+      required:
+        - origin
+        - contractsMalloy
+        - schema
+      properties:
+        origin:
+          type: string
+          enum:
+            - host
+            - captured
+          description: "`host`: read from the `contractLocation` a host named. `captured`: the version's own capture, stored by
+            this server."
+        contractsMalloy:
+          type: string
+          description: The generated `contracts.malloy`, one `type:` per handle, for authors to read.
+        schema:
+          type: object
+          additionalProperties: true
+          description: The machine form Publisher compiles and checks against, opaque to a client.
 
     Version:
       type: object
       description: "An immutable snapshot of a package's content. Its content never changes; its lifecycle fields (`archived`,
-        `pinned`, `manifestLocation`) do, through `PATCH`. Whether a server holds it in memory is not on the record:
-        that is `VersionStatus.status`, changed with `:load` and `:unload`."
+        `pinned`) do, through `PATCH`. A host's `serving` is write-only: it is applied to this server's copy and read
+        back on `VersionStatus.serving`, never on the record. Whether a server holds it in memory is not on the record
+        either: that is `VersionStatus.status`, changed with the version `PUT` and `:unload`."
       properties:
         resource:
           $ref: "#/components/schemas/ResourcePath"
@@ -11479,14 +11876,10 @@ components:
           type: boolean
           default: false
           description: Exempt from server-made-version retention. Set with `PATCH`.
-        manifestLocation:
+        serving:
           x-audience: host
-          type: string
-          description: "The location of an externally computed manifest bound to this version: a JSON array of `ManifestEntry`
-            with its read-only fields left out, `lateRows` and `mergeKeyNotUnique` passed through exactly as Publisher
-            wrote them. Absent when none is bound, and the version serves from the warehouse.
-            Set with `PATCH`; `null` clears it, and a version a host has bound stays live after a clear, a reload or
-            a restart."
+          writeOnly: true
+          $ref: "#/components/schemas/ServingState"
         gitCommitSha:
           type: string
           readOnly: true
@@ -11502,8 +11895,8 @@ components:
           type: string
           format: date-time
           readOnly: true
-          description: When the version's record (archived, pinned, its manifest binding) last changed; its content
-            never does, and loading or unloading it is not a change of the record.
+          description: When the version's record (archived, pinned) last changed; its content never does, and placing,
+            rebinding or unloading it is not a change of the record.
         archivedAt:
           type: string
           format: date-time
@@ -11515,7 +11908,7 @@ components:
       pattern: ^(live|\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?)$
       description: "A resolved version: a semantic version, or `live` for a live (watched) package, which has no stored
         versions. `live` names content, not a record: it is never listed by `GET …/versions`, `GET …/versions/live`
-        answers 404, and `PATCH`, `DELETE`, `:load` and `:unload` on it answer 409 `PACKAGE_IS_LIVE`."
+        answers 404, and `PUT`, `PATCH`, `DELETE` and `:unload` on it answer 409 `PACKAGE_IS_LIVE`."
 
     VersionList:
       type: object
@@ -11540,6 +11933,7 @@ components:
         - problems
       properties:
         problems:
+          x-audience: [host, public]
           type: array
           description: The problems the load found, each located by `modelPath` and `range` where it has a place; a failure that
             is not a compile's (the stored content cannot be read) is one `error` problem with no location.
@@ -11681,8 +12075,8 @@ components:
             `DerivedState`. `ready`: a compiled copy answers queries here now, even
             while a recompile runs. `in_progress`: the first load is in progress and nothing answers yet; the 200
             carries `Retry-After`. `not_started`: this server knows the version but has not loaded it, or unloaded it
-            (`:unload`); the next content read or `:load` loads it. `failed`: the last load failed and nothing answers;
-            `error` says why, and `/status` names it under `loadErrors`. A content read or `:load` of a `failed` version
+            (`:unload`); the next content read or the version `PUT` loads it. `failed`: the last load failed and nothing
+            answers; `error` says why, and `/status` names it under `loadErrors`. A content read or `PUT` of a `failed` version
             tries the load again, so a fixed dependency recovers with no other step, and answers 424
             `VERSION_LOAD_FAILED` when it fails again. Memory state is not on the version's record: `Version` carries
             none of it."
@@ -11724,6 +12118,9 @@ components:
         manifestBinding:
           $ref: "#/components/schemas/ManifestBinding"
           readOnly: true
+        serving:
+          $ref: "#/components/schemas/AppliedServingState"
+          readOnly: true
         serveVerdicts:
           type: array
           readOnly: true
@@ -11735,8 +12132,8 @@ components:
             says whether readers are answered from its table and, when not,
             why. An extract's row also carries its generation facts
             (`generation`, `manifestGeneration`, and the full `extract`
-            detail), which a control plane's activation gate reads
-            (`ExtractStatus` says how). Publisher is one replica; a control
+            detail), which a control plane's activation gate reads with this
+            status's `serving` (`ExtractStatus` says how). Publisher is one replica; a control
             plane aggregates the rows of every serving replica. Present on a
             loaded version that plans a table; absent otherwise. Replaces
             the `extracts` list of earlier drafts.
@@ -11793,23 +12190,23 @@ components:
                     $ref: "#/components/schemas/Problem"
         loadId:
           type: string
-          description: "On a version's own status read (`GET …/versions/{versionId}/status`) and in the answers of `:load` and
+          description: "On a version's own status read (`GET …/versions/{versionId}/status`) and in the answer of
             `:reload`; left out of `GET /status`. An opaque identifier minted per load, which moves on every load and
             reload whether or not content changed. Not a `revision`: never send it as `If-Match`."
         contentHash:
           type: string
-          description: On a version's own status read (`GET …/versions/{versionId}/status`) and in the answers of `:load` and
+          description: On a version's own status read (`GET …/versions/{versionId}/status`) and in the answer of
             `:reload`; left out of `GET /status`. SHA-256 (hex) over the model, workflow and skill files being served; for
             a live package, whose version is always `live`, the receipt that an edit is served.
         bindings:
           type: array
-          description: On a version's own status read (`GET …/versions/{versionId}/status`) and in the answers of `:load` and
+          description: On a version's own status read (`GET …/versions/{versionId}/status`) and in the answer of
             `:reload`; left out of `GET /status`. What this version serves per source.
           items:
             $ref: "#/components/schemas/Binding"
         warnings:
           type: array
-          description: On a version's own status read and in the answers of `:load` and `:reload`, while a compiled copy is
+          description: On a version's own status read and in the answer of `:reload`, while a compiled copy is
             served; left out of `GET /status`. Non-fatal findings from the compile being served, as the version's
             `publisher.json`, models and reports produced it. Every load and reload computes them again, which is why
             they are here and not on the version's record.

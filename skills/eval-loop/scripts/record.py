@@ -271,8 +271,14 @@ OUTCOMES = decide_rules.OUTCOMES
 RELEASE_EVENTS = decide_rules.RELEASE_EVENTS
 KEPT_STATES = decide_rules.KEPT_STATES  # a candidate whose edit the next one is built on
 EVENTS = decide_rules.CANDIDATE_EVENTS
+# Not steps of a candidate's life: R could not serve a model the run goes on from (serve_owed: the tree to
+# serve, as candidate_id's side, and the tree the files held then; owe_model), and later served it
+# (owed_served). A resume reads them back, so it owes what the state owed (resume_owed_serve). No status or
+# timeline reads them.
+SERVE_EVENTS = decide_rules.SERVE_EVENTS
 EVENT_CODE = {"open": "op", "predicted": "pd", "kept": "kp", "dropped": "dp", "undecided": "ud",
-              "pr_opened": "pr", "merged": "mg", "published": "pb", "reopened": "ro"}
+              "pr_opened": "pr", "merged": "mg", "published": "pb", "reopened": "ro",
+              "serve_owed": "ow", "owed_served": "os"}
 STATUS_LABEL = {"done": "done", "stopped": "stopped", "skipped": "skipped", "running": "running",
                 # A command that failed and then passed when it was run again
                 # (history_model.py decides it; R never stores it).
@@ -802,11 +808,17 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         ("qid", "varchar", V)]),
     "candidate_event": (("candidate_id", "event"), [
         ("candidate_id", "varchar", V), ("workflow_run_id", "varchar", V), ("target", "varchar", V),
-        ("at", "timestamp", V), ("event", "varchar", EVENTS), ("metric", "varchar", (*METRICS, "")),
+        ("at", "timestamp", V), ("event", "varchar", (*EVENTS, *SERVE_EVENTS)),
+        ("metric", "varchar", (*METRICS, "")),
         ("before", "double", V), ("after", "double", V), ("basis", "varchar", (*BASES, "")),
-        # An outcome's reason code (decide_rules.REASONS); on `reopened`, why.
+        # An outcome's reason code (decide_rules.REASONS); on `reopened`, why; on serve_owed and owed_served,
+        # the debt's id (when R owed it, to the microsecond: `at` holds seconds, and R may pay one debt and
+        # owe the next within a second).
         ("reason", "varchar", V), ("pr_number", "integer", V), ("pr_url", "varchar", V),
-        ("version", "varchar", V), ("dry_run", "varchar", (*DRY_RUNS, ""))]),
+        ("version", "varchar", V), ("dry_run", "varchar", (*DRY_RUNS, "")),
+        # On serve_owed: the model R owes (owe_model): the git tree to serve, the side the serve command is
+        # asked for (of candidate_id), and the git tree the model's files held when the serve failed.
+        ("tree", "varchar", V), ("side", "varchar", ("candidate", "baseline", "")), ("files", "varchar", V)]),
     # Each time the keep rule read a quality candidate's runs (`R decide`):
     # its result (DECISION_RESULTS) and reason (decide_rules.REASONS: the
     # first rule that failed, or `more_runs` when it asks for a rerun round),
@@ -2733,10 +2745,12 @@ def cmd_show(a) -> int:
     if rep["judge_check"]:
         out.append(f"judge check: {rep['judge_check']}")
     if (st.get("index") or {}).get("line"):
-        # The search index as R read it before the last measurement it started (index_whole). A measurement
-        # refused after that read never ran, so this is not said as the index a measurement ran on.
-        out.append(f"read before the last measurement started: {st['index']['line']}"
-                   + (f" (measured as it is: {st['index']['as_is']})" if st["index"].get("as_is") else ""))
+        # The search index as R last read it for a measurement attempt (index_whole). An attempt refused after
+        # that read never ran, so this is not said as the index a measurement ran on, and --index-as-is is said
+        # as the reason given, not as a measurement made.
+        out.append(f"latest index read for a measurement attempt: {st['index']['line']}"
+                   + (f" (reason given to measure the index as it is: {st['index']['as_is']})"
+                      if st["index"].get("as_is") else ""))
     out += [f"headline: {x}" for x in headline_lines(rep.get("headline"))]
     for ck in rep["checks"]:
         who = ck["role"] + (f" c{ck['candidate']}" if ck["candidate"] else "")
@@ -4243,6 +4257,7 @@ def resume(a) -> int:
         # The next candidate is built on the newest kept edit, whichever check kept it (cmd_decide,
         # measure_search): R serves that one as its base.
         st["base_candidate"] = kept_quality(st)[-1][1]["id"]
+    resume_owed_serve(st, R["candidate_event"])
     if not wfrow.get("signoff_by"):
         # Every workflow row written since these were stored says who signs off: this one is older.
         print(f"# the record of workflow run {wf} was written before a run's budget, its spend outside the run "
@@ -4262,6 +4277,27 @@ def resume(a) -> int:
     audit_at_begin(a, st)
     issue_mark(st)
     return 0
+
+
+def resume_owed_serve(st: State, rows: list[dict]) -> None:
+    """On resume: the model R owed and had not served yet (owe_model), from the newest serve_owed row, so
+    the next command that serves or measures serves it first, or refuses, as it would have. R owes one
+    model at a time, and an owed_served row names the debt it paid (both carry its id in `reason`). The
+    server's content hashes are not stored, so the first serve of it asks the server to read the files
+    (unconfirmed_write) rather than take files that match as served."""
+    owed = [r for r in rows if r.get("event") == "serve_owed"]
+    if not owed:
+        return
+    o = max(owed, key=lambda r: r.get("reason") or "")
+    debt, cid = o.get("reason") or "", o["candidate_id"]
+    if any(r.get("event") == "owed_served" and (r.get("reason") or "") == debt for r in rows):
+        return
+    st["owed"] = {"side": o.get("side") or "candidate", "id": cid, "tree": o.get("tree"), "files": o.get("files"),
+                  "what": f"the model R owed for {cid} when the record was written", "debt": debt}
+    if o.get("tree"):
+        st["unconfirmed_write"] = {"tree": o["tree"]}
+    print(f"# {cid}: R owed a model the run goes on from when the record was written, and had not served it: "
+          f"the next command that serves or measures serves it first, or refuses", file=sys.stderr)
 
 
 def undecided_confirm(decisions: list[dict], ids: list[str], since) -> dict | None:
@@ -4561,10 +4597,12 @@ def cmd_caveat(a) -> int:
 
 def settle_open_change(a, st: State) -> None:
     """Before a run ends: a change still open is not left with no decision and no diff (paid run 10: c3
-    ended "open" because its check could not be compared). Its diff is stored and it is recorded undecided
-    for `run_ended` (leave_undecided, so it can be decided again), and its edit is put back so the model
-    served after the run is one the run decided. Files changed after the edit was measured are not written
-    over. A run that was found void has already recorded its changes undecided."""
+    ended "open" because its check could not be compared). Its edit is put back first, so the model served
+    after the run is one the run decided; then its diff is stored and it is recorded undecided for
+    `run_ended` (leave_undecided, so it can be decided again). When the edit cannot be put back where R
+    serves models, R end refuses and records nothing: the step stays open and R end, run again, puts the
+    edit back before it records. Files changed after the edit was measured are not written over. A run
+    that was found void has already recorded its changes undecided."""
     oc = st.open_candidate()
     if not oc:
         return
@@ -4579,11 +4617,18 @@ def settle_open_change(a, st: State) -> None:
             record_tree(a, st, c)
         except (Refused, OSError):
             pass
+    put_back_before_recording(a, st, c, on_disk)
     leave_undecided(a, st, c, "run_ended")
+
+
+def put_back_before_recording(a, st: State, c: dict, on_disk: str | None) -> None:
+    """Put an open change's edit back before R end records it undecided (settle_open_change)."""
     # Its edit is put back only while it is the model served: the files hold it, or R served it. A caller
     # that already put a model back (eval.py optimize serves the model before every unconfirmed edit) is
     # left as it is.
-    served = c.get("serving") == "candidate" or bool(
+    # A put-back that failed is tried again whatever the files hold: R may have written them and the server
+    # not taken them up.
+    served = c.get("serving") in ("candidate", "unknown") or c.get("put_back_pending") or bool(
         on_disk and on_disk == c.get("cand_tree") and on_disk != c.get("base_tree"))
     if not served:
         return
@@ -4592,6 +4637,20 @@ def settle_open_change(a, st: State) -> None:
     # lose work that no tree and no stored diff of this run holds, so they are left, and R says where they
     # stand. With a serve command the files are not what is served, and the command is asked as before.
     recorded = {t for x in st.cands().values() for t in (x.get("cand_tree"), x.get("base_tree")) if t}
+    if on_disk and on_disk not in recorded and not serve_command(a) and c.get("put_back_pending"):
+        # R's own put-back stopped part way (a file written, the next not), or the files were changed after
+        # it: either way they hold no model this run recorded, and the edit may still be served. The step
+        # stays open rather than record a change whose edit nobody has put back.
+        repo = model_repo(a)
+        want = (st.get("unconfirmed_write") or {}).get("tree") or c.get("base_tree") or ""
+        raise Refused(f"{c['id']}'s edit was being put back, and the model's files now hold neither its edit nor a "
+                      f"model this run recorded (git tree {on_disk[:12]}): the put-back stopped part way, or they "
+                      f"were changed since. R will not write over them, so the run is not ended: nothing is "
+                      f"recorded and the step stays open.",
+                      f"make the model's files the model before the edit again"
+                      + (f" (git -C {repo} restore --source={want} -- {' '.join(map(shlex.quote, model_paths(a, repo)))}, after "
+                         f"putting aside any work of your own in them)" if repo and want else "")
+                      + ", then R end again: it serves that model and records the change undecided")
     if on_disk and on_disk not in recorded and not serve_command(a):
         print(f"# {c['id']}: the model's files hold neither its recorded edit nor a model this run recorded: "
               f"they were changed after the edit was measured. They are left as they are, and nothing is put "
@@ -4599,12 +4658,26 @@ def settle_open_change(a, st: State) -> None:
               f"diff is of the edit that was measured. Put the model back by hand before the next run, or "
               f"open what the files hold as a new change", file=sys.stderr)
         return
+    c["put_back_pending"] = True
+    st.save()
     try:
         back = serve_before(a, st, c)
-    except (Refused, OSError):
+    except (Refused, OSError) as exc:
+        print(f"# {c['id']}: putting its edit back stopped: {exc}", file=sys.stderr)
         back = False
-    print(f"# {c['id']}: its edit is put back: the model served is the one before it" if back else
-          f"# {c['id']}: its edit could not be put back from here (no [model] repo and no serve command): undo it "
+    if back:
+        c.pop("put_back_pending", None)
+        st.save()
+        print(f"# {c['id']}: its edit is put back: the model served is the one before it", file=sys.stderr)
+        return
+    if serve_command(a) or model_repo(a):
+        raise Refused(f"{c['id']}'s edit could not be put back (the line above says why), so the run is not "
+                      f"ended: nothing is recorded, the step stays open, and the edit may still be served.",
+                      "fix what the line above names (the serve command, git in the model's repository, or the "
+                      "model server), then R end again: it puts the edit back first, then records the change "
+                      "undecided")
+    c.pop("put_back_pending", None)
+    print(f"# {c['id']}: its edit could not be put back from here (no [model] repo and no serve command): undo it "
           f"by hand; its diff is stored with the change", file=sys.stderr)
 
 
@@ -4629,6 +4702,9 @@ def cmd_end(a) -> int:
     except AuditUnavailable as exc:
         strong, unaudited = ([st["void"]] if st.get("void") else []), exc
         unaudited = None if strong else exc
+    # The model the run leaves served is one it decided: a model R owes (a decision's, or kept edits R could
+    # not serve again) is served before anything is recorded, or R end refuses and the step stays open.
+    pay_owed(a, st, "R end")
     settle_open_change(a, st)
     status, reason = loop_rules.step_end(a.status, a.reason or "", bool(held), bool(strong), bool(unaudited),
                                          bool(st.get("golden_audit_skipped")))
@@ -5187,34 +5263,87 @@ from check_contamination import STORED_TABLE  # noqa: E402
 import publisher_rest  # noqa: E402
 
 
-def serve_kept_again(a, st: State) -> None:
-    """Serve the kept edits a question repair could not serve again
-    (reanswer_base), or refuse. With the model's files in a repository, they
-    are written only over the files the repair left (the model before the kept
-    edits), never over an edit made since: the conductor's open candidate, or
-    a side R served for a rerun. Files that are the kept edits already need
-    nothing more."""
-    if not st.get("kept_unserved"):
-        return
-    kept = next((c for c in st.cands().values() if c["id"] == st["kept_unserved"]), None)
-    first = min(st.cands().items(), key=lambda kv: int(kv[0]), default=(None, None))[1]
-    now_tree = snapshot_tree(a)
-    if kept and now_tree and now_tree == kept.get("cand_tree"):
-        pass
-    elif now_tree and now_tree not in ((first or {}).get("base_tree"), (origin_candidate(st) or {}).get("cand_tree")):
-        raise Refused(f"the kept edits ({st['kept_unserved']}) were not served again after a reworded question "
-                      f"was answered on the model before them, and the model's files have changed since, so R "
-                      f"will not write over them.",
-                      "make the model's files the kept edits again (put aside any edit made since), then "
-                      "measure again")
-    elif not kept or not serve_model(a, st, kept, "candidate"):
-        raise Refused(f"the kept edits ({st['kept_unserved']}) were not served again after a reworded "
-                      f"question was answered on the model before them, so a measurement now would "
-                      f"measure the wrong model.",
-                      "fix what stopped R serving them (the serve command, or git in the model's "
-                      "repository), then measure again: R serves them first")
-    st.pop("kept_unserved")
+def owe_model(a, st: State, side: str, who: str, tree: str | None, what: str) -> None:
+    """R could not serve a model the run goes on from (the line before says why): the model after a
+    decision, or the kept edits after R answered questions on the model before them. Kept as one record,
+    in the state and as a serve_owed row, with exactly what to serve: the serve command's `side` of
+    candidate `who`, and the git `tree` written back without one. The tree the files hold now (what the
+    failed serve left) is kept too: R writes the owed model over those files, never over an edit made
+    since. Every command that serves or measures serves it first (pay_owed), or refuses."""
+    try:
+        files = snapshot_tree(a)
+    except (Refused, OSError):
+        files = None
+    debt = utcnow().isoformat(timespec="microseconds")
+    st["owed"] = {"side": side, "id": who, "tree": tree, "files": files, "what": what, "debt": debt}
     st.save()
+    event(a, st, who, "serve_owed", reason=debt, tree=tree or None, side=side, files=files or None)
+    print(f"# {what} could not be served: R measures nothing until it is (the next command that serves or "
+          f"measures serves it first, or refuses)", file=sys.stderr)
+
+
+def pay_owed(a, st: State, then: str) -> None:
+    """At the start of a command that serves or measures, before it serves the model it wants: serve the
+    model R owes (owe_model), or refuse. `then` names the command the refusal says to run again. The files
+    are written only over what the failed serve left, the owed model itself, or a model this run recorded;
+    anything else is an edit made since, which no tree of this run holds. With a serve command the files
+    are not what is served. Files that hold the owed model already are not taken as served: the server is
+    asked to read them (unconfirmed_write)."""
+    old = {k: st[k] for k in ("kept_unserved", "serve_owed") if st.get(k)}
+    if old:
+        # Written by an older loop, which kept a debt under these keys; this loop does not read them.
+        key, val = next(iter(old.items()))
+        who = val if isinstance(val, str) else (val.get("id") if isinstance(val, dict) else val)
+        what = f"the kept edits of {who}" if key == "kept_unserved" else f"the model the run goes on from after {who}"
+        raise Refused(f"this run's state was written by an older loop and owes a serve ({key}: {json.dumps(val)}) "
+                      f"that this loop does not read, so {then} would run on another model.",
+                      f"serve {what} by hand and remove the {key} key from {st.path}; or R check --abandon, "
+                      f"or start a new run")
+    owed = st.get("owed")
+    if not owed:
+        return
+    what, tree = owed.get("what") or f"the model of {owed['id']}", owed.get("tree")
+    now_tree = snapshot_tree(a)
+    recorded = {t for x in st.cands().values() for t in (x.get("cand_tree"), x.get("base_tree")) if t}
+    left = {owed.get("files"), tree, (st.get("unconfirmed_write") or {}).get("tree")} - {None}
+    if now_tree and not serve_command(a) and now_tree not in recorded | left:
+        raise Refused(f"{what} is not served, and the model's files have changed since (git tree "
+                      f"{now_tree[:12]}), so R will not write it over them.",
+                      f"put aside the edit made since, so the files hold what R left, then {then} again: R serves "
+                      f"that model first")
+    if now_tree and tree and now_tree == tree:
+        st["unconfirmed_write"] = {"tree": tree}
+        st.save()
+    if not serve_as(a, st, owed["side"], owed["id"], tree):
+        raise Refused(f"{what} is not served (the line above says why), so "
+                      + ("the run would end on another model." if then == "R end" else
+                         "a measurement now would measure another model."),
+                      f"fix what the line above names (the serve command, git in the model's repository, or the "
+                      f"model server), then {then} again: R serves it first")
+    st.pop("owed")
+    st.save()
+    event(a, st, owed["id"], "owed_served", reason=owed.get("debt") or "")
+    print(f"# {what} is served now", file=sys.stderr)
+
+
+def owed_guard(st: State) -> None:
+    """Before a measurement: nothing is measured while R owes a model. The command paid what it owed when
+    it started (pay_owed), so a debt here is a serve that failed inside this command."""
+    owed = st.get("owed")
+    if owed:
+        raise Refused(f"{owed.get('what') or 'a model the run goes on from'} is not served (a serve failed in this "
+                      f"command: the line above says why), so a measurement now would measure another model.",
+                      "fix what the line above names, then run the command again: it serves that model first")
+
+
+def serve_kept_edits(a, st: State, kept: dict) -> bool:
+    """Serve the kept edits (`kept`, the newest of them) again after R served the model before them to
+    answer questions on it, or owe them (owe_model). True when served."""
+    if serve_model(a, st, kept, "candidate"):
+        return True
+    owe_model(a, st, "candidate", kept["id"], kept.get("cand_tree"), f"the model with the kept edits ({kept['id']})")
+    return False
+
 
 def served_guards(a, st: State, role: str) -> None:
     """Before every measurement, from what the model server serves:
@@ -5230,9 +5359,10 @@ def served_guards(a, st: State, role: str) -> None:
        edit can be on the draft before this run made one.
 
     Skipped, with a note, when the set has no eval.toml (no server named).
-    First of all, kept edits a repair could not serve again are served
-    (reanswer_base); until they are, nothing is measured."""
-    serve_kept_again(a, st)
+    First of all, nothing is measured while R owes a model (owed_guard): the
+    command served it when it started (pay_owed), so a debt here is a serve
+    that failed inside it."""
+    owed_guard(st)
     try:
         import config
         cfg = config.load(a.set_dir)
@@ -6131,39 +6261,79 @@ def search_mode_guard(a, st: State) -> None:
                       "begin a new run")
 
 
+def identity_or_none(base, env, target) -> dict | None:
+    """publisher_rest.package_identity, or None when the server does not say (or eval.toml names no
+    environment to ask in)."""
+    try:
+        return publisher_rest.package_identity(base, env, target) or None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+# How many times R reads the index again when the server loaded the target while R read it.
+INDEX_READ_TRIES = 3
+
+
 def search_ready(a, st: State) -> None:
     """Before every measurement of the served model: its index is built (wait_for_index), and it searches as
-    the run pinned (search_mode_guard)."""
-    if wait_for_index(a, st):
+    the run pinned (search_mode_guard), and the index R keeps for it was read on one load (index_whole). A
+    load between the reads starts a new build, so R waits for it and reads again."""
+    for _ in range(INDEX_READ_TRIES):
+        if not wait_for_index(a, st):
+            return
         search_mode_guard(a, st)
-        index_whole(a, st)
+        if index_whole(a, st):
+            return
+        print("# the server loaded the target again while R read its index: R waits for it and reads again",
+              file=sys.stderr)
+    raise Refused(f"the server loaded {st.get('target')} again each of the {INDEX_READ_TRIES} times R read its "
+                  f"index, so no index R read belongs to one load of it. Nothing was measured and nothing was "
+                  f"paid for.",
+                  "stop whatever is saving the model's files or reloading the server, then run this again")
 
 
-def index_whole(a, st: State) -> None:
+def index_whole(a, st: State) -> bool:
     """Before every measurement of the served model, once its index has finished building: the index is
     whole (pin_rules.index_not_whole, read against the run's search mode), and its state is kept for the
     measurement that follows: in the state (R show says the line) and in <out>/search_index.json, which the
     answer runner copies into run.json and the search check stores as the Measurement's `index` setting.
     A server whose index cannot be read is not refused here, and what an earlier measurement kept is taken
-    out: it is not this measurement's, and the runner then reads the index itself."""
+    out: it is not this measurement's, and the runner then reads the index itself.
+
+    The load the server serves is read on both sides of the index (`index_load`, which moved_during compares
+    after the run), whether or not the index could be read. False, with nothing kept, when the two differ:
+    the index may be the load before's, so the caller waits and reads again."""
     from boxes import pin_rules
     f = pathlib.Path(a.out) / pin_rules.INDEX_FILE
 
-    def none_kept() -> None:
+    def none_kept(load: dict | None = None) -> bool:
         st.pop("index", None)
+        if load:
+            st["index_load"] = load
+        else:
+            st.pop("index_load", None)
         f.unlink(missing_ok=True)
         st.save()
+        return True
     try:
         import config
         cfg = config.load(a.set_dir)
         base, env = cfg.model_publisher(), cfg.get("model", "environment")
         target = st.get("target") or cfg.get("model", "package")
-        index = index_state(base, env, target)
     except Exception:  # noqa: BLE001 -- wait_for_index said what it could not read
         return none_kept()
-    kept = pin_rules.index_record(index)
+    before = identity_or_none(base, env, target)
+    try:
+        index = index_state(base, env, target)
+    except Exception:  # noqa: BLE001 -- wait_for_index said what it could not read
+        index = None
+    load = identity_or_none(base, env, target)
+    if before != load:
+        none_kept()
+        return False
+    kept = pin_rules.index_record(index) if index is not None else None
     if kept is None:
-        return none_kept()
+        return none_kept(load)
     as_is = (getattr(a, "index_as_is", "") or "").strip()
     mode = st.get("pinned_search_mode")
     why = pin_rules.index_not_whole(index, mode, reason_given=bool(as_is))
@@ -6180,9 +6350,256 @@ def index_whole(a, st: State) -> None:
         kept = {**kept, "as_is": as_is}
         print(f"# measured on the index as it is: {as_is}", file=sys.stderr)
     st["index"] = kept
+    # The load the index was read on, so moved_during can tell whether the server loaded again while the
+    # measurement ran (a watching server rebuilds its index on every save).
+    if load:
+        st["index_load"] = load
+    else:
+        st.pop("index_load", None)
     f.write_text(json.dumps(kept))
     st.save()
     print(f"# {target}: {kept['line']}", file=sys.stderr)
+    return True
+
+
+def moved_during(a, st: State, mark: dict | None = None) -> str | None:
+    """After a measurement ran: why the model it was recorded with is not the one it ran on, or None. The
+    index R read before it (index_whole) is tied to the load it was read on; a server that loaded again
+    since, or whose index now reads otherwise, served some of the answers from another model or index.
+    None as well when nothing was kept to compare, or the server cannot be read now (said). `mark` is the
+    load and index line kept for one run before it started (answer_run); without it, the state's."""
+    from boxes import pin_rules
+    was, then = ((mark.get("load"), mark.get("line")) if mark is not None
+                 else (st.get("index_load"), (st.get("index") or {}).get("line")))
+    if not was:
+        return None
+    try:
+        import config
+        cfg = config.load(a.set_dir)
+        base, env = cfg.model_publisher(), cfg.get("model", "environment")
+        target = st.get("target") or cfg.get("model", "package")
+    except Exception as exc:  # noqa: BLE001
+        print(f"# what the server serves could not be read after the measurement ({exc}): not compared",
+              file=sys.stderr)
+        return None
+    # The load first, and whether or not the index can be read: it is what says the server loaded again.
+    now = identity_or_none(base, env, target)
+    if not now:
+        print("# what the server serves could not be read after the measurement: not compared", file=sys.stderr)
+    if now and now != was:
+        what = ("another model" if now.get("sourceContentSha") != was.get("sourceContentSha")
+                else "the same model, loaded again, which rebuilt its index")
+        return (f"the server loaded {target} again while it ran ({what}: load {str(was.get('servedRevision'))[:12]} "
+                f"became {str(now.get('servedRevision'))[:12]})")
+    try:
+        index = pin_rules.index_record(index_state(base, env, target)) if then else None
+    except Exception as exc:  # noqa: BLE001
+        print(f"# the search index could not be read after the measurement ({exc}): its line is not compared",
+              file=sys.stderr)
+        index = None
+    if then and index and index.get("line") != then:
+        return f"{target}'s search index changed while it ran: it read \"{then}\" before, and \"{index['line']}\" now"
+    return None
+
+
+def answer_run(a, st: State, words: list[str], run: pathlib.Path, seq: int, task: str, label: str,
+               words_: str, again: str) -> int:
+    """Run one answer run R measures with (`EVAL run`), and take it only when the server held one model
+    through it: a run moved_during finds the server moved under is set aside and refused
+    (set_aside_moved). Every measurement R runs goes through here: a candidate's check, its reruns, and
+    the reruns a confirm check runs on its own. A run is shared to the set's [store] only after that check
+    passes, as `eval.py run` would have shared it (a record, or `--share` among the words), and never when
+    the caller said `--no-share`: the runner is told not to share it itself, because a run it shared before
+    R refused it holds its label in the store. The runner's exit code; the caller handles a run that wrote
+    no run.json."""
+    share, hold = "--share" in words, "--no-share" in words
+    words = [w for w in words if w not in ("--share", "--no-share")] + ["--no-share"]
+    # Kept before the runner starts, with the load and index read before it: a run.json R finds later
+    # without this check passed is checked then (moved_run_guard), not taken as it is. A run the runner
+    # stopped for the turn (its folder, no run.json) keeps the mark of its first turn, so the check covers
+    # every turn: a reload between turns sets the run aside.
+    marks = st.setdefault("run_marks", {})
+    first = marks.get(run.name)
+    first = first if first and not first.get("checked") and run_part_done(run) else None
+    from boxes import pin_rules
+    now, line = st.get("index_load"), (st.get("index") or {}).get("line")
+    ident = pin_rules.index_identity((st.get("index") or {}).get("counts") or {})
+    if first and same_content_served_by_r(st, first, now, ident):
+        # Between turns the only change is a load R's own serve made, of the content and index the run began
+        # on (a confirm check serves the kept edits back between its reruns, then the base again): it has not
+        # moved. This turn is checked against the load and full index line it begins on.
+        first = {**first, "load": now, "line": line}
+    marks[run.name] = {
+        "load": now, "line": line, "ident": ident,
+        **({"load": first.get("load"), "line": first.get("line"), "ident": first.get("ident")} if first else {}),
+        "seq": seq, "task": task, "label": words_, "share": None if hold else share}
+    st.save()
+    rc, _ = call(words, a.env_file)
+    if not (run / "run.json").is_file():
+        # Stopped for the turn: checked now, so a load during this turn is never hidden by a serve of R's
+        # between turns; then the load it ended on is kept for the next turn.
+        mark = marks[run.name]
+        moved = moved_during(a, st, mark)
+        if moved:
+            marks.pop(run.name, None)
+            st.save()
+            set_aside_moved(a, st, run, seq, task, label, words_, moved, again)
+        mark["turn_end"] = served_load(a, st)
+        st.save()
+        return rc
+    take_checked(a, st, run, label, again, share_it=rc == 0)
+    return rc
+
+
+def same_content_served_by_r(st: State, first: dict, now: dict | None, ident: dict) -> bool:
+    """Whether a run stopped for the turn (its first turn's mark `first`) may go on from load `now`: the
+    server loaded again since that turn ended, and the load it serves now is one R's own serve made, of the
+    same content (sourceContentSha) and an index that holds what the run began on (pin_rules.index_identity:
+    a rebuild changes its time and its written/reused split, never what it holds). A server that reports
+    no index on either turn holds the same (none); one that reports it on one turn only does not. A load R
+    did not make, other content, or another index is not: the run's end check then sets it aside."""
+    end, was = first.get("turn_end"), first.get("load") or {}
+    return bool(end and now and now != end and now == st.get("r_served_load")
+                and now.get("sourceContentSha") and now.get("sourceContentSha") == was.get("sourceContentSha")
+                and ident == (first.get("ident") or {}))
+
+
+# A rerun set aside this many times (the server moved under it) is refused rather than paid for again.
+MAX_SET_ASIDE = 2
+
+
+# The file archive_moved writes into a run it set aside because the server moved under it.
+MOVED_MARK = "set-aside-why.txt"
+
+
+def set_aside_bound(a, label: str, again: str) -> None:
+    """Refuse a run whose label the server moved under MAX_SET_ASIDE times already (archive_moved's mark; a
+    run set aside because it stopped incomplete is not counted): each time its answers were paid for and
+    not counted, and a run the server keeps moving under would be paid for without end."""
+    aside = workdir(a) / "set-aside"
+    n = len([p for p in aside.glob(f"{label}-*") if re.fullmatch(rf"{re.escape(label)}-\d+", p.name)
+             and (p / MOVED_MARK).is_file()]) if aside.is_dir() else 0
+    if n >= MAX_SET_ASIDE:
+        raise Refused(f"{label} was set aside {n} times: the model server loaded again while it ran each time, "
+                      f"so its answers were paid for and not counted. R will not pay for it again.",
+                      f"find what reloads the model server during a run (a watcher, a deploy, another session), "
+                      f"stop it, move {aside}/{label}-* out of {aside}, then {again}")
+
+
+def take_checked(a, st: State, run: pathlib.Path, label: str, again: str, share_it: bool = True) -> None:
+    """The movement check of a run the runner finished (answer_run): a run the server moved under is set
+    aside and R refuses (set_aside_moved); otherwise its mark says it was checked, so a run R stops before
+    recording is taken next time, and it is shared as asked."""
+    mark = (st.get("run_marks") or {}).get(run.name)
+    if mark is None or mark.get("checked"):
+        return
+    moved = moved_during(a, st, mark)
+    if moved:
+        st["run_marks"].pop(run.name, None)
+    else:
+        mark["checked"] = True
+    if moved:
+        set_aside_moved(a, st, run, mark.get("seq"), mark.get("task"), label, mark.get("label") or "", moved,
+                        again)
+    st.save()
+    if share_it and mark.get("share") is not None:
+        share_run(a, run, mark["share"])
+
+
+def share_run(a, run: pathlib.Path, share: bool) -> None:
+    """Share a run R took to the set's [store], by the store's own rule (run_store.after_run). Its words go to
+    stderr: stdout holds only the rows R writes. A store that refuses it is said, not fatal: the run is
+    taken here, and `eval.py push` shares it later."""
+    try:
+        import config
+        import run_store
+        with contextlib.redirect_stdout(sys.stderr):
+            run_store.after_run(config.load(a.set_dir), run, share)
+    except (SystemExit, Exception) as exc:  # noqa: BLE001
+        print(f"# {run.name} was not shared ({exc}). Share it with: eval.py push --set {a.set_dir} "
+              f"--label {run.name}", file=sys.stderr)
+
+
+def set_aside_moved(a, st: State, run: pathlib.Path, seq: int, task: str, label: str, words_: str,
+                    why: str, again: str) -> None:
+    """A measurement the server moved under (moved_during): its step is stopped, its run set aside in
+    <workdir>/set-aside/ (so the next R measure runs it again under the same label, and nothing of it is
+    recorded or compared), and R refuses with why. A run that could not be moved aside is still never
+    recorded: it has no measurement row and no mark, so moved_run_guard sets it aside next time."""
+    if task:  # a repair after the run ended answers with no step open
+        write_step(a, st, seq, "ended", task, command=True, status="stopped", reason="served_model_moved",
+                   run_id=label, label=words_)
+    archive_moved(a, st, run, label, why, again)
+
+
+def archive_moved(a, st: State, run: pathlib.Path, label: str, why: str, again: str) -> None:
+    """Move a run the server moved under to <workdir>/set-aside/, then refuse. Refuses either way."""
+    aside = workdir(a) / "set-aside"
+    try:
+        aside.mkdir(parents=True, exist_ok=True)
+        k = 1
+        while (aside / f"{run.name}-{k}").exists():
+            k += 1
+        run.rename(aside / f"{run.name}-{k}")
+        # Says why, and marks it as a run the server moved under, which set_aside_bound counts.
+        (aside / f"{run.name}-{k}" / MOVED_MARK).write_text(why + "\n")
+    except OSError as exc:
+        raise Refused(f"{label} is not recorded: {why}. R could not move its run out of the runs folder ({exc}), "
+                      f"so it stays in {run}, and R will not record it.",
+                      f"make {aside} a folder R can write (or move {run} out of the runs folder yourself), then "
+                      f"{again}: R moves the run aside first, then runs it again") from None
+    raise Refused(f"{label} is not recorded: {why}. Its answers were paid for but came from more than one model "
+                  f"or index, so they are not counted; the run is kept in {aside / f'{run.name}-{k}'}.",
+                  f"stop whatever saved the model's files or reloaded the server during the run, then {again}: "
+                  f"it runs again on the model served then")
+
+
+def run_part_done(run: pathlib.Path) -> bool:
+    """Whether the runner left anything in `run` (a run stopped for the turn, which --recover continues)."""
+    return run.is_dir() and any(run.iterdir())
+
+
+def moved_run_guard(a, st: State, run: pathlib.Path, label: str, again: str) -> None:
+    """Before a measurement reads or runs `run`, a run.json R finds there is taken only when R checked that
+    the server held one model through it. Its mark (answer_run's, in the state) says whether R checked it:
+    one R stopped before checking is checked now, against the load read before it ran. One with no mark
+    and no measurement row is one R cannot check: the server moved under it and R could not move it aside,
+    or R stopped and the state that held the mark is gone (a resume from rows). It is set aside, and R
+    refuses: the next measurement runs it again."""
+    mark = (st.get("run_marks") or {}).get(run.name)
+    marked = mark is not None
+    if not (run / "run.json").is_file():
+        if run_part_done(run) and not (mark and not mark.get("checked")):
+            # The runner stopped for a turn, and R has no mark from before the run began (a resume from
+            # rows): the answers it has may come from another model, so the run starts again.
+            aside = workdir(a) / "set-aside"
+            k = 1
+            while (aside / f"{run.name}-{k}").exists():
+                k += 1
+            try:
+                aside.mkdir(parents=True, exist_ok=True)
+                run.rename(aside / f"{run.name}-{k}")
+            except OSError as exc:
+                raise Refused(f"{label} stopped part way, and R has no record of the load it began on, so its "
+                              f"answers so far cannot be used. R could not move it out of the runs folder ({exc}).",
+                              f"move {run} to {aside / f'{run.name}-{k}'} yourself (or make {aside} a folder R "
+                              f"can write), then {again}: the run starts again") from None
+            print(f"# {label}: the runner stopped part way, and R has no record of the load it began on: "
+                  f"its answers so far are moved to {aside / f'{run.name}-{k}'} and the run starts again",
+                  file=sys.stderr)
+        elif run_part_done(run):
+            return  # its first turn's mark stays: answer_run checks the whole run against it
+        if marked:
+            st["run_marks"].pop(run.name)
+            st.save()
+        return
+    if marked:
+        take_checked(a, st, run, label, again)
+        return
+    if any(r.get("run_id") == run.name for r in read_rows(a.out, "measurement", workflow_run_id=st.wf)):
+        return
+    archive_moved(a, st, run, label, "R has no check that the model server held one model through it (R "
+                  "stopped before checking it, or could not move it aside when the server moved under it)", again)
 
 
 def wait_for_index(a, st: State) -> bool:
@@ -6237,6 +6654,7 @@ def cmd_measure(a) -> int:
     if kind is None:
         raise Refused(f"R measure has nothing to measure in the {st.task()} task.",
                       "R begin --task measure-quality (or measure-latency) first")
+    pay_owed(a, st, "R measure")
     extra = a.extra[1:] if a.extra[:1] == ["--"] else a.extra
     open_ = st.open_candidate() if kind == "quality" else None
     if open_ and open_[1].get("kind", "quality") == "quality" and not a.rerun and not a.confirm:
@@ -6560,11 +6978,18 @@ def with_cap(a, words: list[str], questions: int) -> list[str]:
     return [*words, "--max-cost-usd", f"{run_cap(a, questions):g}"]
 
 
+def recover_affordable(a, st: State, answers: int) -> bool:
+    """Whether the run's budget has room to answer this many voided answers again."""
+    b = st.get("budget_usd")
+    return not b or answers * answer_cost(a) <= float(b) - spent_usd(a, st)
+
+
 def auto_recover(a, st: State, labels: list[str]) -> None:
     """Answer each voided answer of these runs once more, in place, before
     anyone checks them (`R check --recover`'s answering, run by R measure
     itself). A run with no voided answer is left alone; one with more than
-    half voided is left for R check, which says the harness is broken."""
+    half voided is left for R check, which says the harness is broken, and
+    so is one the run's budget cannot pay to answer again."""
     for label in labels:
         run = run_dir(a, label)
         if not (run / "run.json").is_file():
@@ -6572,6 +6997,11 @@ def auto_recover(a, st: State, labels: list[str]) -> None:
         voided, recovered = voided_attempts(run)
         todo = sorted(q for q in voided if q not in recovered)
         if not todo or 2 * len(voided) > max(len(answered_in(run)), 1):
+            continue
+        if not recover_affordable(a, st, len(todo)):
+            print(f"# {label}: {len(todo)} voided answer(s) not answered again: it would cost about "
+                  f"${len(todo) * answer_cost(a):.2f}, more than the run's budget has left ({budget_line(a, st)}). "
+                  f"R check says they are voided.", file=sys.stderr)
             continue
         meta = json.loads((run / "run.json").read_text())
         print(f"# {label}: answering {len(todo)} voided answer(s) once more before the check: "
@@ -6654,6 +7084,8 @@ def measure_quality(a, st: State, role: str, cand: int | None, cid: str, extra: 
                          *(["--only", ",".join(p["members"])] if p.get("selection") == "focus" else []), *extra],
                      size)
     rc = 0
+    set_aside_bound(a, label, "R measure again")
+    moved_run_guard(a, st, run, label, "R measure again")
     set_aside_unfinished(a, run, size)
     if not (run / "run.json").is_file():
         task = st.task()
@@ -6662,7 +7094,7 @@ def measure_quality(a, st: State, role: str, cand: int | None, cid: str, extra: 
         words_ = measure_label(role, cand, p["n"], side, a.slice, confirm=bool(p.get("confirm")),
                                selection=p.get("selection") or "all")
         write_step(a, st, seq, "started", task, command=True, run_id=label, label=words_)
-        rc, _ = call(words, a.env_file)
+        rc = answer_run(a, st, words, run, seq, task, label, words_, "R measure again")
         if not (run / "run.json").is_file():
             if rc in (0, 3):
                 print(f"# {label}: no run.json, so the eval stopped for the turn. Continue next turn: "
@@ -8671,6 +9103,8 @@ def measure_rerun(a, st: State, extra: list[str]) -> int:
                      len(qs))
     rc = 0
     task = st.task()
+    set_aside_bound(a, label, "R measure --rerun again")
+    moved_run_guard(a, st, run, label, "R measure --rerun again")
     set_aside_unfinished(a, run, len(qs))
     if not (run / "run.json").is_file():
         seq = st.next_seq()
@@ -8678,7 +9112,7 @@ def measure_rerun(a, st: State, extra: list[str]) -> int:
         words_ = (f"Rerun {i} of {rerun_count(plan, side)} for candidate {n}, round {plan['round']}, on "
                   + ("the candidate" if side == "candidate" else "its base"))
         write_step(a, st, seq, "started", task, command=True, run_id=label, label=words_)
-        rc, _ = call(words, a.env_file)
+        rc = answer_run(a, st, words, run, seq, task, label, words_, "R measure --rerun again")
         if not (run / "run.json").is_file():
             if rc in (0, 3):
                 print(f"# {label}: no run.json, so the eval stopped for the turn. Continue next turn: "
@@ -9391,6 +9825,7 @@ def cmd_check(a) -> int:
     if a.abandon:
         return abandon_check(a, st, p)
     if a.recover:
+        pay_owed(a, st, "R check --recover")
         p = recover_check(a, st, p, slices)
     last = (st.get("checks") or {}).get(str(st.get("check_n") or ""))
     if not p and last and "quick" in (last.get("failed") or []):
@@ -9635,6 +10070,7 @@ def recover_check(a, st: State, p: dict | None, slices: dict[str, str]) -> dict:
             print(f"# {label}: no voided answer to answer again" + (
                 f" ({len(voided)} stay voided after their second attempt)" if voided else ""), file=sys.stderr)
             continue
+        budget_refusal(a, st, len(todo) * answer_cost(a), f"answering {len(todo)} voided answer(s) of {label} again")
         meta = json.loads((run / "run.json").read_text())
         print(f"# {label}: answering {len(todo)} voided answer(s) once more: "
               + ", ".join(f"{q} ({voided[q]})" for q in todo), file=sys.stderr)
@@ -10421,6 +10857,9 @@ def cmd_candidate(a) -> int:
     oc = st.open_candidate()
     if oc:
         raise Refused(f"candidate {oc[1]['id']} is still open.", "R decide, R predict or R reject it first")
+    # A model R owes is served before the next edit starts from it, so its base is that model and no restore
+    # later writes over the new edit (pay_owed refuses when the files changed).
+    pay_owed(a, st, "R candidate")
     skip = (getattr(a, "skip_search", "") or "").strip()
     if skip and kind != "quality":
         raise Refused("--skip-search is for a quality candidate.", "drop --skip-search")
@@ -11038,6 +11477,9 @@ def reopen_candidate(a, st: State) -> int:
         raise Refused(f"nothing {c['id']} was decided on has changed since {at.isoformat()}: the same keep rule "
                       f"(version {ver}) and no golden it read repaired since.",
                       "open a new candidate if the edit is different; rerunning the same decision is not a reason")
+    # A model R owes (a serve after the decision that failed) is served before the candidate opens again:
+    # later its reruns serve its own sides, and nothing serves the owed model over them.
+    pay_owed(a, st, f"R candidate --reopen {c['id']}")
     if repaired:
         rejudge_reopened(a, st, c, repaired, len(c.get("reopened") or []) + 1)
     c["last"] = "open"
@@ -11156,7 +11598,8 @@ def rejected_edits(a) -> list[dict]:
     # A candidate is dropped when its latest event says so (a reopened one is open again).
     last: dict[str, str] = {}
     for e in sorted(stored_rows(a, "candidate_event"), key=lambda e: str(e.get("at") or "")):
-        last[e.get("candidate_id")] = e.get("event")
+        if e.get("event") not in SERVE_EVENTS:
+            last[e.get("candidate_id")] = e.get("event")
     rejected = {c for c, ev in last.items() if ev == "dropped"}
     # "dropped": attempts.same_edit's word for an edit not kept.
     rows = [{"at": r.get("at"), "what": r.get("candidate_id"), "outcome": "dropped",
@@ -11333,6 +11776,8 @@ def cmd_decide(a) -> int:
         raise audit_refusal(exc, "no candidate is decided") from exc
     if read:
         raise void_refusal(a, st, "No candidate is decided.")
+    # Before any rerun serves the side it wants: a model R owes is served first, or R decide refuses.
+    pay_owed(a, st, "R decide")
     oc = st.open_candidate()
     cf = st.get("confirm") or {}
     if not oc and cf and not cf.get("decided"):
@@ -11513,9 +11958,15 @@ def cmd_decide(a) -> int:
         # base again.
         if c["last"] != "kept" and sd is not None and sd["result"] != "dropped":
             # The edits kept at search stand (kept, or not yet confirmed): the base is still them.
-            serve_tree(a, st, c, c.get("base_tree"), covered[-1]["id"])
+            ok = serve_tree(a, st, c, c.get("base_tree"), covered[-1]["id"])
+            model = ("candidate", covered[-1]["id"], c.get("base_tree"))
         else:
-            serve_model(a, st, c, "candidate" if c["last"] == "kept" else "baseline")
+            side = "candidate" if c["last"] == "kept" else "baseline"
+            ok = serve_model(a, st, c, side)
+            model = model_of(st, c, side)
+        if not ok:
+            # The model this serve tried, exactly, so the debt is paid with it whatever c is later.
+            owe_model(a, st, *model, f"the model the run goes on from after {c['id']} was decided")
     after_decision(a, st, c, read_result(result))
     return 0
 
@@ -11603,7 +12054,17 @@ def serve_tree(a, st: State, c: dict, tree: str | None, under: str) -> bool:
         c["serving"] = "baseline"
         st.save()
         print(f"# serving the base of {c['id']}: the edits kept at search, up to {under}", file=sys.stderr)
+    else:
+        serving_unknown(st, c)
     return ok
+
+
+def serving_unknown(st: State, c: dict) -> None:
+    """A serve of candidate c failed. Its files may be written already and the server not seen to take
+    them up, so neither side is said served (`unknown`): the next serve of either side is made, and R end
+    puts the edit back rather than take it as back already."""
+    c["serving"] = "unknown"
+    st.save()
 
 
 def serve_before(a, st: State, c: dict) -> bool:
@@ -11762,6 +12223,12 @@ def write_tree(a, tree: str) -> bool:
 # How long R waits for a watching server to take up files R wrote, and between two looks.
 WATCH_ADOPT_S = 60.0
 WATCH_ADOPT_PAUSE_S = 0.25
+# A load R has not seen this tree served as before must hold this long before R takes it: a burst of saves
+# makes a watching server load twice, and the first load may have read the files half written.
+WATCH_SETTLE_S = 1.0
+# How long a watching server may go on serving the load from before R wrote before R asks it to reload: a
+# write that changes no file the server recompiles for (a data file) never makes a new load.
+WATCH_QUIET_S = 5.0
 
 
 def served_load(a, st: State) -> dict | None:
@@ -11780,56 +12247,171 @@ def served_load(a, st: State) -> dict | None:
         return None
 
 
-def reload_target(a, st: State, was: dict | None = None) -> None:
-    """Make the model server read the target's files again, once. A server that watches the environment
-    recompiles a saved file by itself and builds its index: asking it to reload as well starts a second
-    build over the first (paid run 10: 22 builds on one server, five within seconds). So the reload is sent
-    only to a server that does not watch, or whose watch mode cannot be read. R measure waits for the index.
+def served_shas(st: State) -> dict:
+    """The content hash (`sourceContentSha`) the server served each model tree as, once R saw it served.
+    The hash is a function of the bytes the server read, so a tree served again must come back with it."""
+    return st.setdefault("served_shas", {})
 
-    A watching server takes the files up a moment after they are saved, and serves the load it had until
-    then. `was` is what it served before R wrote them (served_load): R waits until it serves another load,
-    up to WATCH_ADOPT_S, so the model is not said to be served while the one before still answers. Past
-    the bound R says so and goes on: a save that does not compile keeps the earlier load, and the
-    measurement's own guards refuse a stale package."""
+
+def reload_target(a, st: State, tree: str | None = None, was: dict | None = None,
+                  force: bool = False) -> str | None:
+    """Make the model server serve the target's files, which hold `tree`. None once the server is seen to
+    serve it, or when eval.toml names no server; otherwise why not, for the caller to refuse on.
+
+    A server that watches the environment recompiles a saved file by itself and builds its index: asking it
+    to reload as well starts a second build over the first (paid run 10: 22 builds on one server, five
+    within seconds). So the reload is sent only to a server that does not watch, or whose watch mode cannot
+    be read; its reply carries the content hash of what it read. A watching server is waited for instead
+    (adopted). Either way, a tree R saw served before must come back with the content hash it had then.
+    `force` sends the reload to a watching server too: for a write R could not see served before
+    (write_and_reload), where there is no load from before the write left to wait past."""
+    target = st.get("target")
     try:
         import config
         cfg = config.load(a.set_dir)
         if not cfg.path:
-            return
+            return None
         base, env = cfg.model_publisher(), cfg.get("model", "environment")
         try:
-            watched = watched_environment(base)
+            watched = None if force else watched_environment(base)
         except (OSError, ValueError):
             watched = None
         if watched == env:
-            if was:
-                deadline = time.monotonic() + WATCH_ADOPT_S
-                while True:
-                    now = publisher_rest.package_identity(base, env, st.get("target"))
-                    if now and now != was:
-                        return
-                    if time.monotonic() >= deadline:
-                        break
-                    time.sleep(WATCH_ADOPT_PAUSE_S)
-                print(f"# {st.get('target')}: the watching server still serves the load it had before its "
-                      f"files were written ({WATCH_ADOPT_S:.0f} s): a save that does not compile keeps the "
-                      f"earlier model. GET {base.rstrip('/')}/api/v0/status names it under loadErrors",
-                      file=sys.stderr)
-            return
-        publisher_rest.get_json(base, f"api/v0/environments/{env}/packages/{st.get('target')}?reload=true")
+            return adopted(a, st, base, env, tree, was)
+        return reload_read(st, base, env, tree)
     except Exception as exc:  # noqa: BLE001
-        print(f"# reload of {st.get('target')} not confirmed ({exc}); watch mode reloads saved files",
-              file=sys.stderr)
+        return f"the reload of {target} was not confirmed ({exc})"
+
+
+def reload_read(st: State, base: str, env: str, tree: str | None) -> str | None:
+    """Ask the server to reload the target: the reply carries the content hash of the files it read then.
+    None when that is `tree`'s (or `tree` was never seen served, and the hash is learned as its own);
+    otherwise why not. Raises when the server does not answer."""
+    target = st.get("target")
+    got = publisher_rest.get_json(base, f"api/v0/environments/{env}/packages/{target}?reload=true")
+    sha = got.get("sourceContentSha") if isinstance(got, dict) else None
+    known = served_shas(st).get(tree) if tree else None
+    if known and sha and sha != known:
+        return (f"the reload of {target} serves content {sha[:12]}, and model tree {tree[:12]} was served "
+                f"as {known[:12]}: the server did not read the files R wrote")
+    if tree and sha:
+        served_shas(st)[tree] = sha
+        st.save()
+    return None
+
+
+def adopted(a, st: State, base: str, env: str, tree: str | None, was: dict | None) -> str | None:
+    """Wait, up to WATCH_ADOPT_S, for a watching server to serve `tree`, which R just wrote over the load
+    `was` (None when R wrote nothing: the files held it already, so only a known content hash is checked).
+    None once it does; otherwise why not.
+
+    A watching server serves the load it had until it takes the files up a moment after the save. A new
+    load proves a load happened, not what it read, so R checks its content: a tree R saw served before must
+    come back with the content hash it had then (the reload path, reload_target, holds the same rule), and
+    a tree new to R must hold for WATCH_SETTLE_S. The content hash of a tree R has never seen served is not
+    known beforehand (the server hashes the files it serves, and no route says which), so that last check
+    is the one a first serve rests on. A new tree that comes back with another tree's hash is either a load
+    of the files before R wrote them (a second load from a burst of saves) or a tree that serves the same
+    content: the hash covers only the files the server serves (models, skills, the manifest's
+    declarations), and the tree every file of the model's folder, so two trees that differ in a data file
+    share one hash. R cannot tell which from the hash, so it asks the server to reload (reload_read), which
+    reads the files as they are now and says what it read: the rule of a server that does not watch. The
+    same reload is sent when the server still serves the load from before the write after WATCH_QUIET_S:
+    a write that changes only a file the server does not recompile for (a data file) makes no new load, and
+    a save that does not compile makes the reload fail, which R refuses on."""
+    target = st.get("target")
+    shas = served_shas(st)
+    known = shas.get(tree) if tree else None
+    if was is None and not known:
+        return None  # nothing written, and nothing known to check what is served against
+    others = {v for k, v in shas.items() if k != tree}
+    start = time.monotonic()
+    deadline = start + WATCH_ADOPT_S
+    held = since = None
+    last = None
+    while True:
+        now = publisher_rest.package_identity(base, env, target) or None
+        last = now or last
+        sha = (now or {}).get("sourceContentSha")
+        if now and (was is None or now != was) and sha:
+            if known:
+                if sha == known:
+                    return None
+            elif sha in others:
+                return reload_read(st, base, env, tree)
+            else:
+                if now != held:
+                    held, since = now, time.monotonic()
+                if time.monotonic() - since >= WATCH_SETTLE_S:
+                    if tree:
+                        shas[tree] = sha
+                        st.save()
+                    return None
+        else:
+            # An unreadable answer, or one that is not the new load, ends the hold: the settle interval counts
+            # only looks in a row that each saw the same new load.
+            held = since = None
+            if was is not None and now == was and time.monotonic() - start >= WATCH_QUIET_S:
+                try:
+                    return reload_read(st, base, env, tree)
+                except Exception as exc:  # noqa: BLE001
+                    return (f"the watching server still serves the load it had before R wrote {target}'s files "
+                            f"({WATCH_QUIET_S:.0f} s), and R's own reload of it failed ({exc}): a save that "
+                            f"does not compile keeps the earlier model. GET {base.rstrip('/')}/api/v0/status "
+                            f"names it under loadErrors")
+        if time.monotonic() >= deadline:
+            break
+        time.sleep(WATCH_ADOPT_PAUSE_S)
+    sha = (last or {}).get("sourceContentSha")
+    status = f"GET {base.rstrip('/')}/api/v0/status names a save that did not compile under loadErrors"
+    if not last:
+        return f"the watching server did not say what it serves for {target}"
+    if was is not None and last == was:
+        return (f"the watching server still serves the load it had before R wrote {target}'s files "
+                f"({WATCH_ADOPT_S:.0f} s): a save that does not compile keeps the earlier model. {status}")
+    if known:
+        return (f"the watching server serves {target} as content {(sha or '?')[:12]}, and model tree "
+                f"{(tree or '?')[:12]} was served as {known[:12]}: it does not hold the model R wrote "
+                f"({WATCH_ADOPT_S:.0f} s). {status}")
+    return (f"the watching server's load of {target} did not hold still for {WATCH_SETTLE_S:.0f} s "
+            f"within {WATCH_ADOPT_S:.0f} s")
 
 
 def write_and_reload(a, st: State, tree: str) -> bool:
-    """Make the model's files those of `tree` (write_tree) and have the model server read them
-    (reload_target, which waits for a watching server to take them up when a file changed). False when
-    the files could not be written."""
-    was = served_load(a, st) if snapshot_tree(a) != tree else None
+    """Make the model's files those of `tree` (write_tree) and have the model server serve them
+    (reload_target). False, with the reason said, when the files could not be written or the server is
+    not seen to serve them: the caller must not take the model as served.
+
+    A write R could not see served stays in the state (`unconfirmed_write`) until it is. Asked again for the
+    same tree, the files already hold it, so there is no write to wait past: R sends the target a reload of
+    its own, which reads the files as they are and says what it read, rather than take files that match as
+    a model served (a watching server that has not taken them up still serves the model before)."""
+    wrote = snapshot_tree(a) != tree
+    unconfirmed = (st.get("unconfirmed_write") or {}).get("tree") == tree
+    was = served_load(a, st) if wrote else None
+    if wrote:
+        # Kept before the first file is written: a write that stops half way is not served either.
+        st["unconfirmed_write"] = {"tree": tree}
+        st.save()
     if not write_tree(a, tree):
+        print(f"# the model's files could not be made model tree {tree[:12]} (git in the model's repository)",
+              file=sys.stderr)
         return False
-    reload_target(a, st, was) if was else reload_target(a, st)
+    if wrote and was is None and served_shas(st).get(tree) is None and served_load(a, st) is not None:
+        # The server answers now but did not before the write: R cannot tell its next load from the last.
+        print(f"# {st.get('target')}: not served: the model server did not say what it served before R wrote "
+              f"model tree {tree[:12]}, so R cannot tell the load of it from the one before. Fix: check the "
+              f"server answers, then serve it again", file=sys.stderr)
+        return False
+    # A reload of R's own reads the files and says what it read: for a write R could not see served (asked
+    # again with the files matching it), and for a write over a server that did not say what it served
+    # before, which has no load from before the write to wait past.
+    why = reload_target(a, st, tree, was, (unconfirmed and not wrote) or (wrote and was is None))
+    if why:
+        print(f"# {st.get('target')}: not served: {why}", file=sys.stderr)
+        return False
+    if st.pop("unconfirmed_write", None) is not None:
+        st.save()
     return True
 
 
@@ -11864,6 +12446,20 @@ def serve_model(a, st: State, c: dict, side: str) -> bool:
     run."""
     if side == "candidate" and not c.get("cand_tree"):
         record_tree(a, st, c)
+    ok = serve_as(a, st, *model_of(st, c, side))
+    if ok:
+        c["served_by_r"] = True
+        c["serving"] = side
+        st.save()
+        print(f"# serving {'the candidate' if side == 'candidate' else 'its base'} of {c['id']}", file=sys.stderr)
+    else:
+        serving_unknown(st, c)
+    return ok
+
+
+def model_of(st: State, c: dict, side: str) -> tuple[str, str, str | None]:
+    """The model serve_model serves for candidate c's `side`, as serve_as takes it: the serve command's side,
+    the candidate it is asked for, and the git tree written back without one."""
     under = base_candidate_of(st, c) if side == "baseline" and c.get("id") else None
     if side == "candidate":
         tree = c.get("cand_tree")
@@ -11872,14 +12468,7 @@ def serve_model(a, st: State, c: dict, side: str) -> bool:
     else:  # the model before any edit of this workflow run: where its first candidate started
         first = min(st.cands().items(), key=lambda kv: int(kv[0]), default=(None, {}))[1]
         tree = first.get("base_tree") or c.get("base_tree")
-    as_side, who = ("candidate", under["id"]) if under else (side, c["id"])
-    ok = serve_as(a, st, as_side, who, tree)
-    if ok:
-        c["served_by_r"] = True
-        c["serving"] = side
-        st.save()
-        print(f"# serving {'the candidate' if side == 'candidate' else 'its base'} of {c['id']}", file=sys.stderr)
-    return ok
+    return ("candidate", under["id"], tree) if under else (side, c["id"], tree)
 
 
 def serve_as(a, st: State, side: str, who: str, tree: str | None) -> bool:
@@ -11889,8 +12478,14 @@ def serve_as(a, st: State, side: str, who: str, tree: str | None) -> bool:
     cmd = serve_command(a)
     if cmd:
         rc, _ = call(["sh", "-c", cmd.format(side=side, candidate=who, tree=tree or "")], a.env_file)
-        return rc == 0
-    return bool(tree) and write_and_reload(a, st, tree)
+        ok = rc == 0
+    else:
+        ok = bool(tree) and write_and_reload(a, st, tree)
+    if ok:
+        # The load R's own serve left: a run continued across turns may span it (answer_run).
+        st["r_served_load"] = served_load(a, st)
+        st.save()
+    return ok
 
 
 def serve_for_confirm(a, st: State, side: str, top: dict) -> bool:
@@ -11938,6 +12533,11 @@ def confirm_reruns(a, st: State, cf: dict, kept: list[dict], want: dict[str, int
     if not top.get("cand_tree"):
         record_tree(a, st, top)  # the kept edits as they are now, to serve again afterwards: on its row too
     if not serve_for_confirm(a, st, "baseline", top):
+        # R may have written the model before the edits already: the kept edits are served again, or R owes
+        # them and nothing is measured until they are.
+        if not serve_for_confirm(a, st, "candidate", top):
+            owe_model(a, st, "candidate", top["id"], top.get("cand_tree"),
+                      f"the model with the kept edits ({top['id']})")
         return False
     print(f"# confirm check {cf['check']}: rerunning {len(want)} held-out question(s) on the model before the "
           f"edits, round {round_} of {MAX_RERUN_ROUNDS} ({len(plan)} run(s)); R serves each model.", file=sys.stderr)
@@ -11951,13 +12551,17 @@ def confirm_reruns(a, st: State, cf: dict, kept: list[dict], want: dict[str, int
             run = run_dir(a, label)
             words = with_cap(a, [*eval_run(a, label), "--skip-golden-check", "--no-coverage", "--parallel", "5",
                                  "--recover", "--only", ",".join(qs)], len(qs))
+            set_aside_bound(a, label, "R decide again")
+            moved_run_guard(a, st, run, label, "R decide again")
             set_aside_unfinished(a, run, len(qs))
             seq = st.next_seq()
             st.save()
             said = (f"Rerun {i} of {len(plan)} for confirm check {cf['check']}, round {round_}, on the model "
                     f"before the edits")
             write_step(a, st, seq, "started", task, command=True, run_id=label, label=said)
-            rc, _ = call(words, a.env_file)
+            # The same check as every other measurement: a run the server moved under is set aside and R
+            # refuses (the kept edits are served again below, whatever happened).
+            rc = answer_run(a, st, words, run, seq, task, label, said, "R decide again")
             done = (run / "run.json").is_file()
             write_step(a, st, seq, "ended", task, command=True, status="done" if rc == 0 and done else "stopped",
                        reason="" if rc == 0 and done else f"exit {rc}", run_id=label, label=said)
@@ -11973,8 +12577,9 @@ def confirm_reruns(a, st: State, cf: dict, kept: list[dict], want: dict[str, int
     finally:
         # Whatever happened, the model the run goes on from is the kept edits.
         if not serve_for_confirm(a, st, "candidate", top):
-            print(f"# R could not serve the kept edits again after the reruns: put {top['id']}'s edit back in the "
-                  f"model's files and reload before anything else is measured.", file=sys.stderr)
+            # The next command that serves or measures serves them first, or refuses.
+            owe_model(a, st, "candidate", top["id"], top.get("cand_tree"),
+                      f"the model with the kept edits ({top['id']})")
     cf["rounds"] = round_
     st.save()
     return True
@@ -11994,6 +12599,11 @@ def fill_reruns(a, st: State, n: int, c: dict) -> bool:
             break
         side = nxt[0]
         if c.get("serving") != side and not serve_model(a, st, c, side):
+            if serve_command(a) or model_repo(a):
+                raise Refused(f"R could not serve the {side} of {c['id']} for its rerun (the line above says "
+                              f"why); nothing was measured.",
+                              "fix what the line above names (the serve command, git in the model's "
+                              "repository, or the model server), then R decide again")
             if nxt == ("candidate", 1) or nxt[1] == 1:
                 print("# R cannot serve each model itself here (no $R_SERVE, no [model] repo): "
                       "you serve each before its rerun.", file=sys.stderr)
@@ -13944,8 +14554,18 @@ def cmd_repair(a) -> int:
         raise Refused(f"candidate {oc[1]['id']} is open, and a golden or rubric change never shares a candidate "
                       f"with a model edit.", "R decide or R reject it, then repair; the repair is measured "
                       "on its own")
+    if question and oc and oc[1].get("kind") == "quality":
+        # A reworded question is answered again on the base, and the model's files hold the open candidate's
+        # edit (served by R or written by the conductor): the answers would come from the edit, or the base
+        # would be written over it.
+        raise Refused(f"candidate {oc[1]['id']} is open, and a reworded question is answered again on the base, "
+                      f"which would be served over its edit.", "R decide or R reject it, then reword the question")
     changed = ("held" if a.hold else "retired" if a.retire else "question" if question
                else "key" if moved else "rename" if rename else "rubric")
+    if changed == "question":
+        # A reworded question is answered again on the model served now: the model the run owes is served
+        # first, or the repair refuses before it stores anything.
+        pay_owed(a, st, "R repair")
     needs = repair_needs(a, old, changed)
     note = {"reason": reason, "workflowRun": wf, "changed": changed,
             **({"reading": " ".join(a.reading.split())} if rubric_moved else {}),
@@ -14435,7 +15055,9 @@ def reanswer_base(a, st: State, qid: str, k: int, reason: str) -> None:
     is kept as it was. Nothing else is answered again. Each run answers it
     on the model it measured: after a kept edit, the baseline check of every
     question measured the model before it, which R serves for those runs
-    and then serves the kept edits again."""
+    and then serves the kept edits again. Each answer is checked like every
+    measurement (answer_run): one the server moved under is set aside, that
+    run sets the question aside, and R refuses once the others are done."""
     import shutil
     from ledger import read_jsonl
     m = dict(st.get("rejudged") or {})
@@ -14444,23 +15066,49 @@ def reanswer_base(a, st: State, qid: str, k: int, reason: str) -> None:
     now_ = set(rejudged(st, st.get("base_labels") or (bck.get("a") or []) + (bck.get("b") or [])))
     labels = list(dict.fromkeys(rejudged(st, base_labels_now(st))))
     labels.sort(key=lambda lab: lab not in now_)  # the served model's runs first
-    back = None
+    back = origin = None
+    ready = False  # whether the index of the model served now was read (search_ready)
+    moved: list[str] = []
     try:
         for lab in labels:
             src = run_dir(a, lab)
             if not (src / "run.json").is_file():
                 continue
-            if lab not in now_ and back is None:
-                back = serve_origin_model(a, st) or {}
-                if back:
-                    # Held before the wait, so a refused index still serves
-                    # the kept edits again below.
-                    search_ready(a, st)
+            if lab not in now_ and origin is None:
+                got = serve_origin_model(a, st)
+                origin, back = got is not False, got or None
+                # A model R served is read again; `back` is held before the read, so a refused index
+                # still serves the kept edits again below.
+                ready = ready and not back
+            if lab not in now_ and not origin:
+                # Its answer would come from another model and be read as this run's.
+                print(f"# {lab}: {qid} not answered again: the model it measured could not be served; that run "
+                      f"sets the question aside", file=sys.stderr)
+                continue
+            if not ready:
+                search_ready(a, st)
+                ready = True
             tiny, new = f"{lab}-rq{k}a", f"{lab}-rq{k}"
             budget_refusal(a, st, answer_cost(a), f"answering the reworded {qid} again")
-            rc, _ = call(with_cap(a, [*eval_run(a, tiny), "--only", qid,
-                                      "--skip-golden-check", "--no-coverage"], 1), a.env_file)
             t = run_dir(a, tiny)
+            # A step's command when a step is open; a repair after the run ended has none to write.
+            task, seq = (st.get("step") or {}).get("task"), st.next_seq()
+            st.save()
+            said = f"{qid} answered again after it was reworded, on the model {lab} measured"
+            if task:
+                write_step(a, st, seq, "started", task, command=True, run_id=tiny, label=said)
+            try:
+                rc = answer_run(a, st, with_cap(a, [*eval_run(a, tiny), "--only", qid, "--skip-golden-check",
+                                                    "--no-coverage"], 1), t, seq, task, tiny, said,
+                                "measure")
+            except Refused as exc:
+                moved.append(str(exc).split("\nFix:")[0].removeprefix("Refused: "))
+                print(f"# {lab}: {qid} not answered again: the server moved while it ran; that run sets the "
+                      f"question aside", file=sys.stderr)
+                continue
+            if task:
+                write_step(a, st, seq, "ended", task, command=True, status="done" if rc == 0 else "stopped",
+                           reason="" if rc == 0 else f"exit {rc}", run_id=tiny, label=said)
             if rc != 0 or not (t / "events.jsonl").is_file():
                 print(f"# {lab}: {qid} not answered again (exit {rc}); that run sets the question aside", file=sys.stderr)
                 continue
@@ -14477,27 +15125,34 @@ def reanswer_base(a, st: State, qid: str, k: int, reason: str) -> None:
             m[lab] = new
             done += 1
     finally:
-        if back and not serve_model(a, st, back, "candidate"):
-            # Every measurement from here would measure the model before the
-            # kept edits: served_guards refuses until they are served again.
-            st["kept_unserved"] = back["id"]
-            st.save()
-            print(f"# the kept edits ({back['id']}) could not be served again after {qid}'s answers on the "
-                  f"model before them: R measures nothing until they are", file=sys.stderr)
+        # R repair refuses a reworded question while a candidate is open, so the model served before the
+        # answers is the kept edits.
+        if back:
+            # Every measurement from here would measure the model before the kept edits: R owes them until
+            # they are served again.
+            serve_kept_edits(a, st, back)
     map_copies(a, st, m, [qid])
     st.setdefault("repairs", []).append({"qid": qid, "changed": "question", "reason": reason, "at": now(),
                                          "base_runs": done})
     st.save()
     print(f"# {qid}: reworded, so the base answered it again: {done} run(s), that question alone", file=sys.stderr)
+    if moved:
+        raise Refused(f"{qid}'s new wording is stored, but the server moved while it was answered again for "
+                      f"{len(moved)} run(s), so those answers are set aside and those runs set the question "
+                      f"aside. " + " ".join(moved),
+                      "stop whatever saved the model's files or reloaded the server before the next "
+                      "measurement; nothing needs running again for this repair")
 
 
-def serve_origin_model(a, st: State) -> dict | None:
+def serve_origin_model(a, st: State) -> dict | bool | None:
     """Serve the model the baseline check of every question measured: the
     base of this run's first candidate, or, once a confirm check kept the
     search edits, those edits (origin_candidate). Returns the kept candidate whose
     edits to serve again afterwards; None when R cannot serve models itself
-    here, and the runs are then answered on the model served now (said).
-    The caller waits for the index after holding what it returns."""
+    here, and the runs are then answered on the model served now (said);
+    False when R tried to serve it and could not, and the runs are not
+    answered (their answers would come from another model). The caller
+    waits for the index after holding what it returns."""
     first = min(st.cands().items(), key=lambda kv: int(kv[0]), default=(None, None))[1]
     kept = next((c for c in st.cands().values() if c["id"] == st.get("base_candidate")), None)
     under = origin_candidate(st)
@@ -14510,8 +15165,8 @@ def serve_origin_model(a, st: State) -> dict | None:
             st.save()
         if not serve_model(a, st, under, "candidate"):
             print(f"# the kept edits the baseline check measured ({under['id']}) could not be served: its runs "
-                  f"answer the reworded question on the model served now", file=sys.stderr)
-            return None
+                  f"do not answer the reworded question", file=sys.stderr)
+            return put_kept_back(a, st, kept)
         return kept
     if not first or not kept or not first.get("base_tree"):
         print("# the baseline check measured the model before the kept edits, and R cannot serve it here: "
@@ -14521,10 +15176,18 @@ def serve_origin_model(a, st: State) -> dict | None:
         record_tree(a, st, kept)  # the model served now: the kept edits
         st.save()
     if not serve_model(a, st, {"id": first["id"], "base_tree": first["base_tree"]}, "baseline"):
-        print("# the model before the kept edits could not be served: the baseline check's runs answer the "
-              "reworded question on the model served now", file=sys.stderr)
-        return None
+        print("# the model before the kept edits could not be served: the baseline check's runs do not answer "
+              "the reworded question", file=sys.stderr)
+        return put_kept_back(a, st, kept)
     return kept
+
+
+def put_kept_back(a, st: State, kept: dict) -> bool:
+    """After a model before the kept edits could not be served, R may have written its files already: the
+    kept edits are served again now, or, when they cannot be, R owes them (serve_kept_edits). Returns False:
+    the model asked for was not served."""
+    serve_kept_edits(a, st, kept)
+    return False
 
 
 def append_cases(src: pathlib.Path, dst: pathlib.Path) -> int:

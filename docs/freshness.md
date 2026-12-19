@@ -464,10 +464,10 @@ stampede guard held it to a later sweep, the scheduler fires once, as soon as it
 missed occurrence. This is what the standalone scheduler does
 (`service/materialization/run/materialization_scheduler.ts`): after a restart it takes the schedule
 up again from the newest recorded fire, so a schedule that came due during the downtime fires once;
-a fire that comes due while the previous one is still running is skipped and counted
-(`skippedFires` on the log line when that fire returns), and the schedule fires again once the long
-fire returns if an occurrence passed meanwhile; a schedule the stampede guard holds stays due and
-fires once on a later sweep. A host's scheduler is to behave the same, since status reports
+an occurrence that comes due while a run still holds the package's slot (the previous fire's
+build, or a manual run) stays due and fires once when that run settles, unless that run began
+after the occurrence came due and committed, which covers it; a schedule the stampede guard holds
+stays due and fires once on a later sweep. A host's scheduler is to behave the same, since status reports
 `nextDueAt` alike for both (§3.3): a missed fire shows as past due until the one fire that covers
 it.
 

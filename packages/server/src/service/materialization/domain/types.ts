@@ -504,6 +504,8 @@ export interface FetchedManifest {
    extractEntries: Record<string, ManifestEntry>;
    /** The entries the split left out (no table name, or one this server would not put in SQL), which the bind serves live. */
    skippedEntries?: string[];
+   /** Why each of {@link skippedEntries} was left out, by address: `no_table_name` or `unusable_name`. */
+   skippedReasons?: Record<string, "no_table_name" | "unusable_name">;
    /**
     * The sha256 (hex) of the manifest's bytes as fetched: what tells two
     * builds' manifests at one URI apart (`boundManifestDigest`). Absent for

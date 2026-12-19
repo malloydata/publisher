@@ -17,6 +17,7 @@ import {
    allowForLockdown,
    cloudStorageAllowPrefixes,
    duckDBInstanceOf,
+   remotePathHasDotSegment,
    runInternalSQL,
    runInternalStatement,
 } from "./duckdb_lockdown";
@@ -51,6 +52,14 @@ export function buildCloudStorageSecretSQL(
    const isGCS = credentials.type === "gcs";
    const escapedKeyId = escapeSQL(credentials.accessKeyId);
    const escapedSecret = escapeSQL(credentials.secretAccessKey);
+   // A scope matches a path by its text, so a `..` in it would sign reads of
+   // what it climbs to.
+   const climbing = credentials.scope?.find(remotePathHasDotSegment);
+   if (climbing !== undefined) {
+      throw new Error(
+         `The storage scope ${climbing.replace(/[?#].*$/, "")} has a '.' or '..' path segment: name its directory without one.`,
+      );
+   }
    const scopeClause = credentials.scope?.length
       ? `SCOPE [${credentials.scope.map((prefix) => `'${escapeSQL(prefix)}'`).join(", ")}]`
       : "";

@@ -357,7 +357,7 @@ There is no directory scan: a package on disk serves only once it is registered.
   The download connects to the host directly and does not use `HTTPS_PROXY`, so a server whose only
   egress is a proxy cannot fetch an https location. It must finish within an hour whatever it sends: a
   download that trickles bytes past that, redirects included, is cut off and answers `502 PACKAGE_FETCH_FAILED`, as an idle
-  connection (five minutes) does. An https download is also capped at 2 GiB (`413`); the extract limits (8 GiB and 100,000
+  connection (five minutes) does. An archive download, over https or from a `gs://` or `s3://` `.zip`, is also capped at 2 GiB (`413`); the extract limits (8 GiB and 100,000
   entries) apply to every zip. See
   [configuration.md](configuration.md#bring-your-own-config) for the full recipe.
 - On a running server, `POST /api/v0/environments/{env}/packages` with

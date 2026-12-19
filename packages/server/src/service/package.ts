@@ -14,6 +14,7 @@ import {
    contractAbsent,
    contractUnreadable,
    storedTableWidened,
+   tableEntryMissing,
    finishFinding,
    modelRefused,
    incompleteInputCount,
@@ -2375,13 +2376,16 @@ export class Package implements LoadGatedPackage {
               key: string;
               requested: string;
               quoted: FreshnessManifest;
+              declined: Map<string, string>;
            }
          | undefined;
       if (databaseEntries && Object.keys(databaseEntries).length > 0) {
          enterLoadPhase("quoting the bound table names");
+         const declined = new Map<string, string>();
          compiledFor = {
             key: Package.compileKeyOf(databaseEntries),
             requested: JSON.stringify(databaseEntries),
+            declined,
             quoted: await Package.quoteTableNames(
                packageName,
                (connectionName) =>
@@ -2398,6 +2402,7 @@ export class Package implements LoadGatedPackage {
                      : undefined,
                ),
                await digestSharedConnections(malloyConfig),
+               declined,
             ),
          };
       }
@@ -2692,6 +2697,7 @@ export class Package implements LoadGatedPackage {
                from: compiledFor.requested,
                quoted: compiledFor.quoted,
             });
+            pkg.quoteDeclines.set(compiledFor.quoted, compiledFor.declined);
          }
       } catch (err) {
          if (!dryRun) {
@@ -2833,10 +2839,88 @@ export class Package implements LoadGatedPackage {
 
    /** The binding check's findings at this load (docs/inputs.md, §4); reported only. */
    public getInputFindings(): readonly LoadFinding[] {
-      const widened = this.storedWidenedFindings();
-      return widened.length > 0
-         ? [...this.inputFindings, ...widened]
+      const bound = [
+         ...this.storedWidenedFindings(),
+         ...this.entryMissingFindings(),
+      ];
+      return bound.length > 0
+         ? [...this.inputFindings, ...bound]
          : this.inputFindings;
+   }
+
+   /**
+    * When each finding {@link entryMissingFindings} reports was first found
+    * on this copy, by its kind and address: its `detectedAt` holds across
+    * reads, and the entry goes once the table is bound.
+    */
+   private entryMissingSince = new Map<string, Date>();
+
+   /**
+    * `load-table-entry-missing` for each stored table the build plan holds
+    * that a host's bound manifest binds no table for (its serve verdict is
+    * `awaiting_build`), or `load-table-entry-declined` when the manifest
+    * holds an entry for it the bind declined: its source answers by its
+    * `freshness.fallback`, and this is the one place `/status` says so. None
+    * while no host's manifest is bound: a standalone server's run store
+    * binds what it has built. `detectedAt` holds for this copy; `/status`
+    * holds it across copies (`Environment.inputFindingsForStatus`).
+    */
+   private entryMissingFindings(): LoadFinding[] {
+      const state = this.mz.binding.bindingState();
+      if (
+         state.manifestBindingStatus !== "bound" ||
+         state.boundManifestUri === null
+      ) {
+         this.entryMissingSince.clear();
+         return [];
+      }
+      const sources = this.mz.plan.buildPlan?.sources ?? {};
+      // Declined by the bind's admission, or left out by the quoting a bind
+      // taken as given was made from.
+      const given = this.mz.binding.givenDatabase();
+      const declined = new Map([
+         // Left out by the manifest's split, before any bind saw them.
+         ...this.mz.binding.manifestHeldEntries(),
+         ...((given && this.quoteDeclines.get(given)) ?? []),
+         ...this.mz.binding.declinedDatabaseEntries(),
+      ]);
+      const since = new Map<string, Date>();
+      const findings: LoadFinding[] = [];
+      for (const verdict of this.mz.verdicts.verdicts()) {
+         if (
+            verdict.tier !== "database" ||
+            verdict.verdict !== "awaiting_build"
+         )
+            continue;
+         const planned = sources[verdict.sourceID];
+         if (!planned?.sourceEntityId) continue;
+         const declineReason = declined.get(planned.sourceEntityId);
+         // Missing and declined are two findings, each found at its own time.
+         const key = `${declineReason === undefined ? "missing" : "declined"}\u0000${planned.sourceEntityId}`;
+         const at = this.entryMissingSince.get(key) ?? new Date();
+         since.set(key, at);
+         findings.push(
+            finishFinding(
+               tableEntryMissing({
+                  sourceName: verdict.sourceName,
+                  sourceEntityId: planned.sourceEntityId,
+                  connectionName: planned.connectionName,
+                  ...(planned.authorTableName
+                     ? { tableName: planned.authorTableName }
+                     : {}),
+                  ...(declineReason !== undefined ? { declineReason } : {}),
+               }),
+               {
+                  environment: this.environmentName,
+                  package: this.packageName,
+                  versionId: this.getVersionId(),
+               },
+               at,
+            ),
+         );
+      }
+      this.entryMissingSince = since;
+      return findings;
    }
 
    /**
@@ -5046,7 +5130,8 @@ export class Package implements LoadGatedPackage {
    private async quoteBoundTableNames(
       entries: FreshnessManifest,
    ): Promise<FreshnessManifest> {
-      return Package.quoteTableNames(
+      const declined = new Map<string, string>();
+      const quoted = await Package.quoteTableNames(
          this.packageName,
          (connectionName) => this.getMalloyConnection(connectionName),
          entries,
@@ -5055,8 +5140,21 @@ export class Package implements LoadGatedPackage {
          Package.planConnectionsOf(this.getBuildPlan({ mechanism: "stored" })),
          this.mz.plan.withheldKeys,
          await digestSharedConnections(this.malloyConfig),
+         declined,
       );
+      this.quoteDeclines.set(quoted, declined);
+      return quoted;
    }
+
+   /**
+    * The entries each quoting left out ({@link quoteBoundTableNames}), by
+    * the quoted manifest it made: a bind of that manifest, taken as given,
+    * reports them `load-table-entry-declined`.
+    */
+   private readonly quoteDeclines = new WeakMap<
+      FreshnessManifest,
+      ReadonlyMap<string, string>
+   >();
 
    /** The planned sources' connections, by content address. */
    private static planConnectionsOf(
@@ -5075,6 +5173,8 @@ export class Package implements LoadGatedPackage {
       withheld: ReadonlySet<string> = new Set(),
       /** Connections that may share a digest (connection_digest_peers.ts). */
       digestShared: DigestPeers = ALL_PEERS,
+      /** Filled with each entry left out, by address, with its reason code. */
+      declined?: Map<string, string>,
    ): Promise<FreshnessManifest> {
       const out: FreshnessManifest = {};
       for (const [sourceEntityId, entry] of Object.entries(entries)) {
@@ -5087,7 +5187,16 @@ export class Package implements LoadGatedPackage {
          // Never inlined as given: a name with no dialect to quote it in, or
          // one its dialect cannot read or quote, is not bound, and its
          // source answers live.
-         const leaveOut = (problem: string, error?: string) => {
+         const leaveOut = (
+            reason:
+               | "connection_mismatch"
+               | "address_moved"
+               | "connection_unresolved"
+               | "unquotable_name",
+            problem: string,
+            error?: string,
+         ) => {
+            declined?.set(sourceEntityId, reason);
             recordManifestBindDegraded();
             logger.error(
                `Manifest entry '${sourceEntityId}' ${problem}, so it is not ` +
@@ -5121,7 +5230,10 @@ export class Package implements LoadGatedPackage {
                 : undefined;
          if (mismatch !== undefined) {
             recordSourceDeclined("connection_mismatch");
-            leaveOut(`is not this package's table: ${mismatch}`);
+            leaveOut(
+               "connection_mismatch",
+               `is not this package's table: ${mismatch}`,
+            );
             continue;
          }
          // Built for another definition than the one at its key (a host
@@ -5132,11 +5244,12 @@ export class Package implements LoadGatedPackage {
          const moved = addressMoved(sourceEntityId, entry);
          if (moved !== undefined) {
             recordSourceDeclined("address_moved");
-            leaveOut(`is not this package's table: ${moved}`);
+            leaveOut("address_moved", `is not this package's table: ${moved}`);
             continue;
          }
          if (!connectionName) {
             leaveOut(
+               "connection_unresolved",
                "names no connection, and the build plan has no source at its " +
                   "address to name one, so no dialect quotes its table. Fix: " +
                   "rebuild the manifest, which records each entry's connection",
@@ -5148,6 +5261,7 @@ export class Package implements LoadGatedPackage {
             connection = await lookupConnection(connectionName);
          } catch (err) {
             leaveOut(
+               "connection_unresolved",
                `names connection '${connectionName}', which this package ` +
                   `cannot resolve. Fix: ensure a connection named ` +
                   `'${connectionName}' exists in this package's config, or ` +
@@ -5165,6 +5279,7 @@ export class Package implements LoadGatedPackage {
          } catch (err) {
             if (!(err instanceof UnquotableIdentifierError)) throw err;
             leaveOut(
+               "unquotable_name",
                "names a table its connection's dialect cannot read or quote. " +
                   "Fix: rebuild the manifest, or correct the entry's table name",
                err.message,

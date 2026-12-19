@@ -23,8 +23,10 @@ export const ADDRESS_GOLDENS: readonly RegExp[] = [
 ];
 
 /**
- * Where a bump is made: the line that holds each scheme's or epoch's value,
- * by file. A line that only mentions the constant (a read of it) is no bump.
+ * Where a bump is made: the line that holds each scheme's value, by file. A
+ * bump is a change to the quoted value on that line; a line that only
+ * mentions the constant (a read of it), or an edit that leaves the value as
+ * it was, is no bump.
  */
 export const BUMP_SITES: Readonly<Record<string, RegExp>> = {
    // The scheme's value. An epoch is the epoch map's literal, compared
@@ -41,13 +43,13 @@ export const BUMP_SITES: Readonly<Record<string, RegExp>> = {
       /^\s*export const CONNECTION_DEFAULTS_VERSION = "[^"]*";\s*$/,
 };
 
-const SHAPE_ONLY = /^\s*address:\s*shape-only\s+\S/m;
+const SHAPE_ONLY = /^[ \t]*address:[ \t]*shape-only[ \t]+\S/m;
 
 export interface GoldenRuleInput {
    /** Every file the pull request changes. */
    changed: readonly string[];
-   /** Each changed bump site's added and removed lines, by path. */
-   bumpLines: Readonly<Record<string, readonly string[]>>;
+   /** Each changed bump site's text on the base and on the pull request, by path. */
+   bumpSites: Readonly<Record<string, { base: string; head: string }>>;
    /** The text of each changeset the pull request adds or changes. */
    changesets: readonly string[];
    /**
@@ -62,15 +64,24 @@ export const EPOCH_FILE =
    "packages/server/src/service/address/stored_address.ts";
 
 /**
- * The entries of `DIALECT_EPOCHS`'s literal in `text`, whitespace and
- * commas folded; undefined when the literal is not found.
+ * The entries of `DIALECT_EPOCHS`'s literal in `text`, comments dropped and
+ * whitespace and commas folded; undefined when the literal is not found.
  */
 export function epochLiteralOf(text: string): string | undefined {
    const found =
       /export const DIALECT_EPOCHS\b[^=]*=\s*Object\.freeze\(\s*\{([^}]*)\}/.exec(
          text,
       );
-   return found?.[1].replace(/\s+/g, "").replace(/,$/, "");
+   return found?.[1]
+      .replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, "")
+      .replace(/\s+/g, "")
+      .replace(/,$/, "");
+}
+
+/** The quoted value on the line of `text` that `site` matches; undefined when none does. */
+export function bumpValueOf(text: string, site: RegExp): string | undefined {
+   const line = text.split("\n").find((l) => site.test(l));
+   return line === undefined ? undefined : /"([^"]*)"/.exec(line)?.[1];
 }
 
 /** Undefined when the rule holds; else what to do, naming the goldens. */
@@ -87,9 +98,12 @@ export function addressGoldenVerdict(
          epochLiteralOf(input.storedAddress.head);
    const bumped =
       epochs ||
-      Object.entries(BUMP_SITES).some(([file, re]) =>
-         (input.bumpLines[file] ?? []).some((line) => re.test(line)),
-      );
+      Object.entries(BUMP_SITES).some(([file, re]) => {
+         const texts = input.bumpSites[file];
+         if (texts === undefined) return false;
+         const head = bumpValueOf(texts.head, re);
+         return head !== undefined && head !== bumpValueOf(texts.base, re);
+      });
    if (bumped) return undefined;
    if (input.changesets.some((text) => SHAPE_ONLY.test(text))) return undefined;
    return (

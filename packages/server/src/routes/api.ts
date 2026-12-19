@@ -278,7 +278,7 @@ function registerEnvironmentRoutes(
             destinations,
          );
          const environment = await environmentStore.addEnvironment(req.body);
-         return environment.serialize();
+         return environmentStore.serializeEnvironment(environment);
       }),
    );
 
@@ -291,7 +291,7 @@ function registerEnvironmentRoutes(
          const environment = await environmentStore.getEnvironment(
             parseEnvironmentName(req.params.environmentName),
          );
-         return environment.serialize();
+         return environmentStore.serializeEnvironment(environment);
       }),
    );
 
@@ -304,7 +304,7 @@ function registerEnvironmentRoutes(
             req.params.environmentName,
             req.body ?? {},
          );
-         return environment.serialize();
+         return environmentStore.serializeEnvironment(environment);
       }),
    );
 

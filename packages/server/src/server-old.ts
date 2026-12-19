@@ -30,6 +30,7 @@ import { DatabaseController } from "./controller/database.controller";
 import { MaterializationController } from "./controller/materialization.controller";
 import { ModelController } from "./controller/model.controller";
 import {
+   loadFindingsAnswer,
    PackageController,
    setPackagePatchDeprecationHeaders,
 } from "./controller/package.controller";
@@ -137,7 +138,7 @@ export function registerLegacyRoutes(
          // server cannot read must not come back as a 200 that quietly omits it.
          processStorageDestinationsOrThrow(req.body?.storageDestinations ?? []);
          const environment = await environmentStore.addEnvironment(req.body);
-         return environment.serialize();
+         return environmentStore.serializeEnvironment(environment);
       }),
    );
 
@@ -150,7 +151,7 @@ export function registerLegacyRoutes(
          const environment = await environmentStore.getEnvironment(
             parseEnvironmentName(req.params.projectName),
          );
-         return environment.serialize();
+         return environmentStore.serializeEnvironment(environment);
       }),
    );
 
@@ -162,7 +163,7 @@ export function registerLegacyRoutes(
             req.params.projectName,
             req.body ?? {},
          );
-         return environment.serialize();
+         return environmentStore.serializeEnvironment(environment);
       }),
    );
 
@@ -414,11 +415,13 @@ export function registerLegacyRoutes(
                   ),
             );
             // As the /environments route: a publish also answers what the
-            // version reads and the contract it captured (docs/inputs.md, §2).
+            // version reads and the contract it captured (docs/inputs.md, §2),
+            // and what its load refused (§4, §5).
             return _package
                ? {
                     ..._package.getPackageMetadata(),
                     ..._package.inputsAnswer(),
+                    ...loadFindingsAnswer(_package),
                  }
                : undefined;
          },

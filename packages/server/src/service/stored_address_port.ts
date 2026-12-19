@@ -54,15 +54,22 @@ export function connectionStoredIdentity(
 /**
  * The patterns a sandbox table read names, package-relative, or none when it
  * names no file of the package: one path, glob or directory, or a list of
- * them (`['a.csv', 'b.csv']`); DuckDB's table path keeps a file's quotes.
+ * them (`['a.csv', 'b.csv']`); DuckDB's table path keeps a file's quotes,
+ * each doubled quote inside them read as one.
  */
 function packagePatternsOf(root: string, written: string): string[] {
    const listed = /^\[(.*)\]$/s.exec(written.trim());
+   const unquoted = (quote: string, text: string) =>
+      text.replaceAll(quote + quote, quote);
+   const single = /^(['"])(.*)\1$/s.exec(written.trim());
    const parts = listed
       ? [...listed[1].matchAll(/'((?:[^']|'')*)'|"((?:[^"]|"")*)"/g)].map(
-           (m) => m[1] ?? m[2],
+           (m) =>
+              m[1] !== undefined ? unquoted("'", m[1]) : unquoted('"', m[2]),
         )
-      : [written.trim().replace(/^(['"])(.*)\1$/s, "$2")];
+      : single
+        ? [unquoted(single[1], single[2])]
+        : [written.trim()];
    return parts.flatMap((part) => {
       if (/^[a-z][a-z0-9+.-]*:/i.test(part) || path.isAbsolute(part)) return [];
       const resolved = path.resolve(root, part);

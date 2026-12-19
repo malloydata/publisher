@@ -242,6 +242,29 @@ def index_line(counts: dict[str, Any]) -> str:
     return "; ".join(said)
 
 
+# What an index holds once built, for index_identity: a rebuild of the same content gives the same values.
+IDENTITY_PARTS = {"questions": ("nodes", "missing"), "docParts": ("longDocs",), "vectors": ("rows", "dims")}
+
+
+def index_identity(counts: dict[str, Any]) -> dict[str, Any]:
+    """What an index holds, from index_counts, leaving out what differs between two builds of the same
+    content: how long the build took (`ms`), how its work split between new and reused (questions written
+    or reused; vectors embedded, reused, deleted, characters embedded), and how a chat model split long docs
+    (byModel, byRules; how many long docs there are, longDocs, is the content's and is kept). Two builds of
+    one model on one server, R's own serve between them, compare equal here while their lines differ.
+    Questions `missing` is kept although it can differ between two builds of the same content (a chat call
+    that failed in one build and not the other): then the two indexes do hold different questions."""
+    out: dict[str, Any] = {k: counts[k] for k in ("status", *INDEX_ROWS) if k in counts}
+    for part, got in counts.items():
+        if not isinstance(got, dict):
+            continue
+        kept = {k: got[k] for k in IDENTITY_PARTS.get(part, ()) if k in got}
+        kept.update({k: got[k] for k in ("skipped", "failure") if k in got})
+        if kept:
+            out[part] = kept
+    return out
+
+
 def index_record(index: Any) -> dict[str, Any] | None:
     """What a measurement stores of the index it ran on (its `index` setting): {"report": the object as the
     server gave it, "counts", "line"}. None when the server gave none."""
@@ -332,7 +355,7 @@ def index_state(publisher: str, environment: str, package: str) -> dict[str, Any
 INDEX_FILE = "search_index.json"
 
 
-def model_state(publisher: str, environment: str, package: str) -> dict[str, Any]:
+def model_state(publisher: str, environment: str, package: str, version: str | None = None) -> dict[str, Any]:
     """Whether the server serves the package's current model, from
     `GET /api/v0/status` `loadErrors[]`. An entry for the package with
     `stale: true` means it IS answering, but from the model it compiled before
@@ -340,6 +363,10 @@ def model_state(publisher: str, environment: str, package: str) -> dict[str, Any
     refused what would bring it current), not from the files on disk. Its
     package entry and its package resource both still read serving; this
     array is the only place that says so (AGENTS.md, "stale").
+
+    With `version` (a request pinned to one published version), an entry the
+    server scoped to another version (`versionId`) is not this one's: another
+    version's failed reload says nothing about the pinned one.
 
     `read` False when the status could not be read (an older server, a host
     that does not serve the route): unknown, never taken for current. Never
@@ -351,7 +378,8 @@ def model_state(publisher: str, environment: str, package: str) -> dict[str, Any
         return {"read": False, "stale": None, "error": str(e)[:200]}
     entries = [e for e in (got.get("loadErrors") if isinstance(got, dict) else None) or []
                if isinstance(e, dict) and e.get("package") == package
-               and e.get("environment") in (None, environment)]
+               and e.get("environment") in (None, environment)
+               and (version is None or e.get("versionId") in (None, version))]
     stale = [e for e in entries if e.get("stale")]
     out: dict[str, Any] = {"read": True, "stale": bool(stale)}
     if stale:

@@ -93,6 +93,12 @@ export interface SnapshotSource {
     * text address there: then {@link sourceEntityId} is the text address.
     */
    addressScheme?: string;
+   /**
+    * The named source its query reads, as its text address records it
+    * (`AddressReads.input`). The flip's comparison reads it to grant an
+    * added edge to that parent (F2).
+    */
+   inputName?: string;
    compilerKey?: string;
    /** The wire `sql`, whole. */
    sql: string;
@@ -335,9 +341,13 @@ async function planStaged(args: {
       // reads, and fails none.
       const textAddresses: {
          addresses: Readonly<Record<string, string | { untextable: string }>>;
+         inputs?: Readonly<Record<string, { input?: string }>>;
          failed?: string;
       } = await compilePackageBuildPlan(pkg).then(
-         (compiled) => ({ addresses: compiled.textAddresses ?? {} }),
+         (compiled) => ({
+            addresses: compiled.textAddresses ?? {},
+            inputs: compiled.addressReads ?? {},
+         }),
          (error: unknown) => ({
             addresses: {},
             failed: `the plan that computes it failed: ${error instanceof Error ? error.message : String(error)}`,
@@ -371,6 +381,9 @@ async function planStaged(args: {
             sourceEntityId: s.sourceEntityId,
             ...textAddressOf(textAddresses, sourceID, norm),
             ...addressSchemeOf(s),
+            ...(textAddresses.inputs?.[sourceID]?.input !== undefined
+               ? { inputName: textAddresses.inputs[sourceID].input }
+               : {}),
             ...(compilerKey ? { compilerKey } : {}),
             sql: norm(s.sql),
             ...(s.annotationFields

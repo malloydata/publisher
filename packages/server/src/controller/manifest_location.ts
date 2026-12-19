@@ -80,7 +80,8 @@ export function versionManifestRequest(
       );
    }
    const sent = value.replace(/^https:/i, "https:");
-   const location = redactLocation(sent);
+   // The recorded form: a gs:// or s3:// key is read back as written.
+   const location = redactLocation(sent, { recorded: true });
    // Not `location !== sent`: normalizing the host's case strips no credential.
    const url = sent.startsWith("https:") ? new URL(sent) : undefined;
    if (!url || !(url.username || url.password || url.search || url.hash)) {

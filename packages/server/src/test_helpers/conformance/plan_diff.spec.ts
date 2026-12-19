@@ -1786,6 +1786,25 @@ describe("F1: across the address flip", () => {
       expect(
          classes(flip({ sourceEntityId: TEXT, addressScheme: "stored/1" })),
       ).toEqual(["F1_address_scheme_changed"]);
+      expect(
+         classes(
+            flip({
+               sourceEntityId: TEXT,
+               textAddress: TEXT,
+               addressScheme: "stored/1",
+            }),
+         ),
+      ).toEqual(["F1_address_scheme_changed"]);
+   });
+
+   it("is unexpected for a flipped candidate whose wire address is not its text address", () => {
+      const rows = flip({
+         sourceEntityId: "c".repeat(64),
+         textAddress: TEXT,
+         addressScheme: "stored/1",
+      });
+      expect(classes(rows)).toEqual(["unexpected"]);
+      expect(rows[0].detail).toContain("is not its text address");
    });
 
    it("is unexpected for a source with no text address, saying why", () => {
@@ -1829,14 +1848,19 @@ describe("F1: across the address flip", () => {
       }
    });
 
-   it("expects an edge the candidate adds to a parent both plans hold", () => {
+   /** The flip's diff of `base` gaining an edge to `edge`, with `extra` on the candidate. */
+   const added = (
+      edge: string,
+      extra: Partial<SnapshotSource>,
+      parent: Partial<SnapshotSource> = {},
+   ) => {
       const other = "other@<pkg>/m.malloy";
-      const rows = diffAny(
+      return diffAny(
          snapshot({
             persistLeg: "v2",
             sources: {
                [ID]: source({ name: "base" }),
-               [other]: source({ name: "other" }),
+               [other]: source({ name: "other", ...parent }),
             },
          }),
          snapshot({
@@ -1845,19 +1869,43 @@ describe("F1: across the address flip", () => {
                [ID]: source({
                   name: "base",
                   textAddress: TEXT,
-                  dependsOn: [other],
+                  dependsOn: [edge],
+                  ...extra,
                }),
-               [other]: source({ name: "other", textAddress: TEXT }),
+               [other]: source({ name: "other", textAddress: TEXT, ...parent }),
             },
          }),
          { flip: true },
       );
+   };
+
+   it("expects an edge the candidate adds to the parent its query reads", () => {
+      const rows = added("other@<pkg>/m.malloy", { inputName: "other" });
       expect(classes(rows).sort()).toEqual([
          "F1_address_scheme_changed",
          "F1_address_scheme_changed",
          "F2_parent_edge_added",
       ]);
       expect(onlyExpected(rows)).toBe(true);
+      // A persisted .sql() parent too, before the class it takes without the flip.
+      const sql = added(
+         "other@<pkg>/m.malloy",
+         { inputName: "other" },
+         { sqlSelect: true },
+      );
+      expect(classes(sql)).toContain("F2_parent_edge_added");
+      expect(onlyExpected(sql)).toBe(true);
+   });
+
+   it("refuses an added edge to a source its query does not read, or to itself", () => {
+      for (const rows of [
+         added("other@<pkg>/m.malloy", {}),
+         added("other@<pkg>/m.malloy", { inputName: "elsewhere" }),
+         added(ID, { inputName: "base" }),
+      ]) {
+         expect(classes(rows)).toContain("unexpected");
+         expect(classes(rows)).not.toContain("F2_parent_edge_added");
+      }
    });
 
    it("still refuses an edge the candidate loses", () => {

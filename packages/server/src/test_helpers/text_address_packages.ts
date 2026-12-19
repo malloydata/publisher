@@ -112,10 +112,10 @@ export function textAddressesIn(
    compiled: FinishedBuildPlan,
 ): Record<string, string> {
    const out: Record<string, string> = {};
-   for (const [sourceID, address] of Object.entries(
-      compiled.textAddresses ?? {},
-   )) {
-      const name = compiled.tables[sourceID].source.name;
+   for (const [sourceID, table] of Object.entries(compiled.tables)) {
+      const name = table.source.name;
+      const address = compiled.textAddresses?.[sourceID];
+      if (address === undefined) throw new Error(`${name}: no text address`);
       if (typeof address !== "string") {
          throw new Error(`${name}: ${address.untextable}`);
       }

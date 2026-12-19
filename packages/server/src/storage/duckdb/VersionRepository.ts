@@ -9,6 +9,7 @@ import {
 import {
    CapturedVersionContract,
    NewVersion,
+   OWES_DROPS_KEY,
    PromoteRule,
    Version,
    VersionOrigin,
@@ -47,9 +48,10 @@ export const RUNNING_VERSION_RUN =
 
 /**
  * The run records a publish of a version id clears (see commitPublish), as a
- * WHERE clause over `environment_id`, `package_name` and `version`.
+ * WHERE clause over `environment_id`, `package_name` and `version`. A run
+ * that still owes a table's drop ({@link OWES_DROPS_KEY}) is kept.
  */
-const CLEARED_BY_PUBLISH = `environment_id = ? AND package_name = ? AND version = ? AND ${VERSION_OWNED_RUN} AND NOT (${RUNNING_VERSION_RUN})`;
+const CLEARED_BY_PUBLISH = `environment_id = ? AND package_name = ? AND version = ? AND ${VERSION_OWNED_RUN} AND NOT (${RUNNING_VERSION_RUN}) AND coalesce(metadata->>'${OWES_DROPS_KEY}', '') <> 'true'`;
 
 /**
  * The `versions` registry: one row per published version, plus the package's
@@ -193,11 +195,12 @@ export class VersionRepository {
          }
          // A version id deleted and published again starts with none of the
          // old one's own settled runs: their records go (what they owed was
-         // reclaimed before this publish loaded, see reclaimOwedBy; a table
-         // left is written over by a build of the new content), so the new
-         // version never lists or binds them, and no reclaim of the deleted
+         // reclaimed before this publish loaded, see reclaimOwedBy), so the
+         // new version never binds them, and no reclaim of the deleted
          // version runs against the new one. A run still going keeps its
-         // record (RUNNING_VERSION_RUN).
+         // record (RUNNING_VERSION_RUN), and so does one naming only a table
+         // that reclaim could not drop (OWES_DROPS_KEY), marked superseded:
+         // the version's next reclaim tries it again.
          await tx.run(
             `DELETE FROM materializations WHERE ${CLEARED_BY_PUBLISH}`,
             [environmentId, packageName, versionId],

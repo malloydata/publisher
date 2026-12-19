@@ -160,14 +160,21 @@ describe("StorageManager settles the runs a previous process left unsettled", ()
          expect(m.status).toBe("FAILED");
          expect(m.error).toBe(INTERRUPTED_RUN_ERROR);
          expect(m.completedAt).toBeInstanceOf(Date);
-         // What it claimed is kept on the record, as on any failed run.
+         // What it claimed is kept on the record, as on any failed run,
+         // and it says it was interrupted, which a retry can get past.
          expect(m.metadata).toEqual(
             id === pending.id
-               ? { mode: "auto" }
+               ? {
+                    mode: "auto",
+                    errorCode: "RUN_INTERRUPTED",
+                    errorRetryable: true,
+                 }
                : {
                     mode: "auto",
                     scope: "version",
                     writesTables: ["summary_v1"],
+                    errorCode: "RUN_INTERRUPTED",
+                    errorRetryable: true,
                  },
          );
       }

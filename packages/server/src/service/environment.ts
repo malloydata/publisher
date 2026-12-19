@@ -188,6 +188,12 @@ import {
    refuseListedDestinationSchema,
 } from "./destination_overlap";
 import {
+   createSyncSchemas,
+   landingSchemas,
+   type LandedSchemas,
+   type LandingSchemas,
+} from "./sync_schemas";
+import {
    BUILD_PLAN_REFRESH_WAIT_MS,
    type PackageMaterialization,
    SimulationCache,
@@ -1010,6 +1016,17 @@ export class Environment {
     * CONNECTION_CHANGES_KEPT only.
     */
    private connectionChanges: { generation: number; names: string[] }[] = [];
+   /** The names of the environment's syncs as the store last read them: none before it has. */
+   private syncNames: readonly string[] = [];
+   /** The schemas landed in each storage destination, under the destination's configuration at the time: a changed destination may be another catalog, so its schemas are landed again. */
+   private landedSchemas = new Map<
+      string,
+      { destination: string; schemas: Set<string> }
+   >();
+   /** Admin schema drops this replica has finished: a landing that began before one keeps no receipt, since its create may have found the schema the drop was removing. */
+   private dropsForgotten = 0;
+   /** A schema may exist that a connection attached before it cannot read: set when a landing may have made one, cleared by the reopen that follows. */
+   private reopenPending = false;
    /**
     * The copies waiting to re-derive their build plan after a connection
     * edit, and the retry of one the load pool failed (see
@@ -1268,10 +1285,10 @@ export class Environment {
    }
 
    /**
-    * Apply a create-or-PATCH body. `persist`, when given, writes what the
-    * body changed (the readme, and each list it carries as the list's new
-    * state), under the connection lock and after every check that can
-    * refuse. The README file is written first and put back if that write
+    * Apply a create-or-PATCH body. `persist`, when given, is called once and
+    * writes what the body changed (the readme, and each list it carries as
+    * the list's new state, with nothing at all for a body that carries
+    * none), under the connection lock and after every check that can refuse. The README file is written first and put back if that write
     * fails; memory changes last, so a write that fails leaves the
     * environment as it was.
     */
@@ -1328,15 +1345,7 @@ export class Environment {
             ) {
                // The extract schemas a managed connection reads follow the
                // destinations over its catalog: re-attached with the new ones.
-               nextConnectionsOnly = buildEnvironmentMalloyConfig(
-                  this.apiConnections,
-                  this.environmentPath,
-                  true,
-                  {
-                     destinations: nextDestinations,
-                     environmentName: this.environmentName,
-                  },
-               );
+               nextConnectionsOnly = this.reopenedConnections(nextDestinations);
             }
 
             // Everything that can refuse runs before anything is assigned, and the lock keeps a connection add from checking against the pair this replaces.
@@ -1394,19 +1403,177 @@ export class Environment {
                );
             }
          });
-      } else if (payload.readme !== undefined) {
+      } else if (payload.readme !== undefined || options.persist) {
          const readme = payload.readme;
          // Under the same lock as a PATCH that carries lists, so two PATCHes
          // cannot leave the file, the store and memory with different readmes.
+         // A body that carries neither still persists, since the store's
+         // request may carry syncs.
          await this.runConnectionUpdateExclusive(async () => {
             await this.writeReadmeThenPersist(readme, async () => {
-               await options.persist?.({ readme });
+               await options.persist?.(readme === undefined ? {} : { readme });
             });
-            this.metadata.readme = readme;
+            if (readme !== undefined) this.metadata.readme = readme;
          });
       }
 
       return this;
+   }
+
+   /** The connections as they stand, built again over `destinations`: each attaches afresh, so it sees the schemas its catalog holds now. */
+   private reopenedConnections(destinations: ApiConnection[]) {
+      return buildEnvironmentMalloyConfig(
+         this.apiConnections,
+         this.environmentPath,
+         true,
+         { destinations, environmentName: this.environmentName },
+      );
+   }
+
+   /** The schemas of this environment's syncs that land in the catalog `lake` names (folded): what an admin write refuses, since a sync's builder owns them. */
+   public syncSchemasIn(lake: ApiConnection): string[] {
+      return landingSchemas(
+         this.apiConnections,
+         this.namedDestinations(),
+         this.syncs(),
+      )
+         .filter(({ destination }) =>
+            destinationOverlaps([lake], [destination]).some(
+               (o) => o.sameCatalog,
+            ),
+         )
+         .flatMap(({ schemas }) => schemas.map((s) => s.toLowerCase()));
+   }
+
+   /** Makes each sync's schema where its landing connection reads it, then re-opens the connections when one was made or `reopen` says a sync was added: one attached earlier scoped its storage secret without it. A pair already landed is not opened again, so a push that repeats one touches no catalog. */
+   public async landSyncs(
+      names: readonly string[],
+      { reopen = false }: { reopen?: boolean } = {},
+   ): Promise<void> {
+      // Simulated materialization writes nothing to a lake.
+      if (simulationActive()) return;
+      const { landing, fresh } = await this.runConnectionUpdateExclusive(
+         async () => {
+            const landing = landingSchemas(
+               this.apiConnections,
+               this.namedDestinations(),
+               names,
+            );
+            return { landing, fresh: this.notYetLanded(landing) };
+         },
+      );
+      if (landing.length === 0) return;
+      const dropsBefore = this.dropsForgotten;
+      // Outside the lock: attaching a destination and running DDL is network I/O.
+      const made =
+         fresh.length > 0
+            ? await createSyncSchemas(fresh, {
+                 name: this.environmentName,
+                 path: this.environmentPath,
+              })
+            : [];
+      if (this.dropsForgotten === dropsBefore) this.recordLanded(made);
+      // A pair whose create failed is left out of `made`, and is tried again by the next push.
+      const incomplete = made.length < fresh.length;
+      // A failed create may have made schemas before it failed, which the retry then finds present.
+      if (
+         reopen ||
+         incomplete ||
+         made.some(({ created }) => created.length > 0)
+      ) {
+         this.reopenPending = true;
+      }
+      // Every create failed.
+      if (!this.reopenPending || (fresh.length > 0 && made.length === 0))
+         return;
+      await this.runConnectionUpdateExclusive(async () =>
+         this.updateConnections(this.reopenedConnections(this.destinations)),
+      );
+      this.reopenPending = incomplete;
+   }
+
+   /** The schemas each destination holds for a sync as the configuration stands now. */
+   private activeLanding(): Map<string, Set<string>> {
+      return new Map(
+         landingSchemas(
+            this.apiConnections,
+            this.namedDestinations(),
+            this.syncNames,
+         ).map(({ destination, schemas }) => [
+            destination.name ?? "",
+            new Set(schemas),
+         ]),
+      );
+   }
+
+   /** Remembers the schemas a landing made whole, but only those still landing here: a sync or connection edited while it ran may have left a schema an admin can drop. */
+   private recordLanded(made: readonly LandedSchemas[]): void {
+      const active = this.activeLanding();
+      for (const entry of made) {
+         const name = entry.destination.name ?? "";
+         const schemas = entry.schemas.filter((s) => active.get(name)?.has(s));
+         if (schemas.length === 0) continue;
+         const signature = JSON.stringify(entry.destination);
+         const landed = this.landedSchemas.get(name);
+         if (landed?.destination !== signature) {
+            this.landedSchemas.set(name, {
+               destination: signature,
+               schemas: new Set(schemas),
+            });
+         } else {
+            for (const schema of schemas) landed.schemas.add(schema);
+         }
+      }
+   }
+
+   /** Forgets each landed schema whose pair has gone: nothing protected it meanwhile, so an admin may have dropped it, and the pair returning must create it again. */
+   private forgetUnlandedPairs(): void {
+      const active = this.activeLanding();
+      for (const [name, landed] of this.landedSchemas) {
+         for (const schema of landed.schemas) {
+            if (!active.get(name)?.has(schema)) landed.schemas.delete(schema);
+         }
+      }
+   }
+
+   /** Forgets a landed schema of the catalog `lake` names: an admin drop finished, so one that was landed while it ran may now be gone, and the next landing must create it. */
+   public forgetLanded(lake: ApiConnection, schema: string): void {
+      this.dropsForgotten++;
+      const dropped = schema.toLowerCase();
+      for (const { destination, schemas } of landingSchemas(
+         this.apiConnections,
+         this.namedDestinations(),
+         this.syncNames,
+      )) {
+         if (
+            !destinationOverlaps([lake], [destination]).some(
+               (o) => o.sameCatalog,
+            )
+         ) {
+            continue;
+         }
+         const landed = this.landedSchemas.get(destination.name ?? "");
+         for (const s of schemas) {
+            if (s.toLowerCase() === dropped) landed?.schemas.delete(s);
+         }
+      }
+   }
+
+   /** The pairs of `landing` that this environment has not landed under its destinations as they stand. */
+   private notYetLanded(landing: readonly LandingSchemas[]): LandingSchemas[] {
+      return landing
+         .map((entry) => {
+            const landed = this.landedSchemas.get(entry.destination.name ?? "");
+            const same =
+               landed?.destination === JSON.stringify(entry.destination);
+            return {
+               ...entry,
+               schemas: entry.schemas.filter(
+                  (schema) => !(same && landed.schemas.has(schema)),
+               ),
+            };
+         })
+         .filter((entry) => entry.schemas.length > 0);
    }
 
    static async create(
@@ -1640,6 +1807,7 @@ export class Environment {
       this.destinations = next;
       this.destinationsAuthoritative = true;
       this.warnOnDestinationOverlap();
+      this.forgetUnlandedPairs();
 
       // An orchestrator re-pushing its desired state on a loop must not
       // re-attach every destination each cycle, so an equal list (ignoring
@@ -1785,6 +1953,17 @@ export class Environment {
             () => previous.releaseConnections(),
          );
       }
+   }
+
+   /** The names of the environment's syncs as the store last read them: none before it has. */
+   public syncs(): readonly string[] {
+      return this.syncNames;
+   }
+
+   /** Take the names of the environment's syncs as the store holds them. */
+   public setSyncs(names: readonly string[]): void {
+      this.syncNames = names;
+      this.forgetUnlandedPairs();
    }
 
    /**
@@ -4968,6 +5147,15 @@ export class Environment {
             reclaimOwedBy: async (packageName, versionId) => {
                await this.owedReclaimHook?.(packageName, versionId);
             },
+            // A delete of the package's last version removes the package,
+            // so it stops the package's builds and reclaims their tables
+            // first, as deletePackage does.
+            stopPackageRuns: (packageName) =>
+               this.abortPackageRuns(packageName, true),
+            reclaimRemovedPackage: async (packageName) => {
+               locks.detach(() => this.abortPackageRuns(packageName, false));
+               await this.packageReclaimHook?.(packageName);
+            },
             get purgeWithPackageRow() {
                const purge = rowHooks().purgeWithPackageRow;
                return purge
@@ -5147,9 +5335,9 @@ export class Environment {
    public recheckVersion(
       packageName: string,
       versionId: string,
-      trigger: "route" | "query" | "handles" | "timer",
+      trigger: "route" | "query" | "handles" | "timer" | "sweep",
       /**
-       * The copy a timed re-check was scheduled for: if it is no longer the
+       * The copy a timed re-check (`timer` or `sweep`) was scheduled for: if it is no longer the
        * one served once the locks are held, the re-check loads nothing and
        * rejects with {@link StaleRecheckError}.
        */
@@ -5189,7 +5377,7 @@ export class Environment {
    private async recheckVersionOnce(
       packageName: string,
       versionId: string,
-      trigger: "route" | "query" | "handles" | "timer",
+      trigger: "route" | "query" | "handles" | "timer" | "sweep",
       scheduledFor?: Package,
    ): Promise<Package> {
       const versions = this.versionService;
@@ -5464,8 +5652,15 @@ export class Environment {
       this.reconcileRefusedRecheck(pkg.getPackageName(), pkg);
    }
 
-   /** The timed re-checks running now: at most {@link REFUSED_RECHECK_CONCURRENCY}. */
+   /** The timed re-checks running now, the sweep's included: at most {@link REFUSED_RECHECK_CONCURRENCY}. */
    private timedRechecksRunning = 0;
+   /**
+    * The opt-in sweep's interval (`inputs.recheckSweepSeconds`), in ms: every
+    * loaded version holding no refusal the timer follows is re-checked this
+    * often, by the timed re-check's path ({@link scheduleRefusedRecheck}).
+    * 0 is off.
+    */
+   private recheckSweepMs = settings.get("inputs.recheckSweepSeconds") * 1000;
    /** The first re-check's delay, doubled each time one finds the table still refused. */
    private refusedRecheckBaseMs = REFUSED_RECHECK_BASE_MS;
    /** The most a re-check of refused tables waits. */
@@ -5477,7 +5672,9 @@ export class Environment {
     * heals with no host action once the table is back, or while it loaded
     * unchecked because the contract store could not be read. Backed off: each
     * re-check that finds it still refused doubles the wait, up to
-    * {@link REFUSED_RECHECK_MAX_MS}. A copy with no such refusal stops it.
+    * {@link REFUSED_RECHECK_MAX_MS}. A copy with no such refusal stops it,
+    * unless the opt-in sweep is on ({@link recheckSweepMs}): then it is
+    * re-checked every sweep interval, so drift no query hit is found.
     */
    private scheduleRefusedRecheck(
       packageName: string,
@@ -5491,22 +5688,34 @@ export class Environment {
       if (prior) clearTimeout(prior.timer);
       const carried = slot.inputs.refusedCarried;
       slot.inputs.refusedCarried = undefined;
+      const refused = this.needsTimedRecheck(loaded);
+      // The sweep re-checks a copy the refused-table timer does not follow.
+      const sweep = !refused && this.recheckSweepMs > 0;
       if (
          this.closed ||
          this.planRefreshes.isClosed() ||
-         !this.needsTimedRecheck(loaded)
+         (!refused && !sweep)
       ) {
          slot.inputs.refusedRecheck = undefined;
          this.settleSlots(packageName);
          return;
       }
-      const last = prior?.attempt ?? carried;
-      const attempt = last === undefined ? 0 : backOff ? last + 1 : last;
-      const delay = refusedRecheckDelay(
-         attempt,
-         this.refusedRecheckBaseMs,
-         this.refusedRecheckMaxMs,
-      );
+      // A sweep has no backoff; a refusal it finds starts the timer's at 0.
+      const last = prior?.sweep ? undefined : (prior?.attempt ?? carried);
+      const attempt = sweep
+         ? 0
+         : last === undefined
+           ? 0
+           : backOff
+             ? last + 1
+             : last;
+      const delay = sweep
+         ? refusedRecheckDelay(0, this.recheckSweepMs, this.recheckSweepMs)
+         : refusedRecheckDelay(
+              attempt,
+              this.refusedRecheckBaseMs,
+              this.refusedRecheckMaxMs,
+           );
       const copy = new WeakRef(loaded);
       const timer = setTimeout(() => {
          const served = copy.deref();
@@ -5523,19 +5732,27 @@ export class Environment {
             return;
          }
          // At most REFUSED_RECHECK_CONCURRENCY at once in the environment:
-         // one more waits its turn, at the same step of its backoff.
-         if (this.timedRechecksRunning >= REFUSED_RECHECK_CONCURRENCY) {
+         // one more waits its turn, at the same step of its backoff. A sweep
+         // leaves one of them to a refused version's re-check, so a sweep
+         // over many healthy versions never holds a refusal's heal back.
+         const cap = sweep
+            ? REFUSED_RECHECK_CONCURRENCY - 1
+            : REFUSED_RECHECK_CONCURRENCY;
+         if (this.timedRechecksRunning >= cap) {
             this.scheduleRefusedRecheck(packageName, served, false);
             return;
          }
          // The copy the re-check loads schedules the next one as it serves;
          // a re-check that failed leaves this copy serving, tried again later.
-         this.stateSlot(packageName, versionId).inputs.refusedCarried = attempt;
+         if (!sweep) {
+            this.stateSlot(packageName, versionId).inputs.refusedCarried =
+               attempt;
+         }
          this.timedRechecksRunning++;
          const running = this.recheckVersion(
             packageName,
             versionId,
-            "timer",
+            sweep ? "sweep" : "timer",
             served,
          );
          void running.then(
@@ -5559,7 +5776,9 @@ export class Environment {
             // re-check reached it: nothing to re-check.
             if (error instanceof StaleRecheckError) return;
             logger.warn(
-               "A timed re-check of a version's refused inputs failed",
+               sweep
+                  ? "A sweep's re-check of a version's inputs failed"
+                  : "A timed re-check of a version's refused inputs failed",
                {
                   packageName,
                   versionId,
@@ -5575,14 +5794,14 @@ export class Environment {
          });
       }, delay);
       timer.unref?.();
-      slot.inputs.refusedRecheck = { copy, attempt, timer };
+      slot.inputs.refusedRecheck = { copy, attempt, timer, sweep };
    }
 
    /**
     * Start, keep or stop `loaded`'s timed re-check as its verdicts stand
     * now, while it is the copy served: one holding a missing table's refusal
     * keeps the timer it has, or gets one; one that holds none has its timer
-    * stopped.
+    * stopped, or, with the sweep on, keeps or gets the sweep's.
     */
    private reconcileRefusedRecheck(packageName: string, loaded: Package): void {
       const versionId = loaded.getVersionId();
@@ -5592,13 +5811,24 @@ export class Environment {
       }
       const entry = this.peekSlot(packageName, versionId)?.inputs
          .refusedRecheck;
-      if (!this.needsTimedRecheck(loaded)) {
-         this.stopRefusedRecheck(packageName, versionId, loaded);
+      const refused = this.needsTimedRecheck(loaded);
+      if (!refused) {
          const slot = this.peekSlot(packageName, versionId);
          if (slot) slot.inputs.refusedCarried = undefined;
+         if (this.recheckSweepMs <= 0) {
+            this.stopRefusedRecheck(packageName, versionId, loaded);
+            return;
+         }
+      }
+      // The timer it has, if it is this copy's and of the kind it needs: a
+      // refusal found or healed in place moves it between the two.
+      if (
+         entry &&
+         entry.copy.deref() === loaded &&
+         (entry.sweep ?? false) === !refused
+      ) {
          return;
       }
-      if (entry && entry.copy.deref() === loaded) return;
       this.scheduleRefusedRecheck(packageName, loaded);
    }
 
@@ -6010,6 +6240,14 @@ export class Environment {
       return n;
    }
 
+   /**
+    * The `detectedAt` `/status` last reported for each bound-manifest entry
+    * finding (`load-table-entry-missing`, `load-table-entry-declined`), by
+    * its id: a new copy finds it again, and its first time is kept. Holds
+    * only what the last read reported.
+    */
+   private bindEntryFoundAt = new Map<string, string>();
+
    /** `/status` `inputFindings` for this environment's loaded versions. */
    public inputFindingsForStatus(): {
       package: string;
@@ -6019,20 +6257,24 @@ export class Environment {
       // Read off the copies the cache holds: a version is reported only
       // while an accepted copy of it is served (a refused publish's copy
       // never enters the cache; an evicted or deleted one leaves it).
-      return (this.versionService?.cache.entries() ?? []).flatMap(
+      const since = new Map<string, string>();
+      const reported = (this.versionService?.cache.entries() ?? []).flatMap(
          ([packageName, versionId, loaded]) => {
-            const findings = loaded.getInputFindings();
+            const findings = loaded.getInputFindings().map((f) => {
+               if (!BIND_ENTRY_CODES.has(f.code)) return statusFinding(f);
+               // Held from the first read that found it, across the copies
+               // a re-check or a sweep loads, while every read finds it.
+               const at = this.bindEntryFoundAt.get(f.id) ?? f.detectedAt;
+               since.set(f.id, at);
+               return statusFinding({ ...f, detectedAt: at });
+            });
             return findings.length > 0
-               ? [
-                    {
-                       package: packageName,
-                       versionId,
-                       findings: findings.map(statusFinding),
-                    },
-                 ]
+               ? [{ package: packageName, versionId, findings }]
                : [];
          },
       );
+      this.bindEntryFoundAt = since;
+      return reported;
    }
 
    /**
@@ -9410,7 +9652,7 @@ export class Environment {
                step: "bind",
                hostOwned: true,
                error:
-                  `bound to a host manifest (${manifestLocation}) while the ` +
+                  `bound to a host manifest (${redactLocation(manifestLocation)}) while the ` +
                   `run built: its tables are served from that manifest, so ` +
                   `this run's tables are not served`,
             };
@@ -9750,7 +9992,13 @@ export class Environment {
             }
             // The entries are unchanged, but the bytes may not be (a new
             // builtAt, rewritten in place): the digest is the bytes'.
-            this.bindingCoordinator.markBound(pkg, manifestLocation, digest);
+            this.bindingCoordinator.markBound(
+               pkg,
+               manifestLocation,
+               digest,
+               undefined,
+               heldUnbound(fetchedManifest),
+            );
             this.rememberBoundManifest(pkg, {
                uri: manifestLocation,
                manifest: fetchedManifest,
@@ -9801,6 +10049,7 @@ export class Environment {
             manifestLocation,
             digest,
             bindKey,
+            heldUnbound(fetchedManifest),
          );
          const retryKey = transientKey("bind", packageName, pkg.getVersionId());
          this.changeBindRecord(pkg, () => {
@@ -9898,6 +10147,8 @@ export class Environment {
                pkg,
                manifestLocation,
                fetchedManifest.digest,
+               undefined,
+               heldUnbound(fetchedManifest),
             );
             this.rememberBoundManifest(pkg, {
                uri: manifestLocation,
@@ -12166,6 +12417,7 @@ export class Environment {
       const previousConnections = this.apiConnections;
       this.apiConnections = malloyConfig.apiConnections;
       this.warnOnDestinationOverlap();
+      this.forgetUnlandedPairs();
       if (previousMalloyConfig !== malloyConfig) {
          this.refreshBuildPlans(
             changedConnectionNames(previousConnections, this.apiConnections),
@@ -12678,8 +12930,36 @@ const REFUSED_RECHECK_BASE_MS = 2 * 60_000;
 const REFUSED_RECHECK_MAX_MS = 30 * 60_000;
 /** Each timed re-check's delay is spread by up to this fraction either way. */
 const REFUSED_RECHECK_JITTER = 0.2;
-/** The most timed re-checks that reload versions at once, per environment. */
+/**
+ * The most timed re-checks that reload versions at once, per environment;
+ * the opt-in sweep's take at most one less, leaving one to a refusal's.
+ */
 const REFUSED_RECHECK_CONCURRENCY = 2;
+/** The finding codes of a stored table a host's bound manifest does not bind. */
+const BIND_ENTRY_CODES: ReadonlySet<string> = new Set([
+   "load-table-entry-missing",
+   "load-table-entry-declined",
+]);
+
+/**
+ * The entries `manifest` holds that its split left out of the database tier,
+ * by address, with why: no table name or one this server would not put in
+ * SQL (`no_table_name`, `unusable_name`), or a table in a storage destination
+ * that is not an extract's generation (`storage_destination`), which only an
+ * extract is served from. A planned stored table at one of them reports
+ * `load-table-entry-declined`, not missing.
+ */
+function heldUnbound(
+   manifest: FetchedManifest | undefined,
+): Map<string, string> {
+   const held = new Map<string, string>(
+      Object.entries(manifest?.skippedReasons ?? {}),
+   );
+   for (const [id, entry] of Object.entries(manifest?.extractEntries ?? {})) {
+      if (entry.extract === undefined) held.set(id, "storage_destination");
+   }
+   return held;
+}
 
 /**
  * The delay before the `attempt`th timed re-check of a version (0 the

@@ -2,9 +2,18 @@
 // SPDX-License-Identifier: MIT
 
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import type { ResourceRepository } from "../DatabaseInterface";
+import type { CatalogDriver } from "../catalog_driver";
+import type { ResourceRepository, SyncInput } from "../DatabaseInterface";
 import { openSpecCatalog } from "../../test_helpers/spec_catalog";
 import { createDuckDBRepository } from "./DuckDBRepository";
+
+const sync = (name: string, secret = "s1-secret"): SyncInput => ({
+   name,
+   source: "builtin:twilio",
+   package: "shop",
+   settings: {},
+   secrets: { account_sid: secret },
+});
 
 const pg = (name: string, host: string) => ({
    name,
@@ -15,12 +24,14 @@ const pg = (name: string, host: string) => ({
 describe("applyEnvironmentChange: one request's change, and nothing else", () => {
    let close: () => Promise<void>;
    let repo: ResourceRepository;
+   let db: CatalogDriver;
    let envId: string;
 
    beforeEach(async () => {
       // On this run's backend (PUBLISHER_TEST_CATALOG): DuckDB, or Postgres.
       const catalog = await openSpecCatalog();
       close = catalog.close;
+      db = catalog.db;
       repo = createDuckDBRepository(catalog.db);
       envId = (await repo.createEnvironment({ name: "env", path: "/tmp/env" }))
          .id;
@@ -208,5 +219,74 @@ describe("applyEnvironmentChange: one request's change, and nothing else", () =>
       expect(err).toBeInstanceOf(Error);
       expect(await rows()).toEqual(before);
       expect((await repo.getEnvironmentById(envId))?.description).toBeFalsy();
+   });
+
+   describe("its syncs step", () => {
+      it("commits with the connections: the syncs decided from what the transaction read, and the connections as listed", async () => {
+         await repo.updateSyncs("env", () => [sync("a"), sync("b")]);
+         let read: string[] = [];
+         await repo.applyEnvironmentChange(envId, {
+            connections: [pg("keep", "k"), pg("added", "a")],
+            syncs: (current) => {
+               read = current.map((s) => s.name);
+               return [sync("a", "rotated-secret"), sync("c")];
+            },
+         });
+         expect(read).toEqual(["a", "b"]);
+         expect((await rows()).map((r) => r.name)).toEqual(["added", "keep"]);
+         const written = await repo.listSyncs(envId);
+         expect(written.map((s) => [s.name, s.secrets])).toEqual([
+            ["a", { account_sid: "rotated-secret" }],
+            ["c", { account_sid: "s1-secret" }],
+         ]);
+      });
+
+      it("alone writes only the syncs", async () => {
+         const before = await rows();
+         await repo.applyEnvironmentChange(envId, { syncs: () => [sync("a")] });
+         expect(await rows()).toEqual(before);
+         expect((await repo.listSyncs(envId)).map((s) => s.name)).toEqual([
+            "a",
+         ]);
+      });
+
+      it("a syncs step that throws leaves the connections, the destinations, the readme and the syncs as they were", async () => {
+         await repo.updateSyncs("env", () => [sync("a")]);
+         const before = await rows();
+         const syncsBefore = await repo.listSyncs(envId);
+         const err = await repo
+            .applyEnvironmentChange(envId, {
+               description: "never",
+               connections: [pg("keep", "k"), pg("change", "edited")],
+               syncs: () => {
+                  throw new Error("injected");
+               },
+            })
+            .catch((e: unknown) => e);
+         expect((err as Error).message).toBe("injected");
+         expect(await rows()).toEqual(before);
+         expect(
+            (await repo.getEnvironmentById(envId))?.description,
+         ).toBeFalsy();
+         expect(await repo.listSyncs(envId)).toEqual(syncsBefore);
+      });
+
+      it("a syncs step whose write fails after its secrets are written undoes the connections and the secrets", async () => {
+         const before = await rows();
+         const err = await repo
+            .applyEnvironmentChange(envId, {
+               connections: [pg("keep", "k"), pg("change", "edited")],
+               // settings is NOT NULL: the insert fails after the secret wrote.
+               syncs: () => [{ ...sync("a"), settings: undefined as never }],
+            })
+            .catch((e: unknown) => e);
+         expect(err).toBeInstanceOf(Error);
+         expect(await rows()).toEqual(before);
+         expect(await repo.listSyncs(envId)).toEqual([]);
+         const secrets = await db.all(
+            "SELECT ref FROM secrets WHERE ref LIKE 'syncs/%'",
+         );
+         expect(secrets).toEqual([]);
+      });
    });
 });
