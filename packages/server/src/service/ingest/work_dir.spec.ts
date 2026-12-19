@@ -839,27 +839,30 @@ describe("run directories", () => {
          expect(fs.existsSync(path.join(outside, "precious"))).toBe(true);
       });
 
-      it("removes only the names a run makes: an entry of another shape is left in place, logged, and no child runs", async () => {
+      it("removes only the names a run makes from sources and host: an entry of another shape is left in place, logged, and no child runs", async () => {
          const root = useWorkDir({ command: ["uv"] });
          await prepareWorkDir();
          const dirs = await one("old-run");
-         for (const subtree of ["sources", "staging", "host"]) {
+         for (const subtree of ["sources", "host"]) {
             fs.writeFileSync(path.join(root, subtree, "tool.py"), "keep");
          }
          const warn = spyOn(logger, "warn");
          try {
             await prepareWorkDir();
             expect(
-               (warn.mock.calls as unknown[][]).some(
-                  ([message, meta]) =>
-                     String(message).includes("not a run directory") &&
-                     (meta as { entry?: string })?.entry === "tool.py",
-               ),
-            ).toBe(true);
+               (warn.mock.calls as unknown[][])
+                  .filter(([message]) =>
+                     String(message).includes("not a run directory"),
+                  )
+                  .map(([, meta]) => meta),
+            ).toEqual([
+               { subtree: "sources", entry: "tool.py" },
+               { subtree: "host", entry: "tool.py" },
+            ]);
          } finally {
             warn.mockRestore();
          }
-         for (const subtree of ["sources", "staging", "host"]) {
+         for (const subtree of ["sources", "host"]) {
             expect(
                fs.readFileSync(path.join(root, subtree, "tool.py"), "utf8"),
             ).toBe("keep");
@@ -869,6 +872,17 @@ describe("run directories", () => {
          await expect(
             createRunDirs("run-2", ["stripe"]),
          ).rejects.toBeInstanceOf(WorkDirUnsafeError);
+      });
+
+      it("sweeps staging whole: whatever the child left there is removed, and startup stays clean", async () => {
+         const root = useWorkDir({ command: ["uv"] });
+         await prepareWorkDir();
+         fs.writeFileSync(path.join(root, "staging", "tool.py"), "stray");
+         fs.mkdirSync(path.join(root, "staging", "not-a-run-leaf"));
+         await prepareWorkDir();
+         expect(fs.readdirSync(path.join(root, "staging"))).toEqual([]);
+         const dirs = await one("run-2");
+         expect(fs.existsSync(dirs.staging)).toBe(true);
       });
 
       it("leaves a name that only looks like part of a run directory: a wrong hex length or case, an invalid sync name", async () => {

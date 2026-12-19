@@ -529,7 +529,7 @@ async function copyStagedObject(
    }
 }
 
-/** Removes the run directories an earlier process left in the three subtrees, and only names a run makes; anything else is left and logged. Whether the subtrees are clean. */
+/** Removes what an earlier process left in the three subtrees: all of staging, and in sources and host only the names a run makes (anything else is left and logged). Whether the subtrees are clean. */
 async function sweepWorkDir(): Promise<boolean> {
    const root = path.resolve(settings.get("sync.workDir"));
    let clean = true;
@@ -552,7 +552,8 @@ async function sweepWorkDir(): Promise<boolean> {
             for (const entry of await fs.readdir(via, {
                withFileTypes: true,
             })) {
-               if (!RUN_LEAF.test(entry.name)) {
+               // The child can write into staging, so nothing in it is the operator's.
+               if (subtree !== "staging" && !RUN_LEAF.test(entry.name)) {
                   clean = false;
                   logger.warn(
                      "A sync work directory holds an entry that is not a run directory; it is left in place",
