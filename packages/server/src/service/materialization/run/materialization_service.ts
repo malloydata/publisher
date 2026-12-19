@@ -2695,6 +2695,16 @@ export class MaterializationService {
          clearedTiers,
          ...(rebuiltToVerify ? { rebuiltToVerify } : {}),
          targets,
+         // The repair's own check, read fresh as each build asks.
+         committedBuild: async (build) =>
+            this.reclaimer.committedBuildOf(
+               environment,
+               (await readRunHistory(
+                  this.repository,
+                  environmentId,
+                  packageName,
+               )) ?? [],
+            )(build),
          hostInstructed: orchestrated,
          freshness: (() => {
             const index = declaredFreshnessIndex(

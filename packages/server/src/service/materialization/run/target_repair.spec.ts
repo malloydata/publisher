@@ -2,9 +2,11 @@
 // SPDX-License-Identifier: MIT
 
 // What an interrupted run left in its warehouse, repaired from its targets
-// before anything of it is reclaimed: a swap cut short is put back, never
-// rolled forward; a statement still running is cancelled before its staging
-// table is dropped, and an unconfirmed cancel keeps the staging name owed.
+// before anything of it is reclaimed. A host-instructed run's tables are its
+// host's: the repair only records what it finds. A standalone run's swap cut
+// short is settled (cut_swap.ts), never rolled forward; a statement still
+// running is cancelled before its staging table is dropped, and an
+// unconfirmed cancel keeps the staging name owed.
 
 import { describe, expect, it } from "bun:test";
 import type { Connection as MalloyConnection } from "@malloydata/malloy";
@@ -13,14 +15,22 @@ import type {
    MaterializationTarget,
    MaterializationTargetWrite,
 } from "../../../storage/DatabaseInterface";
-import { backupNameOf, scratchNameOf } from "./build_table_names";
+import {
+   backupNameOf,
+   runBackupNameOf,
+   scratchNameOf,
+} from "./build_table_names";
 import { cancelOrphanedStatements } from "./orphan_statements";
 import { repairInterruptedRun } from "./target_repair";
 
 const ADDRESS = "7e489f685eb7638f1e68b1dedb919b61";
 const PHYSICAL = "orders";
 const STAGING = "orders_7e489f68g002";
-const BACKUP = backupNameOf(PHYSICAL, ADDRESS);
+/** The run's own backup name, its swap's. */
+const BACKUP = runBackupNameOf(PHYSICAL, "run-1");
+/** The backup name every swap shared before backups were named for their run. */
+const SHARED_BACKUP = backupNameOf(PHYSICAL, ADDRESS);
+const PARKED = scratchNameOf(PHYSICAL, "run-1");
 /** The stamp this run's build wrote on its staging table. */
 const OWN_STAGING = `malloy-publisher:table owner=e%2Fp build=${ADDRESS.slice(0, 12)}:2@run-1`;
 
@@ -102,6 +112,7 @@ function target(
       },
       entry: null,
       deltaRange: null,
+      owes: null,
       updatedAt: new Date(0),
    };
 }
@@ -112,11 +123,15 @@ async function repair(
    options: {
       committed?: boolean | "unknown";
       inFlight?: string[];
+      hostInstructed?: boolean;
    } = {},
 ) {
    const writes: MaterializationTargetWrite[] = [];
    const outcome = await repairInterruptedRun({
-      run: { id: "run-1" } as Materialization,
+      run: {
+         id: "run-1",
+         metadata: options.hostInstructed ? { mode: "orchestrated" } : {},
+      } as unknown as Materialization,
       store: {
          listMaterializationTargets: async () => [t],
          writeMaterializationTarget: async (w) => {
@@ -133,21 +148,26 @@ async function repair(
    return { outcome, writes };
 }
 
-/** The ownership probe's answer for the served table: marked, stamped with `generation`'s build. */
-const stampedAs =
-   (generation: number) =>
-   (sql: string): Record<string, unknown>[] | undefined =>
-      sql.includes("INFORMATION_SCHEMA.TABLES") && sql.includes(`'${PHYSICAL}'`)
-         ? [
-              {
-                 kind: "BASE TABLE",
-                 comment: `malloy-publisher:table owner=e%2Fp build=${ADDRESS.slice(0, 12)}:${generation}`,
-              },
-           ]
-         : undefined;
+/** The stamp a build of `generation` by `run` carries, renamed in from its staging table. */
+const builtBy = (generation: number, run = "run-1") =>
+   `malloy-publisher:table owner=e%2Fp build=${ADDRESS.slice(0, 12)}:${generation}@${run}`;
 
-describe("a swap cut short where the swap is two renames", () => {
-   it("puts the previous table back from its backup, and drops the staging table", async () => {
+/** The cut swap's tables: the run's build at the name, the previous one at its backup. */
+function cutAfterRenameIn(
+   dialect = "snowflake",
+   answer?: (sql: string) => Record<string, unknown>[] | undefined,
+   servedStamp = builtBy(2),
+) {
+   return fakeWarehouse(
+      dialect,
+      { [PHYSICAL]: "new", [BACKUP]: "previous" },
+      answer,
+      { [PHYSICAL]: servedStamp },
+   );
+}
+
+describe("a standalone run's swap cut short where the swap is two renames", () => {
+   it("puts the previous table back under the empty name, and drops the staging table", async () => {
       const w = fakeWarehouse("snowflake", {
          [BACKUP]: "previous",
          [STAGING]: "new",
@@ -158,26 +178,23 @@ describe("a swap cut short where the swap is two renames", () => {
       );
       expect(outcome).toBe("settled");
       expect(w.tables).toEqual({ [PHYSICAL]: "previous" });
-      expect(writes.map((x) => x.phase)).toEqual(["failed"]);
+      expect(writes.map((x) => [x.phase, x.owes])).toEqual([["failed", []]]);
    });
 
-   it("drops the run's table renamed in before it puts the previous one back: never rolled forward", async () => {
-      const w = fakeWarehouse("snowflake", {
-         [PHYSICAL]: "new",
-         [BACKUP]: "previous",
+   it("puts the previous table back over the run's own build when no committed manifest names it: never rolled forward", async () => {
+      const w = cutAfterRenameIn();
+      const { outcome } = await repair(target("swapping"), w.connection, {
+         committed: false,
       });
-      expect((await repair(target("swapping"), w.connection)).outcome).toBe(
-         "settled",
-      );
+      expect(outcome).toBe("settled");
       expect(w.tables).toEqual({ [PHYSICAL]: "previous" });
+      expect(w.statements).toContain(
+         `ALTER TABLE "${PHYSICAL}" RENAME TO "${PARKED}"`,
+      );
    });
 
-   it("keeps the run's table, dropping the backup, when a committed manifest names its build: the repair converges on a re-send another runner adopted", async () => {
-      const w = fakeWarehouse(
-         "snowflake",
-         { [PHYSICAL]: "new", [BACKUP]: "previous" },
-         stampedAs(2),
-      );
+   it("keeps the run's build, dropping its backup, when a committed manifest names it", async () => {
+      const w = cutAfterRenameIn();
       const { outcome } = await repair(target("swapping"), w.connection, {
          committed: true,
       });
@@ -185,40 +202,32 @@ describe("a swap cut short where the swap is two renames", () => {
       expect(w.tables).toEqual({ [PHYSICAL]: "new" });
    });
 
-   it("puts the previous table back over the run's own build when no committed manifest names it", async () => {
-      const w = fakeWarehouse(
-         "snowflake",
-         { [PHYSICAL]: "new", [BACKUP]: "previous" },
-         stampedAs(2),
-      );
-      await repair(target("swapping"), w.connection, { committed: false });
-      expect(w.tables).toEqual({ [PHYSICAL]: "previous" });
-   });
-
    it("touches nothing, and stays owed, when whether its build is committed cannot be read", async () => {
-      const w = fakeWarehouse(
-         "snowflake",
-         { [PHYSICAL]: "new", [BACKUP]: "previous" },
-         stampedAs(2),
-      );
+      const w = cutAfterRenameIn();
       const { outcome, writes } = await repair(
          target("swapping"),
          w.connection,
          { committed: "unknown" },
       );
       expect(outcome).toBe("owed");
-      expect(writes).toEqual([]);
+      expect(writes.map((x) => [x.phase, x.owes])).toEqual([
+         ["swapping", [BACKUP]],
+      ]);
       expect(w.tables).toEqual({ [PHYSICAL]: "new", [BACKUP]: "previous" });
    });
 
-   it("restores over a table another build stamped, committed or not", async () => {
-      const w = fakeWarehouse(
-         "snowflake",
-         { [PHYSICAL]: "other", [BACKUP]: "previous" },
-         stampedAs(7),
-      );
-      await repair(target("swapping"), w.connection, { committed: true });
-      expect(w.tables).toEqual({ [PHYSICAL]: "previous" });
+   it("never moves a table at the name that is neither the run's own build nor a committed build of this source", async () => {
+      for (const stamp of [
+         builtBy(2, "run-other"),
+         builtBy(2).replace(ADDRESS.slice(0, 12), "0123456789ab"),
+      ]) {
+         const w = cutAfterRenameIn("snowflake", undefined, stamp);
+         const { outcome } = await repair(target("swapping"), w.connection, {
+            committed: false,
+         });
+         expect(outcome).toBe("owed");
+         expect(w.tables).toEqual({ [PHYSICAL]: "new", [BACKUP]: "previous" });
+      }
    });
 
    it("leaves a table a live run of the package is writing to that run", async () => {
@@ -233,34 +242,39 @@ describe("a swap cut short where the swap is two renames", () => {
       expect(w.statements).toEqual([]);
    });
 
-   it("never leaves the name empty: a restore that fails puts the run's table back, and stays owed", async () => {
-      const w = fakeWarehouse(
-         "snowflake",
-         { [PHYSICAL]: "new", [BACKUP]: "previous" },
-         (sql) => {
-            if (sql.startsWith(`ALTER TABLE "${BACKUP}"`)) {
-               throw new Error("permission denied");
-            }
-            return undefined;
-         },
+   it("never leaves the name empty: a restore that fails puts the run's build back, and stays owed", async () => {
+      const w = cutAfterRenameIn("snowflake", (sql) => {
+         if (sql.startsWith(`ALTER TABLE "${BACKUP}"`)) {
+            throw new Error("permission denied");
+         }
+         return undefined;
+      });
+      const { outcome, writes } = await repair(
+         target("swapping"),
+         w.connection,
+         { committed: false },
       );
+      expect(outcome).toBe("owed");
+      expect(writes.map((x) => x.owes)).toEqual([[BACKUP]]);
+      expect(w.tables).toEqual({ [PHYSICAL]: "new", [BACKUP]: "previous" });
+   });
+
+   it("leaves a served table that was never moved, and reports a table under the shared pre-run backup name without touching it", async () => {
+      const w = fakeWarehouse("snowflake", {
+         [PHYSICAL]: "previous",
+         [SHARED_BACKUP]: "older",
+         [STAGING]: "new",
+      });
       const { outcome, writes } = await repair(
          target("swapping"),
          w.connection,
       );
-      expect(outcome).toBe("owed");
-      expect(writes).toEqual([]);
-      expect(w.tables).toEqual({ [PHYSICAL]: "new", [BACKUP]: "previous" });
-   });
-
-   it("leaves a served table that was never moved, dropping a stale backup", async () => {
-      const w = fakeWarehouse("snowflake", {
+      expect(outcome).toBe("settled");
+      expect(writes.map((x) => x.owes)).toEqual([[SHARED_BACKUP]]);
+      expect(w.tables).toEqual({
          [PHYSICAL]: "previous",
-         [BACKUP]: "older",
-         [STAGING]: "new",
+         [SHARED_BACKUP]: "older",
       });
-      await repair(target("swapping"), w.connection);
-      expect(w.tables).toEqual({ [PHYSICAL]: "previous" });
    });
 
    it("finds no backup where the swap is one transaction, and renames nothing", async () => {
@@ -274,8 +288,62 @@ describe("a swap cut short where the swap is two renames", () => {
    });
 });
 
+describe("a host-instructed run's repair: its tables are its host's", () => {
+   it("changes no table, and records what the run left as owed for the host's re-send", async () => {
+      const w = fakeWarehouse("snowflake", {
+         [BACKUP]: "previous",
+         [STAGING]: "new",
+         [SHARED_BACKUP]: "older",
+      });
+      const { outcome, writes } = await repair(
+         target("swapping"),
+         w.connection,
+         { hostInstructed: true, committed: false },
+      );
+      expect(outcome).toBe("settled");
+      expect(writes.map((x) => [x.phase, x.owes])).toEqual([
+         ["failed", [STAGING, BACKUP, SHARED_BACKUP]],
+      ]);
+      expect(w.tables).toEqual({
+         [BACKUP]: "previous",
+         [STAGING]: "new",
+         [SHARED_BACKUP]: "older",
+      });
+      expect(w.statements.filter((sql) => /^(ALTER|DROP)/.test(sql))).toEqual(
+         [],
+      );
+   });
+
+   it("still cancels the run's own statements, and changes no table", async () => {
+      let running = 1;
+      const w = fakeWarehouse("postgres", { [STAGING]: "partial" }, (sql) => {
+         if (sql.includes("pg_cancel_backend")) {
+            running = 0;
+            return [{ cancelled: true }];
+         }
+         if (sql.includes("FROM pg_stat_activity")) {
+            return running ? [{ pid: 77, backend_start: "t0" }] : [];
+         }
+         return undefined;
+      });
+      const { outcome, writes } = await repair(
+         target("building", {
+            backend: { pid: 77, backendStart: "t0" },
+         }),
+         w.connection,
+         { hostInstructed: true },
+      );
+      expect(outcome).toBe("settled");
+      expect(
+         w.statements.some((sql) => sql.includes("pg_cancel_backend")),
+      ).toBe(true);
+      expect(writes.map((x) => x.owes)).toEqual([[STAGING]]);
+      expect(w.tables).toEqual({ [STAGING]: "partial" });
+   });
+});
+
 describe("a staging name another runner may be building under", () => {
-   it("leaves a staging table another run's build stamped, and stays owed", async () => {
+   it("leaves a staging table another run's build stamped, stays owed, and reports it owed", async () => {
       const w = fakeWarehouse(
          "postgres",
          { [PHYSICAL]: "previous", [STAGING]: "theirs" },
@@ -286,7 +354,10 @@ describe("a staging name another runner may be building under", () => {
       );
       const { outcome, writes } = await repair(target("built"), w.connection);
       expect(outcome).toBe("owed");
-      expect(writes).toEqual([]);
+      // Reported owed on its target, its phase kept.
+      expect(writes.map((w) => [w.phase, w.owes])).toEqual([
+         ["built", [STAGING]],
+      ]);
       expect(w.tables).toEqual({ [PHYSICAL]: "previous", [STAGING]: "theirs" });
    });
 
@@ -304,12 +375,7 @@ describe("a staging name another runner may be building under", () => {
    });
 
    it("parks the run's table under a scratch name of its own, never the staging name, and drops it once the backup is back", async () => {
-      const w = fakeWarehouse(
-         "snowflake",
-         { [PHYSICAL]: "new", [BACKUP]: "previous" },
-         undefined,
-         {},
-      );
+      const w = cutAfterRenameIn();
       await repair(target("swapping"), w.connection, { committed: false });
       const scratch = scratchNameOf(PHYSICAL, "run-1");
       expect(w.statements).toContain(

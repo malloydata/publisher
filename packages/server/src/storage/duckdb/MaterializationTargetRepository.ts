@@ -12,7 +12,7 @@ import { logger } from "../../logger";
 import type { Row } from "./rows";
 
 const COLUMNS =
-   "materialization_id, source_entity_id, environment_id, kind, address, generation, physical_name, staging_name, phase, statement_handles, entry, delta_range, updated_at";
+   "materialization_id, source_entity_id, environment_id, kind, address, generation, physical_name, staging_name, phase, statement_handles, entry, delta_range, owes, updated_at";
 
 /**
  * The `materialization_targets` table (migration 0031): one row per table a
@@ -43,6 +43,19 @@ export class MaterializationTargetRepository {
       await this.db.transaction(async (tx) => {
          for (const write of writes) await writeTarget(tx, write);
       });
+   }
+
+   /** See ResourceRepository.listOwingMaterializationTargets. */
+   async listOwing(query: {
+      environmentId: string;
+      physicalTableName: string;
+   }): Promise<MaterializationTarget[]> {
+      const rows = await this.db.all<Row>(
+         `SELECT ${COLUMNS} FROM materialization_targets
+           WHERE environment_id = ? AND physical_name = ? AND owes IS NOT NULL`,
+         [query.environmentId, query.physicalTableName],
+      );
+      return rows.map(mapRow).filter((t) => (t.owes?.length ?? 0) > 0);
    }
 
    /** See ResourceRepository.findSwappedMaterializationTarget. */
@@ -118,11 +131,13 @@ async function writeTarget(
       json(write.statementHandles),
       json(write.entry),
       json(write.deltaRange),
+      // An empty list is written, as a debt settled.
+      write.owes === undefined ? null : JSON.stringify(write.owes),
    ];
    if (write.kind !== undefined && write.address !== undefined) {
       await db.run(
          `INSERT INTO materialization_targets (${COLUMNS})
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
           ON CONFLICT (materialization_id, source_entity_id, physical_name) DO UPDATE SET
              kind = excluded.kind,
              address = excluded.address,
@@ -132,6 +147,7 @@ async function writeTarget(
              statement_handles = coalesce(materialization_targets.statement_handles, excluded.statement_handles),
              entry = coalesce(excluded.entry, materialization_targets.entry),
              delta_range = coalesce(excluded.delta_range, materialization_targets.delta_range),
+             owes = coalesce(excluded.owes, materialization_targets.owes),
              updated_at = excluded.updated_at`,
          [
             write.materializationId,
@@ -146,6 +162,7 @@ async function writeTarget(
             nullable[2],
             nullable[3],
             nullable[4],
+            nullable[5],
             now,
          ],
       );
@@ -159,6 +176,7 @@ async function writeTarget(
           statement_handles = coalesce(?, statement_handles),
           entry = coalesce(?, entry),
           delta_range = coalesce(?, delta_range),
+          owes = coalesce(?, owes),
           updated_at = ?
         WHERE materialization_id = ? AND source_entity_id = ? AND physical_name = ?
         RETURNING source_entity_id`,
@@ -222,6 +240,7 @@ function mapRow(row: Row): MaterializationTarget {
          "delta_range",
          id,
       ),
+      owes: parsed<string[]>(row.owes, "owes", id),
       updatedAt: new Date(row.updated_at as string),
    };
 }

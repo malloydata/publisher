@@ -68,7 +68,7 @@ export const MIGRATION_CHECKSUMS: Readonly<Record<string, string>> = {
    "0030_syncs":
       "e7d918d88e7ea519b7b554e47fc003c085bf8e9ef08132320511196a07ab673a",
    "0031_materialization_targets":
-      "e79301c45b9d42720c437dade30aa2b731314627d1e6374ee79ad390de498783",
+      "b79012772e19a4b49abf42668863d5ac36bd338067aedb41667b2b02902247f3",
 };
 
 // Checksums of earlier copies of a shipped migration that was rewritten on

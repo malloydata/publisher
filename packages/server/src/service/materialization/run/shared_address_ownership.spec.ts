@@ -539,7 +539,9 @@ describe("the build loop: one ownership decision per shared table", () => {
    // Every database table a build writes is marked, not only an author's
    // name=, so a caller's drop can prove it is this package's once its run's
    // record is gone. The mark is written after the build, naming where the
-   // catalog says the table is (one probe).
+   // catalog says the table is (one probe), and stamping the build that
+   // wrote it. A host-instructed run also reads the table's stamp before
+   // it builds (already_built.ts): a second probe.
    for (const hostInstructed of [false, true]) {
       it(`marks a table no author named as this package's${hostInstructed ? ", on a host-instructed run" : ""}`, async () => {
          const h = harness(["twin"], null, { hostInstructed, twinOnly: true });
@@ -547,7 +549,11 @@ describe("the build loop: one ownership decision per shared table", () => {
          expect(h.built).toEqual(["twin"]);
          expect(result.failures).toEqual({});
          expect(h.probes).toHaveLength(hostInstructed ? 2 : 1);
-         expect(h.statements).toEqual([
+         // Less a host-instructed run's existence probes, for a backup a
+         // swap another runner cut short may have left (already_built.ts).
+         expect(
+            h.statements.filter((sql) => !sql.startsWith("SELECT 1 FROM ")),
+         ).toEqual([
             `COMMENT ON TABLE "named_t" IS '${ownedTableComment(`${ENV}/${PKG}`, "memory.main.named_t", STAMP)}'`,
          ]);
       });

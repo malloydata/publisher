@@ -5,23 +5,19 @@
  * What a run interrupted part way left in its warehouse, repaired from its
  * record of each target (target_checkpoints.ts) the first time its package
  * loads or runs after the run was swept (Reclaimer.reclaimSweptRunTables),
- * before anything of the run is reclaimed:
+ * before anything of the run is reclaimed. One actor changes a table
+ * (docs/local-state.md, "One actor per table"):
  *
- * - **A swap cut short** (`swapping`) where the swap is two renames (every
- *   dialect but Postgres and DuckDB, whose swap is one transaction and
- *   leaves no backup to find): the previous table is put back under
- *   its name from its backup (`<name>_o…`), and a table this run renamed in
- *   is dropped first. Never rolled forward on its own: the run's table would
- *   serve rows no committed manifest describes, and the next build redoes
- *   the swap. Only when a committed manifest names the run's very build (a
- *   host re-sent it, and another runner adopted the table) is that table
- *   kept and the backup dropped instead.
- * - **A statement still running** (`building`): cancelled
- *   (orphan_statements.ts), and its staging table dropped only once the
- *   cancel is confirmed. Otherwise the staging name stays owed, and the next
- *   load or run tries again.
- * - **A staging table** of a target that was `building`, `built` or
- *   `swapping`: dropped.
+ * - **A host-instructed run**: its tables are its host's, and the host's
+ *   re-send settles them (already_built.ts). The repair changes no table:
+ *   it cancels the run's own statements still running (orphan_statements.ts)
+ *   and records on each target what it found left (`owes`: its staging
+ *   table, its backup, a shared pre-run backup).
+ * - **A standalone run** (one replica, so no other runner writes its
+ *   tables): a swap cut short is settled (cut_swap.ts), never rolled
+ *   forward unless a committed manifest names the run's build; a statement
+ *   still running is cancelled, and its staging table dropped only once the
+ *   cancel is confirmed and its stamp names this run.
  *
  * Each target so repaired is recorded `failed`. An extract's target needs no
  * repair: its generation's write is one transaction in its destination.
@@ -37,7 +33,12 @@ import type {
 } from "../../../storage/DatabaseInterface";
 import { TablePath } from "../../quoting";
 import type { RunStore } from "../host";
-import { backupNameOf, scratchNameOf } from "./build_table_names";
+import {
+   backupNameOf,
+   runBackupNameOf,
+   scratchNameOf,
+} from "./build_table_names";
+import { settleCutSwap, type CommittedBuild } from "./cut_swap";
 import { cancelOrphanedStatements } from "./orphan_statements";
 import { stampNames } from "./table_mark_sql";
 import { readBuildStamp } from "./table_ownership";
@@ -84,7 +85,7 @@ export async function repairInterruptedRun(args: {
     * adopted the table this run swapped in. `unknown` when that cannot be
     * read. Absent: unknown.
     */
-   committed?: (target: MaterializationTarget) => Promise<boolean | "unknown">;
+   committed?: CommittedBuild;
    /** Tables a run of the package is writing now: never touched. */
    inFlight?: ReadonlySet<string>;
    sleep?: (ms: number) => Promise<void>;
@@ -104,21 +105,28 @@ export async function repairInterruptedRun(args: {
    if (open.length === 0) return "none";
    let settled = true;
    for (const target of open) {
+      const key = {
+         materializationId: target.materializationId,
+         environmentId: target.environmentId,
+         sourceEntityId: target.sourceEntityId,
+         physicalTableName: target.physicalTableName,
+      };
+      // What this attempt leaves owed in the warehouse, reported on the
+      // target (`owes`) while the repair is owed.
+      const owes: string[] = [];
       try {
          const done =
             target.kind === "extract" ||
-            (await repairStoredTarget(target, run, args));
-         if (!done) {
-            settled = false;
+            (await repairStoredTarget(target, run, args, owes));
+         if (done) {
+            await store.writeMaterializationTarget({
+               ...key,
+               phase: "failed",
+               owes,
+            });
             continue;
          }
-         await store.writeMaterializationTarget({
-            materializationId: target.materializationId,
-            environmentId: target.environmentId,
-            sourceEntityId: target.sourceEntityId,
-            physicalTableName: target.physicalTableName,
-            phase: "failed",
-         });
+         settled = false;
       } catch (err) {
          settled = false;
          logger.warn("Could not repair what an interrupted run left", {
@@ -127,6 +135,11 @@ export async function repairInterruptedRun(args: {
             physicalTableName: target.physicalTableName,
             code: errorCodeOf(err),
          });
+      }
+      if (owes.length > 0) {
+         await store
+            .writeMaterializationTarget({ ...key, phase: target.phase, owes })
+            .catch(() => undefined);
       }
    }
    return settled ? "settled" : "owed";
@@ -137,6 +150,7 @@ async function repairStoredTarget(
    target: MaterializationTarget,
    run: Materialization,
    args: Parameters<typeof repairInterruptedRun>[0],
+   owes: string[],
 ): Promise<boolean> {
    const handles = target.statementHandles;
    if (!handles) return false;
@@ -144,18 +158,7 @@ async function repairStoredTarget(
    if (args.inFlight?.has(target.physicalTableName)) return false;
    const connection = await args.connectionFor(handles.connectionName);
    if (!connection) return false;
-   const dialect = connection.dialectName;
-   const exec = async (sql: string) => {
-      await connection.runSQL(sql);
-   };
-   // A swap cut short. Where the swap is one transaction there is no
-   // backup to find, and the probe finds none.
-   if (
-      target.phase === "swapping" &&
-      !(await restoreBackup(connection, target, args.committed))
-   ) {
-      return false;
-   }
+   // Its own statements only (its run tag, its backend): no table changes.
    if (target.phase === "building") {
       const stopped = await cancelOrphanedStatements(
          connection,
@@ -165,17 +168,51 @@ async function repairStoredTarget(
       );
       if (!stopped) return false;
    }
-   // A scratch name only this run uses: a copy a restore of an earlier
-   // attempt parked there and could not put back is this run's alone.
+   if (run.metadata?.mode === "orchestrated") {
+      owes.push(...(await leftBehind(connection, target)));
+      if (owes.length > 0) {
+         logger.info(
+            "Recorded what an interrupted host-instructed run left; its host's re-send settles it",
+            {
+               runId: run.id,
+               physicalTableName: target.physicalTableName,
+               owes,
+            },
+         );
+      }
+      return true;
+   }
+   const dialect = connection.dialectName;
+   const exec = async (sql: string) => {
+      await connection.runSQL(sql);
+   };
+   // A swap cut short. Where the swap is one transaction there is no
+   // backup to find, and the probes find none (a repair is rare: they are
+   // not gated as a re-send's are).
+   if (target.phase === "swapping" && target.generation !== null) {
+      const settled = await settleCutSwap({
+         connection,
+         physicalTableName: target.physicalTableName,
+         sourceEntityId: target.sourceEntityId,
+         address: target.address,
+         generation: target.generation,
+         cutRun: run.id,
+         settlingRun: run.id,
+         ...(args.committed ? { committed: args.committed } : {}),
+      });
+      owes.push(...settled.owes);
+      if (settled.refuse !== undefined) return false;
+   }
+   // A scratch name only this run uses: a copy a settle of an earlier
+   // attempt parked there and could not drop is this run's alone.
    await exec(
       `DROP TABLE IF EXISTS ${TablePath.renderManifest(scratchNameOf(target.physicalTableName, run.id), dialect)}`,
    );
-   // Another runner builds the same generation under the same staging name:
-   // a staging table is dropped only when its stamp names this run.
    const staging = await stagingOwner(connection, target);
    if (staging === "other") {
+      owes.push(target.stagingTableName!);
       logger.info(
-         "Left a staging table an interrupted run may share with another runner's build; its repair stays owed",
+         "Left a staging table no stamp proves is the interrupted run's; its repair stays owed",
          {
             runId: run.id,
             stagingTableName: target.stagingTableName,
@@ -189,6 +226,34 @@ async function repairStoredTarget(
       );
    }
    return true;
+}
+
+/**
+ * The tables an interrupted run left at `target`'s names: its staging
+ * table, its own backup, and one under the backup name every swap shared
+ * before backups were named for their run. Read, never changed.
+ */
+async function leftBehind(
+   connection: MalloyConnection,
+   target: MaterializationTarget,
+): Promise<string[]> {
+   const names = [
+      ...(target.stagingTableName !== null ? [target.stagingTableName] : []),
+      runBackupNameOf(target.physicalTableName, target.materializationId),
+      backupNameOf(target.physicalTableName, target.sourceEntityId),
+   ];
+   const left: string[] = [];
+   for (const name of names) {
+      try {
+         await connection.runSQL(
+            `SELECT 1 FROM ${TablePath.renderManifest(name, connection.dialectName)} WHERE 1 = 0`,
+         );
+         left.push(name);
+      } catch (err) {
+         if (!isTableNotFound(err)) throw err;
+      }
+   }
+   return left;
 }
 
 /**
@@ -219,116 +284,4 @@ async function stagingOwner(
       stamp.run === target.materializationId
       ? "own"
       : "other";
-}
-
-/**
- * A two-rename swap cut short. Nothing when there is no backup: the swap
- * had not moved anything aside, or this was the name's first build. Else:
- *
- * - the served table was never moved (this run's own staging table is
- *   still there): the backup is an older copy, and is dropped;
- * - the run's table was renamed in, and a committed manifest names that
- *   very build (its stamp names the run's address and generation; a host
- *   committed it after a re-send adopted it): it stays, and the backup is
- *   dropped, so the repair converges on what is committed;
- * - otherwise the previous table, moved aside to its backup name, goes back
- *   under its own. A run's table that holds the name is first parked under
- *   a scratch name only this run uses ({@link scratchNameOf}, never a
- *   staging name another runner builds under, and dropped with it), and
- *   put back if the restore fails, so the name is never left empty.
- *
- * False when it cannot tell which (a committed manifest unread): nothing is
- * touched, and the repair stays owed.
- */
-async function restoreBackup(
-   connection: MalloyConnection,
-   target: MaterializationTarget,
-   committed: Parameters<typeof repairInterruptedRun>[0]["committed"],
-): Promise<boolean> {
-   const dialect = connection.dialectName;
-   const physical = target.physicalTableName;
-   const backup = backupNameOf(physical, target.sourceEntityId);
-   const quoted = (name: string) => TablePath.renderManifest(name, dialect);
-   // eslint-disable-next-line no-restricted-syntax
-   const exec = (sql: string) => connection.runSQL(sql);
-   const exists = async (name: string) => {
-      try {
-         await exec(`SELECT 1 FROM ${quoted(name)} WHERE 1 = 0`);
-         return true;
-      } catch (err) {
-         if (isTableNotFound(err)) return false;
-         throw err;
-      }
-   };
-   if (!(await exists(backup))) return true;
-   const served = await exists(physical);
-   const staging = (await stagingOwner(connection, target)) === "own";
-   if (served && staging) {
-      // The served table was never moved: the backup is an older copy.
-      await exec(`DROP TABLE IF EXISTS ${quoted(backup)}`);
-      return true;
-   }
-   if (served && (await servesOwnBuild(connection, target))) {
-      const decided = committed ? await committed(target) : "unknown";
-      if (decided === "unknown") return false;
-      if (decided) {
-         await exec(`DROP TABLE IF EXISTS ${quoted(backup)}`);
-         logger.info(
-            "Kept the table an interrupted swap put in place: a committed manifest names its build",
-            { runId: target.materializationId, physicalTableName: physical },
-         );
-         return true;
-      }
-   }
-   const renameTo = (name: string) =>
-      TablePath.renderRenameTarget(name, dialect);
-   // The run's table, renamed in, is moved back under its staging name
-   // first (dropped with it below), never dropped before the previous one
-   // is back: a restore that fails puts it back, and the name is never left
-   // empty.
-   const parked = served
-      ? scratchNameOf(physical, target.materializationId)
-      : null;
-   if (parked !== null) {
-      await exec(
-         `ALTER TABLE ${quoted(physical)} RENAME TO ${renameTo(parked)}`,
-      );
-   }
-   try {
-      await exec(
-         `ALTER TABLE ${quoted(backup)} RENAME TO ${renameTo(physical)}`,
-      );
-   } catch (err) {
-      if (parked !== null) {
-         await exec(
-            `ALTER TABLE ${quoted(parked)} RENAME TO ${renameTo(physical)}`,
-         );
-      }
-      throw err;
-   }
-   logger.info(
-      "Put back the table an interrupted swap had moved aside; it serves as before the run",
-      {
-         runId: target.materializationId,
-         physicalTableName: physical,
-         dropped: served,
-      },
-   );
-   return true;
-}
-
-/** Whether the table at `target`'s name carries the stamp of `target`'s own build. */
-async function servesOwnBuild(
-   connection: MalloyConnection,
-   target: MaterializationTarget,
-): Promise<boolean> {
-   if (target.generation === null) return false;
-   const stamp = await readBuildStamp(
-      databaseTableSite(connection),
-      target.physicalTableName,
-   );
-   return (
-      typeof stamp === "object" &&
-      stampNames(stamp, target.address, target.generation)
-   );
 }

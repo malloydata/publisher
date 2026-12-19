@@ -52,6 +52,7 @@ import {
 } from "./incremental_build";
 import {
    backupNameOf,
+   swapBackupNameOf,
    stagingNameOf,
    stagingNamesOf,
 } from "./build_table_names";
@@ -289,7 +290,12 @@ export class DatabaseTier {
          dialect,
          physicalTableName,
          stagingTableName,
-         backupTableName: backupNameOf(physicalTableName, sourceEntityId),
+         // This run's own: no other runner's swap or repair touches it.
+         backupTableName: swapBackupNameOf(
+            physicalTableName,
+            sourceEntityId,
+            request.stampAs?.run,
+         ),
          connectionName: persistSource.connectionName,
       });
 
@@ -683,8 +689,25 @@ async function checkpointOrDrop(
    }
 }
 
+/**
+ * Set (`true`) on a connection whose swap renames aside whatever its dialect
+ * says: a test warehouse standing in for one whose DDL is not transactional.
+ */
+export const SWAP_RENAMES_ASIDE = Symbol.for("publisher.swapRenamesAside");
+
+/**
+ * Whether a swap onto `connection`'s tables renames the served table aside
+ * (and can leave a backup), rather than running as one transaction.
+ */
+export function swapRenamesAside(connection: object, dialect: string): boolean {
+   return (
+      (connection as Record<symbol, unknown>)[SWAP_RENAMES_ASIDE] === true ||
+      !capabilitiesOf(dialect).transactionalSwap
+   );
+}
+
 export async function swapIntoPlace(args: SwapArgs): Promise<void> {
-   if (capabilitiesOf(args.dialect).transactionalSwap) {
+   if (!swapRenamesAside(args.connection, args.dialect)) {
       await swapInTransaction(args);
       return;
    }

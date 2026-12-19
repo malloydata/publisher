@@ -61,6 +61,9 @@ export function toApiTarget(
            }
          : {}),
       ...(target.deltaRange !== null ? { deltaRange: target.deltaRange } : {}),
+      ...(target.owes !== null && target.owes.length > 0
+         ? { owes: target.owes }
+         : {}),
       updatedAt: target.updatedAt.toISOString(),
    };
 }
