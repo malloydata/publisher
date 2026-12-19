@@ -67,9 +67,11 @@ import { QUERY_METADATA_INVALID_CODE } from "../materialization/domain/query_met
 import { parseMalloynb } from "../deprecated/malloynb";
 import { CANONICAL_AUTHORIZE_ROUTES } from "../authorize_routes";
 import {
+   extractMaxBelowPackageWindowMessage,
    FRESHNESS_WINDOW_PROBLEM,
    freshnessWindowSeconds,
 } from "../materialization/domain/freshness";
+import type { ExtractPackageWindowMax } from "../materialization/domain/extract_generation";
 import { identifier, stringLiteral } from "../malloy_text";
 import type { QueryMetadata } from "../query_metadata";
 import { readQueryMetadataGroup } from "../materialization/domain/query_metadata_group";
@@ -221,6 +223,13 @@ export interface ExtractDeclaration {
    freshnessWindow?: string;
    /** `freshness.max=`, from the tag only. */
    freshnessMax?: string;
+   /**
+    * A `freshness.max=` with no `freshness.window=` of its own: it is held
+    * to the package default window, which a policy PATCH may change after
+    * this scan (freshness_checks.ts, `extractMaxBelowPackageWindow`).
+    * `subject` names the declaration as its finding does.
+    */
+   packageWindowMax?: ExtractPackageWindowMax;
    /**
     * Why it is refused as caller-dependent (`extract-caller-dependent`'s
     * message): its query, or something upstream of it, reads a given or
@@ -2738,6 +2747,14 @@ function declarationsOf(
           * named `#(extract) on <q>`; a rewritten one's at the line of its
           * note that writes that key, named as its author wrote it.
           */
+         /** The line a finding about `message`'s key is at, rewritten. */
+         const keyLine = (message: string) =>
+            keyLineOf(rewrite!, /^[A-Za-z_]*/.exec(message)![0]);
+         /** How a finding about `message` names the declaration. */
+         const subjectOf = (q: string, message: string) =>
+            rewrite
+               ? `${rewrite.authored} on ${q} (${rewrite.modelPath}:${keyLine(message) + 1})`
+               : `#(extract) on ${q}`;
          const declarationFinding = (
             code: string,
             q: string,
@@ -2746,15 +2763,14 @@ function declarationsOf(
             into?: ExtractFinding["into"],
          ) => {
             if (!rewrite) {
-               finding(code, `#(extract) on ${q}: ${message}`, into);
+               finding(code, `${subjectOf(q, message)}: ${message}`, into);
                return;
             }
-            const at = keyLineOf(rewrite, /^[A-Za-z_]*/.exec(message)![0]);
             findings.push({
                code,
                modelPath: file.file.modelPath,
-               line: at,
-               message: `${rewrite.authored} on ${q} (${rewrite.modelPath}:${at + 1}): ${message}`,
+               line: keyLine(message),
+               message: `${subjectOf(q, message)}: ${message}`,
                ...(into ? { into } : {}),
             });
          };
@@ -2832,7 +2848,10 @@ function declarationsOf(
             declarationFinding(
                "freshness-max-below-window",
                q,
-               `freshness.max="${declared.freshnessMax}" is shorter than the package default window (freshness.window="${window}") in publisher.json it takes: the extract would fail before it is ever stale. Raise its freshness.max to at least ${window}`,
+               extractMaxBelowPackageWindowMessage(
+                  declared.freshnessMax!,
+                  window!,
+               ),
                { connection: declared.connection, table: declared.target },
             );
             continue;
@@ -2924,6 +2943,15 @@ function declarationsOf(
             ...(target.viewName ? { viewName: target.viewName } : {}),
             ...declared,
             ...(window !== undefined ? { freshnessWindow: window } : {}),
+            ...(declared.freshnessMax !== undefined &&
+            declared.freshnessWindow === undefined
+               ? {
+                    packageWindowMax: {
+                       subject: subjectOf(q, "freshness.max="),
+                       max: declared.freshnessMax,
+                    },
+                 }
+               : {}),
             exactCompare,
             ...(generatedFrom
                ? {

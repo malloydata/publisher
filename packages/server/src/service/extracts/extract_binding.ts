@@ -5468,6 +5468,9 @@ export class ExtractBinder {
                  }
                : {}),
             ...(max !== undefined ? { freshnessMaxSeconds: max } : {}),
+            ...(d.packageWindowMax
+               ? { packageWindowMax: { ...d.packageWindowMax } }
+               : {}),
             exactCompare: [...d.exactCompare],
             ...(d.generatedFrom
                ? { generatedFrom: { ...d.generatedFrom } }
