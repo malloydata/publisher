@@ -81,6 +81,8 @@ class Server {
    private exited = false;
    log = "";
    baseUrl = "";
+   /** The code the last {@link interrupt} ended the process with. */
+   exitCode: number | null = null;
    /** The packages `/status` reported a load error for, once serving. */
    loadErrors: string[] = [];
 
@@ -191,8 +193,9 @@ class Server {
       if (!proc || this.exited) return Promise.resolve();
       return new Promise<void>((resolve) => {
          const backstop = setTimeout(() => proc.kill("SIGKILL"), 15_000);
-         proc.on("exit", () => {
+         proc.on("exit", (code) => {
             clearTimeout(backstop);
+            this.exitCode = code;
             resolve();
          });
          if (process.platform === "win32") {
@@ -450,7 +453,7 @@ interface Observed {
    values: { a: unknown; b: unknown };
    valuesAfterRetry: { a: unknown; b: unknown };
    /** How the SIGTERM of `run-sigterm` (or the Ctrl+C of `run-interrupt`) went: how long the exit took, and the log. */
-   stop: { ms: number; log: string };
+   stop: { ms: number; log: string; exitCode?: number | null };
 }
 
 /** A run's record, as the run routes answer it. */
@@ -854,7 +857,10 @@ async function betweenValues(): Promise<{ a: unknown; b: unknown }> {
 }
 
 /** How each boundary stopped with SIGTERM or Ctrl+C ended: how long, and its log. */
-const stops: Record<string, { ms: number; log: string }> = {};
+const stops: Record<
+   string,
+   { ms: number; log: string; exitCode?: number | null }
+> = {};
 
 const ONLY = process.env.CRASH_ONLY?.split(",");
 if (ONLY) {
@@ -1002,7 +1008,11 @@ beforeAll(async () => {
          await (boundary.end === "SIGTERM"
             ? server.stop()
             : server.interrupt());
-         stops[boundary.id] = { ms: Date.now() - began, log: server.log };
+         stops[boundary.id] = {
+            ms: Date.now() - began,
+            log: server.log,
+            exitCode: server.exitCode,
+         };
       } else {
          await server.kill();
       }
@@ -1292,7 +1302,10 @@ describe("crash matrix: a run interrupted part way", () => {
    );
 
    /** What Ctrl+C's shutdown left: the same as SIGTERM's. */
-   function expectInterruptedByShutdown(signal: string): void {
+   function expectInterruptedByShutdown(
+      signal: string,
+      exitCode: number,
+   ): void {
       const s = seen["run-interrupt"];
       expect(s.run).toMatchObject({
          status: "FAILED",
@@ -1309,17 +1322,21 @@ describe("crash matrix: a run interrupted part way", () => {
       expect(s.stop.log).not.toContain("exiting at once");
       expect(s.stop.log).toContain("Publisher's own database closed");
       expect(s.stop.ms).toBeLessThan(12_000);
+      // The interrupt's own code, after the shutdown, so a shell still reads it as interrupted.
+      expect(s.stop.exitCode).toBe(exitCode);
    }
 
    it.skipIf(process.platform === "win32")(
       "run-interrupt (SIGINT, twice as npm forwards it): the shutdown interrupts the run and records it FAILED as interrupted and retryable",
-      () => expectInterruptedByShutdown("SIGINT"),
+      () => expectInterruptedByShutdown("SIGINT", 130),
    );
 
-   // SIGBREAK is Ctrl+Break, which only Windows has.
+   // SIGBREAK is Ctrl+Break, which only Windows has. An emulation: the
+   // preload emits the event in the process, so this proves the handler and
+   // the shutdown, not that the runtime turns a console Ctrl+Break into it.
    it.skipIf(process.platform !== "win32")(
       "run-interrupt (SIGBREAK): the shutdown interrupts the run and records it FAILED as interrupted and retryable",
-      () => expectInterruptedByShutdown("SIGBREAK"),
+      () => expectInterruptedByShutdown("SIGBREAK", 149),
    );
 });
 

@@ -581,7 +581,7 @@ describe("Ctrl+C and Ctrl+Break: the shutdown SIGTERM runs", () => {
       expect(listeners.has("SIGBREAK")).toBe(process.platform === "win32");
    });
 
-   it("SIGINT drains and closes the store, as SIGTERM does, and exits 0", async () => {
+   it("SIGINT drains and closes the store, as SIGTERM does, and exits 130", async () => {
       const health = await freshHealth();
       const listeners = captureListeners();
       const began: string[] = [];
@@ -595,21 +595,22 @@ describe("Ctrl+C and Ctrl+Break: the shutdown SIGTERM runs", () => {
       await health.drainAndShutdown(idle(), idle());
       expect(began).toEqual(["draining"]);
       expect(calls).toContain("info:========== SIGINT RECEIVED ==========");
-      expect(calls.indexOf("store")).toBeLessThan(calls.indexOf("exit:0"));
-      expect(calls.at(-1)).toBe("exit:0");
+      expect(calls.indexOf("store")).toBeLessThan(calls.indexOf("exit:130"));
+      expect(calls.at(-1)).toBe("exit:130");
    });
 
    describe("interruptHandler", () => {
       function harness() {
          let clock = 0;
-         const shutdowns: number[] = [];
+         const shutdowns: [number, number][] = [];
          const exits: number[] = [];
          return {
             shutdowns,
             exits,
             advance: (ms: number) => (clock += ms),
             deps: {
-               shutdown: async () => void shutdowns.push(clock),
+               shutdown: async (code: number) =>
+                  void shutdowns.push([clock, code]),
                exit: (code: number) => void exits.push(code),
                now: () => clock,
             },
@@ -627,7 +628,7 @@ describe("Ctrl+C and Ctrl+Break: the shutdown SIGTERM runs", () => {
          onInterrupt("SIGINT");
          h.advance(health.REPEAT_INTERRUPT_WINDOW_MS - 2);
          onInterrupt("SIGINT");
-         expect(h.shutdowns).toEqual([0]);
+         expect(h.shutdowns).toEqual([[0, 130]]);
          expect(h.exits).toEqual([]);
       });
 
@@ -638,7 +639,7 @@ describe("Ctrl+C and Ctrl+Break: the shutdown SIGTERM runs", () => {
          onInterrupt("SIGINT");
          h.advance(health.REPEAT_INTERRUPT_WINDOW_MS);
          onInterrupt("SIGINT");
-         expect(h.shutdowns).toEqual([0]);
+         expect(h.shutdowns).toEqual([[0, 130]]);
          expect(h.exits).toEqual([130]);
       });
 
@@ -649,7 +650,7 @@ describe("Ctrl+C and Ctrl+Break: the shutdown SIGTERM runs", () => {
          onInterrupt("SIGINT");
          h.advance(5_000);
          onInterrupt("SIGBREAK");
-         expect(h.shutdowns).toEqual([0]);
+         expect(h.shutdowns).toEqual([[0, 130]]);
          expect(h.exits).toEqual([149]);
       });
    });

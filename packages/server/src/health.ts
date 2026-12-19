@@ -127,7 +127,7 @@ export function registerSignalHandlers(
    /** Publisher's own database, closed after everything that writes to it. */
    store?: StoreCloser,
 ): void {
-   const shutdown = () =>
+   const shutdown = (exitCode = 0) =>
       drainAndShutdown(
          server,
          mcpServer,
@@ -135,6 +135,7 @@ export function registerSignalHandlers(
          shutdownGracefulCloseTimeoutSeconds,
          otherServers,
          store,
+         exitCode,
       );
    // K8s sends SIGKILL after terminationGracePeriodSeconds if this has not exited.
    process.once("SIGTERM", async () => {
@@ -166,18 +167,20 @@ export type InterruptSignal = keyof typeof INTERRUPT_SIGNAL_NUMBERS;
  * each forward it to their child as well, so one Ctrl+C reaches the server
  * two or three times within a millisecond or two.
  */
-export const REPEAT_INTERRUPT_WINDOW_MS = 1000;
+export const REPEAT_INTERRUPT_WINDOW_MS = 500;
 
 /**
  * What an interrupt (Ctrl+C, Ctrl+Break) does. The first begins the graceful
- * shutdown SIGTERM runs (joining one already under way). One that arrives
+ * shutdown SIGTERM runs (joining one already under way), which then exits
+ * with 128 + the signal's number, the code an interrupt has always ended the
+ * process with, so a shell or wrapper still reads it as interrupted. One that arrives
  * within {@link REPEAT_INTERRUPT_WINDOW_MS} of the first is the same keypress
- * and is ignored. A later one exits at once with 128 + the signal's number
- * (130 for SIGINT), as an unhandled interrupt would: no further drain, no
+ * and is ignored. A later one exits at once with the same code: no further drain, no
  * store close, and the next boot records the runs it left as interrupted.
  */
 export function interruptHandler(deps: {
-   shutdown: () => Promise<void>;
+   /** The graceful shutdown, exiting with the code it is given. */
+   shutdown: (exitCode: number) => Promise<void>;
    exit: (code: number) => void;
    /** A monotonic clock, in milliseconds. */
    now: () => number;
@@ -191,7 +194,7 @@ export function interruptHandler(deps: {
          logger.info(
             "Shutting down gracefully; interrupt again to exit at once.",
          );
-         void deps.shutdown();
+         void deps.shutdown(128 + INTERRUPT_SIGNAL_NUMBERS[signal]);
          return;
       }
       if (at - firstAt < REPEAT_INTERRUPT_WINDOW_MS) return;
