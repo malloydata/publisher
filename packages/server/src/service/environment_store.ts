@@ -4820,25 +4820,37 @@ export class EnvironmentStore
          if (!isLocalPath(pkg.location) || environment.isLive(pkg.name)) {
             continue;
          }
-         try {
-            if (await versions.hasVersionRecords(pkg.name)) continue;
-         } catch (error) {
-            // Its records could not be read: say so on the package, and let
-            // the environment's other packages load.
-            environment.setPackageMountError(
-               pkg.name,
-               `Could not read the package's versions to publish it: ${errMessage(error)}`,
-               error,
-            );
-            continue;
-         }
-         const placed = await fs.promises
-            .lstat(
-               safeJoinUnderRoot(environment.getEnvironmentPath(), pkg.name),
+         // A placed package (versions, a copy, an older release's link)
+         // has its folder: only one without is read from the database.
+         const placed = await Promise.resolve()
+            .then(() =>
+               fs.promises.lstat(
+                  safeJoinUnderRoot(environment.getEnvironmentPath(), pkg.name),
+               ),
             )
             .then(() => true)
             .catch(() => false);
-         if (!placed) unplaced.push(pkg);
+         if (placed) continue;
+         try {
+            if (await versions.hasVersionRecords(pkg.name)) continue;
+         } catch (error) {
+            // Its records could not be read: the environment's other
+            // packages still load. A transient error is left to the
+            // package's own load to report; any other is its load error.
+            const message = redactSecrets(
+               `Could not read the package's versions to publish it: ${errMessage(error)}`,
+               "operator",
+            );
+            logger.warn(message, {
+               environmentName: environment.getEnvironmentName(),
+               packageName: pkg.name,
+            });
+            if (!isTransientDatabaseError(error)) {
+               environment.setPackageMountError(pkg.name, message, error);
+            }
+            continue;
+         }
+         unplaced.push(pkg);
       }
       if (unplaced.length === 0) return;
       logger.info(

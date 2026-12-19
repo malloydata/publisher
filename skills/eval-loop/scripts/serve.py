@@ -195,8 +195,8 @@ def init_decision(root: pathlib.Path, reinit: bool,
 
 def mounted_in_place(root: pathlib.Path | None, watch_env: str) -> bool:
     """Whether the server root already mounts the environment's packages in
-    place: each is a link to its folder, which is how a release before 0.28.0
-    leaves a package it first loaded under --watch-env. A root with a copied package,
+    place: each is a link to its folder, which is how a release before
+    0.28.0 leaves a package it first loaded under --watch-env. A root with a copied package,
     or with none yet, is not."""
     if root is None:
         return False

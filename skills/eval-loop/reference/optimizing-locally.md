@@ -36,8 +36,9 @@ zsh does not split it into words. Type flags out, or use an array:
       --package <repo>/<target> --out <work>/optimization --name optimization
 
     # 2. eval.toml in <set> (below), then two Publishers, both watching
-    E serve model --set <set> --watch-env <model env> --reinit
-    E serve truth --set <set> --watch-env <truth env> --reinit
+    #    (add --reinit to each on a release before 0.28.0)
+    E serve model --set <set> --watch-env <model env>
+    E serve truth --set <set> --watch-env <truth env>
 
 Steps 1 and 2 are all a run needs before `R begin`. `--watch-env` is not
 optional for an improve run: `R begin` refuses a model server that does not
