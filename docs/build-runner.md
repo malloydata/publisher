@@ -246,7 +246,7 @@ holds a warehouse credential, not a lake-only identity, until dbt writes into th
   public addresses plus the private destinations the host names; an egress host allowlist is the
   path to narrowing it to its origins and destinations.
 - **Image.** The runner runs the plain Publisher image with `role: build`; a dlt child runs the
-  `-dlt` variant, which adds Python and `uv`.
+  `-dlt` variant, which adds Python, `dlt` and `pyarrow` (no `uv`, no `pip`).
 - **The dlt child runs only in a runner** behind a host, in its own container, mount and PID
   namespace, behind a network boundary that allows public addresses only, and under the rules of
   [ingest Appendix F](ingest-design.md#appendix-f-the-dlt-childs-own-part). A host runs no dlt child until

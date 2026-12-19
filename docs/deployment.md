@@ -536,8 +536,8 @@ but don't use them for new deployments.
 
 ### The dlt child image
 
-A release also publishes `ms2data/malloy-publisher:<version>-dlt`, built beside the plain image from the Dockerfile's
-`dlt` target and signed like it; CI builds and scans it from source on each change, but the weekly scan of published images
+The Dockerfile's `dlt` target builds the `-dlt` image. CI builds, scans and smoke-tests it from source on each change, but no
+release publishes it yet: there is no `ms2data/malloy-publisher:<version>-dlt` tag, and the weekly scan of published images
 covers only `:latest`. It is not Publisher: the plain image stays the parent, and the `-dlt`
 image is the child an [ingest](ingest-design.md) runs in. It holds Python, the pinned `dlt` and `pyarrow` and the
 dependencies of the [`dlt-sync` skill](../skills/dlt-sync/SKILL.md)'s `dlt_sync.py` (a hashed lock in a read-only virtual

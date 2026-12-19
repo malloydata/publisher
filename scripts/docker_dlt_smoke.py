@@ -88,8 +88,8 @@ def docker(*args, image=IMAGE, stdin=None, check=False):
     return subprocess.run(["docker", *args], input=stdin, capture_output=True, text=True, timeout=300, check=check)
 
 
-def run(*args, flags=(), image=IMAGE, stdin=None):
-    return docker("run", "--rm", *([] if image == VENV_IMAGE else ["--read-only", "--tmpfs", "/tmp"]), *(["-i"] if stdin is not None else []), *flags, image, *args, stdin=stdin)
+def run(*args, flags=(), image=IMAGE, stdin=None, read_only=True):
+    return docker("run", "--rm", *(["--read-only", "--tmpfs", "/tmp"] if read_only and image != VENV_IMAGE else []), *(["-i"] if stdin is not None else []), *flags, image, *args, stdin=stdin)
 
 
 class ImageTest(unittest.TestCase):
@@ -129,8 +129,9 @@ class ImageTest(unittest.TestCase):
         self.assertEqual(run("sh", "-c", "test ! -e /run/dlt && echo absent").stdout.strip(), "absent")
 
     def test_the_runtime_tree_is_read_only_and_has_no_installer_and_no_env(self):
-        result = run("sh", "-c", "touch /opt/dlt/venv/x 2>&1; touch /opt/dlt/skill/x 2>&1")
-        self.assertEqual(result.stdout.count("Permission denied") + result.stdout.count("Read-only"), 2, result.stdout)
+        # A writable root filesystem, so only the tree's own owner and modes can refuse the write.
+        result = run("sh", "-c", "touch /opt/dlt/venv/x 2>&1; touch /opt/dlt/skill/x 2>&1", read_only=False)
+        self.assertEqual(result.stdout.count("Permission denied"), 2, result.stdout)
         # One command at a time: `command -v a b` examines only its first operand in dash.
         for command in ("uv", "pip", "pip3", "pip3.13"):
             found = run("sh", "-c", f"command -v {command}")

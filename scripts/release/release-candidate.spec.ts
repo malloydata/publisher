@@ -6,20 +6,13 @@
 
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { execFileSync } from "node:child_process";
-import {
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { RELEASE_BOT } from "./draft.mjs";
 import { formatRecord, verifyRecord } from "./record.mjs";
 import {
   destinations,
-  hasDltImage,
   newestPassing,
   reconcile,
   releasesOfTags,
@@ -254,61 +247,5 @@ describe("resuming a release whose version was overridden", () => {
     expect(
       versionSummary({ action: "release", primary: "v0.19.1", override: null }),
     ).not.toContain("overridden");
-  });
-});
-
-describe("hasDltImage", () => {
-  let repo: string;
-  const run = (...args: string[]) =>
-    execFileSync("git", args, {
-      cwd: repo,
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "pipe"],
-      env: {
-        ...process.env,
-        GIT_AUTHOR_NAME: "t",
-        GIT_AUTHOR_EMAIL: "t@t",
-        GIT_COMMITTER_NAME: "t",
-        GIT_COMMITTER_EMAIL: "t@t",
-      },
-    }).trim();
-
-  beforeAll(() => {
-    repo = mkdtempSync(path.join(tmpdir(), "dlt-image-"));
-    run("init", "-q");
-  });
-  afterAll(() => rmSync(repo, { recursive: true, force: true }));
-
-  it("is false for a commit without the supervisor and true for one with it", () => {
-    writeFileSync(path.join(repo, "Dockerfile"), "FROM scratch\n");
-    run("add", "-A");
-    run("commit", "-q", "-m", "before");
-    const before = run("rev-parse", "HEAD");
-    mkdirSync(path.join(repo, "docker/dlt"), { recursive: true });
-    writeFileSync(
-      path.join(repo, "docker/dlt/publisher-dlt-supervisor"),
-      "#!/bin/sh\n",
-    );
-    run("add", "-A");
-    run("commit", "-q", "-m", "after");
-    const after = run("rev-parse", "HEAD");
-    expect(hasDltImage(before, run)).toBe(false);
-    expect(hasDltImage(after, run)).toBe(true);
-  });
-
-  it("throws for a sha that is not a commit here, so it cannot read as no image", () => {
-    expect(() => hasDltImage("0".repeat(40), run)).toThrow(/not a commit/);
-  });
-});
-
-describe("the -dlt image's gate", () => {
-  it("is on for this tree: the supervisor is committed at HEAD and the Dockerfile has the dlt target", () => {
-    // A rename of either would turn the -dlt release off without a failing check.
-    expect(hasDltImage("HEAD")).toBe(true);
-    const dockerfile = readFileSync(
-      new URL("../../Dockerfile", import.meta.url),
-      "utf8",
-    );
-    expect(dockerfile).toMatch(/^FROM .* AS dlt$/m);
   });
 });

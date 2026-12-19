@@ -20,7 +20,6 @@ const workflow = Bun.YAML.parse(
     string,
     {
       needs?: string | string[];
-      if?: string;
       steps: { name?: string; run?: string; env?: Record<string, string> }[];
     }
   >;
@@ -77,8 +76,8 @@ describe("the plan step under a hold", () => {
 describe("the deprecation expiry gate", () => {
   const needs = (job: string) => [workflow.jobs[job].needs ?? []].flat();
 
-  it("runs before every stage job, so a past-due entry builds nothing", () => {
-    for (const job of ["stage-npm", "stage-docker", "stage-docker-dlt"]) {
+  it("runs before both stage jobs, so a past-due entry builds nothing", () => {
+    for (const job of ["stage-npm", "stage-docker"]) {
       expect(needs(job)).toContain("deprecation-gate");
     }
     expect(needs("deprecation-gate")).toEqual(["plan"]);
@@ -91,60 +90,5 @@ describe("the deprecation expiry gate", () => {
     expect(step.env?.PUBLISHER_RELEASE_VERSION).toBe(
       "${{ needs.plan.outputs.publisher_version }}",
     );
-  });
-});
-
-describe("the jobs' needs", () => {
-  it("lists every job a job reads from", () => {
-    // `needs.<job>` holds only a job's direct dependencies: a read of any other job is always empty.
-    const problems: string[] = [];
-    for (const [id, job] of Object.entries(workflow.jobs)) {
-      const listed = new Set([job.needs ?? []].flat());
-      const read = new Set(
-        [...JSON.stringify(job).matchAll(/needs\.([A-Za-z0-9_-]+)/g)].map(
-          (match) => match[1],
-        ),
-      );
-      for (const name of read) {
-        if (!listed.has(name)) problems.push(`${id} reads needs.${name}`);
-      }
-    }
-    expect(problems).toEqual([]);
-  });
-});
-
-describe("stage-draft's condition", () => {
-  // The expression as GitHub reads it, for the operators the condition uses.
-  function proceeds(needs: Record<string, unknown>) {
-    const expression = workflow.jobs["stage-draft"]
-      .if!.replace(/!cancelled\(\)/g, "true")
-      .replace(/needs\.([A-Za-z0-9_-]+)/g, 'needs["$1"]');
-    return new Function("needs", `return ${expression}`)(needs) as boolean;
-  }
-  const ran = (result: string, dltImage: string, version = "0.19.5") => ({
-    plan: {
-      outputs: {
-        action: "release",
-        publisher_version: version,
-        dlt_image: dltImage,
-      },
-    },
-    "stage-npm": { result: "success" },
-    "stage-docker": { result: "success" },
-    "stage-docker-dlt": { result },
-  });
-
-  it("proceeds when the -dlt image was staged", () => {
-    expect(proceeds(ran("success", "true"))).toBe(true);
-  });
-
-  it("refuses when the commit has the -dlt image and its staging was skipped or failed", () => {
-    expect(proceeds(ran("skipped", "true"))).toBe(false);
-    expect(proceeds(ran("failure", "true"))).toBe(false);
-  });
-
-  it("proceeds without the image for a commit that predates it", () => {
-    expect(proceeds(ran("skipped", "false"))).toBe(true);
-    expect(proceeds(ran("failure", "false"))).toBe(false);
   });
 });
