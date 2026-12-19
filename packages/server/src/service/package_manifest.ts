@@ -412,31 +412,28 @@ const PACKAGE_FRESHNESS_KEYS: ReadonlySet<string> = new Set([
 
 /**
  * The keys under `materialization` in publisher.json that nothing reads, one
- * coded warning each (docs/freshness.md, §3.6, checks 7 and 8): any key
+ * coded finding each (docs/freshness.md, §3.6, checks 7 and 8): any key
  * other than `scope`, `schedule`, `freshness` and the deprecated
  * `queryMetadata` (`materialization-key-unknown`), and any key in
  * `freshness` other than `window` and `fallback` (`freshness-key-unknown`).
  * `freshness.max` gets its own message, pointing to the table's own
- * annotation, where a bound is declared. Each warns for one release, then
- * fails the load.
- * deprecation:freshness-check-warnings
+ * annotation, where a bound is declared. Each fails the publish and the load
+ * ({@link refuseUnknownMaterializationKeys}).
  */
 export function materializationKeyFindings(
    raw: unknown,
-): { code: string; message: string; severity: "warn" }[] {
+): { code: string; message: string }[] {
    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return [];
-   const out: { code: string; message: string; severity: "warn" }[] = [];
+   const out: { code: string; message: string }[] = [];
    const block = raw as Record<string, unknown>;
    for (const key of Object.keys(block)) {
       if (MATERIALIZATION_KEYS.has(key)) continue;
       out.push({
          code: MATERIALIZATION_KEY_UNKNOWN_CODE,
-         severity: "warn",
          message:
             `"materialization.${key}" in ${PACKAGE_MANIFEST_NAME} is not read: ` +
             `"materialization" takes "scope", "schedule" and "freshness" ` +
-            `(with "window" and "fallback"). Remove it; from the next ` +
-            `release it fails the load.`,
+            `(with "window" and "fallback"). Remove it.`,
       });
    }
    const freshness = block.freshness;
@@ -452,27 +449,39 @@ export function materializationKeyFindings(
       if (key === "max") {
          out.push({
             code: MATERIALIZATION_KEY_UNKNOWN_CODE,
-            severity: "warn",
             message:
                `"materialization.freshness.max" in ${PACKAGE_MANIFEST_NAME} is ` +
                `not read: a bound is declared on the table it holds, as ` +
                `#(materialize) freshness.max="48h" (or on #(rollup), ` +
                `#(extract)), and defaults to twice the window. Remove it, and ` +
-               `declare freshness.max on each table that needs one; from the ` +
-               `next release it fails the load.`,
+               `declare freshness.max on each table that needs one.`,
          });
          continue;
       }
       out.push({
          code: MANIFEST_FRESHNESS_KEY_UNKNOWN_CODE,
-         severity: "warn",
          message:
             `"materialization.freshness.${key}" in ${PACKAGE_MANIFEST_NAME} is ` +
             `not read: the package default takes only "window" and ` +
-            `"fallback". Remove it; from the next release it fails the load.`,
+            `"fallback". Remove it.`,
       });
    }
    return out;
+}
+
+/**
+ * Fails the load, and so the publish, when `materialization` in
+ * publisher.json holds a key nothing reads
+ * ({@link materializationKeyFindings}): every one, one coded line each, so
+ * one edit fixes them all.
+ */
+export function refuseUnknownMaterializationKeys(raw: unknown): void {
+   const findings = materializationKeyFindings(raw);
+   if (findings.length === 0) return;
+   throw new PackageManifestError(
+      findings.map((f) => codedLine(f.message, f.code)).join("\n"),
+      400,
+   );
 }
 
 /**
