@@ -148,9 +148,9 @@ A query that fails tells you whose problem it is. Branch on `reason`, not on the
 - **503 with `reason: ADMISSION_REFUSED` and a `Retry-After` from 5 to 10 seconds:** this server has no room for the request now:
   its memory limit or its query concurrency or dry-run slots. The request is fine; retry it later, here or on
   another server. A model query (`POST …/models/{path}/query`, and MCP `execute_query`) is checked against
-  the memory limit before anything is looked up, but takes its concurrency slot only once its model resolves
-  (0.27.0): at the cap, a malformed request still answers its 400 and an unknown environment, package or model
-  its 404, and only a request whose model resolves gets this 503. Every 503 carries a `reason`, the drain's below included,
+  the memory limit once its environment resolves, before its package or model is looked up, and takes its
+  concurrency slot only once its model resolves (0.27.0): at the cap, a malformed request still answers its 400
+  and an unknown environment, package or model its 404, and only a request whose model resolves gets this 503. Every 503 carries a `reason`, the drain's below included,
   except `/health/readiness`, a Kubernetes probe: it answers `503 {"status":"DOWN"}` (with `loadErrors` under
   `?strict=true`) and no `reason`, and keeps that shape, except `POSTGRES_STORE_UNREACHABLE` while the
   store's Postgres database (`store.postgresUrl`) cannot be reached, and `MEMORY_STUCK` while the memory
@@ -323,6 +323,14 @@ read a value you do not know as the status's generic case. Every value the serve
 | `ENVIRONMENT_FOLDER_SHARED`       | 409                | An environment delete whose folder is also another registered environment's (their names differ only in letter case, on a case-insensitive file system), or holds it, or lies inside it. Deleting it would delete the other's files, so nothing was removed (since 0.27.0). |
 | `VERSION_ARCHIVED`                | 410                | The version is archived. |
 | `VERSION_REGISTRY_UNBOUND`        | 409                | The environment's version registry is not bound yet, so it cannot publish a version. Retry once the environment is added. |
+
+A materialization run is not a response, so a run that fails carries no HTTP status. Its record
+says why in its `metadata`, where Publisher has a code: `errorCode`, beside `errorRetryable`. Like
+the reasons above, the set is open, and a client treats a code it does not know as a generic failure.
+
+| `metadata.errorCode` | `errorRetryable` | Meaning                                                                                                                                                                                                                                                                                                                                                                                                         |
+| -------------------- | ---------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `RUN_INTERRUPTED`    | `true`           | The process running the run went away mid-run: its shutdown interrupted it (`error` "Interrupted: the server shut down"), a later boot found it unsettled ("Interrupted: the server restarted during this run"), or its lease lapsed. Its inputs had nothing to do with it, so building it again can succeed. The run is `FAILED`, never `CANCELLED`, which says someone asked for it to stop ([local-state.md](local-state.md#a-run-and-a-shutdown)). |
 
 ## Live API explorer
 

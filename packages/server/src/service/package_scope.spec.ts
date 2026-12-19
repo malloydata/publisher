@@ -315,6 +315,80 @@ describe("under versionPromotion: explicit, before the first promotion", () => {
       expect(await s.versions.listVersions("org", "inventory")).toHaveLength(2);
    });
 
+   it("refuses one of two racing unarchives of different scopes, and one racing a publish", async () => {
+      server = await bootDomainServer(
+         [{ name: "org", packages: ["anchor"] }],
+         explicit,
+      );
+      const s = server;
+      for (const version of ["1.0.0", "2.0.0", "3.0.0"]) {
+         await s.packages.addPackage("org", {
+            name: "inventory",
+            location: scoped(s, "inventory", version, "package"),
+         });
+      }
+      const versions = await s.versionService("org");
+      expect(await versions.latestOf("inventory")).toBeNull();
+      // A peer in service whose scope cannot be read holds the package to
+      // none, so only the racing requests can refuse each other.
+      const peer = await versions.getVersion("inventory", "3.0.0");
+      fs.rmSync(
+         path.join(
+            (await s.environment("org")).getEnvironmentPath(),
+            "inventory",
+            peer.dirName,
+            "publisher.json",
+         ),
+      );
+      for (const version of ["1.0.0", "2.0.0"]) {
+         await s.versions.updateVersion("org", "inventory", version, {
+            archived: true,
+         });
+      }
+      await rewriteScope(s, "inventory", "2.0.0", "version");
+      const unarchived = async () =>
+         (await s.versions.listVersions("org", "inventory"))
+            .filter((v) => !v.archived)
+            .map((v) => v.id)
+            .sort();
+
+      const unarchives = await Promise.allSettled(
+         ["1.0.0", "2.0.0"].map((version) =>
+            s.versions.updateVersion("org", "inventory", version, {
+               archived: false,
+            }),
+         ),
+      );
+      const refused = unarchives.filter((o) => o.status === "rejected");
+      expect(refused).toHaveLength(1);
+      expect((refused[0] as PromiseRejectedResult).reason).toBeInstanceOf(
+         PackageScopeConflictError,
+      );
+      expect(await unarchived()).toHaveLength(2);
+
+      // Back to both archived: an unarchive racing a publish of the other
+      // scope.
+      for (const version of ["1.0.0", "2.0.0"]) {
+         await s.versions.updateVersion("org", "inventory", version, {
+            archived: true,
+         });
+      }
+      const raced = await Promise.allSettled([
+         s.versions.updateVersion("org", "inventory", "2.0.0", {
+            archived: false,
+         }),
+         s.packages.addPackage("org", {
+            name: "inventory",
+            location: scoped(s, "inventory", "4.0.0", "package"),
+         }),
+      ]);
+      const refusedRace = raced.filter((o) => o.status === "rejected");
+      expect(refusedRace).toHaveLength(1);
+      expect((refusedRace[0] as PromiseRejectedResult).reason).toBeInstanceOf(
+         PackageScopeConflictError,
+      );
+   });
+
    it("accepts versions of one scope, and the first promotion sets it", async () => {
       server = await bootDomainServer(
          [{ name: "org", packages: ["anchor"] }],

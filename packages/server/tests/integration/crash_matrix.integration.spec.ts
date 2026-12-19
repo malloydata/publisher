@@ -20,8 +20,8 @@ import { getFreePort, pollUntil } from "../harness/spawn_server";
 
 /**
  * The crash matrix: for each persistence boundary of a publish, a delete and a
- * run, a real server process is held at the boundary, killed with SIGKILL and
- * restarted on the same root, and what the restart left is checked against
+ * run, a real server process is held at the boundary, killed with SIGKILL (or,
+ * for `run-sigterm`, stopped with SIGTERM) and restarted on the same root, and what the restart left is checked against
  * the recovery contract (docs/local-state.md):
  *
  *  - every catalog row has its content, or its content is cleaned up;
@@ -40,9 +40,6 @@ import { getFreePort, pollUntil } from "../harness/spawn_server";
  * boundary has its own package, so one boundary's leftovers cannot satisfy
  * another's oracle.
  *
- * Known failures (a boundary whose oracle fails today) are skipped unless
- * CRASH_MATRIX_KNOWN_FAILURES=1, and name their finding.
- *
  * Debugging: CRASH_ONLY=<id>,<id> runs those boundaries only (the tests of
  * the others then fail for want of an observation), and
  * CRASH_MATRIX_LOG_DIR=<dir> keeps each held server's output and the
@@ -56,9 +53,6 @@ const ENV_NAME = "crash-env";
 const json = { "Content-Type": "application/json" };
 
 setDefaultTimeout(900_000);
-
-const knownFailure =
-   process.env.CRASH_MATRIX_KNOWN_FAILURES === "1" ? it : it.skip;
 
 // ---------------------------------------------------------------------------
 // A real server process
@@ -193,6 +187,35 @@ const envDir = () => path.join(root, "publisher_data", ENV_NAME);
 const pkgApi = (name: string) =>
    `${server.baseUrl}/api/v0/environments/${ENV_NAME}/packages/${name}`;
 
+/** The table the `*-file-db` packages build, at the author's `name=`. */
+const FILE_DB_TABLE = "file_summary";
+
+/**
+ * The models of the packages whose run boundaries need more than one
+ * table answering `n`.
+ */
+const MODELS: Record<string, string[]> = {
+   // Two targets, the second built from the first, in the file-backed
+   // connection so what each holds outlives the process. Each build draws a
+   // new value, so which build a table came from shows in its rows.
+   "run-between-targets": [
+      "##! experimental.persistence",
+      'source: base is filedb.sql("SELECT random() AS r")',
+      '#(materialize) name="between_a"',
+      "source: a is base -> { select: r }",
+      '#(materialize) name="between_b"',
+      "source: b is a -> { select: r }",
+   ],
+   // A build statement that runs for minutes unless it is interrupted
+   // (crash_matrix/hold_preload.ts finds it by its `range(…)`).
+   "run-sigterm": [
+      "##! experimental.persistence",
+      'source: base is duckdb.sql("SELECT sum(range) AS n FROM range(987654321987)")',
+      '#(materialize) name="sigterm_summary"',
+      "source: summary is base -> { group_by: n }",
+   ],
+};
+
 /** A package folder whose model answers `n`. */
 function packageDir(
    name: string,
@@ -210,17 +233,21 @@ function packageDir(
       }),
    );
    // The packages named `*-file-db` build into the environment's file-backed
-   // DuckDB connection; every other one into its own in-memory sandbox.
-   const connection = name.endsWith("-file-db") ? "filedb" : "duckdb";
+   // DuckDB connection; every other one into its own in-memory sandbox. Their
+   // table has a name of its own: a reclaim keeps any table whose name a
+   // loaded copy of any package is bound to, wherever that copy's table is.
+   const fileDb = name.endsWith("-file-db");
+   const connection = fileDb ? "filedb" : "duckdb";
    fs.writeFileSync(
       path.join(dir, "model.malloy"),
-      [
-         "##! experimental.persistence",
-         `source: base is ${connection}.sql("SELECT ${n} as n")`,
-         `#(materialize) name="summary"`,
-         "source: summary is base -> { group_by: n }",
-         "",
-      ].join("\n"),
+      (
+         MODELS[name] ?? [
+            "##! experimental.persistence",
+            `source: base is ${connection}.sql("SELECT ${n} as n")`,
+            `#(materialize) name="${fileDb ? FILE_DB_TABLE : "summary"}"`,
+            "source: summary is base -> { group_by: n }",
+         ]
+      ).join("\n") + "\n",
    );
    return dir;
 }
@@ -378,6 +405,21 @@ interface Observed {
    tables?: string[];
    rebuildStatus: number;
    rebuilt: string;
+   /** The interrupted run's record, as the restart left it. */
+   run: RunRecord;
+   /** What each target of `run-between-targets` served after the restart, and after a retry. */
+   values: { a: unknown; b: unknown };
+   valuesAfterRetry: { a: unknown; b: unknown };
+   /** How the SIGTERM of `run-sigterm` went: how long the exit took, and the log. */
+   stop: { ms: number; log: string };
+}
+
+/** A run's record, as the run routes answer it. */
+interface RunRecord {
+   id: string;
+   status: string;
+   error?: string | null;
+   metadata?: Record<string, unknown> | null;
 }
 
 interface Boundary {
@@ -388,6 +430,8 @@ interface Boundary {
    trigger(signal: AbortSignal): Promise<unknown>;
    /** After the restart: what the root and the API show, then the retry. */
    observe(): Promise<Partial<Observed>>;
+   /** How the held server ends: SIGKILL, the crash (the default), or SIGTERM, a clean stop. */
+   end?: "SIGTERM";
 }
 
 const boundaries: Boundary[] = [
@@ -642,10 +686,22 @@ const boundaries: Boundary[] = [
                status: r.status,
             }));
             const settled = await runStatus(id, interrupted[0]?.id ?? "none");
-            // What the run's build left in a file-backed connection.
-            const tables = id.endsWith("-file-db")
-               ? await fileDbTables()
-               : undefined;
+            // A query loads the version, which derives its build plan.
+            const served = await answer(id);
+            // What the run's build left in a file-backed connection, once
+            // the reclaim of swept runs that load starts in the background
+            // has had its time.
+            let tables: string[] | undefined;
+            if (id.endsWith("-file-db")) {
+               await pollUntil(
+                  async () =>
+                     !(tables = (await fileDbTables()).filter(
+                        // `run-between-targets` builds in the same connection.
+                        (t) => !t.startsWith("between_"),
+                     )).includes(FILE_DB_TABLE),
+                  30_000,
+               );
+            }
             const rebuild = await startBuild(id);
             const rebuilt = rebuild.id
                ? await settleBuild(id, rebuild.id)
@@ -653,7 +709,7 @@ const boundaries: Boundary[] = [
             return {
                interrupted,
                error: settled.error ?? null,
-               served: await answer(id),
+               served,
                tables,
                rebuildStatus: rebuild.status,
                rebuilt,
@@ -662,7 +718,87 @@ const boundaries: Boundary[] = [
          },
       }),
    ),
+   {
+      id: "run-between-targets",
+      between:
+         "the swap of a run's first target onto its name and the build of its second",
+      trigger: (signal) =>
+         fetch(`${pkgApi("run-between-targets")}/materializations`, {
+            method: "POST",
+            headers: json,
+            body: JSON.stringify({ forceRefresh: true }),
+            signal,
+         }),
+      async observe() {
+         const id = "run-between-targets";
+         const [run] = await listRuns(id);
+         const values = await betweenValues();
+         // A retry that rebuilds every target puts both from one build.
+         const retry = await fetch(`${pkgApi(id)}/materializations`, {
+            method: "POST",
+            headers: json,
+            body: JSON.stringify({ forceRefresh: true }),
+         });
+         const retried = ((await retry.json()) as { id?: string }).id;
+         const rebuilt = retried
+            ? await settleBuild(id, retried)
+            : "not started";
+         return {
+            run,
+            values,
+            rebuildStatus: retry.status,
+            rebuilt,
+            valuesAfterRetry: await betweenValues(),
+         };
+      },
+   },
+   {
+      id: "run-sigterm",
+      between:
+         "a run's build statement starting and its end, stopped by SIGTERM",
+      end: "SIGTERM",
+      trigger: (signal) =>
+         fetch(`${pkgApi("run-sigterm")}/materializations`, {
+            method: "POST",
+            headers: json,
+            body: JSON.stringify({}),
+            signal,
+         }),
+      async observe() {
+         const [run] = await listRuns("run-sigterm");
+         return { run, stop: stops["run-sigterm"] };
+      },
+   },
 ];
+
+/** A package's runs, newest first. */
+async function listRuns(name: string): Promise<RunRecord[]> {
+   return (await (
+      await fetch(`${pkgApi(name)}/materializations`)
+   ).json()) as RunRecord[];
+}
+
+/** The value each `run-between-targets` table holds now. */
+async function betweenValues(): Promise<{ a: unknown; b: unknown }> {
+   const read = async (table: string) => {
+      const res = await fetch(
+         `${server.baseUrl}/api/v0/environments/${ENV_NAME}/connections/filedb/sqlQuery`,
+         {
+            method: "POST",
+            headers: json,
+            body: JSON.stringify({ sqlStatement: `select r from ${table}` }),
+         },
+      );
+      const body = (await res.json()) as { data?: string };
+      return body.data
+         ? JSON.parse(body.data).rows[0]?.r
+         : `HTTP ${res.status}`;
+   };
+   return { a: await read("between_a"), b: await read("between_b") };
+}
+
+/** How each boundary stopped with SIGTERM ended: how long, and its log. */
+const stops: Record<string, { ms: number; log: string }> = {};
 
 const ONLY = process.env.CRASH_ONLY?.split(",");
 if (ONLY) {
@@ -756,9 +892,16 @@ beforeAll(async () => {
       "run-rows-ready",
       "run-file-ready",
       "run-rows-ready-file-db",
+      "run-between-targets",
+      "run-sigterm",
    ]) {
       expect(await publish(id, "1.0.0", 60)).toBe(200);
    }
+   // The previous good build, which the interrupted one partly replaces.
+   const first = await startBuild("run-between-targets");
+   expect(await settleBuild("run-between-targets", first.id!)).toBe(
+      "MANIFEST_FILE_READY",
+   );
    await server.stop();
    for (const [name, n] of UNVERSIONED) layDownUnversionedTree(name, n);
 
@@ -797,7 +940,13 @@ beforeAll(async () => {
             server.log,
          );
       }
-      await server.kill();
+      if (boundary.end === "SIGTERM") {
+         const began = Date.now();
+         await server.stop();
+         stops[boundary.id] = { ms: Date.now() - began, log: server.log };
+      } else {
+         await server.kill();
+      }
       previous = boundary;
    }
    await server.start();
@@ -1020,17 +1169,15 @@ describe("crash matrix: run", () => {
       },
    );
 
-   // F10: a crash between MANIFEST_ROWS_READY and MANIFEST_FILE_READY fails
-   // the run at the next open. Its table sits at the author's `name=`, which
-   // the reclaim of swept runs keeps (Reclaimer.reclaimSweptRunTables), so it
-   // stays in a file-backed connection, owned by no run.
-   knownFailure(
-      "run-rows-ready-file-db (F10): the interrupted run's tables are reclaimed",
-      () => {
-         const s = seen["run-rows-ready-file-db"];
-         expect(s.tables).toEqual([]);
-      },
-   );
+   // F10 (fixed): a crash between MANIFEST_ROWS_READY and MANIFEST_FILE_READY
+   // fails the run at the next open. Its table sits at the author's `name=`,
+   // and its manifest names it, so the reclaim of swept runs the package's
+   // load starts drops it (Reclaimer.reclaimSweptRunTables): no committed
+   // run names it.
+   it("run-rows-ready-file-db (F10): the interrupted run's tables are reclaimed", () => {
+      const s = seen["run-rows-ready-file-db"];
+      expect(s.tables).toEqual([]);
+   });
 
    it("run-file-ready: a run that reached MANIFEST_FILE_READY stays so, and the next build is accepted", () => {
       const s = seen["run-file-ready"];
@@ -1040,6 +1187,43 @@ describe("crash matrix: run", () => {
       expect(s.rebuildStatus).toBe(201);
       expect(s.rebuilt).toBe("MANIFEST_FILE_READY");
       expect(s.served).toBe(60);
+   });
+});
+
+describe("crash matrix: a run interrupted part way", () => {
+   it("run-between-targets: the run is FAILED as interrupted and retryable, its swapped target serves its rows while the next serves the previous build's, and a retry makes them one build again", () => {
+      const s = seen["run-between-targets"];
+      expect(s.run).toMatchObject({
+         status: "FAILED",
+         error: "Interrupted: the server restarted during this run",
+         metadata: { errorCode: "RUN_INTERRUPTED", errorRetryable: true },
+      });
+      // docs/local-state.md, "What a name serves after an interrupted run":
+      // the first target was swapped before the kill, the second never was.
+      expect(typeof s.values.a).toBe("number");
+      expect(typeof s.values.b).toBe("number");
+      expect(s.values.a).not.toBe(s.values.b);
+      expect(s.rebuildStatus).toBe(201);
+      expect(s.rebuilt).toBe("MANIFEST_FILE_READY");
+      expect(s.valuesAfterRetry.a).toBe(s.valuesAfterRetry.b);
+   });
+
+   it("run-sigterm: the shutdown interrupts the run, records it FAILED as interrupted and retryable, and exits with nothing left running", () => {
+      const s = seen["run-sigterm"];
+      expect(s.run).toMatchObject({
+         status: "FAILED",
+         // Recorded by the shutdown itself, not by the next boot's sweep.
+         error: "Interrupted: the server shut down",
+         metadata: { errorCode: "RUN_INTERRUPTED", errorRetryable: true },
+      });
+      expect(s.stop.log).toContain(
+         "Shutdown: interrupted the materialization runs in flight",
+      );
+      expect(s.stop.log).not.toContain("had not unwound");
+      expect(s.stop.log).toContain("Publisher's own database closed");
+      // It exited on its own, within shutdown.runCancelSeconds, never by
+      // the spec's SIGKILL backstop (15 s).
+      expect(s.stop.ms).toBeLessThan(12_000);
    });
 });
 

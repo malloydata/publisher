@@ -176,8 +176,8 @@ for step 4. The holdout went from 24 to 25 of 25 in both runs. The loop never re
 questions, so that is the honest sign the edits carry over.
 
 Both edits stay in the eval repository's branch for a person to publish; `examples/feederwatch`
-here is unchanged. The golden audit read the conducting agent's whole transcript at each decision
-and at the end of both workflow runs, and found 0 reads of a held-out golden.
+here is unchanged. The golden audit read the conducting agent's transcript up to each decision of
+both workflow runs, and found 0 reads of a held-out golden before one.
 
 **One fix along the way.** In step 4 the keep rule's first reruns of the base model were wrong.
 R wrote the base files into a folder inside the model folder, so those three reruns answered

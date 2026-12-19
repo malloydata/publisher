@@ -101,13 +101,27 @@ export class BindingCoordinator<C extends BindableCopy = BindableCopy> {
     * Apply `source` to `pkg` in the shape `site`'s row gives, unless a guard
     * of the row skips it: both tiers in one commit, which moves both or
     * neither (a row that is not atomic applies the database tier, then the
-    * extract tier).
+    * extract tier). What this server's store holds is bound under no
+    * manifest, so a store bind stops naming one.
     */
    async apply(
       pkg: C,
       site: BindSite,
       source: BindingSource,
       options: ApplyOptions = {},
+   ): Promise<TierApply> {
+      const result = await this.applyTiers(pkg, site, source, options);
+      if (source.kind === "run_store" && result.skipped === undefined) {
+         pkg.materialization().binding.markStoreBound();
+      }
+      return result;
+   }
+
+   private async applyTiers(
+      pkg: C,
+      site: BindSite,
+      source: BindingSource,
+      options: ApplyOptions,
    ): Promise<TierApply> {
       const policy = BIND_POLICY[site];
       this.checkSourceKind(site, policy, source);
@@ -215,14 +229,19 @@ export class BindingCoordinator<C extends BindableCopy = BindableCopy> {
       return true;
    }
 
-   /** `pkg` serves the host manifest at `uri`: its status, and the bind's key when one is given. */
+   /**
+    * `pkg` serves the host manifest at `uri`: its status, the entries the
+    * manifest holds that bind no database table (`held`, by address, with
+    * why), and the bind's key when one is given.
+    */
    markBound(
       pkg: C,
       uri: string,
       digest: string | undefined,
       bindKey?: string,
+      held?: ReadonlyMap<string, string>,
    ): void {
-      pkg.materialization().markManifestBound(uri, digest);
+      pkg.materialization().markManifestBound(uri, digest, held);
       if (bindKey !== undefined) {
          pkg.materialization().binding.recordManifestBound(bindKey);
       }

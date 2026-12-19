@@ -15,12 +15,19 @@
  * without a sleep. A hold that survives SIGKILL has to live in the process:
  * an in-process spy dies with it.
  *
+ * Two run boundaries patch DuckDB's statements instead: `run-between-targets`
+ * holds once a run has swapped its first target onto its name, and
+ * `run-sigterm` prints its line as the run's build statement starts and
+ * holds nothing, so the statement is still running when the spec stops the
+ * server with SIGTERM.
+ *
  * Armed means `<CRASH_ARM_FILE>` exists: the spec creates it right before it
  * sends the request that must reach the boundary, so the requests it makes
  * while checking the previous boundary's recovery never stop here.
  */
 
 import fs from "fs";
+import { DuckDBConnection } from "@malloydata/db-duckdb";
 import { VersionStore } from "../../../src/service/versions/version_store";
 import { MaterializationRepository } from "../../../src/storage/duckdb/MaterializationRepository";
 import { VersionRepository } from "../../../src/storage/duckdb/VersionRepository";
@@ -74,6 +81,8 @@ if (seed) {
 }
 
 const boundary = process.env.CRASH_HOLD_AT;
+/** In the build statement of the `run-sigterm` package, which runs for minutes. */
+const SIGTERM_BUILD_MARKER = "range(987654321987)";
 const armFile = process.env.CRASH_ARM_FILE;
 let held = false;
 const never = new Promise<never>(() => {});
@@ -174,5 +183,46 @@ if (boundary) {
       "run-file-ready",
       (a) => a[1] === "MANIFEST_FILE_READY",
    );
+   // The same write, for a `scope: package` version's run: it lands only
+   // while the version is still latest (null when it is not).
+   after(
+      RunLifecycle.prototype,
+      "transitionWhileLatest",
+      "run-file-ready",
+      (a, r) => a[1] === "MANIFEST_FILE_READY" && r !== null,
+   );
+   // A run of two targets, held once the first has been swapped onto its
+   // served name and before the second is built.
+   // A run whose build statement has started, which the spec then stops
+   // with SIGTERM: printed, never held, so the statement runs until the
+   // shutdown interrupts it.
+   if (boundary === "run-between-targets" || boundary === "run-sigterm") {
+      const common = Object.getPrototypeOf(DuckDBConnection.prototype) as {
+         runSQL: (sql: string, options?: unknown) => Promise<unknown>;
+      };
+      const runSQL = common.runSQL;
+      common.runSQL = async function (
+         this: unknown,
+         sql: string,
+         options?: unknown,
+      ) {
+         if (
+            boundary === "run-sigterm" &&
+            !held &&
+            armFile &&
+            fs.existsSync(armFile) &&
+            /CREATE/i.test(sql) &&
+            sql.includes(SIGTERM_BUILD_MARKER)
+         ) {
+            held = true;
+            process.stderr.write(`CRASH_HELD ${boundary}\n`);
+         }
+         const result = await runSQL.call(this, sql, options);
+         if (/RENAME TO\s+"?between_a"?\s*;?/i.test(sql)) {
+            await hold("run-between-targets");
+         }
+         return result;
+      };
+   }
    process.stderr.write(`CRASH_HOLD armed for ${boundary}\n`);
 }

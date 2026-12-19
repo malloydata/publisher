@@ -21,6 +21,52 @@ import type { Deprecation } from "./types";
 const SERVICE = "service" as const;
 
 export const DEPRECATIONS = [
+   // ── The session broker's retired settings: kept until 1.0.0 ─────────────
+   {
+      id: "sessions-per-database",
+      kind: "deprecation",
+      surface: "setting",
+      oldForm:
+         "`sessions.perDatabase` (and its old names `PUBLISHER_POSTGRES_POOL_MAX`, `--postgres-pool-max` and the file's `postgres.poolMax`) and `sessions.statementsPerDatabase`, ignored",
+      replacement:
+         "`sessions.queryPoolSize` and `sessions.buildPoolSize`, or a connection's own `queryPoolSize` and `buildPoolSize`",
+      stage: "ignored",
+      deprecatedIn: "0.27.0",
+      removeIn: "1.0.0",
+      waitsOn: {
+         party: SERVICE,
+         note: "the control plane still sends `sessions.perDatabase`; kept, as the other retired settings are, until 1.0.0",
+      },
+      uses: [],
+      uncountedBecause:
+         "read by nothing: startup warns about each one set (settings/registry/retired.ts), before telemetry starts",
+      docs: "docs/database-sessions.md",
+   },
+   {
+      id: "connection-session-limit",
+      kind: "deprecation",
+      surface: "api-field",
+      oldForm: "a connection's `sessionLimit`, ignored",
+      replacement: "the connection's `queryPoolSize` and `buildPoolSize`",
+      stage: "ignored",
+      deprecatedIn: "0.27.0",
+      removeIn: "1.0.0",
+      waitsOn: {
+         party: SERVICE,
+         note: "the 0.27 guide announced its refusal for no release, and a connection the control plane stores may carry it; the `connection_session_limit` counter is the evidence",
+      },
+      uses: [
+         {
+            feature: "connection_session_limit",
+            countedAt:
+               "each load of a connection that sets it (connection_config.ts)",
+            warning: {
+               text: "Connection '{{connection}}' sets sessionLimit, which is ignored: pools are per connection now. Size this connection with queryPoolSize and buildPoolSize, or every connection with sessions.queryPoolSize and sessions.buildPoolSize. sessionLimit is refused in a later release.",
+            },
+         },
+      ],
+      docs: "docs/database-sessions.md",
+   },
    // ── Gated, kept until 1.0.0 unless pulled forward ─────────────────────────
    {
       id: "projects-routes",

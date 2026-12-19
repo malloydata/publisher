@@ -108,6 +108,9 @@ const DECIDED: Record<Flag, DialectName[]> = {
    caseSensitiveCollationNames: ["postgres"],
    // Its connector creates no table: a database `#(materialize)` is refused.
    readOnly: ["sqlserver"],
+   // Its connector tags a statement beside its text, so a build's run tag
+   // (`publisher_run`) rides with query metadata off.
+   nativeQueryTag: ["snowflake", "standardsql"],
    displayName: ["standardsql"],
 };
 

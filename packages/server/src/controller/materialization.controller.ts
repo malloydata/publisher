@@ -14,6 +14,7 @@ import {
 import { MaterializationService } from "../service/materialization/run/materialization_service";
 import { VersionRef } from "../service/identity";
 import { isUsableTableName } from "../service/materialization";
+import { isGeneration } from "../service/materialization/domain/extract_generation";
 import { queryMetadataViolations } from "../service/query_metadata";
 import {
    refuseBuiltinEnvironment,
@@ -356,6 +357,12 @@ export class MaterializationController {
             : {}),
          ...(ref.builtAt !== undefined
             ? { builtAt: referenceInstant(ref.builtAt, "builtAt") }
+            : {}),
+         // The upstream entry's generation, carried with the reference and
+         // read for nothing else. One that is not a generation is dropped,
+         // never refused.
+         ...(isGeneration(ref.generation)
+            ? { generation: ref.generation }
             : {}),
          // The address its table was built at: a reference filed under
          // another seeds nothing (`address_moved`, manifest_committer.ts).

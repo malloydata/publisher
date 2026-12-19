@@ -667,26 +667,59 @@ describe("the generation, named at the top level alone", () => {
       );
    });
 
-   it("refuses an extract's instruction that names no generation, and a generation on any other", () => {
+   it("refuses an extract's instruction that names no generation", () => {
       expect(
          check(
             instruction({ generation: undefined, extract: undefined }),
          ).problems.join(),
       ).toContain("carry no generation");
-      const { problems } = checkExtractInstructions(
+   });
+
+   it("passes a stored table's instruction through with its generation, and refuses one that is not a generation", () => {
+      const stored = (generation?: unknown) =>
+         ({
+            sourceEntityId: "stored",
+            materializedTableId: "m2",
+            physicalTableName: "t",
+            ...(generation !== undefined ? { generation } : {}),
+         }) as BuildInstruction;
+      for (const g of [undefined, 1, 3]) {
+         const { extracts, others, problems } = checkExtractInstructions(
+            [stored(g)],
+            [planned()],
+         );
+         expect(problems).toEqual([]);
+         expect(extracts).toEqual([]);
+         expect(others).toEqual([stored(g)]);
+      }
+      for (const g of [0, -1, 1.5, "3", null]) {
+         const { problems } = checkExtractInstructions(
+            [stored(g)],
+            [planned()],
+         );
+         expect(problems).toEqual([
+            `buildInstructions for 'stored' name generation ${String(g)}, which is not an integer of 1 or more`,
+         ]);
+      }
+   });
+
+   it("checks an extract's instruction as before, whatever stored instructions beside it carry", () => {
+      const alone = check(instruction({ generation: 1 }));
+      const beside = checkExtractInstructions(
          [
+            instruction({ generation: 1 }),
             {
                sourceEntityId: "stored",
                materializedTableId: "m2",
                physicalTableName: "t",
-               generation: 3,
+               generation: 9,
             } as BuildInstruction,
          ],
          [planned()],
       );
-      expect(problems.join()).toContain(
-         "carry generation, which only an extract's instruction takes",
-      );
+      expect(alone.extracts).toHaveLength(1);
+      expect(beside.problems).toEqual([]);
+      expect(beside.extracts).toEqual(alone.extracts);
    });
 
    it("writes the entry's generation at the top level alone", () => {
@@ -719,5 +752,30 @@ describe("the generation, named at the top level alone", () => {
             "it names its generation only as extract.generation, which is no longer read: send it as generation",
       });
       expect(entryGeneration(nestedOnly)).toBeUndefined();
+   });
+
+   it("reads an echoed entry the same when a stored upstream it read names its generation", () => {
+      const over = (generation?: number) => {
+         const e = entryOf(3);
+         return {
+            ...e,
+            extract: {
+               ...e.extract!,
+               upstreams: [
+                  {
+                     kind: "stored" as const,
+                     sourceEntityId: "m_address",
+                     physicalTableName: "stored_m",
+                     builtAt: "2026-12-05T10:05:00.000Z",
+                     ...(generation !== undefined ? { generation } : {}),
+                  },
+               ],
+            },
+         };
+      };
+      const plain = readEchoedGeneration(over(), at);
+      expect("problem" in plain).toBe(false);
+      expect(readEchoedGeneration(over(4), at)).toEqual(plain);
+      expect(entryGeneration(over(4))).toBe(3);
    });
 });

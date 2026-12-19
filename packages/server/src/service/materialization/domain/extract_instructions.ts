@@ -125,7 +125,8 @@ export function readEchoedGeneration(
  * plan entry, each checked against the contract, and the rest, untouched.
  * Every problem found is listed in `problems` (each the text of a 400):
  * an extract's instruction with no `extract`, or one that is not an
- * extract's with one; a generation that is not an integer of 1 or more; a
+ * extract's with one; a generation, on any instruction, that is not an
+ * integer of 1 or more (a stored table's is optional); a
  * table name that is not exactly `<address>__g<generation>`, bare (its
  * base's for an incremental generation); a destination that is not the one
  * over the target connection's catalog; an `incremental` mode on an extract
@@ -153,9 +154,14 @@ export function checkExtractInstructions(
                `buildInstructions for '${instruction.sourceEntityId}' carry extract, which only an extract's instruction takes: it is not an extract's plan entry`,
             );
          }
-         if (instruction.generation !== undefined) {
+         // A stored table's generation is optional: written back on its
+         // entry, never read to decide a build.
+         if (
+            instruction.generation !== undefined &&
+            !isGeneration(instruction.generation)
+         ) {
             problems.push(
-               `buildInstructions for '${instruction.sourceEntityId}' carry generation, which only an extract's instruction takes: it is not an extract's plan entry`,
+               `buildInstructions for '${instruction.sourceEntityId}' name generation ${String(instruction.generation)}, which is not an integer of 1 or more`,
             );
          }
          others.push(instruction);

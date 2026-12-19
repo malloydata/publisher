@@ -344,7 +344,7 @@ export function computeSourceEntityId(
    // Hashed the way the compiler hashes a BuildID (`makeDigest(digest, sql)`)
    // over `addressText`: the target's `sql`, plus its folds. With none, it
    // equals the target's own `buildId` (build_targets_address_equality pins
-   // that); otherwise the two differ and `manifestForCompiler` carries an
+   // that); otherwise the two differ and `fileForCompiler` carries an
    // entry under both. The digest stays the caller's, so the same SQL on
    // another connection is another table.
    //
@@ -476,7 +476,7 @@ export function upstreamSchemasOfSource(
  * {@link computeSourceEntityId} but without what {@link addressText} folds in
  * (a distinct `name=`, its upstream schemas), so for a source that has
  * one the two differ and a manifest handed to the compiler carries the entry
- * under both (see `manifestForCompiler`). Sources folded apart share one
+ * under both (see `fileForCompiler`). Sources folded apart share one
  * compiler key, whose entry is then either of their tables. The two are not
  * interchangeable: each was built at its own time and may hold other rows,
  * so a build that reaches both reads one in the other's place. A persisted

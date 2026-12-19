@@ -595,7 +595,7 @@
         "code": 503,
         "message": "version refused: DELETE_INCOMPLETE",
         "reason": "DELETE_INCOMPLETE",
-        "retry": "none",
+        "retry": "same_target",
         "scope": "all"
       },
       "logged": false,
@@ -604,22 +604,20 @@
     "mcp": {
       "message": "version refused: DELETE_INCOMPLETE",
       "suggestions": [
-        "This is not transient: retrying fails the same way until the package's versions change.",
-        "The MCP tools serve the package's latest version. A package whose versions have no latest yet must have one made latest (PUT .../packages/{package}/latest) before these tools can read it."
+        "The delete stopped part-way: something it owns could not be reclaimed yet (a table drop failed, or a build is still running). Repeating the same delete completes it once that clears."
       ],
       "reason": "DELETE_INCOMPLETE",
-      "retry": "none",
+      "retry": "same_target",
       "scope": "all",
       "logs": []
     },
     "mcpSetup": {
       "message": "version refused: DELETE_INCOMPLETE",
       "suggestions": [
-        "This is not transient: retrying fails the same way until the package's versions change.",
-        "The MCP tools serve the package's latest version. A package whose versions have no latest yet must have one made latest (PUT .../packages/{package}/latest) before these tools can read it."
+        "The delete stopped part-way: something it owns could not be reclaimed yet (a table drop failed, or a build is still running). Repeating the same delete completes it once that clears."
       ],
       "reason": "DELETE_INCOMPLETE",
-      "retry": "none",
+      "retry": "same_target",
       "scope": "all",
       "logs": [
         [

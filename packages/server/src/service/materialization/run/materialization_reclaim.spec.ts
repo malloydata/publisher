@@ -88,7 +88,9 @@ const versionTable = (
 /**
  * A package whose persisted `summary` answers `answer`; with `detail`, a
  * second persisted source beside it. Different answers, different
- * definitions.
+ * definitions. With `incremental`, `summary` is instead refreshed
+ * incrementally from the warehouse's `events` table (`answer`, `d`), and
+ * answers what that table holds.
  */
 function writePackage(
    sourcesPath: string,
@@ -96,11 +98,14 @@ function writePackage(
    version: string,
    answer: number,
    scope: Scope,
-   { detail = false }: { detail?: boolean } = {},
+   {
+      detail = false,
+      incremental = false,
+   }: { detail?: boolean; incremental?: boolean } = {},
 ): string {
    const dir = path.join(
       sourcesPath,
-      `${packageName}-${version}-${answer}-${scope}${detail ? "-detail" : ""}`,
+      `${packageName}-${version}-${answer}-${scope}${detail ? "-detail" : ""}${incremental ? "-incremental" : ""}`,
    );
    writePackageFiles(
       dir,
@@ -108,8 +113,16 @@ function writePackage(
          "model.malloy": [
             "##! experimental.persistence",
             `source: base is warehouse.sql("SELECT ${answer} AS answer")`,
-            '#(materialize) name="summary"',
-            "source: summary is base -> { group_by: answer }",
+            ...(incremental
+               ? [
+                    "source: events is warehouse.table('events')",
+                    '#(materialize) name="summary" refresh="incremental" watermark="d"',
+                    "source: summary is events",
+                 ]
+               : [
+                    '#(materialize) name="summary"',
+                    "source: summary is base -> { group_by: answer }",
+                 ]),
             ...(detail
                ? [
                     '#(materialize) name="detail"',
@@ -286,7 +299,7 @@ describe("reclaiming an archived version's tables", () => {
       version: string,
       answer: number,
       scope: Scope,
-      { packageName = PKG, detail = false } = {},
+      { packageName = PKG, detail = false, incremental = false } = {},
    ) {
       const location = writePackage(
          sourcesPath,
@@ -294,7 +307,7 @@ describe("reclaiming an archived version's tables", () => {
          version,
          answer,
          scope,
-         { detail },
+         { detail, incremental },
       );
       return env.getVersionService()!.publish(
          packageName,
@@ -1083,6 +1096,38 @@ describe("reclaiming an archived version's tables", () => {
       expect(await answerOf("1.0.0")).toBe(111);
    });
 
+   it("a publish of a deleted version's id keeps the deleted version's run that still owes a table, and the version's next reclaim drops it", async () => {
+      await publish("1.0.0", 1, "version");
+      await publish("2.0.0", 2, "version");
+      const v1 = await build({ versionId: VersionRef.parse("1.0.0") });
+      // The delete's cleanup is held back, so the publish reclaims first.
+      const release = env.registerVersionBuild(PKG, "1.0.0");
+      await env.getVersionService()!.deleteVersion(PKG, "1.0.0");
+
+      // The drop before the publish fails (as when the table's ownership
+      // cannot be read): the run naming the table is kept, and so is it
+      // when the publish clears the deleted version's other runs.
+      service = newService(env, (real) => ({
+         dropManifestEntries: async (...args) =>
+            args[3] === v1.id ? args[5] : real.dropManifestEntries(...args),
+      }));
+      await publish("1.0.0", 11, "version");
+      release();
+      await Promise.all(reclaims);
+      expect(await tablesIn(env)).toContain(TABLE_V1);
+      expect(await statusOf(v1.id)).toBe("MANIFEST_FILE_READY");
+      // The new content never binds the old table: it answers live.
+      await tamper(TABLE_V1, 99);
+      expect(await answerOf("1.0.0")).toBe(11);
+
+      // The version's next reclaim drops it, and the run with it.
+      service = newService(env);
+      await env.getVersionService()!.setLatest(PKG, "2.0.0");
+      await archive("1.0.0");
+      expect(await tablesIn(env)).not.toContain(TABLE_V1);
+      expect(await statusOf(v1.id)).toBeNull();
+   });
+
    it("deleting a versioned package stops each version's own running auto-run and leaves an orchestrated run running", async () => {
       await publish("1.0.0", 1, "version");
       await publish("2.0.0", 2, "version");
@@ -1226,6 +1271,52 @@ describe("reclaiming an archived version's tables", () => {
          // Gone when the delete answers, with no background cleanup awaited.
          expect(await tablesIn(env)).toEqual(["host_v1"]);
          expect(await repo.getPackageByName(ENV_ID, PKG)).toBeNull();
+      });
+
+      it("deleting a package's last version drops its `scope: package` tables before the delete answers, as a package delete does", async () => {
+         wireReclaim();
+         await publish("1.0.0", 1, "package");
+         const run = await build({ versionId: VersionRef.parse("1.0.0") });
+         expect(await tablesIn(env)).toHaveLength(1);
+
+         const deleted = await env
+            .getVersionService()!
+            .deleteVersion(PKG, "1.0.0");
+         expect(deleted.packageRemoved).toBe(true);
+         // Gone when the delete answers, with no background cleanup awaited.
+         expect(await tablesIn(env)).toEqual([]);
+         expect(await statusOf(run.id)).toBeNull();
+         expect(await repo.getPackageByName(ENV_ID, PKG)).toBeNull();
+      });
+
+      it("a drop that fails fails a last-version delete with the version intact and its run owing the table, and a retry finishes it", async () => {
+         wireReclaim();
+         await publish("1.0.0", 1, "package");
+         const run = await build({ versionId: VersionRef.parse("1.0.0") });
+         const [table] = await tablesIn(env);
+
+         service = newService(env, (real) => ({
+            dropManifestEntries: async (...args) =>
+               args[3] === run.id ? args[5] : real.dropManifestEntries(...args),
+         }));
+         const refused = await env
+            .getVersionService()!
+            .deleteVersion(PKG, "1.0.0")
+            .catch((e: unknown) => e);
+         expect(refused).toMatchObject({ reason: "DELETE_INCOMPLETE" });
+         expect(await repo.getPackageByName(ENV_ID, PKG)).not.toBeNull();
+         expect(
+            (await repo.listVersions(ENV_ID, PKG)).map((v) => v.versionId),
+         ).toEqual(["1.0.0"]);
+         expect(await statusOf(run.id)).toBe("MANIFEST_FILE_READY");
+         expect(await tablesIn(env)).toEqual([table]);
+         expect(await answerOf("1.0.0")).toBe(1);
+
+         service = newService(env);
+         await env.getVersionService()!.deleteVersion(PKG, "1.0.0");
+         expect(await tablesIn(env)).toEqual([]);
+         expect(await repo.getPackageByName(ENV_ID, PKG)).toBeNull();
+         expect(await repo.listMaterializations(ENV_ID, PKG)).toEqual([]);
       });
 
       it("a drop that fails fails the delete with the package intact, and a retry finishes it", async () => {
@@ -1431,7 +1522,10 @@ describe("reclaiming an archived version's tables", () => {
          await publish("2.0.0", 2, "package");
          expect(held.aborted()).toBe(true);
          held.release();
-         await settledRun(repo, service, held.id);
+         // Stopped at its commit: never recorded as built.
+         expect((await settledRun(repo, service, held.id)).status).toBe(
+            "CANCELLED",
+         );
       });
 
       it("setting latest back stops the build of the version it moved from", async () => {
@@ -1443,8 +1537,152 @@ describe("reclaiming an archived version's tables", () => {
          await env.getVersionService()!.setLatest(PKG, "1.0.0");
          expect(held.aborted()).toBe(true);
          held.release();
-         await settledRun(repo, service, held.id);
+         expect((await settledRun(repo, service, held.id)).status).toBe(
+            "CANCELLED",
+         );
       });
+
+      it("a build whose commit starts before the move's stop reaches it is still stopped: its commit finds latest moved", async () => {
+         await publish("1.0.0", 1, "package");
+         await publish("2.0.0", 2, "package");
+         const held = await heldBuild("2.0.0");
+
+         // No stop is sent (the hook is not wired): only the commit's own
+         // check can see the move.
+         await env.getVersionService()!.setLatest(PKG, "1.0.0");
+         expect(held.aborted()).toBe(false);
+         held.release();
+         const settled = await settledRun(repo, service, held.id);
+         expect(settled.status).toBe("CANCELLED");
+         // The cancelled run binds nothing: the version it built answers
+         // from what the store says it built, which is nothing.
+         const [table] = await tablesIn(env);
+         await tamper(table, 22);
+         expect(await answerOf("2.0.0")).toBe(2);
+      });
+
+      for (const path of ["timeout", "throw"] as const) {
+         it(`a move of latest that lands between a commit's last check and its final write still cancels the run, and rebinds its own version (load ${path})`, async () => {
+            await publish("1.0.0", 1, "package");
+            await publish("2.0.0", 2, "package");
+            let loaded = false;
+            // The load binds the run's tables into 2.0.0, then never reports
+            // (it hangs past the commit's timeout) or throws: either way the
+            // final write runs under the table lock alone, which a move of
+            // latest does not take.
+            service = newService(env, (real) => ({
+               commitManifest: (
+                  id,
+                  entries,
+                  failures,
+                  metadata,
+                  serve,
+                  _ms,
+                  guard,
+               ) =>
+                  real.commitManifest(
+                     id,
+                     entries,
+                     failures,
+                     metadata,
+                     serve,
+                     path === "timeout" ? 2_000 : undefined,
+                     guard,
+                  ),
+               autoLoadManifest: async (
+                  environment,
+                  name,
+                  entries,
+                  versionId,
+               ) => {
+                  await real.autoLoadManifest(
+                     environment,
+                     name,
+                     entries,
+                     versionId,
+                     async () => {},
+                  );
+                  loaded = true;
+                  if (path === "throw") throw new Error("load failed");
+                  await new Promise<never>(() => {});
+               },
+            }));
+            // The move's registry write lands just before the final write,
+            // after every check the run makes before it; no stop is sent.
+            const realWrite = repo.updateMaterializationFrom.bind(repo);
+            let moved = false;
+            const write = spyOn(
+               repo,
+               "updateMaterializationFrom",
+            ).mockImplementation(
+               async (id, updates, fromStatuses, whileLatest) => {
+                  if (updates.status === "MANIFEST_FILE_READY" && !moved) {
+                     moved = true;
+                     await repo.setLatestVersion(ENV_ID, PKG, "1.0.0");
+                  }
+                  return realWrite(id, updates, fromStatuses, whileLatest);
+               },
+            );
+            let run: Materialization;
+            try {
+               run = await build({ versionId: VersionRef.parse("2.0.0") });
+            } finally {
+               write.mockRestore();
+            }
+            expect(loaded).toBe(true);
+            expect(moved).toBe(true);
+            expect(run.status).toBe("CANCELLED");
+            // Rebound from the store, which records nothing built: the
+            // version answers live, not from the table the run's load bound.
+            const [table] = await tablesIn(env);
+            await tamper(table, 22);
+            expect(await answerOf("2.0.0")).toBe(2);
+         });
+      }
+
+      for (const trigger of ["on_demand", "scheduler"] as const) {
+         it(`a move of latest between a run's latest check and its record stops the run, and leaves latest's table as latest built it (${trigger})`, async () => {
+            wireLatestMoved();
+            await publish("1.0.0", 1, "package");
+            await publish("2.0.0", 2, "package");
+            await build({ versionId: VersionRef.parse("2.0.0") });
+            const [table] = await tablesIn(env);
+            // Told apart from a rebuild by either definition.
+            await tamper(table, 22);
+            await env.getVersionService()!.setLatest(PKG, "1.0.0");
+
+            // The run reads latest (1.0.0), then latest moves back to
+            // 2.0.0 before the run's record is written.
+            const versions = env.getVersionService()!;
+            const realLatestOf = versions.latestOf.bind(versions);
+            let moved = false;
+            const latestOf = spyOn(versions, "latestOf").mockImplementation(
+               async (name: string) => {
+                  const latest = await realLatestOf(name);
+                  if (!moved) {
+                     moved = true;
+                     await versions.setLatest(PKG, "2.0.0");
+                  }
+                  return latest;
+               },
+            );
+            let run: Materialization;
+            try {
+               run = await build({
+                  versionId: VersionRef.parse("1.0.0"),
+                  forceRefresh: true,
+                  trigger,
+               });
+            } finally {
+               latestOf.mockRestore();
+            }
+            expect(moved).toBe(true);
+            expect(await versions.latestOf(PKG)).toBe("2.0.0");
+            expect(run.status).toBe("CANCELLED");
+            expect(await tablesIn(env)).toEqual([table]);
+            expect(await answerOf("2.0.0")).toBe(22);
+         });
+      }
    });
 
    it("the startup pass finishes a deleted package's cleanup that a crash cut short", async () => {
@@ -1524,8 +1762,33 @@ describe("reclaiming an archived version's tables", () => {
          options: Parameters<
             MaterializationService["createMaterialization"]
          >[2] = {},
+         {
+            rowsReady = false,
+         }: {
+            /**
+             * Killed at MANIFEST_ROWS_READY: the manifest the commit's first
+             * write records is on the run. Otherwise none is, as for a run
+             * killed while it built.
+             */
+            rowsReady?: boolean;
+         } = {},
       ): Promise<Materialization> {
-         service = newService(env, failingFirstCommit);
+         let manifest: string | null = null;
+         service = newService(env, (real) => ({
+            ...failingFirstCommit(real),
+            ...(rowsReady
+               ? {
+                    commitManifest: async (_id, entries) => {
+                       manifest = JSON.stringify({
+                          builtAt: new Date().toISOString(),
+                          entries,
+                          strict: false,
+                       });
+                       throw new Error("the process was killed");
+                    },
+                 }
+               : {}),
+         }));
          const built = await build({
             versionId: VersionRef.parse(version),
             ...options,
@@ -1534,8 +1797,9 @@ describe("reclaiming an archived version's tables", () => {
             bootId: "an-earlier-boot",
          });
          await db.run(
-            "UPDATE materializations SET status = 'MANIFEST_ROWS_READY', active_key = ?, completed_at = NULL, error = NULL, lease_owner = ?, lease_expires_at = ? WHERE id = ?",
+            "UPDATE materializations SET status = 'MANIFEST_ROWS_READY', manifest = ?, active_key = ?, completed_at = NULL, error = NULL, lease_owner = ?, lease_expires_at = ? WHERE id = ?",
             [
+               manifest,
                `${ENV_ID}|${PKG}@${version}`,
                ownerOf(earlierBoot),
                new Date(Date.now() + 60_000).toISOString(),
@@ -1586,9 +1850,10 @@ describe("reclaiming an archived version's tables", () => {
          expect(await tablesIn(env)).toEqual([TABLE_V2]);
       });
 
-      it("keep a table at an author's name=, which a `scope: package` version's run records too", async () => {
-         // Under `scope: package` the table is the author's exact name=,
-         // which may have stood before the run wrote it.
+      it("keep a table at an author's name= when the run was killed before its manifest named it", async () => {
+         // Under `scope: package` the table is the author's exact name=. A
+         // run killed while it built may never have reached the ownership
+         // check, so the name may hold a table it did not write.
          await publish("1.0.0", 1, "package");
          const swept = await sweptRun("1.0.0");
          expect(await tablesIn(env)).toEqual(["summary"]);
@@ -1597,6 +1862,84 @@ describe("reclaiming an archived version's tables", () => {
          expect(await tablesIn(env)).toEqual(["summary"]);
          // Still recorded, for a reclaim that may drop it.
          expect(await targetsOf(swept.id)).toEqual(["summary"]);
+      });
+
+      it("drop a table at an author's name= that a run killed at MANIFEST_ROWS_READY built, with no next build", async () => {
+         await publish("1.0.0", 1, "package", { detail: true });
+         const swept = await sweptRun("1.0.0", {}, { rowsReady: true });
+         expect(Object.keys(swept.manifest?.entries ?? {})).toHaveLength(2);
+         expect((await tablesIn(env)).sort()).toEqual(["detail", "summary"]);
+         await service.reclaimSweptRunTables(ENV, PKG);
+         expect(await tablesIn(env)).toEqual([]);
+         expect(await targetsOf(swept.id)).toEqual([]);
+         expect(
+            (await repo.getMaterializationById(swept.id))?.metadata
+               ?.sweptReclaimed,
+         ).toBe(true);
+      });
+
+      it("keep the author-named table the previous good build serves, which the killed run swapped onto, and drop the one only the killed run built", async () => {
+         await publish("1.0.0", 1, "package");
+         const served = await build({ versionId: VersionRef.parse("1.0.0") });
+         expect(served.status).toBe("MANIFEST_FILE_READY");
+         // 2.0.0, now latest, keeps `summary` as 1.0.0 built it, and adds
+         // `detail`, a name no committed run holds.
+         await publish("2.0.0", 1, "package", { detail: true });
+         const swept = await sweptRun(
+            "2.0.0",
+            { forceRefresh: true },
+            { rowsReady: true },
+         );
+         expect((await targetsOf(swept.id)).sort()).toEqual([
+            "detail",
+            "summary",
+         ]);
+         expect(
+            Object.values(swept.manifest?.entries ?? {})
+               .map((e) => e.physicalTableName)
+               .sort(),
+         ).toEqual(["detail", "summary"]);
+         await service.reclaimSweptRunTables(ENV, PKG);
+         expect(await tablesIn(env)).toEqual(["summary"]);
+         // Latest still answers from the table.
+         await tamper("summary", 7);
+         expect(await answerOf("2.0.0")).toBe(7);
+         // Kept, and still recorded for a reclaim once nothing keeps it.
+         expect(await targetsOf(swept.id)).toEqual(["summary"]);
+      });
+
+      it("never drop an incremental target a committed run names when a refresh into it was killed at MANIFEST_ROWS_READY", async () => {
+         const warehouse = await env.getMalloyConnection("warehouse");
+         await warehouse.runSQL(
+            "CREATE TABLE events AS SELECT 1 AS answer, DATE '2024-01-01' AS d",
+         );
+         await publish("1.0.0", 1, "package", { incremental: true });
+         const seeded = await build({ versionId: VersionRef.parse("1.0.0") });
+         expect(seeded.status).toBe("MANIFEST_FILE_READY");
+         await warehouse.runSQL(
+            "INSERT INTO events VALUES (1, DATE '2024-01-02')",
+         );
+         // The refresh writes `summary` in place, and builds `detail`.
+         await publish("2.0.0", 2, "package", {
+            incremental: true,
+            detail: true,
+         });
+         const swept = await sweptRun("2.0.0", {}, { rowsReady: true });
+         expect(
+            Object.values(swept.manifest?.entries ?? {})
+               .map((e) => e.physicalTableName)
+               .sort(),
+         ).toEqual(["detail", "summary"]);
+         expect((await targetsOf(swept.id)).sort()).toEqual([
+            "detail",
+            "summary",
+         ]);
+         await service.reclaimSweptRunTables(ENV, PKG);
+         expect((await tablesIn(env)).sort()).toEqual(["events", "summary"]);
+         expect(await targetsOf(swept.id)).toEqual(["summary"]);
+         // Latest still answers from the table.
+         await tamper("summary", 7);
+         expect(await answerOf("2.0.0")).toBe(7);
       });
 
       /**

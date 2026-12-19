@@ -15,6 +15,7 @@
  * store.
  */
 
+import { definingPrototype } from "../../src/test_helpers/duckdb_prototype_spy";
 import { DuckDBConnection as MalloyDuckDBConnection } from "@malloydata/db-duckdb";
 import { PostgresConnection } from "@malloydata/db-postgres";
 import { afterAll, beforeAll, describe, expect, it, spyOn } from "bun:test";
@@ -522,7 +523,7 @@ for (const warehouse of POSTGRES_URL ? [DUCKDB, POSTGRES] : [DUCKDB]) {
          // Postgres one, or (DuckDB) the sandbox the reloaded package opens,
          // reached through its class.
          const target = (warehouse === DUCKDB
-            ? MalloyDuckDBConnection.prototype
+            ? definingPrototype(MalloyDuckDBConnection.prototype, "runSQL")
             : await p
                  .getMalloyConfig()
                  .connections.lookupConnection("warehouse")) as unknown as {
@@ -575,7 +576,7 @@ for (const warehouse of POSTGRES_URL ? [DUCKDB, POSTGRES] : [DUCKDB]) {
          ).simulationCaches;
          caches.get("pkg")!.clear();
          const target = (warehouse === DUCKDB
-            ? MalloyDuckDBConnection.prototype
+            ? definingPrototype(MalloyDuckDBConnection.prototype, "runSQL")
             : await p
                  .getMalloyConfig()
                  .connections.lookupConnection("warehouse")) as unknown as {
@@ -674,7 +675,10 @@ for (const warehouse of POSTGRES_URL ? [DUCKDB, POSTGRES] : [DUCKDB]) {
             ).simulationCaches
                .get("pkg")!
                .clear();
-            const target = MalloyDuckDBConnection.prototype as unknown as {
+            const target = definingPrototype(
+               MalloyDuckDBConnection.prototype,
+               "runSQL",
+            ) as unknown as {
                runSQL: (sql: string, options?: unknown) => Promise<unknown>;
             };
             const runSQL = target.runSQL;

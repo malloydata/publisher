@@ -1625,8 +1625,12 @@ export class PackageLoadPool {
     * {@link REFUSED_READ_RETRY} (three retries, after a growing random wait),
     * each retry logged. Only a load retries: a served copy's pass reads
     * once. Stops early when the job ends or another read already found its
-    * database busy. At most 4 reads per table: no caller retries a busy load
-    * on top of these (a rebind does not; see rebindVersionFromStore).
+    * database busy. At most 4 reads per table, and none once one table has
+    * had its 4: a refusal left after them calls the load busy, so reading
+    * the others is wasted. A table `read` answered without reading it
+    * (`unread`, a pass stopped at a refusal before it) has spent none. No
+    * caller retries a busy load on top of these (a rebind does not; see
+    * rebindVersionFromStore).
     *
     * `read` takes the time a retry asks from (`performance.now()`, the clock
     * a refreshing load's `refreshRequestedAt` is read on), so a refreshing
@@ -1644,23 +1648,41 @@ export class PackageLoadPool {
       ) => Promise<{
          schemas: Record<string, unknown>;
          errors: Record<string, string>;
+         unread?: ReadonlySet<string>;
       }>,
    ): Promise<{
       schemas: Record<string, unknown>;
       errors: Record<string, string>;
    }> {
-      const result = await read(tables);
+      const reads = new Map<string, number>();
+      const counted = (
+         asked: Record<string, string>,
+         answer: Awaited<ReturnType<typeof read>>,
+      ) => {
+         for (const key of Object.keys(asked)) {
+            if (!answer.unread?.has(key)) {
+               reads.set(key, (reads.get(key) ?? 0) + 1);
+            }
+         }
+         return answer;
+      };
+      const first = counted(tables, await read(tables));
+      const result = { schemas: first.schemas, errors: first.errors };
       // A served copy's pass reads once, as the inline pass it stands in for
       // does, so its answer never depends on whether a worker was idle.
       if (ctx.kind !== "load") return result;
       const running = () =>
          this.jobs.get(ctx.jobId) === ctx && ctx.refusal === undefined;
       const policy = this.refusedReadRetry;
-      for (let n = 1; n < policy.maxAttempts; n++) {
+      for (;;) {
          const refused = Object.keys(result.errors).filter((key) =>
             databaseRefusedRead(result.errors[key]),
          );
          if (refused.length === 0 || !running()) break;
+         // Which retry this is: of the table read most, the one each pass
+         // stopped at.
+         const n = Math.max(...refused.map((key) => reads.get(key) ?? 0));
+         if (n >= policy.maxAttempts) break;
          const delay = backoffDelayMs(policy, n);
          logger.warn(
             "PackageLoadPool: database refused a schema read; retrying",
@@ -1676,10 +1698,10 @@ export class PackageLoadPool {
          );
          await policy.sleep(delay);
          if (!running()) break;
-         const again = await read(
-            Object.fromEntries(refused.map((key) => [key, tables[key]])),
-            performance.now(),
+         const asked = Object.fromEntries(
+            refused.map((key) => [key, tables[key]]),
          );
+         const again = counted(asked, await read(asked, performance.now()));
          for (const key of refused) {
             if (again.schemas[key] !== undefined) {
                result.schemas[key] = again.schemas[key];
@@ -1701,7 +1723,10 @@ export class PackageLoadPool {
     * at once, which {@link retryingRefusedReads} reads again first. Once the
     * job has ended, is marked, or (a served copy's pass) has found the
     * connection busy, the tables not yet read are answered with that reason
-    * and never read; those already read keep their answers.
+    * and never read; those already read keep their answers. A refusal at
+    * once stops the pass too: the database has no session for the next
+    * table either. The tables after it carry that refusal, `unread`, so the
+    * retry reads them, from the refused one on.
     */
    private async readTablesInTurn(
       ctx: JobContext,
@@ -1715,14 +1740,22 @@ export class PackageLoadPool {
    ): Promise<{
       schemas: Record<string, unknown>;
       errors: Record<string, string>;
+      unread: ReadonlySet<string>;
    }> {
       const schemas: Record<string, unknown> = {};
       const errors: Record<string, string> = {};
+      const unread = new Set<string>();
       const keys = Object.keys(tables);
+      const stopAt = (i: number, reason: string) => {
+         for (const rest of keys.slice(i)) {
+            errors[rest] = reason;
+            unread.add(rest);
+         }
+      };
       for (const [i, key] of keys.entries()) {
          const stop = this.stoppedReading(ctx, connectionName);
          if (stop !== undefined) {
-            for (const rest of keys.slice(i)) errors[rest] = stop;
+            stopAt(i, stop);
             break;
          }
          const one = await read({ [key]: tables[key] });
@@ -1734,8 +1767,15 @@ export class PackageLoadPool {
          if (noteRefusals && failures.length > 0) {
             this.noteRefusal(ctx, connectionName, failures);
          }
+         const refusedAtOnce = Object.values(one.errors).find((error) =>
+            databaseRefusedRead(error),
+         );
+         if (refusedAtOnce !== undefined) {
+            stopAt(i + 1, refusedAtOnce);
+            break;
+         }
       }
-      return { schemas, errors };
+      return { schemas, errors, unread };
    }
 
    /**

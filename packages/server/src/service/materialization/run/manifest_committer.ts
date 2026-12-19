@@ -229,6 +229,13 @@ export class ManifestCommitter {
       metadata: Record<string, unknown>,
       serve?: (finish: (served: Served) => Promise<void>) => Promise<void>,
       serveTimeoutMs: number = AUTO_LOAD_TIMEOUT_MS,
+      /**
+       * The final write lands only while the package's `latest` is
+       * `version` (or unset), read in the same statement. When `latest` has
+       * moved off it, nothing is written and `moved` runs instead; it
+       * throws, and the run settles as the throw says.
+       */
+      whileLatest?: { version: string; moved: () => Promise<never> },
    ): Promise<Record<string, unknown>> {
       const manifest: BuildManifestResult = {
          builtAt: new Date().toISOString(),
@@ -264,7 +271,7 @@ export class ManifestCommitter {
          const write = async () => {
             const current = await this.repository.getMaterializationById(id);
             const superseded = current?.metadata?.[SUPERSEDED_TABLES_KEY];
-            await this.deps.lifecycle.transition(id, "MANIFEST_FILE_READY", {
+            const record = {
                completedAt: new Date(),
                manifest,
                metadata: {
@@ -275,7 +282,23 @@ export class ManifestCommitter {
                   ...served.metadata,
                },
                ...(served.error !== undefined ? { error: served.error } : {}),
-            });
+            };
+            if (whileLatest === undefined) {
+               await this.deps.lifecycle.transition(
+                  id,
+                  "MANIFEST_FILE_READY",
+                  record,
+               );
+            } else if (
+               (await this.deps.lifecycle.transitionWhileLatest(
+                  id,
+                  "MANIFEST_FILE_READY",
+                  record,
+                  whileLatest.version,
+               )) === null
+            ) {
+               await whileLatest.moved();
+            }
          };
          if (this.deps.withTableLock && rowsReady) {
             await this.deps.withTableLock(
@@ -456,7 +479,7 @@ export class ManifestCommitter {
       return newestIncrementalEntries(list, reader, excludeId);
    }
 
-   /** See materialization_scope.ts, `reseededAfter`: over every run of the package. */
+   /** See domain/serving_line.ts, `reseededAfter`: over every run of the package. */
    async reseededAfter(
       environmentId: string,
       packageName: string,
@@ -857,6 +880,10 @@ export function referenceManifestToEntries(
          ...(ref.dataAsOf ? { dataAsOf: ref.dataAsOf } : {}),
          // Which build of it a downstream's builtFrom names.
          ...(ref.builtAt ? { builtAt: ref.builtAt } : {}),
+         // Its generation, as the host echoed it: carried, read for nothing.
+         ...(ref.generation !== undefined
+            ? { generation: ref.generation }
+            : {}),
          // The address it was built at (its own), carried onto the run's
          // manifest with the entry.
          ...(typeof ref.builtAddress === "string"
@@ -883,7 +910,8 @@ export function referenceManifestToEntries(
  * it is (incremental_upstream.ts). Its `mergeKeyNotUnique`, a finding of one
  * build of one table, goes whenever `ref` names a build not shown to be
  * `base`'s: another `builtAt`, a ledger entry another run (or no named run)
- * advanced, or another table or connection; so does its `builtAddress`.
+ * advanced, or another table or connection; so do its `builtAddress` and
+ * its `generation`.
  */
 function withoutForeignBuild(
    base: ManifestEntry,
@@ -920,6 +948,7 @@ function withoutForeignBuild(
    // claimed for a table whose build never supplied it.
    if (otherTable || otherBuiltAt || otherAdvance) {
       delete out.builtAddress;
+      delete out.generation;
    }
    return out;
 }
