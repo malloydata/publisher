@@ -2148,16 +2148,25 @@ def staging_dir(data_path: str, sync: str, run: str | None = None) -> Path:
     return root / run if run else root
 
 
-def lock_sync(data_path: str, sync: str) -> BinaryIO:
-    """Take the sync's run lock without waiting; the lock goes with the returned file, so the caller holds it until the run ends."""
+def refuse_linked_staging(directory: Path, data_path: str, sync: str) -> None:
+    """A link at the staging root or its parent would send the lock, a run's files and a reset's deletions into another directory."""
+    expected = Path(data_path).resolve() / STAGING_DIR / sync
+    for path in (directory.parent, directory):
+        if path.is_symlink() or directory.resolve() != expected:
+            raise Refusal(f"{path} is a link, or leads outside the catalog's data path", f"replace it with a plain directory, or remove it ({expected} is where staging lives)")
+
+
+def lock_sync(data_path: str, sync: str, again: str = "run again") -> BinaryIO:
+    """Take the sync's run lock without waiting; the lock goes with the returned file, so the caller holds it until the run or reset ends."""
     directory = staging_dir(data_path, sync)
+    refuse_linked_staging(directory, data_path, sync)
     directory.mkdir(parents=True, exist_ok=True)
     handle = open(directory / RUN_LOCK, "wb")
     try:
         fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:
         handle.close()
-        raise Refusal(f"another run of sync {sync} is in progress", f"wait for it to finish, then run again (the lock is {directory / RUN_LOCK})") from None
+        raise Refusal(f"another run of sync {sync} is in progress", f"wait for it to finish, then {again} (the lock is {directory / RUN_LOCK})") from None
     return handle
 
 
@@ -2613,17 +2622,31 @@ def reset_command(args: argparse.Namespace) -> int:
     admin = Admin(args.admin)
     catalog = f"/catalogs/{_segment(args.catalog)}"
     recorded = admin.get(catalog)["dataPath"]  # read first, so a lost reply here cannot fail a drop that succeeded
-    admin.call("DELETE", f"{catalog}/schemas/{_segment(args.sync)}")
-    with contextlib.suppress(Refusal):  # a catalog on remote storage has no staging directory here
-        staging = staging_dir(local_data_path(recorded), args.sync)
-        try:
-            shutil.rmtree(staging)
-        except FileNotFoundError:
-            pass  # nothing was kept
-        except OSError as error:
-            warn(f"could not remove the staged files in {staging}: {error}")
+    try:
+        data_path = local_data_path(recorded)
+    except Refusal:
+        data_path = None  # a catalog on remote storage has no staging directory here, and no run lock
+    lock = lock_sync(data_path, args.sync, "reset again") if data_path else None  # before the drop: a live run holds it
+    try:
+        admin.call("DELETE", f"{catalog}/schemas/{_segment(args.sync)}")
+        if data_path:
+            clear_staging(staging_dir(data_path, args.sync))
+    finally:
+        if lock:
+            lock.close()
     print(f"dropped sync {args.sync}: its tables are gone; the next run starts from scratch")
     return 0
+
+
+def clear_staging(staging: Path) -> None:
+    """Remove a sync's staged runs but never its `.run.lock`: deleting it would let a run that holds the old file and a new one hold two locks."""
+    for entry in staging.iterdir():
+        if entry.name == RUN_LOCK:
+            continue
+        try:
+            shutil.rmtree(entry) if entry.is_dir() and not entry.is_symlink() else entry.unlink()
+        except OSError as error:
+            warn(f"could not remove the staged files in {entry}: {error}")
 
 
 def claim_stdout() -> TextIO:

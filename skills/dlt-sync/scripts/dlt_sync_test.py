@@ -533,10 +533,69 @@ class ResetTests(unittest.TestCase):
             code, out, _, requests = self.reset([(200, {"dataPath": lake + "/"}), (200, {})])
             self.assertEqual(code, 0)
             self.assertEqual([r[0] for r in requests], ["GET", "DELETE"])
-            self.assertFalse(Path(lake, "dlt-sync-staging", "shop").exists())
+            self.assertEqual([entry.name for entry in Path(lake, "dlt-sync-staging", "shop").iterdir()], [dlt_sync.RUN_LOCK])  # the run's files go and its lock stays
             self.assertTrue(other.exists())
             self.assertTrue(all(directory.exists() for directory in table_files), "a table named staging.shop keeps its files")
             self.assertEqual(out.strip(), "dropped sync shop: its tables are gone; the next run starts from scratch")
+
+    def test_a_reset_while_a_run_holds_the_lock_is_refused_and_touches_nothing(self):
+        with tempfile.TemporaryDirectory() as lake:
+            running = Path(lake, "dlt-sync-staging", "shop", "run1", "out")
+            running.mkdir(parents=True)
+            Path(running, "orders.r0.0.parquet").write_text("x")
+            held = dlt_sync.lock_sync(lake, "shop")
+            try:
+                code, out, err, requests = self.reset([(200, {"dataPath": lake})])
+            finally:
+                held.close()
+            self.assertEqual(code, 1)
+            self.assertEqual([r[0] for r in requests], ["GET"])  # the data path is read to find the lock; nothing is dropped
+            self.assertIn("another run of sync shop is in progress", err)
+            self.assertIn("fix: wait for it to finish, then reset again", err)
+            self.assertNotIn("dropped sync", out)
+            self.assertTrue(Path(running, "orders.r0.0.parquet").exists())
+
+    def test_the_run_lock_survives_a_reset_and_a_run_after_it_takes_the_same_lock(self):
+        with tempfile.TemporaryDirectory() as lake:
+            Path(lake, "dlt-sync-staging", "shop", "run1").mkdir(parents=True)
+            lock_path = Path(lake, "dlt-sync-staging", "shop", dlt_sync.RUN_LOCK)
+            lock_path.write_text("")
+            inode = lock_path.stat().st_ino
+            code, _, _, _ = self.reset([(200, {"dataPath": lake}), (200, {})])
+            self.assertEqual(code, 0)
+            self.assertEqual(lock_path.stat().st_ino, inode)
+            self.assertFalse(Path(lake, "dlt-sync-staging", "shop", "run1").exists())
+            held = dlt_sync.lock_sync(lake, "shop")  # the reset released its own lock
+            try:
+                self.assertEqual(os.fstat(held.fileno()).st_ino, inode)
+                with self.assertRaises(Refusal):
+                    dlt_sync.lock_sync(lake, "shop")
+            finally:
+                held.close()
+
+    def test_a_staging_root_that_is_a_link_is_refused_and_the_target_is_left_alone(self):
+        with tempfile.TemporaryDirectory() as lake, tempfile.TemporaryDirectory() as elsewhere:
+            Path(elsewhere, "precious.txt").write_text("x")
+            Path(elsewhere, "run1").mkdir()
+            Path(lake, "dlt-sync-staging").mkdir()
+            Path(lake, "dlt-sync-staging", "shop").symlink_to(elsewhere)
+            code, out, err, requests = self.reset([(200, {"dataPath": lake})])
+            self.assertEqual((code, [r[0] for r in requests]), (1, ["GET"]))
+            self.assertIn("is a link", err)
+            self.assertNotIn("dropped sync", out)
+            self.assertEqual(sorted(entry.name for entry in Path(elsewhere).iterdir()), ["precious.txt", "run1"])
+
+    def test_a_staging_parent_that_is_a_link_is_refused_and_the_target_is_left_alone(self):
+        with tempfile.TemporaryDirectory() as lake, tempfile.TemporaryDirectory() as elsewhere:
+            Path(elsewhere, "shop", "run1").mkdir(parents=True)
+            Path(lake, "dlt-sync-staging").symlink_to(elsewhere)
+            code, out, err, requests = self.reset([(200, {"dataPath": lake})])
+            self.assertEqual((code, [r[0] for r in requests]), (1, ["GET"]))
+            self.assertIn("is a link", err)
+            self.assertTrue(Path(elsewhere, "shop", "run1").is_dir())
+            self.assertFalse(Path(elsewhere, "shop", dlt_sync.RUN_LOCK).exists())
+            with self.assertRaises(Refusal):
+                dlt_sync.lock_sync(lake, "shop")  # `run` takes the same lock, so it is refused the same way
 
     def test_a_refused_drop_removes_nothing(self):
         with tempfile.TemporaryDirectory() as lake:
@@ -554,6 +613,7 @@ class ResetTests(unittest.TestCase):
 
     def test_a_staging_directory_that_cannot_be_removed_warns_and_the_drop_still_succeeds(self):
         with tempfile.TemporaryDirectory() as lake:
+            Path(lake, "dlt-sync-staging", "shop", "run1").mkdir(parents=True)
             with unittest.mock.patch.object(dlt_sync.shutil, "rmtree", side_effect=PermissionError("denied")):
                 code, out, err, _ = self.reset([(200, {"dataPath": lake}), (200, {})])
             self.assertEqual(code, 0)
