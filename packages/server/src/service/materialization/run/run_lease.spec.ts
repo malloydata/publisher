@@ -22,7 +22,14 @@ import {
    trackedRunIds,
 } from "../../../storage/duckdb/run_lease";
 import { initializeSchema } from "../../../storage/duckdb/schema";
-import { RunLifecycle, RunTimers, STOP_UNWIND_WARN_MS } from "./run_lifecycle";
+import {
+   RUN_TIMED_OUT_ERROR,
+   RunLifecycle,
+   RunTimers,
+   STOP_UNWIND_WARN_MS,
+} from "./run_lifecycle";
+import { installSettings } from "../../../test_helpers/settings_env";
+import { RUN_TIMED_OUT_CODE } from "../../../storage/DatabaseInterface";
 
 const ENV_ID = "env-lease";
 
@@ -169,6 +176,102 @@ describe("stopping a run stuck in an await that ignores its abort", () => {
          "CANCELLED",
       );
       // Its watchdog went with it.
+      expect(timers.timeouts.size).toBe(0);
+   });
+});
+
+describe("a whole-run deadline (materialization.runTimeoutSeconds)", () => {
+   let restore: () => void;
+   afterEach(() => restore());
+
+   it("ends a run still running at the deadline, recording FAILED with RUN_TIMED_OUT, not retryable", async () => {
+      restore = installSettings({
+         env: { PUBLISHER_MATERIALIZATION_RUN_TIMEOUT_SECONDS: "3600" },
+      }).restore;
+      const timers = new ManualTimers();
+      const lifecycle = new RunLifecycle(() => repository, timers);
+      const run = await repository.createMaterialization(ENV_ID, "pkg");
+      const settled = new Promise<void>((resolve) => {
+         lifecycle.runInBackground(
+            run.id,
+            (signal) =>
+               new Promise<void>((_, reject) =>
+                  signal.addEventListener("abort", () =>
+                     reject(new Error("aborted")),
+                  ),
+               ),
+            resolve,
+         );
+      });
+      expect([...timers.timeouts.values()].map((t) => t.ms)).toEqual([
+         3_600_000,
+      ]);
+      const warn = spyOn(logger, "warn");
+      try {
+         timers.fireTimeouts();
+         await settled;
+         expect(warn.mock.calls as unknown[][]).toContainEqual([
+            "materialization.run.timed_out",
+            { runId: run.id, runTimeoutSeconds: 3600 },
+         ]);
+      } finally {
+         warn.mockRestore();
+      }
+      const stopped = await repository.getMaterializationById(run.id);
+      expect(stopped?.status).toBe("FAILED");
+      expect(stopped?.error).toBe(RUN_TIMED_OUT_ERROR);
+      expect(stopped?.metadata).toMatchObject({
+         timedOut: true,
+         errorCode: RUN_TIMED_OUT_CODE,
+         errorRetryable: false,
+      });
+      // Its watchdogs went with it.
+      expect(timers.timeouts.size).toBe(0);
+   });
+
+   it("keeps a stop by hand CANCELLED when the deadline passes while it unwinds", async () => {
+      restore = installSettings({
+         env: { PUBLISHER_MATERIALIZATION_RUN_TIMEOUT_SECONDS: "60" },
+      }).restore;
+      const timers = new ManualTimers();
+      const lifecycle = new RunLifecycle(() => repository, timers);
+      const run = await repository.createMaterialization(ENV_ID, "pkg");
+      let unwind!: () => void;
+      const settled = new Promise<void>((resolve) => {
+         lifecycle.runInBackground(
+            run.id,
+            () =>
+               new Promise<void>((_, reject) => {
+                  unwind = () => reject(new Error("aborted"));
+               }),
+            resolve,
+         );
+      });
+      await lifecycle.cancel(run.id);
+      timers.fireTimeouts();
+      unwind();
+      await settled;
+      const stopped = await repository.getMaterializationById(run.id);
+      expect(stopped?.status).toBe("CANCELLED");
+      expect(stopped?.metadata?.timedOut).toBeUndefined();
+   });
+
+   it("sets no deadline by default, and disarms one when the run settles first", async () => {
+      restore = installSettings({ env: {} }).restore;
+      const timers = new ManualTimers();
+      const lifecycle = new RunLifecycle(() => repository, timers);
+      const run = await repository.createMaterialization(ENV_ID, "pkg");
+      lifecycle.runInBackground(run.id, () => new Promise<void>(() => {}));
+      expect(timers.timeouts.size).toBe(0);
+      restore();
+
+      restore = installSettings({
+         env: { PUBLISHER_MATERIALIZATION_RUN_TIMEOUT_SECONDS: "60" },
+      }).restore;
+      const quick = await repository.createMaterialization(ENV_ID, "other");
+      await new Promise<void>((resolve) => {
+         lifecycle.runInBackground(quick.id, async () => {}, resolve);
+      });
       expect(timers.timeouts.size).toBe(0);
    });
 });

@@ -719,6 +719,13 @@ export class PlanLifecycle {
          // The files on disk now carry an invalid annotation, or the
          // package serves an older model than its files: that plan is not
          // this package's, so the re-derivation fails and no run builds it.
+         // The freshness checks are not in this text: they read the
+         // package's `materialization`, which the worker's plan does not
+         // carry, and a package that fails them never loads or publishes
+         // (the main-thread load gate and the publish checks refuse it).
+         // Files edited since the load to fail them fail its reload too,
+         // which leaves the package stale, and `stale` below fails this
+         // re-derivation.
          const invalid = workerPlan?.ok
             ? loadGateText(workerPlan.packagePlan, {
                  versionScoped: this.versionOwnsTables(),

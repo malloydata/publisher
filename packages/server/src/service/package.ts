@@ -117,7 +117,6 @@ import {
    targetContainerKey,
    type TargetContainerReadings,
 } from "./materialization/domain/target_containers";
-import { createHash } from "crypto";
 import * as fs from "fs/promises";
 import { realpathSync } from "fs";
 import * as path from "path";
@@ -409,6 +408,7 @@ import {
    inheritSessionCapConnections,
    sessionCapFindingsOf,
 } from "./sessions/cap_findings";
+import { sha256Hex } from "./address/digest";
 
 type ApiDatabase = components["schemas"]["Database"];
 type ApiModel = components["schemas"]["Model"];
@@ -1776,21 +1776,14 @@ export class Package implements LoadGatedPackage {
    }
 
    /**
-    * Remove a staged package directory whose load failed. Never a watch-mode
-    * symlink: removing it would unmount the package on a half-typed save until
-    * a restart. Never throws.
+    * Remove a staged package directory whose load failed: one the caller
+    * created, never a package's own folder or a watched source directory
+    * (see `cleanupDirectoryOnFailure`). Never throws.
     */
    private static async removeFailedPackageDirectory(
       packagePath: string,
    ): Promise<void> {
       try {
-         const stat = await fs.lstat(packagePath).catch(() => null);
-         if (stat?.isSymbolicLink()) {
-            logger.info(
-               `Skipping cleanup of symlinked package path on failure: ${packagePath}`,
-            );
-            return;
-         }
          await fs.rm(packagePath, { recursive: true, force: true });
          logger.info(`Cleaned up failed package directory: ${packagePath}`);
       } catch (cleanupError) {
@@ -4058,9 +4051,8 @@ export class Package implements LoadGatedPackage {
             : []),
          // Legal but probably unintended, e.g. a typo'd merge_key=.
          ...this.mz.incrementalPolicyAdvisories(),
-         // Freshness settings that contradict each other (freshness v1):
-         // each warns for one release, then fails the load.
-         // deprecation:freshness-check-warnings
+         // A freshness chain link that is only structural (freshness v1);
+         // every other freshness finding fails the load.
          ...this.mz.freshnessCheckWarnings(),
          ...materializationConfigWarnings({
             declarations: this.queryMetadataDeclarations(),
@@ -4499,6 +4491,11 @@ export class Package implements LoadGatedPackage {
    /** See {@link PackageMaterialization.persistencePolicyWarnings}. */
    public persistencePolicyWarnings(): string[] {
       return this.mz.persistencePolicyWarnings();
+   }
+
+   /** See {@link PackageMaterialization.formatFreshnessGateText}. */
+   public formatFreshnessGateText(): string {
+      return this.mz.formatFreshnessGateText();
    }
 
    /** See {@link PackageMaterialization.formatInvalidPersistencePolicy}. */
@@ -5727,10 +5724,7 @@ export class Package implements LoadGatedPackage {
             const text = await fs
                .readFile(new URL(url), "utf8")
                .catch(() => undefined);
-            if (
-               text === undefined ||
-               createHash("sha256").update(text).digest("hex") !== digest
-            ) {
+            if (text === undefined || sha256Hex(text) !== digest) {
                return false;
             }
          }
@@ -5795,10 +5789,7 @@ export class Package implements LoadGatedPackage {
             const text = await fs
                .readFile(new URL(url), "utf8")
                .catch(() => undefined);
-            if (
-               text === undefined ||
-               createHash("sha256").update(text).digest("hex") !== digest
-            ) {
+            if (text === undefined || sha256Hex(text) !== digest) {
                return false;
             }
          }
@@ -5827,10 +5818,7 @@ export class Package implements LoadGatedPackage {
          const digest = digests.get(canonicalPath(file));
          if (digest === undefined) return false;
          const text = await fs.readFile(file, "utf8").catch(() => undefined);
-         if (
-            text === undefined ||
-            createHash("sha256").update(text).digest("hex") !== digest
-         ) {
+         if (text === undefined || sha256Hex(text) !== digest) {
             return false;
          }
       }

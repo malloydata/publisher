@@ -36,8 +36,9 @@ zsh does not split it into words. Type flags out, or use an array:
       --package <repo>/<target> --out <work>/optimization --name optimization
 
     # 2. eval.toml in <set> (below), then two Publishers, both watching
-    E serve model --set <set> --watch-env <model env> --reinit
-    E serve truth --set <set> --watch-env <truth env> --reinit
+    #    (add --reinit to each on a release before 0.28.0)
+    E serve model --set <set> --watch-env <model env>
+    E serve truth --set <set> --watch-env <truth env>
 
 Steps 1 and 2 are all a run needs before `R begin`. `--watch-env` is not
 optional for an improve run: `R begin` refuses a model server that does not
@@ -173,9 +174,10 @@ model, app, rows). Pins and readiness are in `reference/pinning-a-run.md`.
 The model server must watch the target, or every reload answers the published
 version unchanged and every candidate measures the base. `R begin` checks
 (`watchedEnvironment` on `GET /api/v0/status`) and refuses with the fix: stop the server,
-then `E serve model --set <set> --watch-env <env>`, with `--reinit` once if
-the package was first loaded without watching. A watched package is a
-symlink under the server root's `publisher_data/<env>/`. The truth server
+then `E serve model --set <set> --watch-env <env>`. From 0.28.0 the flag
+takes effect on any boot and the server reads the package from its source
+directory; on an older pinned release add `--reinit` once if the package was
+first loaded without watching. The truth server
 watches the history package so the app reads new rows after `R push`.
 
 **One rebuild an edit, and a whole index.** A server that watches recompiles a

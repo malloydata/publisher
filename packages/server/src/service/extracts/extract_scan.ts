@@ -39,7 +39,6 @@
 
 import { destinationTablePath } from "../materialization/domain/destination_table_path";
 import { Annotations, MalloyTranslator } from "@malloydata/malloy";
-import { createHash } from "crypto";
 import { ParseUtil, type Tag } from "@malloydata/malloy-tag";
 import * as path from "path";
 import { fileURLToPath, pathToFileURL } from "url";
@@ -68,9 +67,11 @@ import { QUERY_METADATA_INVALID_CODE } from "../materialization/domain/query_met
 import { parseMalloynb } from "../deprecated/malloynb";
 import { CANONICAL_AUTHORIZE_ROUTES } from "../authorize_routes";
 import {
+   extractMaxBelowPackageWindowMessage,
    FRESHNESS_WINDOW_PROBLEM,
    freshnessWindowSeconds,
 } from "../materialization/domain/freshness";
+import type { ExtractPackageWindowMax } from "../materialization/domain/extract_generation";
 import { identifier, stringLiteral } from "../malloy_text";
 import type { QueryMetadata } from "../query_metadata";
 import { readQueryMetadataGroup } from "../materialization/domain/query_metadata_group";
@@ -96,6 +97,7 @@ import {
    type StorageWarning,
    keyLineOf,
 } from "./storage_rewrite";
+import { canonicalJson, sha256Hex } from "../address/digest";
 
 /** The route an extract is declared on: `#(extract)`. */
 const EXTRACT_ROUTE = "extract";
@@ -221,6 +223,13 @@ export interface ExtractDeclaration {
    freshnessWindow?: string;
    /** `freshness.max=`, from the tag only. */
    freshnessMax?: string;
+   /**
+    * A `freshness.max=` with no `freshness.window=` of its own: it is held
+    * to the package default window, which a policy PATCH may change after
+    * this scan (freshness_checks.ts, `extractMaxBelowPackageWindow`).
+    * `subject` names the declaration as its finding does.
+    */
+   packageWindowMax?: ExtractPackageWindowMax;
    /**
     * Why it is refused as caller-dependent (`extract-caller-dependent`'s
     * message): its query, or something upstream of it, reads a given or
@@ -376,12 +385,6 @@ export interface ExtractScan {
    storageRewritten?: StorageRewritten[];
    /** The rewrite's own warnings (a rollup's dropped `storage=`). */
    storageWarnings?: StorageWarning[];
-   /**
-    * The freshness checks' warnings on an extract: a `freshness.max`
-    * shorter than the package default window it takes
-    * (`freshness-max-below-window`), a warning before it fails the load.
-    */
-   freshnessWarnings?: StorageWarning[];
 }
 
 /** One edit of a file's text: `start` to `end` replaced by `text`. */
@@ -544,7 +547,7 @@ export function hasSyntaxError(text: string): boolean {
 
 /** A file's text digest, as {@link boundExtractFiles} names it. */
 export function extractTextDigest(text: string): string {
-   return createHash("sha256").update(text).digest("hex");
+   return sha256Hex(text);
 }
 
 /**
@@ -2634,7 +2637,6 @@ function declarationsOf(
 ): ExtractScan {
    const byUrl = new Map(files.map((f) => [f.file.url, f]));
    const findings: ExtractFinding[] = [];
-   const freshnessWarnings: StorageWarning[] = [];
    const declarations: ExtractDeclaration[] = [];
    /** A view's source definition, from the definitions the view's file declares. */
    const sourceOf = (view: Definition): Definition | undefined => {
@@ -2745,6 +2747,14 @@ function declarationsOf(
           * named `#(extract) on <q>`; a rewritten one's at the line of its
           * note that writes that key, named as its author wrote it.
           */
+         /** The line a finding about `message`'s key is at, rewritten. */
+         const keyLine = (message: string) =>
+            keyLineOf(rewrite!, /^[A-Za-z_]*/.exec(message)![0]);
+         /** How a finding about `message` names the declaration. */
+         const subjectOf = (q: string, message: string) =>
+            rewrite
+               ? `${rewrite.authored} on ${q} (${rewrite.modelPath}:${keyLine(message) + 1})`
+               : `#(extract) on ${q}`;
          const declarationFinding = (
             code: string,
             q: string,
@@ -2753,15 +2763,14 @@ function declarationsOf(
             into?: ExtractFinding["into"],
          ) => {
             if (!rewrite) {
-               finding(code, `#(extract) on ${q}: ${message}`, into);
+               finding(code, `${subjectOf(q, message)}: ${message}`, into);
                return;
             }
-            const at = keyLineOf(rewrite, /^[A-Za-z_]*/.exec(message)![0]);
             findings.push({
                code,
                modelPath: file.file.modelPath,
-               line: at,
-               message: `${rewrite.authored} on ${q} (${rewrite.modelPath}:${at + 1}): ${message}`,
+               line: keyLine(message),
+               message: `${subjectOf(q, message)}: ${message}`,
                ...(into ? { into } : {}),
             });
          };
@@ -2834,17 +2843,18 @@ function declarationsOf(
             freshnessWindowSeconds(declared.freshnessMax)! <
                freshnessWindowSeconds(window)!;
          if (maxBelowWindow && declared.freshnessWindow === undefined) {
-            // Under the package default only, a warning for one release
-            // (`freshness-max-below-window`): before 0.26.0 a model file's
-            // `## freshness` window could stand between, and a package that
-            // loaded then must load now.
-            // deprecation:freshness-check-warnings
-            freshnessWarnings.push({
-               code: "freshness-max-below-window",
-               modelPath: file.file.modelPath,
-               subject: q,
-               message: `#(extract) on ${q} declares freshness.max="${declared.freshnessMax}", shorter than the package default window (freshness.window="${window}") in publisher.json it takes: the extract would fail before it is ever stale. Raise its freshness.max to at least ${window}; from the next release this fails the load.`,
-            });
+            // Under the package default, the freshness check's own code
+            // (`freshness-max-below-window`), as a stored table's.
+            declarationFinding(
+               "freshness-max-below-window",
+               q,
+               extractMaxBelowPackageWindowMessage(
+                  declared.freshnessMax!,
+                  window!,
+               ),
+               { connection: declared.connection, table: declared.target },
+            );
+            continue;
          } else if (maxBelowWindow) {
             declarationFinding(
                "extract-invalid",
@@ -2933,6 +2943,15 @@ function declarationsOf(
             ...(target.viewName ? { viewName: target.viewName } : {}),
             ...declared,
             ...(window !== undefined ? { freshnessWindow: window } : {}),
+            ...(declared.freshnessMax !== undefined &&
+            declared.freshnessWindow === undefined
+               ? {
+                    packageWindowMax: {
+                       subject: subjectOf(q, "freshness.max="),
+                       max: declared.freshnessMax,
+                    },
+                 }
+               : {}),
             exactCompare,
             ...(generatedFrom
                ? {
@@ -3105,13 +3124,11 @@ function declarationsOf(
       }
       d.gateReads = [...names].sort();
       d.gateReaders = readers;
-      d.decisionDigest = createHash("sha256")
-         .update(
-            JSON.stringify(
-               [...decided].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)),
-            ),
-         )
-         .digest("hex");
+      d.decisionDigest = sha256Hex(
+         canonicalJson(
+            [...decided].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)),
+         ),
+      );
    }
 
    // A stored table over an extract's reader (a #(materialize), a rollup, a
@@ -3648,7 +3665,6 @@ function declarationsOf(
       findings,
       ...(readerStored.length > 0 ? { readerStored } : {}),
       ...(modelRefinements.length > 0 ? { modelRefinements } : {}),
-      ...(freshnessWarnings.length > 0 ? { freshnessWarnings } : {}),
    };
 }
 

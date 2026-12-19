@@ -402,3 +402,14 @@ export function storeFailureFallbackOf(
    if (kind === "rollup") return "base";
    return fallback === "live" ? "live" : undefined;
 }
+
+/**
+ * The finding (`freshness-max-below-window`) on an extract whose
+ * `freshness.max=` is shorter than the package default window it takes.
+ */
+export function extractMaxBelowPackageWindowMessage(
+   max: string,
+   window: string,
+): string {
+   return `freshness.max="${max}" is shorter than the package default window (freshness.window="${window}") in publisher.json it takes: the extract would fail before it is ever stale. Raise its freshness.max to at least ${window}`;
+}

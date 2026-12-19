@@ -70,8 +70,8 @@ Unknown top-level keys are ignored and preserved. Inside `retrieval` they are no
 package load with a message naming the valid ones. `version` is read when the package is published
 from a location (`POST …/packages` with a `location`): it numbers the immutable version that publish
 creates, and a publish without one is refused. A package in `publisher.config.json` is published
-the same way, unless its environment is watched (`--watch-env`), which mounts it in place and
-ignores it. See [package-versions.md](package-versions.md). (One more field, `manifestLocation`, exists for orchestrated
+the same way, unless its environment is watched (`--watch-env`), which serves it from its source
+directory and ignores it. See [package-versions.md](package-versions.md). (One more field, `manifestLocation`, exists for orchestrated
 control-plane deployments; a locally authored package never needs it. It is deprecated and goes
 away with the package `PATCH` that writes it: bind a version's build manifest with
 `PUT …/versions/{v}/manifest` instead. See [#1540](https://github.com/malloydata/publisher/issues/1540).)
@@ -485,8 +485,8 @@ compiles it, and serves it. A package that declares no `version` fails to load. 
   nothing, and neither does a reload: `GET …/packages/{pkg}?reload=true` or `reload_package`
   answers the version unchanged. To ship an edit, bump `version` in `publisher.json` and publish
   again. See [package-versions.md](package-versions.md).
-- In watch mode (`--watch-env <env>`), the environment's local packages are mounted in place as
-  symlinks instead, with no versions, and an edit is read: reload the package to recompile it,
+- In watch mode (`--watch-env <env>`), the environment's local packages are served from their
+  source directories instead, where they are, with no versions, and an edit is read: reload the package to recompile it,
   `GET /api/v0/environments/{env}/packages/{pkg}?reload=true` over REST or the `reload_package`
   MCP tool. A reload that fails to compile leaves the files alone and keeps serving the previous
   model.

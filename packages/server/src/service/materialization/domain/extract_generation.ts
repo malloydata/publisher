@@ -179,6 +179,11 @@ export interface PlannedExtract {
     * (`ExtractBuildContext.packageFilesChanged`). Never on the wire.
     */
    packageFiles?: string[];
+   /**
+    * A `freshness.max=` with no `freshness.window=` of its own, which the
+    * package default window bounds. Never on the wire.
+    */
+   packageWindowMax?: ExtractPackageWindowMax;
    /** Why it was refused at load, when it was. */
    refusal?: {
       code: string;
@@ -186,6 +191,14 @@ export interface PlannedExtract {
       why?: string;
       fix?: ExtractFinding["fix"];
    };
+}
+
+/** An extract's `freshness.max=` that the package default window bounds. */
+export interface ExtractPackageWindowMax {
+   /** How a finding names the declaration, as `#(extract) on <q>`. */
+   subject: string;
+   /** `freshness.max=`, as written. */
+   max: string;
 }
 
 /** A stored table an extract's query reads, as the build plan plans it. */
