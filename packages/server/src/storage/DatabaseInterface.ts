@@ -566,7 +566,8 @@ export const INTERRUPTED_RUN_METADATA = {
  * The code a run records in its metadata (`errorCode`), beside
  * `errorRetryable: false`, when `materialization.runTimeoutSeconds` ended
  * it: FAILED, not CANCELLED, which says someone asked for it to stop. A
- * scheduled run's retry is its schedule's next instant.
+ * scheduled run's retry is its schedule's next instant. A run's code, not an
+ * HTTP reason: no request is answered with it.
  */
 export const RUN_TIMED_OUT_CODE = "RUN_TIMED_OUT";
 

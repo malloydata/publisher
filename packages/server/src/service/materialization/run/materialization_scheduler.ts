@@ -45,7 +45,10 @@ import { CronEvaluator } from "./cron_evaluator";
 import type { MaterializationEnvironment, MaterializationHost } from "../host";
 import type { MaterializationService } from "./materialization_service";
 import { VersionRef } from "../../identity";
-import type { Version } from "../../../storage/DatabaseInterface";
+import {
+   RUN_INTERRUPTED_CODE,
+   type Version,
+} from "../../../storage/DatabaseInterface";
 import { scheduledVersions, scopeOf } from "./schedule_eligibility";
 import { locks } from "../../locks";
 import { isActiveRun } from "../domain/types";
@@ -117,7 +120,7 @@ interface ScheduleState {
    stuck?: { runId: string; sinceMs: number; runStartedAtMs: number };
    /**
     * Its fires that failed in a row: a run it fired that ended FAILED (a
-    * timed-out run included), or a create refused for a reason that does not clear. A
+    * timed-out run included, an interrupted one not), or a create refused for a reason that does not clear. A
     * committed run resets it. The schedule keeps firing on its cron
     * whatever the streak ({@link FAILURE_STREAK_WARN}).
     */
@@ -963,7 +966,11 @@ export class MaterializationScheduler {
       delete armed.watching;
       if (run.status === "MANIFEST_FILE_READY") {
          this.fireSucceeded(target, armed);
-      } else if (run.status === "FAILED") {
+      } else if (
+         run.status === "FAILED" &&
+         // A shutdown or restart interrupted it: not the schedule's failure.
+         run.metadata?.errorCode !== RUN_INTERRUPTED_CODE
+      ) {
          this.fireFailed(target, armed, {
             runId: run.id,
             code: failureCodeOf(run),

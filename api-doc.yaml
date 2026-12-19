@@ -15477,7 +15477,7 @@ components:
                 long, so `errorRetryable` is `false`, and a scheduled run's
                 retry is its schedule's next occurrence. Either is FAILED,
                 never CANCELLED, which says someone asked for the run to
-                stop.
+                stop. See the run codes in docs/api-overview.md.
             keptTables:
               type: array
               description: >-

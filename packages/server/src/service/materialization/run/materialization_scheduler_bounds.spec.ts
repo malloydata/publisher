@@ -463,6 +463,23 @@ describe("MaterializationScheduler: a failing schedule", () => {
       });
    });
 
+   it("does not count a run a shutdown or restart interrupted, and keeps the streak it had", async () => {
+      const h = harness({ packages: names(1) });
+      h.planned.set("p1", [
+         { outcome: "FAILED", metadata: { errorRetryable: false } },
+         {
+            outcome: "FAILED",
+            metadata: { errorCode: "RUN_INTERRUPTED", errorRetryable: true },
+         },
+      ]);
+      await h.minutes(T0, T0 + HOUR + 15 * MINUTE);
+      expect(h.scheduler.schedules()[0].failureStreak).toEqual({
+         count: 1,
+         lastRunId: "run-1",
+         code: "warehouse_error",
+      });
+   });
+
    it("does not count a run that was stopped", async () => {
       const h = harness({ packages: names(1) });
       h.planned.set("p1", [
