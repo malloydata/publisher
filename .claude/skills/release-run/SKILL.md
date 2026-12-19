@@ -90,6 +90,11 @@ answer. Post it once a day, or when every lane is blocked. Write each answer bac
 - Checkpoints: the heavy tier on the train tip daily if it changed, after a PR touching processes,
   file paths, storage or locks boards, and once at release. On a failure, bisect over the boardings
   since the last green checkpoint.
+- Consumer tier: before release, at the last checkpoint, the downstream consumer runs its own checks
+  (its load test and plan-diff) against the train tip. Record the result as a ledger row; a break is
+  fixed on the train while the PR that caused it is still open.
+- The plan and the ledger are public: no deployment cell names, customer names or metric values.
+  Link the consumer's private records by reference.
 - Release: prepare the plan-against-result report, the scripted checks and the combined text for
   the final review. Then stop and hand the replay to the maintainer.
 

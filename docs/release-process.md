@@ -32,7 +32,7 @@ The plan decides how often the release stops to ask a person. The goal is a plan
 minor completes with at most two rounds of questions.
 
 The plan is a file, `docs/releases/<minor>-plan.md`, opened as a PR so its review is on record. Copy
-[releases/TEMPLATE-plan.md](releases/TEMPLATE-plan.md). It has fifteen parts, from scope to the last
+[releases/TEMPLATE-plan.md](releases/TEMPLATE-plan.md). It has sixteen parts, from scope to the last
 production check, and a rubric. After kickoff it is the record every agent reads and writes.
 
 Review before kickoff:
@@ -70,13 +70,17 @@ are still to be built; the bisect script too.
 
 ### What runs where
 
-| Tier       | What runs                                        | When                                                  | Rough cost                                           |
-| ---------- | ------------------------------------------------ | ----------------------------------------------------- | ---------------------------------------------------- |
-| Quick      | Lint, typecheck, unit tests                      | Each push to a draft PR                               | about 10 Linux minutes                               |
-| PR         | Full Linux CI, path-filtered                     | When a PR is marked ready, and each push after        | about 237 Linux minutes                              |
-| Train      | Full Linux CI                                    | Train tip after boardings, debounced                  | about 135 Linux minutes                              |
-| Checkpoint | Windows and macOS, the upgrade test, the hammer  | Daily if changed, after a risky PR boards, at release | about 150 Windows and macOS minutes, plus the hammer |
-| Release    | Nothing new: the gates reuse the last checkpoint | At release                                            | 0                                                    |
+| Tier       | What runs                                                    | When                                                  | Rough cost                                           |
+| ---------- | ------------------------------------------------------------ | ----------------------------------------------------- | ---------------------------------------------------- |
+| Quick      | Lint, typecheck, unit tests                                  | Each push to a draft PR                               | about 10 Linux minutes                               |
+| PR         | Full Linux CI, path-filtered                                 | When a PR is marked ready, and each push after        | about 237 Linux minutes                              |
+| Train      | Full Linux CI                                                | Train tip after boardings, debounced                  | about 135 Linux minutes                              |
+| Checkpoint | Windows and macOS, the upgrade test, the hammer              | Daily if changed, after a risky PR boards, at release | about 150 Windows and macOS minutes, plus the hammer |
+| Consumer   | The consumer's load test and plan-diff against the train tip | At the last checkpoint before release                 | about 20 minutes on a dev box                        |
+| Release    | Nothing new: the gates reuse the last checkpoint             | At release                                            | 0                                                    |
+
+The consumer tier is new: before release, the downstream consumer runs its own checks against the
+train tip, so a consumer break is found while the PR that caused it can still be fixed on the train.
 
 TODO: the quick tier needs a small change to `build.yml`. Today every draft push runs the PR tier.
 Its cost is an estimate.
@@ -130,6 +134,9 @@ downstream consumer takes it in one bump PR and moves it through its own stages,
 validation, a watch window, a promoter and a rollback trigger. Its steps and signals are rows in the
 plan and the ledger. The stages, signals and runnable queries live in the consumer's runbook (for
 Credible, in the Credible service repository), not here.
+
+A Publisher release does not move a downstream consumer. Each consumer pins its version and may hold
+at the previous release until its own prerequisites are met.
 
 A release that rebuilds stored tables is paced per deployment, so a cold rebuild never hits every
 warehouse at once. The plan states the expected warehouse cost and the rollback floor: the oldest
@@ -247,7 +254,7 @@ The agent finishes everything it can before it asks anything.
 
 The phases run hours or days apart, in separate agent runs. None can rely on another's memory.
 
-- **The spec stays fixed.** Plan parts 1 to 14 change only through a reviewed edit, logged under
+- **The spec stays fixed.** Plan parts 1 to 15 change only through a reviewed edit, logged under
   Decisions.
 - **The steps are a ledger.** Each step records its status (`pending`, `claimed`, `done`,
   `blocked` or `failed`), who claimed it and until when, its inputs, its outputs (SHAs, run ids,
@@ -261,7 +268,9 @@ The phases run hours or days apart, in separate agent runs. None can rely on ano
   committed with `[skip ci]`, so its history is the audit trail and writes never start CI. The
   tracking issue mirrors a summary for people and carries the question digests. The train manifest
   is part of the ledger. One ledger covers both repositories: the consumer's steps are rows in it,
-  with the consumer PR, the release brief and the health readouts as evidence.
+  with the consumer PR, the release brief and the health readouts as evidence. The repository is
+  public, so the plan and the ledger carry no deployment cell names, customer names or metric
+  values; those live in the consumer's private records, linked by reference.
 
 TODO: the ledger's file names, JSON schema and lease length are not fixed yet. The `release-run`
 skill uses a proposed shape until the tooling lands.
