@@ -3,7 +3,15 @@
 
 // The host's real transport (child_transport.ts) against the real dlt child (skills/dlt-sync/scripts/dlt_sync.py sync).
 
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "bun:test";
+import {
+   afterAll,
+   afterEach,
+   beforeAll,
+   beforeEach,
+   describe,
+   expect,
+   it,
+} from "bun:test";
 import { spawnSync } from "child_process";
 import fs from "fs";
 import os from "os";
@@ -15,7 +23,11 @@ import {
    type RunInput,
    type RunRequest,
 } from "./child_protocol";
-import { runChild, type ChildOutcome } from "./child_transport";
+import {
+   reopenChildRunsForTests,
+   runChild,
+   type ChildOutcome,
+} from "./child_transport";
 
 const SCRIPT = path.resolve(
    __dirname,
@@ -79,6 +91,8 @@ beforeAll(() => {
    fs.mkdirSync(path.join(scratch, "staging", "dlt"));
    fs.writeFileSync(path.join(scratch, "sources", "shop.py"), SHOP);
 });
+// Shutdown in another spec file latches the process-wide gate closed.
+beforeEach(() => reopenChildRunsForTests());
 afterEach(() => {
    restore();
    restore = () => undefined;

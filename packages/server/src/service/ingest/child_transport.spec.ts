@@ -5,6 +5,7 @@ import {
    afterAll,
    afterEach,
    beforeAll,
+   beforeEach,
    describe,
    expect,
    it,
@@ -41,6 +42,8 @@ const cleanups: Array<() => void> = [];
 beforeAll(() => {
    scratch = fs.mkdtempSync(path.join(os.tmpdir(), "ingest-child-"));
 });
+// Shutdown in another spec file latches the process-wide gate closed.
+beforeEach(() => reopenChildRunsForTests());
 afterEach(() => {
    restore();
    restore = () => undefined;

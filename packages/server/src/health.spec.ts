@@ -21,6 +21,7 @@ import { parse } from "yaml";
 import { markStoreUnrecoverable } from "./liveness";
 import { logger } from "./logger";
 import { __setPackageLoadPoolForTests } from "./package_load/package_load_pool";
+import { reopenChildRunsForTests } from "./service/ingest/child_transport";
 import { PackageMemoryGovernor } from "./service/package_memory_governor";
 
 type Health = typeof import("./health");
@@ -96,6 +97,8 @@ beforeEach(() => {
 afterEach(() => {
    process.exit = originalExit;
    mock.restore();
+   // A real shutdown latches the process-wide child gate closed; later specs need it open.
+   reopenChildRunsForTests();
 });
 
 // Shutdown drains the package-load pool through getPackageLoadPool(), which
