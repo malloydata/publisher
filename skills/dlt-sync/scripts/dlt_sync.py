@@ -50,6 +50,7 @@ from typing import Any, BinaryIO, Callable, Iterable, Iterator, Mapping, Sequenc
 UTC = timezone.utc
 
 RERUN_FIX = "fix the error above in the source, or run again if it was transient"
+OS_FIX = "check the staging directory's permissions and free space, then run again"
 # The builder's rules: pins, destination, env, limits; references/contract.md states them.
 PINS = {"dlt": "1.33.0", "pyarrow": "26.0.1"}
 MIN_PYARROW_MAJOR = 19  # pa.json_ arrives in pyarrow 19
@@ -909,7 +910,8 @@ def die_with_parent() -> None:
 def cancel_run(wire: Wire, cleanup: Callable[[], None]) -> None:
     """Leaves between two events: empties dlt's working directory and reports `cancelled` if the host still reads (the host removes staging)."""
     with wire.lock:
-        cleanup()
+        with contextlib.suppress(Exception):  # a cleanup that fails must not cost the `cancelled` line
+            cleanup()
         if not wire.ended:
             with contextlib.suppress(OSError, ValueError):
                 wire.out.write(json.dumps({"type": "finished", "outcome": "cancelled"}, separators=(",", ":")) + "\n")
@@ -1427,11 +1429,7 @@ def extract_stream(
     pipeline.config.enable_runtime_trace = False  # trace.pickle records the config values dlt resolved, group-readable, and a source may hold a secret in one
 
     def discard() -> None:
-        if budget:
-            discard_staged(sink.files, budget)
-            return
-        for staged in sink.files:
-            staged.path.unlink(missing_ok=True)
+        discard_staged([staged.path for staged in sink.files], budget, "the pull failed")
 
     try:
         hints = None if declared is None else {name: {**TYPE_HINTS[kind], "nullable": True} for name, kind in declared.items()}
@@ -1632,13 +1630,20 @@ def stream_plan(run: ChildRun, stream: ChildStream, found: Pullable) -> tuple[st
     return cursor_type, plan_ranges(stream.boundary, stream.interval, run.as_of, cursor_type, lag, FLOOR)
 
 
-def discard_staged(files: Iterable[Staged], budget: Budget) -> None:
-    for staged in files:
+def discard_staged(paths: Iterable[Path], budget: Budget | None, why: str) -> None:
+    """Delete staged files and release their bytes; one that will not go is a warning and stays counted, since the run is past caring."""
+    for path in paths:
         held = 0
-        with contextlib.suppress(OSError):  # a file already gone holds nothing
-            held = budget.size_of(staged.path)
-        staged.path.unlink(missing_ok=True)
-        budget.release(held)  # only after the unlink: a file still on disk is still counted
+        if budget:
+            with contextlib.suppress(OSError):  # a file already gone holds nothing
+                held = budget.size_of(path)
+        try:
+            path.unlink(missing_ok=True)
+        except OSError as error:
+            warn(f"{why}, but {path} could not be removed: {error}")
+            continue
+        if budget:
+            budget.release(held)  # only after the unlink: a file still on disk is still counted
 
 
 def check_range(run: ChildRun, stream: ChildStream, spec: Spec, files: Sequence[Staged]) -> list[dict[str, Any]]:
@@ -1668,6 +1673,8 @@ def run_stream(run: ChildRun, stream: ChildStream, found: Pullable | BaseExcepti
         spec = found.spec
         if found.check:
             found.check()  # before the plan, so a refused setting fails the stream before any pull
+        if hints := declared_type_hints(found.facts.table):
+            warn(f"stream {stream.name}: the column type hints on {', '.join(hints)} are ignored; each type is inferred from the values, or given with --type")
         wire.emit(
             "planned",
             stream=stream.name,
@@ -1686,8 +1693,8 @@ def run_stream(run: ChildRun, stream: ChildStream, found: Pullable | BaseExcepti
             staged = []
     except Exception as error:  # noqa: BLE001 - the code is classified from the cause chain, never from its text
         if not wire.keeps_failed:
-            discard_staged(staged, budget)
-        fix = getattr(error, "fix", None)
+            discard_staged([f.path for f in staged], budget, "the stream failed")
+        fix = getattr(error, "fix", None) or (OS_FIX if isinstance(error, OSError) else None)
         say(f"stream {stream.name}: {type(error).__name__}: {error}" + (f" (fix: {fix})" if fix else ""), run)
         wire.stream_failed(stream.name, index, child_code(error))
 
@@ -1739,7 +1746,7 @@ def check_window(start: str | None, end: str | None, now: datetime) -> tuple[dat
     """The span `--start` and `--end` name, each as `parse_bound` reads it, else the span a first run reads: the floor to now."""
     low, high = (FLOOR if start is None else parse_bound(start)), (now if end is None else parse_bound(end))
     if low >= high:
-        raise Refusal(f"--start {start} is not before --end {end}", "give a --start earlier than --end")
+        raise Refusal(f"the window starts at {low.isoformat()}, which is not before its end {high.isoformat()}", "give a --start earlier than --end")
     return low, high
 
 
@@ -1766,6 +1773,11 @@ def malloy_type(arrow_type: str) -> str:
     return "number" if re.match(r"u?int|float|double|halffloat|decimal", arrow_type) else "string"
 
 
+def declared_type_hints(table: Mapping[str, Any]) -> list[str]:
+    """Columns the author gave a type: the bare resource ignores the hint, so the type is inferred instead."""
+    return [column for column, hints in table.get("columns", {}).items() if "data_type" in hints]
+
+
 def renamed_fields(fields: Iterable[str], normalize: Callable[[str], str]) -> dict[str, str]:
     return {field_name: normalize(field_name) for field_name in fields if normalize(field_name) != field_name}
 
@@ -1789,7 +1801,7 @@ def infer_types(found: Pullable, window: tuple[datetime, datetime], workdir: Pat
     for staged in files:
         for name, arrow_type in staged.columns.items():
             columns.setdefault(name, malloy_type(arrow_type))
-    discard_staged(files, budget)
+    discard_staged([staged.path for staged in files], budget, "the probe is done")
     return columns, seen
 
 
@@ -2002,6 +2014,27 @@ EMPTY_INTEGERS = {"TINYINT": "int8", "SMALLINT": "int16", "INTEGER": "int32", "B
 EMPTY_KINDS = {"VARCHAR": "string", "DOUBLE": "number", "BOOLEAN": "boolean", "DATE": "date", "TIMESTAMP": "timestamp", "TIMESTAMP WITH TIME ZONE": "timestamptz", "JSON": "json"}
 
 
+DECIMAL_COLUMN = re.compile(r"DECIMAL(?:\((\d+),\s*(\d+)\))?", re.IGNORECASE)
+
+
+def empty_arrow_type(pa: Any, duck_type: str) -> Any:
+    """The Arrow type a table column of DuckDB type `duck_type` is staged as, or None when a run stages no such column."""
+    name = duck_type.strip().upper()
+    if name in EMPTY_INTEGERS:
+        return getattr(pa, EMPTY_INTEGERS[name])()
+    if name == "BLOB":
+        return pa.binary()
+    if name == "TIME":
+        return pa.time64("us")
+    decimal = DECIMAL_COLUMN.fullmatch(name)
+    if decimal:
+        return pa.decimal128(int(decimal.group(1) or 18), int(decimal.group(2) or 3))  # DuckDB's bare DECIMAL is (18,3)
+    kind = EMPTY_KINDS.get(name)
+    if kind is None:
+        return None
+    return pa.json_() if kind == "json" else ARROW_TYPES[kind](pa)
+
+
 def write_empty_object(path: Path, columns: Mapping[str, str]) -> None:
     """A Parquet file of no rows typed as the table is, which a replace loads to empty it."""
     import pyarrow as pa
@@ -2009,13 +2042,10 @@ def write_empty_object(path: Path, columns: Mapping[str, str]) -> None:
 
     fields = []
     for name, duck_type in columns.items():
-        if duck_type.upper() in EMPTY_INTEGERS:
-            fields.append(pa.field(name, getattr(pa, EMPTY_INTEGERS[duck_type.upper()])()))
-            continue
-        kind = EMPTY_KINDS.get(duck_type.upper())
-        if kind is None:
-            raise Refusal(f"column {name} is {duck_type}, which an empty extract cannot be typed as", "the table holds a type this tool did not stage; empty it in Publisher, or `reset` the sync")
-        fields.append(pa.field(name, pa.json_() if kind == "json" else ARROW_TYPES[kind](pa)))
+        arrow_type = empty_arrow_type(pa, duck_type)
+        if arrow_type is None:
+            raise Refusal(f"column {name} is {duck_type}, which an empty extract cannot be typed as", "empty the table in Publisher, or `reset` the sync")
+        fields.append(pa.field(name, arrow_type))
     pq.write_table(pa.schema(fields).empty_table(), path)
 
 
@@ -2364,12 +2394,12 @@ def endpoint_addresses(*urls: str) -> frozenset[tuple[str, int]]:
     """The (address, port) pairs the given Publisher URLs resolve to, which `--network public` lets the run reach."""
     found: set[tuple[str, int]] = set()
     for url in urls:
-        parts = urllib.parse.urlsplit(url)
-        port = parts.port or (443 if parts.scheme == "https" else 80)
         try:
+            parts = urllib.parse.urlsplit(url)
+            port = parts.port or (443 if parts.scheme == "https" else 80)
             for *_, sockaddr in socket.getaddrinfo(parts.hostname, port, type=socket.SOCK_STREAM):
                 found.add((sockaddr[0].split("%")[0], port))
-        except (socket.gaierror, UnicodeError, TypeError):
+        except (socket.gaierror, UnicodeError, TypeError, ValueError):  # ValueError: a port that is not a number
             raise Refusal(f"{url!r} does not resolve to an address", "check --admin and --api") from None
     return frozenset(found)
 
@@ -2468,6 +2498,7 @@ class RunEvents(Wire):
         rows = sum(entry["rows"] for entry in objects)
         print(f"  range {index} {done['from']} to {done['to']}: {rows} rows in {len(objects)} file(s)")
         max_deleted: int | None = None
+        emptied = False
         if plan["mode"] == "replace":
             before = state.rows
             if state.exists:  # the count just before the load, not the one from the start of the run: the table may have changed during the pull
@@ -2482,13 +2513,15 @@ class RunEvents(Wire):
                 print(f"  {outcome.note}")
                 self.remove(objects)
                 columns = read_table(self.admin, self.args.catalog, self.sync, stream)
-                if columns is None:  # gone since the count
+                if columns is None:
+                    print("  the table is gone since the count, so there is nothing to empty")
                     return
                 empty = self.stage_root / f"{stream}.r{index}.empty.parquet"
                 write_empty_object(empty, columns)
                 if self.budget:
                     self.budget.reserve(self.budget.size_of(empty))  # `remove` releases it after the load
                 objects = [{"path": str(empty), "rows": 0, "bytes": empty.stat().st_size}]
+                emptied = True
         elif not rows:
             print("  no rows in the range: nothing to load")
             self.remove(objects)
@@ -2497,27 +2530,18 @@ class RunEvents(Wire):
         body = load_body(plan["mode"], plan["key"] or (), plan["cursor"], [entry["path"] for entry in objects], message, max_deleted)
         try:
             status, load = self.admin.load(f"{table_path(self.args.catalog, self.sync, stream)}/loads", body, idempotency_key(self.run, stream, index))
-        except ApiError as error:
-            self.refused[stream] = error.reason or f"HTTP {error.status}"
+        except Exception as error:
+            if isinstance(error, ApiError):
+                self.refused[stream] = error.reason or f"HTTP {error.status}"
+            if emptied:
+                self.remove(objects)  # ours alone, with nothing in it to inspect, and its bytes are reserved
             raise
         report_load(status, load, self.said)
         self.remove(objects)
 
     def remove(self, objects: Iterable[Mapping[str, Any]]) -> None:
-        """Delete the staged files of a committed or skipped range; one that will not go is a warning, since the load is done."""
-        for entry in objects:
-            path = Path(entry["path"])
-            held = 0
-            if self.budget:
-                with contextlib.suppress(OSError):  # a file already gone holds nothing
-                    held = self.budget.size_of(path)
-            try:
-                path.unlink(missing_ok=True)
-            except OSError as error:
-                warn(f"the load committed, but {path} could not be removed: {error}")
-                continue  # still on disk, so still counted
-            if self.budget:
-                self.budget.release(held)
+        """Delete the staged files of a committed or skipped range."""
+        discard_staged((Path(entry["path"]) for entry in objects), self.budget, "the load committed")
 
     def stream_ended(self, failure: Mapping[str, Any]) -> None:
         stream, index = failure["stream"], failure["range"]

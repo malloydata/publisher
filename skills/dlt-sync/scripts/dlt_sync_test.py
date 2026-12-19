@@ -713,6 +713,14 @@ class PlanRangesTests(unittest.TestCase):
                 plan(bad)
 
 
+class CheckWindowTests(unittest.TestCase):
+    def test_an_end_before_the_floor_names_the_window_not_an_unset_start(self):
+        with self.assertRaises(Refusal) as refused:
+            dlt_sync.check_window(None, "1999-01-01T00:00:00Z", AS_OF)
+        self.assertIn("the window starts at 2000-01-01T00:00:00", str(refused.exception))
+        self.assertNotIn("None", str(refused.exception))
+
+
 class WindowValueTests(unittest.TestCase):
     def test_a_number_is_seconds_and_a_timestamp_is_an_aware_datetime(self):
         self.assertEqual(dlt_sync.window_value("2026-01-01T00:00:00Z", "number"), 1767225600)
@@ -1612,6 +1620,17 @@ class CancelTests(unittest.TestCase):
             self.assertEqual([json.loads(line)["outcome"] for line in out.getvalue().splitlines()], [outcome])
             leave.assert_called_once_with(0)
 
+    def test_a_cleanup_that_raises_still_reports_cancelled(self):
+        out = io.StringIO()
+
+        def broken():
+            raise PermissionError("denied")
+
+        with unittest.mock.patch.object(dlt_sync.os, "_exit") as leave:
+            dlt_sync.cancel_run(dlt_sync.Wire(out), broken)
+        self.assertEqual(json.loads(out.getvalue()), {"type": "finished", "outcome": "cancelled"})
+        leave.assert_called_once_with(0)
+
     def test_the_watcher_takes_the_wire_lock_in_a_thread_and_never_in_a_handler(self):
         # A handler runs on the thread that may hold the lock mid-emit, and deadlocks; the watcher waits for it instead.
         child = self.flooding_child()
@@ -1620,6 +1639,7 @@ class CancelTests(unittest.TestCase):
         self.drain(child)  # the host reads: a child blocked on a full pipe holds the lock a cancel needs
         self.assertEqual(child.wait(10), 0)
 
+    @unittest.skipUnless(sys.platform == "linux", "reads /proc")
     def test_a_helper_a_source_stops_with_terminate_exits_and_inherits_no_blocked_signal(self):
         code = (
             "import signal, subprocess, sys, dlt_sync\n"
@@ -1645,6 +1665,7 @@ class CancelTests(unittest.TestCase):
         )
         self.assertEqual((out.returncode, out.stdout.strip()), (0, "survived"), out.stderr)
 
+    @unittest.skipUnless(sys.platform == "linux", "reads /proc")
     def test_a_forked_pool_a_source_closes_does_not_cancel_the_run_and_its_workers_exit(self):
         out = self.child_output(
             "with multiprocessing.get_context('fork').Pool(2) as pool:\n"
@@ -1806,6 +1827,20 @@ class ChildMainTests(unittest.TestCase):
             code = dlt_sync.child_main(stdin, out)
         return [json.loads(line) for line in out.getvalue().splitlines()], err.getvalue(), code
 
+    def test_a_declared_type_hint_is_warned_as_ignored(self):
+        found = self.fake.found()
+        found.facts.table["columns"] = {"total": {"name": "total", "data_type": "decimal"}, "id": {"name": "id"}}
+        _, err, _ = self.drive(run_input(self.root), {"orders": found})
+        self.assertIn("warning: stream orders: the column type hints on total are ignored", err)
+        self.assertEqual(dlt_sync.declared_type_hints({"columns": {"id": {"name": "id"}}}), [])
+
+    def test_an_os_error_in_a_pull_says_how_to_fix_it(self):
+        def pull(found, window, label):
+            raise OSError(errno.ENOSPC, "No space left on device")
+
+        _, err, _ = self.drive(run_input(self.root), {"orders": self.fake.found()}, pull=pull)
+        self.assertIn("(fix: check the staging directory's permissions and free space, then run again)", err)
+
     def test_the_umask_is_set_before_anything_is_written(self):
         order = []
 
@@ -1941,7 +1976,6 @@ class ChildMainTests(unittest.TestCase):
         run = run_input(self.root, streams=[stream_input(boundary="2026-05-30T00:00:00Z")])
         events, err, _ = self.drive(run, {"orders": self.fake.found()}, pull=pull)
         self.assertEqual(events[-2]["code"], "credential-rejected")
-        self.assertEqual(events[-2]["code"], "credential-rejected")
         self.assertNotIn("SEKRET-VALUE", json.dumps(events) + err)
 
     def test_a_stream_the_source_lacks_fails_alone_and_the_others_still_run(self):
@@ -1961,7 +1995,6 @@ class ChildMainTests(unittest.TestCase):
             self.fake.pulls.clear()
             events, _, _ = self.drive(run_input(self.root, streams=[stream_input(columns=columns)]), {"orders": self.fake.found()})
             self.assertEqual(events[1]["code"], "type-mismatch", columns)
-            self.assertEqual(events[1]["code"], "type-mismatch")
             self.assertEqual(self.fake.pulls, [])
 
     def test_a_declared_field_that_is_no_identifier_or_a_type_of_too_many_columns_fails_before_any_pull(self):
@@ -2026,6 +2059,7 @@ class ChildMainTests(unittest.TestCase):
         seen = {}
         os.environ["HOME"] = "/operator"
         self.start_cwd = os.getcwd()
+        system_tmp = tempfile.gettempdir()  # before the run points TMPDIR at a directory it deletes
 
         def pull(found, window, label):
             seen.update(home=os.environ["HOME"], project=os.environ["DLT_PROJECT_DIR"], cwd=os.getcwd(), data=os.environ["DLT_DATA_DIR"], tmp=os.environ["TMPDIR"], dlt=os.path.isdir(os.path.join(self.root, "staging", "dlt")), made=os.path.isdir(os.environ["HOME"]))
@@ -2042,7 +2076,7 @@ class ChildMainTests(unittest.TestCase):
         self.assertEqual(os.path.realpath(seen["cwd"]), os.path.realpath(seen["home"]))
         self.assertEqual(os.getcwd(), self.start_cwd, "the working directory is put back at exit")
         self.assertFalse(seen["home"].startswith(self.root), "HOME is inside the run's directories")
-        self.assertEqual(os.path.dirname(seen["home"]), tempfile.gettempdir())
+        self.assertEqual(os.path.dirname(seen["home"]), system_tmp)
         self.assertFalse(os.path.exists(seen["home"]))
         self.assertEqual([o["path"] for o in events[2]["objects"]], [os.path.join(self.root, "staging", "out", "orders.r0.1.parquet")])
         self.assertEqual(os.listdir(os.path.join(self.root, "staging", "out")), ["orders.r0.1.parquet"])
