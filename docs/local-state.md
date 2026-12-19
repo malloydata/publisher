@@ -209,8 +209,10 @@ generations was, so the staging table a crash left for generation `g` is never t
 `g+1` writes.
 
 **The build stamp.** Every stored table carries, in its ownership mark (its comment, or a BigQuery
-table's description), the build that wrote it: `build=<address, 12 characters>:<generation>`, with
-`:r` for a full rebuild of an incremental table. It is written on the staging table before the swap,
+table's description), the build that wrote it:
+`build=<address, 12 characters>:<generation>[:r][:h][:t<seconds>]`: `:r` for a full rebuild of an
+incremental table, `:h` for a build a host instructed, and `:t` the time the stamp was written, in
+seconds since the epoch, base 36 (at or before the build's `builtAt`). It is written on the staging table before the swap,
 so the rename carries it, and again with the mark after every build, a delta included. On Postgres
 the staging table's stamp is written in the same statement string as its `CREATE TABLE … AS`, which
 Postgres commits as one transaction, so no crash leaves a complete staging table unstamped. On every
@@ -261,7 +263,12 @@ recorded for it (`swapped`) is committed again, while the table's stamp still na
 on a server with no such record, the entry is read back from the table its stamp proves. Either
 carries `reused: "already_built"`. A table rebuilt or dropped since builds again, and an
 incremental table only its stamp proves is rebuilt in full, since its boundary cannot be proven
-from the table. A standalone run mints a generation of its own, and is never taken for a re-send.
+from the table, with the time its stamp was written as its `builtAt`. Only a host-instructed
+build proves a re-send: a standalone run mints generations from its own run store, which can meet a
+host's numbers, so neither its record nor a stamp without `:h` is ever taken for one; nor is a
+standalone run taken for a re-send. A source over a stored table this run built (rather than one it
+answered "already built") builds again, since its table was built over the earlier copy, and a
+source answered "already built" is read by the run's downstreams as a table built in the run is.
 A re-send that finds a swap cut short at its table (only where the swap renames aside, so never on
 Postgres or DuckDB) adopts nothing, and settles it first, whichever generation the cut was at. It
 finds each cut's backup through the run that cut it: the run the table at the name is stamped by

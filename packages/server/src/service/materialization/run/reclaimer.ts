@@ -1665,9 +1665,10 @@ export class Reclaimer {
                   committed,
                   inFlight,
                });
-               // A run that left nothing open is not marked: its record is
-               // read again, and answers the same.
-               if (repaired !== "settled") continue;
+               // Marked once nothing of it is open, settled now or left
+               // open by nothing, so no later load reads its targets again;
+               // one still owing is read again by the next load.
+               if (repaired === "owed") continue;
                const current = await this.repository.getMaterializationById(
                   m.id,
                );

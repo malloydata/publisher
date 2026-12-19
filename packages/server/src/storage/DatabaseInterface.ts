@@ -472,7 +472,7 @@ export interface ResourceRepository extends Partial<VersionContractStore> {
    /**
     * The newest `swapped` target with an entry for `generation` of the build
     * at `address` into `physicalTableName`, in environment `environmentId`,
-    * of any run but `excludeRunId`: what proves a re-sent instruction was
+    * of any host-instructed run but `excludeRunId`: what proves a re-sent instruction was
     * already built. Null when there is none.
     */
    findSwappedMaterializationTarget(query: {

@@ -67,11 +67,16 @@ export class MaterializationTargetRepository {
       excludeRunId: string;
    }): Promise<MaterializationTarget | null> {
       const rows = await this.db.all<Row>(
-         `SELECT ${COLUMNS} FROM materialization_targets
-           WHERE environment_id = ? AND address = ? AND generation = ?
-             AND physical_name = ? AND phase = 'swapped' AND entry IS NOT NULL
-             AND materialization_id <> ?
-           ORDER BY updated_at DESC LIMIT 1`,
+         // A host-instructed run's build only: a standalone run's
+         // generations are its own store's, and can meet a host's numbers.
+         `SELECT ${COLUMNS.split(", ")
+            .map((c) => `t.${c}`)
+            .join(", ")} FROM materialization_targets t
+           JOIN materializations m ON m.id = t.materialization_id
+           WHERE t.environment_id = ? AND t.address = ? AND t.generation = ?
+             AND t.physical_name = ? AND t.phase = 'swapped' AND t.entry IS NOT NULL
+             AND t.materialization_id <> ? AND m.mode = 'orchestrated'
+           ORDER BY t.updated_at DESC LIMIT 1`,
          [
             query.environmentId,
             query.address,
