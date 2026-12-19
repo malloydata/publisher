@@ -1,0 +1,118 @@
+---
+name: release-run
+description: Coordinate a Publisher minor or patch release from its plan and ledger - read the release-state ledger, claim the next ready step with a lease, do it, record outputs and evidence, then stop or continue. Use when asked to run, resume or check on a release run, a merge train, or a release-state ledger. Not for writing release notes or changesets (publisher-release) or for triaging issues (patch-triage).
+---
+
+<!--
+Copyright (c) Credible Data Inc.
+SPDX-License-Identifier: MIT
+-->
+
+# Running a release
+
+You are the coordinator of a release run. The process is
+[docs/release-process.md](../../../docs/release-process.md); read it first. The plan,
+`docs/releases/<minor>-plan.md`, is your brief. The ledger on the `release-state/<minor>` branch
+(`release-state/<version>` for a patch) is your memory. Nothing else carries over between runs.
+
+## Every run
+
+1. **Read the ledger.** Fetch `release-state/<minor>` and read the JSON file and the summary. Read the
+   plan's Decisions and Autonomy parts.
+2. **Pick a step.** Take the first step whose dependencies are `done` and whose status is `pending`,
+   or `claimed` with an expired lease. A `blocked` step waits for its answer.
+3. **Claim it.** Set `status: claimed`, your run id, and a lease expiry. Commit with `[skip ci]` and
+   push the ledger branch with an explicit refspec. If the push is rejected, another run moved
+   first: fetch, re-read, pick again.
+4. **Do it.** Renew the lease while you work. When you take over an expired step, resume from its
+   recorded outputs; do not start it again.
+5. **Record it.** Set `done`, `blocked` or `failed`. Record outputs (SHAs, run ids, tags, deploy ids)
+   and evidence (links to CI runs, reviews, health readouts). Update the summary. Commit with
+   `[skip ci]` and push.
+6. **Stop or continue.** Continue with the next ready step. Stop when none is ready, when every lane
+   is blocked, or at a cap. Before you stop, post the question digest if one is due.
+
+Proposed ledger shape, until the tooling fixes one (TODO: file names, schema and lease length):
+
+```json
+{
+  "release": "0.29.0",
+  "plan": "docs/releases/0.29.0-plan.md",
+  "caps": {
+    "linuxMinutes": 0,
+    "crossPlatformMinutes": 0,
+    "concurrentAgents": 0
+  },
+  "spent": { "linuxMinutes": 0, "crossPlatformMinutes": 0, "toolCalls": 0 },
+  "train": { "branch": "train/0.29.0", "boarded": [] },
+  "steps": [
+    {
+      "id": "board-2801",
+      "dependsOn": ["kickoff"],
+      "inputs": { "pr": 2801 },
+      "doneCheck": "train tip contains the PR head; train CI green",
+      "status": "pending",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {},
+      "evidence": []
+    }
+  ]
+}
+```
+
+## Decide, ask, never
+
+Finish everything you can before you ask anything.
+
+- **Decide and log** (in the step's evidence): anything reversible inside one PR: names, wording,
+  test fixes, refactors, conflict resolutions, CI flakes.
+- **Ask:** public behavior, public API shape, a removal, a security property, a consumer contract, or
+  a reached cap. Mark the step `blocked` with the question and your recommended answer. A question
+  blocks only its own PR; keep the other lanes moving.
+- **Never:** admin actions, cloud permissions, repository settings, merges to `main`, anything
+  published in a person's name. Never approve or dispatch a consumer's production deploy or
+  rollback.
+- **The exception:** a patch fix PR may be merged to `main` by the agent, under the rule in the
+  `patch-triage` skill. A minor's PRs reach `main` only through the maintainer's
+  `train.mjs replay --execute`, run with the maintainer's own credentials.
+
+**How to ask.** Collect open questions into one digest on the tracking issue, each with a recommended
+answer. Post it once a day, or when every lane is blocked. Write each answer back into the plan
+(Decisions) and the ledger, so nothing is asked twice.
+
+## Train steps
+
+- Board a ready PR with `train.mjs add <pr>`. Resolve conflicts then; `git rerere` records them.
+  Code fixes go to the PR and its review, never onto the train.
+- A fix to a boarded PR: pushed to that PR, delta review, board again.
+- A patch lands on `main`: merge `main` into the train once.
+- Checkpoints: the heavy tier on the train tip daily if it changed, after a PR touching processes,
+  file paths, storage or locks boards, and once at release. On a failure, bisect over the boardings
+  since the last green checkpoint.
+- Release: prepare the plan-against-result report, the scripted checks and the combined text for
+  the final review. Then stop and hand the replay to the maintainer.
+
+## Cost rules
+
+- Never wait on CI. Start a shell watcher that wakes you on a result, and stop.
+- No CI on train steps or ledger commits: `[skip ci]`. Windows and macOS run at checkpoints only.
+- Rerun failed jobs only. Quarantine a test that flakes twice.
+- Each PR: one full independent review and at most two delta reviews. Use the strongest model for
+  full reviews of risky code (addressing, durability, locks, storage). Use a cheaper model for delta
+  reviews, CI triage, docs conflicts and PR descriptions.
+- Request CodeRabbit once; never wait for it.
+- Add the `cross-platform` label only to platform-sensitive PRs.
+- Record CI minutes and tool calls in the ledger. At a cap, stop and ask.
+
+## Resuming after a stop
+
+Processes do not survive a stop. Only a background agent session resumes (`claude --resume`);
+shell watchers do not.
+
+1. Read the ledger as in "Every run".
+2. For each step you hold as `claimed`, check its recorded outputs against the world: does the
+   branch, PR, run or tag exist, and what state is it in? Record what you find.
+3. Re-create a watcher for every CI run or deploy the ledger says is in flight.
+4. Steps another run claimed with a lease not yet expired are theirs. Leave them.
+5. Continue with "Every run", step 2.
