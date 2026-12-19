@@ -226,8 +226,8 @@ Concretely:
   at every scope, the build plan, and the generated build and served-copy models. A `file:` URL
   is read only when its realpath is the package root or inside it. For a versioned package the
   root is the version's own directory, so a version cannot read its siblings or the directory
-  that holds them. Both sides are resolved, so a package mounted as a symlink (watch mode) reads
-  its own files and a `../` between the package's own directories still works. A `../` that
+  that holds them. Both sides are resolved, so a package watch mode serves from its source directory, or
+  through an older release's watch-mode link, reads its own files and a `../` between the package's own directories still works. A `../` that
   climbs past the root, an absolute path, a symlink inside the package that leads out of it, and
   any scheme but `file:` are refused. The refusal is one fixed message, "imports must stay inside
   the package", with no path in it and the same whether or not the target exists, so an import

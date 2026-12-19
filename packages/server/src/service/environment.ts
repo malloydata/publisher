@@ -1200,6 +1200,94 @@ export class Environment {
       return this.environmentName;
    }
 
+   /**
+    * The root of each watched package (watch mode): its source directory,
+    * served where it is, by name. Realpath'd when set, so every reader sees
+    * one spelling. Every other package's root is `<environmentPath>/<name>`.
+    */
+   private readonly liveRoots = new Map<string, string>();
+
+   /**
+    * Serve `packageName` from `sourceDirectory`, where it is, as watch mode
+    * does: nothing is written under the environment's folder. Set before
+    * the package first loads. A directory that cannot be read is still the
+    * package's root, as given, so a version an earlier boot published is not
+    * served in its place; the caller records why it does not load
+    * (setPackageMountError).
+    */
+   public async setLiveRoot(
+      packageName: string,
+      sourceDirectory: string,
+   ): Promise<void> {
+      assertSafePackageName(packageName);
+      try {
+         this.liveRoots.set(
+            packageName,
+            await fs.promises.realpath(sourceDirectory),
+         );
+      } catch (error) {
+         this.liveRoots.set(packageName, path.resolve(sourceDirectory));
+         throw error;
+      }
+   }
+
+   /** Whether `packageName` is served from its source directory (watch mode). */
+   public isLive(packageName: string): boolean {
+      return this.liveRoots.has(packageName);
+   }
+
+   /** Each watched package's source directory, by package name. */
+   public getLiveRoots(): ReadonlyMap<string, string> {
+      return this.liveRoots;
+   }
+
+   /**
+    * Where the unversioned package `packageName` is read and written: its
+    * source directory when it is watched, else `<environmentPath>/<name>`.
+    * A delete, install or restore moves only the latter, never a source
+    * directory.
+    */
+   public packageRoot(packageName: string): string {
+      return (
+         this.liveRoots.get(packageName) ??
+         safeJoinUnderRoot(this.environmentPath, packageName)
+      );
+   }
+
+   /**
+    * A package folder an older release linked to its source for watch mode
+    * (a symlink, or a junction on Windows) is still read: its target becomes
+    * that package's live root. Nothing creates such a link any more. A link
+    * whose target is gone is left alone, and its package fails to load as
+    * before.
+    */
+   private async adoptLegacyWatchMounts(): Promise<void> {
+      const entries = await fs.promises
+         .readdir(this.environmentPath, { withFileTypes: true })
+         .catch(() => [] as fs.Dirent[]);
+      for (const entry of entries) {
+         if (!entry.isSymbolicLink() || entry.name.startsWith(".")) continue;
+         try {
+            assertSafePackageName(entry.name);
+         } catch {
+            continue;
+         }
+         const link = safeJoinUnderRoot(this.environmentPath, entry.name);
+         const target = await fs.promises.realpath(link).catch(() => undefined);
+         if (target === undefined) continue;
+         const isDirectory = await fs.promises
+            .stat(target)
+            .then((stat) => stat.isDirectory())
+            .catch(() => false);
+         if (!isDirectory) continue;
+         this.liveRoots.set(entry.name, target);
+         logger.info(
+            `Package "${entry.name}" is an older release's watch-mode link; serving its source directory "${target}" where it is`,
+            { environmentName: this.environmentName },
+         );
+      }
+   }
+
    constructor(
       environmentName: string,
       environmentPath: string,
@@ -1634,6 +1722,7 @@ export class Environment {
       // Best-effort cleanup of orphans from a crashed install or delete. Takes
       // the validated argument, not `this`, which CodeQL treats as tainted.
       await Environment.sweepStaleInstallDirs(environmentPath);
+      await environment.adoptLegacyWatchMounts();
       // Before a caller writes the environment's row: a readme read that lands
       // after it stores no description, and the next reload writes one and
       // moves the row's revision.
@@ -1678,7 +1767,7 @@ export class Environment {
       return compileSource(
          {
             environmentName: this.environmentName,
-            environmentPath: this.environmentPath,
+            packageRoot: (name) => this.packageRoot(name),
             withPackageLock: (name, fn) => this.withPackageLock(name, fn),
             loadPackageLocked: (name) => this._loadOrGetPackageLocked(name),
             // An unversioned package compiles in its single slot; one with
@@ -3138,15 +3227,9 @@ export class Environment {
             packageName,
             this.resident(packageName),
          );
-         const target = safeJoinUnderRoot(
-            this.environmentPath,
-            packageName,
-            modelPath,
-         );
-         const missing = await this._resolveModelFileDirLocked(
-            safeJoinUnderRoot(this.environmentPath, packageName),
-            target,
-         );
+         const root = this.packageRoot(packageName);
+         const target = safeJoinUnderRoot(root, modelPath);
+         const missing = await this._resolveModelFileDirLocked(root, target);
          const previous = await this._readModelFileLocked(target);
          check(previous, this.resident(packageName));
          const createdDirs = await this._createModelFileDirsLocked(missing);
@@ -4256,16 +4339,8 @@ export class Environment {
       return (
          pkg.getVersionId() === undefined &&
          this.bindingCoordinator.skip(pkg, "simulateAndBind") === undefined &&
-         (await this.isWatchMountedPackage(pkg.getPackageName()))
+         this.isLive(pkg.getPackageName())
       );
-   }
-
-   /** Whether `packageName` is mounted in place by watch mode (a symlink). */
-   private async isWatchMountedPackage(packageName: string): Promise<boolean> {
-      const stat = await fs.promises
-         .lstat(safeJoinUnderRoot(this.environmentPath, packageName))
-         .catch(() => undefined);
-      return stat?.isSymbolicLink() === true;
    }
 
    /** Forget what simulation read of `packageName`'s tables: an explicit reload's. */
@@ -4773,9 +4848,13 @@ export class Environment {
       options: Pick<PackageListingOptions, "includeLoading"> = {},
    ): ApiEnvironment {
       const versionEntries = this.statusVersionEntries(options);
+      // A watched package is served from its source directory: listed
+      // unversioned even when versions an unwatched boot published are kept.
       const packages = [
          ...this.statusPackageEntries(options).filter(
-            (entry) => !versionEntries.has(entry.name ?? ""),
+            (entry) =>
+               !versionEntries.has(entry.name ?? "") ||
+               this.isLive(entry.name ?? ""),
          ),
          ...[...versionEntries.values()].flat(),
       ];
@@ -4808,7 +4887,13 @@ export class Environment {
             // A versioned package is listed by its versions; a load in flight
             // only on request; anything else (configured and not loaded, an
             // interrupted or failed load) is not listed, and never loaded.
-            if (this.statusSnapshot.isVersioned(packageName)) continue;
+            // A watched one serves its source, whatever versions it keeps.
+            if (
+               this.statusSnapshot.isVersioned(packageName) &&
+               !this.isLive(packageName)
+            ) {
+               continue;
+            }
             if (options.includeLoading && this.loadsInFlight.has(packageName)) {
                entries.push({
                   name: packageName,
@@ -5059,8 +5144,7 @@ export class Environment {
                   this.unversionedReadsHeld.delete(packageName);
                }
             },
-            isWatchMounted: (packageName) =>
-               this.isWatchMountedPackage(packageName),
+            isWatchMounted: async (packageName) => this.isLive(packageName),
             // `scope` is a package attribute (SD-K-D5): its latest version's.
             notePackageScope: (packageName, scope) => {
                const node = this.packageNode(packageName);
@@ -7952,7 +8036,7 @@ export class Environment {
          let unreadable: string | undefined;
          try {
             const read = await readPackageManifest(
-               safeJoinUnderRoot(this.environmentPath, packageName),
+               this.packageRoot(packageName),
             );
             const named =
                "manifest" in read ? read.manifest.manifestLocation : undefined;
@@ -8414,10 +8498,7 @@ export class Environment {
 
          try {
             logger.debug(`Loading package ${packageName}...`);
-            const packagePath = safeJoinUnderRoot(
-               this.environmentPath,
-               packageName,
-            );
+            const packagePath = this.packageRoot(packageName);
             // The load failure is the caller's answer and the package's
             // status: it names the package's files package-relative, never
             // where this server keeps them, binding included.
@@ -8686,7 +8767,7 @@ export class Environment {
       } = {},
    ) {
       assertSafePackageName(packageName);
-      const packagePath = safeJoinUnderRoot(this.environmentPath, packageName);
+      const packagePath = this.packageRoot(packageName);
       if (
          !(await fs.promises
             .access(packagePath)
@@ -8728,7 +8809,7 @@ export class Environment {
    ): Promise<Package | undefined> {
       // Under the lock: a delete that began while this waited refuses it.
       this.assertAcceptingPackageWrites();
-      const packagePath = safeJoinUnderRoot(this.environmentPath, packageName);
+      const packagePath = this.packageRoot(packageName);
       const existingPackage = this.resident(packageName);
       if (existingPackage !== undefined) {
          // Already served: the checks answer the request, and the served
@@ -8816,6 +8897,13 @@ export class Environment {
       } = {},
    ): Promise<Package> {
       assertSafePackageName(packageName);
+      // A watched package is its source directory: an install over it would
+      // land beside that directory and never be read.
+      if (this.isLive(packageName)) {
+         throw new BadRequestError(
+            `Package ${packageName} is watched, so it serves its source directory where it is; nothing is installed over it. Edit the source, or start the server without watching it.`,
+         );
+      }
       // The largest allocation a package can ask for (a reinstall holds two
       // copies until the swap), so gate it before the download.
       this.assertCanAdmitNewPackage(
@@ -10761,7 +10849,7 @@ export class Environment {
       packageName: string,
       metadata: PackageManifestUpdate,
    ): Promise<void> {
-      const packagePath = safeJoinUnderRoot(this.environmentPath, packageName);
+      const packagePath = this.packageRoot(packageName);
       const manifestPath = safeJoinUnderRoot(packagePath, "publisher.json");
       // Where the write lands, settled before anything is written: inside
       // the package. A manifest that is a link out of it is not written; one
@@ -10857,7 +10945,7 @@ export class Environment {
    private async readPackageManifestFile(
       packageName: string,
    ): Promise<string | null> {
-      const packagePath = safeJoinUnderRoot(this.environmentPath, packageName);
+      const packagePath = this.packageRoot(packageName);
       try {
          return await fs.promises.readFile(
             safeJoinUnderRoot(packagePath, "publisher.json"),
@@ -10878,7 +10966,7 @@ export class Environment {
       packageName: string,
       text: string | null,
    ): Promise<boolean> {
-      const packagePath = safeJoinUnderRoot(this.environmentPath, packageName);
+      const packagePath = this.packageRoot(packageName);
       const manifestPath = safeJoinUnderRoot(packagePath, "publisher.json");
       const temporary = path.join(
          packagePath,
@@ -11802,7 +11890,7 @@ export class Environment {
          options.versioned === true ||
          (versions !== null &&
             (versions.cache.loadedVersionsOf(packageName).length > 0 ||
-               (await versions.isVersioned(packageName))))
+               (await versions.hasVersionRecords(packageName))))
       );
    }
 
@@ -12099,17 +12187,45 @@ export class Environment {
             // Nor may a restore an earlier boot could not finish bring it back.
             await this.discardPendingRestores(packageName);
 
-            const _package = this.resident(packageName);
+            let _package = this.resident(packageName);
+            // A watched package that also has published versions (an
+            // unwatched boot published them) is served from its source, and
+            // goes as a versioned package does: its served copy is unloaded
+            // here, then every version is removed and cleaned up below.
+            if (
+               _package !== undefined &&
+               this.isLive(packageName) &&
+               (await this.versionService?.hasVersionRecords(packageName))
+            ) {
+               this.assertNotLoadingForDelete(packageName);
+               this.transition(packageName, { type: "beginUnload" });
+               const served = _package;
+               this.retireConnectionGeneration(`package ${packageName}`, () =>
+                  served.releaseConnections(),
+               );
+               this.dropResident(packageName);
+               this.applyToSlot(packageName, undefined, { type: "delete" });
+               this.packageDeletions.set(
+                  packageName,
+                  this.packageDeletionCount(packageName) + 1,
+               );
+               await fs.promises
+                  .rm(this.installRecordPath(packageName), { force: true })
+                  .catch(() => {});
+               _package = undefined;
+            }
             if (!_package) {
                // A versioned package: every version goes, loaded or loading, with
                // the folder that holds them all. Only one: the folder of a
                // package that merely failed to load is kept, as before.
+               // Decided by the records, not by what is served: a watched
+               // package's versions are not served, and still go.
                const versions = this.versionService;
                const versioned =
                   versions !== null &&
                   (options.versioned === true ||
                      versions.cache.loadedVersionsOf(packageName).length > 0 ||
-                     (await versions.isVersioned(packageName)));
+                     (await versions.hasVersionRecords(packageName)));
                // The folder goes aside before the rows (#2345): a crash or a
                // failed remove after the rows must not leave version folders
                // no row names, which the next boot reads as rows the store
@@ -12209,19 +12325,7 @@ export class Environment {
                }
                return;
             }
-            // A guard for anything that bypasses the package lock.
-            if (this.lifecycle.phaseOf(packageName) === "loading") {
-               logger.error("Package loading. Can't unload.", {
-                  environmentName: this.environmentName,
-                  packageName,
-               });
-               throw new Error(
-                  "Package loading. Can't unload. " +
-                     this.environmentName +
-                     " " +
-                     packageName,
-               );
-            }
+            this.assertNotLoadingForDelete(packageName);
             this.transition(packageName, { type: "beginUnload" });
 
             // Drained so in-flight queries finish before the handle is released.
@@ -12252,6 +12356,9 @@ export class Environment {
             }
          }),
       );
+      // A watched package's source directory is the author's, and stays: the
+      // package is no longer served from it.
+      this.liveRoots.delete(packageName);
       // The delete is committed; cleaning up must not turn it into a failure.
       for (const versionId of deletedVersions) {
          try {
@@ -12264,6 +12371,22 @@ export class Environment {
                error,
             });
          }
+      }
+   }
+
+   /** A guard for anything that bypasses the package lock. */
+   private assertNotLoadingForDelete(packageName: string): void {
+      if (this.lifecycle.phaseOf(packageName) === "loading") {
+         logger.error("Package loading. Can't unload.", {
+            environmentName: this.environmentName,
+            packageName,
+         });
+         throw new Error(
+            "Package loading. Can't unload. " +
+               this.environmentName +
+               " " +
+               packageName,
+         );
       }
    }
 
