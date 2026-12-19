@@ -90,8 +90,9 @@ if (seed) {
  * holds a swap of a `race…_t` table after its second rename, before the
  * backup's drop; `CRASH_HOLD_AT=race-settle-parked` holds a settle of a
  * cut-short swap after it parks the table at a `race…_t` name under its
- * scratch name, before it renames the backup back. `CRASH_PAUSE_AT` names the points a process stops at,
- * printing `CRASH_HELD <point>`, until the spec writes
+ * scratch name, before it renames the backup back. `CRASH_PAUSE_AT` names
+ * the points a process stops at, printing `CRASH_HELD <point>`, until the
+ * spec writes
  * `<CRASH_ARM_FILE>.release-<point>`:
  *
  * - `b-before-swap`: before the swap of `race1_t` moves it aside;

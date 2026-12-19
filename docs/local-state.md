@@ -301,10 +301,13 @@ the scratch name and the backup, and `get-materialization` answers it as `swappi
 cleared once both renames are done or undone. A server that stops between them leaves the name
 empty, and the first load or run after its boot finishes the settle from that record, for either
 kind of run, since the one actor that may change the table had already decided it: an empty name
-gets the backup back and the parked copy is dropped; with the backup gone, the parked copy goes
-back under the name; a name already filled again leaves the parked copy dropped, or both copies
-owed when the backup still stands beside it. Each step reads what exists first, so running it again
-changes nothing. A settle whose renames both failed while the server ran keeps the record too.
+gets the backup back and the parked copy is dropped; a name already filled again leaves the
+parked copy dropped, or both copies owed when the backup still stands beside it. An empty name whose
+backup is gone is left, both owed, for a later load: whoever took the backup may be between the
+renames of its own swap, so the uncommitted parked copy is not put in over it. Each step reads what
+exists first, so running it again changes nothing. A record is kept only while its run's target is
+open: a settle refused while the server ran fails its run, whose re-send settles the name as any
+cut. Rolling back to 0.28.0 before that first load leaves the settle unfinished.
 
 **A delta from an outgrown ledger.** A delta's boundary names the build it describes (the ledger's
 `builtGeneration`). When the table's stamp names a newer build at the same address (a reseed or a

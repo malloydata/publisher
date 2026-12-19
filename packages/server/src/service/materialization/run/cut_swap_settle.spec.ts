@@ -461,6 +461,25 @@ describe("a settle's two renames, recorded before the first (#2808)", () => {
       expect(w.statements.at(-1)).toBe(`clear ${BACKUP}`);
    });
 
+   it("keeps the record when the first rename errors but took effect (a DDL that timed out)", async () => {
+      const w = cutAfterRenameIn();
+      const runSQL = w.connection.runSQL.bind(w.connection);
+      (w.connection as unknown as { runSQL: unknown }).runSQL = async (
+         sql: string,
+      ) => {
+         const result = await runSQL(sql);
+         if (sql === `ALTER TABLE "${PHYSICAL}" RENAME TO "${SCRATCH}"`) {
+            throw new Error("timed out");
+         }
+         return result;
+      };
+      const { owed } = await resend(w.connection, false, {
+         settleIntent: loggedIntent(w.statements),
+      });
+      expect(w.statements.some((s) => s.startsWith("clear"))).toBe(false);
+      expect(owed).toEqual([[SCRATCH, BACKUP]]);
+   });
+
    it("leaves the record when neither rename can be put right, for a boot to finish", async () => {
       const w = cutAfterRenameIn(
          (sql) =>
@@ -508,10 +527,26 @@ describe("finishing a settle a crash stopped between its renames", () => {
       expect(r.tables).toEqual({ [PHYSICAL]: "g1" });
    });
 
-   it("puts the parked build back when the name is empty and the backup is gone", async () => {
+   it("leaves an empty name whose backup another actor took, both owed, for a later load: never the uncommitted parked build over that actor's swap", async () => {
       const r = await finish({ [SCRATCH]: "cut g2" });
+      expect(r).toMatchObject({
+         done: false,
+         restored: false,
+         owes: [SCRATCH, BACKUP],
+      });
+      expect(r.tables).toEqual({ [SCRATCH]: "cut g2" });
+   });
+
+   it("puts the parked build back under an empty name when no backup was recorded", async () => {
+      const w = warehouse("snowflake", { [SCRATCH]: "cut g2" });
+      const r = await finishParkedSettle({
+         connection: w.connection,
+         physicalTableName: PHYSICAL,
+         parked: SCRATCH,
+         backup: undefined,
+      });
       expect(r).toMatchObject({ done: true, restored: true, owes: [] });
-      expect(r.tables).toEqual({ [PHYSICAL]: "cut g2" });
+      expect(w.tables).toEqual({ [PHYSICAL]: "cut g2" });
    });
 
    it("changes nothing when the park never happened, and owes the backup still beside the name", async () => {
