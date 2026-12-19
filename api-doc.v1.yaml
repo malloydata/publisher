@@ -1371,7 +1371,8 @@ paths:
         it has the version's record, loaded or not. A version it lacks is fetched from the location, published (its
         record keeps the content hash of what was fetched) and loaded, and answers 201; `{versionId}` must equal the
         `version` the fetched `publisher.json` declares, or the request answers 400 `INVALID_REQUEST`, and a server-made
-        id (`<root>+edit.N`, `<root>+republish.N`) is never `PUT` by a client. A version it holds is never fetched
+        id (`<root>+edit.N`, `<root>+republish.N`) is never `PUT` by a client, a host included: a host's version takes
+        no report write, so the host publishes an edit as a new version under an id it chooses (see the report write). A version it holds is never fetched
         again: its content is the content its record's hash names, so content changed at its location since is not
         seen, the held content stands, and 409 `VERSION_CONFLICT` is a fetch's answer only. The `location` is compared
         with the recorded one in its recorded form, which drops a signed `https://` link's signature, so a freshly
@@ -1440,7 +1441,9 @@ paths:
           $ref: "#/components/responses/Forbidden"
           description: "Refused by policy: under `resources.readOnly`, a `PUT` that would publish a version or apply
             serving state. A `PUT` that writes nothing (a held version, with no `serving` or the held one) only loads,
-            and is answered under read-only too. `reason`: `READ_ONLY`."
+            and is answered under read-only too. Read-only is checked first: under it, a `PUT` whose `serving` differs
+            from the held state answers 403, never 409 `SERVING_GENERATION_AHEAD` or `SERVING_GENERATION_STALE`, since
+            no rebind is possible on that server. `reason`: `READ_ONLY`."
         "404":
           $ref: "#/components/responses/NotFound"
           description: "Something the request names does not exist. `reason`: `NOT_FOUND`, `ENVIRONMENT_NOT_FOUND`, `PACKAGE_NOT_FOUND`."
@@ -2073,8 +2076,17 @@ paths:
         - reports
       summary: Write a report's text, making a new version
       description: "The report builder's save. The text must carry a model-level `## artifact` tag. The root
-        `index.malloy`, anything under `public/`, a file that is not a report, and a report whose `readOnly` is set
-        answer 409 `FILE_NOT_WRITABLE`. The text is compiled first (400 `COMPILE_ERROR` with `problems`). On a stored
+        `index.malloy`, anything under `public/`, a file that is not a report, a report whose `readOnly` is set, and
+        any report of a host-owned version (its `owner` is `host:<id>`, the version owner of
+        docs/design/server-domain.md §1.4, declared on publish or adopted, never inferred from `boundFrom`, so a host
+        version with nothing bound yet, or with `entries: []`, is host-owned too) answer 409 `FILE_NOT_WRITABLE`, and
+        that version's reports read `readOnly: true`. Until SD-H4, a bind on a `standalone` version adopts it as
+        `host:legacy`, so its reports become read-only; from SD-H4, an operator's bind leaves a `standalone` version
+        standalone and writable. A host that wants its versions host-owned from the first `PUT` declares the owner on
+        publish, or through the environment's `defaultVersionOwner`; otherwise a version starts `standalone`. So a server
+        mints `<root>+edit.N` only for a standalone version: a host makes an edit as an ordinary publish of a new
+        version, under an id it chooses, from the parent's content with the report text applied, and never places a
+        server-made id. On a standalone server the edit chain below is unchanged. The text is compiled first (400 `COMPILE_ERROR` with `problems`). On a stored
         version the write makes version `<root>+edit.N`, where `<root>` is the parent's semantic version without build
         metadata and `N` counts the edits made from that root, so an edit of `1.4.0+edit.3` is `1.4.0+edit.4` and never
         has two `+` groups (the parent is `Version.parentVersionId`); it moves `latestVersionId` to it unless
@@ -9788,7 +9800,7 @@ components:
           type: boolean
           default: false
           description: The report builder cannot write this file back, so it opens read-only (a report whose tiles it cannot
-            splice). The report write refuses it the same way.
+            splice, or any report of a host-owned version, one whose `owner` is `host:<id>`). The report write refuses it the same way.
           readOnly: true
         contentHash:
           type: string
