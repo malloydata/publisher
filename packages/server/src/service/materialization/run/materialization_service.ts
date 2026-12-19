@@ -3342,7 +3342,7 @@ export class MaterializationService {
       return this.lifecycle.stopForShutdown(options);
    }
 
-   /** Turn resume on boot on or off (`materialization.resumeOnBoot`) */
+   /** Turn resume on boot on or off (`materialization.resumeOnBoot`). */
    configureResume(config: ResumeConfig): void {
       this.resumer.configure(config);
    }
