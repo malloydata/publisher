@@ -156,7 +156,30 @@ function instanceSecretDirectory(): string {
    const parent = privateTempDirectory(INSTANCE_SECRETS);
    // Named by this process, so a later start can tell a directory a process
    // that has since exited left behind ({@link removeAbandonedInstanceDirectories}).
-   return fs.mkdtempSync(path.join(parent, `s-${process.pid}-`));
+   return fs.mkdtempSync(
+      path.join(parent, `s-${processNamespaceTag()}-${process.pid}-`),
+   );
+}
+
+let namespaceTag: string | undefined;
+
+/**
+ * Names the process-id space this process's id belongs to: its Linux pid
+ * namespace where there is one, else the host name. Two servers that share a
+ * temp root from different containers carry different tags, so neither
+ * judges the other's process ids.
+ */
+function processNamespaceTag(): string {
+   if (namespaceTag === undefined) {
+      let space: string;
+      try {
+         space = fs.readlinkSync("/proc/self/ns/pid");
+      } catch {
+         space = `host:${os.hostname()}`;
+      }
+      namespaceTag = digest(space).slice(0, 12);
+   }
+   return namespaceTag;
 }
 
 /** Whether process `pid` is running (or may be: one we may not signal is). */
@@ -173,11 +196,13 @@ function processAlive(pid: number): boolean {
  * Delete the instance directories ({@link instanceSecretDirectory}: a
  * persistent secret, and a networked instance's spill) that a process which
  * has exited without closing its instances left behind. Called once at
- * startup, best effort: only a directory named by a process that is not
- * running, never this one's; on POSIX only one this server's user owns; one
- * log line when any is removed, never a throw. A directory named by no
- * process (an older release's) is left alone, as is one whose process id a
- * running process has since taken.
+ * startup, best effort: only a directory named by a process of this
+ * process-id space ({@link processNamespaceTag}) that is not running, never
+ * this one's, and only one this server's user owns; one log line when any is
+ * removed, never a throw. A directory named by no process (an older
+ * release's), by another process-id space (another container on a shared
+ * temp root), or by an id a running process has since taken is left alone.
+ * Windows, with no owner to check, leaves them all.
  */
 export function removeAbandonedInstanceDirectories(): void {
    const parent = path.join(lockdownTempRoot(), INSTANCE_SECRETS);
@@ -188,9 +213,12 @@ export function removeAbandonedInstanceDirectories(): void {
       return; // Absent: nothing to do.
    }
    const uid = process.getuid?.();
+   if (uid === undefined) return;
+   const tag = `s-${processNamespaceTag()}-`;
    let removed = 0;
    for (const name of names) {
-      const match = /^s-(\d+)-/.exec(name);
+      if (!name.startsWith(tag)) continue;
+      const match = /^(\d+)-/.exec(name.slice(tag.length));
       if (!match) continue;
       const pid = Number(match[1]);
       if (pid === process.pid || processAlive(pid)) continue;
@@ -198,7 +226,7 @@ export function removeAbandonedInstanceDirectories(): void {
       try {
          const stat = fs.lstatSync(dir);
          if (!stat.isDirectory()) continue;
-         if (uid !== undefined && stat.uid !== uid) continue;
+         if (stat.uid !== uid) continue;
          fs.rmSync(dir, { recursive: true, force: true });
          removed++;
       } catch (error) {

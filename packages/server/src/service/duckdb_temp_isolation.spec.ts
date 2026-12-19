@@ -4,8 +4,7 @@
 /**
  * A networked DuckDB instance's temp (spill) directory belongs to that
  * instance alone: two connections in different isolation scopes never share
- * one, and caller SQL on a locked instance cannot list or read another
- * instance's (DuckDB itself admits an instance's own). MotherDuck itself needs a real account, so
+ * one, and a locked instance's allowlist admits its own and no other. MotherDuck itself needs a real account, so
  * its entry's options are opened on a local in-memory database instead: the
  * same options derivation, the same lockdown.
  */
@@ -143,7 +142,7 @@ describe("a networked instance's temp directory", () => {
       for (const file of planted) fs.rmSync(file, { force: true });
    });
 
-   it("is the instance's own, not shared by two tenants' MotherDuck connections", () => {
+   it("is the instance's own, not shared by two scopes' MotherDuck connections", () => {
       expect(spillA).not.toBe(spillB);
       expect(spillA).not.toBe(entryA.tempDirectory);
       expect(spillB).not.toBe(entryB.tempDirectory);
@@ -152,7 +151,7 @@ describe("a networked instance's temp directory", () => {
       expect(spillB.startsWith(root)).toBe(true);
    });
 
-   it("cannot be listed or read by another tenant's caller SQL", async () => {
+   it("is outside another instance's allowlist", async () => {
       for (const dir of [spillB, entryB.tempDirectory as string]) {
          const file = plant(dir, "spill-b.tmp");
          expect(await refusedOrEmpty(a, `SELECT * FROM glob('${dir}/*')`)).toBe(
@@ -164,7 +163,7 @@ describe("a networked instance's temp directory", () => {
       }
    });
 
-   it("leaves its own secret directory, around it, and Publisher's root unreadable", async () => {
+   it("admits nothing beside it: its secret directory, a sibling, the parent or the root", async () => {
       // DuckDB admits an instance's own temp directory when external access
       // goes off, so a caller may read its own instance's spill: that is its
       // own connection's data. Nothing beside it is reachable.
@@ -182,7 +181,7 @@ describe("a networked instance's temp directory", () => {
       }
    });
 
-   it("is readable by its own caller SQL, so the refusals above are real", async () => {
+   it("is inside its own instance's allowlist", async () => {
       const file = plant(spillA, "own-a.tmp");
       expect(
          rowsOf(await a.runSQL(`SELECT content FROM read_text('${file}')`)),
@@ -226,78 +225,89 @@ describe("isNetworkedTempDirectory", () => {
    });
 });
 
-describe("instance directories an exited process left are removed at startup", () => {
-   let restore: () => void;
-   let tempRoot: string;
-   let parent: string;
-   // Past any pid_max (Linux caps at 2^22), so no process has it.
-   const deadPid = 4194304 + 7;
+describe.skipIf(process.platform === "win32")(
+   "instance directories an exited process left are removed at startup",
+   () => {
+      let restore: () => void;
+      let tempRoot: string;
+      let parent: string;
+      // Past any pid_max (Linux caps at 2^22), so no process has it.
+      const deadPid = 4194304 + 7;
+      // This process's tag, read from a directory it creates.
+      let tag: string;
 
-   beforeAll(() => {
-      tempRoot = fs.realpathSync(
-         fs.mkdtempSync(path.join(os.tmpdir(), "abandoned-instances-")),
-      );
-      ({ restore } = installSettings({
-         env: { PUBLISHER_DUCKDB_TEMP_DIRECTORY: tempRoot },
-      }));
-      parent = path.join(tempRoot, "publisher-duckdb", "instance-secrets");
-      fs.mkdirSync(parent, { recursive: true });
-   });
-
-   afterAll(() => {
-      restore();
-      fs.rmSync(tempRoot, { recursive: true, force: true });
-   });
-
-   function dirWithSpill(name: string): string {
-      const dir = path.join(parent, name);
-      fs.mkdirSync(path.join(dir, "spill"), { recursive: true });
-      fs.writeFileSync(path.join(dir, "spill", "block.tmp"), "rows");
-      return dir;
-   }
-
-   it("removes an exited process's, and keeps this process's, a running one's and an older release's", () => {
-      const abandoned = dirWithSpill(`s-${deadPid}-abc123`);
-      const own = dirWithSpill(`s-${process.pid}-abc123`);
-      const running = dirWithSpill(`s-${process.ppid}-abc123`);
-      const legacy = dirWithSpill("s-abc123");
-      removeAbandonedInstanceDirectories();
-      expect(fs.existsSync(abandoned)).toBe(false);
-      for (const kept of [own, running, legacy]) {
-         expect(fs.existsSync(path.join(kept, "spill", "block.tmp"))).toBe(
-            true,
+      beforeAll(() => {
+         tempRoot = fs.realpathSync(
+            fs.mkdtempSync(path.join(os.tmpdir(), "abandoned-instances-")),
          );
+         ({ restore } = installSettings({
+            env: { PUBLISHER_DUCKDB_TEMP_DIRECTORY: tempRoot },
+         }));
+         parent = path.join(tempRoot, "publisher-duckdb", "instance-secrets");
+         fs.mkdirSync(parent, { recursive: true });
+         const probe = openTimeLockdownOptions(false).secret_directory;
+         tag = path
+            .basename(probe)
+            .replace(new RegExp(`-${process.pid}-[^-]*$`), "");
+         removeInstanceSecretDirectory(probe);
+      });
+
+      afterAll(() => {
+         restore();
+         fs.rmSync(tempRoot, { recursive: true, force: true });
+      });
+
+      function dirWithSpill(name: string): string {
+         const dir = path.join(parent, name);
+         fs.mkdirSync(path.join(dir, "spill"), { recursive: true });
+         fs.writeFileSync(path.join(dir, "spill", "block.tmp"), "rows");
+         return dir;
       }
-   });
 
-   it("leaves a symlink, and what it points at, alone", () => {
-      if (process.platform === "win32") return;
-      const target = path.join(tempRoot, "elsewhere");
-      fs.mkdirSync(target, { recursive: true });
-      fs.writeFileSync(path.join(target, "keep.txt"), "keep");
-      const link = path.join(parent, `s-${deadPid}-link01`);
-      fs.symlinkSync(target, link);
-      removeAbandonedInstanceDirectories();
-      expect(fs.lstatSync(link).isSymbolicLink()).toBe(true);
-      expect(fs.existsSync(path.join(target, "keep.txt"))).toBe(true);
-   });
+      it("removes an exited process's, and keeps this process's, a running one's, another process-id space's and an older release's", () => {
+         const abandoned = dirWithSpill(`${tag}-${deadPid}-abc123`);
+         const own = dirWithSpill(`${tag}-${process.pid}-abc123`);
+         const running = dirWithSpill(`${tag}-${process.ppid}-abc123`);
+         const elsewhere = dirWithSpill(`s-000000000000-${deadPid}-abc123`);
+         const legacy = dirWithSpill("s-abc123");
+         removeAbandonedInstanceDirectories();
+         expect(fs.existsSync(abandoned)).toBe(false);
+         for (const kept of [own, running, elsewhere, legacy]) {
+            expect(fs.existsSync(path.join(kept, "spill", "block.tmp"))).toBe(
+               true,
+            );
+         }
+      });
 
-   it("names each new instance directory by this process", () => {
-      const options = openTimeLockdownOptions(false, true);
-      try {
-         expect(path.basename(options.secret_directory)).toStartWith(
-            `s-${process.pid}-`,
-         );
-         expect(options.temp_directory).toBe(
-            path.join(options.secret_directory, "spill"),
-         );
-      } finally {
-         removeInstanceSecretDirectory(options.secret_directory);
-      }
-   });
+      it("leaves a symlink, and what it points at, alone", () => {
+         if (process.platform === "win32") return;
+         const target = path.join(tempRoot, "elsewhere");
+         fs.mkdirSync(target, { recursive: true });
+         fs.writeFileSync(path.join(target, "keep.txt"), "keep");
+         const link = path.join(parent, `${tag}-${deadPid}-link01`);
+         fs.symlinkSync(target, link);
+         removeAbandonedInstanceDirectories();
+         expect(fs.lstatSync(link).isSymbolicLink()).toBe(true);
+         expect(fs.existsSync(path.join(target, "keep.txt"))).toBe(true);
+      });
 
-   it("does nothing when the directory is missing", () => {
-      fs.rmSync(parent, { recursive: true, force: true });
-      expect(() => removeAbandonedInstanceDirectories()).not.toThrow();
-   });
-});
+      it("names each new instance directory by this process", () => {
+         const options = openTimeLockdownOptions(false, true);
+         try {
+            expect(path.basename(options.secret_directory)).toStartWith(
+               `${tag}-${process.pid}-`,
+            );
+            expect(options.temp_directory).toBe(
+               path.join(options.secret_directory, "spill"),
+            );
+         } finally {
+            removeInstanceSecretDirectory(options.secret_directory);
+         }
+      });
+
+      it("does nothing when the directory is missing", () => {
+         fs.rmSync(parent, { recursive: true, force: true });
+         expect(() => removeAbandonedInstanceDirectories()).not.toThrow();
+      });
+   },
+);
