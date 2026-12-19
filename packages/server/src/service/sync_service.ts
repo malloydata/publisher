@@ -71,13 +71,13 @@ function assertSyncName(name: unknown): string {
    if (typeof name !== "string" || !SYNC_NAME.test(name)) {
       throw new SyncInvalidError(
          `A sync has the name ${JSON.stringify(name)}, which breaks the rule for a sync name: lowercase letters, digits and underscores, starting with a letter, at most 63 characters (${SYNC_NAME.source}).`,
-         { ...(typeof name === "string" ? { sync: name } : {}), field: "name" },
+         typeof name === "string" ? { name, field: "name" } : undefined,
       );
    }
    if (RESERVED_SYNC_NAMES.has(name)) {
       throw new SyncInvalidError(
          `Sync name "${name}" is reserved (${[...RESERVED_SYNC_NAMES].join(", ")}). Choose another.`,
-         { sync: name, field: "name" },
+         { name, field: "name" },
       );
    }
    return name;
@@ -89,7 +89,7 @@ function assertSyncSource(source: string, name: string) {
       return;
    throw new SyncInvalidError(
       `Sync "${name}": \`source\` ${JSON.stringify(source)} must be \`builtin:<name>\` or \`<name>.py:<function>\`, with no path (${SYNC_SOURCE_BUILTIN.source} or ${SYNC_SOURCE_FILE.source}).`,
-      { sync: name, field: "source" },
+      { name, field: "source" },
    );
 }
 
@@ -306,20 +306,17 @@ export function parseSyncs(raw: unknown): ApiSync[] {
    if (!Array.isArray(raw)) {
       throw new SyncInvalidError(
          "The `syncs` of an environment must be a list.",
-         { field: "syncs" },
       );
    }
    const seen = new Set<string>();
    return raw.map((entry: unknown) => {
       if (!isPlainObject(entry)) {
-         throw new SyncInvalidError("Each sync must be an object.", {
-            field: "syncs",
-         });
+         throw new SyncInvalidError("Each sync must be an object.");
       }
       const name = assertSyncName(entry["name"]);
       if (seen.has(name)) {
          throw new SyncInvalidError(`The sync "${name}" is listed twice.`, {
-            sync: name,
+            name,
             field: "name",
          });
       }
@@ -330,7 +327,7 @@ export function parseSyncs(raw: unknown): ApiSync[] {
       if (unknown.length > 0) {
          throw new SyncInvalidError(
             `Sync "${name}" has ${unknown.length === 1 ? "a field" : "fields"} it does not define: ${unknown.map((k) => JSON.stringify(k)).join(", ")}.`,
-            { sync: name, field: unknown[0] },
+            { name, field: unknown[0] },
          );
       }
       const { source, package: owner, settings: syncSettings, secrets } = entry;
@@ -339,14 +336,14 @@ export function parseSyncs(raw: unknown): ApiSync[] {
          if (typeof owner !== "string" || owner.trim() === "") {
             throw new SyncInvalidError(
                `Sync "${name}": \`package\` must be the package that owns it.`,
-               { sync: name, field: "package" },
+               { name, field: "package" },
             );
          }
          try {
             assertSafePackageName(owner);
          } catch (error) {
             throw new SyncInvalidError((error as Error).message, {
-               sync: name,
+               name,
                field: "package",
             });
          }
@@ -356,7 +353,7 @@ export function parseSyncs(raw: unknown): ApiSync[] {
          if (typeof source !== "string" || source.trim() === "") {
             throw new SyncInvalidError(
                `Sync "${name}": \`source\` must be the dlt source it reads.`,
-               { sync: name, field: "source" },
+               { name, field: "source" },
             );
          }
          assertSyncSource(source, name);
@@ -369,33 +366,33 @@ export function parseSyncs(raw: unknown): ApiSync[] {
       ) {
          throw new SyncInvalidError(
             `Sync "${name}": \`settings\` must be an object.`,
-            { sync: name, field: "settings" },
+            { name, field: "settings" },
          );
       }
       const credential = findInSettings(syncSettings, namesCredential);
       if (credential !== undefined) {
          throw new SyncInvalidError(
             `Sync "${name}": \`settings\` is returned on a read, and its key "${credential}" is treated as a credential. Put it in \`secrets\` if it is a credential; if the key is a harmless setting that is refused, file an issue so it can be allowed.`,
-            { sync: name, field: `settings.${credential}` },
+            { name, field: `settings.${credential}` },
          );
       }
       const credentialUrl = findInSettings(syncSettings, isCredentialUrl);
       if (credentialUrl !== undefined) {
          throw new SyncInvalidError(
             `Sync "${name}": \`settings\` is returned on a read, and its key "${credentialUrl}" is a URL with a query string, userinfo or fragment, which can carry a credential. Put it in \`secrets\`.`,
-            { sync: name, field: `settings.${credentialUrl}` },
+            { name, field: `settings.${credentialUrl}` },
          );
       }
       const credentialValue = findInSettings(syncSettings, isCredentialShaped);
       if (credentialValue !== undefined) {
          throw new SyncInvalidError(
             `Sync "${name}": \`settings\` is returned on a read, and its key "${credentialValue}" holds a value shaped like a credential. Put it in \`secrets\`.`,
-            { sync: name, field: `settings.${credentialValue}` },
+            { name, field: `settings.${credentialValue}` },
          );
       }
       if (secrets !== undefined && secrets !== null) {
          // The field is `secrets`, never the key of one.
-         const secretsAt = { sync: name, field: "secrets" };
+         const secretsAt = { name, field: "secrets" };
          if (
             !isPlainObject(secrets) ||
             Object.values(secrets).some(
@@ -459,13 +456,13 @@ function resolveEntries(
          if (typeof entry.source !== "string") {
             throw new SyncInvalidError(
                `Sync "${entry.name}" is new, and needs a \`source\`: the dlt source it reads.`,
-               { sync: entry.name, field: "source" },
+               { name: entry.name, field: "source" },
             );
          }
          if (typeof entry.package !== "string") {
             throw new SyncInvalidError(
                `Sync "${entry.name}" is new, and needs a \`package\`: the package that owns it.`,
-               { sync: entry.name, field: "package" },
+               { name: entry.name, field: "package" },
             );
          }
          return entry;
@@ -507,7 +504,7 @@ function assertSecretsFit(name: string, secrets: Record<string, string>): void {
    if (total > MAX_SECRETS_BYTES) {
       throw new SyncInvalidError(
          `Sync "${name}": its secrets are over 1 MiB together, which a child's environment cannot carry.`,
-         { sync: name, field: "secrets" },
+         { name, field: "secrets" },
       );
    }
 }
@@ -524,7 +521,7 @@ function toSyncInput(sync: ApiSync): SyncInput {
       throw new SyncInvalidError(
          `Sync "${sync.name}" needs a \`source\` and a \`package\`.`,
          {
-            sync: sync.name,
+            name: sync.name,
             field: sync.source === undefined ? "source" : "package",
          },
       );

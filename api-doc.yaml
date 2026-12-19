@@ -391,8 +391,8 @@ paths:
         `source`, `package` or `settings` it leaves out is kept, `null` clears `settings`, an
         entry that is exactly `{name}` keeps the sync whole, and one that leaves out `secrets` keeps
         them; a new sync without a `source` or a `package` is a 400). A `connections` or `storageDestinations` entry that
-        carries `syncs` is refused with a 400. A sync the write refuses answers 400 `SYNC_INVALID`, whose `details`
-        name the sync and the field.
+        carries `syncs` is refused with a 400. A sync the write refuses answers 400 `SYNC_INVALID`, whose `sync`
+        names the sync and the field.
 
         With `?dryRun=true` the request runs the checks the write runs, in the code the write runs them in, and stores
         nothing, installs nothing, creates no schema and opens no connection. It answers 200 with the environment as
@@ -14293,12 +14293,13 @@ components:
             refused the model file (`load-model-refused` or
             `load-import-refused`), Malloy's message in `why`. Absent
             otherwise.
-        details:
+        sync:
           x-audience: host
-          $ref: "#/components/schemas/SyncInvalidDetails"
+          $ref: "#/components/schemas/SyncInvalid"
           description: >-
             With `reason: SYNC_INVALID` (a 400): the sync an environment write
-            refused and the field at fault. Absent otherwise.
+            refused and the field at fault. Absent otherwise, and absent when
+            the refusal names no sync.
         extract:
           x-audience: [host, public]
           $ref: "#/components/schemas/ExtractUnavailableDetails"
@@ -14688,12 +14689,13 @@ components:
             `syncs` list breaks a rule: its name, a field, a setting, a secret,
             or a new sync's missing `source` or `package`. The message says
             which and never carries a secret, its key or a settings value;
-            `details` names the sync (`sync`, absent when the refusal names none,
-            such as a `syncs` that is not a list) and the field (`field`: `name`,
-            `source`, `package`, `secrets`, `settings.<key>`, an unknown field's
-            own name, or `syncs` for the list). Retrying unchanged fails the same
-            way. v1 answers it as `INVALID_REQUEST`, `details.field` naming the
-            sync and the field. A refused connection or storage destination keeps its plain 400.
+            `sync` names the sync (`name`) and the field (`field`: `name`,
+            `source`, `package`, `secrets`, `settings.<key>`, or an unknown
+            field's own name), and is absent when the refusal names no sync
+            (a `syncs` that is not a list, an entry that is not an object, a
+            name that is not a string). Retrying unchanged fails the same
+            way. v1 answers it as `INVALID_REQUEST` with the same `sync`.
+            A refused connection or storage destination keeps its plain 400.
 
             MATERIALIZATION_CONFLICT, on a 409, means a materialization run
             conflicts with another run or with the package's binding. Two of
@@ -19265,28 +19267,26 @@ components:
             redacted. Publisher does not decide who reads a refusal or
             `/status`: the gateway in front of it does. Absent otherwise.
 
-    SyncInvalidDetails:
+    SyncInvalid:
       type: object
       description: >-
-        `details` of a 400 `SYNC_INVALID`: the sync an environment write
-        refused, and the field at fault. Both are absent when the refusal names
-        neither.
+        `sync` of a 400 `SYNC_INVALID`: the sync an environment write refused,
+        and the field at fault. Absent from the error when the refusal names
+        no sync (a `syncs` that is not a list, an entry that is not an object,
+        a name that is not a string).
+      required: [name, field]
       properties:
-        sync:
+        name:
           x-audience: host
           type: string
-          description: >-
-            The sync's name as sent; the first one at fault. Absent when the
-            refusal names no sync (a `syncs` that is not a list, an entry that is
-            not an object, a name that is not a string).
+          description: The sync's name as sent; the first one at fault.
         field:
           x-audience: host
           type: string
           description: >-
             The field at fault: `name`, `source`, `package`, `settings` or
             `settings.<key>` (the path of the key), `secrets` (never the key of
-            a secret), the name of a field the sync does not define, or `syncs`
-            for the list itself.
+            a secret), or the name of a field the sync does not define.
       readOnly: true
 
     ExtractUnavailableDetails:

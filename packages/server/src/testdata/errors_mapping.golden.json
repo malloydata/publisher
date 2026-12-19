@@ -4117,8 +4117,8 @@
         "reason": "SYNC_INVALID",
         "retry": "none",
         "scope": "all",
-        "details": {
-          "sync": "twilio",
+        "sync": {
+          "name": "twilio",
           "field": "secrets"
         }
       },
@@ -4128,14 +4128,14 @@
     "mcp": {
       "message": "Sync \"twilio\": a sync secret must be at least 8 characters; use the source's API token or a longer secret.",
       "suggestions": [
-        "This is not transient. A sync in the environment write fails the same way until it changes; the message and `details` name the sync and the field."
+        "This is not transient. A sync in the environment write fails the same way until it changes; the message and `sync` name the sync and the field."
       ],
       "reason": "SYNC_INVALID",
       "retry": "none",
       "scope": "all",
       "details": {
-        "details": {
-          "sync": "twilio",
+        "sync": {
+          "name": "twilio",
           "field": "secrets"
         }
       },
@@ -4164,10 +4164,7 @@
         "message": "The `syncs` of an environment must be a list.",
         "reason": "SYNC_INVALID",
         "retry": "none",
-        "scope": "all",
-        "details": {
-          "field": "syncs"
-        }
+        "scope": "all"
       },
       "logged": false,
       "logs": []
@@ -4175,16 +4172,11 @@
     "mcp": {
       "message": "The `syncs` of an environment must be a list.",
       "suggestions": [
-        "This is not transient. A sync in the environment write fails the same way until it changes; the message and `details` name the sync and the field."
+        "This is not transient. A sync in the environment write fails the same way until it changes; the message and `sync` name the sync and the field."
       ],
       "reason": "SYNC_INVALID",
       "retry": "none",
       "scope": "all",
-      "details": {
-        "details": {
-          "field": "syncs"
-        }
-      },
       "logs": []
     },
     "mcpSetup": {

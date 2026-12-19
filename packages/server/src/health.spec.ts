@@ -15,8 +15,9 @@ import { EventEmitter } from "events";
 import express from "express";
 import { readFileSync } from "fs";
 import { Server } from "http";
-import { join } from "path";
+import { join, resolve } from "path";
 import request from "supertest";
+import { parse } from "yaml";
 import { markStoreUnrecoverable } from "./liveness";
 import { logger } from "./logger";
 import { __setPackageLoadPoolForTests } from "./package_load/package_load_pool";
@@ -549,6 +550,15 @@ describe("SIGTERM: drain, then refuse, then shut down", () => {
          code: 503,
          reason: "SERVER_DRAINING",
       });
+      // `details` is a string on this body, so the spec's Error must not type it as anything else.
+      expect(typeof refused.body.details).toBe("string");
+      const declared = parse(
+         readFileSync(
+            resolve(import.meta.dir, "../../../api-doc.yaml"),
+            "utf8",
+         ),
+      ).components.schemas.Error.properties.details;
+      expect(declared === undefined || declared.type === "string").toBe(true);
       expect((await request(app).get("/health/liveness")).status).toBe(200);
       expect((await request(app).get("/metrics")).status).toBe(200);
       expect(closed.sort()).toEqual(["main", "mcp"]);

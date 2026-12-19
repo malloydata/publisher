@@ -1852,110 +1852,107 @@ describe("a sync's secret never reaches a log or a response", () => {
    });
 });
 
-// One refusal of each family, and where it points. A refusal that names no sync leaves `sync` out.
-const SYNC_INVALID: Array<[string, unknown, { sync?: string; field: string }]> =
+// One refusal of each family, and where it points. A refusal that names no sync has no `sync` slot.
+const SYNC_INVALID: Array<
+   [string, unknown, { name: string; field: string } | undefined]
+> = [
+   ["not a list", { twilio: {} }, undefined],
+   ["an entry that is not an object", ["twilio"], undefined],
    [
-      ["not a list", { twilio: {} }, { field: "syncs" }],
-      ["an entry that is not an object", ["twilio"], { field: "syncs" }],
-      [
-         "a name that breaks the rule",
-         [{ ...twilio(), name: "Twilio-1" }],
-         { sync: "Twilio-1", field: "name" },
-      ],
-      [
-         "a name that is not a string",
-         [{ ...twilio(), name: 7 }],
-         { field: "name" },
-      ],
-      [
-         "a reserved name",
-         [{ ...twilio(), name: "main" }],
-         { sync: "main", field: "name" },
-      ],
-      [
-         "a name listed twice",
-         [twilio(), twilio()],
-         { sync: "twilio", field: "name" },
-      ],
-      [
-         "a field it does not define",
-         [twilio({ account_sid: SECRET }, { surprise: 1 })],
-         { sync: "twilio", field: "surprise" },
-      ],
-      [
-         "a package that is not a string",
-         [twilio(undefined, { package: 3 })],
-         { sync: "twilio", field: "package" },
-      ],
-      [
-         "a package name that is unsafe",
-         [twilio(undefined, { package: "../x" })],
-         { sync: "twilio", field: "package" },
-      ],
-      [
-         "a source that is not a string",
-         [twilio(undefined, { source: "" })],
-         { sync: "twilio", field: "source" },
-      ],
-      [
-         "a source with a path",
-         [twilio(undefined, { source: "sub/orders.py:source" })],
-         { sync: "twilio", field: "source" },
-      ],
-      [
-         "settings that are not an object",
-         [twilio(undefined, { settings: "x" })],
-         { sync: "twilio", field: "settings" },
-      ],
-      [
-         "a credential's key in settings",
-         [twilio(undefined, { settings: { nested: { api_key: "x" } } })],
-         { sync: "twilio", field: "settings.nested.api_key" },
-      ],
-      [
-         "a URL with a query in settings",
-         [twilio(undefined, { settings: { endpoint: "https://h/p?a=1" } })],
-         { sync: "twilio", field: "settings.endpoint" },
-      ],
-      [
-         "a credential-shaped settings value",
-         [twilio(undefined, { settings: { note: "Bearer abc123def456" } })],
-         { sync: "twilio", field: "settings.note" },
-      ],
-      [
-         "secrets that are not strings",
-         [twilio({ [SECRET]: { nested: SECRET } })],
-         { sync: "twilio", field: "secrets" },
-      ],
-      [
-         "a secret under a prototype's name",
-         [twilio(JSON.parse(`{"__proto__": "${SECRET}"}`))],
-         { sync: "twilio", field: "secrets" },
-      ],
-      [
-         "a secret that is too short",
-         [twilio({ [SECRET]: "short" })],
-         { sync: "twilio", field: "secrets" },
-      ],
-      [
-         "a secret a child's environment cannot carry",
-         [twilio({ [SECRET]: `${SECRET}\0` })],
-         { sync: "twilio", field: "secrets" },
-      ],
-      [
-         "a new sync with no source",
-         [{ name: "orders", package: "shop" }],
-         { sync: "orders", field: "source" },
-      ],
-      [
-         "a new sync with no package",
-         [{ name: "orders", source: "builtin:url" }],
-         { sync: "orders", field: "package" },
-      ],
-   ];
+      "a name that breaks the rule",
+      [{ ...twilio(), name: "Twilio-1" }],
+      { name: "Twilio-1", field: "name" },
+   ],
+   ["a name that is not a string", [{ ...twilio(), name: 7 }], undefined],
+   [
+      "a reserved name",
+      [{ ...twilio(), name: "main" }],
+      { name: "main", field: "name" },
+   ],
+   [
+      "a name listed twice",
+      [twilio(), twilio()],
+      { name: "twilio", field: "name" },
+   ],
+   [
+      "a field it does not define",
+      [twilio({ account_sid: SECRET }, { surprise: 1 })],
+      { name: "twilio", field: "surprise" },
+   ],
+   [
+      "a package that is not a string",
+      [twilio(undefined, { package: 3 })],
+      { name: "twilio", field: "package" },
+   ],
+   [
+      "a package name that is unsafe",
+      [twilio(undefined, { package: "../x" })],
+      { name: "twilio", field: "package" },
+   ],
+   [
+      "a source that is not a string",
+      [twilio(undefined, { source: "" })],
+      { name: "twilio", field: "source" },
+   ],
+   [
+      "a source with a path",
+      [twilio(undefined, { source: "sub/orders.py:source" })],
+      { name: "twilio", field: "source" },
+   ],
+   [
+      "settings that are not an object",
+      [twilio(undefined, { settings: "x" })],
+      { name: "twilio", field: "settings" },
+   ],
+   [
+      "a credential's key in settings",
+      [twilio(undefined, { settings: { nested: { api_key: "x" } } })],
+      { name: "twilio", field: "settings.nested.api_key" },
+   ],
+   [
+      "a URL with a query in settings",
+      [twilio(undefined, { settings: { endpoint: "https://h/p?a=1" } })],
+      { name: "twilio", field: "settings.endpoint" },
+   ],
+   [
+      "a credential-shaped settings value",
+      [twilio(undefined, { settings: { note: "Bearer abc123def456" } })],
+      { name: "twilio", field: "settings.note" },
+   ],
+   [
+      "secrets that are not strings",
+      [twilio({ [SECRET]: { nested: SECRET } })],
+      { name: "twilio", field: "secrets" },
+   ],
+   [
+      "a secret under a prototype's name",
+      [twilio(JSON.parse(`{"__proto__": "${SECRET}"}`))],
+      { name: "twilio", field: "secrets" },
+   ],
+   [
+      "a secret that is too short",
+      [twilio({ [SECRET]: "short" })],
+      { name: "twilio", field: "secrets" },
+   ],
+   [
+      "a secret a child's environment cannot carry",
+      [twilio({ [SECRET]: `${SECRET}\0` })],
+      { name: "twilio", field: "secrets" },
+   ],
+   [
+      "a new sync with no source",
+      [{ name: "orders", package: "shop" }],
+      { name: "orders", field: "source" },
+   ],
+   [
+      "a new sync with no package",
+      [{ name: "orders", source: "builtin:url" }],
+      { name: "orders", field: "package" },
+   ],
+];
 
 describe("a sync's 400 names the sync and the field", () => {
-   it("answers 400 SYNC_INVALID with details, for each refusal family, on a create and on a push", async () => {
+   it("answers 400 SYNC_INVALID with sync, for each refusal family, on a create and on a push", async () => {
       const current = await openStore();
       const app = routes(current);
       await add(current);
@@ -1970,7 +1967,8 @@ describe("a sync's 400 names the sync and the field", () => {
          ]) {
             expect(res.status, label).toBe(400);
             expect(res.body.reason, label).toBe("SYNC_INVALID");
-            expect(res.body.details, label).toEqual(expected);
+            expect(res.body.sync, label).toEqual(expected);
+            expect(res.body.details, label).toBeUndefined();
             expect(res.body.retry, label).toBe("none");
             expect(JSON.stringify(res.body), label).not.toContain(SECRET);
          }
@@ -1988,7 +1986,7 @@ describe("a sync's 400 names the sync and the field", () => {
          .catch((e: unknown) => e);
       expect(error).toBeInstanceOf(SyncInvalidError);
       expect((error as SyncInvalidError).at).toEqual({
-         sync: "twilio",
+         name: "twilio",
          field: "secrets",
       });
    });
@@ -2096,7 +2094,7 @@ describe("?dryRun=true on an environment write", () => {
       const bad = await send("sub/orders.py:source");
       expect(bad.status).toBe(400);
       expect(bad.body.reason).toBe("SYNC_INVALID");
-      expect(bad.body.details).toEqual({ sync: "orders", field: "source" });
+      expect(bad.body.sync).toEqual({ name: "orders", field: "source" });
       expect(await current.syncs.get(ENV, "orders")).toBeNull();
    });
 
@@ -2495,7 +2493,7 @@ describe("?dryRun=true on an environment write", () => {
             expect(real.status, label).toBe(400);
             expect(dry[i].status, label).toBe(real.status);
             expect(dry[i].body.reason, label).toBe(real.body.reason);
-            expect(dry[i].body.details, label).toEqual(real.body.details);
+            expect(dry[i].body.sync, label).toEqual(real.body.sync);
             expect(dry[i].body.message, label).toBe(real.body.message);
          }
       });

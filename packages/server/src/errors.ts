@@ -955,8 +955,8 @@ export interface ErrorDetailFields {
    cause?: QueryResourcesExhaustedCause;
    /** With `TABLE_IN_USE`: what on this server holds the table. */
    heldBy?: TableHeldBy;
-   /** With `SYNC_INVALID`: the sync and the field the write was refused for. */
-   details?: SyncInvalidDetails;
+   /** With `SYNC_INVALID`: the sync and the field the write was refused for, absent when it names no sync. */
+   sync?: SyncInvalid;
    /** With `MATERIALIZATION_CONFLICT` for the single active run: its id. */
    activeMaterializationId?: string;
    /** With `activeMaterializationId`: the version that run builds, if any. */
@@ -1128,8 +1128,8 @@ export function errorDetailFields(
    if (unbuiltReason !== undefined) fields.unbuiltReason = unbuiltReason;
    const extract = row.extract?.(e);
    if (extract !== undefined) fields.extract = extract;
-   const details = row.details?.(e);
-   if (details !== undefined) fields.details = details;
+   const sync = row.sync?.(e);
+   if (sync !== undefined) fields.sync = sync;
    const finding = row.finding?.(e);
    if (finding !== undefined) fields.finding = finding;
    const inputFindings = row.inputFindings?.(e);
@@ -1292,10 +1292,11 @@ export class BuildInstructionsInvalidError extends BadRequestError {
 /**
  * A sync an environment write refuses: its name, a field, a setting or a
  * secret breaks a rule. 400 with `reason: SYNC_INVALID`; the message says
- * which, and never carries a secret, its key or a settings value. `sync` is
- * the sync's name, absent when the refusal names none (a `syncs` that is not
- * a list); `field` is the field at fault (`name`, `source`, `package`,
- * `secrets`, `settings.<key>`), `syncs` for the list itself.
+ * which, and never carries a secret, its key or a settings value. `at` names
+ * the sync and the field at fault (`name`, `source`, `package`, `secrets`,
+ * `settings.<key>`); it is absent when the refusal names no sync (a `syncs`
+ * that is not a list, an entry that is not an object, a name that is not a
+ * string).
  */
 export class SyncInvalidError extends BadRequestError {
    override get kind(): "sync_invalid" {
@@ -1304,16 +1305,16 @@ export class SyncInvalidError extends BadRequestError {
 
    constructor(
       message: string,
-      readonly at: SyncInvalidDetails = {},
+      readonly at?: SyncInvalid,
    ) {
       super(message);
    }
 }
 
-/** The body's `details` beside `reason: SYNC_INVALID`. */
-export interface SyncInvalidDetails {
-   sync?: string;
-   field?: string;
+/** The body's `sync` beside `reason: SYNC_INVALID`. */
+export interface SyncInvalid {
+   name: string;
+   field: string;
 }
 
 /**
@@ -4530,8 +4531,8 @@ export interface ErrorMapping<E> {
    refusalReason?: (error: E) => string | undefined;
    /** The HTTP body's `extract`, beside an `EXTRACT_*` reason. */
    extract?: (error: E) => ExtractUnavailableDetails | undefined;
-   /** The HTTP body's `details`, beside `reason: SYNC_INVALID`. */
-   details?: (error: E) => SyncInvalidDetails | undefined;
+   /** The HTTP body's `sync`, beside `reason: SYNC_INVALID`. */
+   sync?: (error: E) => SyncInvalid | undefined;
    /** The HTTP body's `extractFindings`: a declaration refusal's findings. */
    extractFindings?: (error: E) => readonly ExtractDeclarationFinding[];
    /** The HTTP body's `capType`, on a 413 for a result over a cap. */
@@ -4801,11 +4802,11 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
       scope: "all",
       status: 400,
       reason: "SYNC_INVALID",
-      details: (error) => ({ ...error.at }),
+      sync: (error) => (error.at ? { ...error.at } : undefined),
       mcp: {
          advice: "fixed",
          suggestions: [
-            "This is not transient. A sync in the environment write fails the same way until it changes; the message and `details` name the sync and the field.",
+            "This is not transient. A sync in the environment write fails the same way until it changes; the message and `sync` name the sync and the field.",
          ],
       },
    },
