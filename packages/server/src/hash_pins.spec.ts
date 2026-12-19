@@ -2,8 +2,9 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * Today's value of every hash the hash primitives (service/address/digest.ts,
- * docs/design/hashing.md) carry, over fixed inputs. A hash that moves onto
+ * Today's value of the hashes the hash primitives (service/address/digest.ts,
+ * docs/design/hashing.md) carry that no golden pins, over fixed inputs; the
+ * design note names the ones still unpinned. A hash that moves onto
  * the primitives keeps its value: a changed pin here is a changed value, and
  * a value that is persisted, sent or part of a name never changes in a
  * refactor.

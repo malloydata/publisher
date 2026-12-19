@@ -30,10 +30,12 @@ such as NUL-joined parts or `JSON.stringify` of an object. It needs three things
 The ratchet's counts only shrink. A hash that moves onto the primitives lowers its entry in the same change.
 
 **A value that is persisted, sent on the wire, or part of a name never changes in a refactor.** Pin it before you
-move it. `hash_pins.spec.ts` pins today's value of every hash the primitives carry; the stored-identity golden
+move it. `hash_pins.spec.ts` pins today's value of the hashes it lists; the stored-identity golden
 (`tests/goldens/address/stored_identity.json`), the hashed-names golden (`testdata/domain_hashed_names.golden.json`),
-the extract-name pins and the skill-digest fixtures pin the rest. A change that moves one of them is a scheme bump,
-never a cleanup.
+the extract-name pins and the skill-digest fixtures pin more. Some hashes that moved onto the primitives have no
+literal pin yet (among them the `extract:` connection digest, `decisionDigest`, the value-read keys, `sourceSummaryInputsDigest`, `inline_uniqueness`'s check digest, the lockdown directory digest, `catalog_admin`'s keys, and `manifest_loader.ts`'s manifest digest); each was checked value-identical by reading the old and new
+code. Pin one before changing the code that computes it. A change that moves a persisted, sent or named value is a
+scheme bump, never a cleanup.
 
 ## The five primitives
 
@@ -137,7 +139,10 @@ There are four type spellers. None of the other three can fold into it without a
 
 ## Which hash composes from which primitive
 
-Value unchanged in every row. "Own framing" means the hash keeps a preimage of its own, through the primitives'
+Value unchanged in every row that is persisted, sent or part of a name. One in-memory key can differ: the
+`get_context` page key orders integer-like keys (a given or filter parameter named `9` or `10`) numerically, as
+`JSON.stringify` does, where the old encoder ordered them as text; the key lives only in a TTL-bound map, so the
+worst case is one miss. "Own framing" means the hash keeps a preimage of its own, through the primitives'
 hash function, and is listed under [exceptions](#deliberate-exceptions).
 
 | Hash                                                                                                             | Composes from                                      |
@@ -196,24 +201,25 @@ A hash on this list keeps its own shape. The reason is also a one-line comment a
 
 **Their own framing** (`OWN_FRAMING`), through the primitives' hash function:
 
-| Where                                                                            | Why                                                                            |
-| -------------------------------------------------------------------------------- | ------------------------------------------------------------------------------ |
-| `package_revision.ts` (`sourceContentSha`)                                       | The reload receipt clients compare, NUL-framed.                                |
-| `service/workload_shape.ts`                                                      | The workload log groups by it; its JSON is in the order it is built.           |
-| `materialization/plan/rollup_plan.ts`                                            | It names a rollup table, NUL-framed.                                           |
-| `duckdb_lockdown.ts`                                                             | It names directories on disk, NUL-framed.                                      |
-| `materialization/run/inline_uniqueness.ts`                                       | A run's metadata stores it, NUL-framed.                                        |
-| `catalog_admin.ts`                                                               | A Postgres advisory-lock tag (`arrive:<key>:<digest>`).                        |
-| `postgres_conninfo.ts`                                                           | The CA bundle's own text, naming its temp file.                                |
-| `retrieval/index/source_summaries.ts`, `retrieval/llm/prompts/source_summary.ts` | Stored summary cache keys, NUL- and line-framed.                               |
-| `retrieval/index/schema_index.ts`                                                | The stored embedding cache's key.                                              |
-| `retrieval/index/values_index.ts`                                                | A stored value read's key, in the order the environment lists its connections. |
-| `retrieval/model/catalog.ts`                                                     | A stored value read's key; its replacer scrubs what moves on every compile.    |
-| `configured_publish_retry.ts`                                                    | A stat fingerprint (path, size, mtime), not an identity.                       |
-| `materialization/reads/stored_upstream.ts`                                       | A per-process memo key over the IR as Malloy built it.                         |
-| `materialization/serve/served_copy_serve.ts`                                     | A per-process failure memo key.                                                |
-| `model_annotation_findings.ts`                                                   | A per-process memo key.                                                        |
-| `package_load/package_load_worker.ts`                                            | Render-tag results as Malloy returns them, compared within one load.           |
+| Where                                                                            | Why                                                                                                                                                            |
+| -------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `package_revision.ts` (`sourceContentSha`)                                       | The reload receipt clients compare, NUL-framed.                                                                                                                |
+| `service/workload_shape.ts`                                                      | The workload log groups by it; its JSON is in the order it is built.                                                                                           |
+| `materialization/plan/rollup_plan.ts`                                            | It names a rollup table, NUL-framed.                                                                                                                           |
+| `duckdb_lockdown.ts`                                                             | It names directories on disk, NUL-framed.                                                                                                                      |
+| `materialization/run/inline_uniqueness.ts`                                       | A run's metadata stores it, NUL-framed.                                                                                                                        |
+| `catalog_admin.ts`                                                               | A Postgres advisory-lock tag (`arrive:<key>:<digest>`).                                                                                                        |
+| `postgres_conninfo.ts`                                                           | The CA bundle's own text, naming its temp file.                                                                                                                |
+| `retrieval/index/source_summaries.ts`, `retrieval/llm/prompts/source_summary.ts` | Stored summary cache keys, NUL- and line-framed.                                                                                                               |
+| `retrieval/index/schema_index.ts`                                                | The stored embedding cache's key.                                                                                                                              |
+| `retrieval/index/values_index.ts`                                                | A stored value read's key, in the order the environment lists its connections.                                                                                 |
+| `retrieval/model/catalog.ts`                                                     | A stored value read's key; its replacer scrubs what moves on every compile.                                                                                    |
+| `configured_publish_retry.ts`                                                    | A stat fingerprint (path, size, mtime), not an identity.                                                                                                       |
+| `materialization/reads/stored_upstream.ts`                                       | A per-process memo key over the IR as Malloy built it.                                                                                                         |
+| `materialization/serve/served_copy_serve.ts`                                     | A per-process failure memo key.                                                                                                                                |
+| `model_annotation_findings.ts`                                                   | A per-process memo key.                                                                                                                                        |
+| `package_load/package_load_worker.ts`                                            | Render-tag results as Malloy returns them, compared within one load.                                                                                           |
+| `retrieval/index/vectors.ts`                                                     | The stored embedding cache's key (`content_hash`), framed by hand and hashed through `llm_cache`'s `sha256` wrapper, so the ratchet does not count it (below). |
 
 **Documented preimages**, composed from the primitives but frozen in their shape:
 
@@ -253,6 +259,10 @@ parser and counts four shapes per file, outside `service/address/digest.ts`:
 A new site, or one more in a listed file, fails. A count that drops must be lowered in the same change. The lists'
 totals are pinned too, the files they name (22) and the sites they allow (32): both only fall, so a file listed
 anew must take another off.
+
+What it does not count: a hash input framed by hand and passed through a wrapper (`llm_cache`'s `sha256`, which `retrieval/index/vectors.ts` uses), a primitive imported under another name,
+framing built in a helper function, a parameter, or a `let` assigned after its declaration, element access (`crypto["createHash"]`), a `hash` or `subtle.digest` called off an inline `require` or `import()` of `crypto`, a third-party hash library, and anything outside `packages/server/src`. These
+are reviewers' to catch; the ratchet keeps the common shapes from coming back.
 
 `service/address/digest.ts` itself stays a leaf by an import-direction rule (R20 in
 `packages/server/eslint.config.mjs`): it imports nothing from `src/`, which is what lets
