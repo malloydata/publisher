@@ -192,7 +192,9 @@ once, labels the issue `needs-info`, and closes it after 14 days without a reply
   message text or default changes ([consumer-contract.md](consumer-contract.md) maps them). The
   consumer's plan-diff against the patch is clean. A consumer may classify some failures by message
   text and forward only known reason values, so a change that looks harmless here can break it. A
-  fix that fails a gate goes to the next minor.
+  fix that fails a gate goes to the next minor. An additive exception (an optional field or a new
+  code) needs the maintainer's named approval in the PR and a consumer confirmation that it
+  tolerates the addition.
 - At most one patch a day, and at most five fixes in one.
 - A fix that fails its rollout check is reverted in the next patch. A second failed fix for the same
   issue goes to a person.
@@ -205,6 +207,20 @@ Done: the `regression`, `needs-info` and `community` labels exist on the reposit
 TODO, to set up: issue forms that require the version (PR #2796); the scheduled triage agent
 and the patch agent it hands reproduced issues to; the two-hour hold window on the "Next release"
 issue; rollout checks that open issues when they breach.
+
+### Maintenance patches for a held version (exception)
+
+Only the current line gets patches, with no backports, with one exception. While a downstream
+consumer is held on the previous minor, a defect hurting its production may be fixed in a
+maintenance patch:
+
+- The maintainer approves each one. Agents never start one.
+- It is cut from the previous release's tag on a short-lived `maint/<minor>` branch, with the same
+  fix already merged to `main`.
+- It is published under a non-`latest` npm dist-tag.
+- The branch is deleted when the consumer moves to the current minor.
+- The release workflow releases only from `main`, so this is a manual release. Its steps are written
+  down when first needed.
 
 ## 5. Community contributions
 
