@@ -28,11 +28,7 @@ import {
 import { TablePath } from "../../quoting";
 import type { DialectName } from "../domain/dialect";
 import type { ManifestEntry } from "../domain/types";
-import {
-   backupSuffix,
-   runBackupNameOf,
-   stagingSuffix,
-} from "./build_table_names";
+import { backupSuffix, stagingSuffix } from "./build_table_names";
 import { Reclaimer } from "./reclaimer";
 import { KeyedLock } from "../../locks";
 import { ownedTableComment, withOwnedNameLock } from "./table_ownership";
@@ -322,8 +318,6 @@ describe("ownership", () => {
          `DROP TABLE IF EXISTS "analytics"."orders_t"`,
          `DROP TABLE IF EXISTS ${TablePath.renderManifest(`${TABLE}${stagingSuffix(id)}`, "postgres")}`,
          `DROP TABLE IF EXISTS ${TablePath.renderManifest(`${TABLE}${backupSuffix(id)}`, "postgres")}`,
-         // The named run's own backup name, its swap's.
-         `DROP TABLE IF EXISTS ${TablePath.renderManifest(runBackupNameOf(TABLE, "r1"), "postgres")}`,
       ]);
    });
 
@@ -341,7 +335,6 @@ describe("ownership", () => {
          `DROP TABLE IF EXISTS "Sales"."orders"`,
          `DROP TABLE IF EXISTS "Sales"."orders${stagingSuffix(id)}"`,
          `DROP TABLE IF EXISTS "Sales"."orders${backupSuffix(id)}"`,
-         `DROP TABLE IF EXISTS ${runBackupNameOf(name, "r1")}`,
       ]);
    });
 

@@ -5,11 +5,13 @@ import type { CatalogDriver, CatalogQueries } from "../catalog_driver";
 import type { EnvironmentChange, NamedSettings } from "../DatabaseInterface";
 import { deleteSecret, writeSettings } from "../secrets";
 import { newId } from "./rows";
+import { replaceSyncs } from "./SyncRepository";
 
 /**
  * Write what an environment request changed, and nothing else, in one
- * transaction: its description when the readme changed, and each list it
- * carried (connections, storage destinations) as the list's desired state.
+ * transaction: its description when the readme changed, each list it carried
+ * (connections, storage destinations) as the list's desired state, and its
+ * syncs as `updateSyncs` writes them.
  * A row whose settings are unchanged is left as it is; one no longer listed
  * is deleted; a new name is inserted. A name is never deleted and inserted
  * again, which DuckDB would refuse as a duplicate key in one transaction.
@@ -22,7 +24,8 @@ export async function applyEnvironmentChange(
    if (
       change.description === undefined &&
       change.connections === undefined &&
-      change.storageDestinations === undefined
+      change.storageDestinations === undefined &&
+      change.syncs === undefined
    ) {
       return;
    }
@@ -56,6 +59,9 @@ export async function applyEnvironmentChange(
             now,
             change.prune?.storageDestinations ?? true,
          );
+      }
+      if (change.syncs !== undefined) {
+         await replaceSyncs(tx, environmentId, change.syncs);
       }
    });
 }

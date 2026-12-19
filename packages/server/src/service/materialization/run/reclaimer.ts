@@ -15,12 +15,6 @@
  * marked as its own.
  */
 
-import {
-   isOpenTarget,
-   owesTargetRepair,
-   repairInterruptedRun,
-   TARGETS_REPAIRED_KEY,
-} from "./target_repair";
 import { errorCodeOf } from "../../../error_code";
 import {
    dropVerdict,
@@ -98,12 +92,7 @@ import {
    expireGenerationSnapshots,
    listStorageTables,
 } from "./storage_admin";
-import {
-   backupNameOf,
-   runBackupNameOf,
-   stagingNamesOf,
-} from "./build_table_names";
-import { isGeneration } from "../domain/generation";
+import { backupNameOf, stagingNameOf } from "./build_table_names";
 import { BuildEnvironment } from "./build_upstreams";
 import { statementRunOptions } from "./build_query_tag";
 import { isActiveRun } from "./run_status";
@@ -677,13 +666,6 @@ function activeWrites(listed: Materialization[], writer?: string): string[] {
       ]);
 }
 
-/** A build a committed manifest may name: its table, at its address and generation. */
-type CommittedBuild = {
-   physicalTableName: string;
-   address: string;
-   generation: number | null;
-};
-
 /**
  * The key {@link tablesStillReferenced} holds a table segment under, so a
  * reclaim keeps any table a committed run names anywhere under that segment.
@@ -900,9 +882,6 @@ async function dropDatabaseTable(
                   // Its staging and backup names, which a crash part-way through a
                   // build can leave.
                   leftoversOf: entry.sourceEntityId,
-                  ...(isGeneration(entry.generation)
-                     ? { leftoverGeneration: entry.generation }
-                     : {}),
                },
             ),
       );
@@ -1526,15 +1505,6 @@ export class Reclaimer {
             try {
                const environmentId =
                   await this.resolveEnvironmentId(environmentName);
-               // What an interrupted run left part-built is repaired first:
-               // a swap cut short is put back, and a statement still running
-               // is cancelled before its staging table is dropped.
-               await this.repairSweptRuns(
-                  environmentName,
-                  environmentId,
-                  packageName,
-                  request,
-               );
                const owing = async () =>
                   (
                      (await readRunHistory(
@@ -1589,139 +1559,6 @@ export class Reclaimer {
             }
          },
       );
-   }
-
-   /**
-    * Repair what each swept run of the package left open in its warehouse
-    * (target_repair.ts), and mark a run whose every target is settled, so it
-    * is not read again. A run whose repair is owed is tried again at the
-    * next load or run. Under the package's locks, as the swept drops are, so
-    * no run of the package starts a swap meanwhile; a table a run of the
-    * package is writing (another active run's, or `inFlight`) is left to
-    * that run.
-    */
-   private async repairSweptRuns(
-      environmentName: string,
-      environmentId: string,
-      packageName: string,
-      request: { runId?: string; inFlight?: () => readonly string[] },
-   ): Promise<void> {
-      const listed =
-         (await readRunHistory(this.repository, environmentId, packageName)) ??
-         [];
-      const owing: Materialization[] = [];
-      for (const m of listed) {
-         if (!isSweptRun(m) || !owesTargetRepair(m)) continue;
-         // Read first: nearly always, a swept run left nothing open. A
-         // store that cannot say is asked again at the next load or run.
-         let targets: Awaited<
-            ReturnType<typeof this.repository.listMaterializationTargets>
-         > = [];
-         try {
-            targets = await this.repository.listMaterializationTargets(m.id);
-         } catch {
-            continue;
-         }
-         if (targets.some(isOpenTarget)) owing.push(m);
-      }
-      if (owing.length === 0) return;
-      const environment = await this.deps.host.getEnvironment(
-         parseEnvironmentName(environmentName),
-         false,
-      );
-      // Resolved outside the locks: resolving may load the package, which
-      // takes the package's lock.
-      const resolvers = new Map<
-         string | null,
-         (name: string) => Promise<MalloyConnection | undefined>
-      >();
-      for (const version of new Set(owing.map((m) => m.version))) {
-         resolvers.set(
-            version,
-            await this.connectionResolverFor(environment, packageName, version),
-         );
-      }
-      await this.underPackageLocks(
-         environment,
-         environmentId,
-         packageName,
-         async () => {
-            const now =
-               (await readRunHistory(
-                  this.repository,
-                  environmentId,
-                  packageName,
-               )) ?? [];
-            const inFlight = new Set([
-               ...activeWrites(now, request.runId),
-               ...(request.inFlight?.() ?? []),
-            ]);
-            const committed = this.committedBuildOf(environment, now);
-            for (const m of owing) {
-               const repaired = await repairInterruptedRun({
-                  run: m,
-                  store: this.repository,
-                  connectionFor: resolvers.get(m.version)!,
-                  committed,
-                  inFlight,
-               });
-               // A run that left nothing open is not marked: its record is
-               // read again, and answers the same.
-               if (repaired !== "settled") continue;
-               const current = await this.repository.getMaterializationById(
-                  m.id,
-               );
-               if (!current) continue;
-               await this.repository.updateMaterialization(m.id, {
-                  metadata: {
-                     ...(current.metadata ?? {}),
-                     [TARGETS_REPAIRED_KEY]: true,
-                  },
-               });
-            }
-         },
-      );
-   }
-
-   /**
-    * Whether a committed manifest names a target's own build (its table at
-    * its address and generation): a committed run of this store, or a
-    * manifest a host registered. `unknown` when the registered manifests
-    * cannot be read.
-    */
-   committedBuildOf(
-      environment: MaterializationEnvironment,
-      listed: readonly Materialization[],
-   ): (target: CommittedBuild) => Promise<boolean | "unknown"> {
-      const names = (
-         target: CommittedBuild,
-         entry: Pick<
-            ManifestEntry,
-            | "physicalTableName"
-            | "builtAddress"
-            | "sourceEntityId"
-            | "generation"
-         >,
-      ) =>
-         entry.physicalTableName === target.physicalTableName &&
-         (entry.builtAddress ?? entry.sourceEntityId) === target.address &&
-         entry.generation === target.generation;
-      return async (target: CommittedBuild) => {
-         if (
-            listed.some(
-               (m) =>
-                  m.status === "MANIFEST_FILE_READY" &&
-                  Object.values(m.manifest?.entries ?? {}).some((e) =>
-                     names(target, e),
-                  ),
-            )
-         ) {
-            return true;
-         }
-         const registered = await this.registeredManifestEntries(environment);
-         if ("unreadable" in registered) return "unknown";
-         return registered.entries.some((e) => names(target, e));
-      };
    }
 
    /** {@link reclaimSweptRunTables}'s decision and drops, under its locks. */
@@ -2271,14 +2108,15 @@ export class Reclaimer {
          .find(
             (e) =>
                !!e.physicalTableName &&
-               [
-                  ...stagingNamesOf(
-                     e.physicalTableName,
-                     e.sourceEntityId,
-                     isGeneration(e.generation) ? e.generation : undefined,
-                  ),
-                  backupNameOf(e.physicalTableName, e.sourceEntityId),
-               ].some((name) => atSite({ ...e, physicalTableName: name })),
+               [stagingNameOf, backupNameOf].some((nameOf) =>
+                  atSite({
+                     ...e,
+                     physicalTableName: nameOf(
+                        e.physicalTableName,
+                        e.sourceEntityId,
+                     ),
+                  }),
+               ),
          );
       if (copyOf) {
          throw new InvalidArgumentError(
@@ -2870,20 +2708,9 @@ export class Reclaimer {
       // best-effort: the table is gone whatever comes of them, and a copy
       // that cannot be dropped is logged and counted as a failed drop.
       if (leftoversOf) {
-         const recordedGeneration = evidence.recorded?.generation;
          for (const copy of [
-            ...stagingNamesOf(
-               physicalTableName,
-               leftoversOf,
-               isGeneration(recordedGeneration)
-                  ? recordedGeneration
-                  : undefined,
-            ),
+            stagingNameOf(physicalTableName, leftoversOf),
             backupNameOf(physicalTableName, leftoversOf),
-            // The named run's own backup name, its swap's.
-            ...(materializationId
-               ? [runBackupNameOf(physicalTableName, materializationId)]
-               : []),
          ]) {
             await DATABASE.drop(tier, { physicalTableName: copy }).catch(
                (err: unknown) => {

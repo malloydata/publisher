@@ -277,9 +277,7 @@ describe("an incremental source's boundary, read by the run service", () => {
                sourceID: plan.sourceID,
                materializedTableId: "mt-events",
                physicalTableName: events.physicalTableName,
-               // A build after the seed's (generation 1, which the
-               // standalone run minted): the same one again is a re-send.
-               generation: 2,
+               generation: 1,
                realization: "COPY",
             },
          ],
@@ -307,9 +305,7 @@ describe("an incremental source's boundary, read by the run service", () => {
                sourceID: plan.sourceID,
                materializedTableId: "mt-events",
                physicalTableName: events.physicalTableName,
-               // A build after the seed's (generation 1, which the
-               // standalone run minted): the same one again is a re-send.
-               generation: 2,
+               generation: 1,
                realization: "COPY",
             },
          ],

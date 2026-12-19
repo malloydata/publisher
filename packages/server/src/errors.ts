@@ -1944,11 +1944,11 @@ export function sessionBrokerRefusal(
  * `queue_full`, `cap` (the pool full), `breaker` (the pools lowered after a
  * refused login), `login_rate` or `total` (the server-wide cap). `lane` and
  * `statements` stay in the type for the deprecation window and are never
- * produced.
+ * produced (deprecation:pool-cause-lane-statements).
  */
 export interface SessionPoolExhaustion {
    connection: string;
-   /** Kept for the deprecation window beside `class`: `metadata` for a catalog read. */
+   /** Kept for the deprecation window beside `class`: `metadata` for a catalog read (deprecation:pool-lane). */
    lane: "query" | "metadata" | "build";
    /** The pool the statement asked: `query` or `build`; a catalog read's is `query`. */
    class: "query" | "build";
@@ -2521,32 +2521,6 @@ export class ChainedShapeNotCarriedError extends Error {
  * left as it was: the read runs before the write is swapped in or committed
  * wherever the build has a staging table or a transaction.
  */
-/**
- * A re-sent build refused because a swap another runner cut short left the
- * previous table beside the table at its name, and this run could not put
- * it back, nor tell whether the table there is a committed build: building
- * would replace the last good copy with nothing committed in its place.
- * Retryable: the cut runner's repair, or a later re-send, settles it.
- */
-export class CutSwapUnsettledError extends Error {
-   get kind(): "cut_swap_unsettled" {
-      return "cut_swap_unsettled";
-   }
-
-   /** The SourceFailure `code`. */
-   readonly code = "cut_swap_unsettled";
-
-   constructor(table: string, why: string) {
-      super(
-         `The table ${table} is not built: a swap another runner cut short ` +
-            `left its previous build beside it, and ${why}. Nothing was ` +
-            `written; a retry settles it once the other runner's repair, or ` +
-            `this one, has.`,
-      );
-      this.name = "CutSwapUnsettledError";
-   }
-}
-
 export class ContractCaptureFailedError extends Error {
    get kind(): "contract_capture_failed" {
       return "contract_capture_failed";
@@ -4238,7 +4212,6 @@ interface ErrorByKind {
    chained_upstream_missing: ChainedUpstreamMissingError;
    chained_shape_not_carried: ChainedShapeNotCarriedError;
    contract_capture_failed: ContractCaptureFailedError;
-   cut_swap_unsettled: CutSwapUnsettledError;
    schema_incompatible: SchemaIncompatibleError;
    definition_changed: DefinitionChangedError;
    upstream_connection_unproven: UpstreamConnectionUnprovenError;
@@ -4379,7 +4352,6 @@ const ERROR_CLASSES: {
    chained_upstream_missing: ChainedUpstreamMissingError,
    chained_shape_not_carried: ChainedShapeNotCarriedError,
    contract_capture_failed: ContractCaptureFailedError,
-   cut_swap_unsettled: CutSwapUnsettledError,
    schema_incompatible: SchemaIncompatibleError,
    definition_changed: DefinitionChangedError,
    upstream_connection_unproven: UpstreamConnectionUnprovenError,
@@ -4699,7 +4671,8 @@ const CONNECTION = {
 export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
    package_version: {
       retry: (error) =>
-         error.reason === "VERSION_BUILDING"
+         error.reason === "VERSION_BUILDING" ||
+         error.reason === "DELETE_INCOMPLETE"
             ? "same_target"
             : error.reason === "VERSION_NOT_FOUND"
               ? // A copy may not have loaded the version yet.
@@ -4712,10 +4685,15 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
          // An unknown, archived or malformed version, or no `latest` yet.
          // Not transient and not the model's fault; the message says which.
          advice: "fixed",
-         suggestions: [
-            "This is not transient: retrying fails the same way until the package's versions change.",
-            "The MCP tools serve the package's latest version. A package whose versions have no latest yet must have one made latest (PUT .../packages/{package}/latest) before these tools can read it.",
-         ],
+         suggestions: (error) =>
+            error.reason === "DELETE_INCOMPLETE"
+               ? [
+                    "The delete stopped part-way: something it owns could not be reclaimed yet (a table drop failed, or a build is still running). Repeating the same delete completes it once that clears.",
+                 ]
+               : [
+                    "This is not transient: retrying fails the same way until the package's versions change.",
+                    "The MCP tools serve the package's latest version. A package whose versions have no latest yet must have one made latest (PUT .../packages/{package}/latest) before these tools can read it.",
+                 ],
       },
       // A package with versions and no `latest` yet: its own message.
       mcpSetup: "package",
@@ -5895,7 +5873,6 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
    chained_upstream_missing: UNHANDLED,
    chained_shape_not_carried: UNHANDLED,
    contract_capture_failed: UNHANDLED,
-   cut_swap_unsettled: UNHANDLED,
    schema_incompatible: UNHANDLED,
    definition_changed: UNHANDLED,
    upstream_connection_unproven: UNHANDLED,

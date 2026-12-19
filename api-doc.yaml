@@ -278,6 +278,7 @@ paths:
         A name that differs only in letter case from an existing environment's is refused with a
         400: on a case-insensitive file system both would resolve to one directory. A package
         with no name or no location is refused with a 400 too.
+        A `syncs` list is stored with the environment: see `Environment.syncs`.
       requestBody:
         required: true
         content:
@@ -358,7 +359,12 @@ paths:
         modify environment settings, update the README, change the location, or update other
         environment-level properties. The environment must exist and be accessible.
         The update applies only to the environment the path names: a body whose `name` names
-        another environment is refused with a 400.
+        another environment is refused with a 400. A `syncs` list replaces the environment's
+        syncs, each entry merging into its stored sync by `name` as a connection entry does (a
+        `source`, `package` or `settings` it leaves out is kept, `null` clears `settings`, an
+        entry that is exactly `{name}` keeps the sync whole, and one that leaves out `secrets` keeps
+        them; a new sync without a `source` or a `package` is a 400). A `connections` or `storageDestinations` entry that
+        carries `syncs` is refused with a 400.
       parameters:
         - name: environmentName
           in: path
@@ -5835,6 +5841,11 @@ components:
       pattern: "^[a-zA-Z0-9_-]+$"
       description: Standard identifier pattern for resource names
 
+    SyncName:
+      type: string
+      pattern: "^[a-z][a-z0-9_]{0,62}$"
+      description: A sync's name, which is also its lake schema
+
     VersionIdPattern:
       type: string
       pattern: '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?(\+[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$'
@@ -6968,6 +6979,29 @@ components:
             destinations.
           items:
             $ref: "#/components/schemas/Connection"
+        syncs:
+          type: array
+          description: >
+            The environment's dlt sources, a sibling of `connections` and
+            `storageDestinations`. Each lands in the lake schema its name
+            gives, so no connection holds one. Stored apart from the
+            connections: a write to either leaves the other alone, and
+            deleting a connection leaves the syncs. A write replaces the list,
+            each entry merging into its stored sync by `name` as a connection
+            entry does: what it omits is kept (`source`, `package`, `settings`, `secrets`), an
+            entry that is exactly `{name}` keeps the sync whole, `null` clears
+            `settings`, and a new sync needs a `source`;
+            omitting the field leaves the stored syncs as they are. A read
+            returns each sync without its `secrets`, and `withheldFields`
+            names the ones that are set; `GET`, `POST` and `PATCH` of an
+            environment show them, while `/status` and the environment list
+            omit them.
+            When a sync is added, Publisher creates its schema in the catalog
+            of each managed connection that lists it in `readableSchemas`, if
+            a storage destination writes to that catalog, and re-opens the
+            environment's connections.
+          items:
+            $ref: "#/components/schemas/Sync"
         packages:
           type: array
           description: List of Malloy packages in this environment
@@ -6978,6 +7012,86 @@ components:
           description: Reserved for a per-environment theme override. Not yet
             populated by the server or applied by the client; viewers currently
             use the instance-level theme only.
+
+    Sync:
+      type: object
+      description: >
+        A dlt source with its settings and its write-only secrets, held by an
+        environment. A sync is named by the schema it lands in; it does not
+        run on its own. A new sync needs `source` and `package` (a write
+        without either is a 400), so only `name` is required here: an entry
+        for a stored sync may omit anything else, and the stored value is
+        kept. `null` clears `settings`, `secrets` or one secret.
+      additionalProperties: false
+      required:
+        - name
+      properties:
+        name:
+          allOf:
+            - $ref: "#/components/schemas/SyncName"
+          description: >
+            Names the sync within its environment, and its lake schema.
+            Lowercase letters, digits and underscores, starting with a letter,
+            at most 63 characters; `main`, `memory`, `system`, `temp`,
+            `information_schema`, `pg_catalog`, `materialized` and `staging`
+            are reserved.
+        source:
+          type: string
+          minLength: 1
+          pattern: "^builtin:[a-z][a-z0-9_]*$"
+          description: >
+            The dlt source the sync reads: `builtin:<name>`, a source the dlt
+            child ships. Anything else, a file source included, is refused with
+            a 400 whose message names `source`. Set on create;
+            a write may change it, and the stored sync takes the new one, with
+            none of the stored secrets unless the entry sends them again.
+        package:
+          type: string
+          minLength: 1
+          description: >
+            The package that owns the sync; nothing reads it yet. Required on a new sync; an entry that leaves it out
+            keeps the stored one. Not a secret, and returned on a read.
+        settings:
+          type: ["object", "null"]
+          additionalProperties: true
+          description: >
+            The source's non-secret settings (a start date, a list of
+            endpoints). Round-tripped verbatim on a read, so a credential belongs in `secrets`:
+            a write whose `settings` holds one is refused with a 400 naming the key. That is a value
+            under a key that names a secret, or a string, of any length, under a key that contains one or
+            anywhere below one (`stripe_api_key`, `db_password`) other than a few harmless compounds (`token_type`, `max_tokens`, `bypass_cache`, `bypass_ssl`, `cookie_name`, `credential_type`, and a few others); a string a redaction pass would mask (a token, a
+            `password=…`, an `Authorization` value: any `Bearer …`, or a token-shaped `Basic …`, `Digest …` or `Token …`); a `value`, `header_value` or `val` beside a `name`, `key`, `header`,
+            `header_name` or `param` that contains a secret's name, in any case (`{name: "X-Api-Key", value: …}`); the second of a pair whose first item contains a secret's name (`["X-Api-Key", …]`) when the pair is a list item or its
+            name is hyphenated, or, under a key ending in `header` or `headers`, when its name is a credential's exact name (`Authorization`); and a URL with a query string, userinfo or fragment, `user:password@host` included.
+            A number or a flag under such a key (`bypass_cache: true`) is allowed, as is an http(s) URL under `token_url` or `access_token_url`, and an object hint in a dlt `columns` map
+            keyed by a column name that contains a secret's name (`password_hash: {data_type: "text"}`); a column named as a secret (`password`), or a string directly under a column name, is still refused.
+        secrets:
+          type: ["object", "null"]
+          writeOnly: true
+          additionalProperties:
+            type: ["string", "null"]
+          description: >
+            The source's credentials, by the key the source reads (any name
+            but `__proto__`, `constructor` and `prototype`, which are refused).
+            Write-only: accepted on a write, never returned by a read, and
+            never logged. On an update a key left out keeps its stored value, a
+            key sent replaces it, and a key sent as an empty string or `null`
+            is removed; `secrets` sent as `null` removes them all. An entry
+            that changes `source` starts with no stored secrets, so a credential
+            given to one source is never read by another: it sends the ones it
+            needs again.
+            A write is refused with a 400 when a value is shorter than 8
+            characters (use the source's API token or a longer secret), holds a
+            NUL byte or is over 128 KiB less 64 bytes, or when the values, merged
+            with the stored ones, total over 1 MiB.
+        withheldFields:
+          type: array
+          readOnly: true
+          items:
+            type: string
+          description: >
+            Dotted paths of the stored fields a read does not return, by name
+            only: `secrets.<key>` for each secret that is set.
 
     PackageStatus:
       type: object
@@ -15403,100 +15517,6 @@ components:
         updatedAt:
           type: string
           format: date-time
-        targets:
-          x-audience: host
-          type: array
-          description: >-
-            Each table the run builds, and how far its build got: on
-            `get-materialization` only, never on a listing; empty for a run
-            recorded before 0.28.0 and for one that built nothing. Each phase
-            is recorded before the warehouse step it guards, so after a crash
-            a target says which names and statements the run may have left
-            (see docs/local-state.md, "What a run records as it builds").
-            Ordered by `sourceEntityId`, then `physicalTableName`.
-          items:
-            $ref: "#/components/schemas/MaterializationTarget"
-
-    MaterializationTarget:
-      type: object
-      x-audience: host
-      description: >-
-        One table a run builds: a stored table (built under a staging name and
-        swapped onto its own) or an extract generation (its own table).
-      required:
-        [sourceEntityId, kind, address, physicalTableName, phase, updatedAt]
-      properties:
-        sourceEntityId:
-          type: string
-          description: The instruction's source entity, as the manifest keys its entry.
-        kind:
-          type: string
-          enum: [stored, extract]
-        address:
-          type: string
-          description: The address the table is built at, which its generation counts at.
-        generation:
-          type: integer
-          minimum: 1
-          description: >-
-            The build's generation, as its instruction named it (or a
-            standalone run minted it). Absent when none was named.
-        physicalTableName:
-          type: string
-          description: The table the build writes, as its instruction named it.
-        stagingTableName:
-          type: string
-          description: >-
-            The name a stored build writes before its swap. Absent on an
-            extract, on a delta, and on a target that has not begun.
-        phase:
-          type: string
-          enum: [planned, building, built, swapping, swapped, failed]
-          description: >-
-            `planned`: nothing written yet. `building`: a statement that
-            writes may be running (a staging CTAS, a delta, an extract
-            generation's write). `built`: the staging table is complete and
-            its contract read. `swapping`: the swap onto the served name may
-            be under way. `swapped`: the served name holds this build, and
-            `entry` says what it is. `failed`: the build stopped; the
-            served name holds what it held before. An open set: a client
-            treats a phase it does not know as `building`.
-        statementHandles:
-          type: object
-          additionalProperties: true
-          description: >-
-            Where the build's warehouse statements run, so a later boot can
-            cancel one a dead process left running: `connectionName`,
-            `publisherRun` (the run's tag, which every build statement
-            carries), for an extract its `storageDestinationName`, and on
-            Postgres `backend` (`pid`, `backendStart`, `applicationName`),
-            the backend a statement was sent to, recorded before it was sent.
-          properties:
-            connectionName:
-              type: string
-        entry:
-          $ref: "#/components/schemas/ManifestEntry"
-          description: The manifest entry, once `swapped`.
-        deltaRange:
-          type: object
-          description: >-
-            The range an incremental delta applies, recorded before its
-            statement runs: `start` and `end`, each a watermark as
-            `{malloyType, value}`.
-          additionalProperties: true
-        owes:
-          type: array
-          items:
-            type: string
-          description: >-
-            Tables this build left in the warehouse that a later repair or
-            re-send must settle, by name: a copy it parked and could not put
-            back, a staging table no stamp proves is its own, or the backup of
-            a swap another runner cut short that it could not settle. Absent
-            when it owes none.
-        updatedAt:
-          type: string
-          format: date-time
 
     BuildPlan:
       type: object
@@ -16927,12 +16947,8 @@ components:
             a stored instruction as optional. An entry's generation is the
             build that last wrote its table: a refresh that applied nothing
             keeps the previous one, so the number sent may be absent from the
-            manifest the run commits. From 0.28.0 a host's stored
-            instruction naming the same generation of the same address into
-            the same table as a build that already happened is a re-send: it
-            builds nothing and commits that build's entry, marked `reused:
-            "already_built"` (see `ManifestEntry.reused`). 0.28.0 refuses no
-            generation for being older; 0.29.0 may refuse a stored
+            manifest the run commits. 0.28.0 does not check it against an
+            earlier generation of the table; 0.29.0 may refuse a stored
             instruction whose generation is not newer than the newest
             Publisher has committed for the table's address. On an extract's instruction, when
             both are sent they must be equal, or the request answers 400. `extract.generation` is read as a
@@ -17980,19 +17996,6 @@ components:
             Absent for a non-incremental source, and for an incremental one
             whose source is empty (no boundary is derivable, so none is
             recorded).
-        reused:
-          type: string
-          description: >-
-            Set when this run built nothing for the entry because the build
-            it was instructed already happened: `already_built`, a re-sent
-            instruction for the same generation of the same address into the
-            same table. Either a run on this server recorded that build (the
-            entry is that run's), or the table's build stamp names it (the
-            entry is read back from the table, with `buildDurationMs` and
-            `queryCostBytes` null). An incremental table that only its stamp
-            proves is rebuilt in full instead, and carries no `reused`. An
-            open set: a client treats a value it does not know as reused.
-            From 0.28.0.
         refresh:
           type: string
           enum: [delta, full, none]
@@ -18451,9 +18454,10 @@ components:
         replica reports it), then drops it through the admin API's catalog
         route (`DELETE /catalogs/{catalog}/schemas/{schema}/tables/{table}`),
         which checks nothing. From 0.26.0 that admin route refuses a table in
-        a destination's build schema (`409 SCHEMA_IS_DESTINATION`) while an
-        environment on that server holds the destination, so a 0.26.0 host
-        uses `drop-storage-materialized-table`.
+        a destination's build schema (`409 SCHEMA_IS_DESTINATION`), and from
+        0.27.3 in a schema one of an environment's syncs lands in, while an
+        environment on that server holds the destination or the sync, so a
+        0.26.0 host uses `drop-storage-materialized-table`.
       required: [target, address, snapshot]
       properties:
         target:

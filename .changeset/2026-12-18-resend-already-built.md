@@ -1,7 +1,0 @@
----
-"@malloy-publisher/server": minor
----
-
-A re-sent instruction answers "already built" without building
-
-**[breaking]** **Hosts:** a stored build instruction for the same generation of the same address into the same table as a build that already happened builds nothing. Publisher commits that build's entry, marked `reused: "already_built"`: the entry a run on this server recorded, or, on a runner with no record, one read back from the table, whose build stamp proves the build (its `buildDurationMs` and `queryCostBytes` null). A table rebuilt since by another generation builds again. An incremental table that only its stamp proves is rebuilt in full (`refresh: "full"`), since its boundary cannot be proven from the table. **What to do:** treat an entry with `reused` as the build you asked for, already done. A host's re-send is the one actor that settles a swap cut short at its table (where the swap renames aside), whichever generation the cut was at. It finds the backup through the run that cut it, or through an earlier target that owes it, and adopts nothing. A backup beside a later committed build is dropped. An empty name gets its backup back. Otherwise the backup is dropped when the table at the name is the committed build of this very instruction (a committed run, or your registered manifest, says so), and put back when it is not. Only a table whose stamp names the cut build is ever moved. Then it builds. When it can do none of this, the source fails retryably, `cut_swap_unsettled`, and its target reports what it owes.

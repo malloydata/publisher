@@ -92,9 +92,7 @@ describe("the capability table's evidence", () => {
       const facts: (keyof DialectFacts)[] = [
          "displayName",
          "nativeQueryTag",
-         "orphanStatements",
          "readOnly",
-         "stampsWithCreate",
       ];
       expect([...CAPABILITY_NAMES]).toEqual(
          (Object.keys(CAPABILITIES.duckdb) as (keyof Capabilities)[])
@@ -105,8 +103,6 @@ describe("the capability table's evidence", () => {
          ...SAFE_VALUES,
          readOnly: false,
          nativeQueryTag: false,
-         orphanStatements: undefined,
-         stampsWithCreate: false,
          displayName: undefined,
       };
       expect(capabilitiesOf("no_such_dialect")).toEqual(unknown);

@@ -47,8 +47,6 @@ import { serviceOverEnvironment } from "../../../test_helpers/materialization_se
  * tests/component/materialization_shared_address_ownership.component.spec.ts.
  */
 
-/** The build every table here is stamped with: generation 1 of the shared address. */
-const STAMP = { address: "bsharedowner", generation: 1, reseed: false };
 const ENV = "e1";
 const ENV_ID = "env-1";
 const PKG = "pa";
@@ -302,27 +300,11 @@ describe("the database tier: a refused name= refuses its own source, and a twin 
       expect([m.status, m.error]).toEqual(["MANIFEST_FILE_READY", null]);
       expect(outcome(m).failures).toEqual([]);
       expect(outcome(m).built).toEqual(["named", "solo", "twin"]);
-      // Marked, and stamped with the build that wrote it.
-      const named = Object.values(
-         m.manifest!.entries as Record<
-            string,
-            {
-               physicalTableName: string;
-               builtAddress?: string;
-               generation?: number;
-            }
-         >,
-      ).find((e) => e.physicalTableName === "named_t")!;
       expect(await planted()).toEqual({
          rows: ["live"],
          comment: ownedTableComment(
             `${ENV}/${PKG}`,
             await locationOf("named_t"),
-            {
-               address: named.builtAddress!,
-               generation: named.generation!,
-               reseed: false,
-            },
          ),
       });
       // The tables Publisher named carry the package's mark too.
@@ -339,11 +321,6 @@ describe("the database tier: a refused name= refuses its own source, and a twin 
             ownedTableComment(
                `${ENV}/${PKG}`,
                await locationOf(entry.physicalTableName),
-               {
-                  address: entry.builtAddress!,
-                  generation: entry.generation!,
-                  reseed: false,
-               },
             ),
          ]);
       }
@@ -539,22 +516,16 @@ describe("the build loop: one ownership decision per shared table", () => {
    // Every database table a build writes is marked, not only an author's
    // name=, so a caller's drop can prove it is this package's once its run's
    // record is gone. The mark is written after the build, naming where the
-   // catalog says the table is (one probe), and stamping the build that
-   // wrote it. A host-instructed run also reads the table's stamp before
-   // it builds (already_built.ts): a second probe.
+   // catalog says the table is (one probe).
    for (const hostInstructed of [false, true]) {
       it(`marks a table no author named as this package's${hostInstructed ? ", on a host-instructed run" : ""}`, async () => {
          const h = harness(["twin"], null, { hostInstructed, twinOnly: true });
          const result = await h.run();
          expect(h.built).toEqual(["twin"]);
          expect(result.failures).toEqual({});
-         expect(h.probes).toHaveLength(hostInstructed ? 2 : 1);
-         // Less a host-instructed run's existence probes, for a backup a
-         // swap another runner cut short may have left (already_built.ts).
-         expect(
-            h.statements.filter((sql) => !sql.startsWith("SELECT 1 FROM ")),
-         ).toEqual([
-            `COMMENT ON TABLE "named_t" IS '${ownedTableComment(`${ENV}/${PKG}`, "memory.main.named_t", STAMP)}'`,
+         expect(h.probes).toHaveLength(1);
+         expect(h.statements).toEqual([
+            `COMMENT ON TABLE "named_t" IS '${ownedTableComment(`${ENV}/${PKG}`, "memory.main.named_t")}'`,
          ]);
       });
    }
@@ -581,7 +552,7 @@ describe("the build loop: one ownership decision per shared table", () => {
       expect(h.built).toEqual(["twin"]);
       expect(result.failures).toEqual({});
       expect(h.statements).toEqual([
-         `COMMENT ON TABLE "named_t" IS '${ownedTableComment(`${ENV}/${PKG}`, "memory.main.named_t", STAMP)}'`,
+         `COMMENT ON TABLE "named_t" IS '${ownedTableComment(`${ENV}/${PKG}`, "memory.main.named_t")}'`,
       ]);
    });
 });

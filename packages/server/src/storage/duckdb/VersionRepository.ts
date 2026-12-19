@@ -18,7 +18,6 @@ import {
 import type { CatalogDriver, CatalogQueries } from "../catalog_driver";
 import { revisionOf } from "../revision";
 import { newId } from "./rows";
-import { pruneOrphanTargets } from "./MaterializationTargetRepository";
 
 type Row = Record<string, unknown>;
 
@@ -205,7 +204,6 @@ export class VersionRepository {
             `DELETE FROM materializations WHERE ${CLEARED_BY_PUBLISH}`,
             [environmentId, packageName, versionId],
          );
-         await pruneOrphanTargets(tx, environmentId);
          // Where the version's host keeps its contract, with the row: a
          // capture left for other content is forgotten with it.
          if (options.contractLocation !== undefined) {
@@ -505,7 +503,6 @@ export class VersionRepository {
             `DELETE FROM materializations ${byPackage} AND NOT (${OWED_RECLAIM_RUN}) AND NOT (${RUNNING_VERSION_RUN})`,
             key,
          );
-         await pruneOrphanTargets(tx, pkg.environment_id);
          const deleted = await tx.all<{ version_id: string }>(
             `DELETE FROM versions ${byPackage} RETURNING version_id`,
             key,
@@ -711,7 +708,6 @@ async function deletePackageRows(
       `DELETE FROM materializations ${byPackage} AND NOT (${OWED_RECLAIM_RUN}) AND NOT (${RUNNING_VERSION_RUN})`,
       [environmentId, packageName],
    );
-   await pruneOrphanTargets(tx, environmentId);
    await tx.run("DELETE FROM packages WHERE environment_id = ? AND name = ?", [
       environmentId,
       packageName,

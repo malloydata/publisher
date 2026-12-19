@@ -1659,39 +1659,24 @@ export function writeTargetsFor(
    plan: BuildPlan | null,
    instructions: BuildInstruction[],
 ): WriteTarget[] {
-   return placedInstructions(plan, instructions).map(
-      ({ instruction, connectionName }) => ({
-         sourceEntityId: instruction.sourceEntityId,
-         physicalTableName: instruction.physicalTableName,
-         connectionName,
-      }),
-   );
-}
-
-/**
- * Each instruction the plan places on a connection, with that connection,
- * in instruction order: matched as {@link writeTargetsFor} matches them. An
- * instruction the plan does not know is left out.
- */
-export function placedInstructions(
-   plan: BuildPlan | null,
-   instructions: BuildInstruction[],
-): { instruction: BuildInstruction; connectionName: string }[] {
    if (!plan) return [];
    const byAddress = new Map(
       Object.values(plan.sources).map((s) => [s.sourceEntityId, s]),
    );
-   const placed: { instruction: BuildInstruction; connectionName: string }[] =
-      [];
+   const targets: WriteTarget[] = [];
    for (const instruction of instructions) {
       const source =
          (instruction.sourceID
             ? plan.sources[instruction.sourceID]
             : undefined) ?? byAddress.get(instruction.sourceEntityId);
       if (!source?.connectionName) continue;
-      placed.push({ instruction, connectionName: source.connectionName });
+      targets.push({
+         sourceEntityId: instruction.sourceEntityId,
+         physicalTableName: instruction.physicalTableName,
+         connectionName: source.connectionName,
+      });
    }
-   return placed;
+   return targets;
 }
 
 /**

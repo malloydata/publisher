@@ -4,7 +4,7 @@
 import { logger } from "../logger";
 import type { components } from "../api";
 import { BuildInstructionsInvalidError, PackageVersionError } from "../errors";
-import { toApiRun, toApiTarget } from "../storage/mappers/run";
+import { toApiRun } from "../storage/mappers/run";
 import {
    BuildInstruction,
    LedgerEntry,
@@ -647,20 +647,14 @@ export class MaterializationController {
       materializationId: string,
       versionId: VersionRef = VersionRef.LATEST,
    ) {
-      const run = await this.materializationService.getMaterialization(
-         environmentName,
-         packageName,
-         materializationId,
-         versionId,
+      return toApiRun(
+         await this.materializationService.getMaterialization(
+            environmentName,
+            packageName,
+            materializationId,
+            versionId,
+         ),
       );
-      // Each table the run builds and how far its build got: read only for
-      // a run this package and version answer for.
-      const targets =
-         await this.materializationService.getMaterializationTargets(run.id);
-      const answer: ReturnType<typeof toApiRun> & {
-         targets: ReturnType<typeof toApiTarget>[];
-      } = Object.assign(toApiRun(run), { targets: targets.map(toApiTarget) });
-      return answer;
    }
 
    /**

@@ -51,16 +51,8 @@ source: orders is duckdb.table('orders_src') extend {
 }
 `;
 
-/**
- * Each case's builds are new ones: a re-sent generation of a table already
- * built would answer "already built" (already_built.ts) over the tables an
- * earlier case left in the shared DuckDB.
- */
-let nextGeneration = 1;
-
 /** `regions` built by one run; then `orders`, by another, over it. */
 async function hostDriven(model = MODEL, orchestrated = true) {
-   const generation = nextGeneration++;
    const pkg = await packages.create(model);
    const duckdb = (await pkg.getMalloyConnection(
       "duckdb",
@@ -88,7 +80,7 @@ async function hostDriven(model = MODEL, orchestrated = true) {
          ...(orchestrated ? { sourceID: byName.get(name) } : {}),
          sourceEntityId: planned[byName.get(name)!],
          materializedTableId: `mt-${name}`,
-         generation,
+         generation: 1,
          physicalTableName: `${name}_t`,
          realization: "COPY",
       }) as BuildInstruction;

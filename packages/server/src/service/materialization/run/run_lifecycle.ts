@@ -32,7 +32,11 @@ import type { RunStore } from "../host";
 import { errMessage } from "../../../utils";
 import { withheldFatalMessage } from "../../duckdb_fatal";
 import { MaterializationStatus } from "../domain/types";
-import { VALID_TRANSITIONS } from "./run_status";
+import {
+   interruptedByShutdown,
+   ShutdownInterruptError,
+   VALID_TRANSITIONS,
+} from "./run_status";
 import { errorCodeOf } from "../../../error_code";
 import { runFailureReported } from "./run_telemetry";
 import { locks } from "../../locks";
@@ -98,13 +102,6 @@ export class RunLifecycle {
     */
    private readonly retiring = new Set<string>();
 
-   /**
-    * The runs this process's shutdown aborted ({@link stopForShutdown}):
-    * each settles FAILED as interrupted, not CANCELLED, since no one asked
-    * for it to stop. Cleared when the run settles.
-    */
-   private readonly interrupted = new Set<string>();
-
    /** Every run's settle, from hand-off, so a shutdown can wait for them. */
    private readonly settles = new Map<string, Promise<void>>();
 
@@ -149,7 +146,7 @@ export class RunLifecycle {
       this.creating.add(entry);
       // A create that begins once the shutdown has interrupted the runs
       // starts none: it records its run interrupted instead.
-      if (this.shuttingDown) controller.abort();
+      if (this.shuttingDown) controller.abort(new ShutdownInterruptError());
       return {
          signal: controller.signal,
          done: () => {
@@ -389,15 +386,6 @@ export class RunLifecycle {
    }
 
    /**
-    * Whether a shutdown has interrupted this process's runs: a create
-    * aborted now records its run FAILED as interrupted
-    * ({@link interruptedSettle}), not CANCELLED.
-    */
-   get interrupting(): boolean {
-      return this.shuttingDown;
-   }
-
-   /**
     * What a run the shutdown interrupted records as it settles, over its
     * record's `metadata`: the interrupted code and `errorRetryable: true`.
     */
@@ -436,14 +424,18 @@ export class RunLifecycle {
          await this.waitForRuns(options.drainMs);
       }
       this.shuttingDown = true;
-      const aborted = this.runningAbortControllers.size + this.creating.size;
-      for (const [id, controller] of this.runningAbortControllers) {
-         // Before the abort, which the run may read as soon as it lands.
-         this.interrupted.add(id);
-         controller.abort();
+      // Only what is still running: a run or create already aborted (a stop,
+      // its package's retirement) keeps that first cause, and its outcome.
+      let aborted = 0;
+      for (const controller of [
+         ...this.runningAbortControllers.values(),
+         ...[...this.creating].map((c) => c.controller),
+      ]) {
+         if (controller.signal.aborted) continue;
+         controller.abort(new ShutdownInterruptError());
+         aborted++;
       }
-      for (const create of this.creating) create.controller.abort();
-      if (aborted === 0) return;
+      if (aborted === 0 && this.runsInFlight === 0) return;
       logger.info("Shutdown: interrupted the materialization runs in flight", {
          runs: aborted,
          cancelMs: options.cancelMs,
@@ -528,10 +520,8 @@ export class RunLifecycle {
       this.runningAbortControllers.set(id, abortController);
       trackedRunIds.add(id);
       // Handed off after the shutdown interrupted the runs: interrupted at once.
-      if (this.shuttingDown) {
-         this.interrupted.add(id);
-         abortController.abort();
-      }
+      if (this.shuttingDown)
+         abortController.abort(new ShutdownInterruptError());
       const endHeartbeat = this.heartbeat(id, abortController);
 
       // The run holds nothing its starter holds (a publish's or a route's
@@ -553,7 +543,9 @@ export class RunLifecycle {
                   const aborted = abortController.signal.aborted;
                   // Aborted by the shutdown, not stopped: FAILED, since no
                   // one asked for it to stop.
-                  const interrupted = aborted && this.interrupted.has(id);
+                  const interrupted = interruptedByShutdown(
+                     abortController.signal,
+                  );
                   const cancelled = aborted && !interrupted;
                   const next = cancelled ? "CANCELLED" : "FAILED";
                   const code = errorCodeOf(err);
@@ -703,7 +695,6 @@ export class RunLifecycle {
                   this.runningAbortControllers.delete(id);
                   this.runningPackages.delete(id);
                   this.retiring.delete(id);
-                  this.interrupted.delete(id);
                   this.settles.delete(id);
                   onSettled?.();
                })),

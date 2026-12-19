@@ -17,12 +17,7 @@ import { markSessionSetupFailure } from "../../errors";
 import { settings } from "../../settings";
 import type { BrokerMember, Lease, SessionDriver } from "./broker";
 import { sessionBroker } from "./instance";
-import {
-   type BuildBackend,
-   currentSessionScope,
-   enterSessionScope,
-   type Lane,
-} from "./scope";
+import { currentSessionScope, enterSessionScope, type Lane } from "./scope";
 
 /** One Postgres session: its client, and whether it broke or was closed. */
 export interface PgSession {
@@ -197,42 +192,6 @@ function refusesClientCheck(error: unknown): boolean {
    return code === "42704" || code === "22023";
 }
 
-/**
- * The backend a build's session runs on, read from `pg_stat_activity`, told
- * to the build's scope (`onBuildSession`) before its statement is sent. A
- * read that fails reports nothing: the run's `application_name` still finds
- * the statement. A scope that does not take it fails the statement unsent.
- */
-async function reportBuildBackend(client: Client): Promise<void> {
-   const onBuildSession = currentSessionScope()?.onBuildSession;
-   if (!onBuildSession) return;
-   let backend: BuildBackend | undefined;
-   try {
-      const result = await client.query(BUILD_BACKEND_SQL);
-      const row = result.rows[0] as
-         | {
-              pid?: unknown;
-              backend_start?: unknown;
-              application_name?: unknown;
-           }
-         | undefined;
-      if (row && typeof row.pid === "number") {
-         backend = {
-            pid: row.pid,
-            backendStart: String(row.backend_start ?? ""),
-            applicationName: String(row.application_name ?? ""),
-         };
-      }
-   } catch {
-      return;
-   }
-   if (backend) await onBuildSession(backend);
-}
-
-/** The session's own backend: its pid, when it started, and its `application_name`. */
-export const BUILD_BACKEND_SQL =
-   "SELECT pid, backend_start::text AS backend_start, application_name FROM pg_stat_activity WHERE pid = pg_backend_pid()";
-
 /** Whether `error`, from a login, is the database or a pooler refusing for lack of connections. */
 export function isRefusedLogin(error: unknown): boolean {
    const e = error as { code?: unknown; message?: unknown } | undefined;
@@ -391,10 +350,21 @@ export function postgresSessionDriver(
             await session.client
                .query(BUILD_CLIENT_CHECK_SQL)
                .catch((err: unknown) => {
-                  if (refusesClientCheck(err)) clientCheckRefused = true;
+                  if (refusesClientCheck(err)) {
+                     clientCheckRefused = true;
+                     return;
+                  }
+                  // The session itself failed (the connection's own error, a
+                  // terminated backend, class 08 or 57P, which arrives
+                  // before the client's own `error` and `end`): the lend
+                  // fails as the lane settings' would, so the broker
+                  // replaces the session rather than lend a dead one. Any
+                  // other database answer leaves the session usable.
+                  if (session.closed || brokeSession(session, err)) {
+                     throw markSessionSetupFailure(err);
+                  }
                });
          }
-         if (lane === "build") await reportBuildBackend(session.client);
       },
       cancel: (session) => sendCancel(session.client),
       close(session) {

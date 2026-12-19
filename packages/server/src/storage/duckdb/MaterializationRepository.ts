@@ -394,13 +394,7 @@ export class MaterializationRepository {
    }
 
    async deleteById(id: string): Promise<void> {
-      await this.db.transaction(async (tx) => {
-         await tx.run(
-            "DELETE FROM materialization_targets WHERE materialization_id = ?",
-            [id],
-         );
-         await tx.run("DELETE FROM materializations WHERE id = ?", [id]);
-      });
+      await this.db.run("DELETE FROM materializations WHERE id = ?", [id]);
    }
 
    // Cascade deletes remove records only and issue no DDL: dropping physical
@@ -411,15 +405,10 @@ export class MaterializationRepository {
    // drops those tables, so they accumulate in the warehouse. A best-effort
    // drop-before-teardown belongs above these methods, not in them.
    async deleteByEnvironmentId(environmentId: string): Promise<void> {
-      await this.db.transaction(async (tx) => {
-         await tx.run(
-            "DELETE FROM materialization_targets WHERE environment_id = ?",
-            [environmentId],
-         );
-         await tx.run("DELETE FROM materializations WHERE environment_id = ?", [
-            environmentId,
-         ]);
-      });
+      await this.db.run(
+         "DELETE FROM materializations WHERE environment_id = ?",
+         [environmentId],
+      );
    }
 
    /** Whether a package has any run record, of any version or none. */

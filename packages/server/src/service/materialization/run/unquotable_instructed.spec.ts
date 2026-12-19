@@ -92,10 +92,6 @@ function bigQuery(statements: string[]): MalloyConnection {
       dialectName: "standardsql",
       runSQL: async (sql: string) => {
          statements.push(sql);
-         // No swap was ever cut short here: no backup to find.
-         if (/^SELECT 1 FROM .*_o[0-9a-z]+\W* WHERE 1 = 0$/.test(sql)) {
-            throw new Error("Not found: Table proj:ds.x_o was not found");
-         }
          return { rows: [] };
       },
    } as unknown as MalloyConnection;

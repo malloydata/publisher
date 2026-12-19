@@ -4,11 +4,7 @@
 // A run record as v0's API answers it (docs/publisher-v1.md, step 3:
 // "storage/mappers/*, at the controller edge only").
 
-import type { components } from "../../api";
-import type {
-   Materialization,
-   MaterializationTarget,
-} from "../DatabaseInterface";
+import type { Materialization } from "../DatabaseInterface";
 
 /**
  * A run as the API answers it. The record keeps the version a run built for
@@ -32,38 +28,4 @@ export function toApiRun(
       ...wire
    } = run;
    return wire;
-}
-
-/**
- * A run's target as the API answers it (`MaterializationTarget`): a field
- * the row holds no value for is left out, and the run and environment it
- * belongs to are the run's own.
- */
-export function toApiTarget(
-   target: MaterializationTarget,
-): components["schemas"]["MaterializationTarget"] {
-   return {
-      sourceEntityId: target.sourceEntityId,
-      kind: target.kind,
-      address: target.address,
-      ...(target.generation !== null ? { generation: target.generation } : {}),
-      physicalTableName: target.physicalTableName,
-      ...(target.stagingTableName !== null
-         ? { stagingTableName: target.stagingTableName }
-         : {}),
-      phase: target.phase,
-      ...(target.statementHandles !== null
-         ? { statementHandles: target.statementHandles }
-         : {}),
-      ...(target.entry !== null
-         ? {
-              entry: target.entry as unknown as components["schemas"]["ManifestEntry"],
-           }
-         : {}),
-      ...(target.deltaRange !== null ? { deltaRange: target.deltaRange } : {}),
-      ...(target.owes !== null && target.owes.length > 0
-         ? { owes: target.owes }
-         : {}),
-      updatedAt: target.updatedAt.toISOString(),
-   };
 }

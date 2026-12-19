@@ -21,7 +21,6 @@ import type {
 import type { BuildInstruction, ManifestEntry } from "../domain/types";
 import type { QueryMetadata } from "../../query_metadata";
 import type { sourceIncrementalRefresh } from "./incremental_build";
-import type { TargetCheckpoint } from "./target_checkpoints";
 
 /** A source's incremental refresh the run can act on: its context and lineage. */
 type IncrementalRefreshTarget = NonNullable<
@@ -37,12 +36,6 @@ export interface DroppedTable {
     * Absent, only the table is dropped.
     */
    leftoversOf?: string;
-   /**
-    * The generation of the build the table holds: its staging name, which a
-    * crash can leave too, is dropped beside the name builds before
-    * generations used.
-    */
-   leftoverGeneration?: number;
 }
 
 /** A key check: one row when a key value repeats or is NULL. */
@@ -85,17 +78,4 @@ export interface DatabaseBuildRequest {
     * backup, so a cancel never leaves a half-swapped table.
     */
    signal?: AbortSignal;
-   /**
-    * The run's record of this table (target_checkpoints.ts): each phase is
-    * written before the warehouse step it guards. Absent, nothing is
-    * recorded.
-    */
-   checkpoint?: TargetCheckpoint;
-   /**
-    * Who the table is marked as built by, and the address the build is at:
-    * with the instruction's generation, the staging table is stamped with
-    * the build before its swap (table_mark_sql.ts, `BuildStamp`). Absent, or
-    * an instruction with no generation, stamps nothing.
-    */
-   stampAs?: { owner: string; address: string; run?: string };
 }
