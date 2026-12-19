@@ -238,6 +238,8 @@ def download(url: str, dest: Path, max_bytes: int, session: Any = None) -> None:
                     location = response.headers.get("Location")
                     if not location:
                         raise StreamFailure("SOURCE_UNREADABLE")
+                    # The adapter alone leaves Set-Cookie on the response, so the jar takes it as `Session.send` would, for the next hop.
+                    requests.cookies.extract_cookies_to_jar(session.cookies, prepared, response.raw)
                     current = urljoin(current, location)
                     continue
                 if response.status_code == 429 or response.status_code >= 500:

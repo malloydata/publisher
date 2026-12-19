@@ -717,7 +717,7 @@ def check_manifest(manifest: Mapping[str, Any], settings: Mapping[str, Any], sec
     """Refuses a run whose secrets or settings break what a built-in's `MANIFEST` declares: a missing required secret is `credential-rejected`, a missing or malformed setting `config-rejected`.
 
     The server does not validate settings against the manifest, so this is the only check of them. A message names the key, never a value.
-    Each declared key is looked up by the name the source reads it under, so the value checked is the one `settings_env` hands it."""
+    Each declared key is looked up by the name the source reads it under; a secret of the same folded name overrides the setting, as in `settings_env`, so the check sees the secret."""
     settings, secrets = by_env_name(settings, "settings", "config-rejected"), by_env_name(secrets, "secrets", "credential-rejected")
     for key, rule in manifest.get("secrets", {}).items():
         if rule.get("required") and not secrets.get(env_name(key)):

@@ -299,8 +299,9 @@ class RunNeedsASyncNameForABuiltInTests(unittest.TestCase):
         self.assertIn("fix: name this instance's sync with --sync", err.getvalue())
 
     def test_a_file_source_still_takes_its_own_name_by_default(self):
-        with contextlib.redirect_stderr(io.StringIO()), unittest.mock.patch.object(dlt_sync, "start_command", side_effect=RuntimeError("started")):
-            self.assertEqual(dlt_sync.main(["run", "x.py:y"]), 1)  # past the refusal: `start_command` is reached
+        with contextlib.redirect_stderr(io.StringIO()) as err, unittest.mock.patch.object(dlt_sync, "start_command", side_effect=RuntimeError("started")):
+            self.assertEqual(dlt_sync.main(["run", "x.py:y"]), 1)
+        self.assertIn("RuntimeError: started", err.getvalue())  # past the refusal: `start_command` is reached
 
 
 class LocalCommandTempFilesTests(unittest.TestCase):

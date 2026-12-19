@@ -162,7 +162,7 @@ class _KeysetPaginator(BasePaginator):
         self._anchor: str | None = None
         self._page = 1
         self._loop = _Loop()
-        self._offset = False  # the response being read answers an offset step, which never re-reads the page before it
+        self._offset = False  # the response being read answers an offset step: its page never repeats the one before it, so `_Loop` checks it for repeats
         self._read: list[Any] = []  # the identities of the page last read at this anchor, as first read
         self._held: tuple[list[Any], list[Any], tuple[str | None, int, bool] | None] | None = None
 

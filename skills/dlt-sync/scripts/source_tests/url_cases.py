@@ -23,7 +23,7 @@ from openpyxl.worksheet._read_only import ReadOnlyWorksheet
 
 import dlt_sync
 from dlt_builtin_testing import SCRIPTS, Support, builtin, parametrize
-from source_mocks.served import Dripping, Held, Stalled
+from source_mocks.served import Dripping, Held, Served, Stalled
 
 url = builtin("url")
 Limits, StreamFailure = url.Limits, url.StreamFailure
@@ -128,6 +128,7 @@ class _Session:
 
     def __init__(self, *replies: _Reply):
         self.replies, self.urls = list(replies), []
+        self.cookies = requests.cookies.RequestsCookieJar()
 
     def prepare_request(self, request):
         return request
@@ -423,13 +424,6 @@ class UrlSourceTests(Support):
             url.download("https://example.test/a", tmp_path / "f", 1000, _Session(_Reply(status)))
         self.assertEqual(raised.exception.code, code)
 
-    @parametrize("status", [429, 503])
-    def test_a_failed_status_is_refused_without_reading_its_body(self, status):
-        tmp_path = self.tmp_path()
-        with self.assertRaises(StreamFailure) as raised:
-            url.download("https://example.test/a", tmp_path / "f", 1000, _Session(_Reply(status, {"Content-Length": "999999"}, [b"x"], unread=True)))
-        self.assertEqual(raised.exception.code, "TRANSIENT_UPSTREAM")
-
     def test_a_failed_status_with_a_body_that_never_ends_fails_at_once_and_is_not_retried_or_drained(self):
         held = Held({"/busy": (503, {})})
         self.addCleanup(held.stop)
@@ -452,12 +446,6 @@ class UrlSourceTests(Support):
         self.assertEqual(raised.exception.code, "SOURCE_UNREADABLE")
         self.assertFalse((tmp_path / "f").exists())
 
-    def test_a_redirect_is_followed_without_reading_its_body(self):
-        tmp_path = self.tmp_path()
-        session = _Session(_Reply(302, {"Location": "/moved", "Content-Length": "999999999"}, [b"x"], unread=True), _Reply(200, {}, [b"abc"]))
-        url.download("https://example.test/a", tmp_path / "f", 1000, session)
-        self.assertEqual((tmp_path / "f").read_bytes(), b"abc")
-
     def test_a_redirect_whose_body_never_ends_is_followed_straight_away_to_the_file(self):
         held = Held({"/moved": (302, {"Location": "/file"})}, b"a,b\n1,2\n")
         self.addCleanup(held.stop)
@@ -469,6 +457,20 @@ class UrlSourceTests(Support):
         url.download(f"{held.base}/moved", tmp_path / "f", 1000, requests.Session())
         self.assertEqual((tmp_path / "f").read_bytes(), b"a,b\n1,2\n")
         self.assertLess(monotonic() - started, 3)
+
+    def test_a_cookie_a_redirect_sets_reaches_the_next_hop(self):
+        def respond(path, _query, headers):
+            if path == "/a":
+                return 302, {"Set-Cookie": "k=v; Path=/", "Location": "/b"}, b""
+            ok = "k=v" in headers.get("Cookie", "")
+            return (200, {}, b"a,b\n1,2\n") if ok else (403, {}, b"no cookie")
+
+        served = Served(respond)
+        self.addCleanup(served.stop)
+        self.monkeypatch().setattr(url, "check_url", lambda u: u)
+        tmp_path = self.tmp_path()
+        url.download(f"{served.base}/a", tmp_path / "f", 1000, requests.Session())
+        self.assertEqual((tmp_path / "f").read_bytes(), b"a,b\n1,2\n")
 
     def test_a_declared_length_over_the_cap_is_refused_before_any_byte_is_read(self):
         tmp_path = self.tmp_path()
