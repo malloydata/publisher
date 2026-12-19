@@ -25,12 +25,12 @@ const workflow = (file: string) =>
   };
 
 const doc = workflow(".github/workflows/release-gates.yml");
-const step = (doc.jobs.mark.steps ?? []).find((s) =>
+const step = (doc.jobs.mark?.steps ?? []).find((s) =>
   s.run?.includes("statuses.mjs set"),
-)!;
+);
 // Each `mark <context> "$(verdict "$VAR" "<prefix>" "<job>"...)"`, which may
 // continue over lines.
-const script = step.run!.replace(/\\\n\s*/g, " ");
+const script = (step?.run ?? "").replace(/\\\n\s*/g, " ");
 const marks = [
   ...script.matchAll(
     /^\s*mark (publisher\/[\w-]+) "\$\(verdict "\$(\w+)" "([^"]+)"((?:\s+"[^"]+")+)\)"/gm,
@@ -50,6 +50,10 @@ const gateOf = (prefix: string) =>
   );
 
 describe("release-gates.yml and GATES", () => {
+  it("finds the mark step", () => {
+    expect(step?.run).toBeDefined();
+  });
+
   it("marks exactly the contexts a release requires", () => {
     expect(marks.map((m) => m.context).sort()).toEqual([...GATES].sort());
   });
@@ -64,7 +68,7 @@ describe("release-gates.yml and GATES", () => {
   it("reads each gate's result from that gate job", () => {
     for (const m of marks) {
       const [id] = gateOf(m.prefix)!;
-      expect(step.env?.[m.variable]).toBe(`\${{ needs.${id}.result }}`);
+      expect(step?.env?.[m.variable]).toBe(`\${{ needs.${id}.result }}`);
     }
   });
 

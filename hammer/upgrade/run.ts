@@ -206,7 +206,9 @@ async function npm(
          return await runOrThrow(cmd, opts);
       } catch (e) {
          if (attempt >= 3) throw e;
-         const reason = (e as Error).message.split("\n")[0];
+         // runOrThrow's message is the exit code, then stdout, then stderr:
+         // the last line says why.
+         const reason = (e as Error).message.trim().split("\n").pop();
          log.info(
             `${cmd.slice(0, 2).join(" ")} failed (attempt ${attempt} of 3: ${reason}), retrying in 20 s`,
          );
