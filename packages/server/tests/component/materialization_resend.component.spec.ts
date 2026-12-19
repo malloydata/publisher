@@ -363,6 +363,7 @@ describe("a re-sent instruction", () => {
          /:h(?=[:@'\s]|$)/,
          "",
       );
+      expect(unhosted).not.toMatch(/:h(?=[:@'\s]|$)/);
       await sql(`COMMENT ON TABLE host_drawn IS '${unhosted}'`);
       const entry = entryOf(await instruct("drawn", 3), "drawn");
       expect(entry.reused).toBe("already_built");
