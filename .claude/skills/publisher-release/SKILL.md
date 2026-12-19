@@ -7,6 +7,9 @@ Copyright (c) Credible Data Inc.
 SPDX-License-Identifier: MIT
 -->
 
+> For how a minor is planned and built on a merge train, and how agents ship patch fixes, see
+> [docs/release-process.md](../../../docs/release-process.md). This skill covers the release machinery.
+
 # Releasing Publisher
 
 Releases are automatic; [RELEASING.md](../../../RELEASING.md) is the authority, and
