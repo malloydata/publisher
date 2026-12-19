@@ -723,7 +723,6 @@ export class MaterializationScheduler {
             return;
          }
          seen.add(key);
-         this.disarmed.delete(key);
 
          const armed = await this.arm(
             environmentName,
@@ -733,6 +732,15 @@ export class MaterializationScheduler {
             nowMs,
             versionId,
          );
+         // A move of `latest` during the arming's read: what this sweep
+         // chose is no longer `latest`, and a newer sweep's record stands.
+         if (latest?.followsLatest() && !latest.stillChosen()) {
+            if (armed !== null && this.state.get(key) === armed) {
+               this.state.delete(key);
+            }
+            return;
+         }
+         this.disarmed.delete(key);
          // Its last fire could not be read: arm on a later sweep.
          if (armed === null) return;
          if (latest?.followsLatest()) {
