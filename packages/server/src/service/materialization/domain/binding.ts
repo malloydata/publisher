@@ -63,6 +63,7 @@ import type {
 } from "./types";
 import type { ColumnContract } from "./column_contract";
 import {
+   NO_OVERLAY,
    refusedCode,
    resolve as resolveHandle,
    SERVING_POLICY,
@@ -736,15 +737,13 @@ function pinStore(
 ): PinnedStore {
    const resolutions = new Map<string, Resolution>();
    const facts = storeFacts(snapshot, stateOf, entryStateOf);
-   // Serving's pin reads no run's own entries.
-   const overlay = new Map<string, never>();
    const resolve = (address: string): Resolution => {
       let r = resolutions.get(address);
       if (r) return r;
       const resolved = resolveHandle(
          storedHandle(address),
          facts,
-         overlay,
+         NO_OVERLAY,
          SERVING_POLICY,
       );
       if (resolved.state === "refused" && resolved.code === "upstream-moved") {

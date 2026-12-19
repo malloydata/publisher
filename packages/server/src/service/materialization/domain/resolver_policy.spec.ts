@@ -220,9 +220,7 @@ describe("each path reads its pin through the resolver", () => {
    });
 
    it("a build's pin resolves every upstream as the resolver does under a build's policy", () => {
-      const pinned = pinBuild(RUN, FACTS, MOVED, {
-         builtThisRun: BUILT_THIS_RUN,
-      });
+      const pinned = pinBuild(RUN, FACTS, MOVED, BUILT_THIS_RUN);
       const core = buildUnder(BUILD_POLICY);
       for (const address of ADDRESSES) {
          const r = core.get(address)!;
@@ -275,19 +273,6 @@ describe("flipping one policy field changes exactly the cases it governs", () =>
                buildUnder(flipped(BUILD_POLICY, field)),
             ),
          ).toEqual(expected);
-         // The same through a build's pin, as its readers see it: a bind's
-         // age is not part of a build's resolution.
-         const pinned = (policy: ResolutionPolicy) => {
-            const p = pinBuild(RUN, FACTS, MOVED, {
-               builtThisRun: BUILT_THIS_RUN,
-               policy,
-               ageAt: NOW,
-            });
-            return new Map(ADDRESSES.map((a) => [a, p.resolve(a)]));
-         };
-         expect(
-            changed(pinned(BUILD_POLICY), pinned(flipped(BUILD_POLICY, field))),
-         ).toEqual(expected.filter((a) => a !== "stale"));
       });
    }
 

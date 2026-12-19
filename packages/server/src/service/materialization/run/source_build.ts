@@ -771,12 +771,7 @@ export async function buildSource(
    });
    // Each upstream entry of the run resolved once, for this build: those it
    // built so far read over those it was seeded with.
-   const pin = pinBuild(
-      builtEntries,
-      planFacts,
-      moved,
-      builtThisRun ? { builtThisRun } : {},
-   );
+   const pin = pinBuild(builtEntries, planFacts, moved, builtThisRun);
    // An upstream whose entry does not prove it was built on this source's
    // connection is never read: the build is refused, typed, for the host.
    refuseUnprovenUpstreams(

@@ -37,10 +37,11 @@ import { freshnessOf } from "./freshness";
 import { entryDestination } from "./physical_table";
 import {
    BUILD_POLICY,
+   NO_OVERLAY,
    resolve,
    type HandleFacts,
    type MovedCode,
-   type ResolutionPolicy,
+   type Overlay,
    type Resolution,
    type ResolverFacts,
 } from "./resolver";
@@ -194,10 +195,14 @@ export function refusedForConnection(r: UpstreamResolution): boolean {
    return r.state === "refused" && CONNECTION_CODES.has(r.code);
 }
 
-/** A run's upstream entry, as the pin reads it. */
+/** A run's upstream entry, as the pin reads it: its table, and its age. */
 type UpstreamEntry = Pick<
    ManifestEntry,
-   "destination" | "storageDestinationName" | "connectionName"
+   | "destination"
+   | "storageDestinationName"
+   | "connectionName"
+   | "dataAsOf"
+   | "freshnessWindowSeconds"
 >;
 
 /**
@@ -266,9 +271,14 @@ function entryFacts(
                      "a build's pin ages no upstream: its reader's window was applied when the run was planned",
                   );
                }
-               // The entry's own freshness facts (`dataAsOf`, its window).
+               const window = entry.freshnessWindowSeconds;
                return freshnessOf(
-                  entry as Parameters<typeof freshnessOf>[0],
+                  {
+                     dataAsOf: entry.dataAsOf,
+                     ...(typeof window === "number"
+                        ? { freshnessWindowSeconds: window }
+                        : {}),
+                  },
                   ageAt,
                );
             },
@@ -309,7 +319,7 @@ export function resolveUpstream(
          resolve(
             handle,
             { at: (h) => (h === handle ? one : undefined) },
-            new Map(),
+            NO_OVERLAY,
             BUILD_POLICY,
          ),
       ) ?? { state: "bind" }
@@ -482,7 +492,7 @@ export interface BuildFacts {
    /** The entries the run was seeded with. */
    readonly facts: ResolverFacts<AdmissionRefusal>;
    /** The entries this run built, read over {@link facts}. */
-   readonly overlay: ReadonlyMap<Handle, HandleFacts<AdmissionRefusal>>;
+   readonly overlay: Overlay<AdmissionRefusal>;
 }
 
 /**
@@ -515,16 +525,6 @@ export function buildFacts(
    return { handles, facts: { at: (h) => seeded.get(h) }, overlay };
 }
 
-/** How {@link pinBuild} splits and resolves the run's entries. */
-export interface BuildPinOptions {
-   /** The addresses this run built so far: the resolver's overlay. */
-   builtThisRun?: ReadonlySet<string>;
-   /** A build's policy, unless a spec pins what another would read. */
-   policy?: ResolutionPolicy;
-   /** The instant a policy that ages upstreams ages them at. */
-   ageAt?: Date;
-}
-
 /**
  * Pin the run's upstream entries `entries` for one build: each resolved
  * once by a build's policy ({@link resolve}) over the entries the run was
@@ -538,17 +538,18 @@ export function pinBuild(
    entries: Readonly<Record<string, UpstreamEntry>>,
    facts: UpstreamFacts & Partial<CompilerFiling>,
    moved: ReadonlyMap<string, unknown> = new Map(),
-   options: BuildPinOptions = {},
+   builtThisRun: ReadonlySet<string> = new Set(),
 ): BuildPin {
-   const { builtThisRun, policy = BUILD_POLICY, ageAt } = options;
    // One resolution per upstream handle the run holds an entry for, keyed
    // as the binding store keys them. Every other reader of the pin reads
    // this map.
-   const split = buildFacts(entries, facts, moved, builtThisRun, ageAt);
+   const split = buildFacts(entries, facts, moved, builtThisRun);
    const upstreams = new Map<Handle, UpstreamResolution>();
    const handles = new Map<string, Handle>();
    for (const [address, handle] of split.handles) {
-      const r = asUpstream(resolve(handle, split.facts, split.overlay, policy));
+      const r = asUpstream(
+         resolve(handle, split.facts, split.overlay, BUILD_POLICY),
+      );
       if (r === undefined) continue;
       handles.set(address, handle);
       upstreams.set(handle, r);

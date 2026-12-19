@@ -115,6 +115,16 @@ export interface ResolverFacts<A extends Admission> {
    at(handle: string): HandleFacts<A> | undefined;
 }
 
+/** The tables this run built, by handle, read over the facts. */
+export interface Overlay<A extends Admission> {
+   get(handle: string): HandleFacts<A> | undefined;
+}
+
+/** No run's own tables: serving's overlay, and a lone entry's. */
+export const NO_OVERLAY: Overlay<never> = Object.freeze({
+   get: () => undefined,
+});
+
 /** A handle's resolution. */
 export type Resolution<A extends Admission> =
    /** A table is read: within its window, or past it and within its bound. */
@@ -153,7 +163,7 @@ export function refusedCode(
 export function resolve<A extends Admission>(
    handle: string,
    facts: ResolverFacts<A>,
-   overlay: ReadonlyMap<string, HandleFacts<A>>,
+   overlay: Overlay<A>,
    policy: ResolutionPolicy,
 ): Resolution<A> {
    const h =
