@@ -823,6 +823,27 @@ source: daily is ${ROWS} -> { group_by: category; aggregate: total is amount.sum
       expect(pkg.formatLoadGateText()).toBe("");
    });
 
+   it("refuses a window added beside the schedule, with the check's code", async () => {
+      await load(MODEL("2d"), { scope: "version", schedule: "0 * * * *" });
+      const { env, name } = loaded!;
+      let error: unknown;
+      try {
+         await env.updatePackage(name, {
+            name,
+            materialization: {
+               schedule: "0 * * * *",
+               freshness: { window: "1h" },
+            },
+         });
+      } catch (err) {
+         error = err;
+      }
+      expect(error, "the PATCH is refused").toBeInstanceOf(Error);
+      expect(
+         lines((error as Error).message, SCHEDULE_WITH_WINDOW),
+      ).toHaveLength(1);
+   });
+
    it("accepts a schedule the load accepts", async () => {
       await load(MODEL("2d"), { scope: "version", schedule: "0 * * * *" });
       const { env, name } = loaded!;

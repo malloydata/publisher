@@ -11051,6 +11051,11 @@ export class Environment {
       const gateMsg = options.regated
          ? ""
          : await this.gatesRefuseUnder(_package, body);
+      // The freshness lines in force before the edit, which a policy PATCH
+      // is not refused for: only the lines it introduces are.
+      const freshnessBefore = editingPolicy
+         ? new Set(_package.formatFreshnessGateText().split("\n"))
+         : undefined;
       // Omitted (or null) fields carry over, so a rebind PATCH keeps the
       // `location` a reload reinstalls from and the `resource` an
       // orchestrator identifies the package by. An empty string is a value.
@@ -11076,12 +11081,15 @@ export class Environment {
       // rejected for a warning the load tolerated (and a post-swap update
       // never fails, leaving the new tree serving unrecorded).
       // A policy edit is judged by the freshness checks too, which read the
-      // package's schedule and window: a PATCH never installs what the
-      // load would refuse.
+      // package's schedule and window: a PATCH never introduces a finding
+      // the load would refuse.
       const policyMsg = editingPolicy
          ? [
               _package.formatInvalidPersistencePolicy(),
-              _package.formatFreshnessGateText(),
+              ..._package
+                 .formatFreshnessGateText()
+                 .split("\n")
+                 .filter((line) => !freshnessBefore?.has(line)),
            ]
               .filter(Boolean)
               .join("\n")

@@ -805,8 +805,8 @@ when the broken binding is upstream, the input a build reads:
     query behind it, only the relation the pipeline wrote, and its fallback is `refuse`, fixed
     (decided, planned; [freshness](freshness.md#5-open-decisions), Decision 13). In place this is
     new, and not built yet: when dbt in place is built, a source past its bound is refused, as in
-    generations mode. A warehouse-backed stored table over a dbt output
-    keeps its own fallback above, its own query reading the dbt relation.
+    generations mode. A warehouse-backed stored table over a dbt output keeps its own fallback
+    above, its own query reading the dbt relation.
 - **A rollup** follows the same rule for the queries it covers. A query the rollup cannot answer
   (a `select:` or `index:` stage, or a `having:` that aggregates, say) falls to its base source,
   which follows the same rule under its own fallback, whether or not the rollup's table is built:

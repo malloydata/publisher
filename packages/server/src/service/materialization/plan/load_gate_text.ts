@@ -378,7 +378,7 @@ export function freshnessGateLines(
             // Located as every other gate line is, by its model, which
             // a package compile reads back off the `<model>.malloy: `
             // prefix.
-            f.model && !f.message.startsWith(f.model)
+            f.model && !f.message.startsWith(`${f.model}: `)
                ? `${f.model}: ${f.message}`
                : f.message,
             f.code,

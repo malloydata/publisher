@@ -55,6 +55,7 @@ import { overlayKey } from "../service/overlay_key";
 import { ModelCompilationError, PackageManifestError } from "../errors";
 import { deserializeError, serializeError } from "./error_wire";
 import { workerLoadRefusal } from "./load_refusal";
+
 import {
    compileOrder,
    dataStylesForModel,
@@ -2260,12 +2261,34 @@ async function loadPackage(
       translationsStored: files.stats.stored,
       translationsReused: files.stats.reused,
    };
+   // The package's `#(index)` dimensions, as the freshness checks read
+   // them: walked off the main thread, and only when something reads them.
+   const indexFreshnessFacts = () =>
+      buildPlan?.ok
+         ? indexFreshnessFactsOf(
+              models.map((m) => [
+                 m.modelPath,
+                 {
+                    annotationFacts: () =>
+                       modelAnnotationFactsOf(
+                          (m.sourceInfos ?? []) as Malloy.SourceInfo[],
+                          m.modelDef as
+                             | { contents?: Record<string, unknown> }
+                             | undefined,
+                       ),
+                 },
+              ]),
+              buildPlan.packagePlan.plan,
+              buildPlan.packagePlan.freshnessFacts,
+           )
+         : [];
    const refused = workerLoadRefusal(
       job,
       models,
       buildPlan,
       versionScoped,
-      packageMetadata.materialization,
+      packageMetadata.materialization ?? null,
+      indexFreshnessFacts,
    );
    if (refused) {
       return {
@@ -2292,22 +2315,7 @@ async function loadPackage(
    // for a job that reads them (a compile), not every served load.
    const indexFreshness =
       job.withIndexFreshness && buildPlan?.ok
-         ? indexFreshnessFactsOf(
-              models.map((m) => [
-                 m.modelPath,
-                 {
-                    annotationFacts: () =>
-                       modelAnnotationFactsOf(
-                          (m.sourceInfos ?? []) as Malloy.SourceInfo[],
-                          m.modelDef as
-                             | { contents?: Record<string, unknown> }
-                             | undefined,
-                       ),
-                 },
-              ]),
-              buildPlan.packagePlan.plan,
-              buildPlan.packagePlan.freshnessFacts,
-           )
+         ? indexFreshnessFacts()
          : undefined;
    const loadEnd = performance.now();
    const fileDigests = fileTextDigests(files);
