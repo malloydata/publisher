@@ -24,8 +24,8 @@
 //
 // MODULE_PUBLIC_ALLOWLIST is R21's ratchet: the outside imports of a module's
 // internals that stood when the rule was installed, one "<importer> ->
-// <module>" pair each. It only shrinks; src/import_direction.spec.ts fails on
-// a stale entry and on a new violation.
+// <module>" pair each. It only shrinks. It is R21's own, not part of
+// IMPORT_DIRECTION_ALLOWLIST, so it never excuses a pair from another rule.
 
 export const MODULE_PUBLIC = {
   boot: ["server"],
@@ -104,6 +104,7 @@ export const MODULE_PUBLIC_RULE = {
   id: "R21",
   from: () => true,
   to: (m, f) => {
+    if (Object.hasOwn(MODULE_PUBLIC_ALLOWLIST, `${f} -> ${m}`)) return false;
     const mod = moduleOf(m);
     if (mod === undefined) return false;
     // Inside its own module a file imports anything there.

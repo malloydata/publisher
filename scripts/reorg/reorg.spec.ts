@@ -44,7 +44,24 @@ beforeAll(() => {
   );
   write(
     `${S}/service/model.spec.ts`,
-    'import { mock } from "bun:test";\nmock.module("./model", () => ({}));\nconst p = [\n   "service/aaa.ts",\n   "service/model.ts",\n   "service/nnn.ts",\n];\n',
+    'import { mock } from "bun:test";\nmock.module("./model", () => ({}));\nconst SERVER = path.resolve(__dirname, "../..");\nconst K = { "service/model.ts:fn": 1 };\nconst R = /^service\\/model\\.ts$/;\nconst p = [\n   "service/aaa.ts",\n   "service/model.ts",\n   "service/nnn.ts",\n];\n',
+  );
+  write(`${S}/service/model.golden.json`, "{}\n");
+  write(
+    `${S}/routes/g.ts`,
+    'const G = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "service", "model.golden.json");\n',
+  );
+  write(
+    "packages/server/tests/h.ts",
+    'const E = path.join(SERVER_DIR, "src", "service", "model.ts");\n',
+  );
+  write(
+    `${S}/import_direction.spec.ts`,
+    'const code = `import { m } from "./service/model";`;\n',
+  );
+  write(
+    ".github/workflows/w.yml",
+    'paths:\n  - "packages/server/src/service/*.ts"\n',
   );
   write(
     "packages/server/eslint.config.mjs",
@@ -90,16 +107,44 @@ beforeAll(() => {
 
 afterAll(() => fs.rmSync(root, { recursive: true, force: true }));
 
+const S = "packages/server/src";
+
 describe("reorg.mjs", () => {
   it("plans the moves", () => {
     const out = run("plan", "--phase", "M2,M3");
-    expect(out).toContain("M2: 2 files move");
+    expect(out).toContain("M2: 3 files move");
     expect(out).toContain("M3: 1 files move");
   });
 
   it("applies them and re-resolves every reference", () => {
-    run("apply", "--phase", "M2,M3", "--commit", "--trailer", "X-Test: yes");
-    const S = "packages/server/src";
+    const out = run(
+      "apply",
+      "--phase",
+      "M2,M3",
+      "--commit",
+      "--trailer",
+      "X-Test: yes",
+    );
+    // A glob that no longer covers a moved file is reported.
+    expect(out).toContain(
+      "glob narrowed: src/service/*.ts no longer covers 2: service/package/model.spec.ts, service/package/model.ts",
+    );
+    // A data file named after a moved file goes with it, and a here-relative
+    // join to it follows.
+    expect(
+      fs.existsSync(path.join(root, S, "service/package/model.golden.json")),
+    ).toBe(true);
+    expect(read(`${S}/routes/g.ts`)).toContain(
+      '"../service/package/model.golden.json"',
+    );
+    // A path built from segments.
+    expect(read("packages/server/tests/h.ts")).toContain(
+      '"src", "service", "package", "model.ts"',
+    );
+    // A lint fixture is left alone.
+    expect(read(`${S}/import_direction.spec.ts`)).toContain(
+      'from "./service/model"',
+    );
     expect(read(`${S}/service/model/ir/walk.ts`)).toContain(
       'from "../../package/model"',
     );
@@ -108,6 +153,10 @@ describe("reorg.mjs", () => {
     expect(x).toContain('from "../service/model/ir/walk"');
     const spec = read(`${S}/service/package/model.spec.ts`);
     expect(spec).toContain('mock.module("./model"');
+    // Re-resolved once, not twice.
+    expect(spec).toContain('path.resolve(__dirname, "../../..")');
+    expect(spec).toContain('"service/package/model.ts:fn"');
+    expect(spec).toContain("/^service\\/package\\/model\\.ts$/");
     // A sorted list stays sorted after its entries move.
     expect(spec).toContain(
       '   "service/aaa.ts",\n   "service/nnn.ts",\n   "service/package/model.ts",\n',

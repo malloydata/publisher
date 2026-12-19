@@ -177,14 +177,37 @@ function planPhase(phase, files, realOf = (p) => p) {
         votes.set(d, (votes.get(d) ?? 0) + 1);
       }
     }
-    // Only when every relative import it makes into moved files agrees on
-    // most of one directory, and it imports nothing that stays loose.
+    // When at least two of the moved files it imports land in one
+    // directory: the most common one wins, and the report names it.
     const best = [...votes].sort((a, b) => b[1] - a[1])[0];
     if (best && best[1] >= 2) {
       const to = `${best[0]}/${path.posix.basename(f)}`;
       moves.set(f, to);
       auto.push({ from: f, to, why: `imports ${best[1]} files moving there` });
     }
+  }
+  // A data file named after a moved module or spec (`x.golden.json` beside
+  // `x.spec.ts`), or its bun snapshot, goes with it.
+  const byDir = new Map();
+  for (const f of inSrc) {
+    const d = path.posix.dirname(f);
+    if (!byDir.has(d)) byDir.set(d, []);
+    byDir.get(d).push(f);
+  }
+  for (const [from, to] of [...moves]) {
+    if (!/\.ts$/.test(from)) continue;
+    const dir = path.posix.dirname(from);
+    const newDir = path.posix.dirname(to);
+    const stem = path.posix.basename(from).replace(/(\.spec)?\.ts$/, "");
+    const base = path.posix.basename(from);
+    for (const f of byDir.get(dir) ?? []) {
+      const name = path.posix.basename(f);
+      if (moves.has(f) || explicit.has(f) || /\.ts$/.test(name)) continue;
+      if (name.startsWith(`${stem}.`)) moves.set(f, `${newDir}/${name}`);
+    }
+    const snap = `${dir}/__snapshots__/${base}.snap`;
+    if (have.has(snap) && !moves.has(snap))
+      moves.set(snap, `${newDir}/__snapshots__/${base}.snap`);
   }
   const collisions = [];
   const dest = new Set();
@@ -238,7 +261,9 @@ function respecify(spec, oldResolvedBase, oldTarget, newTarget, newDir) {
 // The rewrites, given the full old->new repo-path map of one phase.
 function rewriteAll(phase, repoMoves, oldFiles) {
   const have = new Set(oldFiles);
-  const haveDirs = new Set();
+  // "." is the repository root, which `resolve(import.meta.dir, "../../..")`
+  // may name.
+  const haveDirs = new Set(["."]);
   for (const f of oldFiles) {
     let d = path.posix.dirname(f);
     while (d !== "." && !haveDirs.has(d)) {
@@ -273,6 +298,14 @@ function rewriteAll(phase, repoMoves, oldFiles) {
     if (/\.ts$/.test(os) && !/\.spec\.ts$/.test(os))
       idMap.set(os.replace(/\.ts$/, ""), ns.replace(/\.ts$/, ""));
   }
+  // `service\/model_serving\.ts`, as a regular expression names a file.
+  const escapedIds = [];
+  for (const [o, n] of idMap)
+    if (/\.ts$/.test(o) && o.includes("/"))
+      escapedIds.push([
+        o.replace(/\//g, "\\/").replace(/\./g, "\\."),
+        n.replace(/\//g, "\\/").replace(/\./g, "\\."),
+      ]);
   const dirIdMap = [...dirMoves]
     .map(([o, n]) => [o.slice(SRC.length + 1), n.slice(SRC.length + 1)])
     .sort((a, b) => b[0].length - a[0].length);
@@ -287,6 +320,8 @@ function rewriteAll(phase, repoMoves, oldFiles) {
   for (const oldPath of oldFiles) {
     if (!TEXT_EXT.test(oldPath)) continue;
     if (HISTORY.some((r) => r.test(oldPath))) continue;
+    // Lint and lexer fixtures are synthetic paths, edited by hand.
+    if (FIXTURE_SPECS.has(oldPath)) continue;
     const newPath = newOf(oldPath);
     const abs = path.join(ROOT, newPath);
     if (!isFile(newPath)) continue;
@@ -316,18 +351,17 @@ function rewriteAll(phase, repoMoves, oldFiles) {
       return spec;
     };
     if (CODE_EXT.test(oldPath)) {
+      // One pass, so a literal is re-resolved once: a here-relative join
+      // (`path.join(__dirname | import.meta.dir |
+      // dirname(fileURLToPath(import.meta.url)), "..", "x", …)`), else any
+      // relative literal.
       text = text.replace(
-        /(['"`])(\.{1,2}\/[^'"`\n$]*)\1/g,
-        (all, q, spec) => `${q}${relRewrite(spec)}${q}`,
-      );
-      // path.join/resolve(__dirname | import.meta.dir, "..", "x", …)
-      text = text.replace(
-        /((?:__dirname|import\.meta\.dirname|import\.meta\.dir)\s*,\s*)((?:(['"])[^'"\n]*\3\s*,\s*)*(['"])[^'"\n]*\4)/g,
-        (all, head, args) => {
+        /((?:__dirname|import\.meta\.dirname|import\.meta\.dir|(?:path\.)?dirname\(\s*fileURLToPath\(\s*import\.meta\.url\s*\)\s*\))\s*,\s*)((?:(['"])[^'"\n]*\3\s*,\s*)*(['"])[^'"\n]*\4)|(['"`])(\.{1,2}\/[^'"`\n$]*)\5/g,
+        (all, head, args, _q1, _q2, q, lit) => {
+          if (lit !== undefined) return `${q}${relRewrite(lit)}${q}`;
           const parts = [...args.matchAll(/(['"])([^'"\n]*)\1/g)].map(
             (m) => m[2],
           );
-          if (parts.length < 2 && !parts[0]?.startsWith(".")) return all;
           const joined = path.posix.join(...parts);
           const spec = joined.startsWith(".") ? joined : `./${joined}`;
           const out = relRewrite(spec);
@@ -335,6 +369,37 @@ function rewriteAll(phase, repoMoves, oldFiles) {
           return `${head}"${out.replace(/^\.\/(?=\.\.)/, "")}"`;
         },
       );
+      // `file.ts:name` and `file.ts#name` keys, and a moved file's id in a
+      // regular expression (`/^service\/model_serving\.ts$/`), in server code.
+      if (oldPath.startsWith(`${SERVER}/`)) {
+        text = text.replace(
+          /(['"`])([\w./-]+\.ts)([:#][\w$]+)\1/g,
+          (all, q, id, name) => {
+            const n = mapId(id);
+            return n === undefined ? all : `${q}${n}${name}${q}`;
+          },
+        );
+        for (const [o, n] of escapedIds)
+          if (text.includes(o)) text = text.split(o).join(n);
+        // A path built from segments: `path.join(SERVER_DIR, "src",
+        // "server.ts")`, `path.join(SRC, "service", "model_serving.ts")`.
+        text = text.replace(
+          /((?:(['"])[\w.-]+\2\s*,\s*)+(['"])[\w.-]+\3)(?=\s*,?\s*\))/g,
+          (all) => {
+            const segs = [...all.matchAll(/(['"])([\w.-]+)\1/g)].map(
+              (m) => m[2],
+            );
+            if (segs.length < 2) return all;
+            const at = segs.indexOf("src");
+            const lead = at >= 0 ? segs.slice(0, at + 1) : [];
+            const tail = (at >= 0 ? segs.slice(at + 1) : segs).join("/");
+            if (!tail.includes("/") && at < 0) return all;
+            const n = mapId(tail);
+            if (n === undefined) return all;
+            return [...lead, ...n.split("/")].map((x) => `"${x}"`).join(", ");
+          },
+        );
+      }
     }
     if (/\.md$/.test(oldPath)) {
       text = text.replace(
@@ -406,7 +471,8 @@ function rewriteAll(phase, repoMoves, oldFiles) {
         text = text.split(`^${eo}`).join(`^${en}`);
       }
     }
-    if (text !== before) text = keepSortedRuns(before, text);
+    if (text !== before && oldPath.startsWith(`${SERVER}/`))
+      text = keepSortedRuns(before, text);
     if (text !== before) {
       fs.writeFileSync(abs, text);
       changedFiles.push(newPath);
@@ -451,6 +517,30 @@ function keepSortedRuns(before, after) {
   return b.join("\n");
 }
 
+// Every glob over server paths a phase met, old -> as rewritten. After the
+// phase each is expanded on the old tree: a file it matched that the
+// rewritten glob no longer matches is reported, since a path filter or
+// review rule silently stopped covering it.
+const GLOBS_SEEN = new Map();
+function reportNarrowedGlobs(repoMoves, oldFiles) {
+  const src = oldFiles
+    .filter((f) => f.startsWith(`${SRC}/`))
+    .map((f) => f.slice(SRC.length + 1));
+  for (const [from, to] of GLOBS_SEEN) {
+    const was = globRe(from);
+    const now = globRe(to);
+    const lost = src
+      .filter((f) => was.test(f))
+      .map((f) => repoMoves.get(`${SRC}/${f}`)?.slice(SRC.length + 1) ?? f)
+      .filter((f) => !now.test(f));
+    if (lost.length)
+      console.log(
+        `glob narrowed: src/${from}${to === from ? "" : ` (now src/${to})`} no longer covers ${lost.length}: ${lost.slice(0, 6).join(", ")}${lost.length > 6 ? ", …" : ""}`,
+      );
+  }
+  GLOBS_SEEN.clear();
+}
+
 // A path after `src/`: a moved file (with or without its extension), a file
 // under a moved directory, or a glob over one. Returns the new tail, or
 // undefined when nothing it names moves.
@@ -465,7 +555,9 @@ function mapPathTail(rest, mapId) {
   if (glob > 0) {
     const dir = body.slice(0, glob).replace(/\/$/, "");
     const n = mapId(dir);
-    if (n !== undefined) return n + body.slice(dir.length) + trail;
+    const to = n === undefined ? body : n + body.slice(dir.length);
+    GLOBS_SEEN.set(body, to);
+    if (n !== undefined) return to + trail;
   }
   return undefined;
 }
@@ -474,31 +566,29 @@ function mapPathTail(rest, mapId) {
 // The declared public files (R21): installed after the last phase.
 function installModulePublic() {
   const target = path.join(ROOT, SERVER, "module_public.mjs");
-  fs.copyFileSync(path.join(HERE, "module_public.mjs"), target);
   const cfgPath = path.join(ROOT, SERVER, "eslint.config.mjs");
   let cfg = fs.readFileSync(cfgPath, "utf8");
+  // Installed already: a re-run never re-seeds the ratchet, which would
+  // absorb new violations into it.
   if (cfg.includes("./module_public.mjs")) return false;
   const edits = [
     [
       'import { MODULE_STATE_ALLOWLIST } from "./module_state_allowlist.mjs";\n',
-      'import { MODULE_STATE_ALLOWLIST } from "./module_state_allowlist.mjs";\nimport {\n   MODULE_PUBLIC_ALLOWLIST,\n   MODULE_PUBLIC_RULE,\n} from "./module_public.mjs";\n',
+      'import { MODULE_STATE_ALLOWLIST } from "./module_state_allowlist.mjs";\nimport { MODULE_PUBLIC_RULE } from "./module_public.mjs";\n',
     ],
     [
       "const IMPORT_DIRECTION_RULES = [\n",
       "const IMPORT_DIRECTION_RULES = [\n   // R21: a module's internals are its own (module_public.mjs).\n   MODULE_PUBLIC_RULE,\n",
     ],
-    [
-      "   ...SERVER_DOMAIN_IMPORT_ALLOWLIST,\n};",
-      "   ...SERVER_DOMAIN_IMPORT_ALLOWLIST,\n   ...MODULE_PUBLIC_ALLOWLIST,\n};",
-    ],
   ];
-  for (const [anchor, repl] of edits) {
+  // Every anchor first, so a missing one leaves nothing half-installed.
+  for (const [anchor] of edits)
     if (!cfg.includes(anchor))
       throw new Error(
         `eslint.config.mjs: anchor not found, install R21 by hand: ${JSON.stringify(anchor.slice(0, 60))}`,
       );
-    cfg = cfg.replace(anchor, repl);
-  }
+  for (const [anchor, repl] of edits) cfg = cfg.replace(anchor, repl);
+  fs.copyFileSync(path.join(HERE, "module_public.mjs"), target);
   fs.writeFileSync(cfgPath, cfg);
   return true;
 }
@@ -511,6 +601,8 @@ async function seedModulePublicAllowlist() {
   const req = createRequire(path.join(serverDir, "package.json"));
   const { loadESLint } = req("eslint");
   const ESLint = await loadESLint({ useFlatConfig: true });
+  // The shared allowlist is emptied for this run, so a pair another rule
+  // allows still counts for R21, whose ratchet is its own.
   const eslint = new ESLint({ cwd: serverDir });
   const results = await eslint.lintFiles(["src/**/*.ts"]);
   const keys = new Set();
@@ -519,6 +611,20 @@ async function seedModulePublicAllowlist() {
       const hit = /^Import direction R21: .*\((.+ -> .+)\)$/.exec(m.message);
       if (hit) keys.add(hit[1]);
     }
+  // A pair the shared allowlist excuses never reports, so R21 judges those
+  // pairs directly: its ratchet is its own and excuses nothing else.
+  const { pathToFileURL } = await import("node:url");
+  const cfg = await import(
+    pathToFileURL(path.join(serverDir, "eslint.config.mjs")).href
+  );
+  const mp = await import(
+    pathToFileURL(path.join(serverDir, "module_public.mjs")).href
+  );
+  for (const key of Object.keys(cfg.IMPORT_DIRECTION_ALLOWLIST ?? {})) {
+    const [f, m] = key.split(" -> ");
+    if (mp.MODULE_PUBLIC_RULE.from(f) && mp.MODULE_PUBLIC_RULE.to(m, f))
+      keys.add(key);
+  }
   const sorted = [...keys].sort();
   const file = path.join(serverDir, "module_public.mjs");
   const text = fs.readFileSync(file, "utf8");
@@ -711,7 +817,10 @@ function plan(phases) {
 // phase touched with the repository's own prettier, when it is installed.
 function formatChanged(files) {
   const bin = path.join(ROOT, "node_modules", ".bin", "prettier");
-  const code = [...new Set(files)].filter((f) => CODE_EXT.test(f) && isFile(f));
+  // Only the server package, whose prettier config the repo root lacks.
+  const code = [...new Set(files)].filter(
+    (f) => f.startsWith(`${SERVER}/`) && CODE_EXT.test(f) && isFile(f),
+  );
   if (!code.length) return;
   if (!fs.existsSync(bin)) {
     console.log("prettier is not installed: run it over the changed files");
@@ -760,6 +869,7 @@ async function apply(phases, { commit, trailers }) {
       git("mv", o, n);
     }
     const changed = rewriteAll(phase, repoMoves, files);
+    reportNarrowedGlobs(repoMoves, files);
     formatChanged([...changed, ...repoMoves.values()]);
     console.log(
       `${phase}: moved ${repoMoves.size}, rewrote ${changed.length} files`,
@@ -772,7 +882,10 @@ async function apply(phases, { commit, trailers }) {
     }
   }
   if (phases.includes("M4")) {
-    installModulePublic();
+    if (!installModulePublic()) {
+      console.log("R21 is already installed; its ratchet is left as it is");
+      return;
+    }
     const n = await seedModulePublicAllowlist();
     console.log(
       `R21 installed; ${n} outside imports of internals seeded as its ratchet`,
