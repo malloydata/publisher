@@ -121,6 +121,7 @@
     "refusedSources": {},
     "sources": {
       "summary@<pkg>/m.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {
           "name": "summary"
         },
@@ -147,7 +148,7 @@
         "preaggregate": null,
         "queryMetadata": null,
         "refresh": null,
-        "sourceEntityId": "2375b815017e854f15706b749efb4d263a5bc0f59e2a56b56a5e4b2ccedd16da",
+        "sourceEntityId": "6623f85d3f15f763e81ad081db37de4d8e4b0a574ae140e7eb95fbd7fc51196e",
         "sourceID": "summary@<pkg>/m.malloy",
         "sql": "sha256:e18deb2df9b91f16"
       }

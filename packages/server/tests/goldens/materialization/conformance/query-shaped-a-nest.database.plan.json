@@ -121,6 +121,7 @@
     "refusedSources": {},
     "sources": {
       "nested@<pkg>/m.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {
           "name": "nested"
         },
@@ -143,7 +144,7 @@
         "preaggregate": null,
         "queryMetadata": null,
         "refresh": null,
-        "sourceEntityId": "4365b8d3eda178e6b33df6bcaad07414941c816f5a3fac47ef192273eea6c732",
+        "sourceEntityId": "548a5cd701d198558032a076ae46e8c77ca59cdd2b2d81423779a674ddde0a22",
         "sourceID": "nested@<pkg>/m.malloy",
         "sql": "sha256:60917d847503c16f"
       }

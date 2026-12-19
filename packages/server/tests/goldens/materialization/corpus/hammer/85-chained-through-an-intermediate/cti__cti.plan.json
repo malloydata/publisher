@@ -199,6 +199,7 @@
     "refusedSources": {},
     "sources": {
       "daily@<hammer>/cti/cti.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {
           "name": "cti_daily"
         },
@@ -227,11 +228,12 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "e65255304b213b45b04d9021f7bce7502de93d2f49b6f8ca33b364b6206fd293",
+        "sourceEntityId": "12229874d7add804e3d68b8681d3e1e32766ee6d15ce8f827914429ad614982d",
         "sourceID": "daily@<hammer>/cti/cti.malloy",
         "sql": "sha256:48ac916c6bc104b9"
       },
       "rollup@<hammer>/cti/cti.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {
           "name": "cti_rollup"
         },
@@ -256,7 +258,7 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "40f5f840284ecb473274db7715d9d756feb8ff569add70721df0c8653074be25",
+        "sourceEntityId": "10d816e05b4d6f482d0983acd1f2651f582f9dfffe5dc81ec0c0fdeddf0ad387",
         "sourceID": "rollup@<hammer>/cti/cti.malloy",
         "sql": "sha256:6d4fbc2dfb809b52"
       }

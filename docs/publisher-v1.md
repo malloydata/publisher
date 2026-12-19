@@ -1283,6 +1283,7 @@ The 1.0.0 release (step 8) is one release whose breaking changeset carries the m
 - `build_instruction_destination` ([`build-instruction-destination`](deprecations.md#build-instruction-destination))
 - `entry_freshness_fields` ([`entry-freshness-fields`](deprecations.md#entry-freshness-fields))
 - `connection_session_limit` ([`connection-session-limit`](deprecations.md#connection-session-limit))
+- `stored_entry_without_generation` ([`stored-entry-without-generation`](deprecations.md#stored-entry-without-generation))
 - `projects_routes` ([`projects-routes`](deprecations.md#projects-routes))
 - `filter_annotation` ([`filter-annotation`](deprecations.md#filter-annotation))
 - `filter_params` ([`filter-annotation`](deprecations.md#filter-annotation))

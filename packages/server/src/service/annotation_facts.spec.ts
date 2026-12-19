@@ -57,13 +57,13 @@ const ACCOUNTS = `duckdb.sql("select * from (values (7, 'acme'), (8, 'globex')) 
 const BASE = `
 source: accounts is ${ACCOUNTS} extend {
    primary_key: account_id
-   #(index) refresh="incremental"
+   #(index) freshness.window="12h"
    dimension: name is account_name
 }
 
 #(materialize)
 source: stored is ${ROWS} extend {
-   #(index) freshness.window="1d" freshness.fallback="live"
+   #(index)
    dimension: reg is region
    join_one: accounts with account_id
    #(rollup) grain=["region"]
@@ -163,7 +163,7 @@ describe("annotation facts on a loaded package's compile response", () => {
          {
             name: "name",
             kind: "dimension",
-            indexPolicy: { refresh: "incremental" },
+            indexPolicy: { freshness: { window: "12h" } },
          },
       ]);
       const stored = named(sources, "stored").annotatedFields ?? [];
@@ -171,12 +171,12 @@ describe("annotation facts on a loaded package's compile response", () => {
          {
             name: "reg",
             kind: "dimension",
-            indexPolicy: { freshness: { window: "1d", fallback: "live" } },
+            indexPolicy: {},
          },
          {
             name: "accounts.name",
             kind: "dimension",
-            indexPolicy: { refresh: "incremental" },
+            indexPolicy: { freshness: { window: "12h" } },
          },
       ]);
       // A bare `#(index)` declares the index with no policy keys.

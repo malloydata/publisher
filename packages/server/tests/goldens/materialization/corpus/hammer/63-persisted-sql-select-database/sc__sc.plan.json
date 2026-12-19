@@ -104,6 +104,7 @@
     "refusedSources": {},
     "sources": {
       "raw@<hammer>/sc/sc.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {
           "name": "sc_raw"
         },
@@ -126,7 +127,7 @@
         "preaggregate": null,
         "queryMetadata": null,
         "refresh": null,
-        "sourceEntityId": "cd0a260337a2b968dead4b34503d642b77c6be6882ea97807ca5db4a6bb3cee4",
+        "sourceEntityId": "28c8c0304aed7c9cb5c9f430562002d64bae972be18b791135d3e9d5c5d28a57",
         "sourceID": "raw@<hammer>/sc/sc.malloy",
         "sql": "sha256:a4e7fd4c958e57a8"
       }

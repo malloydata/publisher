@@ -332,6 +332,7 @@ describe("the build loop's instruments", () => {
    ): BuildInstruction => ({
       sourceEntityId,
       materializedTableId: `mt-${physicalTableName}`,
+      generation: 1,
       physicalTableName,
       realization: "COPY",
    });
@@ -588,5 +589,25 @@ describe("publisher_materialization_scheduled_fires_total", () => {
             ),
          ).toBe(1);
       }
+   });
+
+   it("counts a fire held behind the run in its slot as held, once", async () => {
+      const before = await harness.collectCounter(
+         "publisher_materialization_scheduled_fires_total",
+         { outcome: "held" },
+      );
+      const s = scheduler(async () => {
+         throw new MaterializationConflictError("busy", {
+            materializationId: "run-9",
+         });
+      });
+      await s.tick(t0); // arm
+      await s.tick(t0 + 60_001); // due: held behind run-9
+      expect(
+         await harness.collectCounter(
+            "publisher_materialization_scheduled_fires_total",
+            { outcome: "held" },
+         ),
+      ).toBe(before + 1);
    });
 });

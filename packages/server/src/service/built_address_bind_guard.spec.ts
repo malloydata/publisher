@@ -174,10 +174,15 @@ describe("a stored table filed under an address it was not built at", () => {
             servedBy: res.path?.servedBy.kind ?? "live",
          };
       };
+      // Each entry is handed under its address and the key the compiler
+      // files it by; only the addresses are compared.
+      const planned = new Set(Object.values(after));
       return {
          handed: Object.keys(
             pkg.materialization().binding.getBuildManifestEntries() ?? {},
-         ).sort(),
+         )
+            .filter((k) => planned.has(k))
+            .sort(),
          summary: await run("run: summary -> { select: n }"),
          counted: await run("run: counted"),
       };

@@ -298,6 +298,7 @@
     },
     "sources": {
       "own@<pkg>/m.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {
           "name": "own"
         },
@@ -348,7 +349,7 @@
         "preaggregate": null,
         "queryMetadata": null,
         "refresh": null,
-        "sourceEntityId": "a8734965f12f8dbc5ae5774d10e6be2534b32640f161be6d1f2435f15f7cc21e",
+        "sourceEntityId": "ef2019d1989d6223fe5c83ef2c12af90815444db4d7bc7f9811101c653ccbba9",
         "sourceID": "own@<pkg>/m.malloy",
         "sql": "sha256:313cac3479f4fa00",
         "strippedTerms": [

@@ -132,6 +132,7 @@
     },
     "sources": {
       "all_rollup@<hammer>/hbi/hbi.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {
           "name": "hbi_all"
         },
@@ -160,7 +161,7 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "cbed3369576da6cadf4546fc351f36a0090a791c1f5c40c0c34d9de18353e0cb",
+        "sourceEntityId": "7b07ebb6ecdaf8fdeb2eee663ef18571852319f6ceedc3b2c1517185e1b1c43e",
         "sourceID": "all_rollup@<hammer>/hbi/hbi.malloy",
         "sql": "sha256:1578c472c72de331"
       }

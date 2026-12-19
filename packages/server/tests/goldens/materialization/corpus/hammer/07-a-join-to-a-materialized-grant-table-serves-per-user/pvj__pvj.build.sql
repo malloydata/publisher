@@ -5,8 +5,8 @@
 -- ==== source accounts
 -- sourceID: accounts@<hammer>/pvj/pvj.malloy
 -- connection: orders_pg
--- sourceEntityId: fd23eb961ebce416e2efbcfa822d44848635eb2003d7711ddda1abd7d4126195
--- compiler key: fd23eb961ebce416e2efbcfa822d44848635eb2003d7711ddda1abd7d4126195 (the sourceEntityId)
+-- sourceEntityId: 77aa46462a58ae2eb8c6fdf6c0fc4ed4dad70b6fce9349c31c222a4c6c275ac7
+-- compiler key: fd23eb961ebce416e2efbcfa822d44848635eb2003d7711ddda1abd7d4126195
 -- build SQL:
 SELECT 
    base."account_id" as "account_id",
@@ -16,8 +16,8 @@ FROM (SELECT account_id, org_id FROM public.pvj_accounts) as base
 -- ==== source grants
 -- sourceID: grants@<hammer>/pvj/pvj.malloy
 -- connection: orders_pg
--- sourceEntityId: ddb6090be76dc7348a5b30e0548f6ef2e98836a942916176c986d167b8a36055
--- compiler key: ddb6090be76dc7348a5b30e0548f6ef2e98836a942916176c986d167b8a36055 (the sourceEntityId)
+-- sourceEntityId: 1dd54a1b223522baf44e999a5380df39d448b1fc158be6a4635a08682d633ff1
+-- compiler key: ddb6090be76dc7348a5b30e0548f6ef2e98836a942916176c986d167b8a36055
 -- build SQL:
 SELECT 
    base."opp_id" as "opp_id",
@@ -28,8 +28,8 @@ FROM (SELECT org_id, user_id, opp_id FROM public.pvj_grants) as base
 -- ==== source opps
 -- sourceID: opps@<hammer>/pvj/pvj.malloy
 -- connection: orders_pg
--- sourceEntityId: 74b09e2476274c68e976da42e43118968918ab2bb3316d322c27e043910d4b12
--- compiler key: 74b09e2476274c68e976da42e43118968918ab2bb3316d322c27e043910d4b12 (the sourceEntityId)
+-- sourceEntityId: b615fa7482f72a08ef797fd0c6ed0053a0cb8b8414206cf31c5e12f3b474ddd9
+-- compiler key: 74b09e2476274c68e976da42e43118968918ab2bb3316d322c27e043910d4b12
 -- build SQL:
 SELECT 
    base."amount" as "amount",

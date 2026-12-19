@@ -5,8 +5,8 @@
 -- ==== source orders_m
 -- sourceID: orders_m@<pkg>/m.malloy
 -- connection: duckdb
--- sourceEntityId: 3f4562aa4a00b1792d2a380e8e007d40f57d6d24f3a52d472b1298cd7a48742c
--- compiler key: 3f4562aa4a00b1792d2a380e8e007d40f57d6d24f3a52d472b1298cd7a48742c (the sourceEntityId)
+-- sourceEntityId: e075684e85d925e69535b77a4d17120b6581b3cce54fb7e8fb6cb23fa8f4582f
+-- compiler key: 3f4562aa4a00b1792d2a380e8e007d40f57d6d24f3a52d472b1298cd7a48742c
 -- build SQL:
 SELECT 
    base."id" as "id",

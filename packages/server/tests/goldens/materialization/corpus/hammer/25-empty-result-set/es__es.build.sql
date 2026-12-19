@@ -5,8 +5,8 @@
 -- ==== source big_orders
 -- sourceID: big_orders@<hammer>/es/es.malloy
 -- connection: orders_pg
--- sourceEntityId: 4f55b2a704a21a8324db057f4798f6c999b92698b1b8993bb7a18fbbc6df567a
--- compiler key: 4f55b2a704a21a8324db057f4798f6c999b92698b1b8993bb7a18fbbc6df567a (the sourceEntityId)
+-- sourceEntityId: ba109ae8d02323d272bf58efacdfc58f67e1f9a1919ccb86fbe4765186774ba7
+-- compiler key: 4f55b2a704a21a8324db057f4798f6c999b92698b1b8993bb7a18fbbc6df567a
 -- build SQL:
 WITH __stage0 AS (
   SELECT 

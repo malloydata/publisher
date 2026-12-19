@@ -22,7 +22,6 @@ import {
    isAzureBlobURL,
    isAzureIdentityURL,
 } from "../../azure_blob";
-import { createHash } from "crypto";
 import { constants as fsConstants } from "fs";
 import * as fs from "fs/promises";
 import { fileURLToPath } from "url";
@@ -45,6 +44,8 @@ import {
    type FetchedManifest,
    type ManifestPreread,
 } from "../domain/types";
+import { sha256Hex } from "../../address/digest";
+import { isGeneration } from "../domain/generation";
 
 export type { FetchedManifest, ManifestPreread };
 
@@ -582,7 +583,7 @@ export async function fetchManifestEntries(
 
    return {
       ...splitManifestEntries(entries ?? {}, uri),
-      digest: createHash("sha256").update(bytes).digest("hex"),
+      digest: sha256Hex(bytes),
       bytes: bytes.length,
    };
 }
@@ -671,8 +672,14 @@ export function splitManifestEntries(
          ...(entry.builtFrom?.length ? { builtFrom: entry.builtFrom } : {}),
          ...(entry.contract !== undefined ? { contract: entry.contract } : {}),
          ...(entry.builtAt ? { builtAt: entry.builtAt } : {}),
+         ...(isGeneration(entry.generation)
+            ? { generation: entry.generation }
+            : {}),
          ...(entry.builtAddress !== undefined
             ? { builtAddress: entry.builtAddress }
+            : {}),
+         ...(entry.addressScheme !== undefined
+            ? { addressScheme: entry.addressScheme }
             : {}),
       };
    }

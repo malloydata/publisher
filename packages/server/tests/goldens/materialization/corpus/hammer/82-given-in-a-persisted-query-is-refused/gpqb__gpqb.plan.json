@@ -163,6 +163,7 @@
     "refusedSources": {},
     "sources": {
       "outside@<hammer>/gpqb/gpqb.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {
           "name": "gpqb_outside"
         },
@@ -185,7 +186,7 @@
         "preaggregate": null,
         "queryMetadata": null,
         "refresh": null,
-        "sourceEntityId": "942f2859572fa2acb5ad81db6a9b1b5b23d38353818b53407289545b4e2fe3fc",
+        "sourceEntityId": "afe2b658f24490d8220de901c7c4427bc663eb02408db5e55c043776ba72c774",
         "sourceID": "outside@<hammer>/gpqb/gpqb.malloy",
         "sql": "sha256:072cc90a3a0d7ee8",
         "strippedTerms": [

@@ -185,6 +185,7 @@
     "refusedSources": {},
     "sources": {
       "daily@<hammer>/rmr/rmr.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {
           "name": "rmr_daily"
         },
@@ -213,11 +214,12 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "017934443568616422765ac9b053f6cabf4ff431ee837c61857c5e61dcf7ddb2",
+        "sourceEntityId": "3f87d2c86c8886f47c92b0a04f92650f2f198644b06cb0c596300daf36075a9d",
         "sourceID": "daily@<hammer>/rmr/rmr.malloy",
         "sql": "sha256:3e3307dbbb25a791"
       },
       "rollup@<hammer>/rmr/rmr.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {
           "name": "rmr_rollup"
         },
@@ -242,7 +244,7 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "0a989cfe00f2150b8f35859f194234f2d6530c5a415ab81bc3b71189689c0653",
+        "sourceEntityId": "afe2661a94e0959d7ec9e0ded6d9004a65527b3335b38e2109d8812b5bd2aba7",
         "sourceID": "rollup@<hammer>/rmr/rmr.malloy",
         "sql": "sha256:dd4b1412e3c6fab6"
       }

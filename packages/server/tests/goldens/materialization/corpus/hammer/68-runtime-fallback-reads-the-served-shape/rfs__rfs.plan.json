@@ -124,6 +124,7 @@
     "refusedSources": {},
     "sources": {
       "daily@<hammer>/rfs/rfs.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {
           "name": "rfs_daily"
         },
@@ -154,11 +155,12 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "63eb6f138def5a8cec8822721ecfcaf8283ab8c37d6c3f908ae852f806e0b582",
+        "sourceEntityId": "b6e355ee7a33403db04f71ad925527537c2c610089ba980e595d39addae8474a",
         "sourceID": "daily@<hammer>/rfs/rfs.malloy",
         "sql": "sha256:687c070c488281b3"
       },
       "weekly@<hammer>/rfs/rfs.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {
           "name": "rfs_weekly"
         },
@@ -190,7 +192,7 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "e0ed5e3dbe1b187a1a8c4eff065bfd44dcab5c94161cae2973de802ef7571f21",
+        "sourceEntityId": "b785e3ba724739cf95fa5ad8ee41bfa64395ad1fe143a32080dca70eb84f1741",
         "sourceID": "weekly@<hammer>/rfs/rfs.malloy",
         "sql": "sha256:ceabbfd65ef2d686"
       }

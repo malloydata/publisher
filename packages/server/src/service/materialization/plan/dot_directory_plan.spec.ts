@@ -11,6 +11,10 @@
  * of parts every model is collected into (a run's plan on the main thread).
  */
 
+import {
+   storedAddressFor,
+   withStoredAddress,
+} from "../../../test_helpers/text_address_packages";
 import { DuckDBConnection } from "@malloydata/db-duckdb";
 import {
    FixedConnectionMap,
@@ -102,7 +106,7 @@ async function planPackage(
          });
          if (mode === "per-model parts") mergeBuildPlanParts(parts, own);
       }
-      return parts;
+      return await withStoredAddress(parts, dir);
    } finally {
       restore();
    }
@@ -112,6 +116,7 @@ async function planPackage(
 function outcome(parts: BuildPlanParts) {
    const plan = derivePackagePlan(
       finishBuildPlan(parts, {
+         ...storedAddressFor(parts),
          connectionDigests: { duckdb: "digest" },
          connections: new Map(),
          versionScoped: false,
@@ -156,6 +161,7 @@ source: s is ${name} extend { measure: n is count() }
 function refusedOf(parts: BuildPlanParts): string[][] {
    const plan = derivePackagePlan(
       finishBuildPlan(parts, {
+         ...storedAddressFor(parts),
          connectionDigests: { duckdb: "digest" },
          connections: new Map(),
          versionScoped: false,
@@ -363,11 +369,12 @@ source: a is raw -> { select: a }
 });
 
 // `a` is stored in a model's own file; `e`, in a dot-directory file, is
-// served through `a`'s table and writes a tighter window, which still folds
-// into that table for one release (freshness v1), and is warned.
+// served through `a`'s table and writes a tighter window, which the
+// freshness checks fail the load on (freshness v1); it never folds into
+// that table.
 describe("a dot-directory reader served through a stored table", () => {
    for (const mode of MODES) {
-      it(`folds its own keys into that table for one release, and records them (${mode})`, async () => {
+      it(`records its own keys for the freshness checks, and leaves that table's (${mode})`, async () => {
          const parts = await planPackage(
             {
                "a.malloy": `##! experimental { persistence }
@@ -390,6 +397,7 @@ query: qe is e -> { aggregate: n is count() }
          );
          const derived = derivePackagePlan(
             finishBuildPlan(parts, {
+               ...storedAddressFor(parts),
                connectionDigests: { duckdb: "digest" },
                connections: new Map(),
                versionScoped: false,
@@ -402,7 +410,7 @@ query: qe is e -> { aggregate: n is count() }
                s.name,
                s.freshness,
             ]),
-         ).toEqual([["a", { window: "1h" }]]);
+         ).toEqual([["a", { window: "24h" }]]);
          // Reported by the freshness checks (freshness-key-on-follower).
          expect(derived.freshnessFacts?.extensions).toEqual([
             expect.objectContaining({

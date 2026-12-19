@@ -5,8 +5,8 @@
 -- ==== source annotated
 -- sourceID: annotated@<pkg>/m.malloy
 -- connection: duckdb
--- sourceEntityId: e6445a23f015408d62c8f05d74c67fb93f6c6445d24521d1b1d4a41fd0a4b924
--- compiler key: e6445a23f015408d62c8f05d74c67fb93f6c6445d24521d1b1d4a41fd0a4b924 (the sourceEntityId)
+-- sourceEntityId: 51e2e976c4c2043af2fcb5581bb238da01e3349efc506b64e47a4291715f48f3
+-- compiler key: e6445a23f015408d62c8f05d74c67fb93f6c6445d24521d1b1d4a41fd0a4b924
 -- build SQL:
 SELECT 
    base."region" as "region",

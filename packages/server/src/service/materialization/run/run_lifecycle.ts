@@ -26,6 +26,7 @@ import {
    Materialization,
    MaterializationUpdate,
    INTERRUPTED_RUN_METADATA,
+   RUN_TIMED_OUT_CODE,
    SHUTDOWN_INTERRUPTED_RUN_ERROR,
 } from "../../../storage/DatabaseInterface";
 import type { RunStore } from "../host";
@@ -40,6 +41,7 @@ import {
 import { errorCodeOf } from "../../../error_code";
 import { runFailureReported } from "./run_telemetry";
 import { locks } from "../../locks";
+import { settings } from "../../../settings";
 import {
    trackedRunIds,
    LEASE_RENEW_INTERVAL_MS,
@@ -53,6 +55,10 @@ import {
  * and records CANCELLED, or until its lease lapses because its process died.
  */
 export const STOP_UNWIND_WARN_MS = 10_000;
+
+/** The `error` of a run `materialization.runTimeoutSeconds` ended. */
+export const RUN_TIMED_OUT_ERROR =
+   "Timed out: the run passed materialization.runTimeoutSeconds";
 
 /** The clock and timers a run's lease and stop use; a spec injects its own. */
 export interface RunTimers {
@@ -246,20 +252,13 @@ export class RunLifecycle {
    async cancel(id: string): Promise<Materialization | undefined> {
       const abortController = this.runningAbortControllers.get(id);
       if (abortController) {
-         abortController.abort();
-         // A second stop of the same run arms no second warning.
-         if (this.stopWatches.has(id)) return undefined;
          // The run records CANCELLED itself as it unwinds, and only then
          // frees its slot. Recording it here instead would free the slot
          // while the run may still write: a second build of the package
          // would share its staging tables, and a commit already under way
          // would bind tables under a CANCELLED record. So a run that has not
          // unwound after a while is reported, and keeps its slot.
-         const cancelWatch = this.timers.after(
-            this.options.stopWarnMs ?? STOP_UNWIND_WARN_MS,
-            () => this.warnStuckStop(id),
-         );
-         this.stopWatches.set(id, cancelWatch);
+         this.abortRunning(id, abortController);
          return undefined;
       }
       return this.transition(id, "CANCELLED", {
@@ -270,6 +269,48 @@ export class RunLifecycle {
 
    /** Pending stop warnings, cleared when their run settles. */
    private readonly stopWatches = new Map<string, () => void>();
+
+   /**
+    * Abort `id` as {@link cancel} does a run in this process, and warn if it
+    * has not unwound after the grace. A second abort arms no second warning.
+    */
+   private abortRunning(id: string, abortController: AbortController): void {
+      abortController.abort();
+      if (this.stopWatches.has(id)) return;
+      this.stopWatches.set(
+         id,
+         this.timers.after(this.options.stopWarnMs ?? STOP_UNWIND_WARN_MS, () =>
+            this.warnStuckStop(id),
+         ),
+      );
+   }
+
+   /**
+    * Arm `id`'s whole-run deadline, `materialization.runTimeoutSeconds`
+    * (`0`: none): a run still running at it is aborted as a stop is, and
+    * records FAILED with {@link RUN_TIMED_OUT_CODE}, not CANCELLED, which reads as
+    * a person's stop. Returns the function that disarms it, and whether it
+    * fired before anything else aborted the run.
+    */
+   private deadline(
+      id: string,
+      abortController: AbortController,
+   ): { end: () => void; fired: () => boolean } {
+      const seconds = settings.get("materialization.runTimeoutSeconds");
+      if (seconds <= 0) return { end: () => {}, fired: () => false };
+      let fired = false;
+      const end = this.timers.after(seconds * 1000, () => {
+         // Already stopped by hand: that stop stands.
+         if (abortController.signal.aborted) return;
+         fired = true;
+         logger.warn("materialization.run.timed_out", {
+            runId: id,
+            runTimeoutSeconds: seconds,
+         });
+         this.abortRunning(id, abortController);
+      });
+      return { end, fired: () => fired };
+   }
 
    private warnStuckStop(id: string): void {
       this.stopWatches.delete(id);
@@ -495,6 +536,11 @@ export class RunLifecycle {
       );
    }
 
+   /** Whether a shutdown has interrupted the runs: nothing new should start. */
+   get interrupting(): boolean {
+      return this.shuttingDown;
+   }
+
    /**
     * Runs this process is running now, each from the moment it is handed to
     * {@link runInBackground} until it settles: what the memory governor's
@@ -523,6 +569,7 @@ export class RunLifecycle {
       if (this.shuttingDown)
          abortController.abort(new ShutdownInterruptError());
       const endHeartbeat = this.heartbeat(id, abortController);
+      const deadline = this.deadline(id, abortController);
 
       // The run holds nothing its starter holds (a publish's or a route's
       // locks): it takes its own, by rank.
@@ -540,24 +587,11 @@ export class RunLifecycle {
                   const message =
                      withheldFatalMessage(err) ??
                      redactSecrets(errMessage(err));
-                  const aborted = abortController.signal.aborted;
-                  // Aborted by the shutdown, not stopped: FAILED, since no
-                  // one asked for it to stop.
-                  const interrupted = interruptedByShutdown(
-                     abortController.signal,
-                  );
-                  const cancelled = aborted && !interrupted;
+                  const { aborted, timedOut, interrupted, cancelled } =
+                     endingOf(abortController.signal, deadline.fired());
                   const next = cancelled ? "CANCELLED" : "FAILED";
-                  const code = errorCodeOf(err);
-                  // Whether retrying the run could help, for a consumer that
-                  // decides on retries. A run that built nothing also records each
-                  // source's own answer, in its manifest's `failures`; any other
-                  // failed run commits no manifest. Omitted when unclassified, and
-                  // for a cancel, which was asked for. An interrupted run's is
-                  // `true`, with its code, below.
-                  const retryable = aborted
-                     ? undefined
-                     : classifyRunFailure(err);
+                  const code = timedOut ? RUN_TIMED_OUT_CODE : errorCodeOf(err);
+                  const retryable = retryableOf(err, aborted, timedOut);
                   // Publisher never serves or binds it: every reader that binds or
                   // reuses a run counts MANIFEST_FILE_READY runs only. A host may
                   // still bind the sources it reused, from its own records.
@@ -575,6 +609,9 @@ export class RunLifecycle {
                      ...(cancelled && !isOwnCancellation(err)
                         ? { errorAtCancel: message }
                         : {}),
+                     ...(timedOut
+                        ? { timedOut: true, errorCode: RUN_TIMED_OUT_CODE }
+                        : {}),
                      // Refused sources its `failures` does not report (one beside
                      // another source's failure on its address), as a committed
                      // run records them.
@@ -589,10 +626,13 @@ export class RunLifecycle {
                   // its sources' driver errors, which can quote SQL or a value. The
                   // message is on the run's record either way.
                   const report = () => {
-                     if (runFailureReported(err)) return;
-                     if (interrupted) {
+                     if (runFailureReported(err) && !timedOut) return;
+                     if (timedOut || interrupted) {
+                        // Not a defect; a timeout was warned when it fired.
                         logger.info(
-                           "Materialization run interrupted by the shutdown",
+                           timedOut
+                              ? "Materialization run failed"
+                              : "Materialization run interrupted by the shutdown",
                            { runId: id, code },
                         );
                      } else if (cancelled) {
@@ -640,11 +680,13 @@ export class RunLifecycle {
                            {
                               status: next,
                               completedAt: new Date(),
-                              error: cancelled
-                                 ? "Cancelled"
-                                 : interrupted
-                                   ? SHUTDOWN_INTERRUPTED_RUN_ERROR
-                                   : message,
+                              error: timedOut
+                                 ? RUN_TIMED_OUT_ERROR
+                                 : cancelled
+                                   ? "Cancelled"
+                                   : interrupted
+                                     ? SHUTDOWN_INTERRUPTED_RUN_ERROR
+                                     : message,
                               ...(metadata ? { metadata } : {}),
                               ...(failed
                                  ? {
@@ -689,6 +731,7 @@ export class RunLifecycle {
                })
                .finally(() => {
                   endHeartbeat();
+                  deadline.end();
                   trackedRunIds.delete(id);
                   this.stopWatches.get(id)?.();
                   this.stopWatches.delete(id);
@@ -702,6 +745,49 @@ export class RunLifecycle {
       this.settles.set(id, settled);
       if (owner) this.runningPackages.set(id, { ...owner, settled });
    }
+}
+
+/**
+ * How a run that threw ended. Ended by its deadline
+ * (`materialization.runTimeoutSeconds`), or aborted by the shutdown, it
+ * FAILED, since no one asked for it to stop; aborted otherwise, it was
+ * stopped (CANCELLED).
+ */
+function endingOf(
+   signal: AbortSignal,
+   deadlineFired: boolean,
+): {
+   aborted: boolean;
+   timedOut: boolean;
+   interrupted: boolean;
+   cancelled: boolean;
+} {
+   const aborted = signal.aborted;
+   const timedOut = deadlineFired;
+   const interrupted = !timedOut && interruptedByShutdown(signal);
+   return {
+      aborted,
+      timedOut,
+      interrupted,
+      cancelled: aborted && !interrupted && !timedOut,
+   };
+}
+
+/**
+ * Whether retrying the run could help, for a consumer that decides on
+ * retries. A run that built nothing also records each source's own answer,
+ * in its manifest's `failures`; any other failed run commits no manifest.
+ * Omitted when unclassified, and for a cancel, which was asked for. An
+ * interrupted run's is `true`, with its code (INTERRUPTED_RUN_METADATA); a
+ * timed-out run's `false`: it would likely run as long again.
+ */
+function retryableOf(
+   err: unknown,
+   aborted: boolean,
+   timedOut: boolean,
+): boolean | undefined {
+   if (timedOut) return false;
+   return aborted ? undefined : classifyRunFailure(err);
 }
 
 /** The statuses `VALID_TRANSITIONS` admits a move to `next` from. */

@@ -23,6 +23,8 @@ import {
 import {
    lazyCounter,
    lazyHistogram,
+   lazyInstrument,
+   publisherMeter,
    resetInstrumentsForTesting,
 } from "./telemetry";
 import type { components } from "./api";
@@ -243,12 +245,21 @@ export const INCREMENTAL_STEP_REASONS = [
    "forced",
    "no_boundary",
    "lineage_changed",
+   // A boundary recorded under a stored address from before the text
+   // address (publisher-stored/1): every incremental reseeds once at
+   // 0.28.0. The same values as before, by R4: a host must not read it as a
+   // change of data (re-embedding an index over it, say).
+   "address_scheme_changed",
    "table_renamed",
    "merge_unsupported",
    "table_unreadable",
    "table_emptied",
    "shape_mismatch",
    "ledger_entry_malformed",
+   // The table's build stamp names a newer build than the one its recorded
+   // boundary describes: a reseed or a delta landed whose manifest the
+   // ledger never received.
+   "table_rebuilt_since_ledger",
    // Retired in 0.27.0 with the per-process ledger (a boundary is read off a
    // committed manifest): never counted, kept for one release so a query on
    // them reads zero rather than an unknown value.
@@ -567,13 +578,21 @@ const dropTablesCounter = lazyCounter(
 const scheduledFireCounter = lazyCounter(
    "publisher_materialization_scheduled_fires_total",
    "Standalone-scheduler attempts to fire a package's materialization.schedule. " +
-      "Label: outcome ('fired'|'conflict'|'error').",
+      "Label: outcome ('fired': a run started; 'retried': a run started " +
+      "that retries the occurrence's failed run; 'held': the occurrence " +
+      "waits, once per hold, for the run in its slot or for the scheduler's " +
+      "runs in flight to drop under materialization.schedulerMaxRuns; " +
+      "'conflict': refused because a host owns the package, or a table " +
+      "another run writes; 'error': the create failed).",
 );
 const schedulerFireSkippedCounter = lazyCounter(
    "publisher_materialization_scheduler_fires_skipped_total",
-   "Standalone-scheduler fires skipped because the schedule's previous fire " +
-      "was still running when it came due again. A run of skips for one " +
-      "schedule means its fire is stuck; other schedules are not affected.",
+   "Standalone-scheduler fires skipped because the schedule came due again " +
+      "while its previous fire's create was still running (a version " +
+      "compiles first), not its run: a run that holds the slot is counted " +
+      "'held' on publisher_materialization_scheduled_fires_total. A run of " +
+      "skips for one schedule means its fire is stuck; other schedules are " +
+      "not affected.",
 );
 const queryRouteCounter = lazyCounter(
    "publisher_query_route_total",
@@ -682,12 +701,15 @@ const uncheckedUpstreamReadCounter = lazyCounter(
 );
 
 /**
- * Record a standalone-scheduler fire attempt. `fired` = a SCHEDULER run started;
- * `conflict` = a materialization was already active (this occurrence coalesces
- * into it); `error` = the fire failed unexpectedly.
+ * Record a standalone-scheduler fire attempt. `fired` = a SCHEDULER run
+ * started; `retried` = one started that retries the occurrence's failed run;
+ * `held` = the occurrence waits behind a run in its slot, or the cap on runs
+ * in flight (once per hold); `conflict` = refused by a conflict that names
+ * no run (a host owns it, a table another run writes); `error` = the create
+ * failed.
  */
 export function recordScheduledFire(
-   outcome: "fired" | "conflict" | "error",
+   outcome: "fired" | "retried" | "held" | "conflict" | "error",
 ): void {
    scheduledFireCounter().add(1, { outcome });
 }
@@ -726,6 +748,59 @@ export function recordExtractRefusal(reason: ExtractRefusalReason): void {
 /** Record a due standalone-scheduler fire skipped while its previous fire ran. */
 export function recordSchedulerFireSkipped(): void {
    schedulerFireSkippedCounter().add(1);
+}
+
+/**
+ * The states `publisher_materialization_schedules` counts schedules in, as
+ * a package's `materializationSchedule.state` reports each: `armed`, `due`,
+ * `held` (behind a run in its slot, or the cap on runs in flight), `stuck`
+ * (held through two of its cron's instants by one run that has not
+ * settled), `disarmed` (declared, and not fired by this server); and
+ * `failing`, beside them, its last three fires or more failed in a row.
+ * Fixed, so the gauge's cardinality is bounded.
+ */
+export const SCHEDULE_STATES = [
+   "armed",
+   "due",
+   "held",
+   "stuck",
+   "disarmed",
+   "failing",
+] as const;
+export type ScheduleStateLabel = (typeof SCHEDULE_STATES)[number];
+
+let observedSchedules: (() => Record<ScheduleStateLabel, number>) | null = null;
+
+const schedulesGauge = lazyInstrument(() => {
+   const gauge = publisherMeter().createObservableGauge(
+      "publisher_materialization_schedules",
+      {
+         description:
+            "Standalone-scheduler schedules in each state, every state reported, 0 when none is in it; the states a package's materializationSchedule.state reports, and failing beside them. Label: state ('armed'; 'due'; 'held': waiting for the run in its slot, or for the cap on runs in flight; 'stuck': held through two of its cron's instants by one run that has not settled; the run is not stopped; 'disarmed': declared and not fired by this server; 'failing': its last 3 fires or more failed in a row; it keeps firing on its cron).",
+      },
+   );
+   gauge.addCallback((result) => {
+      if (!observedSchedules) return;
+      let counts: Record<ScheduleStateLabel, number>;
+      try {
+         counts = observedSchedules();
+      } catch {
+         // A scrape must not fail on this gauge; it reports nothing this time.
+         return;
+      }
+      for (const state of SCHEDULE_STATES) {
+         result.observe(counts[state] ?? 0, { state });
+      }
+   });
+   return gauge;
+});
+
+/** `publisher_materialization_schedules`, read from `count` at each scrape. */
+export function observeSchedules(
+   count: () => Record<ScheduleStateLabel, number>,
+): void {
+   observedSchedules = count;
+   schedulesGauge();
 }
 
 /** Record the outcome and duration of a materialization build. */

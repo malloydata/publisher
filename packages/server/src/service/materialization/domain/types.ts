@@ -73,7 +73,7 @@ export interface MalformedLedgerEntry {
    connectionName?: string;
    defect: string;
    /** Set for a stale entry; a malformed one seeds under `ledger_entry_malformed`. */
-   reasonCode?: "lineage_changed" | "table_renamed";
+   reasonCode?: "lineage_changed" | "address_scheme_changed" | "table_renamed";
 }
 
 /** How a delta advances the serving table. */
@@ -105,6 +105,7 @@ export const SOURCE_FAILURE_CODES = [
    "table_owned_elsewhere",
    "table_ownership_unverified",
    "incremental_merge_key_null",
+   "cut_swap_unsettled",
    "extract_finding",
 ] as const;
 
@@ -120,6 +121,16 @@ export type RefusedSource = components["schemas"]["RefusedSource"];
 
 /** Why a valid declaration is not built (`RefusedSource.reason`). */
 export type RefusedReason = RefusedSource["reason"];
+
+/**
+ * Which build an entry is, as an incremental run reads it off a bound
+ * entry: when it finished, its ledger, its generation and the address it
+ * was built at.
+ */
+export type BoundBuild = Pick<
+   ManifestEntry,
+   "builtAt" | "ledger" | "generation" | "builtAddress"
+>;
 
 /** Whether `entry` was built before the run started, so the run only carried it forward. */
 export function builtBefore(
@@ -253,8 +264,14 @@ export interface FreshnessAwareManifestEntry {
     * `parseContract`): a table with none is never served from.
     */
    contract?: unknown;
-   /** The wire entry's `builtAt`: which build of the table a verdict judged. */
+   /** The wire entry's `builtAt`: when the build that wrote the table finished. */
    builtAt?: string;
+   /**
+    * The wire entry's `generation`: the build that last wrote the table,
+    * counted at its `builtAddress`. Absent on an entry written before
+    * stored generations.
+    */
+   generation?: number;
    /**
     * The wire entry's `builtAddress`: the content address its table was
     * built at. A bind declines an entry whose `builtAddress` is not its key

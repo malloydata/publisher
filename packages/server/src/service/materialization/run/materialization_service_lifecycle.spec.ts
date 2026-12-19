@@ -655,6 +655,7 @@ describe("MaterializationService", () => {
             watermark: "order_date",
             strategy: "range_replace",
             sourceEntityId: "build-orders",
+            addressScheme: "publisher-stored/1",
             ...overrides,
          });
 
@@ -1722,11 +1723,17 @@ describe("runBuild (branch behavior)", () => {
       // field and any mid-upgrade fleet — which is what makes it additive.
       expect((await contextArgsFor({})).ledger).toBeUndefined();
       expect(
-         (await contextArgsFor({ buildInstructions: [{}] })).ledger,
+         (await contextArgsFor({ buildInstructions: [{ generation: 1 }] }))
+            .ledger,
       ).toBeUndefined();
       // Present — even empty — means the caller owns it for this run.
       expect(
-         (await contextArgsFor({ buildInstructions: [{}], ledger: [] })).ledger,
+         (
+            await contextArgsFor({
+               buildInstructions: [{ generation: 1 }],
+               ledger: [],
+            })
+         ).ledger,
       ).toEqual([]);
    });
 
@@ -1743,7 +1750,7 @@ describe("runBuild (branch behavior)", () => {
       expect(
          await contextArgsFor({
             forceRefresh: true,
-            buildInstructions: [{}],
+            buildInstructions: [{ generation: 1 }],
          }),
       ).toMatchObject({ reseed: false });
    });

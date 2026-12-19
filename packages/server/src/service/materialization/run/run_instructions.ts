@@ -12,9 +12,11 @@
  * refuses. A source the eligibility gate refuses is returned as refused and serves live.
  */
 
+import { STORED_ADDRESS_SCHEME } from "../../address/stored_address";
+import { generationMinter } from "../domain/generation";
 import { parseSourceID } from "../../source_identity";
+import { contractDigest } from "../../address/contract_digest";
 import {
-   contractDigest,
    parseContract,
    contractKeyName,
    servableContract,
@@ -37,7 +39,9 @@ import {
    readableTableName,
    readableVersion,
    sourceLabel,
+   fileSegment,
    hasReservedTableSuffix,
+   readableSegment,
    tableNameParts,
 } from "../domain/table_name";
 import {
@@ -620,6 +624,81 @@ function tableNameDecision(
 }
 
 /**
+ * A derived name this run already gives another table: the source's
+ * `table_name_collision` refusal ({@link tableNameCollision}), else
+ * undefined, the name claimed for it ({@link claimDerivedName}).
+ */
+function derivedNameCollision(
+   derived: Parameters<typeof claimDerivedName>[0],
+   compiled: RunPlan,
+   persistSource: PersistSource,
+   sourceEntityId: string,
+   tableName: string,
+): ReturnType<typeof tableNameCollision> | undefined {
+   return claimDerivedName(derived, sourceEntityId, {
+      connectionName: persistSource.connectionName,
+      physicalTableName: tableName,
+   })
+      ? undefined
+      : tableNameCollision(compiled, persistSource, tableName);
+}
+
+/**
+ * The prior entry this source's table was recorded under before the address
+ * flip, found by its identity rather than its address, for the rename
+ * record only (docs/addressing-design.md §4.1): a stored table's entry (never
+ * an extract's) from before the text address (no `addressScheme`) on the
+ * source's connection, named for this source (`sourceName`), at a name
+ * Publisher chose (a readable name, never an author's). An entry records no
+ * model, so where another planned source of another model has the same
+ * name, the readable name's own package and file segments
+ * (`<pkg>__<file>__…`) must be this source's; when the other model's file
+ * reads the same (one basename in two directories), nothing is claimed.
+ * A table kept under a sticky name (a moved file, a renamed source) has no
+ * entry at its new address, so without this the old table would linger
+ * until the runs naming it are deleted. Undefined unless exactly one entry
+ * matches.
+ */
+function priorByIdentity(
+   priorEntries: Record<string, ManifestEntry>,
+   compiled: RunPlan,
+   packageName: string | undefined,
+   persistSource: PersistSource,
+): ManifestEntry | undefined {
+   const namesakes = Object.values(compiled.tables).filter(
+      (t) =>
+         t.source.name === persistSource.name &&
+         t.source.connectionName === persistSource.connectionName,
+   );
+   const file = fileSegment(compiled.tables[persistSource.sourceID]?.modelPath);
+   const sameFile = namesakes.filter(
+      (t) => fileSegment(t.modelPath) === file,
+   ).length;
+   const inModel = (table: string) => {
+      if (namesakes.length <= 1) return true;
+      const [pkg, fileOf] = tableNameParts(table).leaf.split("__");
+      return (
+         sameFile === 1 &&
+         packageName !== undefined &&
+         pkg === readableSegment(packageName) &&
+         fileOf === file
+      );
+   };
+   const matches = Object.values(priorEntries).filter(
+      (e) =>
+         e.addressScheme !== STORED_ADDRESS_SCHEME &&
+         e.extract === undefined &&
+         e.sourceName === persistSource.name &&
+         e.connectionName === persistSource.connectionName &&
+         typeof e.physicalTableName === "string" &&
+         !entryDestination(e) &&
+         hasReservedTableSuffix(e.physicalTableName) &&
+         inModel(e.physicalTableName),
+   );
+   return matches.length === 1 ? matches[0] : undefined;
+}
+
+/**
  * The table an earlier run built for this source that the table this run
  * builds (`built`) replaces, as a {@link RenamedTable}, or
  * undefined when there is none or it may be the same table. The earlier
@@ -627,11 +706,32 @@ function tableNameDecision(
  * content address, and out of scope.
  */
 function supersededTable(
-   prior: ManifestEntry | undefined,
+   /**
+    * The prior entry at the source's address, or, with none, every prior
+    * entry and the plan, among which the one its table was recorded under
+    * before the address flip is found by its identity
+    * ({@link priorByIdentity}).
+    */
+   priorOrEntries:
+      | ManifestEntry
+      | {
+           entries: Record<string, ManifestEntry>;
+           compiled: RunPlan;
+           naming?: SelfTableNaming;
+        },
    persistSource: PersistSource,
    sourceEntityId: string,
    built: string,
 ): RenamedTable | undefined {
+   const prior =
+      "entries" in priorOrEntries && "compiled" in priorOrEntries
+         ? priorByIdentity(
+              priorOrEntries.entries,
+              priorOrEntries.compiled,
+              priorOrEntries.naming?.packageName,
+              persistSource,
+           )
+         : (priorOrEntries as ManifestEntry);
    if (!prior?.physicalTableName) return undefined;
    if (prior.connectionName !== persistSource.connectionName) return undefined;
    // The bare name a run built before package-owned names (the source's
@@ -936,17 +1036,37 @@ function deltaPathTakes(
    return sourceIncrementalRefresh(...args) !== undefined;
 }
 
-/** The instruction that builds one source's table in an auto-run. */
+/**
+ * A standalone run mints each address's generation: one past every
+ * generation its run store knows there, in its newest entries and its
+ * incremental sources' newest.
+ */
+function runStoreMinter(
+   priorEntries: Record<string, ManifestEntry>,
+   options: SelfInstructionOptions,
+): (address: string) => number {
+   return generationMinter([
+      ...Object.values(priorEntries),
+      ...Object.values(options.incrementalPriors ?? {}),
+   ]);
+}
+
+/**
+ * The instruction that builds one source's table in an auto-run, at the
+ * generation the run mints for its address.
+ */
 function selfInstruction(
    sourceEntityId: string,
    physicalTableName: string,
    reseed: boolean,
+   generation: number,
 ): BuildInstruction {
    return {
       sourceEntityId,
       materializedTableId: `local-${sourceEntityId.substring(0, STAGING_ID_LEN)}`,
       physicalTableName,
       realization: "COPY",
+      generation,
       ...(reseed ? { reseed: true } : {}),
    };
 }
@@ -1017,6 +1137,7 @@ export function deriveSelfInstructions(
       sources.map((s) => [s.persistSource.sourceID, s.sourceEntityId]),
    );
    const edges = edgesBySourceID(compiled.builds);
+   const mint = runStoreMinter(priorEntries, options);
 
    for (const { persistSource, sourceEntityId } of sources) {
       if (seen.has(sourceEntityId)) continue;
@@ -1031,21 +1152,19 @@ export function deriveSelfInstructions(
          takenByAnother,
          naming,
       );
-      if (
-         naming &&
-         !named &&
-         !claimDerivedName(derived, sourceEntityId, {
-            connectionName: persistSource.connectionName,
-            physicalTableName: tableName,
-         })
-      ) {
-         refused[persistSource.sourceID] = tableNameCollision(
+      if (naming && !named) {
+         const collision = derivedNameCollision(
+            derived,
             compiled,
             persistSource,
+            sourceEntityId,
             tableName,
          );
-         cleared.delete(persistSource.sourceID);
-         continue;
+         if (collision) {
+            refused[persistSource.sourceID] = collision;
+            cleared.delete(persistSource.sourceID);
+            continue;
+         }
       }
 
       const deltaEligible = deltaPathTakes(incremental, persistSource, {
@@ -1053,8 +1172,7 @@ export function deriveSelfInstructions(
          sourceEntityId,
       });
 
-      // The table a delta advances, held like any prior wherever its entry
-      // was recorded.
+      // The table a delta advances, held like any prior wherever recorded.
       const inPlace = advancedTableEntry(deltaEligible, prior, {
          sourceEntityId,
          logicalName: tableName,
@@ -1077,6 +1195,7 @@ export function deriveSelfInstructions(
          sourceEntityId,
          tableName,
          mustRebuild && deltaEligible,
+         mint(sourceEntityId),
       );
       // A source whose name or place changed is rebuilt, the old table
       // reclaimed once the run commits (supersededTable).
@@ -1114,11 +1233,11 @@ export function deriveSelfInstructions(
          continue;
       }
 
-      // The table this one replaces, decided once the run commits
-      // (Reclaimer.reclaimRenamedTables).
+      // The table this one replaces (Reclaimer.reclaimRenamedTables).
+      const replaced = prior ?? { entries: priorEntries, compiled, naming };
       const superseded =
          naming &&
-         supersededTable(prior, persistSource, sourceEntityId, tableName);
+         supersededTable(replaced, persistSource, sourceEntityId, tableName);
       if (superseded) renamed.push(superseded);
       // A delta appends to the table it holds, so the run keeps its rows.
       // A forced run too: only `reseed` rebuilds an incremental source.
@@ -1572,7 +1691,12 @@ export function validateInstructions(
             reseeds: {
                physicalTableName: target.physicalTableName,
                connectionName: target.connectionName,
-               reasonCode: "lineage_changed",
+               // One recorded before the text address reseeds once, at
+               // the flip.
+               reasonCode:
+                  entry.addressScheme === STORED_ADDRESS_SCHEME
+                     ? "lineage_changed"
+                     : "address_scheme_changed",
             },
          });
          continue;
@@ -1595,7 +1719,10 @@ export interface StaleLedgerEntry {
    reseeds?: {
       physicalTableName: string;
       connectionName: string;
-      reasonCode: "lineage_changed" | "table_renamed";
+      reasonCode:
+         | "lineage_changed"
+         | "address_scheme_changed"
+         | "table_renamed";
    };
 }
 
@@ -1638,24 +1765,39 @@ export function writeTargetsFor(
    plan: BuildPlan | null,
    instructions: BuildInstruction[],
 ): WriteTarget[] {
+   return placedInstructions(plan, instructions).map(
+      ({ instruction, connectionName }) => ({
+         sourceEntityId: instruction.sourceEntityId,
+         physicalTableName: instruction.physicalTableName,
+         connectionName,
+      }),
+   );
+}
+
+/**
+ * Each instruction the plan places on a connection, with that connection,
+ * in instruction order: matched as {@link writeTargetsFor} matches them. An
+ * instruction the plan does not know is left out.
+ */
+export function placedInstructions(
+   plan: BuildPlan | null,
+   instructions: BuildInstruction[],
+): { instruction: BuildInstruction; connectionName: string }[] {
    if (!plan) return [];
    const byAddress = new Map(
       Object.values(plan.sources).map((s) => [s.sourceEntityId, s]),
    );
-   const targets: WriteTarget[] = [];
+   const placed: { instruction: BuildInstruction; connectionName: string }[] =
+      [];
    for (const instruction of instructions) {
       const source =
          (instruction.sourceID
             ? plan.sources[instruction.sourceID]
             : undefined) ?? byAddress.get(instruction.sourceEntityId);
       if (!source?.connectionName) continue;
-      targets.push({
-         sourceEntityId: instruction.sourceEntityId,
-         physicalTableName: instruction.physicalTableName,
-         connectionName: source.connectionName,
-      });
+      placed.push({ instruction, connectionName: source.connectionName });
    }
-   return targets;
+   return placed;
 }
 
 /**

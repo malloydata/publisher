@@ -104,6 +104,7 @@
     "refusedSources": {},
     "sources": {
       "daily@<hammer>/nop/nop.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {
           "name": "nop_daily"
         },
@@ -132,7 +133,7 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "702384af7c548f120a4fa7c280e7c82cd05b7ac2d1cf70e98a44b9dc0904452c",
+        "sourceEntityId": "8979995972d6515f52bc84092e86b1bd176cfffe9d8e2d06502450351e18b8c8",
         "sourceID": "daily@<hammer>/nop/nop.malloy",
         "sql": "sha256:2d366460e3811d49"
       }

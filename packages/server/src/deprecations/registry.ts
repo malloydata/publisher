@@ -348,6 +348,36 @@ export const DEPRECATIONS = [
       docs: "docs/database-sessions.md",
    },
 
+   // ── Removed in 0.29.0, with the stale-generation fence ─────────────────────
+   {
+      id: "stored-entry-without-generation",
+      kind: "deprecation",
+      surface: "api-field",
+      oldForm:
+         "a stored table's manifest entry with no top-level `generation` (written before 0.28.0)",
+      replacement:
+         "the entry's `generation`, the build that last wrote its table, as its build wrote it",
+      stage: "accepted",
+      deprecatedIn: "0.28.0",
+      removeIn: "0.29.0",
+      waitsOn: {
+         party: SERVICE,
+         note: "the host binds only entries a 0.28.0 build wrote, each with its generation, and echoes `generation` on every stored entry it stores and sends",
+      },
+      uses: [
+         {
+            feature: "stored_entry_without_generation",
+            countedAt:
+               "each bound stored entry a build wrote (it names `builtAt` or `builtAddress`) that names no generation, per bind, a host's manifest bind and a rebind included (service/materialization/binding_lifecycle.ts)",
+            warning: {
+               code: "deprecated-stored-entry-without-generation",
+               text: "A bound stored table's manifest entry names no generation. Accepted through 0.28.x, refusal planned for 0.29.0: bind the entry a 0.28.0 build wrote, which carries its generation",
+            },
+         },
+      ],
+      docs: "docs/materialization.md",
+   },
+
    // ── Gated, kept until 1.0.0 unless pulled forward ─────────────────────────
    {
       id: "projects-routes",
@@ -697,21 +727,6 @@ export const DEPRECATIONS = [
       docs: "docs/configuration.md",
    },
    {
-      id: "freshness-check-warnings",
-      kind: "deprecation",
-      surface: "log-code",
-      oldForm:
-         "the freshness checks that warn for one release (`freshness-max-below-window` and the other `freshness-*` checks of plan/freshness_checks.ts and package_manifest.ts)",
-      replacement: "a load failure, from 0.28.0, when freshness is enforced",
-      stage: "warns",
-      deprecatedIn: "0.26.0",
-      removeIn: "0.28.0",
-      uses: [],
-      uncountedBecause:
-         "each is a coded package warning, which names its source on the package's `warnings`",
-      docs: "docs/freshness.md",
-   },
-   {
       id: "content-manifest-location",
       kind: "deprecation",
       surface: "manifest",
@@ -726,6 +741,24 @@ export const DEPRECATIONS = [
       uncountedBecause:
          "read as a stored value (a PATCH writes it there too), so a load cannot tell content from a request",
       docs: "docs/security-posture.md",
+   },
+
+   // ── Time-boxed: transitional at the address flip, removed in 0.29.0 ───────
+   {
+      id: "address-leftover-sweep",
+      kind: "deprecation",
+      surface: "manifest",
+      oldForm:
+         "a staging or backup copy a 0.27 build left under a stored table's old address, which the 0.28 leftover sweep drops",
+      replacement:
+         "none: every stored table has its text address from 0.28.0, and a build drops its own copies",
+      stage: "accepted",
+      deprecatedIn: "0.28.0",
+      removeIn: "0.29.0",
+      uses: [],
+      uncountedBecause:
+         "nothing sends it: a crashed 0.27 build left it, and each drop is counted as a reclaim",
+      docs: "docs/upgrading-to-0.28.md",
    },
 ] as const satisfies readonly Deprecation[];
 

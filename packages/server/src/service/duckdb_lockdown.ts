@@ -53,7 +53,7 @@
 import { DuckDBConnection as DuckDBConnectionClass } from "@malloydata/db-duckdb";
 import type { DuckDBConnection } from "@malloydata/db-duckdb";
 import { AsyncLocalStorage } from "async_hooks";
-import { createHash, randomBytes } from "crypto";
+import { randomBytes } from "crypto";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
@@ -94,6 +94,7 @@ import {
    serializeSQL,
 } from "./single_select";
 import { sqlString } from "./quoting";
+import { canonicalJson, sha256Stream, short } from "./address/digest";
 
 /**
  * DuckDB options every Publisher instance opens with (applied in
@@ -321,13 +322,14 @@ export function lockdownTempRoot(): string {
    );
 }
 
+/** Its own NUL framing, kept: it names directories on disk. */
 function digest(...parts: string[]): string {
-   const hash = createHash("sha256");
+   const hash = sha256Stream();
    for (const part of parts) {
       hash.update(part);
       hash.update("\0");
    }
-   return hash.digest("hex").slice(0, 24);
+   return short(hash.hex(), 24);
 }
 
 /**
@@ -1120,15 +1122,7 @@ export function azureAllowPrefix(url: string | undefined): string | undefined {
 
 /** A stable identity string for a setup description (sorted keys). */
 export function setupIdentity(value: unknown): string {
-   return JSON.stringify(value, (_key, inner) =>
-      inner && typeof inner === "object" && !Array.isArray(inner)
-         ? Object.fromEntries(
-              Object.entries(inner as Record<string, unknown>).sort(
-                 ([a], [b]) => (a < b ? -1 : a > b ? 1 : 0),
-              ),
-           )
-         : inner,
-   );
+   return canonicalJson(value);
 }
 
 // --- The statement gate on a locked instance ---------------------------------

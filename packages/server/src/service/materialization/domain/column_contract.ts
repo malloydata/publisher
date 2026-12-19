@@ -26,7 +26,6 @@
  * Pure.
  */
 
-import { createHash } from "crypto";
 import {
    BINARY_COLLATION,
    canonicalCollation,
@@ -424,24 +423,6 @@ export function spelledType(
    dialect: string | undefined,
 ): string {
    return spelledNative(committedNativeType(nativeType, dialect));
-}
-
-/**
- * A digest of what a reader of the table depends on: each column's name,
- * native type (spelled) and collation, in table order. Two contracts with
- * the same columns digest alike whatever else they carry, so a downstream's
- * `builtFrom[].contractDigest` moves only when its upstream's table did.
- */
-export function contractDigest(contract: ColumnContract): string {
-   const canonical = contract.columns.map((c) => [
-      c.name,
-      spelledType(c.nativeType, contract.dialect),
-      c.collation,
-   ]);
-   return createHash("sha256")
-      .update(JSON.stringify(canonical))
-      .digest("hex")
-      .slice(0, 32);
 }
 
 /** Whether the key check named `key` ({@link contractKeyName}) is recorded as passed. */

@@ -28,4 +28,5 @@ export const CONNECTION_DEFAULTS: Readonly<Record<string, unknown>> =
       "duckdbConnection.attachedDatabases[].postgresConnection.port":
          POSTGRES_PORT,
       "ducklakeConnection.catalog.postgresConnection.port": POSTGRES_PORT,
+      managed: false,
    });

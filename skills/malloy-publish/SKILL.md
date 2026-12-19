@@ -29,7 +29,7 @@ A package backed by data files (CSV/Parquet/XLSX/JSON) needs **no `connections` 
 Two more facts about how a Publisher server sees the package, both easy to get wrong:
 
 - **A package `location` is treated as local only when it starts with `./`, `../`, `~/`, or `/`.** A bare name like `"spotify"` is silently not local; write `"./spotify"`.
-- **Local authoring means `--watch-env`.** Without `--watch-env <env>`, Publisher **publishes** each local package at boot as the immutable version its `publisher.json` declares and serves that; edits to your source directory are never read, however many times you save or reload. Start the server with `--watch-env <env>` (mounts the package in place and live-reloads), the same command `skill:malloy-html-data-apps` uses:
+- **Local authoring means `--watch-env`.** Without `--watch-env <env>`, Publisher **publishes** each local package at boot as the immutable version its `publisher.json` declares and serves that; edits to your source directory are never read, however many times you save or reload. Start the server with `--watch-env <env>` (serves the package from its source directory and live-reloads), the same command `skill:malloy-html-data-apps` uses:
 
   ```sh
   npx @malloy-publisher/server --root . --port 4000 --watch-env <env>

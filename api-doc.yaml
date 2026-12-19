@@ -2137,8 +2137,10 @@ paths:
             and is not a setting, and answers with no `reason`: an `https://`
             `.zip` download passed 2 GiB, or any archive (an `https://`,
             `gs://`, `s3://` or local `.zip`) would expand past 8 GiB or hold
-            more than 100,000 entries. The download or extract stops and
-            nothing is installed.
+            more than 100,000 entries, or a version's links (each copied as
+            its target when the version is made plain) would copy past the
+            same limits. The download, extract or copy stops and nothing is
+            installed.
           content:
             application/json:
               schema:
@@ -5587,6 +5589,9 @@ components:
             also another registered environment's (names that differ only in
             case, on a case-insensitive file system), or holds it, or lies
             inside it. Nothing was removed.
+          * PACKAGE_TREE_CHANGED: the package's files changed while the version
+            was being published (a file swapped for a link or for another file).
+            Nothing was placed; publish again.
           * PACKAGE_NOT_VERSIONED: a package update named a new `location` for a
             package with no versions, which is not installed in place. Publish the
             location as a version instead.
@@ -6638,6 +6643,14 @@ components:
                 type: string
               sessions:
                 $ref: "#/components/schemas/ConnectionSessions"
+        materializationScheduler:
+          x-audience: [host, public]
+          readOnly: true
+          $ref: "#/components/schemas/MaterializationSchedulerStatus"
+          description: >-
+            The standalone materialization scheduler: whether it runs, its
+            bounds, and how many schedules are in each state. Counts only;
+            each package's own schedule is its `materializationSchedule`.
         unrecoverable:
           type: array
           readOnly: true
@@ -8049,11 +8062,19 @@ components:
           description: >-
             With `contract_missing` or `incompatible` (or, from an older
             server, `upstream_unread`): the
-            table generation the verdict judged, its `physicalTableName` and the `builtAt` its
-            entry carried (absent when the entry carried none).
+            table generation the verdict judged, its `physicalTableName`, and
+            the `generation` (from 0.28.0) and `builtAt` its entry carried
+            (each absent when the entry carried none).
           properties:
             physicalTableName:
               type: string
+            generation:
+              type: integer
+              format: int64
+              minimum: 1
+              description: >-
+                From 0.28.0: the judged entry's `generation`, the build the
+                verdict is about, counted at the table's address.
             builtAt:
               type: string
               format: date-time
@@ -8770,6 +8791,15 @@ components:
             queries are answered from it, and why not. A dry run builds and
             binds nothing, so none of its items is `bound` or `serves`.
             Ignored on create and update requests.
+        materializationSchedule:
+          x-audience: [host, public]
+          readOnly: true
+          $ref: "#/components/schemas/PackageMaterializationSchedule"
+          description: >-
+            On a single-package read (a published version's included): where
+            this server's standalone scheduler holds the package's
+            `materialization.schedule`. Absent when the package declares no
+            schedule. Ignored on create and update requests.
         warnings:
           type: array
           readOnly: true
@@ -8875,6 +8905,10 @@ components:
             (`package-agents-not-read`), and a root `skills/` directory that no
             declared skill set reads, which is no longer read
             (`package-skills-dir-not-read`).
+            A published version's link findings, all `warn`: each path its
+            publish removed from the version, a link out of the package, a
+            dangling or looping link, or a special file
+            (`package-link-dropped`; `subject` is the path).
             Deprecated-format findings, all `warn`: each `.malloynb` notebook
             (`model` is its path), and each source a file declares deprecated
             `#(filter)` annotations on (`model` is that file, `subject` the
@@ -10314,6 +10348,165 @@ components:
           description: >-
             Most recent write to this package's vectors. Absent when nothing
             has been embedded yet.
+
+    MaterializationSchedulerStatus:
+      type: object
+      readOnly: true
+      description: >-
+        The standalone materialization scheduler, as `/status` reports it.
+        With `enabled` false no other field is set.
+      required:
+        - enabled
+      properties:
+        enabled:
+          type: boolean
+          description: >-
+            Whether this server runs the scheduler
+            (`materialization.schedulerEnabled`, and simulated
+            materialization off).
+        intervalMs:
+          type: integer
+          description: How often it sweeps the packages for due schedules, in ms.
+        maxRuns:
+          type: integer
+          minimum: 0
+          description: >-
+            `materialization.schedulerMaxRuns`: the most runs its fires hold
+            in flight at once; 0, no cap.
+        inFlight:
+          type: integer
+          minimum: 0
+          description: >-
+            The runs its fires started that it has not seen settle, with the
+            fires still creating theirs: what `maxRuns` counts.
+        schedules:
+          type: object
+          description: >-
+            How many schedules it sweeps are in each state, as each package's
+            `materializationSchedule.state` reports it. `failing` overlaps
+            the rest: the schedules whose last 3 fires or more failed in a
+            row. A package that is not loaded, and a version that is not
+            its package's `latest` under a package-scoped schedule, are not
+            counted as one, unless it is disarmed for a reason of its own:
+            its policy or its cron is invalid, its publisher.json cannot be
+            read, or, while it is in memory, a host owns it. Each of those
+            is counted `disarmed`, whichever version it is.
+          required: [armed, due, held, stuck, disarmed, failing]
+          properties:
+            armed:
+              type: integer
+              minimum: 0
+            due:
+              type: integer
+              minimum: 0
+            held:
+              type: integer
+              minimum: 0
+            stuck:
+              type: integer
+              minimum: 0
+            disarmed:
+              type: integer
+              minimum: 0
+            failing:
+              type: integer
+              minimum: 0
+
+    PackageMaterializationSchedule:
+      type: object
+      readOnly: true
+      description: >-
+        Where this server's standalone scheduler holds a package's
+        `materialization.schedule`, read from memory on each request. The
+        detail behind the counts `ServerStatus.materializationScheduler`
+        reports.
+      required:
+        - cron
+        - state
+        - failureStreak
+      properties:
+        cron:
+          type: string
+          description: The 5-field UTC cron the package declares.
+        state:
+          type: string
+          enum: [armed, due, held, stuck, disarmed]
+          description: >-
+            `armed`: it fires at `nextFireAt`, and is armed from the first
+            sweep after a load (`nextFireAt` absent until then). `due`: its
+            occurrence has come and fires on a coming sweep, waiting out a
+            backoff after a create that failed in a way that clears on its
+            own when `nextFireAt` is later than now. `held`: due, and waiting
+            for the run in its slot (`heldBy`) or for the scheduler's runs in
+            flight to drop under `materialization.schedulerMaxRuns`
+            (`reason` `at_capacity`); it fires once, however many of its
+            instants pass meanwhile. `stuck`: one run (`heldBy`) has held it
+            through two of its instants and has not settled; the run is not
+            stopped. `disarmed`: this server does not fire it, and `reason`
+            says why.
+        nextFireAt:
+          type: string
+          format: date-time
+          description: >-
+            When it next fires: its next instant, a retry brought forward, or
+            the end of a backoff. Absent when disarmed, and before the first
+            sweep arms it.
+        lastFireAt:
+          type: string
+          format: date-time
+          description: >-
+            When the scheduler last fired it: in this process, or after a
+            restart, its newest recorded scheduled run. Absent when none is
+            known.
+        lastRunId:
+          type: string
+          description: The run its last fire created, or the run that held it.
+        lastOutcome:
+          type: string
+          enum: [fired, committed, failed, cancelled, held, create_failed, host_owned]
+          description: >-
+            How its last fire in this process ended. `fired`: it created
+            `lastRunId`, which has not settled yet; `committed`, `failed` or
+            `cancelled` once it has. `held`: a run held its slot.
+            `create_failed`: the create was refused or failed. `host_owned`:
+            refused because a host owns the package or version. Absent when
+            it has not fired in this process.
+        failureStreak:
+          type: integer
+          minimum: 0
+          description: >-
+            Its fires that failed in a row (a run that ended FAILED, one a
+            shutdown or restart interrupted aside, or a create refused for a
+            reason that does not clear); a committed run resets it. From 3
+            the schedule is counted `failing`; it keeps firing on its cron.
+        heldBy:
+          type: string
+          description: The run that holds it, when `held` behind a run or `stuck`.
+        reason:
+          type: string
+          enum:
+            - invalid_policy
+            - invalid_cron
+            - publisher_json_unreadable
+            - host_owned
+            - scheduler_off
+            - not_latest
+            - at_capacity
+          description: >-
+            Why it is `disarmed`, or `at_capacity` when it is `held` by the
+            cap on runs in flight. `invalid_policy`: the persistence policy
+            is invalid (a schedule beside a freshness window; the package's
+            warnings say which). `invalid_cron`: the cron does not parse as
+            5-field UNIX cron. `publisher_json_unreadable`: a published
+            version's publisher.json could not be read from its tree, so its
+            schedule cannot be; a read of the version fetches the tree again.
+            `host_owned`: a host owns the package or version (a manifest
+            location, or a bind or build a host made), and fires it itself.
+            `scheduler_off`: this server runs no scheduler
+            (`materialization.schedulerEnabled` off, or simulated
+            materialization on). `not_latest`: a package-scoped schedule,
+            which fires only for the package's `latest`, read on another
+            version.
 
     PackageMaterializationConfig:
       type: object
@@ -12802,6 +12995,16 @@ components:
         does not have to resend a credential it could not read; a field left
         out keeps its stored value, a field sent replaces it, and a field sent
         empty clears it.
+
+        The principal a connection runs as (its user, role, impersonated
+        service account, service principal or access key, and the grants it
+        is given) is not part of a stored table's identity: one stored table
+        serves every principal on the connection, built with what its first
+        builder could see. The exception is a connection identified by its
+        driver's own digest (such as a Postgres one with no host or
+        database), whose user is still hashed. A connection whose principals
+        see different rows must not use stored tables, or must be split into
+        one connection per visibility class (docs/materialization.md).
       properties:
         resource:
           type: string
@@ -13159,7 +13362,8 @@ components:
           description: Name of the PostgreSQL database
         userName:
           type: string
-          description: PostgreSQL username for authentication
+          description: >-
+            PostgreSQL username for authentication. The principal the connection runs as. It is not part of a stored table's identity: one stored table serves every principal on the connection, so a connection whose principals see different rows must not use stored tables, or must be split (docs/materialization.md).
         password:
           x-audience: host
           type: string
@@ -13222,7 +13426,8 @@ components:
           description: Name of the MySQL database
         user:
           type: string
-          description: MySQL username for authentication
+          description: >-
+            MySQL username for authentication. The principal the connection runs as. It is not part of a stored table's identity: one stored table serves every principal on the connection, so a connection whose principals see different rows must not use stored tables, or must be split (docs/materialization.md).
         password:
           x-audience: host
           type: string
@@ -13250,7 +13455,8 @@ components:
           description: Name of the database to open
         user:
           type: string
-          description: SQL Server login name
+          description: >-
+            SQL Server login name. The principal the connection runs as. It is not part of a stored table's identity: one stored table serves every principal on the connection, so a connection whose principals see different rows must not use stored tables, or must be split (docs/materialization.md).
         password:
           x-audience: host
           type: string
@@ -13656,6 +13862,7 @@ components:
             through the impersonated credential. Not supported on DuckDB
             attachedDatabases entries or federated builds from a BigQuery
             source through DuckDB, which require a service account key.
+            The principal the connection runs as. It is not part of a stored table's identity: one stored table serves every principal on the connection, so a connection whose principals see different rows must not use stored tables, or must be split (docs/materialization.md).
         maximumBytesBilled:
           type: string
           description: Maximum bytes to bill for query execution (prevents runaway costs)
@@ -13678,7 +13885,8 @@ components:
           description: Snowflake account identifier
         username:
           type: string
-          description: Snowflake username for authentication
+          description: >-
+            Snowflake username for authentication. The principal the connection runs as. It is not part of a stored table's identity: one stored table serves every principal on the connection, so a connection whose principals see different rows must not use stored tables, or must be split (docs/materialization.md).
         password:
           x-audience: host
           type: ["string", "null"]
@@ -13708,7 +13916,8 @@ components:
             build runs as. It does not restrict which schemas are discoverable.
         role:
           type: ["string", "null"]
-          description: Snowflake role name
+          description: >-
+            Snowflake role name. The principal the connection runs as. It is not part of a stored table's identity: one stored table serves every principal on the connection, so a connection whose principals see different rows must not use stored tables, or must be split (docs/materialization.md).
         responseTimeoutMilliseconds:
           type: integer
           description: Query response timeout in milliseconds
@@ -13731,7 +13940,8 @@ components:
           description: Trino schema name
         user:
           type: string
-          description: Trino username for authentication
+          description: >-
+            Trino username for authentication. The principal the connection runs as. It is not part of a stored table's identity: one stored table serves every principal on the connection, so a connection whose principals see different rows must not use stored tables, or must be split (docs/materialization.md).
         password:
           x-audience: host
           type: string
@@ -13758,7 +13968,8 @@ components:
           description: Personal access token for authentication
         oauthClientId:
           type: string
-          description: OAuth M2M client ID (service principal)
+          description: >-
+            OAuth M2M client ID (service principal). The principal the connection runs as. It is not part of a stored table's identity: one stored table serves every principal on the connection, so a connection whose principals see different rows must not use stored tables, or must be split (docs/materialization.md).
         oauthClientSecret:
           x-audience: host
           type: string
@@ -14737,6 +14948,9 @@ components:
                 `prod` on a case-insensitive file system), or holds it, or
                 lies inside it; deleting it would
                 delete the other's files, so nothing was removed.
+              * PACKAGE_TREE_CHANGED (409): the package's files changed while
+                the version was being published (a file swapped for a link or
+                for another file); nothing was placed. Publish again.
               * DELETE_INCOMPLETE (503): a package or environment delete, or
                 the delete of a package's last version, could not reclaim what
                 it owns (a build still running, a table whose
@@ -14795,7 +15009,7 @@ components:
             PACKAGE_NOT_FOUND, PACKAGE_FETCH_FAILED, PACKAGE_ARCHIVE_INVALID,
             INVALID_REQUEST,
             VERSION_ARCHIVED, VERSION_REGISTRY_UNBOUND,
-            DELETE_INCOMPLETE, ENVIRONMENT_FOLDER_SHARED,
+            DELETE_INCOMPLETE, ENVIRONMENT_FOLDER_SHARED, PACKAGE_TREE_CHANGED,
             SKILL_SETS_UNAVAILABLE, WORKFLOW_NOT_SERVED, WORKFLOW_NOT_DECLARED,
             SKILL_SET_NOT_SERVED, SKILL_SET_NOT_DECLARED, SIMULATION_ACTIVE,
             ROLE_NOT_SERVING.
@@ -15434,6 +15648,9 @@ components:
             `errorAtCancel` (string) is set on a CANCELLED run whose last
             error was not the cancellation itself: the message of the failure
             the cancel raced, which `error` reports only as "Cancelled".
+            `timedOut` (boolean) and `errorCode` (`RUN_TIMED_OUT`) are set
+            on a FAILED run that `materialization.runTimeoutSeconds` ended,
+            with `errorRetryable: false`.
             `keptTables` (array) is set on an auto-run that lists the tables
             a rename or move left and Publisher keeps rather than drops (see
             the `table-kept` warning). `deprecations` (array) is set on a run
@@ -15446,6 +15663,13 @@ components:
             0.27.0.
           additionalProperties: true
           properties:
+            timedOut:
+              type: boolean
+              x-audience: [host, public]
+              description: >-
+                Set (`true`) on a FAILED run that
+                `materialization.runTimeoutSeconds` ended: it ran past the
+                whole-run deadline and was aborted. Absent otherwise.
             errorCode:
               x-audience: [host, public]
               type: string
@@ -15460,8 +15684,45 @@ components:
                 "Interrupted: the server shut down"), a later boot found it
                 unsettled ("Interrupted: the server restarted during this
                 run"), or its lease lapsed. A host retries it, or lets its
-                next scheduled run rebuild it. It is FAILED, never
-                CANCELLED, which says someone asked for the run to stop.
+                next scheduled run rebuild it. `RUN_TIMED_OUT`: the run passed
+                `materialization.runTimeoutSeconds` and was ended (`error`
+                "Timed out: the run passed materialization.runTimeoutSeconds",
+                `timedOut` `true`); building it again would likely run as
+                long, so `errorRetryable` is `false`, and a scheduled run's
+                retry is its schedule's next occurrence. Either is FAILED,
+                never CANCELLED, which says someone asked for the run to
+                stop. See the run codes in docs/api-overview.md.
+                From 0.28.0 a standalone run so interrupted is resumed once
+                when its package next loads (`resumedBy`).
+                `RUN_INTERRUPTED_REPEATEDLY` (from 0.28.0): a resume
+                (`resumeOf`) interrupted in turn; a run is resumed at most
+                once, so it is not resumed, and `errorRetryable` is `false`:
+                nothing retries it on its own. A build requested again by hand
+                can succeed.
+            resumeOf:
+              x-audience: [host, public]
+              type: string
+              description: >-
+                On a run that resumes a standalone run a crash or a shutdown
+                interrupted: that run's id. It keeps each table that run had
+                swapped into place (`reused: "resumed"` on its entry) and
+                builds the rest. From 0.28.0.
+            resumedBy:
+              x-audience: [host, public]
+              type: string
+              description: >-
+                On an interrupted standalone run: the id of the run that
+                resumed it. From 0.28.0.
+            resumeSkipped:
+              x-audience: [host, public]
+              type: string
+              description: >-
+                On an interrupted run: why it was not resumed. An open set:
+                `host_instructed` (its host re-sends it), `repeated` (it was
+                itself a resume), `superseded` (a later run of its package
+                and version was created), `nothing_recorded` (it recorded no
+                table it builds), `refused` (the resume could not be
+                created). From 0.28.0.
             keptTables:
               type: array
               description: >-
@@ -15506,6 +15767,102 @@ components:
         createdAt:
           type: string
           format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+        targets:
+          x-audience: host
+          type: array
+          description: >-
+            Each table the run builds, and how far its build got: on
+            `get-materialization` only, never on a listing; empty for a run
+            recorded before 0.28.0 and for one that built nothing. Each phase
+            is recorded before the warehouse step it guards, so after a crash
+            a target says which names and statements the run may have left
+            (see docs/local-state.md, "What a run records as it builds").
+            Ordered by `sourceEntityId`, then `physicalTableName`.
+          items:
+            $ref: "#/components/schemas/MaterializationTarget"
+
+    MaterializationTarget:
+      type: object
+      x-audience: host
+      description: >-
+        One table a run builds: a stored table (built under a staging name and
+        swapped onto its own) or an extract generation (its own table).
+      required:
+        [sourceEntityId, kind, address, physicalTableName, phase, updatedAt]
+      properties:
+        sourceEntityId:
+          type: string
+          description: The instruction's source entity, as the manifest keys its entry.
+        kind:
+          type: string
+          enum: [stored, extract]
+        address:
+          type: string
+          description: The address the table is built at, which its generation counts at.
+        generation:
+          type: integer
+          minimum: 1
+          description: >-
+            The build's generation, as its instruction named it (or a
+            standalone run minted it). Absent when none was named.
+        physicalTableName:
+          type: string
+          description: The table the build writes, as its instruction named it.
+        stagingTableName:
+          type: string
+          description: >-
+            The name a stored build writes before its swap. Absent on an
+            extract, on a delta, and on a target that has not begun.
+        phase:
+          type: string
+          enum: [planned, building, built, swapping, swapped, failed]
+          description: >-
+            `planned`: nothing written yet. `building`: a statement that
+            writes may be running (a staging CTAS, a delta, an extract
+            generation's write). `built`: the staging table is complete and
+            its contract read. `swapping`: the swap onto the served name may
+            be under way. `swapped`: the served name holds this build, and
+            `entry` says what it is. `failed`: the build stopped. A full
+            rebuild stops before its swap, leaving the served name holding
+            what it held before; a delta that committed before a later step
+            failed has changed the table. An open set: a client
+            treats a phase it does not know as `building`.
+        statementHandles:
+          type: object
+          additionalProperties: true
+          description: >-
+            Where the build's warehouse statements run, so a later boot can
+            cancel one a dead process left running: `connectionName`,
+            `publisherRun` (the run's tag, which every build statement
+            carries), for an extract its `storageDestinationName`, and on
+            Postgres `backend` (`pid`, `backendStart`, `applicationName`),
+            the backend a statement was sent to, recorded before it was sent.
+          properties:
+            connectionName:
+              type: string
+        entry:
+          $ref: "#/components/schemas/ManifestEntry"
+          description: The manifest entry, once `swapped`.
+        deltaRange:
+          type: object
+          description: >-
+            The range an incremental delta applies, recorded before its
+            statement runs: `start` and `end`, each a watermark as
+            `{malloyType, value}`.
+          additionalProperties: true
+        owes:
+          type: array
+          items:
+            type: string
+          description: >-
+            Tables this build left in the warehouse that a later repair or
+            re-send must settle, by name: a copy it parked and could not put
+            back, a staging table no stamp proves is its own, or the backup of
+            a swap another runner cut short that it could not settle. Absent
+            when it owes none.
         updatedAt:
           type: string
           format: date-time
@@ -15671,7 +16028,11 @@ components:
             any depth (declared ones included, used or not), query stages and
             `%{}` embeds (`#@ persist` and `#(materialize)`), plus every rollup over a source on that reach.
             Sorted. An over-approximation: an extra entry costs a needless
-            re-embed, never a stale index. `[]`: no run changes this index.
+            re-embed, never a stale index. Every entry moved once at 0.28.0,
+            when stored tables took their text addresses: a reseed counted as
+            `address_scheme_changed` rebuilds the same values, so it is no
+            reason to re-embed; re-embed only when `sqlHash` or
+            `requiredFilterDimensions` change. `[]`: no run changes this index.
             `null`: not known, so re-embed it after every run; today that is a
             `compose()` source on the reach, an upstream whose build is
             refused or reads a given, and anything the plan could not place.
@@ -15923,10 +16284,14 @@ components:
             the parameter it binds, `s(x is 50) extend { … }`, whose build
             cannot be keyed: write it as a query source over the invocation,
             `s(x is 50) -> { select: * } extend { … }`, which is stored);
-            `address_unresolved` (a run's own refusal of a source whose
-            build Malloy could not key, so its content address could not be
-            resolved, of any other shape: it alone is not built,
-            and the rest of the package is); a row-level gate the
+            `address_unresolved` (a source whose content address could not
+            be computed: a build Malloy could not key, a connection whose
+            identity did not resolve, a definition whose text was not read, a
+            `virtual()` read, a `.sql()` read whose output is not recorded,
+            or an input that is not among its ancestors; `message` names
+            which. It alone is not built, and the rest of the package is; it
+            is answered live, or refused with `load-table-unbuilt` when its
+            `freshness.fallback` is `refuse`); a row-level gate the
             table could not keep, named by the gate's kind, `access_filter`
             for a row filter (`#(access_filter)`, any of the gates that
             refused it) and `authorize` for a lock (`#(authorize)`);
@@ -16243,20 +16608,29 @@ components:
         sourceEntityId:
           type: string
           description: >-
-            Stable, content-addressed identity of this persisted source. A
-            deterministic UUID5 derived from the source's scope, its connection
-            `fingerprint`, and its canonical compiled SQL — deliberately
-            independent of package version, so it changes only when the source's
-            data identity changes. Consumers treat it as an opaque token and use
+            Stable, content-addressed identity of this persisted source: its
+            text address, under `addressScheme`. A digest of what its rows are
+            made of: its environment and package, its connection's identity,
+            the Malloy text that defines it and its ancestors, the upstream
+            columns it reads with their types, and the package files it reads.
+            Package-scoped and independent of the Malloy release and of the
+            SQL it compiles to, so it changes only when the source's data
+            identity changes. Consumers treat it as an opaque token and use
             the supplied value verbatim.
+        addressScheme:
+          type: string
+          description: >-
+            The scheme `sourceEntityId` is computed under: `publisher-stored/1`
+            from 0.28.0, when every stored table moved to it and rebuilt once.
+            An open set: a later release may name another scheme.
         sql:
           type: string
           description: >-
             The source's address SQL: what it computes, fully inlined, with no
             build manifest applied, so an upstream already built never changes
-            it. The table's address is derived from it. It is not the SQL a build
-            runs, which reads each dependency the build manifest holds from its
-            table.
+            it. The key the compiler files its table under is derived from it;
+            its address is not. It is not the SQL a build runs, which reads
+            each dependency the build manifest holds from its table.
         strippedTerms:
           type: array
           items:
@@ -16818,11 +17192,12 @@ components:
           minimum: 1
           description: >-
             The upstream entry's top-level `generation`, sent back as it
-            came. Accepted from 0.27.2 and carried onto the run's manifest
-            with the reference; 0.27.x reads nothing from it, and a value
-            that is not an integer of 1 or more is dropped, never refused.
-            Optional; from 0.28.0 a host echoes it on every reference whose
-            entry carries one.
+            came, and carried onto the run's manifest with the reference: a
+            build over it names it in `builtFrom`, and an extract over it in
+            its `extract.upstreams`. A host echoes it on every reference whose
+            entry carries one; a reference without it costs its readers a
+            rebuild, never a wrong row. A value that is not an integer of 1
+            or more is dropped, never refused.
         builtAddress:
           type: [string, "null"]
           description: >-
@@ -16929,19 +17304,23 @@ components:
             number of the address's one sequence for an incremental one;
             required, here or as the deprecated `extract.generation`. On a
             stored table's instruction: the host's number for this build of
-            the table, accepted from 0.27.2 and written back, as it came, as
-            the top-level `generation` of the manifest entry the build
-            produces. Optional in 0.27.x, where an instruction without it
-            builds as before and its entry carries none; required from 0.28.0.
-            An entry's generation is the build that last wrote its table; a
-            refresh that applied nothing carries none here, and from 0.28.0
-            keeps the previous one.
-            Publisher does not read it to decide anything in 0.27.x, and does
-            not check it against an earlier generation of the table; a later
-            release may refuse a stored instruction whose generation is not
-            newer than the newest it has committed for the table's address.
-            A value that is not an integer of 1 or more is refused (400
-            `BUILD_INSTRUCTIONS_INVALID`). On an extract's instruction, when
+            the table, monotonic per the address the table is built at,
+            written back, as it came, as the top-level `generation` of the
+            manifest entry the build produces. Required from 0.28.0 on every
+            instruction, a stored table's and an extract's alike: one without
+            it, or with a value that is not an integer of 1 or more, is
+            refused (400 `BUILD_INSTRUCTIONS_INVALID`); 0.27.2 accepted it on
+            a stored instruction as optional. An entry's generation is the
+            build that last wrote its table: a refresh that applied nothing
+            keeps the previous one, so the number sent may be absent from the
+            manifest the run commits. From 0.28.0 a host's stored
+            instruction naming the same generation of the same address into
+            the same table as a build that already happened is a re-send: it
+            builds nothing and commits that build's entry, marked `reused:
+            "already_built"` (see `ManifestEntry.reused`). 0.28.0 refuses no
+            generation for being older; 0.29.0 may refuse a stored
+            instruction whose generation is not newer than the newest
+            Publisher has committed for the table's address. On an extract's instruction, when
             both are sent they must be equal, or the request answers 400. `extract.generation` is read as a
             deprecated alias of this field: deprecated in 0.26.0, refusal
             (400) planned for 0.28.0. A run that read it records a
@@ -17003,8 +17382,9 @@ components:
         declare `refresh="incremental"`, is ignored, and one whose
         `sourceEntityId` is no longer the source's (routine after a publish
         or rollback that changes the source) makes that source seed under
-        `lineage_changed`. So one corrupted or stale entry cannot wedge every
-        build of the package.
+        `lineage_changed`, or under `address_scheme_changed` when it carries
+        no `addressScheme` (recorded before 0.28.0's text address). So one
+        corrupted or stale entry cannot wedge every build of the package.
       additionalProperties: true
       required:
         [
@@ -17086,11 +17466,24 @@ components:
           type: string
           description: >-
             The publisher's CONTENT address for the source when the boundary was
-            measured (`PersistSourcePlan.sourceEntityId`, a fingerprint of the
-            build SQL) — NOT the caller-assigned
+            measured (`PersistSourcePlan.sourceEntityId`, its text address
+            from 0.28.0) — NOT the caller-assigned
             `BuildInstruction.sourceEntityId`. The match is what guarantees a
             boundary is never applied to a table whose definition has moved on
             since it was measured.
+        addressScheme:
+          x-audience: host
+          type: string
+          description: >-
+            From 0.28.0: the scheme `sourceEntityId` was computed under,
+            `publisher-stored/1`, written on every boundary a 0.28.0 run
+            reports. Returned verbatim. A boundary without it was measured
+            under a stored address from before the text address: its source
+            reseeds once, counted under the step reason
+            `address_scheme_changed` rather than `lineage_changed`, since the
+            table's values are the same and only its address moved. A host
+            must not read that reseed as a change of data (it never
+            re-embeds an index over it).
         advancedBy:
           type: string
           description: >-
@@ -17128,6 +17521,14 @@ components:
               type: string
               format: date-time
               description: The parent entry's `builtAt` when the extension read it.
+            generation:
+              type: integer
+              format: int64
+              minimum: 1
+              description: >-
+                From 0.28.0: the parent entry's `generation` when the
+                extension read it, counted at the parent's address. Absent
+                when the parent's entry named none.
             coveredThrough:
               type: string
               description: >-
@@ -17165,9 +17566,9 @@ components:
           minimum: 1
           description: >-
             The upstream entry's `generation`: which build of that table was
-            read. Accepted from 0.27.2 on an entry a host echoes, and kept as
-            it came; 0.27.x does not write it and reads nothing from it.
-            Written from 0.28.0.
+            read, counted at the upstream's own address. Written from 0.28.0
+            whenever the upstream's entry names one (absent for an entry
+            written before 0.28.0); kept as it came on an entry a host echoes.
         contractDigest:
           type: string
           description: >-
@@ -17451,6 +17852,10 @@ components:
             so the previous table is left as it was; an incremental delta,
             which writes in place, fails after its write, and its previous
             entry then understates the table's freshness, never its rows.
+            `cut_swap_unsettled` (a re-sent instruction found a swap another
+            runner cut short at its table, and could neither put the previous
+            table back nor prove the table at the name is a committed build;
+            nothing was written; `retryable`).
             `schema_incompatible` (a build whose upstream's stored table is
             not what it was planned or built over: an upstream table altered
             since its build). It
@@ -17639,17 +18044,29 @@ components:
           format: int64
           minimum: 1
           description: >-
-            The generation of the build that wrote the entry's table, as its
-            build instruction named it. On an extract's entry Publisher writes
-            it here and, for one release, also as the deprecated
-            `extract.generation`; it reads this field first, and an entry
-            whose two values differ is refused. On a stored table's entry it
-            is written from 0.27.2 when the instruction named one, and absent
-            otherwise; 0.27.x carries it and reads nothing from it, and an
-            entry without it stays valid. An entry's generation is the build
-            that last wrote its table; a refresh that applied nothing carries
-            none here, and from 0.28.0 keeps the previous one. A host stores
-            and echoes whichever it was given. An entry whose host sends only
+            The generation of the build that last wrote the entry's table: an
+            integer of 1 or more, monotonic per the address the table was
+            built at (a stored entry's `builtAddress`, an extract's
+            `extract.address`); two generations of different addresses are
+            never equal and never ordered. Written on every entry a 0.28.0
+            build writes, a stored table's and an extract's alike, as its
+            build instruction named it, or, for a standalone run, as
+            Publisher minted it (one past the largest its run store knows at
+            the address). A carried or reused entry, and an incremental
+            refresh that applied nothing, keep the previous generation; a
+            delta is a new one. So the generation an instruction named may be
+            absent from the manifest its run commits. On a stored table's
+            entry the generation names a build, not a table to roll back to:
+            a stored build replaces its table's rows in place, so an older
+            stored entry names a table that now holds a newer build's rows.
+            A stored entry written before 0.28.0 names none: it is still
+            read, as a build of its own, counted and logged
+            (`deprecated-stored-entry-without-generation`); refusing it is
+            planned for 0.29.0. On an extract's entry Publisher also writes
+            it, for one release, as the deprecated `extract.generation`; it
+            reads this field first, and an entry whose two values differ is
+            refused. A host stores and echoes whichever it was given. An
+            entry whose host sends only
             `extract.generation` is read in 0.26.0, counted and logged
             (`deprecated-extract-generation-entry`); refusing it is planned
             for 0.27.0, so a host sends `generation`.
@@ -17891,6 +18308,18 @@ components:
             An entry without it (one written before 0.26.0) binds as before.
             Absent on an extract's entry, whose generation is matched to its
             address by `extract.address`.
+        addressScheme:
+          x-audience: host
+          type: string
+          description: >-
+            From 0.28.0: the scheme `builtAddress` was computed under,
+            `publisher-stored/1` (the text address), written beside it by
+            every build of a stored table, a persisted view or query, and a
+            rollup. A host stores and echoes it unchanged. Absent on an entry
+            a release before 0.28.0 wrote: its `sourceEntityId` is an address
+            no 0.28.0 plan holds, so it binds nothing, and its table is
+            rebuilt once. Absent on an extract's entry, whose address scheme
+            never moved.
         builtFrom:
           type: array
           description: >-
@@ -17967,6 +18396,25 @@ components:
             Absent for a non-incremental source, and for an incremental one
             whose source is empty (no boundary is derivable, so none is
             recorded).
+        reused:
+          type: string
+          description: >-
+            Set when this run built nothing for the entry because the build
+            it was instructed already happened: `already_built`, a re-sent
+            instruction for the same generation of the same address into the
+            same table. Either a host-instructed run on this server recorded
+            that build (the entry is that run's, its `builtAt` kept), or the
+            table's build stamp names it as a host-instructed build (the
+            entry is read back from the table, with `buildDurationMs` and
+            `queryCostBytes` null, and `builtAt` the time the stamp was
+            written, never later than the build's). A standalone run's build
+            never proves a re-send. An incremental table that only its stamp
+            proves is rebuilt in full instead, and carries no `reused`.
+            `resumed`: a run that resumes an interrupted one
+            (`metadata.resumeOf`) kept the table that run had already
+            swapped into place, while its build stamp still names that
+            build; the entry is that run's. An open set: a client treats a
+            value it does not know as reused. From 0.28.0.
         refresh:
           type: string
           enum: [delta, full, none]
@@ -18553,7 +19001,7 @@ components:
         the strict upstream rule. Its build is the one named, and the
         extract's `dataAsOf` is no newer than the start of the run (or
         incremental refresh) that built it.
-      required: [kind, sourceEntityId, physicalTableName, builtAt]
+      required: [kind, sourceEntityId, physicalTableName]
       properties:
         kind:
           type: string
@@ -18568,8 +19016,10 @@ components:
           type: string
           format: date-time
           description: >-
-            Its manifest entry's `builtAt`: which build of the table the
-            extract read.
+            Its manifest entry's `builtAt`: when the build the extract read
+            finished. Optional from 0.28.0, provenance only; it names the
+            build only for a stored entry written before 0.28.0, which names
+            no generation.
         generation:
           x-audience: host
           type: integer
@@ -18577,10 +19027,15 @@ components:
           minimum: 1
           description: >-
             Its manifest entry's `generation`: which build of the table the
-            extract read. Accepted from 0.27.2 beside `builtAt` on an entry a
-            host echoes, and kept as it came; 0.27.x does not write it and
-            reads nothing from it. From 0.28.0 it is written and required,
-            and `builtAt` becomes optional.
+            extract read, counted at the stored table's address. Present on
+            every stored upstream Publisher writes from 0.28.0 whose entry
+            names one, which every entry a 0.28.0 build writes does; a stored
+            build instruction requires its generation from 0.28.0. Optional
+            in the schema: an echoed entry without one is accepted through
+            0.28.x, for a stored entry written before 0.28.0 (deprecated,
+            `stored-entry-without-generation`), which is named by its
+            `builtAt` alone; the build of an extract over a stored entry that
+            names neither is refused.
 
     ExtractStatus:
       type: object

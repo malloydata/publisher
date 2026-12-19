@@ -290,6 +290,7 @@
     "refusedSources": {},
     "sources": {
       "gated@<pkg>/m.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {
           "name": "gated"
         },
@@ -320,11 +321,12 @@
         "preaggregate": null,
         "queryMetadata": null,
         "refresh": null,
-        "sourceEntityId": "8c98767eac2f2caa728cf31081e45f40c637955c2a62deaea2247369207b6792",
+        "sourceEntityId": "b20e4e68950954623c93d8e149ea035dbb3409145bfd2d1d565530a6c2acc907",
         "sourceID": "gated@<pkg>/m.malloy",
         "sql": "sha256:1c11c4f32b8df464"
       },
       "scoped@<pkg>/m.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {
           "name": "scoped"
         },
@@ -359,7 +361,7 @@
         "preaggregate": null,
         "queryMetadata": null,
         "refresh": null,
-        "sourceEntityId": "439322f15aaa7b722da31ed15c9726c991147a06d9a3d3ee61b698b270b2f4f9",
+        "sourceEntityId": "886b8939f32302219519e4c6dc9456be508cc24dbc2baa8c867e81483ac922b2",
         "sourceID": "scoped@<pkg>/m.malloy",
         "sql": "sha256:9c53cda73d07f582",
         "strippedTerms": [

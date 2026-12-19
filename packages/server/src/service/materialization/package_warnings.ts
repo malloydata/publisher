@@ -26,6 +26,7 @@ import type {
 } from "./domain/package_plan";
 import {
    freshnessGateFindings,
+   freshnessGateLines,
    loadGateText,
    refusalCodeOf,
 } from "./plan/load_gate_text";
@@ -127,24 +128,25 @@ export function loadVerdictOfPlan(
       indexes?: readonly IndexFreshnessFact[];
    },
 ): { refusals: string[]; warnings: ApiPackageWarning[] } {
-   const refusals = loadGateText(outcome, judgement)
-      .split("\n")
-      .filter(Boolean);
+   const freshness = freshnessGateFindings(
+      outcome,
+      judgement.materialization,
+      judgement.indexes ?? [],
+      scheduleGapSeconds,
+   );
+   const refusals = [
+      ...loadGateText(outcome, judgement).split("\n"),
+      ...freshnessGateLines(freshness),
+   ].filter(Boolean);
    return {
       refusals,
-      // A malformed finding is one of the refusals above.
+      // A malformed finding, and an enforceable freshness finding, is one
+      // of the refusals above.
       warnings: [
          ...annotationFindingWarnings(
             outcome.annotationFindings.filter((f) => f.outcome !== "malformed"),
          ),
-         ...freshnessCheckWarnings(
-            freshnessGateFindings(
-               outcome,
-               judgement.materialization,
-               judgement.indexes ?? [],
-               scheduleGapSeconds,
-            ),
-         ),
+         ...freshnessCheckWarnings(freshness),
       ],
    };
 }
@@ -171,17 +173,27 @@ export function scheduleGapSeconds(
 const scheduleGaps = new Map<string, number | undefined>();
 const SCHEDULE_GAP_MEMO_SIZE = 256;
 
-/** The freshness checks' findings as package warnings, each `warn`. */
+/**
+ * The freshness checks' findings that only warn, as package warnings, each
+ * `warn`: a structural chain link. Every enforceable one fails the load
+ * instead (`freshnessGateLines`), so it is left out, but `servedLate`: on a
+ * package that loaded, an enforceable finding is one the gate could not
+ * see (an extract's entry, planned after the gate when its planning
+ * outlasted the bound), which is said rather than dropped.
+ */
 export function freshnessCheckWarnings(
    findings: readonly FreshnessCheckFinding[],
+   options: { servedLate?: boolean } = {},
 ): ApiPackageWarning[] {
-   return findings.map((f) => ({
-      ...(f.model ? { model: f.model } : {}),
-      ...(f.subject ? { subject: f.subject } : {}),
-      code: f.code,
-      message: f.message,
-      severity: "warn",
-   }));
+   return findings
+      .filter((f) => options.servedLate || !f.enforceable)
+      .map((f) => ({
+         ...(f.model ? { model: f.model } : {}),
+         ...(f.subject ? { subject: f.subject } : {}),
+         code: f.code,
+         message: f.message,
+         severity: "warn",
+      }));
 }
 
 /**

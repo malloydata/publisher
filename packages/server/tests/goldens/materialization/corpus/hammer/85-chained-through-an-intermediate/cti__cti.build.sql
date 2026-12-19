@@ -5,8 +5,8 @@
 -- ==== source daily
 -- sourceID: daily@<hammer>/cti/cti.malloy
 -- connection: orders_pg
--- sourceEntityId: e65255304b213b45b04d9021f7bce7502de93d2f49b6f8ca33b364b6206fd293
--- compiler key: e65255304b213b45b04d9021f7bce7502de93d2f49b6f8ca33b364b6206fd293 (the sourceEntityId)
+-- sourceEntityId: 12229874d7add804e3d68b8681d3e1e32766ee6d15ce8f827914429ad614982d
+-- compiler key: e65255304b213b45b04d9021f7bce7502de93d2f49b6f8ca33b364b6206fd293
 -- build SQL:
 SELECT 
    base."order_date" as "order_date",
@@ -19,8 +19,8 @@ ORDER BY 1 desc NULLS LAST
 -- sourceID: rollup@<hammer>/cti/cti.malloy
 -- connection: orders_pg
 -- reads: daily@<hammer>/cti/cti.malloy
--- sourceEntityId: 40f5f840284ecb473274db7715d9d756feb8ff569add70721df0c8653074be25
--- compiler key: 40f5f840284ecb473274db7715d9d756feb8ff569add70721df0c8653074be25 (the sourceEntityId)
+-- sourceEntityId: 10d816e05b4d6f482d0983acd1f2651f582f9dfffe5dc81ec0c0fdeddf0ad387
+-- compiler key: 40f5f840284ecb473274db7715d9d756feb8ff569add70721df0c8653074be25
 -- build SQL:
 WITH __stage0 AS (
   SELECT 
