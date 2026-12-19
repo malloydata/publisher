@@ -1949,11 +1949,11 @@ export function sessionBrokerRefusal(
  * `queue_full`, `cap` (the pool full), `breaker` (the pools lowered after a
  * refused login), `login_rate` or `total` (the server-wide cap). `lane` and
  * `statements` stay in the type for the deprecation window and are never
- * produced.
+ * produced (deprecation:pool-cause-lane-statements).
  */
 export interface SessionPoolExhaustion {
    connection: string;
-   /** Kept for the deprecation window beside `class`: `metadata` for a catalog read. */
+   /** Kept for the deprecation window beside `class`: `metadata` for a catalog read (deprecation:pool-lane). */
    lane: "query" | "metadata" | "build";
    /** The pool the statement asked: `query` or `build`; a catalog read's is `query`. */
    class: "query" | "build";
@@ -4677,6 +4677,7 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
    package_version: {
       retry: (error) =>
          error.reason === "VERSION_BUILDING" ||
+         error.reason === "DELETE_INCOMPLETE" ||
          // The package's files changed under the publish: once they stop
          // changing, the same publish succeeds.
          error.reason === "PACKAGE_TREE_CHANGED"
@@ -4693,14 +4694,18 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
          // Not transient and not the model's fault; the message says which.
          advice: "fixed",
          suggestions: (error) =>
-            error.reason === "PACKAGE_TREE_CHANGED"
+            error.reason === "DELETE_INCOMPLETE"
                ? [
-                    "This is transient: the package's files changed while the version was being published. Publish it again once its files stop changing.",
+                    "The delete stopped part-way: something it owns could not be reclaimed yet (a table drop failed, or a build is still running). Repeating the same delete completes it once that clears.",
                  ]
-               : [
-                    "This is not transient: retrying fails the same way until the package's versions change.",
-                    "The MCP tools serve the package's latest version. A package whose versions have no latest yet must have one made latest (PUT .../packages/{package}/latest) before these tools can read it.",
-                 ],
+               : error.reason === "PACKAGE_TREE_CHANGED"
+                 ? [
+                      "This is transient: the package's files changed while the version was being published. Publish it again once its files stop changing.",
+                   ]
+                 : [
+                      "This is not transient: retrying fails the same way until the package's versions change.",
+                      "The MCP tools serve the package's latest version. A package whose versions have no latest yet must have one made latest (PUT .../packages/{package}/latest) before these tools can read it.",
+                   ],
       },
       // A package with versions and no `latest` yet: its own message.
       mcpSetup: "package",

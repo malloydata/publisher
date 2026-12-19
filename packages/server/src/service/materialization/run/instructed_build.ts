@@ -131,11 +131,10 @@ import {
 import {
    chainedPlanFacts,
    HostSuppliedWrongTierError,
-   manifestExcludingStorage,
-   manifestForCompiler,
    refuseUnprovenUpstreams,
 } from "./build_upstreams";
 import {
+   pinBuild,
    resolveUpstream,
    unusableEntryDetail,
 } from "../domain/build_resolution";
@@ -1838,12 +1837,13 @@ async function storedJoinOf(
       ) {
          return undefined;
       }
-      const reduced = manifestExcludingStorage(
-         run.manifest,
-         run.entries,
-         run.planFacts,
-      );
-      if (!(address in reduced.entries)) return undefined;
+      const pin = pinBuild(run.entries, run.planFacts);
+      if (
+         pin.resolve(address)?.state !== "bind" ||
+         !(address in run.manifest.buildManifest.entries)
+      ) {
+         return undefined;
+      }
       // Each also under the compiler's own keys, which it looks tables up
       // by; a key the parent reads holds only its own upstream's table.
       const { reachedIds } = persistedReach(
@@ -1851,22 +1851,11 @@ async function storedJoinOf(
          run.environment,
          run.planFacts,
       );
-      const withTable = manifestForCompiler(
-         { ...reduced, strict: false },
-         run.planFacts,
-         reachedIds,
-      );
-      const withoutTable = manifestForCompiler(
-         {
-            ...reduced,
-            strict: false,
-            entries: Object.fromEntries(
-               Object.entries(reduced.entries).filter(([id]) => id !== address),
-            ),
-         },
-         run.planFacts,
-         reachedIds,
-      );
+      const quoted = { ...run.manifest.buildManifest, strict: false };
+      const withTable = pin.compilerManifest(quoted, reachedIds);
+      const withoutTable = pin.compilerManifest(quoted, reachedIds, {
+         unbind: [address],
+      });
       const target = compiled.tables[parent.sourceID]?.target;
       if (
          buildSQLOf(parent, withTable, target) ===

@@ -17,7 +17,7 @@
 import type { Migration } from "./migration";
 
 export const versionFiles: Migration = {
-   id: 30,
+   id: 31,
    name: "version_files",
    compatibleWithPrior: true,
    statements: ["ALTER TABLE versions ADD COLUMN IF NOT EXISTS files VARCHAR"],

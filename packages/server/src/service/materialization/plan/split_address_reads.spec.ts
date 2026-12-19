@@ -12,8 +12,9 @@
 import { Manifest } from "@malloydata/malloy";
 import { describe, expect, it } from "bun:test";
 import { planPackages } from "../../../test_helpers/materialization_fixture";
-import { builtFromOf, manifestForCompiler } from "../run/build_upstreams";
+import { builtFromOf } from "../run/build_upstreams";
 import { movedUpstreamsRead } from "../run/source_build";
+import { fileForCompiler, pinBuild } from "../domain/build_resolution";
 import type { ManifestEntry } from "../domain/types";
 import { buildSQLOf, compilerBuildId } from "./addressing";
 
@@ -76,11 +77,7 @@ source: jm is a extend { join_one: b with k }
       const first = [aID, bID].sort()[0] === aID ? "tbl_a" : "tbl_b";
       const other = first === "tbl_a" ? "tbl_b" : "tbl_a";
       for (const reached of [new Set([aID, bID]), new Set([bID, aID])]) {
-         const manifest = manifestForCompiler(
-            run.buildManifest,
-            facts,
-            reached,
-         );
+         const manifest = fileForCompiler(run.buildManifest, facts, reached);
          const sql = buildSQLOf(jm.source, manifest, jm.target);
          expect(sql).toContain(first);
          expect(sql).not.toContain(other);
@@ -138,14 +135,14 @@ source: jm is a extend { join_one: b with k }
       const reached = new Set([aID, bID]);
       const build = buildSQLOf(
          jm.source,
-         manifestForCompiler(reduced.buildManifest, facts, reached),
+         fileForCompiler(reduced.buildManifest, facts, reached),
          jm.target,
       );
       expect(build).toContain(table(otherID));
       expect(build).not.toContain(table(firstID));
       const compared = buildSQLOf(
          jm.source,
-         manifestForCompiler(
+         fileForCompiler(
             full.buildManifest,
             facts,
             reached,
@@ -158,7 +155,7 @@ source: jm is a extend { join_one: b with k }
       expect(
          buildSQLOf(
             jm.source,
-            manifestForCompiler(full.buildManifest, facts, reached),
+            fileForCompiler(full.buildManifest, facts, reached),
             jm.target,
          ),
       ).toContain(table(firstID));
@@ -191,23 +188,34 @@ source: jm is a extend { join_one: b with k }
       const facts = {
          addressBySourceId: address,
          compilerKeyBySourceId: { [aID]: key, [bID]: key },
-      } as never;
+      };
       const reached = new Set([aID, bID]);
       const moved = new Map([
          [address[firstID], { name: firstID.split("@")[0] }],
       ]) as never;
+      // `entries` are the siblings the build's pin binds; the other is
+      // refused (its table is in a storage destination) and the moved one
+      // is refused as moved.
       const readWith = (entries: string[]) => {
-         const reduced = new Manifest();
-         for (const id of entries) {
-            reduced.update(address[id], {
-               tableName: id === aID ? "tbl_a" : "tbl_b",
-            });
-         }
+         const pin = pinBuild(
+            Object.fromEntries(
+               [aID, bID].map((id) => [
+                  address[id],
+                  id === firstID || entries.includes(id)
+                     ? { connectionName: "duckdb" }
+                     : {
+                          connectionName: "duckdb",
+                          storageDestinationName: "d",
+                       },
+               ]),
+            ),
+            facts,
+            moved,
+         );
          return movedUpstreamsRead(
             jm.source,
-            full,
-            reduced.buildManifest,
-            facts,
+            full.buildManifest,
+            pin,
             reached,
             moved,
          );

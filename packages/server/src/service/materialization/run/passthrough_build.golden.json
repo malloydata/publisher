@@ -180,6 +180,7 @@
       "SELECT * FROM snowflake_query('ALTER SESSION SET WEEK_START = 7', 'h''q')",
       "SELECT * FROM snowflake_query('ALTER SESSION SET TIMESTAMP_INPUT_FORMAT = ''AUTO''', 'h''q')",
       "SELECT * FROM snowflake_query('ALTER SESSION SET DATE_INPUT_FORMAT = ''AUTO''', 'h''q')",
+      "SELECT * FROM snowflake_query('ALTER SESSION SET ABORT_DETACHED_QUERY = TRUE', 'h''q')",
       "SELECT * FROM snowflake_query('SHOW PARAMETERS LIKE ''TIMEZONE'' IN SESSION', 'h''q')",
       "SELECT * FROM snowflake_query('SHOW PARAMETERS LIKE ''WEEK_START'' IN SESSION', 'h''q')",
       "SELECT * FROM snowflake_query('ALTER SESSION SET QUERY_TAG = ''{\"team\":\"Data Eng\",\"Team\":\"x\",\"job\":\"nightly\"}''', 'h''q')",
@@ -208,6 +209,7 @@
       "SELECT * FROM snowflake_query('ALTER SESSION SET WEEK_START = 7', 'h''q')",
       "SELECT * FROM snowflake_query('ALTER SESSION SET TIMESTAMP_INPUT_FORMAT = ''AUTO''', 'h''q')",
       "SELECT * FROM snowflake_query('ALTER SESSION SET DATE_INPUT_FORMAT = ''AUTO''', 'h''q')",
+      "SELECT * FROM snowflake_query('ALTER SESSION SET ABORT_DETACHED_QUERY = TRUE', 'h''q')",
       "SELECT * FROM snowflake_query('SHOW PARAMETERS LIKE ''TIMEZONE'' IN SESSION', 'h''q')",
       "SELECT * FROM snowflake_query('SHOW PARAMETERS LIKE ''WEEK_START'' IN SESSION', 'h''q')",
       "SELECT * FROM snowflake_query('ALTER SESSION SET QUERY_TAG = ''{\"team\":\"Data Eng\",\"Team\":\"x\",\"job\":\"nightly\"}''', 'h''q')",
@@ -234,6 +236,7 @@
       "SELECT * FROM snowflake_query('ALTER SESSION SET WEEK_START = 7', 'h''q')",
       "SELECT * FROM snowflake_query('ALTER SESSION SET TIMESTAMP_INPUT_FORMAT = ''AUTO''', 'h''q')",
       "SELECT * FROM snowflake_query('ALTER SESSION SET DATE_INPUT_FORMAT = ''AUTO''', 'h''q')",
+      "SELECT * FROM snowflake_query('ALTER SESSION SET ABORT_DETACHED_QUERY = TRUE', 'h''q')",
       "SELECT * FROM snowflake_query('SHOW PARAMETERS LIKE ''TIMEZONE'' IN SESSION', 'h''q')",
       "SELECT * FROM snowflake_query('ALTER SESSION UNSET QUERY_TAG', 'h''q')"
     ]

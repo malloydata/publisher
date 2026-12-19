@@ -22,10 +22,8 @@ import {
    plannedTargetOf,
    withheldKeysOf,
 } from "./addressing";
-import {
-   manifestForCompiler,
-   refuseUnprovenUpstreams,
-} from "../run/build_upstreams";
+import { refuseUnprovenUpstreams } from "../run/build_upstreams";
+import { fileForCompiler } from "../domain/build_resolution";
 import { UpstreamConnectionUnprovenError } from "../../../errors";
 import { classifyBuildError } from "../run/build_failure_class";
 
@@ -83,7 +81,7 @@ describe("an address sources on two connections share", () => {
    });
 
    it("is left out of every manifest handed to the compiler", () => {
-      const manifest = manifestForCompiler(
+      const manifest = fileForCompiler(
          {
             entries: {
                shared: { tableName: "tenant_a.orders_built" },

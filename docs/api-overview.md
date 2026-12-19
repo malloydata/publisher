@@ -325,6 +325,14 @@ read a value you do not know as the status's generic case. Every value the serve
 | `VERSION_ARCHIVED`                | 410                | The version is archived. |
 | `VERSION_REGISTRY_UNBOUND`        | 409                | The environment's version registry is not bound yet, so it cannot publish a version. Retry once the environment is added. |
 
+A materialization run is not a response, so a run that fails carries no HTTP status. Its record
+says why in its `metadata`, where Publisher has a code: `errorCode`, beside `errorRetryable`. Like
+the reasons above, the set is open, and a client treats a code it does not know as a generic failure.
+
+| `metadata.errorCode` | `errorRetryable` | Meaning                                                                                                                                                                                                                                                                                                                                                                                                         |
+| -------------------- | ---------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `RUN_INTERRUPTED`    | `true`           | The process running the run went away mid-run: its shutdown interrupted it (`error` "Interrupted: the server shut down"), a later boot found it unsettled ("Interrupted: the server restarted during this run"), or its lease lapsed. Its inputs had nothing to do with it, so building it again can succeed. The run is `FAILED`, never `CANCELLED`, which says someone asked for it to stop ([local-state.md](local-state.md#a-run-and-a-shutdown)). |
+
 ## Live API explorer
 
 The running server hosts the full, interactive **Swagger UI** and the OpenAPI 3.1 spec:

@@ -466,7 +466,7 @@ export function upstreamSchemasOfSource(
  * The key the compiler itself files a source's table under: its target's
  * `buildId`, which the compiler computed and looks tables up by. Never the
  * table's address, which hashes its text, so a manifest handed to the
- * compiler carries each entry under both (see `manifestForCompiler`).
+ * compiler carries each entry under both (see `fileForCompiler`).
  * Sources of one SQL on one connection but two texts (or folded apart by
  * `name=`) share one compiler key: their tables hold the same rows, so a
  * build that reaches both reads one of them, the first reached by

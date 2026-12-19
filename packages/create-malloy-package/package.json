@@ -36,7 +36,6 @@
       "prepack": "bun run build",
       "prepublishOnly": "bun run scripts/check-pack.ts",
       "check-pack": "bun run build && bun run scripts/check-pack.ts",
-      "pretypecheck": "cd ../skills && bun run build",
       "typecheck": "bunx tsc --noEmit",
       "lint": "bunx eslint ./src ./scripts --fix",
       "format": "bunx prettier --write --parser typescript '{src,scripts,tests}/**/*.ts'",
