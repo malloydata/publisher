@@ -14,6 +14,7 @@ import { installSettings } from "../test_helpers/settings_env";
 import { mentions } from "../test_helpers/log_lines";
 import { buildRouteApp } from "../test_helpers/route_app";
 import { startedStore } from "../test_helpers/started_store";
+import * as connectionModule from "./connection";
 import { changedConnectionNames, Environment } from "./environment";
 import { EnvironmentStore } from "./environment_store";
 import { parseEnvironmentName } from "./identity";
@@ -1851,114 +1852,114 @@ describe("a sync's secret never reaches a log or a response", () => {
    });
 });
 
-describe("a sync's 400 names the sync and the field", () => {
-   // One refusal of each family, and where it points. A refusal that names no sync leaves `sync` out.
-   const refusals: Array<[string, unknown, { sync?: string; field: string }]> =
+// One refusal of each family, and where it points. A refusal that names no sync leaves `sync` out.
+const SYNC_INVALID: Array<[string, unknown, { sync?: string; field: string }]> =
+   [
+      ["not a list", { twilio: {} }, { field: "syncs" }],
+      ["an entry that is not an object", ["twilio"], { field: "syncs" }],
       [
-         ["not a list", { twilio: {} }, { field: "syncs" }],
-         ["an entry that is not an object", ["twilio"], { field: "syncs" }],
-         [
-            "a name that breaks the rule",
-            [{ ...twilio(), name: "Twilio-1" }],
-            { sync: "Twilio-1", field: "name" },
-         ],
-         [
-            "a name that is not a string",
-            [{ ...twilio(), name: 7 }],
-            { field: "name" },
-         ],
-         [
-            "a reserved name",
-            [{ ...twilio(), name: "main" }],
-            { sync: "main", field: "name" },
-         ],
-         [
-            "a name listed twice",
-            [twilio(), twilio()],
-            { sync: "twilio", field: "name" },
-         ],
-         [
-            "a field it does not define",
-            [twilio({ account_sid: SECRET }, { surprise: 1 })],
-            { sync: "twilio", field: "surprise" },
-         ],
-         [
-            "a package that is not a string",
-            [twilio(undefined, { package: 3 })],
-            { sync: "twilio", field: "package" },
-         ],
-         [
-            "a package name that is unsafe",
-            [twilio(undefined, { package: "../x" })],
-            { sync: "twilio", field: "package" },
-         ],
-         [
-            "a source that is not a string",
-            [twilio(undefined, { source: "" })],
-            { sync: "twilio", field: "source" },
-         ],
-         [
-            "a source with a path",
-            [twilio(undefined, { source: "sub/orders.py:source" })],
-            { sync: "twilio", field: "source" },
-         ],
-         [
-            "settings that are not an object",
-            [twilio(undefined, { settings: "x" })],
-            { sync: "twilio", field: "settings" },
-         ],
-         [
-            "a credential's key in settings",
-            [twilio(undefined, { settings: { nested: { api_key: "x" } } })],
-            { sync: "twilio", field: "settings.nested.api_key" },
-         ],
-         [
-            "a URL with a query in settings",
-            [twilio(undefined, { settings: { endpoint: "https://h/p?a=1" } })],
-            { sync: "twilio", field: "settings.endpoint" },
-         ],
-         [
-            "a credential-shaped settings value",
-            [twilio(undefined, { settings: { note: "Bearer abc123def456" } })],
-            { sync: "twilio", field: "settings.note" },
-         ],
-         [
-            "secrets that are not strings",
-            [twilio({ [SECRET]: { nested: SECRET } })],
-            { sync: "twilio", field: "secrets" },
-         ],
-         [
-            "a secret under a prototype's name",
-            [twilio(JSON.parse(`{"__proto__": "${SECRET}"}`))],
-            { sync: "twilio", field: "secrets" },
-         ],
-         [
-            "a secret that is too short",
-            [twilio({ [SECRET]: "short" })],
-            { sync: "twilio", field: "secrets" },
-         ],
-         [
-            "a secret a child's environment cannot carry",
-            [twilio({ [SECRET]: `${SECRET}\0` })],
-            { sync: "twilio", field: "secrets" },
-         ],
-         [
-            "a new sync with no source",
-            [{ name: "orders", package: "shop" }],
-            { sync: "orders", field: "source" },
-         ],
-         [
-            "a new sync with no package",
-            [{ name: "orders", source: "builtin:url" }],
-            { sync: "orders", field: "package" },
-         ],
-      ];
+         "a name that breaks the rule",
+         [{ ...twilio(), name: "Twilio-1" }],
+         { sync: "Twilio-1", field: "name" },
+      ],
+      [
+         "a name that is not a string",
+         [{ ...twilio(), name: 7 }],
+         { field: "name" },
+      ],
+      [
+         "a reserved name",
+         [{ ...twilio(), name: "main" }],
+         { sync: "main", field: "name" },
+      ],
+      [
+         "a name listed twice",
+         [twilio(), twilio()],
+         { sync: "twilio", field: "name" },
+      ],
+      [
+         "a field it does not define",
+         [twilio({ account_sid: SECRET }, { surprise: 1 })],
+         { sync: "twilio", field: "surprise" },
+      ],
+      [
+         "a package that is not a string",
+         [twilio(undefined, { package: 3 })],
+         { sync: "twilio", field: "package" },
+      ],
+      [
+         "a package name that is unsafe",
+         [twilio(undefined, { package: "../x" })],
+         { sync: "twilio", field: "package" },
+      ],
+      [
+         "a source that is not a string",
+         [twilio(undefined, { source: "" })],
+         { sync: "twilio", field: "source" },
+      ],
+      [
+         "a source with a path",
+         [twilio(undefined, { source: "sub/orders.py:source" })],
+         { sync: "twilio", field: "source" },
+      ],
+      [
+         "settings that are not an object",
+         [twilio(undefined, { settings: "x" })],
+         { sync: "twilio", field: "settings" },
+      ],
+      [
+         "a credential's key in settings",
+         [twilio(undefined, { settings: { nested: { api_key: "x" } } })],
+         { sync: "twilio", field: "settings.nested.api_key" },
+      ],
+      [
+         "a URL with a query in settings",
+         [twilio(undefined, { settings: { endpoint: "https://h/p?a=1" } })],
+         { sync: "twilio", field: "settings.endpoint" },
+      ],
+      [
+         "a credential-shaped settings value",
+         [twilio(undefined, { settings: { note: "Bearer abc123def456" } })],
+         { sync: "twilio", field: "settings.note" },
+      ],
+      [
+         "secrets that are not strings",
+         [twilio({ [SECRET]: { nested: SECRET } })],
+         { sync: "twilio", field: "secrets" },
+      ],
+      [
+         "a secret under a prototype's name",
+         [twilio(JSON.parse(`{"__proto__": "${SECRET}"}`))],
+         { sync: "twilio", field: "secrets" },
+      ],
+      [
+         "a secret that is too short",
+         [twilio({ [SECRET]: "short" })],
+         { sync: "twilio", field: "secrets" },
+      ],
+      [
+         "a secret a child's environment cannot carry",
+         [twilio({ [SECRET]: `${SECRET}\0` })],
+         { sync: "twilio", field: "secrets" },
+      ],
+      [
+         "a new sync with no source",
+         [{ name: "orders", package: "shop" }],
+         { sync: "orders", field: "source" },
+      ],
+      [
+         "a new sync with no package",
+         [{ name: "orders", source: "builtin:url" }],
+         { sync: "orders", field: "package" },
+      ],
+   ];
 
+describe("a sync's 400 names the sync and the field", () => {
    it("answers 400 SYNC_INVALID with details, for each refusal family, on a create and on a push", async () => {
       const current = await openStore();
       const app = routes(current);
       await add(current);
-      for (const [label, syncs, expected] of refusals) {
+      for (const [label, syncs, expected] of SYNC_INVALID) {
          for (const res of [
             await request(app)
                .post("/api/v0/environments")
@@ -2011,6 +2012,9 @@ describe("?dryRun=true on an environment write", () => {
       const repository = current.storageManager.getRepository();
       const spies = {
          update: spyOn(Environment.prototype, "update"),
+         create: spyOn(Environment, "create"),
+         // Registers each connection with the session broker.
+         build: spyOn(connectionModule, "buildEnvironmentMalloyConfig"),
          landSyncs: spyOn(Environment.prototype, "landSyncs"),
          applyChange: spyOn(repository, "applyEnvironmentChange"),
          updateSyncs: spyOn(repository, "updateSyncs"),
@@ -2038,8 +2042,8 @@ describe("?dryRun=true on an environment write", () => {
          .filter(([, spy]) => spy.mock.calls.length > 0)
          .map(([name]) => name);
 
-   const environmentFolder = () =>
-      path.join(root, "server", "publisher_data", "fresh_env");
+   const environmentFolder = (name = "fresh_env") =>
+      path.join(root, "server", "publisher_data", name);
 
    it("answers a create with the would-be environment in its public view, and stores, installs and lands nothing", async () => {
       const current = await openStore();
@@ -2144,11 +2148,17 @@ describe("?dryRun=true on an environment write", () => {
    it("answers the environment's stored syncs when the body carries none", async () => {
       const current = await openStore();
       await add(current, [twilio()]);
+      const spies = spyOnWrites(current);
       const res = await request(routes(current))
          .patch(`${url}?dryRun=true`)
          .send({ name: ENV, readme: "only a readme" });
       expect(res.status).toBe(200);
       expect(res.body.syncs.map((s: Entry) => s.name)).toEqual(["twilio"]);
+      expect(res.body.readme).toBe("only a readme");
+      expect(wrote(spies)).toEqual([]);
+      expect(
+         fs.existsSync(path.join(environmentFolder(ENV), "README.md")),
+      ).toBe(false);
    });
 
    it("refuses what the write refuses, as the write's own 400, and stores nothing", async () => {
@@ -2227,17 +2237,46 @@ describe("?dryRun=true on an environment write", () => {
       expect(await secretsOf(current)).toEqual({ account_sid: SECRET });
    });
 
-   it("is refused when the config is frozen or the environment is built in, as the write is", async () => {
-      const current = await openStore();
+   it("is refused for the built-in environment, as the write is", async () => {
+      const current = await openStore({ PUBLISHER_LOGS_ENABLED: "true" });
       const app = routes(current);
-      const refused = await request(app)
-         .patch("/api/v0/environments/logs?dryRun=true")
-         .send({ name: "logs" });
-      const real = await request(app)
-         .patch("/api/v0/environments/logs")
-         .send({ name: "logs" });
-      expect(refused.status).toBe(real.status);
-      expect(refused.body.reason).toBe(real.body.reason);
+      const spies = spyOnWrites(current);
+      const sent = [
+         ["patch", "/api/v0/environments/logs", { name: "logs" }],
+         ["post", "/api/v0/environments", { name: "logs" }],
+      ] as const;
+      for (const [method, target, body] of sent) {
+         const dry = await request(app)
+            [method](`${target}?dryRun=true`)
+            .send(body);
+         expect(wrote(spies), `${method} dry`).toEqual([]);
+         const real = await request(app)[method](target).send(body);
+         expect(real.status, method).toBe(403);
+         expect(dry.status, method).toBe(real.status);
+         expect(dry.body.message, method).toBe(real.body.message);
+         expect(dry.body.message, method).toMatch(/built into Publisher/);
+      }
+   });
+
+   it("is refused when the config is frozen, as the write is", async () => {
+      const current = await openStore({ PUBLISHER_FROZEN_CONFIG: "true" });
+      const app = routes(current);
+      const spies = spyOnWrites(current);
+      const sent = [
+         ["patch", `/api/v0/environments/${ENV}`, { name: ENV }],
+         ["post", "/api/v0/environments", { name: "fresh_env" }],
+      ] as const;
+      for (const [method, target, body] of sent) {
+         const dry = await request(app)
+            [method](`${target}?dryRun=true`)
+            .send(body);
+         expect(wrote(spies), `${method} dry`).toEqual([]);
+         const real = await request(app)[method](target).send(body);
+         expect(real.status, method).toBe(403);
+         expect(dry.status, method).toBe(real.status);
+         expect(dry.body.message, method).toBe(real.body.message);
+         expect(dry.body.message, method).toMatch(/frozenConfig/);
+      }
    });
 
    it("passes a stored sync whose secrets are withheld, a changed source included, and a new sync that sends none", async () => {
@@ -2324,11 +2363,216 @@ describe("?dryRun=true on an environment write", () => {
    it("answers a create of a loaded name as a push, without storing", async () => {
       const current = await openStore();
       await add(current, [twilio()]);
+      const spies = spyOnWrites(current);
       const res = await request(routes(current))
          .post("/api/v0/environments?dryRun=true")
          .send({ name: ENV, syncs: [] });
       expect(res.status).toBe(200);
       expect(res.body.syncs).toEqual([]);
+      expect(wrote(spies)).toEqual([]);
       expect(await syncNames(current)).toEqual(["twilio"]);
+   });
+   describe("answers what the write answers", () => {
+      const ducklake = (name: string, extra: object, ducklake: object) => ({
+         name,
+         type: "ducklake",
+         ...extra,
+         ducklakeConnection: {
+            catalog: {
+               postgresConnection: {
+                  host: "catalog.internal",
+                  databaseName: "ducklake",
+                  userName: "publisher",
+                  password: "catalog-secret",
+               },
+            },
+            storage: { bucketUrl: `gs://managed-tier/${name}` },
+            ...ducklake,
+         },
+      });
+
+      // A body the dry run used to pass and the write refuses: each stops inside Environment.create or update.
+      const refused: Array<[string, "post" | "patch", Entry]> = [
+         [
+            "an invalid storage destination on a push",
+            "patch",
+            {
+               name: ENV,
+               storageDestinations: [{ name: "d", type: "postgres" }],
+            },
+         ],
+         [
+            "a managed connection that is not DuckLake, on a push",
+            "patch",
+            { name: ENV, connections: [{ ...lake("m"), managed: true }] },
+         ],
+         [
+            "a managed connection that is not DuckLake, on a create",
+            "post",
+            {
+               name: "fresh_env",
+               connections: [{ ...lake("m"), managed: true }],
+            },
+         ],
+         [
+            "a pooler that is not a mode, on a push",
+            "patch",
+            { name: ENV, connections: [{ ...lake("m"), pooler: "x" }] },
+         ],
+         [
+            "a pool size of zero, on a create",
+            "post",
+            {
+               name: "fresh_env",
+               connections: [{ ...lake("m"), queryPoolSize: 0 }],
+            },
+         ],
+         [
+            "a connection that lists the schema a stored destination builds into",
+            "patch",
+            {
+               name: ENV,
+               connections: [
+                  ducklake(
+                     "models",
+                     { managed: true },
+                     { readableSchemas: ["materialized"] },
+                  ),
+               ],
+            },
+         ],
+         [
+            "a package with no location, on a create",
+            "post",
+            { name: "fresh_env", packages: [{ name: "shop" }] },
+         ],
+      ];
+
+      it("answers each body the write refuses with the write's own 400, and stores, installs and registers nothing", async () => {
+         const current = await openStore();
+         await add(current, [twilio()], [lake()]);
+         await current.updateEnvironment(ENV, {
+            name: ENV,
+            storageDestinations: [
+               ducklake("lake_dest", {}, { destinationSchema: "materialized" }),
+            ],
+         } as never);
+         const app = routes(current);
+         const rows: Array<[string, "post" | "patch", Entry]> = [
+            ...refused,
+            ...SYNC_INVALID.flatMap(
+               ([label, syncs]): Array<[string, "post" | "patch", Entry]> => [
+                  [
+                     `${label}, on a create`,
+                     "post",
+                     { name: "fresh_env", syncs },
+                  ],
+                  [`${label}, on a push`, "patch", { name: ENV, syncs }],
+               ],
+            ),
+         ];
+         const target = (method: "post" | "patch") =>
+            method === "post" ? "/api/v0/environments" : url;
+         const spies = spyOnWrites(current);
+         const stored = JSON.stringify(
+            (await request(app).get(url)).body.connections,
+         );
+         const dry = [];
+         for (const [label, method, body] of rows) {
+            dry.push(
+               await request(app)
+                  [method](`${target(method)}?dryRun=true`)
+                  .send(body),
+            );
+            expect(wrote(spies), label).toEqual([]);
+         }
+         expect(fs.existsSync(environmentFolder())).toBe(false);
+         expect(
+            JSON.stringify((await request(app).get(url)).body.connections),
+         ).toBe(stored);
+         for (const [i, [label, method, body]] of rows.entries()) {
+            const real = await request(app)[method](target(method)).send(body);
+            expect(real.status, label).toBe(400);
+            expect(dry[i].status, label).toBe(real.status);
+            expect(dry[i].body.reason, label).toBe(real.body.reason);
+            expect(dry[i].body.details, label).toEqual(real.body.details);
+            expect(dry[i].body.message, label).toBe(real.body.message);
+         }
+      });
+
+      it("answers the environment the write leaves: its connections, destinations, syncs and readme", async () => {
+         const current = await openStore();
+         await add(current, [twilio()], [lake()]);
+         const app = routes(current);
+         const spies = spyOnWrites(current);
+         const body = {
+            name: ENV,
+            readme: "would-be readme",
+            connections: [
+               lake(),
+               lake("added"),
+               // A second entry under one name: the write keeps the first.
+               { ...lake("added"), postgresConnection: { host: "other" } },
+            ],
+            storageDestinations: [ducklake("dest", {}, {})],
+            syncs: [{ name: "orders", source: "builtin:url", package: "shop" }],
+         };
+         const before = (await request(app).get(url)).body;
+         const dry = await request(app).patch(`${url}?dryRun=true`).send(body);
+         expect(dry.status).toBe(200);
+         expect(dry.body.connections.map((c: Entry) => c.name)).toEqual([
+            "lake",
+            "added",
+         ]);
+         expect(dry.body.storageDestinations).toEqual([
+            { name: "dest", type: "ducklake" },
+         ]);
+         // A pushed list replaces the stored syncs.
+         expect(dry.body.syncs.map((s: Entry) => s.name)).toEqual(["orders"]);
+         expect(wrote(spies)).toEqual([]);
+         // Nothing was stored: a read is as it was, and the connection was never added.
+         expect((await request(app).get(url)).body).toEqual(before);
+         expect(await syncNames(current)).toEqual(["twilio"]);
+
+         const real = await request(app).patch(url).send(body);
+         expect(real.status).toBe(200);
+         const after = (await request(app).get(url)).body;
+         for (const field of [
+            "name",
+            "resource",
+            "readme",
+            "connections",
+            "storageDestinations",
+            "syncs",
+         ]) {
+            expect(dry.body[field], field).toEqual(after[field]);
+         }
+      });
+
+      it("answers a create as the write leaves it: connections as the write keeps them, and no package installed", async () => {
+         const current = await openStore();
+         const app = routes(current);
+         const spies = spyOnWrites(current);
+         const body = {
+            name: "fresh_env",
+            connections: [
+               lake(),
+               { ...lake(), postgresConnection: { host: "other" } },
+            ],
+            packages: [{ name: "shop", location: "/nowhere/shop" }],
+         };
+         const dry = await request(app)
+            .post("/api/v0/environments?dryRun=true")
+            .send(body);
+         expect(dry.status).toBe(200);
+         expect(wrote(spies)).toEqual([]);
+         expect(fs.existsSync(environmentFolder())).toBe(false);
+         expect(dry.body.resource).toBeDefined();
+         expect(dry.body.connections).toHaveLength(1);
+         expect(dry.body.connections[0].attributes).toBeDefined();
+         expect(dry.body.connections[0].postgresConnection.host).toBe(
+            "127.0.0.1",
+         );
+      });
    });
 });

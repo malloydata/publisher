@@ -170,7 +170,7 @@ import {
    parseGitHubUrl,
    resolvePackageLocation,
 } from "./package_sources";
-import { toPublicConnections, toPublicSync } from "./connection_public_view";
+import { toPublicSync } from "./connection_public_view";
 import { refuseNestedSyncs, SyncService, type SyncPlan } from "./sync_service";
 import { sessionBroker } from "./sessions/instance";
 import {
@@ -458,6 +458,34 @@ function validateEnvironmentConnectionSqlFields(
          throw new BadRequestError((error as Error).message);
       }
    }
+}
+
+/** What a create refuses of its packages before it installs any: none, or one with no name or no location. Answers the list. */
+function refusePackageList(
+   environmentName: string,
+   packages: ApiEnvironment["packages"],
+): Array<
+   NonNullable<ApiEnvironment["packages"]>[number] & {
+      name: string;
+      location: string;
+   }
+> {
+   if (!packages || packages.length === 0) {
+      throw new BadRequestError(
+         `No packages found for environment ${environmentName}`,
+      );
+   }
+   for (const _package of packages) {
+      if (!_package.name) {
+         throw new BadRequestError(`Package has no name specified`);
+      }
+      if (!_package.location) {
+         throw new BadRequestError(
+            `Package ${_package.name} has no location specified`,
+         );
+      }
+   }
+   return packages as ReturnType<typeof refusePackageList>;
 }
 
 function validateEnvironmentAzureUrls(environment: ApiEnvironment): void {
@@ -3743,8 +3771,8 @@ export class EnvironmentStore
    /**
     * `POST /environments?dryRun=true`: every check a create makes, and
     * nothing written: no package is installed, no row stored, no schema
-    * created. Answers the environment as the write would leave it, in its
-    * public view ({@link previewEnvironment}).
+    * created, no connection registered. Answers the environment as the write
+    * would leave it, in its public view ({@link previewEnvironment}).
     */
    public async dryRunAddEnvironment(
       environment: ApiEnvironment,
@@ -3759,16 +3787,34 @@ export class EnvironmentStore
          const existing = this.environments.get(
             environmentKeyOf(environmentName),
          );
-         if (!existing) {
-            assertNoCaseVariantEnvironment(environmentName, [
-               ...this.environments.keys(),
-               ...this.failedEnvironments.keys(),
-            ]);
+         // A create of a name already loaded is an update of it.
+         if (existing) {
+            return this.previewEnvironment(
+               environmentName,
+               await existing.previewUpdate(planned.environment),
+               planned.plan,
+            );
+         }
+         assertNoCaseVariantEnvironment(environmentName, [
+            ...this.environments.keys(),
+            ...this.failedEnvironments.keys(),
+         ]);
+         if (environment.packages?.length) {
+            refusePackageList(environmentName, environment.packages);
          }
          return this.previewEnvironment(
             environmentName,
-            existing,
-            environment,
+            Environment.previewCreate(
+               environmentName,
+               safeJoinUnderRoot(
+                  this.serverRootPath,
+                  PUBLISHER_DATA_DIR,
+                  environmentName,
+               ),
+               environment.connections || [],
+               environment.storageDestinations || [],
+               environment.readme,
+            ),
             planned.plan,
          );
       });
@@ -4152,44 +4198,26 @@ export class EnvironmentStore
          }
          return this.previewEnvironment(
             environmentName,
-            existing,
-            environment,
+            await existing.previewUpdate(planned.environment),
             planned.plan,
          );
       });
    }
 
    /**
-    * What a write would leave of the environment, in its public view: its
-    * `syncs` as the plan would store them, with no secret and each withheld
-    * one named, and its `readme` as sent. Its connections, destinations and
-    * packages are the environment's as stored now; one that does not exist
-    * yet has the body's connections and destinations and no packages.
+    * The environment a write would leave: `would`, the environment's own
+    * part as its write checked it, with its `syncs` as the plan would store
+    * them (no secret, each withheld one named).
     */
    private async previewEnvironment(
       environmentName: string,
-      existing: Environment | undefined,
-      body: ApiEnvironment,
+      would: ApiEnvironment,
       plan: SyncPlan | undefined,
    ): Promise<ApiEnvironment> {
       const syncs = plan
          ? await this.syncs.preview(environmentName, plan)
          : (await this.syncs.list(environmentName)).map(toPublicSync);
-      const stored: ApiEnvironment = existing
-         ? await existing.serialize()
-         : {
-              name: environmentName,
-              connections: toPublicConnections(body.connections),
-              storageDestinations: (body.storageDestinations ?? []).map(
-                 ({ name, type }) => ({ name, type }),
-              ),
-              packages: [],
-           };
-      return {
-         ...stored,
-         ...(body.readme !== undefined ? { readme: body.readme } : {}),
-         syncs,
-      };
+      return { ...would, syncs };
    }
 
    /** The environment as the routes answer it: its syncs in their public view. */
@@ -4908,11 +4936,7 @@ export class EnvironmentStore
 
       await fs.promises.mkdir(absoluteTargetPath, { recursive: true });
 
-      if (!packages || packages.length === 0) {
-         throw new BadRequestError(
-            `No packages found for environment ${environmentName}`,
-         );
-      }
+      const named = refusePackageList(environmentName, packages);
 
       // Grouped by location so each is downloaded once.
       const locationGroups = new Map<
@@ -4920,17 +4944,7 @@ export class EnvironmentStore
          Array<{ name: string; location: string }>
       >();
 
-      for (const _package of packages) {
-         if (!_package.name) {
-            throw new BadRequestError(`Package has no name specified`);
-         }
-
-         if (!_package.location) {
-            throw new BadRequestError(
-               `Package ${_package.name} has no location specified`,
-            );
-         }
-
+      for (const _package of named) {
          // GitHub locations group by repository and ref, in HTTPS form, so
          // packages at one ref share a clone and different refs do not.
          let locationKey = _package.location;

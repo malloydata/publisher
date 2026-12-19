@@ -1883,6 +1883,20 @@ function proxyRemoteType(
  *   memoized against the closed connection (a compiled serve shape) must be
  *   dropped.
  */
+/** `connections` as an environment holds them over `destinations`: each checked and cloned, the refusals a write makes; builds and registers nothing. */
+export function assembleOverDestinations(
+   connections: ApiConnection[],
+   destinations: readonly ApiConnection[],
+   environmentPath: string,
+   origin: ConnectionOrigin = "connection",
+): ReturnType<typeof assembleEnvironmentConnections> {
+   return assembleEnvironmentConnections(
+      withExtractSchemas(connections, destinations),
+      environmentPath,
+      origin,
+   );
+}
+
 export function buildEnvironmentMalloyConfig(
    connections: ApiConnection[] = [],
    environmentPath: string = "",
@@ -1895,6 +1909,7 @@ export function buildEnvironmentMalloyConfig(
       destinations = [],
       probe = false,
       environmentName,
+      assembled: checked,
    }: {
       origin?: ConnectionOrigin;
       openProxy?: typeof openProxy;
@@ -1916,17 +1931,22 @@ export function buildEnvironmentMalloyConfig(
       probe?: boolean;
       /** The environment the connections belong to, as /status names them. */
       environmentName?: string;
+      /** `connections` already assembled over `destinations` ({@link assembleOverDestinations}), by a caller that refused first. */
+      assembled?: ReturnType<typeof assembleEnvironmentConnections>;
    } = {},
 ): EnvironmentMalloyConfig {
    const poolSize =
       origin === "storage-destination"
          ? (sessionsPerDestination ?? destinationSessionsPerDestination())
          : 1;
-   const assembled = assembleEnvironmentConnections(
-      withExtractSchemas(connections, destinations),
-      environmentPath,
-      origin,
-   );
+   const assembled =
+      checked ??
+      assembleOverDestinations(
+         connections,
+         destinations,
+         environmentPath,
+         origin,
+      );
    for (const metadata of assembled.metadata.values()) {
       if (probe) metadata.probe = true;
       if (environmentName !== undefined) {

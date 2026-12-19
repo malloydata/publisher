@@ -283,17 +283,21 @@ paths:
 
         ## Dry run
 
-        With `?dryRun=true` the request runs the checks the write runs and writes nothing: no
-        package is downloaded or installed, no row is stored, no sync schema is created. It
-        answers 200 with the environment as the write would leave it, in its public view:
-        `syncs` is the list the write would store, each with `withheldFields` and no secret;
-        `readme` is the one sent; `connections`, `storageDestinations` and `packages` are those
-        the environment has now (for a name that does not exist yet, the body's connections and
-        destinations, and no packages). Every refusal is the write's own 400, and a name that
-        does not exist is the PATCH's 404. A dry run validates the secrets it is sent and not
-        the ones it is not: a sync sent with no `secrets`, stored or new, passes, since the
-        write would keep the stored secrets, or store none. `dryRun` is `true` or `false`; any
-        other value is a 400.
+        With `?dryRun=true` the request runs the checks the write runs, in the code the write
+        runs them in, and writes nothing: no package is downloaded or installed, no row is
+        stored, no sync schema is created, no connection is opened. It answers 200 with the
+        environment as the write would leave it, in its public view: `syncs` is the list the
+        write would store, each with `withheldFields` and no secret; `readme` is the one sent;
+        `connections` and `storageDestinations` are the lists the write would keep (a
+        connection listed twice under one name once, a body that carries none leaving the
+        stored list); `packages` is those the environment has now, and none for a name that
+        does not exist yet. Every refusal is the write's own 400: a connection that does not
+        fit its type, a storage destination that is not accepted, a connection that lists a
+        schema a destination builds into, a package with no name or no location. A name
+        already loaded is an update, and is checked as one. A dry run validates the secrets
+        it is sent and not the ones it is not: a sync sent with no `secrets`, stored or new,
+        passes, since the write would keep the stored secrets, or store none. `dryRun` is
+        `true` or `false`; any other value is a 400.
       parameters:
         - name: dryRun
           in: query
@@ -310,7 +314,7 @@ paths:
               $ref: "#/components/schemas/Environment"
       responses:
         "200":
-          description: Returns the environment created
+          description: Returns the environment created, or with `dryRun=true` the environment the write would create
           content:
             application/json:
               schema:
@@ -390,12 +394,13 @@ paths:
         carries `syncs` is refused with a 400. A sync the write refuses answers 400 `SYNC_INVALID`, whose `details`
         name the sync and the field.
 
-        With `?dryRun=true` the request runs the checks the write runs and stores nothing, installs nothing and
-        creates no schema, and answers 200 with the environment as the write would leave it, in its public view
-        (`syncs` as the write would store them, each with `withheldFields` and no secret; the rest as the environment
-        has it now). Every refusal, and the 404 for an environment that does not exist, is the write's own. A sync sent with no
-        `secrets` passes, since the write keeps the stored secrets, or stores none; a dry run does not validate
-        secrets it was not sent. `dryRun` is `true` or `false`; any other value is a 400.
+        With `?dryRun=true` the request runs the checks the write runs, in the code the write runs them in, and stores
+        nothing, installs nothing, creates no schema and opens no connection. It answers 200 with the environment as
+        the write would leave it, in its public view (`syncs` as the write would store them, each with `withheldFields`
+        and no secret; `connections`, `storageDestinations` and `readme` as the write would leave them, and a list the
+        body does not carry as it is now). Every refusal, and the 404 for an environment that does not exist, is the
+        write's own. A sync sent with no `secrets` passes, since the write keeps the stored secrets, or stores none; a
+        dry run does not validate secrets it was not sent. `dryRun` is `true` or `false`; any other value is a 400.
       parameters:
         - name: environmentName
           in: path
@@ -418,7 +423,7 @@ paths:
               $ref: "#/components/schemas/Environment"
       responses:
         "200":
-          description: Returns the environment updated
+          description: Returns the environment updated, or with `dryRun=true` the environment the write would leave
           content:
             application/json:
               schema:
