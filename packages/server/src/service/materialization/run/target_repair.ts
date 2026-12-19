@@ -89,6 +89,17 @@ export async function repairInterruptedRun(args: {
    /** Tables a run of the package is writing now: never touched. */
    inFlight?: ReadonlySet<string>;
    sleep?: (ms: number) => Promise<void>;
+   /**
+    * Run a standalone repair's statements on the session that writes
+    * `connectionName`'s tables: for a managed DuckLake connection, whose
+    * serve attach is read-only, its read-write session
+    * (onWritableConnection). Absent: the connection itself.
+    */
+   onWritable?: <T>(
+      connectionName: string,
+      connection: MalloyConnection,
+      fn: (connection: MalloyConnection) => Promise<T>,
+   ) => Promise<T>;
 }): Promise<"none" | "settled" | "owed"> {
    const { run, store } = args;
    let targets: MaterializationTarget[];
@@ -182,50 +193,61 @@ async function repairStoredTarget(
       }
       return true;
    }
-   const dialect = connection.dialectName;
-   const exec = async (sql: string) => {
-      await connection.runSQL(sql);
-   };
-   // A swap cut short. Where the swap is one transaction there is no
-   // backup to find, and the probes find none (a repair is rare: they are
-   // not gated as a re-send's are).
-   if (target.phase === "swapping" && target.generation !== null) {
-      const settled = await settleCutSwap({
-         connection,
-         physicalTableName: target.physicalTableName,
-         sourceEntityId: target.sourceEntityId,
-         address: target.address,
-         generation: target.generation,
-         cutRun: run.id,
-         settlingRun: run.id,
-         ...(args.committed ? { committed: args.committed } : {}),
-      });
-      owes.push(...settled.owes);
-      if (settled.refuse !== undefined) return false;
-   }
-   // A scratch name only this run uses: a copy a settle of an earlier
-   // attempt parked there and could not drop is this run's alone.
-   await exec(
-      `DROP TABLE IF EXISTS ${TablePath.renderManifest(scratchNameOf(target.physicalTableName, run.id), dialect)}`,
-   );
-   const staging = await stagingOwner(connection, target);
-   if (staging === "other") {
-      owes.push(target.stagingTableName!);
-      logger.info(
-         "Left a staging table no stamp proves is the interrupted run's; its repair stays owed",
-         {
-            runId: run.id,
-            stagingTableName: target.stagingTableName,
-         },
-      );
-      return false;
-   }
-   if (staging === "own") {
+   // Standalone: the repair writes, so on the session that writes the
+   // connection's tables.
+   const onWritable =
+      args.onWritable ??
+      (<T>(
+         _name: string,
+         c: MalloyConnection,
+         fn: (c: MalloyConnection) => Promise<T>,
+      ) => fn(c));
+   return onWritable(handles.connectionName, connection, async (connection) => {
+      const dialect = connection.dialectName;
+      const exec = async (sql: string) => {
+         await connection.runSQL(sql);
+      };
+      // A swap cut short. Where the swap is one transaction there is no
+      // backup to find, and the probes find none (a repair is rare: they are
+      // not gated as a re-send's are).
+      if (target.phase === "swapping" && target.generation !== null) {
+         const settled = await settleCutSwap({
+            connection,
+            physicalTableName: target.physicalTableName,
+            sourceEntityId: target.sourceEntityId,
+            address: target.address,
+            generation: target.generation,
+            cutRun: run.id,
+            settlingRun: run.id,
+            ...(args.committed ? { committed: args.committed } : {}),
+         });
+         owes.push(...settled.owes);
+         if (settled.refuse !== undefined) return false;
+      }
+      // A scratch name only this run uses: a copy a settle of an earlier
+      // attempt parked there and could not drop is this run's alone.
       await exec(
-         `DROP TABLE IF EXISTS ${TablePath.renderManifest(target.stagingTableName!, dialect)}`,
+         `DROP TABLE IF EXISTS ${TablePath.renderManifest(scratchNameOf(target.physicalTableName, run.id), dialect)}`,
       );
-   }
-   return true;
+      const staging = await stagingOwner(connection, target);
+      if (staging === "other") {
+         owes.push(target.stagingTableName!);
+         logger.info(
+            "Left a staging table no stamp proves is the interrupted run's; its repair stays owed",
+            {
+               runId: run.id,
+               stagingTableName: target.stagingTableName,
+            },
+         );
+         return false;
+      }
+      if (staging === "own") {
+         await exec(
+            `DROP TABLE IF EXISTS ${TablePath.renderManifest(target.stagingTableName!, dialect)}`,
+         );
+      }
+      return true;
+   });
 }
 
 /**

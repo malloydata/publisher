@@ -284,6 +284,12 @@ export class DatabaseTier {
       // that cannot be written drops the staging table and leaves the
       // previous table serving.
       await checkpointOrDrop(request.checkpoint, dropStaging);
+      // The stamp and the checkpoint are awaited writes: an abort that
+      // arrived during them stops the run before the swap as well.
+      if (signal?.aborted) {
+         await dropStaging();
+         throw new BuildCancelledError();
+      }
       await swapIntoPlace({
          connection,
          runOptions,

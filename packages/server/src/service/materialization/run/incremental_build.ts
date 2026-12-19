@@ -1105,6 +1105,9 @@ export async function applyIncrementalStep(params: {
    // as they were. One that arrives while the script runs can still commit.
    throwIfCancelled(target.runSignal ?? target.abortSignal);
    await target.beforeDelta?.({ start: step.start, end: step.end });
+   // Again after the awaited checkpoint: a Snowflake script takes no abort
+   // signal, so one that arrived during the write must stop it here.
+   throwIfCancelled(target.runSignal ?? target.abortSignal);
    const startTime = performance.now();
    // One call, so the range replace's DELETE and INSERT commit or roll back
    // together (see deltaScript). A failure leaves the table and the boundary

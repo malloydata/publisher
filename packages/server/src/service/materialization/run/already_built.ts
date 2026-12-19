@@ -53,8 +53,11 @@ export const ALREADY_BUILT = "already_built";
 
 /** What a re-sent instruction's proof decided. */
 export type AlreadyBuilt =
-   /** Built before: commit this entry, build nothing. */
-   | { entry: ManifestEntry }
+   /**
+    * Built before: commit this entry, build nothing. `readBack`: the entry
+    * was read back from the table, so it carries no key checks of its build.
+    */
+   | { entry: ManifestEntry; readBack?: true }
    /** An incremental table whose build only the stamp proves: rebuild it in full. */
    | { reseed: true };
 
@@ -96,7 +99,8 @@ export async function alreadyBuilt(args: {
       physicalTableName: string;
       address: string;
       generation: number;
-   }) => Promise<boolean | "unknown">;
+      run?: string;
+   }) => Promise<boolean | "unknown" | "attempt_unknown">;
    /** Record tables this re-send leaves owed on its target. */
    owe?: (names: string[]) => Promise<void>;
 }): Promise<AlreadyBuilt | undefined> {
@@ -133,6 +137,9 @@ export async function alreadyBuilt(args: {
       return {
          entry: {
             ...(recorded as unknown as ManifestEntry),
+            // The id is the current instruction's, which the host echoes;
+            // the build's own timestamps, contract and ledger are kept.
+            materializedTableId: instruction.materializedTableId,
             reused: ALREADY_BUILT,
          },
       };
@@ -154,6 +161,7 @@ export async function alreadyBuilt(args: {
          generation,
          new Date(stamp.at * 1000).toISOString(),
       ),
+      readBack: true,
    };
 }
 

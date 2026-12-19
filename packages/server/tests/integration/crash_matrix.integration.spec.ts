@@ -17,7 +17,7 @@ import { type ChildProcess, spawn } from "child_process";
 import fs from "fs";
 import os from "os";
 import path from "path";
-import { fileURLToPath } from "url";
+import { fileURLToPath, pathToFileURL } from "url";
 import { getFreePort, pollUntil } from "../harness/spawn_server";
 
 /**
@@ -823,12 +823,16 @@ const boundaries: Boundary[] = [
          const id = "run-mid-swap-aside";
          const [run] = await listRuns(id);
          // The repair runs once the package has loaded after the boot.
-         let served: unknown;
+         // Settled once its target is no longer open (the repair's last
+         // write), not once the restored value reads.
          await pollUntil(
             async () =>
-               typeof (served = await fileDbValue("aside_t")) === "number",
+               (await runTargets(id, run.id)).every(
+                  (t) => t.phase === "failed" || t.phase === "swapped",
+               ),
             60_000,
          );
+         const served = await fileDbValue("aside_t");
          const targets = await runTargets(id, run.id);
          const tables = (await fileDbTables()).filter((t) =>
             t.startsWith("aside_t"),
@@ -1046,6 +1050,9 @@ function layDownUnversionedTree(name: string, n: number): void {
 /** What `aside_t` served before the boundary that cuts its swap short. */
 let asideBefore: unknown;
 
+/** The catalog databases {@link lakeConfig} created, dropped at teardown. */
+const lakeDatabases: string[] = [];
+
 /**
  * A DuckLake connection and storage destination over a catalog database of
  * its own on {@link LAKE_URL}, its data under `root`.
@@ -1061,6 +1068,7 @@ async function lakeConfig(root: string): Promise<{
    await admin.connect();
    try {
       await admin.query(`CREATE DATABASE ${databaseName}`);
+      lakeDatabases.push(databaseName);
    } finally {
       await admin.end();
    }
@@ -1305,6 +1313,22 @@ afterAll(async () => {
    await server?.kill();
    for (const dir of [root, srcRoot]) {
       if (dir) fs.rmSync(dir, { recursive: true, force: true });
+   }
+   if (lakeDatabases.length > 0) {
+      const { Client } = await import("pg");
+      const admin = new Client({ connectionString: LAKE_URL });
+      try {
+         await admin.connect();
+         for (const name of lakeDatabases) {
+            await admin
+               .query(`DROP DATABASE IF EXISTS ${name} WITH (FORCE)`)
+               .catch(() => {});
+         }
+      } catch {
+         // Best-effort: a teardown that cannot reach the server leaves them.
+      } finally {
+         await admin.end().catch(() => {});
+      }
    }
 });
 
@@ -2081,7 +2105,9 @@ describe.skipIf(!LAKE_URL)("crash matrix: two runners on one warehouse", () => {
       const bind = await fetch(`${raceApi(b)}/versions/1.0.0/manifest`, {
          method: "PUT",
          headers: json,
-         body: JSON.stringify({ manifestLocation: `file://${manifestPath}` }),
+         body: JSON.stringify({
+            manifestLocation: pathToFileURL(manifestPath).href,
+         }),
       });
       expect([bind.status, await bind.text()]).toEqual([
          200,

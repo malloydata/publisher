@@ -3,8 +3,9 @@
 
 // A host's re-send that finds a swap cut short at its table (already_built.ts
 // over cut_swap.ts): the re-send is the one actor that settles it. It finds
-// the cut's backup through the run that cut it, never adopts, never leaves
-// the name empty, moves only a table whose stamp names the cut build, and
+// the cut's backup through the run that cut it, never adopts, leaves the
+// name empty only when both renames of a failed restore fail (owing both),
+// moves only a table whose stamp names the cut build, and
 // is refused, retryably, whenever it cannot settle; the target reports what
 // it owes.
 
@@ -94,7 +95,11 @@ function warehouse(
 
 async function resend(
    connection: MalloyConnection,
-   committed: boolean | "unknown" | ((generation: number) => boolean),
+   committed:
+      | boolean
+      | "unknown"
+      | "attempt_unknown"
+      | ((generation: number, run?: string) => boolean | "attempt_unknown"),
    options: { generation?: number; targets?: RunTargets } = {},
 ) {
    const owed: string[][] = [];
@@ -121,7 +126,7 @@ async function resend(
          runId: "run-b",
          committed: async (build) =>
             typeof committed === "function"
-               ? committed(build.generation)
+               ? committed(build.generation, build.run)
                : committed,
          ...(options.targets ? { targets: options.targets } : {}),
          owe: async (names) => {
@@ -153,6 +158,25 @@ describe("a re-send beside a swap cut short at its table", () => {
       expect([error, answer, owed]).toEqual([undefined, undefined, []]);
       expect(w.tables).toEqual({ [PHYSICAL]: "cut g2" });
       expect(w.statements.some((s) => s.includes("RENAME"))).toBe(false);
+   });
+
+   it("asks whether the cut run's own attempt committed, naming that run", async () => {
+      const w = cutAfterRenameIn();
+      const asked: (string | undefined)[] = [];
+      await resend(w.connection, (_g, run) => {
+         asked.push(run);
+         return true;
+      });
+      expect(asked).toEqual(["run-a"]);
+   });
+
+   it("keeps the backup, owed, and moves nothing, when a manifest names the build but not which attempt", async () => {
+      const w = cutAfterRenameIn();
+      const { error, owed } = await resend(w.connection, "attempt_unknown");
+      expect(error).toBeUndefined();
+      expect(owed).toEqual([[BACKUP]]);
+      expect(w.tables).toEqual({ [PHYSICAL]: "cut g2", [BACKUP]: "g1" });
+      expect(w.statements.some((s) => /RENAME|DROP/.test(s))).toBe(false);
    });
 
    it("puts the backup back over an uncommitted cut build, parking it under its own scratch name, and builds", async () => {
@@ -319,6 +343,19 @@ describe("a re-send at a newer generation than a cut left at its table", () => {
       expect(writes).toEqual([
          expect.objectContaining({ materializationId: "run-a", owes: [] }),
       ]);
+   });
+
+   it("keeps an owed backup on the target that owes it when a manifest names the cut build but not which attempt", async () => {
+      const writes: unknown[] = [];
+      const w = cutAfterRenameIn();
+      const { error, owed } = await resend(w.connection, "attempt_unknown", {
+         targets: owingTargets(writes),
+      });
+      expect(error).toBeUndefined();
+      expect(owed).toEqual([[BACKUP]]);
+      expect(w.tables).toEqual({ [PHYSICAL]: "cut g2", [BACKUP]: "g1" });
+      // Nothing struck from run-a's target, which still finds it.
+      expect(writes).toEqual([]);
    });
 
    it("is refused, owing it, while the build at the name beside an owed backup is not committed", async () => {
