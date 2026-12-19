@@ -473,6 +473,7 @@ describe("indexCallerLedger and ledgerFields: the entry is opaque to hosts", () 
             ).toEqual({
                advancedBy: "run-now",
                generation: 7,
+               builtGeneration: 7,
                seededGeneration: 7,
                advances: [],
             });
@@ -494,6 +495,7 @@ describe("indexCallerLedger and ledgerFields: the entry is opaque to hosts", () 
             expect(keys).toEqual({
                advancedBy: "run-now",
                generation: 5,
+               builtGeneration: 5,
                seededGeneration: 1,
                advances: [
                   adv(1, 2),
@@ -550,6 +552,7 @@ describe("indexCallerLedger and ledgerFields: the entry is opaque to hosts", () 
                ).toEqual({
                   advancedBy: "run-now",
                   generation: 4,
+                  builtGeneration: 4,
                   seededGeneration: 2,
                   advances: [
                      {
@@ -601,10 +604,17 @@ describe("indexCallerLedger and ledgerFields: the entry is opaque to hosts", () 
                   "none",
                   2,
                ),
-            ).toEqual({ advancedBy: "r2", generation: 2, ...priorChain });
-            // With no advancedBy to write beside them, none: a release
-            // before 0.28.0 that deltas over such an entry writes no
-            // seededBy, so nothing would show the keys gone stale.
+            ).toEqual({
+               advancedBy: "r2",
+               generation: 2,
+               builtGeneration: 2,
+               ...priorChain,
+            });
+            // With no advancedBy to write beside them, none of the history:
+            // a release before 0.28.0 that deltas over such an entry writes
+            // no seededBy, so nothing would show the keys gone stale. The
+            // build the boundary describes is still named, for the delta
+            // guard (stampAgainstLedger).
             expect(
                ledgerExtensionKeys(
                   withStep({ mode: "skip", priorBuild: at(2), priorChain }),
@@ -613,11 +623,12 @@ describe("indexCallerLedger and ledgerFields: the entry is opaque to hosts", () 
                   "none",
                   2,
                ),
-            ).toBeUndefined();
+            ).toEqual({ builtGeneration: 2 });
             const echoed = refresh([
                {
                   ...ENTRY,
                   generation: 9,
+                  builtGeneration: 9,
                   seededGeneration: 9,
                   advances: [adv(8, 9)],
                   // The run-keyed history a release before generations wrote.

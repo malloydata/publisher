@@ -1842,6 +1842,17 @@ describe("reclaiming an archived version's tables", () => {
          expect(await statusOf(swept.id)).toBe("FAILED");
       });
 
+      it("marks a swept run that left no target open as repaired, so no later load reads its targets", async () => {
+         await publish("1.0.0", 1, "version", { detail: true });
+         const swept = await sweptRun("1.0.0");
+         expect(swept.metadata?.targetsRepaired).toBeUndefined();
+         await service.reclaimSweptRunTables(ENV, PKG);
+         expect(
+            (await repo.getMaterializationById(swept.id))?.metadata
+               ?.targetsRepaired,
+         ).toBe(true);
+      });
+
       it("are dropped when another run derives the plan, and that run's own tables stay", async () => {
          await publish("1.0.0", 1, "version", { detail: true });
          await publish("2.0.0", 2, "version");

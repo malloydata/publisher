@@ -255,6 +255,10 @@ export const INCREMENTAL_STEP_REASONS = [
    "table_emptied",
    "shape_mismatch",
    "ledger_entry_malformed",
+   // The table's build stamp names a newer build than the one its recorded
+   // boundary describes: a reseed or a delta landed whose manifest the
+   // ledger never received.
+   "table_rebuilt_since_ledger",
    // The delta could not be planned.
    "plan_error",
    // A merge's delta held one `merge_key=` value twice, so it was rolled back.
