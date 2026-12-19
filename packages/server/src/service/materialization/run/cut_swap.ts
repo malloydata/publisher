@@ -200,7 +200,8 @@ export async function settleCutSwap(args: {
             settled,
          };
       }
-      settled.push(backup.name);
+      // A backup kept, owed, is not settled: the target owing it keeps it.
+      if (!one.owes.includes(backup.name)) settled.push(backup.name);
       if (one.owes.length > 0) owesBeside = [...one.owes, ...owesBeside];
       servedStamp = await stampOf(physical).catch(() => "unread" as const);
    }

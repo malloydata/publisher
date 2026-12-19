@@ -345,6 +345,19 @@ describe("a re-send at a newer generation than a cut left at its table", () => {
       ]);
    });
 
+   it("keeps an owed backup on the target that owes it when a manifest names the cut build but not which attempt", async () => {
+      const writes: unknown[] = [];
+      const w = cutAfterRenameIn();
+      const { error, owed } = await resend(w.connection, "attempt_unknown", {
+         targets: owingTargets(writes),
+      });
+      expect(error).toBeUndefined();
+      expect(owed).toEqual([[BACKUP]]);
+      expect(w.tables).toEqual({ [PHYSICAL]: "cut g2", [BACKUP]: "g1" });
+      // Nothing struck from run-a's target, which still finds it.
+      expect(writes).toEqual([]);
+   });
+
    it("is refused, owing it, while the build at the name beside an owed backup is not committed", async () => {
       const writes: unknown[] = [];
       const w = warehouse(

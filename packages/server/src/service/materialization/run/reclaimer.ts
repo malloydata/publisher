@@ -1749,7 +1749,9 @@ export class Reclaimer {
          const registered = await this.registeredManifestEntries(environment);
          if ("unreadable" in registered) return "unknown";
          // A stored table a host committed is in its manifest's database
-         // entries; an extract's, in its destination entries.
+         // entries; an extract's, in its destination entries. An entry
+         // keyed by the host's own id, with no builtAddress, matches no
+         // content address, so it proves nothing either way.
          const named =
             registered.builds.some(
                (b) =>

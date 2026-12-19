@@ -1003,12 +1003,13 @@ export class InstructedBuild {
          sourceEntityId,
          withRollupUpstreamReuse(run, persistSource, sourceEntityId, built),
       );
-      // A build answered "already built" keeps the key checks its build
-      // recorded: checked now, they would describe today's inputs, not the
-      // table's. One read back from its stamp carries none, so they stay
-      // unverified.
+      // A build answered "already built" from its record keeps the key
+      // checks its build recorded: checked now, they would describe today's
+      // inputs, not the table's. One read back from its stamp carries none,
+      // so its keys are checked now, the only evidence there is.
       const checked =
-         built.reused === ALREADY_BUILT
+         built.reused === ALREADY_BUILT &&
+         !run.readBackAddresses?.has(sourceEntityId)
             ? provenanced
             : await this.checkedKeys(
                  run,
@@ -1275,6 +1276,9 @@ export class InstructedBuild {
             checkpoint,
          );
          if (proof && "entry" in proof) {
+            if (proof.readBack) {
+               (run.readBackAddresses ??= new Set()).add(sourceEntityId);
+            }
             return decoratedEntry(compiled, persistSource, proof.entry);
          }
          const buildInstruction: BuildInstruction = proof?.reseed
