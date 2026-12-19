@@ -324,6 +324,10 @@ function describeWarehouse(target: WarehouseTarget): void {
             : `"${database()}"."${scratch.container}"."${name}"`;
       }
 
+      /** A lower-case column name, quoted where the warehouse folds case. */
+      const col = (name: string) =>
+         dialect === "snowflake" ? `"${name}"` : name;
+
       /** A fixture view's path, as `wh.table('…')` takes it. */
       function viewPath(name: string): string {
          return dialect === "bigquery"
@@ -349,8 +353,10 @@ function describeWarehouse(target: WarehouseTarget): void {
                : slow
                  ? `SYSTEM$WAIT(${SLOW_SECONDS})`
                  : "CAST('0' AS VARCHAR)";
+         // Lower-case column names on both: Snowflake folds an unquoted
+         // alias to upper case, which the model's `v` would not name.
          await run(
-            `CREATE OR REPLACE VIEW ${view} AS SELECT ${v} AS v, ${w} AS w`,
+            `CREATE OR REPLACE VIEW ${view} AS SELECT ${v} AS ${col("v")}, ${w} AS ${col("w")}`,
          );
       }
 
@@ -360,7 +366,9 @@ function describeWarehouse(target: WarehouseTarget): void {
             (t) => t.toLowerCase() === table,
          );
          if (actual === undefined) return `no table ${table}`;
-         const rows = (await run(`SELECT v FROM ${qualified(actual)}`)).rows;
+         const rows = (
+            await run(`SELECT ${col("v")} FROM ${qualified(actual)}`)
+         ).rows;
          const v = rows[0] ? column(rows[0], "v") : undefined;
          return v === undefined || v === null ? v : Number(v);
       }
