@@ -1252,24 +1252,6 @@ export class InstructedBuild {
          sourceEntityId,
          graphConnectionName,
       );
-      // What a built entry says beyond the build itself; an entry answered
-      // "already built" says it too.
-      const decorateBuilt = (built: ManifestEntry): ManifestEntry => {
-         // A manifest travels without its build plan, so this is the only
-         // signal that a table belongs to a rollup in no model file; served
-         // as an ordinary binding it would be silently dropped.
-         if (compiled.tables[persistSource.sourceID]?.rollup) {
-            built = { ...built, origin: "rollup" as const };
-         }
-         // The upstream tables' column types its address folds in, so a host
-         // keeps what each table was built from.
-         const upstreamSchemas = upstreamSchemasOfSource(
-            persistSource,
-            compiled.upstreamSchemas,
-         );
-         if (upstreamSchemas) built = { ...built, upstreamSchemas };
-         return built;
-      };
       const checkBuildAndMark = async (): Promise<ManifestEntry> => {
          // A `name=` another package holds fails the source before anything
          // is written, the uniqueness check included.
@@ -1290,35 +1272,17 @@ export class InstructedBuild {
          assertPairLeafKeys(run, persistSource);
 
          // A re-sent instruction for a build that already happened commits
-         // that build's entry and builds nothing; an incremental table only
-         // its stamp proves is rebuilt in full (already_built.ts).
-         const proof = await alreadyBuilt({
-            instruction,
-            address: sourceEntityId,
+         // that build's entry and builds nothing (already_built.ts).
+         const proof = await resendProof(
+            run,
             persistSource,
+            instruction,
+            sourceEntityId,
             connection,
-            ...resendSeams(run, checkpoint),
-            incremental:
-               sourceIncrementalRefresh(run.incremental, persistSource, {
-                  physicalTableName: instruction.physicalTableName,
-                  sourceEntityId,
-               }) !== undefined,
-            upstreamBuilt: upstreamBuiltThisRun(
-               run,
-               persistSource.sourceID,
-               sourceEntityId,
-            ),
-         });
+            checkpoint,
+         );
          if (proof && "entry" in proof) {
-            // Read by this run's downstreams as a table built now would be,
-            // under the quoted path a build's CREATE uses.
-            run.manifest.update(sourceEntityId, {
-               tableName: TablePath.renderManifest(
-                  instruction.physicalTableName,
-                  persistSource.dialectName,
-               ),
-            });
-            return decorateBuilt(proof.entry);
+            return decoratedEntry(compiled, persistSource, proof.entry);
          }
          const buildInstruction: BuildInstruction = proof?.reseed
             ? { ...instruction, reseed: true }
@@ -1376,7 +1340,7 @@ export class InstructedBuild {
                   : {}),
             },
          });
-         built = decorateBuilt(built);
+         built = decoratedEntry(compiled, persistSource, built);
          // Every database table a build writes carries the package's mark,
          // whoever named it (an author's name=, Publisher, or a host's
          // instruction), so a caller's drop can prove the table is this
@@ -2781,4 +2745,71 @@ function rollupOptions(
    return table?.kind === "rollup"
       ? { rollup: true, presentedName: rollupLabel(table.rollup) }
       : {};
+}
+
+/**
+ * What a built entry says beyond the build itself; an entry answered
+ * "already built" says it too.
+ */
+function decoratedEntry(
+   compiled: InstructedRun["compiled"],
+   persistSource: PersistSource,
+   built: ManifestEntry,
+): ManifestEntry {
+   // A manifest travels without its build plan, so this is the only
+   // signal that a table belongs to a rollup in no model file; served
+   // as an ordinary binding it would be silently dropped.
+   if (compiled.tables[persistSource.sourceID]?.rollup) {
+      built = { ...built, origin: "rollup" as const };
+   }
+   // The upstream tables' column types its address folds in, so a host
+   // keeps what each table was built from.
+   const upstreamSchemas = upstreamSchemasOfSource(
+      persistSource,
+      compiled.upstreamSchemas,
+   );
+   if (upstreamSchemas) built = { ...built, upstreamSchemas };
+   return built;
+}
+
+/**
+ * Whether a re-sent instruction names a build that already happened: its
+ * entry when it does, which this run's downstreams then read as a table
+ * built now, under the quoted path a build's CREATE uses; `reseed` when an
+ * incremental table only its stamp proves is to be rebuilt in full.
+ */
+async function resendProof(
+   run: InstructedRun,
+   persistSource: PersistSource,
+   instruction: BuildInstruction,
+   sourceEntityId: string,
+   connection: MalloyConnection,
+   checkpoint: ReturnType<typeof checkpointOf>,
+): ReturnType<typeof alreadyBuilt> {
+   const proof = await alreadyBuilt({
+      instruction,
+      address: sourceEntityId,
+      persistSource,
+      connection,
+      ...resendSeams(run, checkpoint),
+      incremental:
+         sourceIncrementalRefresh(run.incremental, persistSource, {
+            physicalTableName: instruction.physicalTableName,
+            sourceEntityId,
+         }) !== undefined,
+      upstreamBuilt: upstreamBuiltThisRun(
+         run,
+         persistSource.sourceID,
+         sourceEntityId,
+      ),
+   });
+   if (proof && "entry" in proof) {
+      run.manifest.update(sourceEntityId, {
+         tableName: TablePath.renderManifest(
+            instruction.physicalTableName,
+            persistSource.dialectName,
+         ),
+      });
+   }
+   return proof;
 }
