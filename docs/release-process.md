@@ -200,7 +200,9 @@ once, labels the issue `needs-info`, and closes it after 14 days without a reply
 - A Publisher patch never moves a downstream deployment by itself. Consumer bumps stay
   human-reviewed, at most one a day.
 
-TODO, to set up: issue forms that require the version; the `regression`, `needs-info` and `community` labels; the scheduled triage agent
+Done: the `regression`, `needs-info` and `community` labels exist on the repository.
+
+TODO, to set up: issue forms that require the version (PR #2796); the scheduled triage agent
 and the patch agent it hands reproduced issues to; the two-hour hold window on the "Next release"
 issue; rollout checks that open issues when they breach.
 
@@ -231,8 +233,10 @@ process work around it and keeps the author informed.
 An agent never merges a community PR without a reviewer's acceptance, and never runs a fork's code
 with secrets.
 
-TODO, to set up: automatic `community` labelling, a CODEOWNERS file for review routing, and a
-section in [CONTRIBUTING.md](../CONTRIBUTING.md) describing this path.
+Done: automatic `community` labelling, and review routing: the labelling workflow (PR #2797)
+requests the maintainer's review, so no CODEOWNERS file is needed.
+
+TODO, to set up: a section in [CONTRIBUTING.md](../CONTRIBUTING.md) describing this path.
 
 ## 6. How agents run it
 
