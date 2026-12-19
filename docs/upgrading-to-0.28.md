@@ -13,9 +13,9 @@ SPDX-License-Identifier: MIT
 4. [Check before you upgrade](#4-check-before-you-upgrade): find what changes first.
 
 The release notes on the [GitHub Release](https://github.com/malloydata/publisher/releases) carry
-the full note for each change. Most rows below are deprecations that reached their `removeIn` in
-the [deprecation register](deprecations.md); each was counted by
-`publisher_deprecated_usage_total` on 0.27.x.
+the full note for each change. Many rows below are deprecations that reached their `removeIn` in
+the [deprecation register](deprecations.md), each counted by `publisher_deprecated_usage_total` on
+0.27.x; the others are new contracts, such as a stored build's generation.
 
 ## 1. Package authors (models)
 

@@ -358,9 +358,9 @@ export class MaterializationController {
          ...(ref.builtAt !== undefined
             ? { builtAt: referenceInstant(ref.builtAt, "builtAt") }
             : {}),
-         // The upstream entry's generation, carried with the reference and
-         // read for nothing else. One that is not a generation is dropped,
-         // never refused.
+         // The upstream entry's generation, carried with the reference: the
+         // build a downstream's builtFrom and an extract's upstream name.
+         // One that is not a generation is dropped, never refused.
          ...(isGeneration(ref.generation)
             ? { generation: ref.generation }
             : {}),
