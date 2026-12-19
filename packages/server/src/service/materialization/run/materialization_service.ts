@@ -890,7 +890,8 @@ export class MaterializationService {
          // Its path names the run, so a Postgres session's
          // `application_name` (`malloy-publisher/build/build/<run>`) finds
          // a statement a dead process left running. A statement waits
-         // for a build session as long as a build statement may run.
+         // for a build session as long as a build statement may run, and a
+         // stop or the run deadline ends a wait under way (`waitSignal`).
          buildOneSource: (options) =>
             withSessionScope(
                {
@@ -902,6 +903,7 @@ export class MaterializationService {
                   reservations: new Map(),
                   environment: options.environment.getEnvironmentName(),
                   signal: undefined,
+                  waitSignal: options.signal,
                   waitUntil: buildSessionWaitUntil,
                },
                () => buildSource(options),
@@ -2507,6 +2509,7 @@ export class MaterializationService {
                   reservations: new Map(),
                   environment: run.environmentName,
                   signal: undefined,
+                  waitSignal: run.signal,
                   waitUntil: buildSessionWaitUntil,
                },
                () => builder.build(node),

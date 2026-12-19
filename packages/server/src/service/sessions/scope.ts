@@ -36,6 +36,14 @@ export interface SessionScope {
    /** Aborted: a statement waiting for a session stops waiting, and one running is cancelled on the database. */
    signal?: AbortSignal;
    /**
+    * A wait-only abort, a build's run signal: aborted, a statement of this
+    * scope still queued for a session gives up its wait, failing with the
+    * signal's reason. Unlike {@link signal}, it never cancels a statement
+    * already lent a session, and a statement that asks after the abort
+    * waits as before, so a stopped build's cleanup still gets its session.
+    */
+   waitSignal?: AbortSignal;
+   /**
     * Set while the caller holds a lease: a holder never waits for a second
     * one. A flag object for a lease held past the call that took it (a row
     * stream), cleared as the lease comes back.

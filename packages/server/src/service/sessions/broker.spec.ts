@@ -2156,3 +2156,53 @@ describe("the session gauges", () => {
       ]);
    });
 });
+
+describe("a wait-only abort (waitSignal, #2786)", () => {
+   it("ends a build's queued wait when its run stops, and cancels nothing lent", async () => {
+      const f = fakeDriver();
+      const broker = new SessionBroker(
+         limits({ buildPoolSize: 1, waitMs: 5_000 }),
+      );
+      const m = member(broker, f.driver);
+      const run = new AbortController();
+      const scope = { lane: "build" as const, waitSignal: run.signal };
+      // Its own statement, lent a session; another queued behind it.
+      const lent = await withSessionScope(scope, () => m.acquire("build", "b"));
+      const queued = withSessionScope(scope, () =>
+         m.acquire("build", "b"),
+      ).catch((e) => e);
+      await tick();
+      const started = performance.now();
+      run.abort(new Error("the run was stopped"));
+      const err = await queued;
+      expect(performance.now() - started).toBeLessThan(500);
+      expect((err as Error).message).toBe("the run was stopped");
+      // The statement already lent a session is never cancelled.
+      await tick();
+      expect(f.cancelled).toEqual([]);
+      expect(lent.cancelled).toBe(false);
+      lent.release();
+      await m.close();
+   });
+
+   it("lets a statement that asks after the stop wait as before, so a stopped build's cleanup gets its session", async () => {
+      const f = fakeDriver();
+      const broker = new SessionBroker(
+         limits({ buildPoolSize: 1, waitMs: 5_000 }),
+      );
+      const m = member(broker, f.driver);
+      const run = new AbortController();
+      run.abort();
+      const scope = { lane: "build" as const, waitSignal: run.signal };
+      const held = await withSessionScope({ lane: "build" }, () =>
+         m.acquire("build", "other"),
+      );
+      setTimeout(() => held.release(), 50);
+      const cleanup = await withSessionScope(scope, () =>
+         m.acquire("build", "drop"),
+      );
+      expect(cleanup.cancelled).toBe(false);
+      cleanup.release();
+      await m.close();
+   });
+});
