@@ -234,9 +234,11 @@ describe("normalizePackageTree", () => {
    it("refuses links whose copies nest past the longest path, as a limit", async () => {
       const dir = root();
       const name = (i: number) => `${"d".repeat(200)}${i}`;
-      for (let i = 0; i < 12; i++) fs.mkdirSync(path.join(dir, name(i)));
-      fs.writeFileSync(path.join(dir, name(11), "f.csv"), "x");
-      for (let i = 0; i < 11; i++) {
+      // About 5,000 characters nested: past PATH_MAX on Linux (4096) too.
+      const depth = 26;
+      for (let i = 0; i < depth; i++) fs.mkdirSync(path.join(dir, name(i)));
+      fs.writeFileSync(path.join(dir, name(depth - 1), "f.csv"), "x");
+      for (let i = 0; i < depth - 1; i++) {
          fs.symlinkSync(
             `../${name(i + 1)}`,
             path.join(dir, name(i), `${"l".repeat(200)}`),

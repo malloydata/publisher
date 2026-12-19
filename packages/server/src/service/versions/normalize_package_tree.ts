@@ -14,8 +14,9 @@
  *   is inside is a loop.
  * - A link out of the package, a dangling one, a loop, and any special file
  *   (a FIFO, a socket, a device) are removed, each reported by path, never
- *   its target. None was usable before: a compile, DuckDB and the listing
- *   already refuse them.
+ *   its target.
+ * - The copies are bounded (entries, bytes, the longest path): links that
+ *   multiply refuse the publish (413) rather than fill the disk.
  *
  * Runs after the content hash is taken, so a version republished from the
  * same source keeps its hash. `.git` is left as it is: no reader reads it.
@@ -184,8 +185,11 @@ const within = (parent: string, child: string) =>
 
 /**
  * Make the staged tree at `root` plain, in place. Returns each entry it
- * removed, sorted by path. Never throws for an entry it cannot read: that
- * entry is removed and reported.
+ * removed, sorted by path. An entry it cannot resolve (a link that dangles,
+ * loops or leaves the package, or a special file) is removed and reported.
+ * A tree that changes under it refuses with {@link PackageTreeChangedError}
+ * (409); copies past a limit, the longest path included, refuse with
+ * `ArchiveTooLargeError` (413); any other I/O failure is thrown as is.
  */
 export async function normalizePackageTree(
    root: string,
