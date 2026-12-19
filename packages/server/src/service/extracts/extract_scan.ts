@@ -39,7 +39,6 @@
 
 import { destinationTablePath } from "../materialization/domain/destination_table_path";
 import { Annotations, MalloyTranslator } from "@malloydata/malloy";
-import { createHash } from "crypto";
 import { ParseUtil, type Tag } from "@malloydata/malloy-tag";
 import * as path from "path";
 import { fileURLToPath, pathToFileURL } from "url";
@@ -96,6 +95,7 @@ import {
    type StorageWarning,
    keyLineOf,
 } from "./storage_rewrite";
+import { canonicalJson, sha256Hex } from "../address/digest";
 
 /** The route an extract is declared on: `#(extract)`. */
 const EXTRACT_ROUTE = "extract";
@@ -544,7 +544,7 @@ export function hasSyntaxError(text: string): boolean {
 
 /** A file's text digest, as {@link boundExtractFiles} names it. */
 export function extractTextDigest(text: string): string {
-   return createHash("sha256").update(text).digest("hex");
+   return sha256Hex(text);
 }
 
 /**
@@ -3111,13 +3111,11 @@ function declarationsOf(
       }
       d.gateReads = [...names].sort();
       d.gateReaders = readers;
-      d.decisionDigest = createHash("sha256")
-         .update(
-            JSON.stringify(
-               [...decided].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)),
-            ),
-         )
-         .digest("hex");
+      d.decisionDigest = sha256Hex(
+         canonicalJson(
+            [...decided].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)),
+         ),
+      );
    }
 
    // A stored table over an extract's reader (a #(materialize), a rollup, a

@@ -5,8 +5,8 @@
 -- ==== source regions
 -- sourceID: regions@<hammer>/jt/jt.malloy
 -- connection: orders_pg
--- sourceEntityId: 9c2f05a717fe2161bbb147f590d625da5de3a7bc7a8b4c0d4e5cffa38b83982f
--- compiler key: 9c2f05a717fe2161bbb147f590d625da5de3a7bc7a8b4c0d4e5cffa38b83982f (the sourceEntityId)
+-- sourceEntityId: 14c441ccf0f220d608dc39ef13436c50f09be4d880d9c55120524f5a1a41219f
+-- compiler key: 9c2f05a717fe2161bbb147f590d625da5de3a7bc7a8b4c0d4e5cffa38b83982f
 -- build SQL:
 SELECT 
    base."region_id" as "region_id",
@@ -18,8 +18,8 @@ ORDER BY 1 asc NULLS LAST
 -- ==== source orders
 -- sourceID: orders@<hammer>/jt/jt.malloy
 -- connection: orders_pg
--- sourceEntityId: 564149a103dc700271633fbe82a9b0b1762021a99d6dfda750206ff461bd12e8
--- compiler key: 564149a103dc700271633fbe82a9b0b1762021a99d6dfda750206ff461bd12e8 (the sourceEntityId)
+-- sourceEntityId: 4c37a4f460777ecb6390e577cf4e64bc24a54e669cbea96219346f296d8492e3
+-- compiler key: 564149a103dc700271633fbe82a9b0b1762021a99d6dfda750206ff461bd12e8
 -- build SQL:
 SELECT 
    base."order_id" as "order_id",

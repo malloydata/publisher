@@ -5,8 +5,8 @@
 -- ==== source recent_body
 -- sourceID: recent_body@<pkg>/m.malloy
 -- connection: duckdb
--- sourceEntityId: 107d1dd8522aeeba7588cf8afc6b8843d802c6e5edde9a26b5176861e3394e7e
--- compiler key: 107d1dd8522aeeba7588cf8afc6b8843d802c6e5edde9a26b5176861e3394e7e (the sourceEntityId)
+-- sourceEntityId: 5a70bb0741e7b5da2fe63fb17f00f601f339d058a462847d5c97202fb2786e2c
+-- compiler key: 107d1dd8522aeeba7588cf8afc6b8843d802c6e5edde9a26b5176861e3394e7e
 -- build SQL:
 SELECT 
    base."id" as "id",
@@ -27,8 +27,8 @@ WHERE base."created_at">=((LOCALTIMESTAMP - INTERVAL (3650) day))
 -- ==== source recent_read
 -- sourceID: recent_read@<pkg>/m.malloy
 -- connection: duckdb
--- sourceEntityId: b8e1660417d152c47e6402d43cac5b3445a682feaa4410edbedb9791919eaee3
--- compiler key: b8e1660417d152c47e6402d43cac5b3445a682feaa4410edbedb9791919eaee3 (the sourceEntityId)
+-- sourceEntityId: 0aa9568d848e19bba4c51cf0484b38c62a0630051277d43f09f9f8806024a1b9
+-- compiler key: b8e1660417d152c47e6402d43cac5b3445a682feaa4410edbedb9791919eaee3
 -- build SQL:
 SELECT 
    base."id" as "id",

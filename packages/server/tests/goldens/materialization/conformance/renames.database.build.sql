@@ -5,8 +5,8 @@
 -- ==== source daily_r
 -- sourceID: daily_r@<pkg>/m.malloy
 -- connection: duckdb
--- sourceEntityId: 610a61e5c5ec7535205405f43a14d7dc85aa4f8bde6e4f35f3cb2ba1073294e5
--- compiler key: 610a61e5c5ec7535205405f43a14d7dc85aa4f8bde6e4f35f3cb2ba1073294e5 (the sourceEntityId)
+-- sourceEntityId: 04387742fe7ebd38280cbdd8414e290ecd5100512e986cb0089f9242f308e86c
+-- compiler key: 610a61e5c5ec7535205405f43a14d7dc85aa4f8bde6e4f35f3cb2ba1073294e5
 -- build SQL:
 SELECT 
    base."region" as "area",

@@ -12811,6 +12811,16 @@ components:
         does not have to resend a credential it could not read; a field left
         out keeps its stored value, a field sent replaces it, and a field sent
         empty clears it.
+
+        The principal a connection runs as (its user, role, impersonated
+        service account, service principal or access key, and the grants it
+        is given) is not part of a stored table's identity: one stored table
+        serves every principal on the connection, built with what its first
+        builder could see. The exception is a connection identified by its
+        driver's own digest (such as a Postgres one with no host or
+        database), whose user is still hashed. A connection whose principals
+        see different rows must not use stored tables, or must be split into
+        one connection per visibility class (docs/materialization.md).
       properties:
         resource:
           type: string
@@ -13168,7 +13178,8 @@ components:
           description: Name of the PostgreSQL database
         userName:
           type: string
-          description: PostgreSQL username for authentication
+          description: >-
+            PostgreSQL username for authentication. The principal the connection runs as. It is not part of a stored table's identity: one stored table serves every principal on the connection, so a connection whose principals see different rows must not use stored tables, or must be split (docs/materialization.md).
         password:
           x-audience: host
           type: string
@@ -13231,7 +13242,8 @@ components:
           description: Name of the MySQL database
         user:
           type: string
-          description: MySQL username for authentication
+          description: >-
+            MySQL username for authentication. The principal the connection runs as. It is not part of a stored table's identity: one stored table serves every principal on the connection, so a connection whose principals see different rows must not use stored tables, or must be split (docs/materialization.md).
         password:
           x-audience: host
           type: string
@@ -13259,7 +13271,8 @@ components:
           description: Name of the database to open
         user:
           type: string
-          description: SQL Server login name
+          description: >-
+            SQL Server login name. The principal the connection runs as. It is not part of a stored table's identity: one stored table serves every principal on the connection, so a connection whose principals see different rows must not use stored tables, or must be split (docs/materialization.md).
         password:
           x-audience: host
           type: string
@@ -13665,6 +13678,7 @@ components:
             through the impersonated credential. Not supported on DuckDB
             attachedDatabases entries or federated builds from a BigQuery
             source through DuckDB, which require a service account key.
+            The principal the connection runs as. It is not part of a stored table's identity: one stored table serves every principal on the connection, so a connection whose principals see different rows must not use stored tables, or must be split (docs/materialization.md).
         maximumBytesBilled:
           type: string
           description: Maximum bytes to bill for query execution (prevents runaway costs)
@@ -13687,7 +13701,8 @@ components:
           description: Snowflake account identifier
         username:
           type: string
-          description: Snowflake username for authentication
+          description: >-
+            Snowflake username for authentication. The principal the connection runs as. It is not part of a stored table's identity: one stored table serves every principal on the connection, so a connection whose principals see different rows must not use stored tables, or must be split (docs/materialization.md).
         password:
           x-audience: host
           type: ["string", "null"]
@@ -13717,7 +13732,8 @@ components:
             build runs as. It does not restrict which schemas are discoverable.
         role:
           type: ["string", "null"]
-          description: Snowflake role name
+          description: >-
+            Snowflake role name. The principal the connection runs as. It is not part of a stored table's identity: one stored table serves every principal on the connection, so a connection whose principals see different rows must not use stored tables, or must be split (docs/materialization.md).
         responseTimeoutMilliseconds:
           type: integer
           description: Query response timeout in milliseconds
@@ -13740,7 +13756,8 @@ components:
           description: Trino schema name
         user:
           type: string
-          description: Trino username for authentication
+          description: >-
+            Trino username for authentication. The principal the connection runs as. It is not part of a stored table's identity: one stored table serves every principal on the connection, so a connection whose principals see different rows must not use stored tables, or must be split (docs/materialization.md).
         password:
           x-audience: host
           type: string
@@ -13767,7 +13784,8 @@ components:
           description: Personal access token for authentication
         oauthClientId:
           type: string
-          description: OAuth M2M client ID (service principal)
+          description: >-
+            OAuth M2M client ID (service principal). The principal the connection runs as. It is not part of a stored table's identity: one stored table serves every principal on the connection, so a connection whose principals see different rows must not use stored tables, or must be split (docs/materialization.md).
         oauthClientSecret:
           x-audience: host
           type: string
@@ -15683,7 +15701,11 @@ components:
             any depth (declared ones included, used or not), query stages and
             `%{}` embeds (`#@ persist` and `#(materialize)`), plus every rollup over a source on that reach.
             Sorted. An over-approximation: an extra entry costs a needless
-            re-embed, never a stale index. `[]`: no run changes this index.
+            re-embed, never a stale index. Every entry moved once at 0.28.0,
+            when stored tables took their text addresses: a reseed counted as
+            `address_scheme_changed` rebuilds the same values, so it is no
+            reason to re-embed; re-embed only when `sqlHash` or
+            `requiredFilterDimensions` change. `[]`: no run changes this index.
             `null`: not known, so re-embed it after every run; today that is a
             `compose()` source on the reach, an upstream whose build is
             refused or reads a given, and anything the plan could not place.
@@ -15935,10 +15957,14 @@ components:
             the parameter it binds, `s(x is 50) extend { … }`, whose build
             cannot be keyed: write it as a query source over the invocation,
             `s(x is 50) -> { select: * } extend { … }`, which is stored);
-            `address_unresolved` (a run's own refusal of a source whose
-            build Malloy could not key, so its content address could not be
-            resolved, of any other shape: it alone is not built,
-            and the rest of the package is); a row-level gate the
+            `address_unresolved` (a source whose content address could not
+            be computed: a build Malloy could not key, a connection whose
+            identity did not resolve, a definition whose text was not read, a
+            `virtual()` read, a `.sql()` read whose output is not recorded,
+            or an input that is not among its ancestors; `message` names
+            which. It alone is not built, and the rest of the package is; it
+            is answered live, or refused with `load-table-unbuilt` when its
+            `freshness.fallback` is `refuse`); a row-level gate the
             table could not keep, named by the gate's kind, `access_filter`
             for a row filter (`#(access_filter)`, any of the gates that
             refused it) and `authorize` for a lock (`#(authorize)`);
@@ -16255,20 +16281,29 @@ components:
         sourceEntityId:
           type: string
           description: >-
-            Stable, content-addressed identity of this persisted source. A
-            deterministic UUID5 derived from the source's scope, its connection
-            `fingerprint`, and its canonical compiled SQL — deliberately
-            independent of package version, so it changes only when the source's
-            data identity changes. Consumers treat it as an opaque token and use
+            Stable, content-addressed identity of this persisted source: its
+            text address, under `addressScheme`. A digest of what its rows are
+            made of: its environment and package, its connection's identity,
+            the Malloy text that defines it and its ancestors, the upstream
+            columns it reads with their types, and the package files it reads.
+            Package-scoped and independent of the Malloy release and of the
+            SQL it compiles to, so it changes only when the source's data
+            identity changes. Consumers treat it as an opaque token and use
             the supplied value verbatim.
+        addressScheme:
+          type: string
+          description: >-
+            The scheme `sourceEntityId` is computed under: `publisher-stored/1`
+            from 0.28.0, when every stored table moved to it and rebuilt once.
+            An open set: a later release may name another scheme.
         sql:
           type: string
           description: >-
             The source's address SQL: what it computes, fully inlined, with no
             build manifest applied, so an upstream already built never changes
-            it. The table's address is derived from it. It is not the SQL a build
-            runs, which reads each dependency the build manifest holds from its
-            table.
+            it. The key the compiler files its table under is derived from it;
+            its address is not. It is not the SQL a build runs, which reads
+            each dependency the build manifest holds from its table.
         strippedTerms:
           type: array
           items:
@@ -17015,8 +17050,9 @@ components:
         declare `refresh="incremental"`, is ignored, and one whose
         `sourceEntityId` is no longer the source's (routine after a publish
         or rollback that changes the source) makes that source seed under
-        `lineage_changed`. So one corrupted or stale entry cannot wedge every
-        build of the package.
+        `lineage_changed`, or under `address_scheme_changed` when it carries
+        no `addressScheme` (recorded before 0.28.0's text address). So one
+        corrupted or stale entry cannot wedge every build of the package.
       additionalProperties: true
       required:
         [
@@ -17098,11 +17134,24 @@ components:
           type: string
           description: >-
             The publisher's CONTENT address for the source when the boundary was
-            measured (`PersistSourcePlan.sourceEntityId`, a fingerprint of the
-            build SQL) — NOT the caller-assigned
+            measured (`PersistSourcePlan.sourceEntityId`, its text address
+            from 0.28.0) — NOT the caller-assigned
             `BuildInstruction.sourceEntityId`. The match is what guarantees a
             boundary is never applied to a table whose definition has moved on
             since it was measured.
+        addressScheme:
+          x-audience: host
+          type: string
+          description: >-
+            From 0.28.0: the scheme `sourceEntityId` was computed under,
+            `publisher-stored/1`, written on every boundary a 0.28.0 run
+            reports. Returned verbatim. A boundary without it was measured
+            under a stored address from before the text address: its source
+            reseeds once, counted under the step reason
+            `address_scheme_changed` rather than `lineage_changed`, since the
+            table's values are the same and only its address moved. A host
+            must not read that reseed as a change of data (it never
+            re-embeds an index over it).
         advancedBy:
           type: string
           description: >-
@@ -17903,6 +17952,18 @@ components:
             An entry without it (one written before 0.26.0) binds as before.
             Absent on an extract's entry, whose generation is matched to its
             address by `extract.address`.
+        addressScheme:
+          x-audience: host
+          type: string
+          description: >-
+            From 0.28.0: the scheme `builtAddress` was computed under,
+            `publisher-stored/1` (the text address), written beside it by
+            every build of a stored table, a persisted view or query, and a
+            rollup. A host stores and echoes it unchanged. Absent on an entry
+            a release before 0.28.0 wrote: its `sourceEntityId` is an address
+            no 0.28.0 plan holds, so it binds nothing, and its table is
+            rebuilt once. Absent on an extract's entry, whose address scheme
+            never moved.
         builtFrom:
           type: array
           description: >-

@@ -208,7 +208,6 @@ import {
    ownsUnopenedDuckDBConnection,
 } from "./duckdb_hard_close";
 import { Package } from "./package";
-import { canonicalJson } from "./package_revision";
 import { applyLoadGates } from "./package_load_gates";
 import { declaredPackageScope, readPackageManifest } from "./package_manifest";
 import type { ExtractEnvironment } from "./extracts/extract_binding";
@@ -266,6 +265,7 @@ import { recordedInliningLimit } from "./dialects/ducklake_inlining";
 import { getPackageLoadWorkerCount } from "../package_load/package_load_pool";
 import {
    PENDING_PLACEMENTS_DIR,
+   placeableTree,
    readManifestVersion,
    VersionStore,
 } from "./versions/version_store";
@@ -288,6 +288,7 @@ import {
    servingReaderOf,
 } from "./materialization/domain/serving_line";
 import { assertTestSeam } from "../test_seam";
+import { canonicalJson, sha256Hex } from "./address/digest";
 
 /**
  * Sibling dirs under `environmentPath` that keep long downloads off the
@@ -779,16 +780,13 @@ export function manifestBindKey(
    destinations: Readonly<Record<string, unknown>> = {},
 ): string {
    // The hashed keys keep their spelling, so a bind key is stable.
-   const entries = crypto
-      .createHash("sha256")
-      .update(
-         canonicalJson({
-            tableNameManifest,
-            storageEntries: extractEntries,
-            destinations,
-         }),
-      )
-      .digest("hex");
+   const entries = sha256Hex(
+      canonicalJson({
+         tableNameManifest,
+         storageEntries: extractEntries,
+         destinations,
+      }),
+   );
    return canonicalJson({
       manifestLocation,
       versionId: versionId ?? null,
@@ -7293,7 +7291,11 @@ export class Environment {
    private compileVersionCopy(
       packageName: string,
       versionPath: string,
-      version: { versionId: string; contentHash?: string },
+      version: {
+         versionId: string;
+         contentHash?: string;
+         fileManifest?: string | null;
+      },
       refreshSchemas: boolean,
       inputs: PackageLoadInputs,
       manifest: Promise<FetchedManifest> | undefined,
@@ -7327,6 +7329,10 @@ export class Environment {
             ...(refreshSchemas ? { refreshSchemas } : {}),
             inputs: {
                ...inputs,
+               // What its stored tables' addresses fold for its files.
+               ...((files) => (files ? { versionFiles: files } : {}))(
+                  decodeVersionFiles(version.fileManifest),
+               ),
                // A check that does not finish keeps the verdicts of the
                // copy this load replaces.
                previousVerdicts:
@@ -8916,6 +8922,13 @@ export class Environment {
          const versionId = options.readVersion
             ? (await readManifestVersion(stagingPath)).versionId
             : undefined;
+         // The tree and the file manifest the publish would place, so its
+         // stored tables' text addresses fold the version's files by
+         // content, as the version's load and runs fold them.
+         const versionFiles =
+            versionId !== undefined
+               ? (await placeableTree(stagingPath)).files
+               : undefined;
          // As the version it would publish, so it is judged as the
          // versioned publish judges it (a scope: version package names its
          // tables per version).
@@ -8926,7 +8939,14 @@ export class Environment {
             {
                dryRun: true,
                ...(versionId !== undefined ? { versionId } : {}),
-               ...(options.inputs ? { inputs: options.inputs } : {}),
+               ...(options.inputs || versionFiles
+                  ? {
+                       inputs: {
+                          ...options.inputs,
+                          ...(versionFiles ? { versionFiles } : {}),
+                       },
+                    }
+                  : {}),
             },
          );
          try {
@@ -13052,20 +13072,7 @@ const MAX_SUPERSEDED_COMPILES = 3;
  * record. Handles keep their order.
  */
 function bindingRecordDigest(record: BindingRecord): string {
-   const sorted = (value: unknown): unknown =>
-      Array.isArray(value)
-         ? value.map(sorted)
-         : value !== null && typeof value === "object"
-           ? Object.fromEntries(
-                Object.keys(value)
-                   .sort()
-                   .map((k) => [
-                      k,
-                      sorted((value as Record<string, unknown>)[k]),
-                   ]),
-             )
-           : value;
-   return JSON.stringify(sorted(record));
+   return canonicalJson(record);
 }
 
 /**

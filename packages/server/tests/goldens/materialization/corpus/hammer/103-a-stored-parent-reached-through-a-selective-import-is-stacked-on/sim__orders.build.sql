@@ -5,8 +5,8 @@
 -- ==== source daily
 -- sourceID: daily@<hammer>/sim/orders.malloy
 -- connection: orders_pg
--- sourceEntityId: bca6f544d948e815fb8e735b47787915a4b52dbcc87e7d257e951af41ab7e5d3
--- compiler key: bca6f544d948e815fb8e735b47787915a4b52dbcc87e7d257e951af41ab7e5d3 (the sourceEntityId)
+-- sourceEntityId: b5c0b0f393b66bcaa6f0f2872fefa3e6f853d88c3d9075015aca0e921fe23c78
+-- compiler key: bca6f544d948e815fb8e735b47787915a4b52dbcc87e7d257e951af41ab7e5d3
 -- build SQL:
 SELECT 
    base."order_date" as "order_date",
@@ -19,8 +19,8 @@ ORDER BY 1 desc NULLS LAST
 -- sourceID: weekly@<hammer>/sim/orders.malloy
 -- connection: orders_pg
 -- reads: daily@<hammer>/sim/orders.malloy
--- sourceEntityId: cc7a8093a2fc454e407e504b031e3bf381b1d4004d6bc8b76e9e95f6898cf179
--- compiler key: cc7a8093a2fc454e407e504b031e3bf381b1d4004d6bc8b76e9e95f6898cf179 (the sourceEntityId)
+-- sourceEntityId: 348384102ef7a62abfceb061c53e67bb0c71c1eeba496d5edd3c46b787504b3a
+-- compiler key: cc7a8093a2fc454e407e504b031e3bf381b1d4004d6bc8b76e9e95f6898cf179
 -- build SQL:
 WITH __stage0 AS (
   SELECT 

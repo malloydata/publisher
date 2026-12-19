@@ -88,6 +88,8 @@ import {
    plannedSources,
 } from "../../../src/service/materialization/plan/addressing";
 import { computePackageBuildPlan } from "../../../src/service/materialization/plan/build_plan_compile";
+import { UnknownConnectionKeys } from "../../../src/service/address/stored_identity";
+import { storedAddressPortOf } from "../../../src/service/stored_address_port";
 import {
    addressSQL,
    compilerBuildId,
@@ -1371,6 +1373,16 @@ async function databaseEligibilityOf(
          if (!c) throw new Error(`no connection ${name}`);
          return c;
       },
+      // Each table's text address, as a package's own port answers: the
+      // eligibility is keyed by it.
+      storedAddressPort: () =>
+         storedAddressPortOf({
+            packagePath: scenario.dir,
+            environmentName: "r4",
+            packageName: "r4",
+            versionId: undefined,
+            unknownKeys: new UnknownConnectionKeys(() => {}),
+         }),
    });
    const eligible = outcome.databaseSourceEligibility.eligibleEntityIds;
    const sources = outcome.plan?.sources ?? {};

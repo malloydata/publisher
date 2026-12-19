@@ -13,7 +13,7 @@ import {
    startMetricsHarness,
    type MetricsHarness,
 } from "../../../test_helpers/metrics_harness";
-import { computeSourceEntityId } from "./addressing";
+import { plannedAddressOf } from "./addressing";
 import {
    compilePackageBuildPlan,
    computePackageBuildPlan,
@@ -59,9 +59,9 @@ describe("compilePackageBuildPlan (real compiler)", () => {
          expect([...compiled.connections.keys()]).toEqual(["duckdb"]);
          expect(compiled.connectionDigests.duckdb).toEqual(expect.any(String));
          // The digest is what the source's content address is built from.
-         expect(
-            computeSourceEntityId(source, compiled.connectionDigests),
-         ).toEqual(expect.any(String));
+         expect(plannedAddressOf(compiled, source.sourceID, source)).toEqual(
+            expect.any(String),
+         );
       },
       { timeout: 20000 },
    );
@@ -435,13 +435,15 @@ source: s is base_b -> { select: org_id }
             expect(sourceIDA).toBeDefined();
             expect(sourceIDB).toBeDefined();
 
-            const idA = computeSourceEntityId(
+            const idA = plannedAddressOf(
+               compiled,
+               sourcesIn(compiled)[sourceIDA as string].sourceID,
                sourcesIn(compiled)[sourceIDA as string],
-               compiled.connectionDigests,
             );
-            const idB = computeSourceEntityId(
+            const idB = plannedAddressOf(
+               compiled,
+               sourcesIn(compiled)[sourceIDB as string].sourceID,
                sourcesIn(compiled)[sourceIDB as string],
-               compiled.connectionDigests,
             );
             // Distinct content ⇒ distinct entity ids, which is what makes this a
             // real collision-avoidance test rather than a tautology.
@@ -457,17 +459,14 @@ source: s is base_b -> { select: org_id }
       );
 
       it(
-         "a refusal wins a real sourceEntityId collision — identical compiled SQL, different gates",
+         "identical compiled SQL with different gates is two tables: each source's gate decides its own",
          async () => {
-            // `sourceEntityId` is `makeBuildId(connectionDigest, getSQL())`,
-            // which excludes annotation bytes: model_a's `s` and model_b's `s`
-            // compile to the exact same SQL on the same connection, so they
-            // collide on the same id despite model_a's gate being eligible
-            // (row-level, attributed to the entry point) and model_b's being
-            // refused (the gate is reachable only through a join, so it is
-            // unattributed). A positive-eligibility check that lets either
-            // source's outcome win nondeterministically is fail-open; the
-            // refusal must win regardless of iteration order. model_a uses
+            // model_a's `s` and model_b's `s` compile to the exact same SQL
+            // on the same connection, but their texts differ (model_a's gate
+            // is row-level, attributed to the entry point; model_b's is
+            // reachable only through a join, so it is unattributed), so each
+            // has its own text address and table: model_a's is eligible and
+            // model_b's refused, neither deciding the other's. model_a uses
             // the current unquoted form deliberately — the legacy quoted
             // form (`#(authorize) "x = $ORG"`) would itself classify
             // `rejected` (see the legacy-quoted-gate tests below), which
@@ -482,7 +481,7 @@ given:
 
 source: base is duckdb.sql("select 1 as x")
 
-#(materialize) name="s"
+#(materialize)
 #(access_filter) x = $ORG
 source: s is base -> { select: x }
 `,
@@ -495,7 +494,7 @@ given:
 #(access_filter) x = 1
 source: locked is duckdb.sql("select 1 as x")
 
-#(materialize) name="s"
+#(materialize)
 source: s is duckdb.sql("select 1 as x") extend {
    join_one: locked on 1 = 1
 } -> { select: x }
@@ -519,18 +518,22 @@ source: s is duckdb.sql("select 1 as x") extend {
             expect(sourceIDA).toBeDefined();
             expect(sourceIDB).toBeDefined();
 
-            const idA = computeSourceEntityId(
+            const idA = plannedAddressOf(
+               compiled,
+               sourcesIn(compiled)[sourceIDA as string].sourceID,
                sourcesIn(compiled)[sourceIDA as string],
-               compiled.connectionDigests,
             );
-            const idB = computeSourceEntityId(
+            const idB = plannedAddressOf(
+               compiled,
+               sourcesIn(compiled)[sourceIDB as string].sourceID,
                sourcesIn(compiled)[sourceIDB as string],
-               compiled.connectionDigests,
             );
-            // Same id: this is the real collision, not a tautology.
-            expect(idA).toBe(idB);
-            expect(databaseSourceEligibility.refused[idA]).toBeDefined();
+            // Two ids, though the SQL is one.
+            expect(idA).not.toBe(idB);
             expect(databaseSourceEligibility.eligibleEntityIds.has(idA)).toBe(
+               true,
+            );
+            expect(databaseSourceEligibility.eligibleEntityIds.has(idB)).toBe(
                false,
             );
          },

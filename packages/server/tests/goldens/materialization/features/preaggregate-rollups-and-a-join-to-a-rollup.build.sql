@@ -5,8 +5,8 @@
 -- ==== source lines__rollup__order_id__906dde44
 -- sourceID: lines__rollup__order_id__906dde44@<pkg>/m.malloy.preaggregate.malloy
 -- connection: duckdb
--- sourceEntityId: ea7a32eb791f5d5e237d80571b0bd0dbde9460cd58ea650ba82d2045d4fabc91
--- compiler key: ea7a32eb791f5d5e237d80571b0bd0dbde9460cd58ea650ba82d2045d4fabc91 (the sourceEntityId)
+-- sourceEntityId: 370666502c43a4e6dd3194cf9418e29ead4b4862f48d387eaf35e729a4a805e5
+-- compiler key: ea7a32eb791f5d5e237d80571b0bd0dbde9460cd58ea650ba82d2045d4fabc91
 -- build SQL:
 SELECT 
    base."order_id" as "order_id",
@@ -22,8 +22,8 @@ ORDER BY 2 desc NULLS LAST
 -- ==== source lines__rollup__order_id_sku__c5895963
 -- sourceID: lines__rollup__order_id_sku__c5895963@<pkg>/m.malloy.preaggregate.malloy
 -- connection: duckdb
--- sourceEntityId: f07ea8bc9c40274198d8c7f091d311ec84a30c92a625d6aded00c4abb951ad0c
--- compiler key: f07ea8bc9c40274198d8c7f091d311ec84a30c92a625d6aded00c4abb951ad0c (the sourceEntityId)
+-- sourceEntityId: cd1eb2729f59834e704da91879564f0e7511a2f013d643c443315404949c1353
+-- compiler key: f07ea8bc9c40274198d8c7f091d311ec84a30c92a625d6aded00c4abb951ad0c
 -- build SQL:
 SELECT 
    base."order_id" as "order_id",
@@ -40,8 +40,8 @@ ORDER BY 3 desc NULLS LAST
 -- ==== source orders__rollup__region__409e9efb
 -- sourceID: orders__rollup__region__409e9efb@<pkg>/m.malloy.preaggregate.malloy
 -- connection: duckdb
--- sourceEntityId: 8ee590c7caa5a8e27b612492f2abec261baa65e65ea067328c7af3a037c1effc
--- compiler key: 8ee590c7caa5a8e27b612492f2abec261baa65e65ea067328c7af3a037c1effc (the sourceEntityId)
+-- sourceEntityId: 1c7a910ae201347e05ff3c6c5240281df8c1b194ba47bb230113d4bc8bd7c75c
+-- compiler key: 8ee590c7caa5a8e27b612492f2abec261baa65e65ea067328c7af3a037c1effc
 -- build SQL:
 SELECT 
    base."region" as "region",
@@ -61,8 +61,8 @@ ORDER BY 2 desc NULLS LAST
 -- ==== source orders__rollup__m_region__75e7c0f9
 -- sourceID: orders__rollup__m_region__75e7c0f9@<pkg>/m.malloy.preaggregate.malloy
 -- connection: duckdb
--- sourceEntityId: 14db554405415a132affe4fd532e2a9bb42a117547176c6284f76a93f28d2356
--- compiler key: 14db554405415a132affe4fd532e2a9bb42a117547176c6284f76a93f28d2356 (the sourceEntityId)
+-- sourceEntityId: d0ebaaa445c8894b7846edd288020762a6ab82e4c25d9a2ee07d70f6ae11487e
+-- compiler key: 14db554405415a132affe4fd532e2a9bb42a117547176c6284f76a93f28d2356
 -- build SQL:
 SELECT 
    DATE_TRUNC('month', base."created_at") as "m",

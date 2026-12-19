@@ -203,6 +203,7 @@
     "refusedSources": {},
     "sources": {
       "batch_totals@<hammer>/ivc/ivc.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {
           "name": "ivc_batches",
           "refresh": "incremental",
@@ -233,11 +234,12 @@
           }
         ],
         "refresh": "incremental",
-        "sourceEntityId": "98a9b66e913464c7653ea2b213b70a5e0b49a6224e5820587102347c6fd459be",
+        "sourceEntityId": "887f46643ddf1c62214622ad35ab84c7116f15e250367cd6966941da6e8b1983",
         "sourceID": "batch_totals@<hammer>/ivc/ivc.malloy",
         "sql": "sha256:d569e28d71a50ca5"
       },
       "doubled@<hammer>/ivc/ivc.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {
           "name": "ivc_doubled",
           "refresh": "incremental",
@@ -268,7 +270,7 @@
           }
         ],
         "refresh": "incremental",
-        "sourceEntityId": "9d7e97a0b40f210d3911745033de9529cf5282b33f3eb0f9159568015c305bdf",
+        "sourceEntityId": "c26b83d55aecbc3d7a6371ddc149efddc400d07210dab50d04a963175f248dc9",
         "sourceID": "doubled@<hammer>/ivc/ivc.malloy",
         "sql": "sha256:88325a7899c3ffc1"
       }

@@ -295,8 +295,10 @@ describe("PersistedViewServe (database)", () => {
 
    it("names the compiler key of a planned table, and none for an unplanned one", () => {
       const id = f.buildSourceIDOf("orders__by_region__view");
-      // The table's own address is the compiler's key here.
-      expect(f.views.compilerKeyOf(id)).toBeUndefined();
+      // A table's address hashes its text, so it is never the compiler's key.
+      const key = f.views.compilerKeyOf(id);
+      expect(key).toMatch(/^[0-9a-f]{64}$/);
+      expect(key).not.toBe(f.tableIdOf("orders__by_region__view"));
       expect(f.views.compilerKeyOf("nothing@file:///x")).toBeUndefined();
    });
 });

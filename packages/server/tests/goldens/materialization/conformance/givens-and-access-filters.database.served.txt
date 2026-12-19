@@ -23,7 +23,7 @@ given: REGION :: string is 'north'
 given: REGIONS :: string[]
 
 #@ persist name="scoped"
-source: scoped is duckdb.virtual('439322f15aaa7b722da31ed15c9726c991147a06d9a3d3ee61b698b270b2f4f9')::scoped__served extend {
+source: scoped is duckdb.virtual('886b8939f32302219519e4c6dc9456be508cc24dbc2baa8c867e81483ac922b2')::scoped__served extend {
   private rename:
     id__stored is id
   dimension:
@@ -37,7 +37,7 @@ source: gated_ext is scoped extend {}
 
 #(access_filter) region in $REGIONS
 #@ persist name="gated"
-source: gated is duckdb.virtual('8c98767eac2f2caa728cf31081e45f40c637955c2a62deaea2247369207b6792')::gated__served extend {
+source: gated is duckdb.virtual('b20e4e68950954623c93d8e149ea035dbb3409145bfd2d1d565530a6c2acc907')::gated__served extend {
   private rename:
     id__stored is id
   dimension:

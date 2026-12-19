@@ -2982,6 +2982,16 @@ export class MaterializationService {
                : async () => false,
          );
          if (kept !== undefined) pkg.setKeptTables?.(kept);
+         // The copies a crashed build left under another address of a table
+         // this run committed (the address flip's leftovers), once nothing
+         // holds them (Reclaimer.reclaimAddressLeftovers;
+         // deprecation:address-leftover-sweep).
+         await this.reclaimer.reclaimAddressLeftovers(
+            environmentName,
+            packageName,
+            id,
+            reader,
+         );
          // The extract generations this run superseded on its serving line:
          // all but the one bound now and the one before it, once nothing
          // else names them (Reclaimer.reclaimSupersededGenerations). A line

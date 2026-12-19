@@ -50,6 +50,7 @@ import {
    storeFailureFallbackOf,
 } from "./domain/freshness";
 import { entryGeneration } from "./domain/extract_generation";
+import { heldRefused } from "./domain/never_live";
 import { recordScopeFacts } from "./serve/scope_facts";
 import type { Connection, MalloyConfig } from "@malloydata/malloy";
 import { components } from "../../api";
@@ -1087,6 +1088,25 @@ export class BindingLifecycle implements BoundTables {
                   : {}),
             });
          }
+      }
+      // A refused source declared `refuse` whose address could not be
+      // computed (`address_unresolved`) or whose upstream was not read
+      // (`upstream_unread`) has no table and no address: it is held under
+      // its own handle, unbuilt, so a query that reaches it is refused,
+      // never answered live (docs/addressing-design.md §4.1). An extract's
+      // refusal is the extract binder's.
+      const planned = this.plan.servingPlan()?.sources ?? {};
+      for (const [sourceID, refused] of Object.entries(
+         this.plan.servingPlan()?.refusedSources ?? {},
+      )) {
+         if (Object.hasOwn(planned, sourceID) || !heldRefused(refused)) {
+            continue;
+         }
+         out.set(unaddressedHandle(sourceID), {
+            sourceName: refused.name,
+            sourceIDs: [sourceID],
+            built: false,
+         });
       }
       return out;
    }
@@ -2834,3 +2854,11 @@ const readStringCapabilitiesLogged: typeof refreshStringCapabilities = (
       onDryRunFallback: logDryRunFallback,
       host: HOST_COLLATIONS,
    });
+
+/**
+ * The handle a refused `refuse` source with no address is held under: no
+ * stored address takes this form (an address is a hex digest).
+ */
+export function unaddressedHandle(sourceID: string): string {
+   return `unaddressed:${sourceID}`;
+}

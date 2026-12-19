@@ -5,7 +5,7 @@
 -- ==== source orders
 -- sourceID: orders@<pkg>/m.malloy
 -- connection: duckdb
--- sourceEntityId: e3123e46ca09ab86ce28636d7ffe05042025dc5cda562c3786bcf0b9c4ad9ca6
+-- sourceEntityId: 26b5d87479f6c2f5fd13e2765525f7fa8a1c02e19ed24a8e58dc1980ef525497
 -- compiler key: c215bd26b05cb26ff0cc5d7d83a4ed555895a01a0516d9ce4abfe890ba3be71c
 -- build SQL:
 SELECT 
@@ -25,7 +25,7 @@ FROM 'data/orders.csv' as base
 -- ==== source wide
 -- sourceID: wide@<pkg>/m.malloy
 -- connection: duckdb
--- sourceEntityId: 096ef4223a870d93cbadb8d536e5ec94269c97c6aef6b62e8b89622774d48605
+-- sourceEntityId: 5b3443bc163ff5ff6a79ec0c5053fa09f0f9504af9c522ae51e717844101cd17
 -- compiler key: 2f6d3e57f13e9e62faf8122e60768b040c87df9c415fd3890f48c5d3915609ce
 -- build SQL:
 SELECT 

@@ -12,6 +12,8 @@
  * Bundled separately by `build.ts` as `dist/package_load_worker.mjs` so
  * `new Worker(...)` does not load the whole server module graph.
  */
+import type { StoredAddressPort } from "../service/materialization/domain/plan_input";
+import { storedAddressFilesOf } from "../service/stored_address_files";
 import { compileFacts } from "../service/compile_facts";
 import {
    type CacheManager,
@@ -39,7 +41,6 @@ import type { ApiPackageWarning } from "../service/classification";
 import * as fs from "fs";
 import * as path from "path";
 import { AsyncLocalStorage } from "node:async_hooks";
-import { createHash } from "node:crypto";
 import { parentPort, threadId, workerData } from "node:worker_threads";
 import { fileURLToPath, pathToFileURL } from "url";
 
@@ -235,6 +236,7 @@ import {
    indexFreshnessFactsOf,
    modelAnnotationFactsOf,
 } from "../service/annotation_facts";
+import { sha256Hex } from "../service/address/digest";
 
 if (!parentPort) {
    throw new Error(
@@ -526,6 +528,8 @@ class ProxyConnection {
    private readonly connectionType: string | undefined;
    /** See {@link ConnectionMetadata.movesTo}. */
    private readonly movesTo: DestinationMove | undefined;
+   /** See {@link ConnectionMetadata.storedIdentity}. */
+   public readonly storedIdentity: string | undefined;
 
    constructor(
       metadata: ConnectionMetadata,
@@ -541,6 +545,7 @@ class ProxyConnection {
       this.diagnostic = diagnostic;
       this.extractAddresses = new Set(metadata.extractAddresses ?? []);
       this.connectionType = metadata.connectionType;
+      this.storedIdentity = metadata.storedIdentity;
       this.movesTo = metadata.movesTo
          ? {
               connection: metadata.name,
@@ -1794,7 +1799,8 @@ function digestRenderTagResults(
          REFERENCE_ID,
          'reference_id = \\"\\"',
       );
-      return createHash("sha256").update(json).digest("hex");
+      // Its own JSON, kept: a per-load comparison of render-tag results.
+      return sha256Hex(json);
    } catch {
       return undefined;
    }
@@ -1950,10 +1956,7 @@ async function compileNotebookModel(
 
    const { runtime, urlReader } = buildRuntimeForModel(job, malloyConfig);
    const fileContents = await readPackageURL(job.packagePath, modelURL);
-   files.notebookShas.set(
-      urlKey(modelURL.href),
-      createHash("sha256").update(fileContents).digest("hex"),
-   );
+   files.notebookShas.set(urlKey(modelURL.href), sha256Hex(fileContents));
    const { materializer, cells } = await compileNotebookCells(
       runtime,
       importBaseURL,
@@ -2237,6 +2240,7 @@ async function loadPackage(
       job.requestId,
       job.planProxiesAsHost === true,
       job.extractReaderStored ?? [],
+      job,
    );
    const inputs =
       jobInputs && job.inputs?.contract
@@ -3035,6 +3039,53 @@ function sendPlanFindings(jobId: string, load: LoadContext): void {
 }
 
 /**
+ * The package's answers for its tables' text addresses, as a run's plan
+ * reads them on the main thread (`Package.storedAddressPort`): its
+ * definitions' texts and files read here, and each connection's stored
+ * identity as the main thread read it from the connection as built
+ * ({@link ConnectionMetadata.storedIdentity}), so the load addresses every
+ * table as the run that builds it does.
+ */
+async function workerStoredAddressPort(
+   job: Pick<
+      LoadPackageRequest,
+      | "packagePath"
+      | "environmentName"
+      | "packageName"
+      | "version"
+      | "overlay"
+      | "replacement"
+   >,
+): Promise<StoredAddressPort> {
+   // A compile dry-run's draft is the text its models compile: the
+   // overlay's files, then the replacement over them.
+   const draft = new Map<string, string>();
+   for (const file of job.overlay ?? []) draft.set(file.modelPath, file.source);
+   if (job.replacement) {
+      draft.set(job.replacement.modelPath, job.replacement.source);
+   }
+   const port = await storedAddressFilesOf({
+      packagePath: job.packagePath,
+      environmentName: job.environmentName,
+      packageName: job.packageName,
+      versionId: job.version?.versionId,
+      ...(job.version?.files ? { files: job.version.files } : {}),
+      ...(draft.size > 0 ? { overlay: draft } : {}),
+   });
+   return {
+      ...port,
+      connectionIdentity: (name, connection) => {
+         const identity = (connection as unknown as { storedIdentity?: string })
+            .storedIdentity;
+         if (identity === undefined) {
+            throw new Error(`connection ${name} has no stored identity`);
+         }
+         return identity;
+      },
+   };
+}
+
+/**
  * Merge the models' plan parts, in model order, into the package build plan,
  * as `computePackageBuildPlan` does. Undefined when not asked for, when a
  * model failed, or when the plan was left to the main thread.
@@ -3051,6 +3102,16 @@ async function finishWorkerBuildPlan(
    planProxiesAsHost: boolean,
    /** See LoadPackageRequest.extractReaderStored. */
    extractReaderStored: NonNullable<LoadPackageRequest["extractReaderStored"]>,
+   /** The package and version its tables' text addresses are computed for. */
+   job: Pick<
+      LoadPackageRequest,
+      | "packagePath"
+      | "environmentName"
+      | "packageName"
+      | "version"
+      | "overlay"
+      | "replacement"
+   >,
 ): Promise<WorkerBuildPlan | undefined> {
    if (!load.planParts || load.failed || load.planLeftToMainThread) {
       return undefined;
@@ -3068,10 +3129,12 @@ async function finishWorkerBuildPlan(
          if (!own) throw new Error(`Model ${modelPath} did not compile`);
          mergeBuildPlanParts(parts, own);
       }
+      const storedAddressPort = await workerStoredAddressPort(job);
       const finished = await collectPlanDiagnostics(diagnostics, () =>
          finishPackagePlan(parts, {
             getMalloyConnection: (name: string) =>
                malloyConfig.connections.lookupConnection(name),
+            storedAddressPort,
             versionScoped,
             planProxiesAsHost,
             extractReaderStored,

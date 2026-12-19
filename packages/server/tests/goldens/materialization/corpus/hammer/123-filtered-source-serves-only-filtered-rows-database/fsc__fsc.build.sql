@@ -5,8 +5,8 @@
 -- ==== source high_value
 -- sourceID: high_value@<hammer>/fsc/fsc.malloy
 -- connection: orders_pg
--- sourceEntityId: 3a00145107d56d0efac2c2b9848ad4d707d854074c6ed879aa92ea34cd113ba8
--- compiler key: 3a00145107d56d0efac2c2b9848ad4d707d854074c6ed879aa92ea34cd113ba8 (the sourceEntityId)
+-- sourceEntityId: 7b4b10984021f22a6779c0c14eae8b1929e723d490ccedf3f3d1d45dc0a800d7
+-- compiler key: 3a00145107d56d0efac2c2b9848ad4d707d854074c6ed879aa92ea34cd113ba8
 -- build SQL:
 SELECT order_id, amount FROM public.fsc_orders
 

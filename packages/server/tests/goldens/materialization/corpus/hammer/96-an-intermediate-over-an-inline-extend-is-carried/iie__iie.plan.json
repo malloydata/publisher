@@ -288,6 +288,7 @@
     "refusedSources": {},
     "sources": {
       "daily@<hammer>/iie/iie.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {
           "name": "iie_daily"
         },
@@ -316,11 +317,12 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "ac1cb5568b19bda1d9472ea4e97ec242e757ea623b8155df506cea8602f06df2",
+        "sourceEntityId": "b55733ef64bbcdca76a06f41f8d1b04e644324c983651cf91567b7808aceb822",
         "sourceID": "daily@<hammer>/iie/iie.malloy",
         "sql": "sha256:19c703df3eb94b5c"
       },
       "regions_kept@<hammer>/iie/iie.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {
           "name": "iie_regions_t"
         },
@@ -349,11 +351,12 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "040a61d03225555b2a8bc5216a1b0bbd245b84185b194929736b1eeb664fd11f",
+        "sourceEntityId": "eeca43cb99d4267a11027c6b734c8ad71f3a354af3acb481de3982ec98520be6",
         "sourceID": "regions_kept@<hammer>/iie/iie.malloy",
         "sql": "sha256:9fa137a0d56ca501"
       },
       "rollup@<hammer>/iie/iie.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {
           "name": "iie_rollup"
         },
@@ -386,7 +389,7 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "33a0a8a71a03697f7e667ee6b75e9c0a964f7608fb06f7717431b5f1ce167150",
+        "sourceEntityId": "05d3cce0decdc003d8632f9ca9e68a1a5d1ef22cf3f52b141bb85403ab6cb838",
         "sourceID": "rollup@<hammer>/iie/iie.malloy",
         "sql": "sha256:4882ed161ff98e8c"
       }

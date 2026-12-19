@@ -197,6 +197,7 @@ describe("planSourceRefresh: a boundary measured under a partition= address", ()
       derivedStrategy: "range_replace" as const,
       physicalTableName: "daily",
       connectionName: "wh",
+      addressScheme: "publisher-stored/1",
    };
    const context = (overrides: Partial<IncrementalRunContext> = {}) =>
       ({
@@ -239,6 +240,7 @@ describe("planSourceRefresh: a boundary measured under a partition= address", ()
             strategy: measured.derivedStrategy,
             physicalTableName: measured.physicalTableName,
             connectionName: measured.connectionName,
+            addressScheme: measured.addressScheme,
          } as never,
       ]);
       await expect(
@@ -332,6 +334,7 @@ describe("indexCallerLedger and ledgerFields: the entry is opaque to hosts", () 
       watermark: "order_date",
       strategy: "range_replace" as const,
       sourceEntityId: "addr",
+      addressScheme: "publisher-stored/1",
    };
 
    it("reads a missing mergeKeys as empty, the same as an empty list", () => {

@@ -16,7 +16,6 @@ import { describe, expect, it } from "bun:test";
 import { fakeSource } from "../../../test_helpers/materialization_test_fixtures";
 import { errorCodeOf } from "../../../error_code";
 import {
-   computeSourceEntityId,
    planAddresses,
    planAddressOf,
    plannedAddressOf,
@@ -76,10 +75,8 @@ describe("an address sources on two connections share", () => {
       expect(() => plannedAddressOf(planned, "a", a)).toThrow(
          /another connection/,
       );
-      // Not the table planned there: computed, and still refused.
-      expect(() => plannedAddressOf(planned, "own", b)).toThrow(
-         /another connection/,
-      );
+      // Read by sourceID: the plan's own address, whichever compile's
+      // source the caller holds.
       expect(plannedAddressOf(planned, "own", own)).toBe("own");
    });
 
@@ -122,7 +119,7 @@ describe("a source whose connection has no digest", () => {
       sourceEntityId: "unused",
       connectionName: "unresolved",
    });
-   // A target with no chosen address: hashed from its SQL and the digest.
+   // A target with no chosen address: addressed by its text address.
    const target = {
       sql: "SELECT 1",
       buildId: "id",
@@ -132,15 +129,28 @@ describe("a source whose connection has no digest", () => {
    it("has no address, never one hashed from an undefined digest", () => {
       let thrown: unknown;
       try {
-         computeSourceEntityId(source, {}, target);
+         plannedAddressOf(
+            { connectionDigests: {}, textAddresses: { s: "text" } },
+            "s",
+            source,
+            target,
+         );
       } catch (err) {
          thrown = err;
       }
       expect(errorCodeOf(thrown)).toBe("connection_unresolved");
-      // With a digest it has one.
+      // With a digest it has its text address.
       expect(
-         computeSourceEntityId(source, { unresolved: "fp" }, target),
-      ).toMatch(/^[0-9a-f]{64}$/);
+         plannedAddressOf(
+            {
+               connectionDigests: { unresolved: "fp" },
+               textAddresses: { s: "text" },
+            },
+            "s",
+            source,
+            target,
+         ),
+      ).toBe("text");
    });
 
    it("is unaddressable in its plan", () => {

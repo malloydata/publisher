@@ -204,6 +204,7 @@
     "refusedSources": {},
     "sources": {
       "dim_c@<pkg>/m.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {
           "name": "dim_database"
         },
@@ -226,11 +227,12 @@
         "preaggregate": null,
         "queryMetadata": null,
         "refresh": null,
-        "sourceEntityId": "820d6af004bafcff7762f225f8837cdf222b2d7dfa966299a5f66b074f48d280",
+        "sourceEntityId": "698964b3b723614ac770da0cadac110c2adf09b8e1598b21220720ff29589d8c",
         "sourceID": "dim_c@<pkg>/m.malloy",
         "sql": "sha256:81fe99d466a9c86b"
       },
       "fact_s@<pkg>/m.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {
           "name": "fact_database"
         },
@@ -261,7 +263,7 @@
         "preaggregate": null,
         "queryMetadata": null,
         "refresh": null,
-        "sourceEntityId": "f68477c5c4c6c8217554876309cf1fe3d9adc67f71f024f9e5ccfd74d6ad1bee",
+        "sourceEntityId": "66d9b3db4c817ea57cbccf46837b0a9a0473bfedb880b10f1e0b01518a830cae",
         "sourceID": "fact_s@<pkg>/m.malloy",
         "sql": "sha256:21e13ad9d9bed26f"
       }

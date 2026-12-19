@@ -16,7 +16,6 @@
  * still answers every question it could answer before.
  */
 
-import { createHash } from "crypto";
 import type { ChatModel } from "./types";
 import type { DuckDBConnection } from "../../storage/duckdb/DuckDBConnection";
 import { publicMessage } from "../../service/http_retry";
@@ -25,11 +24,12 @@ import {
    SyncBudgetReached,
    type SyncRequestBudget,
 } from "./llm_calls";
+import { sha256Hex } from "../../service/address/digest";
 
 type LlmCacheTable = "doc_parts" | "node_questions";
 
 export function sha256(text: string): string {
-   return createHash("sha256").update(text).digest("hex");
+   return sha256Hex(text);
 }
 
 /** One item a step may send. */

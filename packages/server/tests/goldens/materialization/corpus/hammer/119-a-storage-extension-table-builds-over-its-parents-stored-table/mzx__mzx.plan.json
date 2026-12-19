@@ -346,6 +346,7 @@
     "refusedSources": {},
     "sources": {
       "orders@<hammer>/mzx/mzx.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {
           "name": "orders"
         },
@@ -386,11 +387,12 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "d347e975ea5cb13142022738114dfa7bbd2cc74c58c3c6cb7ed0b32d7e126aa6",
+        "sourceEntityId": "afa79efc48856010834755bf5da808a9e9680bb22fe27c62f10e88ad1bb8fccd",
         "sourceID": "orders@<hammer>/mzx/mzx.malloy",
         "sql": "sha256:f48901c14c57ab44"
       },
       "us_big@<hammer>/mzx/mzx.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {
           "name": "us_big"
         },
@@ -435,11 +437,12 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "d3b92b1b9e027f20758f5316e9428dde4ffa99cfd32c57bdfd9b2eaf84e00fa2",
+        "sourceEntityId": "c4725bdcbc0d32d74206393a871f54849932ab8fb626461b1f22b9a7f9d7787f",
         "sourceID": "us_big@<hammer>/mzx/mzx.malloy",
         "sql": "sha256:eba47227a452a75d"
       },
       "us_orders@<hammer>/mzx/mzx.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {
           "name": "us_orders"
         },
@@ -484,7 +487,7 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "6b2fdcff71afff25ee88e5bdd43ece2d2ca744fb5ae4d7d9cacff61d19a73116",
+        "sourceEntityId": "3fd4e7a4217eb965acea05b3d36ad5d928873d09dae7a8cc2ac3fc42895ef174",
         "sourceID": "us_orders@<hammer>/mzx/mzx.malloy",
         "sql": "sha256:a648cc5000136b47"
       }

@@ -18,6 +18,7 @@
  */
 
 import { refusesPastBound } from "../domain/freshness";
+import { heldRefused } from "../domain/never_live";
 import type { components } from "../../../api";
 import { SQL_EMBED_FIX } from "../domain/source_decline";
 import type { Tier } from "../domain/vocabulary";
@@ -454,7 +455,11 @@ export function computeServeVerdicts(facts: ServeVerdictFacts): ServeVerdict[] {
          });
          continue;
       }
-      const base = facts.readThroughBase?.(sourceID);
+      // A held refusal refuses its queries before any served copy reads
+      // them, so it names no read-through base (the binding lifecycle holds
+      // it whether or not one exists).
+      const held = heldRefused(refused);
+      const base = held ? undefined : facts.readThroughBase?.(sourceID);
       out.push({
          sourceName: refused.name,
          sourceID,
@@ -463,9 +468,13 @@ export function computeServeVerdicts(facts: ServeVerdictFacts): ServeVerdict[] {
          tier: "database",
          verdict: "live",
          reason: "refused",
-         message: refusedMessage(refused.message, base?.sourceName),
+         message: held
+            ? `Refused (409 SOURCE_REFUSED, load-table-unbuilt): ${refused.message}`
+            : refusedMessage(refused.message, base?.sourceName),
          fixes: [
-            "Remove what the refusal names, or drop the annotation if the source is not meant to be materialized.",
+            held
+               ? "Reload the package, or refresh its plan, once what the refusal names is cleared; or drop the annotation if the source is not meant to be materialized."
+               : "Remove what the refusal names, or drop the annotation if the source is not meant to be materialized.",
          ],
          ...(base ? { readsThrough: base } : {}),
       });
