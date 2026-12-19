@@ -1,0 +1,702 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+/**
+ * A package of many extracts over one large shared source, bound as a load
+ * binds it (package_load_pool.ts `compileConnections`, then the package's
+ * `refreshExtracts`): every step runs on the main thread. Each extract's own
+ * text holds the shared source, and each declaring file imports it, so a
+ * binding that translates either again for every use holds the event loop
+ * for the whole package: on a package of 45 extracts over a source of a few
+ * hundred fields, long enough that the host's health checks timed out.
+ */
+
+import { DuckDBConnection } from "@malloydata/db-duckdb";
+import { MalloyConfig, PersistSource, Runtime } from "@malloydata/malloy";
+import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import * as fs from "fs";
+import * as os from "os";
+import * as path from "path";
+import { pathToFileURL } from "url";
+import { managedSchemas, recordConnectionType } from "../connection_type";
+import { recordManagedScope } from "../dialects/ducklake_catalog";
+import { snapshotsChangingTables } from "../materialization/run/extract_catalog";
+import { UnconfiguredConnectionError } from "../../errors";
+import { buildSQL, declaredBuild } from "../build_statement";
+import { identifier } from "../malloy_text";
+import { setEventLoopYieldBudgetMsForTesting } from "../event_loop_yield";
+import { ExtractBinder, type ExtractEnvironment } from "./extract_binding";
+
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "extract-event-loop-"));
+const lake = path.join(tmp, "data") + "/";
+
+function session(name: string): DuckDBConnection {
+   return new DuckDBConnection({
+      name,
+      databasePath: ":memory:",
+      workingDirectory: tmp,
+   });
+}
+
+const catalog = {
+   postgresConnection: {
+      host: "catalog.test",
+      port: 5432,
+      databaseName: "lake",
+   },
+};
+const managedConfig = {
+   name: "credible",
+   type: "ducklake",
+   managed: true,
+   ducklakeConnection: { catalog, storage: { bucketUrl: lake } },
+};
+const destinationConfig = {
+   name: "credible",
+   type: "ducklake",
+   ducklakeConnection: {
+      catalog,
+      storage: { bucketUrl: lake },
+      destinationSchema: "extracts",
+   },
+};
+
+let destination: DuckDBConnection;
+let origin: DuckDBConnection;
+let managed: DuckDBConnection;
+
+const env: ExtractEnvironment = {
+   environmentName: "e",
+   snapshotsChangingTables,
+   destinations: () => [destinationConfig as never],
+   destinationConfig: () => {
+      const config = new MalloyConfig({ connections: {} });
+      config.wrapConnections(() => ({
+         lookupConnection: async () => destination,
+      }));
+      return config;
+   },
+};
+
+/** One large source: `fields` dimensions, measures and views, over `joins` joins. */
+function spine(fields: number, joins: number): string {
+   const lines = [
+      "source: dim is pg.table('main.src') extend { primary_key: id }",
+      "source: spine is pg.table('main.src') extend {",
+   ];
+   for (let j = 0; j < joins; j++) {
+      lines.push(`  join_one: j${j} is dim on id = j${j}.id`);
+   }
+   for (let i = 0; i < fields; i++) {
+      lines.push(`  dimension: d${i} is concat(name, '${i}')`);
+      lines.push(`  measure: m${i} is count() { where: id > ${i} }`);
+      lines.push(
+         `  view: v${i} is { group_by: d${i}, j${i % joins}.name aggregate: m${i}, total is sum(id) }`,
+      );
+   }
+   lines.push("}");
+   return lines.join("\n") + "\n";
+}
+
+/** A declaring file of `perFile` extracts, each a tile over one of the spine's views. */
+function tiles(file: number, perFile: number): string {
+   const lines = ["##! experimental.persistence", 'import "spine.malloy"'];
+   for (let k = 0; k < perFile; k++) {
+      const i = file * perFile + k;
+      lines.push(`#(extract) into="credible.tile_${i}"`);
+      lines.push(`source: tile_${i} is spine -> v${i} -> { select: * }`);
+   }
+   return lines.join("\n") + "\n";
+}
+
+const FILES = 4;
+const PER_FILE = 3;
+const FIELDS = 60;
+
+/** A binder over a package of `files`, with the managed and origin sessions above. */
+function binderWith(
+   name: string,
+   files: Record<string, string>,
+   environment: ExtractEnvironment = env,
+): ExtractBinder {
+   const dir = path.join(tmp, name);
+   fs.mkdirSync(dir, { recursive: true });
+   for (const [file, text] of Object.entries(files)) {
+      fs.writeFileSync(path.join(dir, file), text);
+   }
+   return new ExtractBinder(
+      { packageName: name, packagePath: dir },
+      environment,
+      async (n) => {
+         if (n === "credible") return managed;
+         if (n === "pg") return origin;
+         throw new UnconfiguredConnectionError(n ?? "");
+      },
+   );
+}
+
+/** Whether `work` settles, resolved or rejected, within `ms`. */
+async function settlesWithin(
+   work: Promise<unknown>,
+   ms: number,
+): Promise<boolean> {
+   let timer: ReturnType<typeof setTimeout> | undefined;
+   const late = new Promise<false>((resolve) => {
+      timer = setTimeout(() => resolve(false), ms);
+   });
+   try {
+      return await Promise.race([
+         work.then(
+            () => true,
+            () => true,
+         ),
+         late,
+      ]);
+   } finally {
+      clearTimeout(timer);
+   }
+}
+
+function binderOver(
+   name: string,
+   environment: ExtractEnvironment = env,
+): { binder: ExtractBinder; dir: string } {
+   const dir = path.join(tmp, name);
+   fs.mkdirSync(dir, { recursive: true });
+   fs.writeFileSync(path.join(dir, "spine.malloy"), spine(FIELDS, 10));
+   for (let f = 0; f < FILES; f++) {
+      fs.writeFileSync(path.join(dir, `tiles_${f}.malloy`), tiles(f, PER_FILE));
+   }
+   const binder = new ExtractBinder(
+      { packageName: name, packagePath: dir },
+      environment,
+      async (n) => {
+         if (n === "credible") return managed;
+         if (n === "pg") return origin;
+         throw new UnconfiguredConnectionError(n ?? "");
+      },
+   );
+   return { binder, dir };
+}
+
+/** Every `Runtime.loadModel` made while `fn` runs, counted by what it loads. */
+async function loadsDuring(
+   fn: () => Promise<void>,
+): Promise<Map<string, number>> {
+   const loads = new Map<string, number>();
+   const original = Runtime.prototype.loadModel;
+   Runtime.prototype.loadModel = function (
+      this: Runtime,
+      ...args: Parameters<Runtime["loadModel"]>
+   ) {
+      const key = String(args[0]);
+      loads.set(key, (loads.get(key) ?? 0) + 1);
+      return original.apply(this, args);
+   };
+   try {
+      await fn();
+   } finally {
+      Runtime.prototype.loadModel = original;
+   }
+   return loads;
+}
+
+/**
+ * The event-loop turns taken before each call of `binder`'s method `name`
+ * while `fn` runs, counted by an immediate that queues itself again each
+ * turn. Two calls with no turn between them read the same count.
+ */
+async function turnsAtEachCall(
+   binder: ExtractBinder,
+   name: string,
+   fn: () => Promise<unknown>,
+): Promise<number[]> {
+   const original: unknown = Reflect.get(binder, name);
+   if (typeof original !== "function") {
+      throw new Error(`ExtractBinder has no method ${name}`);
+   }
+   const marks: number[] = [];
+   let turns = 0;
+   let counting = true;
+   const tick = () => {
+      turns++;
+      if (counting) setImmediate(tick);
+   };
+   setImmediate(tick);
+   Reflect.set(binder, name, function (this: unknown, ...args: unknown[]) {
+      marks.push(turns);
+      return Reflect.apply(original, this, args);
+   });
+   try {
+      await fn();
+   } finally {
+      counting = false;
+      Reflect.deleteProperty(binder, name);
+   }
+   return marks;
+}
+
+/** Whether every call in `marks` came at least one turn after the one before it. */
+function turnBetweenEach(marks: readonly number[]): boolean {
+   return marks.every((m, i) => i === 0 || m > marks[i - 1]);
+}
+
+beforeAll(async () => {
+   destination = session("credible_dest");
+   await destination.runSQL("INSTALL ducklake");
+   await destination.runSQL("LOAD ducklake");
+   await destination.runSQL(
+      `ATTACH 'ducklake:${path.join(tmp, "meta.ducklake")}' AS credible (DATA_PATH '${lake}')`,
+   );
+   await destination.runSQL("CREATE SCHEMA credible.extracts");
+   origin = session("pg");
+   await origin.runSQL(
+      "CREATE TABLE src AS SELECT 1::BIGINT AS id, 'a' AS name",
+   );
+   managed = recordConnectionType(session("credible"), "ducklake", {
+      managed: true,
+      schemas: managedSchemas(),
+      config: managedConfig,
+   });
+   recordManagedScope(managed, "credible", [`${lake}main/`]);
+});
+
+afterAll(async () => {
+   await destination?.close();
+   await origin?.close();
+   await managed?.close();
+   fs.rmSync(tmp, { recursive: true, force: true });
+});
+
+describe("a package of many extracts over one large source", () => {
+   it("translates the shared source once per binder operation, each declaring file once, and keeps none of it after", async () => {
+      const { binder, dir } = binderOver("once");
+      const sourceTranslations = (of: Map<string, number>) =>
+         [...of.entries()]
+            .filter(([key]) => key.includes("source: spine is"))
+            .reduce((n, [, count]) => n + count, 0);
+      // A load's three operations, as the load pool and the package run them.
+      let scan: Awaited<ReturnType<ExtractBinder["scan"]>> | undefined;
+      const scanned = await loadsDuring(async () => {
+         scan = await binder.scan();
+      });
+      const rerooted = await loadsDuring(async () => {
+         await binder.rerootedFiles(scan!);
+      });
+      binder.adopt(scan!);
+      await binder.lookup("credible");
+      let planned: Awaited<ReturnType<ExtractBinder["planExtracts"]>> = [];
+      const plannedLoads = await loadsDuring(async () => {
+         planned = await binder.planExtracts();
+      });
+
+      // Every extract is planned, each with the build query its own text
+      // compiles to on its own, its build source appended to that text and
+      // translated afresh: extending the shared translation builds the same
+      // SQL, and one that stopped compiling would drop its extract.
+      expect(planned.map((p) => p.table).sort()).toEqual(
+         Array.from({ length: FILES * PER_FILE }, (_, i) => `tile_${i}`).sort(),
+      );
+      for (const d of scan?.declarations ?? []) {
+         const fresh = new Runtime({
+            urlReader: {
+               readURL: async () => {
+                  throw new Error(
+                     "an extract query compiles from its own text",
+                  );
+               },
+            },
+            connections: binder.connectionsFor(scan!),
+         });
+         const model = await fresh
+            .loadModel(
+               `${d.compileText}\nsource: build_source is ${identifier(d.compileQueryName)}\n`,
+            )
+            .getModel();
+         const expected = await buildSQL(
+            declaredBuild(
+               new PersistSource(model.getExploreByName("build_source"), model),
+            ),
+         );
+         expect(planned.find((p) => p.table === d.target)?.sql).toBe(expected);
+      }
+
+      // The shared source, in every extract's own text: translated once per
+      // operation, for every compile of every extract in it to extend
+      // (predictions included), where every compile translated it before.
+      expect(sourceTranslations(scanned)).toBe(1);
+      expect(sourceTranslations(rerooted)).toBe(1);
+      expect(sourceTranslations(plannedLoads)).toBe(1);
+
+      // Each declaring file, compiled as written for its outputs' notes: once,
+      // whatever number of extracts it declares.
+      for (let f = 0; f < FILES; f++) {
+         const url = pathToFileURL(path.join(dir, `tiles_${f}.malloy`));
+         expect(rerooted.get(url.toString())).toBe(1);
+      }
+
+      // Nothing outlives an operation: a re-root after the plan (a reload, a
+      // served copy) translates again, and so does a second plan.
+      const later = await loadsDuring(async () => {
+         await binder.rerootedFiles(scan!);
+         await binder.planExtracts();
+      });
+      expect(sourceTranslations(later)).toBe(2);
+   }, 120_000);
+
+   it("hands the event loop a turn between one extract and the next", async () => {
+      /** The turns before each extract's re-root and each extract's build query, on a fresh binding. */
+      const marks = async (name: string) => {
+         const { binder } = binderOver(name);
+         const scan = await binder.scan();
+         const reroot = await turnsAtEachCall(binder, "copyReroot", () =>
+            binder.rerootedFiles(scan),
+         );
+         binder.adopt(scan);
+         const plan = await turnsAtEachCall(binder, "buildSqlOf", () =>
+            binder.planExtracts(),
+         );
+         return { reroot, plan };
+      };
+      // At 0, every step past the budget yields: every step does.
+      const budget = setEventLoopYieldBudgetMsForTesting(0);
+      try {
+         const yielding = await marks("turns");
+         expect(yielding.reroot).toHaveLength(FILES * PER_FILE);
+         expect(yielding.plan).toHaveLength(FILES * PER_FILE);
+         expect(turnBetweenEach(yielding.reroot)).toBe(true);
+         expect(turnBetweenEach(yielding.plan)).toBe(true);
+         // Never yielding, consecutive extracts run in one turn: no other
+         // await in these loops is what gave the turns above.
+         setEventLoopYieldBudgetMsForTesting(Infinity);
+         const holding = await marks("no_turns");
+         expect(turnBetweenEach(holding.reroot)).toBe(false);
+         expect(turnBetweenEach(holding.plan)).toBe(false);
+      } finally {
+         setEventLoopYieldBudgetMsForTesting(budget);
+      }
+   }, 120_000);
+});
+
+describe("a load's describes of many extracts at once", () => {
+   /**
+    * For each describe, the event-loop turns taken when it starts and when it
+    * starts compiling its query, keyed by the extract.
+    */
+   async function describeTurns(name: string) {
+      const { binder } = binderOver(name, {
+         ...env,
+         describe: async () => ({ columns: [], notices: [], findings: [] }),
+      });
+      const started = new Map<string, number>();
+      const compiled = new Map<string, number>();
+      let turns = 0;
+      let counting = true;
+      const tick = () => {
+         turns++;
+         if (counting) setImmediate(tick);
+      };
+      setImmediate(tick);
+      const marked = (method: string, into: Map<string, number>) => {
+         const original: unknown = Reflect.get(binder, method);
+         if (typeof original !== "function") {
+            throw new Error(`ExtractBinder has no method ${method}`);
+         }
+         Reflect.set(
+            binder,
+            method,
+            function (this: unknown, ...args: unknown[]) {
+               const d = args[0] as { queryName: string };
+               if (!into.has(d.queryName)) into.set(d.queryName, turns);
+               return Reflect.apply(original, this, args);
+            },
+         );
+      };
+      marked("describeAtOrigin", started);
+      marked("compileGenerated", compiled);
+      try {
+         await binder.scan().catch(() => undefined);
+      } finally {
+         counting = false;
+      }
+      return [...started].map(([name, at]) => ({
+         at,
+         compiledAt: compiled.get(name),
+      }));
+   }
+
+   it("start each compile at least a turn after their describe began", async () => {
+      // Several describe at once, and each compiles its query on this thread
+      // first: each takes a turn before its compile, past the budget.
+      const budget = setEventLoopYieldBudgetMsForTesting(0);
+      try {
+         const yielding = await describeTurns("describe_turns");
+         expect(yielding.length).toBeGreaterThan(1);
+         for (const d of yielding) {
+            expect(d.compiledAt).toBeDefined();
+            expect(d.compiledAt!).toBeGreaterThan(d.at);
+         }
+         // Never yielding, a describe compiles in the turn it began.
+         setEventLoopYieldBudgetMsForTesting(Infinity);
+         const holding = await describeTurns("describe_no_turns");
+         expect(holding.some((d) => d.compiledAt === d.at)).toBe(true);
+      } finally {
+         setEventLoopYieldBudgetMsForTesting(budget);
+      }
+   }, 120_000);
+
+   it("over different definitions, start each translation of them on a turn of its own", async () => {
+      // Four extracts, each over a source of its own, so each describe would
+      // translate different definitions: their checks pass together and the
+      // translations would run back to back.
+      const files: Record<string, string> = {};
+      for (let k = 0; k < 4; k++) {
+         files[`own_${k}.malloy`] = [
+            "##! experimental.persistence",
+            `source: base_${k} is pg.table('main.src') extend {`,
+            `  dimension: label_${k} is concat(name, '${k}')`,
+            "}",
+            `#(extract) into="credible.own_${k}"`,
+            `source: own_${k} is base_${k} -> { select: id, label_${k} }`,
+            "",
+         ].join("\n");
+      }
+      const binder = binderWith("describe_definitions", files, {
+         ...env,
+         describe: async () => ({ columns: [], notices: [], findings: [] }),
+      });
+      const marks: number[] = [];
+      let turns = 0;
+      let counting = true;
+      const tick = () => {
+         turns++;
+         if (counting) setImmediate(tick);
+      };
+      setImmediate(tick);
+      const original = Runtime.prototype.loadModel;
+      Runtime.prototype.loadModel = function (
+         this: Runtime,
+         ...args: Parameters<Runtime["loadModel"]>
+      ) {
+         if (String(args[0]).includes("source: base_")) marks.push(turns);
+         return original.apply(this, args);
+      };
+      const budget = setEventLoopYieldBudgetMsForTesting(0);
+      try {
+         await binder.scan().catch(() => undefined);
+      } finally {
+         Runtime.prototype.loadModel = original;
+         setEventLoopYieldBudgetMsForTesting(budget);
+         counting = false;
+      }
+      expect(marks.length).toBe(4);
+      expect(turnBetweenEach(marks)).toBe(true);
+   }, 120_000);
+});
+
+describe("an operation that leaves an async resource running", () => {
+   it("keeps none of its translations: the resource keeps its context, which is emptied", async () => {
+      // A describe that leaves a timer running, as a connection's keep-alive
+      // would: the timer holds the operation's async context for its life.
+      let leaked: ReturnType<typeof setInterval> | undefined;
+      const { binder } = binderOver("leaked_context", {
+         ...env,
+         describe: async () => {
+            leaked ??= setInterval(() => undefined, 60_000);
+            return { columns: [], notices: [], findings: [] };
+         },
+      });
+      const translations: WeakRef<object>[] = [];
+      const original = Runtime.prototype.loadModel;
+      Runtime.prototype.loadModel = function (
+         this: Runtime,
+         ...args: Parameters<Runtime["loadModel"]>
+      ) {
+         const model = original.apply(this, args);
+         if (String(args[0]).includes("source: spine is")) {
+            translations.push(new WeakRef(model));
+         }
+         return model;
+      };
+      try {
+         binder.adopt(await binder.scan());
+         expect(translations.length).toBeGreaterThan(0);
+         for (let i = 0; i < 5; i++) {
+            Bun.gc(true);
+            await new Promise((resolve) => setTimeout(resolve, 20));
+         }
+         expect(translations.filter((t) => t.deref() !== undefined)).toEqual(
+            [],
+         );
+      } finally {
+         Runtime.prototype.loadModel = original;
+         clearInterval(leaked);
+      }
+   }, 120_000);
+});
+
+describe("a load's describes of extracts over different origin tables", () => {
+   it("overlap their compiles' schema reads, as many as describe at once", async () => {
+      // Each compile reads its table's schema from the origin, a round trip:
+      // compiles that waited for one another would read them one at a time.
+      const TABLES = 6;
+      const lines = ["##! experimental.persistence"];
+      for (let t = 0; t < TABLES; t++) {
+         await origin.runSQL(
+            `CREATE OR REPLACE TABLE far_${t} AS SELECT 1::BIGINT AS id`,
+         );
+         lines.push(`#(extract) into="credible.far_${t}"`);
+         lines.push(
+            `query: far_${t}_extract is pg.table('main.far_${t}') -> { select: * }`,
+         );
+      }
+      const binder = binderWith(
+         "describe_overlap",
+         { "m.malloy": lines.join("\n") + "\n" },
+         {
+            ...env,
+            describe: async () => ({ columns: [], notices: [], findings: [] }),
+         },
+      );
+      const read = origin.fetchTableSchema.bind(origin);
+      let inFlight = 0;
+      let most = 0;
+      let overlapped!: () => void;
+      const second = new Promise<void>((resolve) => (overlapped = resolve));
+      origin.fetchTableSchema = async (...args) => {
+         most = Math.max(most, ++inFlight);
+         if (inFlight > 1) overlapped();
+         try {
+            // Held until a second read is in flight, so reads that overlap meet
+            // here on any runner; reads made one at a time each wait out the
+            // timeout instead.
+            await Promise.race([
+               second,
+               new Promise((resolve) => setTimeout(resolve, 2_000)),
+            ]);
+            return await read(...args);
+         } finally {
+            inFlight--;
+         }
+      };
+      try {
+         await binder.scan().catch(() => undefined);
+      } finally {
+         Reflect.deleteProperty(origin, "fetchTableSchema");
+      }
+      expect(most).toBeGreaterThan(1);
+   }, 120_000);
+});
+
+describe("an extract query that reads its own target, as a load binds it", () => {
+   // Its prediction compiles its query, whose translation asks for the target
+   // it predicts: that compile must refuse it, never wait on a translation of
+   // the same text that is itself waiting on the prediction.
+   const loads = async (binder: ExtractBinder) => {
+      const scan = await binder.scan();
+      await binder.rerootedFiles(scan);
+   };
+
+   it("settles, directly", async () => {
+      const binder = binderWith("self_read", {
+         "m.malloy": `#(extract) into="credible.loop" freshness.window="1h"
+query: loop_extract is credible.table('loop') -> { select: * }
+`,
+      });
+      expect(await settlesWithin(loads(binder), 10_000)).toBe(true);
+   }, 30_000);
+
+   it("settles, through another extract that reads it", async () => {
+      const binder = binderWith("mutual_read", {
+         "m.malloy": `#(extract) into="credible.a" freshness.window="1h"
+query: a_extract is credible.table('b') -> { select: * }
+#(extract) into="credible.b" freshness.window="1h"
+query: b_extract is credible.table('a') -> { select: * }
+`,
+      });
+      expect(await settlesWithin(loads(binder), 10_000)).toBe(true);
+   }, 30_000);
+
+   it("settles, through sources the extracts share their definitions with", async () => {
+      // Each target is read in a definition before the query statement, the
+      // part extracts share: its prediction must not start that shared
+      // translation outside its own set of targets.
+      const binder = binderWith("mutual_read_through_sources", {
+         "m.malloy": `source: sb is credible.table('b')
+source: sa is credible.table('a')
+#(extract) into="credible.a" freshness.window="1h"
+query: a_extract is sb -> { select: * }
+#(extract) into="credible.b" freshness.window="1h"
+query: b_extract is sa -> { select: * }
+`,
+      });
+      expect(await settlesWithin(loads(binder), 10_000)).toBe(true);
+   }, 30_000);
+});
+
+describe("an extract whose shared definitions hold the words of a query statement", () => {
+   it("is planned with its build query: the text is split only where the query statement was appended", async () => {
+      const binder = binderWith("query_words_in_sql", {
+         "m.malloy": `source: s is pg.sql("""SELECT 1::BIGINT AS id /*
+query: not_a_statement
+*/""")
+#(extract) into="credible.c" freshness.window="1h"
+query: c_extract is s -> { select: * }
+`,
+      });
+      const scan = await binder.scan();
+      await binder.rerootedFiles(scan);
+      binder.adopt(scan);
+      const planned = await binder.planExtracts();
+      expect(planned.map((p) => p.table)).toEqual(["c"]);
+      expect(planned[0].sql).toContain("SELECT 1::BIGINT AS id");
+   }, 30_000);
+});
+
+describe("a declaring file that imports a link leading out of the package", () => {
+   it("is not compiled as written through the link: nothing is read from where it leads", async () => {
+      const outside = fs.mkdtempSync(path.join(os.tmpdir(), "outside-"));
+      fs.writeFileSync(
+         path.join(outside, "elsewhere.malloy"),
+         "source: elsewhere is pg.table('main.src')\n",
+      );
+      const name = "linked_out";
+      const binder = binderWith(name, {
+         "t.malloy": [
+            "##! experimental.persistence",
+            'import "linked.malloy"',
+            "source: base is pg.table('main.src') extend {",
+            "  dimension: label is concat(name, 'x')",
+            "}",
+            '#(extract) into="credible.t"',
+            "source: t is base -> { select: id, label }",
+            "",
+         ].join("\n"),
+      });
+      // The scan reads no file a link leads out of, so compiling t.malloy as
+      // written (for its outputs' notes) is what reaches the link.
+      fs.symlinkSync(
+         path.join(outside, "elsewhere.malloy"),
+         path.join(tmp, name, "linked.malloy"),
+      );
+      const outputs: unknown[] = [];
+      const original: unknown = Reflect.get(binder, "outputsAsWritten");
+      if (typeof original !== "function") {
+         throw new Error("ExtractBinder has no method outputsAsWritten");
+      }
+      Reflect.set(
+         binder,
+         "outputsAsWritten",
+         async function (this: unknown, ...args: unknown[]) {
+            const result: unknown = await Reflect.apply(original, this, args);
+            outputs.push(result);
+            return result;
+         },
+      );
+      const scan = await binder.scan();
+      await binder.rerootedFiles(scan);
+      // Refused like any import that leaves the package: the file is not
+      // opened, so the compile as written yields nothing.
+      expect(outputs).toEqual([undefined]);
+   }, 60_000);
+});
