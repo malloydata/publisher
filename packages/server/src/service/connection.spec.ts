@@ -2379,7 +2379,7 @@ describe("connection integration tests", () => {
                      (thrown as ConnectionPoolExhaustedError).pool,
                   ).toMatchObject({
                      connection: "pg_wait",
-                     lane: "query",
+                     class: "query",
                      cap: 1,
                      inUse: 1,
                      cause: "cap",
