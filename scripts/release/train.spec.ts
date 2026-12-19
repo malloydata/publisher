@@ -15,11 +15,13 @@ import {
   defaultSh,
   HOLD_LINE,
   holdRefusal,
+  collectTrailers,
   endsWithSkipCi,
   headMessage,
   isBoarded,
   isGreen,
   mergeBody,
+  replayMessage,
   mergePlan,
   moved,
   normalizeDiff,
@@ -74,6 +76,59 @@ describe("messages", () => {
     );
     expect(bodies.map(endsWithSkipCi)).toEqual([true, true, false]);
     expect(bodies[2]).not.toContain("[skip ci]");
+  });
+});
+
+describe("collectTrailers", () => {
+  it("keeps sign-offs and co-authors in first-seen order, once each, ignoring case", () => {
+    const got = collectTrailers([
+      "fix: a\n\nbody\n\nSigned-off-by: A <a@x.io>\nCo-authored-by: B <b@x.io>",
+      "fix: b\n\nsigned-off-by: a <A@x.io>\nSigned-off-by: C <c@x.io>\nReviewed-by: D <d@x.io>",
+      "fix: c\n\nCo-Authored-By: B <b@x.io>",
+    ]);
+    expect(got).toEqual([
+      "Signed-off-by: A <a@x.io>",
+      "Co-authored-by: B <b@x.io>",
+      "Signed-off-by: C <c@x.io>",
+    ]);
+  });
+  it("is empty when no commit has one", () => {
+    expect(collectTrailers(["fix: a\n\nSigned-off-by in prose"])).toEqual([]);
+    expect(collectTrailers([])).toEqual([]);
+  });
+  it("lands them after the body and the [skip ci] line, in merge and replay", () => {
+    const trailers = [
+      "Signed-off-by: A <a@x.io>",
+      "Co-authored-by: B <b@x.io>",
+    ];
+    const body = mergeBody({
+      branch: "train/x",
+      step: 1,
+      total: 2,
+      tree: "t",
+      trailers,
+    });
+    expect(body.split("\n").slice(-4)).toEqual(["[skip ci]", "", ...trailers]);
+    const last = mergeBody({
+      branch: "train/x",
+      step: 2,
+      total: 2,
+      tree: "t",
+      trailers,
+    });
+    expect(last).not.toContain("[skip ci]");
+    expect(last.endsWith(trailers.join("\n"))).toBe(true);
+    expect(
+      replayMessage({
+        branch: "b",
+        step: 1,
+        total: 1,
+        pr: 5,
+        title: "t",
+        prHead: "h",
+        trailers,
+      }),
+    ).toMatch(/\[skip ci\]\n\nSigned-off-by: A <a@x.io>\nCo-authored-by: B/);
   });
 });
 
@@ -481,6 +536,13 @@ describe("build on a real repository", () => {
   afterAll(() => rmSync(root, { recursive: true, force: true }));
 
   const sh = (cmd: string, args: string[], opts?: { allowFail?: boolean }) => {
+    if (cmd === "gh" && args[0] === "api") {
+      return {
+        status: 0,
+        err: "",
+        out: JSON.stringify("fix\n\nSigned-off-by: T <t@example.test>"),
+      };
+    }
     if (cmd === "gh") {
       const p = prs.get(Number(args[2]))!;
       return {
@@ -533,6 +595,7 @@ describe("build on a real repository", () => {
       true,
     ]);
     for (const s of m.steps) {
+      expect(s.trailers).toEqual(["Signed-off-by: T <t@example.test>"]);
       expect(git(work, "rev-parse", `${s.commit}^{tree}`)).toBe(s.tree);
       expect(git(work, "rev-parse", `${s.commit}^2`)).toBe(s.prHead);
       expect(

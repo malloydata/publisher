@@ -133,12 +133,33 @@ export function wrapMessage({ branch, step, total, pr }) {
   return `train(${branch}): #${pr}, step ${step} of ${total}\n\n${SKIP_CI}`;
 }
 
-/** The squash commit's body: `[skip ci]` on every step but the last. */
-export function mergeBody({ branch, step, total, tree }) {
+const TRAILER = /^(?:Signed-off-by|Co-authored-by):[ \t]*\S.*$/i;
+
+/** The distinct `Signed-off-by:` and `Co-authored-by:` lines of commit
+ * messages, in order of first appearance, compared case-insensitively. */
+export function collectTrailers(messages) {
+  const seen = new Set();
+  const out = [];
+  for (const message of messages ?? []) {
+    for (const raw of String(message).split("\n")) {
+      const line = raw.trim();
+      const key = line.toLowerCase();
+      if (!TRAILER.test(line) || seen.has(key)) continue;
+      seen.add(key);
+      out.push(line);
+    }
+  }
+  return out;
+}
+
+/** The squash commit's body: `[skip ci]` on every step but the last, then the
+ * PR's trailers (the squash would otherwise drop them) as the last paragraph. */
+export function mergeBody({ branch, step, total, tree, trailers = [] }) {
   const lines = [
     `Merged by the merge train ${branch}, step ${step} of ${total} (tree ${tree}).`,
   ];
   if (step < total) lines.push("", SKIP_CI);
+  if (trailers.length) lines.push("", ...trailers);
   return lines.join("\n");
 }
 
@@ -280,6 +301,7 @@ export function mergePlan(manifest, { main = "main" } = {}) {
             step: s.step,
             total,
             tree: s.tree,
+            trailers: s.trailers,
           }),
         ],
       },
@@ -327,13 +349,22 @@ export function boardMessage({ branch, pr, title, sha, delta = false }) {
 }
 
 /** A replayed step's commit message; it never reaches main (the squash does). */
-export function replayMessage({ branch, step, total, pr, title, prHead }) {
+export function replayMessage({
+  branch,
+  step,
+  total,
+  pr,
+  title,
+  prHead,
+  trailers = [],
+}) {
   return [
     `replay(${branch}): #${pr} ${title}`,
     "",
     `Step ${step} of ${total}: #${pr} at ${prHead}.`,
     "",
     SKIP_CI,
+    ...(trailers.length ? ["", ...trailers] : []),
   ].join("\n");
 }
 
@@ -373,6 +404,7 @@ export function boardingOrder(m) {
       baseRef: s.baseRef,
       crossRepository: s.crossRepository,
       prHead: s.prHead,
+      trailers: s.trailers,
     });
   }
   for (const b of m.boardings ?? []) {
@@ -383,6 +415,7 @@ export function boardingOrder(m) {
       baseRef: b.baseRef,
       crossRepository: b.crossRepository,
       prHead: b.sha,
+      trailers: b.trailers,
     });
   }
   return order.map((e, i) => ({ step: i + 1, ...e }));
@@ -555,6 +588,24 @@ export class Train {
     );
   }
 
+  /** The PR's distinct Signed-off-by and Co-authored-by lines, from the
+   * commit messages GitHub holds for it. */
+  trailers(n) {
+    const out = this.sh("gh", [
+      "api",
+      "--paginate",
+      `repos/{owner}/{repo}/pulls/${n}/commits`,
+      "--jq",
+      ".[] | .commit.message | @json",
+    ]).out;
+    return collectTrailers(
+      out
+        .split("\n")
+        .filter(Boolean)
+        .map((l) => JSON.parse(l)),
+    );
+  }
+
   build({ base, prs }) {
     if (!/^train\//.test(this.branch)) {
       throw new Error(
@@ -584,6 +635,7 @@ export class Train {
         baseRef: p.baseRefName,
         crossRepository: p.isCrossRepository,
         prHead: p.headRefOid,
+        trailers: this.trailers(n),
         commit: null,
         tree: null,
         resolved: false,
@@ -1018,6 +1070,7 @@ export class Train {
       baseRef: p.baseRefName,
       crossRepository: p.isCrossRepository,
       sha: p.headRefOid,
+      trailers: this.trailers(n),
       delta,
       boardedAt: now().toISOString(),
     };
