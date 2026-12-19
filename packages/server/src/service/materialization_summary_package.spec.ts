@@ -133,18 +133,15 @@ describe("a package's materialization summary", () => {
       expect(after?.counts.failed).toBe(1);
    });
 
-   it("names the table as the origin of a window an extension's keys fold into its base, and of a rollup that follows that base", async () => {
+   it("names the table as the origin of its own window, and of a rollup that follows that base", async () => {
       loaded = await loadTempPackage(
          {
             "orders.malloy": `##! experimental.persistence
-#(materialize) name="base_t"
+#(materialize) name="base_t" freshness.window="1h"
 source: base is ${ROWS} -> { select: * } extend {
   #(rollup) grain=["region"]
   measure: total is amount.sum()
 }
-
-#@ freshness.window="1h"
-source: ext is base extend { dimension: z is 1 }
 `,
          },
          {
@@ -312,9 +309,9 @@ source: orders is ${ROWS} -> { select: * }
       expect(await nextDue(schedule, true)).toBeDefined();
       expect(await nextDue(schedule, false)).toBeUndefined();
       expect(await nextDue(schedule, true, true)).toBeUndefined();
-      // A schedule beside a window: the policy disarms it.
-      expect(
-         await nextDue(
+      // A schedule beside a window fails the load.
+      await expect(
+         nextDue(
             {
                materialization: {
                   schedule: "0 6 * * *",
@@ -323,7 +320,7 @@ source: orders is ${ROWS} -> { select: * }
             },
             true,
          ),
-      ).toBeUndefined();
+      ).rejects.toThrow("[freshness-schedule-with-window]");
    });
 
    it("reports a package-scoped schedule's next due time only on its package's latest (else newest active) version, as the scheduler arms it", async () => {

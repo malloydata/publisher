@@ -450,18 +450,21 @@ describe("a database rollup over a database #@ persist base", () => {
             dataAsOf?: string;
          };
 
-      it("rebuilds a carried base of unknown age for a windowed rollup, builds the rollup from it, and serves it", async () => {
-         await setUp(modelOf('#(rollup) grain=["cat"] freshness.window="1h"'));
+      // A rollup over a stored base follows its window: a window of the
+      // rollup's own fails the load (freshness-key-on-follower).
+      it("rebuilds a carried base of unknown age for the rollup that follows its window, builds the rollup from it, and serves it", async () => {
+         const base = '#@ persist freshness.window="1h"';
+         await setUp(modelOf('#(rollup) grain=["cat"]', base));
          const first = await build();
          expect(rollupOf(first, "daily").upstreamReuse).toBe("reused");
          // An entry an earlier release committed carries no anchor.
          expect(entryOf(first, "daily").dataAsOf).toBeDefined();
          await withoutAnchor(first, "daily");
-         await regrain('#(rollup) grain=["sub"] freshness.window="1h"');
+         await regrain('#(rollup) grain=["sub"]', base);
          const started = Date.now();
          const second = await build();
-         // The rollup's edge to its base: a table of unknown age is rebuilt,
-         // not carried, and the rollup reads the rebuilt table.
+         // A windowed base of unknown age is rebuilt, not carried, and the
+         // rollup reads the rebuilt table.
          const rollup = rollupOf(second, "daily") as Entry & {
             dataAsOf?: string;
          };
@@ -473,20 +476,18 @@ describe("a database rollup over a database #@ persist base", () => {
          await expectBySubFromRollup(second);
       });
 
-      it("rebuilds a carried base older than a rollup's narrower window, and builds the rollup from it, so it is served fresh rather than stale on arrival", async () => {
-         const base = '#@ persist freshness.window="1h"';
-         await setUp(
-            modelOf('#(rollup) grain=["cat"] freshness.window="8s"', base),
-         );
+      it("rebuilds a carried base past its window, and builds the rollup that follows it from it, so it is served fresh rather than stale on arrival", async () => {
+         const base = '#@ persist freshness.window="8s"';
+         await setUp(modelOf('#(rollup) grain=["cat"]', base));
          const first = await build();
          const baseAnchor = entryOf(first, "daily").dataAsOf!;
          // The window is wide enough that the rebuilt rollup is still fresh
          // when it is queried on a loaded runner; the wait outlasts it.
          await until(baseAnchor, 8500);
-         await regrain('#(rollup) grain=["sub"] freshness.window="8s"', base);
+         await regrain('#(rollup) grain=["sub"]', base);
          const started = Date.now();
          const second = await build();
-         // Past the rollup's window, so rebuilt for it.
+         // Past its window, so rebuilt, and the rollup built from it.
          expect(
             Date.parse(entryOf(second, "daily").dataAsOf!),
          ).toBeGreaterThanOrEqual(started - 1000);
@@ -501,14 +502,12 @@ describe("a database rollup over a database #@ persist base", () => {
          await expectBySubFromRollup(second);
       });
 
-      it("builds a windowed rollup from a carried base inside its window, anchored at the base", async () => {
+      it("builds the rollup from a carried base inside its window, anchored at the base", async () => {
          const base = '#@ persist freshness.window="1h"';
-         await setUp(
-            modelOf('#(rollup) grain=["cat"] freshness.window="1h"', base),
-         );
+         await setUp(modelOf('#(rollup) grain=["cat"]', base));
          const first = await build();
          const baseAnchor = entryOf(first, "daily").dataAsOf!;
-         await regrain('#(rollup) grain=["sub"] freshness.window="1h"', base);
+         await regrain('#(rollup) grain=["sub"]', base);
          const second = await build();
          const rollup = rollupOf(second, "daily") as Entry & {
             dataAsOf?: string;
@@ -523,7 +522,7 @@ describe("a database rollup over a database #@ persist base", () => {
          const chained = (where: string) => `##! experimental.persistence
 source: raw is ${RAW}
 
-#@ persist
+#@ persist freshness.window="1h"
 source: daily is raw -> { group_by: cat, sub; aggregate: total is amt.sum() }
 
 #(materialize) freshness.window="1h"
