@@ -215,8 +215,8 @@ export function withWriteRecord(
 /**
  * `metadata` with a `rebuilt` record of `record`'s table appended, and the
  * same rebuild appended to `reseededTables` as `{ table, at }` (`at` the ISO
- * time of `now`), the shape a 0.27.x server reads (v0.27.3
- * domain/serving_line.ts `reseedsIn`).
+ * time of `now`, the caller's clock: domain/ reads none), the shape a
+ * 0.27.x server reads (v0.27.3 domain/serving_line.ts `reseedsIn`).
  *
  * `reseededTables` is written for 0.27.x readers so a rollback below 0.28
  * does not append onto a reseeded table; remove when 0.27.x is no longer a
@@ -227,7 +227,7 @@ export function withWriteRecord(
 export function withRebuiltRecord(
    metadata: Record<string, unknown> | null,
    record: WriteTarget,
-   now: Date = new Date(),
+   now: Date,
 ): Record<string, unknown> {
    const written = withWriteRecord(metadata, { ...record, rebuilt: true });
    const kept = metadata?.[LEGACY_RESEEDS_KEY];

@@ -242,7 +242,7 @@ export class TableClaims {
    async recordReseed(id: string, record: WriteTarget): Promise<void> {
       const run = await this.repository().getMaterializationById(id);
       await this.repository().updateMaterialization(id, {
-         metadata: withRebuiltRecord(run?.metadata ?? null, record),
+         metadata: withRebuiltRecord(run?.metadata ?? null, record, new Date()),
       });
    }
 
