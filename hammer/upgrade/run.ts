@@ -67,6 +67,43 @@ const KNOWN_DIFFERENCES = {
 };
 
 /**
+ * A release that rebuilds every stored table once, on purpose: an upgrade
+ * from a release below it is a declared cold rebuild. 0.28.0's address flip
+ * (docs/addressing-design.md, section 4.1) gives every stored source a new
+ * address, so after the upgrade none has a table until it is rebuilt, and each
+ * answers live (a rollup falls back to its base). Nothing is carried across.
+ *
+ * Keyed on the release upgraded FROM, since this checkout's version reads
+ * 0.0.0-dev: once npm's `latest` is at or past it, the window closes by
+ * itself and the strict assertions apply again. Raise it only for a release
+ * whose upgrade guide declares a cold rebuild.
+ *
+ * Within the window each probe after the upgrade must be one of:
+ * - warm: from the database tier with the same answer as before, as outside
+ *   the window (a checkout from before the flip, such as today's main);
+ * - cold: a live answer, equal to its live query's (the changed data).
+ * Anything else fails: an error, a refusal, or a stored answer that is neither.
+ * A cold probe must then be rebuilt by the ordinary build: served from the
+ * database tier with the changed data. A warm probe is checked as outside.
+ * Whether a checkout is cold is read from its answers, not declared, so the
+ * same test passes both before and after the flip merges.
+ */
+const COLD_REBUILD_BELOW = "0.28.0";
+
+/** Whether release `a` is below release `b`, by major, minor and patch. */
+function releaseBelow(a: string, b: string): boolean {
+   const parts = (v: string) =>
+      v
+         .split(/[-+]/)[0]
+         .split(".")
+         .map((n) => Number(n));
+   const [x, y] = [parts(a), parts(b)];
+   for (let i = 0; i < 3; i++) if (x[i] !== y[i]) return x[i] < y[i];
+   // A prerelease of b is below b.
+   return a.includes("-") && !b.includes("-");
+}
+
+/**
  * Differences this test deliberately does not assert on, because a release
  * may change them without breaking an upgrade:
  *
@@ -95,9 +132,10 @@ const KNOWN_DIFFERENCES = {
  *   rows (the data changed after the build) and `servedFrom` is checked only
  *   when reported. After the upgrade both are asserted.
  *
- * The fixture is written for 0.15.0 and later: `#(rollup)` is 0.15.0's name
- * (earlier releases read `#(preaggregate)`), so `--from` an older release
- * fails the rollup probe before the upgrade, by design.
+ * The fixture is written for releases that read `#(rollup)` (0.15.0's name;
+ * earlier releases read `#(preaggregate)`) and the named `#(materialize)
+ * name=` form, so `--from` an older release fails those probes before the
+ * upgrade, by design.
  */
 
 /** The data each build reads, and the change made after the first build. */
@@ -126,10 +164,10 @@ interface Probe {
 
 const PROBES: Probe[] = [
    {
-      id: "persist-database-postgres",
-      route: "#@ persist on Postgres (database tier)",
+      id: "materialize-named-database-postgres",
+      route: '#(materialize) name="up_daily" on Postgres (database tier)',
       tier: "database",
-      query: "run: daily_persist -> { select: order_date, total_amount; order_by: order_date asc }",
+      query: "run: daily_named -> { select: order_date, total_amount; order_by: order_date asc }",
       live: "run: live_orders -> { group_by: order_date; aggregate: total_amount is amount.sum(); order_by: order_date asc }",
    },
    {
@@ -154,8 +192,8 @@ const PROBES: Probe[] = [
       live: "run: live_orders -> { group_by: category; aggregate: total_amount is amount.sum(); order_by: category asc }",
    },
    {
-      id: "persist-database-duckdb",
-      route: "#@ persist on DuckDB (database tier)",
+      id: "materialize-named-database-duckdb",
+      route: '#(materialize) name="up_duck_daily" on DuckDB (database tier)',
       tier: "database",
       query: "run: duck_daily -> { select: order_date, total_amount; order_by: order_date asc }",
       live: "run: live_orders -> { group_by: order_date; aggregate: total_amount is amount.sum(); order_by: order_date asc }",
@@ -528,6 +566,13 @@ async function main(): Promise<void> {
       // 4-5. This checkout's build on the same root and data.
       const after = await boot("current", false, false);
       const phase2 = `after (${toVersion} from this checkout)`;
+      const coldWindow = releaseBelow(fromVersion, COLD_REBUILD_BELOW);
+      if (coldWindow)
+         notes.push(
+            `${fromVersion} is below ${COLD_REBUILD_BELOW}, a declared cold rebuild: each probe may answer live after the upgrade, and must then be rebuilt`,
+         );
+      // Probes answered live after the upgrade (only within the window).
+      const cold = new Set<string>();
       const errs = await statusErrors(after.rest);
       check(
          phase2,
@@ -541,6 +586,19 @@ async function main(): Promise<void> {
          );
          probes[p.id].after = rec;
          const before = probes[p.id].before!;
+         if (coldWindow && !rec.error && rec.servedFrom !== p.tier) {
+            // Cold: the declared rebuild has not happened yet, so the
+            // answer must be the live one, never an error or a refusal.
+            const live = await queryProbe(after.rest, p.live).catch(() => null);
+            check(
+               phase2,
+               `${p.id}: answers live until rebuilt (declared cold rebuild)`,
+               !!live && same(rec.rows, live.rows),
+               `servedFrom ${rec.servedFrom}, rows ${JSON.stringify(rec.rows)}, live ${JSON.stringify(live?.rows)}`,
+            );
+            cold.add(p.id);
+            continue;
+         }
          check(
             phase2,
             `${p.id}: still served from ${p.tier}`,
@@ -614,8 +672,24 @@ async function main(): Promise<void> {
       // is the content address's business (see the header): reported only.
       // Told apart only where the stored answer was stale before: the old
       // table still gives the old rows, a new one the changed data.
+      // A probe the cold rebuild left live must be rebuilt by this build.
       for (const p of PROBES) {
-         if (!stale.has(p.id)) continue;
+         if (!cold.has(p.id)) continue;
+         const rec: ProbeRecord = await queryProbe(after.rest, p.query).catch(
+            (e: Error) => ({ rows: [], servedFrom: null, error: e.message }),
+         );
+         const live = await queryProbe(after.rest, p.live).catch(() => null);
+         check(
+            "rebuild",
+            `${p.id}: the ordinary build rebuilds it (declared cold rebuild)`,
+            rec.servedFrom === p.tier && !!live && same(rec.rows, live.rows),
+            rec.error
+               ? `query failed: ${rec.error}`
+               : `servedFrom ${rec.servedFrom}, rows ${JSON.stringify(rec.rows)}, live ${JSON.stringify(live?.rows)}`,
+         );
+      }
+      for (const p of PROBES) {
+         if (!stale.has(p.id) || cold.has(p.id)) continue;
          const rec = await queryProbe(after.rest, p.query).catch(() => null);
          if (!rec) continue;
          const live = await queryProbe(after.rest, p.live).catch(() => null);

@@ -28,14 +28,27 @@ const doc = workflow(".github/workflows/release-gates.yml");
 const step = (doc.jobs.mark?.steps ?? []).find((s) =>
   s.run?.includes("statuses.mjs set"),
 );
-// Each `mark <context> "$(verdict "$VAR" "<prefix>" "<job>"...)"`, which may
-// continue over lines.
+// Each `mark <context> "$(verdict "$VAR" "<prefix>" "<job>"...)"`, or the
+// verdict kept in a shell variable first (`v="$(verdict ...)"`) and marked
+// with `mark <context> "$v" ...`. Either may continue over lines.
 const script = (step?.run ?? "").replace(/\\\n\s*/g, " ");
-const marks = [
-  ...script.matchAll(
-    /^\s*mark (publisher\/[\w-]+) "\$\(verdict "\$(\w+)" "([^"]+)"((?:\s+"[^"]+")+)\)"/gm,
+const VERDICT = String.raw`"\$\(verdict "\$(\w+)" "([^"]+)"((?:\s+"[^"]+")+)\)"`;
+const kept = new Map(
+  [...script.matchAll(new RegExp(String.raw`^\s*(\w+)=${VERDICT}`, "gm"))].map(
+    ([, name, ...rest]) => [name, rest],
   ),
-].map(([, context, variable, prefix, rest]) => ({
+);
+const marks = [
+  ...[
+    ...script.matchAll(
+      new RegExp(String.raw`^\s*mark (publisher\/[\w-]+) ${VERDICT}`, "gm"),
+    ),
+  ].map(([, context, ...rest]) => [context, ...rest]),
+  ...[...script.matchAll(/^\s*mark (publisher\/[\w-]+) "\$(\w+)"/gm)].flatMap(
+    ([, context, name]) =>
+      kept.has(name) ? [[context, ...kept.get(name)!]] : [],
+  ),
+].map(([context, variable, prefix, rest]) => ({
   context,
   variable,
   prefix,
@@ -82,5 +95,25 @@ describe("release-gates.yml and GATES", () => {
       expect(m.required.length).toBeGreaterThan(0);
       for (const name of m.required) expect(names).toContain(name);
     }
+  });
+
+  it("names the upgrade gate's baseline in its mark, for a reuse to check", () => {
+    expect(step?.env?.UPGRADE_FROM).toBe(
+      "${{ needs.upgrade.outputs.from_version }}",
+    );
+    expect(script).toMatch(
+      /mark publisher\/upgrade "\$\w+" "\$\w+\$\{UPGRADE_FROM:\+ from \$UPGRADE_FROM\}"/,
+    );
+    const called = Bun.YAML.parse(
+      readFileSync(
+        path.join(ROOT, ".github/workflows/upgrade-test.yml"),
+        "utf8",
+      ),
+    ) as {
+      on: { workflow_call: { outputs: Record<string, { value: string }> } };
+    };
+    expect(called.on.workflow_call.outputs.from_version.value).toBe(
+      "${{ jobs.upgrade.outputs.from_version }}",
+    );
   });
 });

@@ -344,8 +344,9 @@ job writes to its summary.
 `bun hammer/upgrade/run.ts` checks that a release's stored state survives an
 upgrade to this checkout. The last released server (npm's `latest`, or
 `--from <version>`) builds the fixture package in `hammer/upgrade/fixture`
-(`#@ persist`, `#(materialize)` and a `#(rollup)` in the Postgres warehouse,
-and `#@ persist` and `#(materialize)` in DuckDB), the source data changes, and
+(named and unnamed `#(materialize)` and a `#(rollup)` in the Postgres
+warehouse, and named and unnamed `#(materialize)` in DuckDB), the source data
+changes, and
 the answers are recorded. This checkout's build then starts on the same server
 root and data and must load cleanly, answer every probe from the same tier
 with the same rows, read every run record and manifest, and build again. It

@@ -27,6 +27,10 @@ on:
         type: string
         required: false
         default: ""
+    outputs:
+      from_version:
+        description: "The release it upgraded from (the baseline), from its report; empty when it never resolved one"
+        value: ${{ jobs.upgrade.outputs.from_version }}
   workflow_dispatch:
     inputs:
       from:
@@ -47,6 +51,8 @@ jobs:
     runs-on: ubuntu-latest
     # A run takes about two minutes after the install and the build.
     timeout-minutes: 30
+    outputs:
+      from_version: ${{ steps.baseline.outputs.from_version }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -81,6 +87,19 @@ jobs:
             args+=(--from "$FROM")
           fi
           bun hammer/upgrade/run.ts "${args[@]}" 2>&1 | tee "$HAMMER_LOG_DIR/upgrade.log"
+      # The baseline the result holds for: a pass from 0.27.3 says nothing
+      # about an upgrade from 0.28.0, so the gate's mark names it.
+      - name: Baseline
+        id: baseline
+        if: always()
+        env:
+          REPORT: ${{ runner.temp }}/upgrade-logs/upgrade-report.json
+        run: |
+          from=""
+          if [ -f "$REPORT" ]; then
+            from="$(node -e 'const v = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).fromVersion ?? ""; if (/^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$/.test(v)) process.stdout.write(v)' "$REPORT")" || from=""
+          fi
+          echo "from_version=$from" >> "$GITHUB_OUTPUT"
       - name: Job summary
         if: always()
         env:

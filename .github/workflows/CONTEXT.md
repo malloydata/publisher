@@ -477,7 +477,7 @@ it. Any other cancellation marks the gate failed.
 |---|---|---|
 | `publisher/cross-platform` | `release-gates.yml` | The macOS and Windows suite passed (or failed) on this commit |
 | `publisher/main-thread` | `release-gates.yml` | The main-thread check passed (or failed) on this commit |
-| `publisher/upgrade` | `release-gates.yml` | The upgrade test, from npm's `latest` to this commit, passed (or failed) |
+| `publisher/upgrade` | `release-gates.yml` | The upgrade test, from npm's `latest` to this commit, passed (or failed); its description names that baseline (`success from 0.27.3`), since the result holds only for it |
 | `publisher/canary` | `mark-canary` | This commit's npm canary published, and its version |
 | `publisher/npm` | `mark-release` | This commit was published to npm, and its tags |
 | `publisher/docker` | `mark-release` | This commit's release image was pushed |
