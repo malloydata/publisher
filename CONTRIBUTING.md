@@ -50,6 +50,18 @@ before the colon marks a breaking change. A change that deserves more than a lin
 can add a changeset, a short note in `.changeset/`. [RELEASING.md](RELEASING.md)
 explains both, and how a merged change reaches a release.
 
+## How community contributions are handled
+
+Thank you for contributing. Here is what to expect.
+
+- **CI for fork PRs.** A maintainer approves the first CI run on a pull request from a fork. Secrets are never exposed to code from a fork.
+- **Triage.** A maintainer posts a short triage summary within two business days.
+- **A decision.** Within a week a reviewer decides: accept for a patch release, accept for the next minor, request changes, or decline with the reason.
+- **Start with an issue** for a change to behavior or design, so we agree on the approach before you write it.
+- **We may finish it for you.** Maintainers may add the changeset, the upgrade-guide row, tests and docs. We push to your branch only if you allow maintainer edits and agree to it; otherwise we do it in a follow-up pull request that credits you.
+- **Credit.** The release notes credit you.
+- **Sign-off.** Every commit needs a `Signed-off-by` line (`git commit -s`); see the Developer Certificate of Origin above.
+
 ## Code of Conduct
 
 This project follows
