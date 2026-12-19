@@ -87,7 +87,14 @@ describe("normalizePackageTree", () => {
          expect(await normalizePackageTree(dir)).toEqual([
             { path: "data/gone.csv", reason: "link-unresolved" },
             { path: "data/out.csv", reason: "link-unresolved" },
-            { path: "data/s.sock", reason: "special-file" },
+            // Windows keeps a socket as a reparse point, which reads as a link.
+            {
+               path: "data/s.sock",
+               reason:
+                  process.platform === "win32"
+                     ? "link-unresolved"
+                     : "special-file",
+            },
             { path: "data/up", reason: "link-unresolved" },
          ]);
       } finally {
@@ -273,22 +280,27 @@ describe("normalizePackageTree", () => {
       expect(error).toBeInstanceOf(ArchiveTooLargeError);
    });
 
-   it("refuses links whose copies nest past the longest path, as a limit", async () => {
-      const dir = root();
-      const name = (i: number) => `${"d".repeat(200)}${i}`;
-      // About 5,000 characters nested: past PATH_MAX on Linux (4096) too.
-      const depth = 26;
-      for (let i = 0; i < depth; i++) fs.mkdirSync(path.join(dir, name(i)));
-      fs.writeFileSync(path.join(dir, name(depth - 1), "f.csv"), "x");
-      for (let i = 0; i < depth - 1; i++) {
-         fs.symlinkSync(
-            `../${name(i + 1)}`,
-            path.join(dir, name(i), `${"l".repeat(200)}`),
-         );
-      }
-      const error = await normalizePackageTree(dir).catch((e: unknown) => e);
-      expect(error).toBeInstanceOf(ArchiveTooLargeError);
-   });
+   // Windows takes a path of tens of thousands of characters, so there the
+   // copy is bounded by its entries and bytes alone.
+   it.skipIf(process.platform === "win32")(
+      "refuses links whose copies nest past the longest path, as a limit",
+      async () => {
+         const dir = root();
+         const name = (i: number) => `${"d".repeat(200)}${i}`;
+         // About 5,000 characters nested: past PATH_MAX on Linux (4096) too.
+         const depth = 26;
+         for (let i = 0; i < depth; i++) fs.mkdirSync(path.join(dir, name(i)));
+         fs.writeFileSync(path.join(dir, name(depth - 1), "f.csv"), "x");
+         for (let i = 0; i < depth - 1; i++) {
+            fs.symlinkSync(
+               `../${name(i + 1)}`,
+               path.join(dir, name(i), `${"l".repeat(200)}`),
+            );
+         }
+         const error = await normalizePackageTree(dir).catch((e: unknown) => e);
+         expect(error).toBeInstanceOf(ArchiveTooLargeError);
+      },
+   );
 
    it("refuses links whose copies pass the byte limit", async () => {
       const dir = root();

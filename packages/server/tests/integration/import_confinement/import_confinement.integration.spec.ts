@@ -1034,7 +1034,7 @@ describe("a copy-installed package's relative in-package links", () => {
          "../shared/s.malloy",
          path.join(dir, "models", "s.malloy"),
       );
-      fs.symlinkSync("../shared", path.join(dir, "models", "sh"));
+      fs.symlinkSync("../shared", path.join(dir, "models", "sh"), "dir");
       expect(await publish("rellinks", dir)).toBe(200);
       const served = await packagePath("rellinks");
       const file = fs.lstatSync(path.join(served, "models", "s.malloy"));
@@ -1086,8 +1086,13 @@ describe("a .. after a symlinked directory, resolved as the kernel resolves it",
       fs.writeFileSync(path.join(dd, "pres.mdl"), SECRET);
    });
 
-   /** The kernel's reading of `link` in `dir` finds a file only for a `pres.*` name. */
+   /**
+    * The kernel's reading of `link` in `dir` finds a file only for a `pres.*`
+    * name. Windows resolves a `..` by its spelling, never through the link,
+    * so it is checked on POSIX only; the answers compared below hold on both.
+    */
    function expectKernelReading(dir: string, link: string, name: string) {
+      if (process.platform === "win32") return;
       expect(fs.existsSync(path.join(dir, link))).toBe(
          name.startsWith("pres."),
       );
@@ -1766,7 +1771,7 @@ describe("a public/ that is itself a link", () => {
          "ok.malloy": BASE,
          "web/index.html": "<title>Own app</title><p>own</p>",
       });
-      fs.symlinkSync("web", path.join(dir, "public"));
+      fs.symlinkSync("web", path.join(dir, "public"), "dir");
       expect(await publish("plweb", dir)).toBe(200);
       const res = await page("plweb", "index.html");
       expect(res.status).toBe(200);

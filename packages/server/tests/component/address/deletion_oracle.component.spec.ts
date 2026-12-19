@@ -429,10 +429,18 @@ async function planned(
    for (const [id, table] of Object.entries(compiled.tables)) {
       out[table.source.name] = {
          text: compiled.textAddresses?.[id],
-         writes: [fs.realpathSync(dir), dir].reduce(
-            (text, at) => text.split(at).join("<pkg>"),
-            writes(table as Parameters<typeof writes>[0]),
-         ),
+         // As spelled, as JSON escapes it, and with forward slashes: a
+         // Windows path's backslashes come out each way.
+         writes: [fs.realpathSync(dir), dir]
+            .flatMap((at) => [
+               JSON.stringify(at).slice(1, -1),
+               at,
+               at.replaceAll("\\", "/"),
+            ])
+            .reduce(
+               (text, at) => text.split(at).join("<pkg>"),
+               writes(table as Parameters<typeof writes>[0]),
+            ),
       };
    }
    return out;
