@@ -25,7 +25,7 @@
  */
 
 import type { BoundBuild } from "../domain/types";
-import { isGeneration } from "../domain/generation";
+import { entryGeneration, isGeneration } from "../domain/generation";
 import { captureDatabaseContract } from "./column_contract_capture";
 import { builtTableSchema } from "./database_schema_capture";
 import type { Connection as ReadConnectionSource } from "@malloydata/malloy";
@@ -95,6 +95,7 @@ import {
    type LedgerAdvanceChain,
    MATERIALIZE_EXTENSION_GENERATION_UNPROVEN_CODE,
    type IncrementalDeclaration,
+   ledgerGeneration,
    readAdvanceChain,
 } from "../domain/incremental";
 
@@ -632,7 +633,6 @@ function recordedParent(
    return {
       sourceEntityId: p.sourceEntityId,
       ...text("advancedBy"),
-      ...text("seededBy"),
       ...text("builtAt"),
       ...(isGeneration(p.generation) ? { generation: p.generation } : {}),
       ...text("coveredThrough"),
@@ -662,6 +662,31 @@ function advancedByOf(
 }
 
 /**
+ * The build an incremental source's step starts from, the one that last
+ * wrote its table: the generation its recorded boundary's ledger names,
+ * counted at the table's own address; for a ledger written before it named
+ * one, the entry that records that boundary (its `ledger.advancedBy` is the
+ * boundary's), the run's reference to the table before its bound manifest
+ * entry.
+ */
+function priorBuildOf(
+   context: IncrementalRunContext,
+   lineage: IncrementalLineage,
+   recorded: RecordedBoundary | null,
+   priorAdvancedBy: string | undefined,
+): BoundBuild | undefined {
+   const generation = ledgerGeneration(recorded?.extensions);
+   if (generation !== undefined) {
+      return { generation, builtAddress: lineage.sourceEntityId };
+   }
+   if (priorAdvancedBy === undefined) return undefined;
+   return [
+      context.referenceEntries?.get(lineage.sourceEntityId),
+      context.boundEntries?.get(lineage.sourceEntityId),
+   ].find((e) => e?.ledger?.advancedBy === priorAdvancedBy);
+}
+
+/**
  * Keep a source's planned step for the extensions over it, and record an
  * extension rebuilt because no record named its parent's build it last read
  * (logged and warned, so a reseed on every run is not silent).
@@ -674,16 +699,7 @@ function noteStep(
    sourceName: string | undefined,
 ): void {
    const priorAdvancedBy = recordedAdvancedBy(recorded);
-   // The entry that describes the build this step starts from: the run's
-   // reference to the table, else its bound manifest entry, whichever
-   // records the boundary in force.
-   const priorBuild =
-      priorAdvancedBy === undefined
-         ? undefined
-         : [
-              context.referenceEntries?.get(lineage.sourceEntityId),
-              context.boundEntries?.get(lineage.sourceEntityId),
-           ].find((e) => e?.ledger?.advancedBy === priorAdvancedBy);
+   const priorBuild = priorBuildOf(context, lineage, recorded, priorAdvancedBy);
    const finding = context.priorMergeKeysNotUnique?.get(lineage.sourceEntityId);
    if (
       priorAdvancedBy !== undefined &&
@@ -705,7 +721,6 @@ function noteStep(
               },
            }
          : {}),
-      ...(priorAdvancedBy ? { priorAdvancedBy } : {}),
       ...(step.mode === "delta" ? { start: step.start } : {}),
       ...(priorChain ? { priorChain } : {}),
       ...(priorBuild ? { priorBuild } : {}),
@@ -1346,10 +1361,14 @@ export function ledgerFields(
  *    the table, carried as sent, except when the run reads the bound manifest,
  *    the caller sent no entry, or the source is reseeded (its entry ignored);
  *  - amended with the keys this run computes, which never come from the
- *    echoed entry: `advancedBy`, the run that last changed the table, and on
- *    an incremental extension table `parent`, the build of its parent's
- *    table the boundary was reached over. An echoed one is dropped when the
- *    run computes none, so a stale value is never reported again.
+ *    echoed entry: `advancedBy`, the run that last changed the table;
+ *    `generation`, the generation of the build that last wrote it (`written`,
+ *    counted at its own address); its history since its last full rebuild
+ *    (`seededGeneration` and `advances`); and on an incremental extension
+ *    table `parent`, the build of its parent's table the boundary was
+ *    reached over. An echoed one is dropped when the run computes none, so a
+ *    stale value is never reported again, and so is the run-keyed history
+ *    (`seededBy`) a release before generations wrote.
  * A host stores and returns them with the rest of the entry.
  */
 export function ledgerExtensionKeys(
@@ -1359,61 +1378,86 @@ export function ledgerExtensionKeys(
    reseed: boolean | undefined,
    advancedBy: string | undefined,
    did: "delta" | "full" | "none" | undefined,
+   written: number | undefined,
 ): Record<string, unknown> | undefined {
    const {
       advancedBy: _carriedAdvancedBy,
       parent: _carriedParent,
-      seededBy: _carriedSeededBy,
+      generation: _carriedGeneration,
+      seededGeneration: _carriedSeededGeneration,
       advances: _carriedAdvances,
+      seededBy: _retiredSeededBy,
       ...carried
    } = carriedLedgerExtensions(refresh, reseed) ?? {};
+   const generation = isGeneration(written) ? written : undefined;
    const parent = ledgerParentOf(refresh?.lineage);
-   const chain = refresh ? nextAdvanceChain(refresh, did) : undefined;
+   const chain = refresh
+      ? nextAdvanceChain(refresh, did, generation)
+      : undefined;
    const keys: Record<string, unknown> = {
       ...carried,
       ...(advancedBy ? { advancedBy } : {}),
+      ...(refresh && generation !== undefined ? { generation } : {}),
       ...(parent ? { parent } : {}),
-      ...(chain ? { seededBy: chain.seededBy, advances: chain.advances } : {}),
+      ...(chain
+         ? {
+              seededGeneration: chain.seededGeneration,
+              advances: chain.advances,
+           }
+         : {}),
    };
    return Object.keys(keys).length > 0 ? keys : undefined;
 }
 
 /**
  * A table's history since its last full rebuild after this run's refresh
- * (the ledger's `seededBy` and `advances`, domain/incremental.ts): a full
- * rebuild starts it over; a refresh that applied nothing keeps it; a delta
- * appends itself, keeping the newest {@link LEDGER_ADVANCES_CAP}. A delta
- * over a recorded history that does not end at the build it started from
- * (or none, an entry from before these keys) starts one anchored at that
- * build, so an extension that read earlier rebuilds rather than trusting it.
+ * (the ledger's `seededGeneration` and `advances`, domain/incremental.ts),
+ * by the generation this run writes (`written`): a full rebuild starts it
+ * over at `written`; a refresh that applied nothing keeps it; a delta
+ * appends itself, from the generation its step started from to `written`,
+ * keeping the newest {@link LEDGER_ADVANCES_CAP}. A delta over a recorded
+ * history that does not end at the generation it started from (or none, an
+ * entry from before these keys) starts one anchored at that generation, so
+ * an extension that read earlier rebuilds rather than trusting it.
  * Undefined when nothing proves it.
  */
 function nextAdvanceChain(
    refresh: { context: IncrementalRunContext; lineage: IncrementalLineage },
    did: "delta" | "full" | "none" | undefined,
+   written: number | undefined,
 ): LedgerAdvanceChain | undefined {
    const { context, lineage } = refresh;
    if (did === "full") {
-      return { seededBy: context.materializationId, advances: [] };
+      return written === undefined
+         ? undefined
+         : { seededGeneration: written, advances: [] };
    }
    const step = context.parentSteps?.get(lineage.sourceEntityId);
    if (did === "none") return step?.priorChain;
-   if (did !== "delta" || !step?.priorAdvancedBy || !step.start) {
+   const from =
+      step?.priorBuild?.builtAddress === lineage.sourceEntityId
+         ? entryGeneration(step.priorBuild)
+         : undefined;
+   if (
+      did !== "delta" ||
+      from === undefined ||
+      written === undefined ||
+      written <= from ||
+      !step?.start
+   ) {
       return undefined;
    }
    const prior = step.priorChain;
-   const last = prior?.advances.at(-1)?.advancedBy ?? prior?.seededBy;
+   const last = prior?.advances.at(-1)?.generation ?? prior?.seededGeneration;
    const base: LedgerAdvanceChain =
-      prior && last === step.priorAdvancedBy
-         ? prior
-         : { seededBy: step.priorAdvancedBy, advances: [] };
+      prior && last === from ? prior : { seededGeneration: from, advances: [] };
    return {
-      seededBy: base.seededBy,
+      seededGeneration: base.seededGeneration,
       advances: [
          ...base.advances,
          {
-            from: step.priorAdvancedBy,
-            advancedBy: context.materializationId,
+            from,
+            generation: written,
             start: step.start.value,
             startType: step.start.malloyType,
          },
@@ -1608,6 +1652,7 @@ export async function refreshOneSourceIncrementally(params: {
             instruction.reseed,
             advancedByOf(context, lineage, outcome.refresh),
             outcome.refresh,
+            writtenGeneration(context, lineage, outcome.refresh, instruction),
          ),
       ),
       ...refreshFields(outcome.refresh),
@@ -1617,6 +1662,27 @@ export async function refreshOneSourceIncrementally(params: {
       schema,
       ...(nativeSchema?.length ? { nativeSchema } : {}),
    };
+}
+
+/**
+ * The generation of the build that last wrote the table once this refresh
+ * is done, as its entry names it: a delta's, the instruction's; a refresh
+ * that applied nothing keeps the one before when proven
+ * ({@link keptGenerationFields}), else takes the instruction's
+ * (instructed_build.ts, `withInstructedGeneration`).
+ */
+function writtenGeneration(
+   context: IncrementalRunContext,
+   lineage: IncrementalLineage,
+   did: "delta" | "none" | undefined,
+   instruction: Pick<BuildInstruction, "generation">,
+): number | undefined {
+   return (
+      keptGenerationFields(context, lineage, did).generation ??
+      (isGeneration(instruction.generation)
+         ? instruction.generation
+         : undefined)
+   );
 }
 
 /**

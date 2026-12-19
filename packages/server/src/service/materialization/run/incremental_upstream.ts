@@ -24,7 +24,12 @@
  */
 
 import type { BoundBuild } from "../domain/types";
-import { entryGeneration, isGeneration, sameBuild } from "../domain/generation";
+import {
+   entryGeneration,
+   generationAddress,
+   isGeneration,
+   sameBuild,
+} from "../domain/generation";
 import {
    LEDGER_ADVANCES_CAP,
    type LedgerAdvanceChain,
@@ -51,23 +56,22 @@ export interface ParentStep {
    mode: "seed" | "skip" | "delta";
    /** The boundary recorded before this run's step, when there was one. */
    prior?: WatermarkBound;
-   /** The run that last changed the table before this step (`advancedBy`). */
-   priorAdvancedBy?: string;
+   /**
+    * The build this step started from, the one that last wrote the table:
+    * its generation, counted at the table's own address, as the recorded
+    * boundary's ledger names it, else as the entry recording that boundary
+    * does (the run's reference to the table, else its bound manifest entry;
+    * an entry written before generations by its `builtAt`).
+    */
+   priorBuild?: BoundBuild;
    /** A delta's range start. */
    start?: WatermarkBound;
    /**
     * The table's history since its last full rebuild as recorded before this
-    * run's step (the ledger's `seededBy` and `advances`), when it was.
+    * run's step (the ledger's `seededGeneration` and `advances`), when it
+    * was.
     */
    priorChain?: LedgerAdvanceChain;
-   /**
-    * The build this step started from, as the entry that describes it names
-    * it (its generation, the address it counts at, and an entry written
-    * before generations its `builtAt`): the run's reference to the table,
-    * else its bound manifest entry, whichever records the boundary in force
-    * (its ledger's `advancedBy` is `priorAdvancedBy`).
-    */
-   priorBuild?: BoundBuild;
 }
 
 /**
@@ -176,15 +180,15 @@ function judgeGeneration(
       if (step.mode === "seed") return { proven: true, changed: true };
       if (
          read !== undefined &&
-         (sameAdvance(read, step.priorAdvancedBy, step.prior) ||
-            readsBuild(read, step.priorBuild, parent.address))
+         readsBuild(read, step.priorBuild, parent.address)
       ) {
          return { proven: true, changed: step.mode === "delta" };
       }
       const chained = deltasSince(
          read,
          step.priorChain,
-         step.priorAdvancedBy,
+         step.priorBuild,
+         parent.address,
          watermarkType,
       );
       return chained.proven
@@ -202,19 +206,15 @@ function judgeGeneration(
    // trusted here than in an echoed entry: a forged reference ledger can do
    // what a forged echo can.
    const entry = parent.entry;
-   if (
-      read !== undefined &&
-      entry !== undefined &&
-      (readsBuild(read, entry, parent.address) ||
-         sameAdvance(read, entry.ledger?.advancedBy, ledgerBound(entry)))
-   ) {
+   if (read !== undefined && readsBuild(read, entry, parent.address)) {
       return { proven: true, changed: false };
    }
    // Refreshed by deltas in earlier runs, which its ledger lists.
    const chained = deltasSince(
       read,
       readAdvanceChain(entry?.ledger as Record<string, unknown> | undefined),
-      entry?.ledger?.advancedBy,
+      entry,
+      parent.address,
       watermarkType,
    );
    return chained.proven
@@ -223,36 +223,40 @@ function judgeGeneration(
 }
 
 /**
- * Whether the parent's build `current` (the run that last changed its table)
- * was reached from the build `read` names by deltas alone, as `chain` lists
- * them, and the lowest watermark those deltas restated. Unproven when any
- * record is missing, the parent was rebuilt in full since (`seededBy`
- * differs), the read build is older than the oldest listed delta (`overflow`
- * when the list is full), or a start is not in the extension's watermark
- * type.
+ * Whether the parent's build `current`, at `address`, was reached from the
+ * generation `read` names by deltas alone, as `chain` lists them, and the
+ * lowest watermark those deltas restated: `read` is a generation of the
+ * same address, no older than the table's last full rebuild
+ * (`seededGeneration`) and older than `current`'s. Unproven when any record
+ * is missing, the parent was rebuilt in full since, the deltas after the
+ * read are not all listed (`overflow` when the list is full), the list
+ * does not end at `current`, or a start is not in the extension's
+ * watermark type. A host may skip generation numbers: none of this asks
+ * that one follow another.
  */
 function deltasSince(
    read: LedgerParent | undefined,
    chain: LedgerAdvanceChain | undefined,
-   current: string | undefined,
+   current: BoundBuild | undefined,
+   address: string,
    watermarkType: string,
 ): { proven: boolean; since?: WatermarkBound; overflow?: boolean } {
    const no = { proven: false };
-   if (!read?.advancedBy || !read.seededBy || !chain || !current) return no;
-   if (read.seededBy !== chain.seededBy) return no;
-   if (read.advancedBy === current) return no; // sameAdvance judged that
-   const first = chain.advances.findIndex((a) => a.from === read.advancedBy);
-   if (first < 0) {
+   const g = read ? entryGeneration(read) : undefined;
+   const now = current ? entryGeneration(current) : undefined;
+   if (g === undefined || now === undefined || !chain) return no;
+   if (read!.sourceEntityId !== address) return no;
+   if ((generationAddress(current!) ?? address) !== address) return no;
+   if (g < chain.seededGeneration || g >= now) return no;
+   const later = chain.advances.filter((a) => a.generation > g);
+   if (later.length === 0 || later.at(-1)!.generation !== now) return no;
+   // A delta after the read the list no longer holds.
+   if (later[0].from > g) {
       return {
          proven: false,
          overflow: chain.advances.length >= LEDGER_ADVANCES_CAP,
       };
    }
-   const later = chain.advances.slice(first);
-   for (let i = 1; i < later.length; i++) {
-      if (later[i].from !== later[i - 1].advancedBy) return no;
-   }
-   if (later[later.length - 1].advancedBy !== current) return no;
    let since: WatermarkBound | undefined;
    for (const a of later) {
       if (a.startType !== watermarkType) return no;
@@ -263,24 +267,6 @@ function deltasSince(
       }
    }
    return { proven: true, since };
-}
-
-/**
- * Whether `read` names the build of the parent's table that `advancedBy`
- * (the run that last changed it) and `bound` describe. By the run when both
- * record it: two refreshes in one second reach one boundary, so the
- * boundary alone cannot tell them apart. By the boundary otherwise (an
- * entry an older release reported).
- */
-function sameAdvance(
-   read: LedgerParent,
-   advancedBy: string | undefined,
-   bound: WatermarkBound | undefined,
-): boolean {
-   if (read.advancedBy !== undefined && advancedBy !== undefined) {
-      return read.advancedBy === advancedBy && sameCoverage(read, bound);
-   }
-   return sameCoverage(read, bound);
 }
 
 /**
@@ -302,32 +288,6 @@ function readsBuild(
       { entry: read, at: read.sourceEntityId },
       { entry, at: address },
    );
-}
-
-/** Whether a recorded read names exactly the parent boundary `bound`. */
-function sameCoverage(
-   read: LedgerParent,
-   bound: WatermarkBound | undefined,
-): boolean {
-   if (
-      bound === undefined ||
-      read.coveredThrough === undefined ||
-      // `builtFrom` records the value alone, in the parent's own type.
-      (read.coveredThroughType !== undefined &&
-         read.coveredThroughType !== bound.malloyType)
-   ) {
-      return false;
-   }
-   try {
-      return (
-         compareBounds(
-            { malloyType: bound.malloyType, value: read.coveredThrough },
-            bound,
-         ) === 0
-      );
-   } catch {
-      return false;
-   }
 }
 
 /** An entry's incremental boundary, when it has one. */
@@ -388,15 +348,11 @@ export function ledgerParentOf(
    const parent = lineage?.parent;
    if (!parent?.entry) return undefined;
    const bound = ledgerBound(parent.entry);
-   const seededBy = readAdvanceChain(
-      parent.entry.ledger as Record<string, unknown> | undefined,
-   )?.seededBy;
    return {
       sourceEntityId: parent.address,
       ...(parent.entry.ledger?.advancedBy
          ? { advancedBy: parent.entry.ledger.advancedBy }
          : {}),
-      ...(seededBy ? { seededBy } : {}),
       ...(parent.entry.builtAt ? { builtAt: parent.entry.builtAt } : {}),
       ...(isGeneration(parent.entry.generation)
          ? { generation: parent.entry.generation }

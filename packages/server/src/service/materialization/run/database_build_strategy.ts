@@ -344,6 +344,7 @@ export class DatabaseTier {
                instruction.reseed,
                incrementalRefresh?.context.materializationId,
                incrementalRefresh ? "full" : undefined,
+               instruction.generation,
             ),
          ),
          // Reported for any incremental source that rebuilt, so a full rebuild
