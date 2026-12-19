@@ -279,8 +279,11 @@ PUBLIC_REFUSAL = (
     "A self-hosted Publisher runs the child with `network: any`"
 )
 FLOOR_REFUSAL = "{host} is a link-local or cloud metadata address, which the child never reaches"
-# The floor under every network: the address floor of Publisher's package fetch (planned).
-METADATA_RANGES = ("169.254.0.0/16", "100.100.100.200/32", "fe80::/10", "fd00:ec2::254/128", "fd00:ec2::23/128", "fd20:ce::254/128")
+# The floor under every network: the address floor of Publisher's package fetch (https_fetch.ts METADATA_RANGES, which a test holds this to).
+METADATA_RANGES = (
+    "169.254.0.0/16", "100.100.100.200/32", "fe80::/10", "fd00:ec2::254/128", "fd00:ec2::23/128", "fd20:ce::254/128",
+    "168.63.129.16/32", "192.0.0.192/32", "64:ff9b:1::/48",
+)
 METADATA_HOSTS = ("metadata.google.internal",)
 CREDENTIAL_ERROR_NAMES = re.compile(r"unauthori[sz]ed|authenticationerror|invalidcredential", re.IGNORECASE)
 PROXY_VARIABLES = ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy")

@@ -561,9 +561,10 @@ class PublicAddressTests(unittest.TestCase):
 FLOOR_TARGETS = (
     "169.254.169.254", "169.254.0.0", "169.254.255.255", "100.100.100.200", "fe80::1", "febf:ffff:ffff:ffff:ffff:ffff:ffff:ffff", "fd00:ec2::254", "fd00:ec2::23", "fd20:ce::254",
     "::ffff:169.254.169.254", "::ffff:100.100.100.200", "::ffff:0:169.254.169.254", "::169.254.169.254", "64:ff9b::a9fe:a9fe", "2002:a9fe:a9fe::1", "2002:6464:64c8::1", "fe80::1%eth0",
+    "168.63.129.16", "192.0.0.192", "::ffff:168.63.129.16", "64:ff9b:1::1", "64:ff9b:1:ffff:ffff:ffff:ffff:ffff",
 )
 NOT_THE_FLOOR = (
-    "127.0.0.1", "10.0.0.1", "172.16.0.1", "192.168.1.1", "100.64.0.1", "100.100.100.199", "100.100.100.201", "169.253.255.255", "169.255.0.0", "8.8.8.8",
+    "127.0.0.1", "10.0.0.1", "172.16.0.1", "192.168.1.1", "100.64.0.1", "168.63.129.15", "192.0.0.191", "64:ff9b:2::1", "100.100.100.199", "100.100.100.201", "169.253.255.255", "169.255.0.0", "8.8.8.8",
     "::1", "fc00::1", "fd00::1", "fd00:ec2::253", "fd00:ec2::24", "fe7f:ffff:ffff:ffff:ffff:ffff:ffff:ffff", "fec0::1", "::ffff:10.0.0.1", "::ffff:8.8.8.8", "2002:0808:0808::1", "2002:a9fd:a9fe::1",
 )
 
@@ -576,6 +577,19 @@ class MetadataFloorTests(unittest.TestCase):
                 with self.assertRaises(PermissionError, msg=f"{network} {target}") as raised:
                     dlt_sync.public_address(socket.AF_INET6, (target, 80), network)
                 self.assertTrue(raised.exception.floor)
+
+    FETCH = Path(__file__).resolve().parents[3] / "packages/server/src/service/package_sources/https_fetch.ts"
+
+    @unittest.skipUnless(FETCH.is_file(), "the server's source is not beside the skill")
+    def test_the_floor_covers_every_range_of_the_package_fetchs(self):
+        text = self.FETCH.read_text()
+        block = text.split("const METADATA_RANGES = [")[1].split("] as const")[0]
+        shipped = re.findall(r'"([0-9a-f:.]+/\d+)"', block)
+        self.assertGreaterEqual(len(shipped), 9)
+        ours = [ipaddress.ip_network(text) for text in dlt_sync.METADATA_RANGES]
+        for text in shipped:
+            network = ipaddress.ip_network(text)
+            self.assertTrue(any(network.version == mine.version and network.subnet_of(mine) for mine in ours), f"{text} is not in the floor")
 
     def test_port_53_of_a_floor_address_is_open_under_any_and_every_other_port_is_not(self):
         # A resolver at 169.254.169.254, 169.254.20.10 or fd20:ce::254 is how a pure-Python client finds names; the metadata services are HTTP.
@@ -647,7 +661,7 @@ class MetadataFloorTests(unittest.TestCase):
             os.environ.pop("no_proxy", None)
             with unittest.mock.patch.object(dlt_sync, "install_socket_guard"):
                 dlt_sync.apply_network("any")
-            self.assertEqual(os.environ["NO_PROXY"], "corp.internal,10.0.0.0/8,169.254.0.0/16,100.100.100.200,metadata.google.internal")
+            self.assertEqual(os.environ["NO_PROXY"], "corp.internal,10.0.0.0/8,169.254.0.0/16,100.100.100.200,168.63.129.16,192.0.0.192,metadata.google.internal")
             self.assertEqual(os.environ["no_proxy"], os.environ["NO_PROXY"])  # requests reads the lowercase name first, so it must carry the operator list too
             self.assertEqual(os.environ["HTTP_PROXY"], "http://10.0.0.5:3128")  # the proxy stays for everything else
 
