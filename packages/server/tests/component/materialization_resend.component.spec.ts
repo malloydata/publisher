@@ -356,9 +356,14 @@ describe("a re-sent instruction", () => {
       expect(await drawn()).not.toBe(before);
    });
 
-   it("a recorded host build is still proven once its run's record says so, stamp unchanged", async () => {
+   it("a host-instructed run's record proves a re-send alone, its stamp naming the build without a host mark", async () => {
       await instruct("drawn", 3);
       const before = await drawn();
+      const unhosted = (await comment("host_drawn")).replace(
+         /:h(?=[:@'\s]|$)/,
+         "",
+      );
+      await sql(`COMMENT ON TABLE host_drawn IS '${unhosted}'`);
       const entry = entryOf(await instruct("drawn", 3), "drawn");
       expect(entry.reused).toBe("already_built");
       expect(await drawn()).toBe(before);
