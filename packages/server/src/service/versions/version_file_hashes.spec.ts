@@ -151,6 +151,25 @@ describe("a manifest across normalizing", () => {
       expect(versionFilesDiffer(unfollowed, copied)).toEqual([]);
    });
 
+   it("holds an entry removed for another reason the same version", () => {
+      // A link out of the package that dangles at the next publish: the
+      // placed tree is the same, without it, either way.
+      const dangling: VersionFiles = {
+         ...plainNow,
+         refused: new Map([["out.csv", "dropped: link-dangling"]]),
+      };
+      expect(versionFilesDiffer(plainNow, dangling)).toEqual([]);
+      const kept: VersionFiles = {
+         ...plainNow,
+         refused: new Map(),
+         files: new Map([
+            ...plainNow.files,
+            ["out.csv", { size: 1, sha256: "cc" }],
+         ]),
+      };
+      expect(versionFilesDiffer(plainNow, kept)).toEqual(["out.csv"]);
+   });
+
    it("still names a file whose content differs", () => {
       const changed: VersionFiles = {
          ...plainNow,

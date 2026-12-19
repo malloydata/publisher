@@ -4,7 +4,7 @@
 import { afterEach, describe, expect, it } from "bun:test";
 import { execFileSync } from "child_process";
 import * as fs from "fs";
-import { PackageVersionError } from "../../errors";
+import { ArchiveTooLargeError, PackageVersionError } from "../../errors";
 import * as net from "net";
 import * as os from "os";
 import * as path from "path";
@@ -169,6 +169,42 @@ describe("normalizePackageTree", () => {
       expect(
          fs.readFileSync(path.join(dir, "d2", "to1", "f.csv"), "utf8"),
       ).toBe("1");
+   });
+
+   it("refuses links that fan out past the copy limits, before they fill the disk", async () => {
+      // Each level holds two links to the level below: 2^levels copies.
+      const dir = root();
+      const levels = 12;
+      fs.mkdirSync(path.join(dir, "l0"));
+      fs.writeFileSync(path.join(dir, "l0", "f.csv"), "x");
+      for (let i = 1; i <= levels; i++) {
+         fs.mkdirSync(path.join(dir, `l${i}`));
+         fs.symlinkSync(`../l${i - 1}`, path.join(dir, `l${i}`, "a"));
+         fs.symlinkSync(`../l${i - 1}`, path.join(dir, `l${i}`, "b"));
+      }
+      const error = await normalizePackageTree(dir, {
+         entries: 1_000,
+         bytes: 1024 ** 3,
+      }).catch((e: unknown) => e);
+      expect(error).toBeInstanceOf(ArchiveTooLargeError);
+      // Nothing it copied is left beside the tree.
+      expect(
+         fs
+            .readdirSync(path.dirname(dir))
+            .filter((n) => n.startsWith(".normalize-")),
+      ).toEqual([]);
+   });
+
+   it("refuses links whose copies pass the byte limit", async () => {
+      const dir = root();
+      fs.writeFileSync(path.join(dir, "big.csv"), "x".repeat(600));
+      fs.symlinkSync("big.csv", path.join(dir, "a.csv"));
+      fs.symlinkSync("big.csv", path.join(dir, "b.csv"));
+      const error = await normalizePackageTree(dir, {
+         entries: 1_000,
+         bytes: 1_000,
+      }).catch((e: unknown) => e);
+      expect(error).toBeInstanceOf(ArchiveTooLargeError);
    });
 
    // Node reads a Windows junction as a link: it is judged as one.
