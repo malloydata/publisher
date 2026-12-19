@@ -740,6 +740,7 @@ export class MaterializationScheduler {
             nowMs,
             versionId,
             overtaken,
+            latest?.followsLatest() ?? false,
          );
          if (overtaken()) return;
          // Its last fire could not be read: arm on a later sweep.
@@ -1490,6 +1491,8 @@ export class MaterializationScheduler {
       versionId?: string,
       /** Whether a move of `latest` overtook the sweep while it read. */
       overtaken: () => boolean = () => false,
+      /** Whether it is the package-scoped schedule armed for `latest`. */
+      follows = false,
    ): Promise<ScheduleState | null> {
       const existing = this.state.get(key);
       if (existing && existing.schedule === schedule) {
@@ -1527,6 +1530,14 @@ export class MaterializationScheduler {
          nextFireAtMs: this.cron.nextAfter(schedule, recovered.at).getTime(),
          ...(recovered.lastFireAtMs !== undefined
             ? { lastFire: { atMs: recovered.lastFireAtMs } }
+            : {}),
+         // Flagged before it is stored, so a move of `latest` from here on
+         // drops it.
+         ...(follows
+            ? {
+                 followsLatest: true,
+                 packageKey: `${environmentName}::${packageName}`,
+              }
             : {}),
       };
       this.state.set(key, armed);
