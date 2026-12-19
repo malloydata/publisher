@@ -57,6 +57,7 @@ const PARSER_NAMES = new Set([
 
 /** The files that load a reader module today, with how many loads. */
 const IMPORTERS: Record<string, number> = {
+   "server/src/service/core/query_text.ts": 2,
    "server/src/service/entities/field_helpers.ts": 1,
    "server/src/service/entities/model_text.ts": 1,
    "server/src/service/extracts/extract_query_checks.ts": 1,
@@ -81,18 +82,17 @@ const IMPORTERS: Record<string, number> = {
    "server/src/service/materialization/text/persist_blanking.ts": 2,
    "server/src/service/materialization/text/read_text.ts": 1,
    "server/src/service/package/join_bypass.ts": 1,
-   "server/src/service/query_text.ts": 2,
 };
 
 /** The files that declare a tokenizer or use a Malloy parser class today. */
 const TOKENIZERS: Record<string, number> = {
    "sdk/src/components/ModelViewer/modelGivens.ts": 1,
+   "server/src/service/core/malloy_lexer_core.ts": 1,
+   "server/src/service/core/query_text.ts": 1,
    "server/src/service/duckdb_lockdown.ts": 1,
    "server/src/service/governance/authorize.ts": 2,
    "server/src/service/governance/filter.ts": 1,
-   "server/src/service/malloy_lexer_core.ts": 1,
    "server/src/service/materialization/plan/rollup_measure_grammar.ts": 1,
-   "server/src/service/query_text.ts": 1,
 };
 
 function sources(dir: string): string[] {

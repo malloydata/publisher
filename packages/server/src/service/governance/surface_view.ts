@@ -28,7 +28,7 @@ import {
    type ModelDef,
    type ModelMaterializer,
 } from "@malloydata/malloy";
-import { modelDefOfModel } from "./ir/compiled_model";
+import { modelDefOfModel } from "../model/ir/compiled_model";
 
 /** Whether a caller may reach the source or query named `name`. */
 export type SurfaceRule = (name: string) => boolean;

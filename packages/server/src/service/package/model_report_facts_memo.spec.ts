@@ -10,7 +10,7 @@ import { Environment } from "../environment/environment";
 import { Model } from "./model";
 import type { Package } from "./package";
 import { writePackageFiles } from "../../test_helpers/temp_package";
-import { parsePackageName } from "../identity";
+import { parsePackageName } from "../core/identity";
 
 /**
  * `Model.carriesReportTag` is asked on every query (to filter render logs),

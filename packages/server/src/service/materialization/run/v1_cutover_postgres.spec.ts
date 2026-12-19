@@ -14,7 +14,7 @@ import { installSettings } from "../../../test_helpers/settings_env";
 import { writePackageFiles } from "../../../test_helpers/temp_package";
 import { unrecordedAudit } from "../../governance/access_record";
 import { Environment } from "../../environment/environment";
-import { parsePackageName, VersionRef } from "../../identity";
+import { parsePackageName, VersionRef } from "../../core/identity";
 import { QueryPrivileges } from "../../query/model_query_request";
 import type { Package } from "../../package/package";
 import { runStoreBindingResolverFor } from "./run_history";

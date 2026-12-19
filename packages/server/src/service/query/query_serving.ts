@@ -67,7 +67,7 @@ import { originOfTable } from "../materialization/domain/table_plans";
 import {
    readPreparedQuery,
    resolveStructRefSource,
-} from "../governance/ir/prepared_query";
+} from "../model/ir/prepared_query";
 import type {
    RouteDecision,
    Variant,

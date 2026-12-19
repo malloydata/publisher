@@ -21,8 +21,8 @@ import { sourcesIn } from "../../../test_helpers/materialization_test_fixtures";
 import { derivePackagePlan } from "./build_plan";
 import { Annotations } from "@malloydata/malloy";
 import { parseAnnotation } from "@malloydata/malloy-tag";
-import { annotationNearMisses } from "../../annotation_near_miss";
-import { persistKeysRetiredFindings } from "../../annotation_reader";
+import { annotationNearMisses } from "../../model/annotation_near_miss";
+import { persistKeysRetiredFindings } from "../../core/annotations/annotation_reader";
 
 import { loadVerdictOfPlan } from "../package_warnings";
 import { testFileURL } from "../../../test_helpers/test_file_url";

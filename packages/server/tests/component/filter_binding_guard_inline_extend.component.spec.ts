@@ -21,7 +21,7 @@ import { assertInheritedSourceFiltersBind } from "../../src/service/governance/f
 import {
    readPreparedQuery,
    resolveStructRef,
-} from "../../src/service/governance/ir/prepared_query";
+} from "../../src/service/model/ir/prepared_query";
 import { testFileURL } from "../../src/test_helpers/test_file_url";
 
 const FILES: Record<string, string> = {

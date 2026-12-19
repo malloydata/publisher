@@ -18,14 +18,14 @@ import path from "path";
 import { PackageLoadPool } from "./load/package_load_pool";
 import { writePackageFiles } from "../../test_helpers/temp_package";
 import { Environment } from "../environment/environment";
-import { parsePackageName } from "../identity";
+import { parsePackageName } from "../core/identity";
 import type { FreshnessManifest } from "../materialization/domain/types";
 import { GeneratedFiles } from "../materialization/text/generated_files";
 import type { Package } from "./package";
 import { contractFor } from "../../test_helpers/contract_fixture";
 import { installSettings } from "../../test_helpers/settings_env";
 import { PackageLoadTimeoutError } from "../../errors";
-import { packageLoadSignal } from "../package_load_deadline";
+import { packageLoadSignal } from "../core/package_load_deadline";
 
 const MODEL = `##! experimental.persistence
 source: base is duckdb.sql("SELECT 1 AS a")

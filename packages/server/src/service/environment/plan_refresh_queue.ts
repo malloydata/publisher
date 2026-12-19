@@ -15,7 +15,7 @@
 
 import { logger } from "../../logger";
 import { errMessage } from "../../utils";
-import { trackBackgroundWork } from "../background_work";
+import { trackBackgroundWork } from "../core/background_work";
 import { backoffAfter } from "../package/configured_publish_retry";
 import { locks } from "../locks";
 

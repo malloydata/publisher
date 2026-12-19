@@ -14,7 +14,7 @@
 
 import { parseSourceID } from "../../core/source_identity";
 import { errorCodeOf } from "../../../error_code";
-import { plannedModelDefOf } from "../../governance/ir/compiled_model";
+import { plannedModelDefOf } from "../../model/ir/compiled_model";
 import type {
    Connection as MalloyConnection,
    Manifest,

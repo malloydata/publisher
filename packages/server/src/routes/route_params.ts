@@ -16,7 +16,7 @@ import {
    parseIntegerParam,
    parseLimitParam,
 } from "../query_param_utils";
-import { VersionRef } from "../service/identity";
+import { VersionRef } from "../service/core/identity";
 import { LATEST_VERSION_ALIAS } from "../service/versions/version_service";
 
 /**

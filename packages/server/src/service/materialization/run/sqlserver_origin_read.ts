@@ -29,7 +29,7 @@
 
 import type { components } from "../../../api";
 import { SQLSERVER } from "../../dialects/sqlserver";
-import { quoteIdentifier } from "../../quoting";
+import { quoteIdentifier } from "../../core/quoting";
 import type {
    ExtractColumn,
    PlannedExtract,

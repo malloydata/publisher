@@ -80,7 +80,7 @@ import { assertSafePackageName } from "../path_safety";
 import {
    assertAttachableCatalogName,
    reservedCatalogNameRefusal,
-} from "./reserved_catalog_names";
+} from "./core/reserved_catalog_names";
 import {
    assembleEnvironmentConnections,
    type CoreConnectionsPojo,
@@ -215,8 +215,8 @@ import {
 } from "./destination_sessions";
 import { openProxy, type ProxyEndpoint } from "./proxy";
 import { azureQualifiedPath } from "./azure_paths";
-import { quoteIdentifier, TablePath } from "./quoting";
-import { runSQLBounded } from "./bounded_sql";
+import { quoteIdentifier, TablePath } from "./core/quoting";
+import { runSQLBounded } from "./core/bounded_sql";
 import { canonicalJson, sha256Hex, short } from "./address/digest";
 
 // One DuckDB instance per database file (duckdb_instance_sharing.ts).

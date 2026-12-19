@@ -10,7 +10,7 @@ import { installSettings } from "../test_helpers/settings_env";
 import { startedStore } from "../test_helpers/started_store";
 import type { Environment } from "./environment/environment";
 import { EnvironmentStore } from "./server_root/environment_store";
-import { parseEnvironmentName, parsePackageName } from "./identity";
+import { parseEnvironmentName, parsePackageName } from "./core/identity";
 import { VersionService } from "./versions/version_service";
 
 /**

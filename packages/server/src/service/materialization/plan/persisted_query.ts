@@ -33,8 +33,11 @@ import {
    persistKeysRetiredFindings,
    routeOfNote,
    type PackageAnnotationFinding,
-} from "../../annotation_reader";
-import { ownLevelNotes, type AnnotationNote } from "../../annotations";
+} from "../../core/annotations/annotation_reader";
+import {
+   ownLevelNotes,
+   type AnnotationNote,
+} from "../../core/annotations/annotations";
 import {
    declares,
    persistNoteAt,

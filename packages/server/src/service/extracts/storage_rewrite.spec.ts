@@ -19,8 +19,11 @@ import {
    storageRewrittenWarning,
    type StorageRewritten,
 } from "./storage_rewrite";
-import type { SourceRoot } from "../governance/ir/source_root";
-import { MATERIALIZE_KEYS, PERSIST_KEYS } from "../annotation_reader";
+import type { SourceRoot } from "../model/ir/source_root";
+import {
+   MATERIALIZE_KEYS,
+   PERSIST_KEYS,
+} from "../core/annotations/annotation_reader";
 import { FRESHNESS_KEYS } from "../materialization/domain/freshness";
 import { planModelMaterialize } from "../materialization/plan/materialize_plan";
 import { testFileURL, testSourceID } from "../../test_helpers/test_file_url";

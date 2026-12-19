@@ -18,7 +18,7 @@
 import type { QueryMaterializer } from "@malloydata/malloy";
 import { describe, expect, it } from "bun:test";
 import { SourceRefusedError } from "../../errors";
-import { inputKey } from "../governance/ir/column_reads";
+import { inputKey } from "../model/ir/column_reads";
 import type { InputVerdict } from "../inputs/refusal";
 import {
    type Binding,

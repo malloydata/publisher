@@ -38,7 +38,7 @@ import { AccessDeniedError } from "../../src/errors";
 import { Environment } from "../../src/service/environment/environment";
 import type { Package } from "../../src/service/package/package";
 import { writePackageFiles } from "../../src/test_helpers/temp_package";
-import { parsePackageName } from "../../src/service/identity";
+import { parsePackageName } from "../../src/service/core/identity";
 
 let rootDir: string;
 let envPath: string;

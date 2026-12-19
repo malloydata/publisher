@@ -13,7 +13,7 @@ import { DuckDBConnection } from "../../../storage/duckdb/DuckDBConnection";
 import { installSettings } from "../../../test_helpers/settings_env";
 import { writePackageFiles } from "../../../test_helpers/temp_package";
 import { Environment } from "../../environment/environment";
-import { parsePackageName } from "../../identity";
+import { parsePackageName } from "../../core/identity";
 import { autoRunTableName } from "../../../test_helpers/readable_table_name";
 import { MaterializationService } from "./materialization_service";
 import { BuildPlanUnavailableError } from "../../../errors";

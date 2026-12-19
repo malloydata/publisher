@@ -20,7 +20,7 @@ import * as os from "os";
 import * as path from "path";
 import { Environment } from "../../src/service/environment/environment";
 import type { EnvironmentStore } from "../../src/service/server_root/environment_store";
-import { parsePackageName } from "../../src/service/identity";
+import { parsePackageName } from "../../src/service/core/identity";
 import { MaterializationService } from "../../src/service/materialization/run/materialization_service";
 import { DuckDBConnection } from "../../src/storage/duckdb/DuckDBConnection";
 import { createDuckDBRepository } from "../../src/storage/duckdb/DuckDBRepository";

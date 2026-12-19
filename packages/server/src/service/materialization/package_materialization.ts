@@ -55,7 +55,7 @@ import {
    type MaterializationSummaryInput,
 } from "./materialization_summary";
 import type { Model } from "../package/model";
-import type { PackageModelPolicy } from "../model_policy";
+import type { PackageModelPolicy } from "../model/model_policy";
 import type { BuildPlanPackage } from "./domain/plan_input";
 import {
    collisionGateLines,
@@ -66,7 +66,7 @@ import {
    nearMissGateLines,
    planCollisions,
 } from "./plan/load_gate_text";
-import { indexFreshnessFactsOf } from "../annotation_facts";
+import { indexFreshnessFactsOf } from "../core/annotations/annotation_facts";
 import type { FreshnessCheckFinding } from "./plan/freshness_checks";
 import { incrementalPolicyAdvisories } from "./plan/incremental_policy";
 import type { PersistNameProblem } from "./domain/package_plan";

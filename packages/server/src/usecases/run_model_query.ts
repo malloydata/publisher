@@ -20,14 +20,14 @@ import type { Model } from "../service/package/model";
 import { QueryPrivileges } from "../service/query/model_query_request";
 import type { Package } from "../service/package/package";
 import type { ModelQueryMetadataInput } from "../service/query_metadata";
-import { filterPublisherOwnedRenderLogs } from "../service/report_manifest";
+import { filterPublisherOwnedRenderLogs } from "../service/reports/report_manifest";
 import {
    type EnvironmentName,
    parseEnvironmentName,
    parsePackageName,
    tryParseModelPath,
    type VersionRef,
-} from "../service/identity";
+} from "../service/core/identity";
 import { statementTimeoutFor } from "../settings/registry/timeouts";
 
 /**

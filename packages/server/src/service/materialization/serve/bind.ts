@@ -22,7 +22,7 @@
  */
 
 import type { AnnotationFields } from "../domain/types";
-import { TablePath, UnquotableIdentifierError } from "../../quoting";
+import { TablePath, UnquotableIdentifierError } from "../../core/quoting";
 import {
    type MaterializePlan,
    type StoredColumn,

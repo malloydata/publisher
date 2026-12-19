@@ -10,7 +10,7 @@ import path from "path";
 import { AccessDeniedError, BadRequestError } from "../../errors";
 import { Environment } from "./environment";
 import { writePackageFiles } from "../../test_helpers/temp_package";
-import { parsePackageName } from "../identity";
+import { parsePackageName } from "../core/identity";
 
 // /compile takes given values too (they bind when it builds SQL), so a value a
 // `filter<T>` given cannot read is refused there the same way the query route

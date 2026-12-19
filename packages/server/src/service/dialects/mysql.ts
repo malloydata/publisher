@@ -8,7 +8,7 @@ import type { Connection } from "@malloydata/malloy";
 import { BadRequestError } from "../../errors";
 import { logger } from "../../logger";
 import { escapeSQL, installAndLoadExtension } from "../duckdb_session_setup";
-import { quoteIdentifier } from "../quoting";
+import { quoteIdentifier } from "../core/quoting";
 import { federatedSourceAlias, showAliasAsConnection } from "./postgres";
 import { standardizeRunSQLResult } from "../gcs_s3_utils";
 import { runIntrospectionSQL, sqlLiteralForType } from "../introspection_sql";

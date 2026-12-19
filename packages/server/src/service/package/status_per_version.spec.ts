@@ -13,7 +13,7 @@ import { writePackageFiles } from "../../test_helpers/temp_package";
 import { testFileURL } from "../../test_helpers/test_file_url";
 import type { Environment } from "../environment/environment";
 import { EnvironmentStore } from "../server_root/environment_store";
-import { parseEnvironmentName, VersionRef } from "../identity";
+import { parseEnvironmentName, VersionRef } from "../core/identity";
 import { Package } from "./package";
 import { setTransientRetryPolicyForTesting } from "./transient_retry";
 import {

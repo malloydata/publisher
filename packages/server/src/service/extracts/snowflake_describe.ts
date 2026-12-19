@@ -46,7 +46,7 @@
  */
 
 import type { Connection } from "@malloydata/malloy";
-import type { ExtractDescribeColumn } from "../governance/ir/extract_query_shape";
+import type { ExtractDescribeColumn } from "../model/ir/extract_query_shape";
 import type { DescribeDeadline } from "./describe_timeout";
 import { DescribeTimeoutError } from "./describe_timeout";
 import type {
@@ -57,7 +57,7 @@ import type {
    TextComparison,
 } from "./extract_types";
 import { fromSubselect, resultField as field } from "../materialization";
-import { quoteIdentifier, TablePath } from "../quoting";
+import { quoteIdentifier, TablePath } from "../core/quoting";
 import {
    type SnowflakeDescribeSession,
    type SnowflakeResultColumn,

@@ -28,7 +28,7 @@ import {
 import * as path from "path";
 import { logger } from "../../src/logger";
 import { unrecordedAudit } from "../../src/service/governance/access_record";
-import { parsePackageName } from "../../src/service/identity";
+import { parsePackageName } from "../../src/service/core/identity";
 import { Environment } from "../../src/service/environment/environment";
 import { BuildCancelledError } from "../../src/service/materialization/domain/build_cancelled";
 import {

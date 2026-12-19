@@ -29,7 +29,7 @@
  * Pure.
  */
 
-import { queryStageZone } from "../governance/ir/compiled_model";
+import { queryStageZone } from "../model/ir/compiled_model";
 import {
    expressionIsAggregate,
    expressionIsAnalytic,

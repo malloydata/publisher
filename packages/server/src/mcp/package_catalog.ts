@@ -4,7 +4,7 @@
 import { redactSecrets } from "../redaction";
 import type { EnvironmentCatalog } from "../service/server_root/environment_ports";
 import { logger } from "../logger";
-import { parseEnvironmentName } from "../service/identity";
+import { parseEnvironmentName } from "../service/core/identity";
 
 /** One package as the catalog reports it. */
 interface CatalogPackage {

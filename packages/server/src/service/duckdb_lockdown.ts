@@ -74,8 +74,8 @@ import {
    isIntrospectionCall,
    isIntrospectionName,
 } from "./duckdb_introspection";
-import type { AuthorSqlInventory } from "./author_sql_inventory";
-import { runSQLBounded } from "./bounded_sql";
+import type { AuthorSqlInventory } from "./model/author_sql_inventory";
+import { runSQLBounded } from "./core/bounded_sql";
 import { Lock } from "./locks";
 import type { BoundCatalogScope } from "./connection_type";
 import {
@@ -92,7 +92,7 @@ import {
    DUCKDB_STATEMENT_SEPARATOR,
    serializeSQL,
 } from "./single_select";
-import { sqlString } from "./quoting";
+import { sqlString } from "./core/quoting";
 import { canonicalJson, sha256Stream, short } from "./address/digest";
 
 /**

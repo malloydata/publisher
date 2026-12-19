@@ -12,7 +12,7 @@ import { afterAll, describe, expect, it } from "bun:test";
 import {
    readPreparedQuery,
    resolveStructRefSource,
-} from "../../governance/ir/prepared_query";
+} from "../../model/ir/prepared_query";
 import {
    buildQueryPath as buildQueryPathWithOrigins,
    MAX_NOT_CONSIDERED,

@@ -24,7 +24,7 @@
 
 import { getDialect } from "@malloydata/malloy";
 import type { SQLSourceDef, TableSourceDef } from "@malloydata/malloy";
-import { inputKey } from "../governance/ir/column_reads";
+import { inputKey } from "../model/ir/column_reads";
 import type { VersionContract } from "./contract";
 import { schemaRefusal } from "./schema_shape";
 

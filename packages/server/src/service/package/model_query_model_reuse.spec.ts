@@ -32,7 +32,7 @@ import { Environment } from "../environment/environment";
 import { Model } from "./model";
 import type { Package } from "./package";
 import { installSettings } from "../../test_helpers/settings_env";
-import { parsePackageName } from "../identity";
+import { parsePackageName } from "../core/identity";
 import { QueryPrivileges } from "../query/model_query_request";
 
 /** Puts back the settings the current test installed. */

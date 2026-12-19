@@ -52,7 +52,7 @@ import { redactSecrets } from "../../redaction";
 import { settings } from "../../settings";
 import { ACCESS_FILTER_ROUTE, AUTHORIZE_ROUTE } from "./authorize_routes";
 import { readQueryFieldReads } from "./classification";
-import { readPreparedQuery } from "./ir/prepared_query";
+import { readPreparedQuery } from "../model/ir/prepared_query";
 import { workloadShapeOf, type WorkloadShape } from "./workload_shape";
 
 const MAX_RECORDED_ERROR_CHARS = 2000;

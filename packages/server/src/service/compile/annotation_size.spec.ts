@@ -41,7 +41,7 @@ import type {
    ConfigFreezeReader,
    PackageLookup,
 } from "../server_root/environment_ports";
-import { MAX_ANNOTATION_CHARS } from "../motly";
+import { MAX_ANNOTATION_CHARS } from "../core/annotations/motly";
 
 /** Refused before any parse ran: never held to less than this. */
 const FAST_MS = 200;

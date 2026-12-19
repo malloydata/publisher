@@ -21,7 +21,7 @@ import { logger } from "../../../logger";
 import { errorCodeOf } from "../../../error_code";
 import type { StoredTableFacts } from "../domain/extract_generation";
 import { resultRows } from "./build_read_cost";
-import { runSQLBounded } from "../../bounded_sql";
+import { runSQLBounded } from "../../core/bounded_sql";
 
 /**
  * The facts of `schema.table` in the destination attached as

@@ -55,7 +55,7 @@ import {
 } from "../../service/package/load/package_load_pool";
 import { Settings } from "../../settings/settings";
 import { Environment } from "../../service/environment/environment";
-import { parsePackageName } from "../../service/identity";
+import { parsePackageName } from "../../service/core/identity";
 import { QueryPrivileges } from "../../service/query/model_query_request";
 import type { Model } from "../../service/package/model";
 import type { Package } from "../../service/package/package";

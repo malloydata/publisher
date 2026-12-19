@@ -33,7 +33,7 @@ import * as os from "os";
 import * as path from "path";
 import { connectionTypeOf } from "../connection_type";
 import type { QueryMetadata } from "../query_metadata";
-import { quoteIdentifier, sqlString } from "../quoting";
+import { quoteIdentifier, sqlString } from "../core/quoting";
 import { databricksRowStream } from "./databricks_build_session";
 import { trinoRowStream } from "./trino_row_stream";
 

@@ -38,8 +38,8 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { pathToFileURL } from "url";
-import { modelDefOf } from "../../governance/ir/compiled_model";
-import { declaredNotes } from "../../governance/ir/declared_notes";
+import { modelDefOf } from "../../model/ir/compiled_model";
+import { declaredNotes } from "../../model/ir/declared_notes";
 import { installSettings } from "../../../test_helpers/settings_env";
 import {
    materializePlanNamed,

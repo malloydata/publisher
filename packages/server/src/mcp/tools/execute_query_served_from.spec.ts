@@ -9,7 +9,7 @@ import { QueryController } from "../../controller/query.controller";
 import { QuerySlots } from "../../service/query/query_concurrency";
 import type { PackageLookup } from "../../service/server_root/environment_ports";
 import { Environment } from "../../service/environment/environment";
-import { parsePackageName } from "../../service/identity";
+import { parsePackageName } from "../../service/core/identity";
 import { MaterializationService } from "../../service/materialization/run/materialization_service";
 import type { ApiQueryPath } from "../../service/materialization/serve/query_path";
 import type {

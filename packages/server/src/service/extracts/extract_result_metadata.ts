@@ -30,7 +30,7 @@
  */
 
 import type { ModelMaterializer, Result } from "@malloydata/malloy";
-import { compileFacts, type CompileFacts } from "../compile_facts";
+import { compileFacts, type CompileFacts } from "../model/compile_facts";
 import {
    markedTarget,
    type ExtractQueryTarget,

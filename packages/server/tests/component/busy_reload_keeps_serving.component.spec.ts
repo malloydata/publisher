@@ -19,7 +19,7 @@ import * as path from "path";
 import { DatabaseBusyError } from "../../src/errors";
 import { unrecordedAudit } from "../../src/service/governance/access_record";
 import { Environment } from "../../src/service/environment/environment";
-import { parsePackageName } from "../../src/service/identity";
+import { parsePackageName } from "../../src/service/core/identity";
 import { QueryPrivileges } from "../../src/service/query/model_query_request";
 import type { Package } from "../../src/service/package/package";
 import { freshLoadPool } from "../../src/test_helpers/conformance/package_runner";

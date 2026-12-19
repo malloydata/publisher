@@ -96,7 +96,7 @@ import { recordKeyCheck, recordManifestBindDegraded } from "./run_telemetry";
 import type { KeyCheckKind } from "../../../materialization_metrics";
 import { withSpan } from "../../../telemetry";
 import { errMessage } from "../../../utils";
-import { TablePath, UnquotableIdentifierError } from "../../quoting";
+import { TablePath, UnquotableIdentifierError } from "../../core/quoting";
 import { DatabaseTier } from "./database_build_strategy";
 import {
    edgesBySourceID,

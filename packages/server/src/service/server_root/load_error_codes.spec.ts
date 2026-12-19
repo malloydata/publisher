@@ -9,7 +9,10 @@
  */
 import { describe, expect, it } from "bun:test";
 import { PackageLoadTimeoutError } from "../../errors";
-import { codesOfLines, joinLoadMessages } from "../annotation_reader";
+import {
+   codesOfLines,
+   joinLoadMessages,
+} from "../core/annotations/annotation_reader";
 import { packageLoadProblems } from "./environment_store";
 
 const TIMEOUT = new PackageLoadTimeoutError(

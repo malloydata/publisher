@@ -34,7 +34,7 @@ import {
 import { MAX_LOOKBACK_SECONDS } from "../domain/watermark";
 import type { Package } from "../../package/package";
 import { writePackageFiles } from "../../../test_helpers/temp_package";
-import { parsePackageName } from "../../identity";
+import { parsePackageName } from "../../core/identity";
 
 /** A declaration with nothing declared; each test overrides what it needs. */
 function declaration(

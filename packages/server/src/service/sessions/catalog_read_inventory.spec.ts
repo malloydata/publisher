@@ -177,7 +177,7 @@ const INVENTORY: Record<string, string> = {
       "unbrokered: Snowflake",
    "service/materialization/serve/collation/bigquery.ts":
       "unbrokered: BigQuery",
-   "service/reserved_catalog_names.ts":
+   "service/core/reserved_catalog_names.ts":
       "stay: a list of reserved catalog names; runs no SQL",
    "retrieval/index/row_diff.ts":
       "unbrokered: the retrieval index's own DuckDB store",

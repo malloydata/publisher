@@ -21,7 +21,7 @@ import {
 import { Environment } from "./environment";
 import type { Package } from "../package/package";
 import { linesMentioning } from "../../test_helpers/log_lines";
-import { parsePackageName } from "../identity";
+import { parsePackageName } from "../core/identity";
 
 const PACKAGE = "report-discovery-telemetry";
 

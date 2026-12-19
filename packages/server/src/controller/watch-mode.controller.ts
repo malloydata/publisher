@@ -11,12 +11,15 @@ import { assertSafePackageName } from "../path_safety";
 import type { PackageLookup } from "../service/server_root/environment_ports";
 import { EnvironmentStore } from "../service/server_root/environment_store";
 import type { Environment } from "../service/environment/environment";
-import { parseEnvironmentName, parsePackageName } from "../service/identity";
+import {
+   parseEnvironmentName,
+   parsePackageName,
+} from "../service/core/identity";
 import {
    workflowFileServed,
    workflowFileServedExactly,
 } from "../service/skills/package_workflows";
-import { refuseUnderSimulation } from "../service/simulation";
+import { refuseUnderSimulation } from "../service/core/simulation";
 
 /** The admin API's `WatchMode` (`admin-api-doc.yaml`): empty strings when off. */
 type WatchStatusRes = {

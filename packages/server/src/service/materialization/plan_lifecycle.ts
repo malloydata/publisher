@@ -12,7 +12,7 @@
  * Effects: logs, and the plan-compute and eligibility metrics.
  */
 
-import type { PackageAnnotationFinding } from "../annotation_reader";
+import type { PackageAnnotationFinding } from "../core/annotations/annotation_reader";
 import { components } from "../../api";
 import { errorCodeOf } from "../../error_code";
 import { BuildPlanRefreshingError } from "../../errors";

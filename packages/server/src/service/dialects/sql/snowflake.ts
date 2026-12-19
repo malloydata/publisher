@@ -12,7 +12,7 @@ import {
    quoteIdentifier,
    sqlString as dialectString,
    TablePath,
-} from "../../quoting";
+} from "../../core/quoting";
 import {
    escapeStringBody,
    QUOTE_DOUBLED_BACKSLASH,

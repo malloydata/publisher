@@ -19,7 +19,7 @@ import * as path from "path";
 import { logger } from "../../src/logger";
 import { resetMaterializationTelemetryForTesting } from "../../src/materialization_metrics";
 import { Environment } from "../../src/service/environment/environment";
-import { parsePackageName } from "../../src/service/identity";
+import { parsePackageName } from "../../src/service/core/identity";
 import { MaterializationService } from "../../src/service/materialization/run/materialization_service";
 import type { Package } from "../../src/service/package/package";
 import type {

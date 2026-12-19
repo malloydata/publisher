@@ -318,7 +318,7 @@ async function main(argv: string[]): Promise<number> {
   }
   if (
     !existsSync(
-      join(checkout, "packages/server/src/service/annotation_reader.ts"),
+      join(checkout, "packages/server/src/service/core/annotations/annotation_reader.ts"),
     )
   ) {
     console.error(`${checkout} is not a Publisher checkout\n${USAGE}`);

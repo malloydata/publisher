@@ -19,7 +19,7 @@ import {
    settlesWithin,
 } from "../../test_helpers/domain_harness";
 import { PackageRegistry } from "./package_node";
-import { environmentKeyOf, packageKeyOf } from "../registry_keys";
+import { environmentKeyOf, packageKeyOf } from "../core/registry_keys";
 
 let server: DomainServer | undefined;
 afterEach(async () => {

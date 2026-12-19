@@ -18,7 +18,7 @@ import os from "os";
 import path from "path";
 import { Environment } from "./environment";
 import { writePackageFiles } from "../../test_helpers/temp_package";
-import { parsePackageName } from "../identity";
+import { parsePackageName } from "../core/identity";
 
 const UNKNOWN_COLSPAN = "Unknown render tag 'colspan' on field 'root'";
 const UNKNOWN_SUBTITLE = "Unknown render tag 'subtitle' on field 'root'";

@@ -16,7 +16,10 @@ import {
 import { EnvironmentNotFoundError, PackageNotFoundError } from "../errors";
 import { logger } from "../logger";
 import type { PackageLookup } from "../service/server_root/environment_ports";
-import { parseEnvironmentName, parsePackageName } from "../service/identity";
+import {
+   parseEnvironmentName,
+   parsePackageName,
+} from "../service/core/identity";
 import {
    BUNDLED_CATALOG,
    resolveSkills,

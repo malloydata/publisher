@@ -15,7 +15,7 @@
  */
 
 import { describe, expect, it } from "bun:test";
-import type { ExtractDescribeColumn } from "../governance/ir/extract_query_shape";
+import type { ExtractDescribeColumn } from "../model/ir/extract_query_shape";
 import { DescribeDeadline, DescribeTimeoutError } from "./describe_timeout";
 import { judgeExtractColumns } from "./extract_types";
 import {

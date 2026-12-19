@@ -5,13 +5,13 @@ import { components } from "../api";
 import { BuildPlanRefreshingError, modelNotQueryable } from "../errors";
 import { logger } from "../logger";
 import type { PackageLookup } from "../service/server_root/environment_ports";
-import { withAnnotationFacts } from "../service/annotation_facts";
+import { withAnnotationFacts } from "../service/core/annotations/annotation_facts";
 import { lockedForCaller } from "../service/governance/discovery_lock";
 import { isUnconditionalDenyAuthorize } from "../service/governance/access_gates";
-import { malloyIdentifiers } from "../service/query_text";
+import { malloyIdentifiers } from "../service/core/query_text";
 import { parseSourceID } from "../service/core/source_identity";
 import type { GivenValue } from "@malloydata/malloy";
-import type { VersionRef } from "../service/identity";
+import type { VersionRef } from "../service/core/identity";
 import {
    ALL_MODEL_READ_PARTS,
    type Model,

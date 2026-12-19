@@ -13,7 +13,7 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { scanExtracts } from "./extract_scan";
-import { oldKeyForms } from "../old_key_forms";
+import { oldKeyForms } from "../core/annotations/old_key_forms";
 import { compilePackageBuildPlan } from "../materialization/plan/build_plan_compile";
 import { tempBuildPlanPackages } from "../../test_helpers/incremental_test_harness";
 import { installSettings } from "../../test_helpers/settings_env";

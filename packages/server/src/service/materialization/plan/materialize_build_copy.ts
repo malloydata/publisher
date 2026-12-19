@@ -33,7 +33,7 @@ import {
    writtenSpan,
    WINDOW_NOT_FOUND,
 } from "./materialize_read_time";
-import { identifier, stringLiteral } from "../../malloy_text";
+import { identifier, stringLiteral } from "../../core/malloy_text";
 import type { TermUse } from "../domain/read_time_terms";
 import { storesOwnOutput } from "../domain/identity_build";
 import { givenReadTerms, type SourceDefLike } from "./build_file_generator";

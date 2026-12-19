@@ -7,7 +7,7 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { EnvironmentStore } from "./environment_store";
-import { parseEnvironmentName } from "../identity";
+import { parseEnvironmentName } from "../core/identity";
 import { VersionStore } from "../versions/version_store";
 import { EnvironmentRepository } from "../../storage/duckdb/EnvironmentRepository";
 import { PackageRepository } from "../../storage/duckdb/PackageRepository";

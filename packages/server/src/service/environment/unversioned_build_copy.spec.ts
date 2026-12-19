@@ -13,7 +13,7 @@ import fs from "fs";
 import os from "os";
 import path from "path";
 import { Environment } from "./environment";
-import { parsePackageName } from "../identity";
+import { parsePackageName } from "../core/identity";
 import { writePackageFiles } from "../../test_helpers/temp_package";
 
 const MODEL = `source: base is duckdb.sql("SELECT 1 AS a")\n`;

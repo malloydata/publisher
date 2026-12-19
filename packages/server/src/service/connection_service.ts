@@ -14,7 +14,7 @@ import type {
    ResourceRepository,
 } from "../storage/DatabaseInterface";
 import type { ConnectionAdmin } from "./server_root/environment_ports";
-import { parseEnvironmentName } from "./identity";
+import { parseEnvironmentName } from "./core/identity";
 import { refuseNestedSyncs } from "./sync_service";
 
 type ApiConnection = components["schemas"]["Connection"];

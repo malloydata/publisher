@@ -25,7 +25,7 @@ import {
    startMetricsHarness,
    type MetricsHarness,
 } from "../../../test_helpers/metrics_harness";
-import { TablePath } from "../../quoting";
+import { TablePath } from "../../core/quoting";
 import type { DialectName } from "../domain/dialect";
 import type { ManifestEntry } from "../domain/types";
 import { backupSuffix, stagingSuffix } from "./build_table_names";

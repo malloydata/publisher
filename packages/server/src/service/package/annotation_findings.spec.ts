@@ -32,14 +32,14 @@ import {
 } from "../../test_helpers/metrics_harness";
 import { writePackageFiles } from "../../test_helpers/temp_package";
 import { Environment } from "../environment/environment";
-import { parsePackageName } from "../identity";
+import { parsePackageName } from "../core/identity";
 import { Package } from "./package";
 import { formatPublishRejections } from "./publish_checks";
 import {
    PackageMaterialization,
    type PackageMaterializationOwner,
 } from "../materialization/package_materialization";
-import type { PackageAnnotationFinding } from "../annotation_reader";
+import type { PackageAnnotationFinding } from "../core/annotations/annotation_reader";
 import { installSettings } from "../../test_helpers/settings_env";
 import { BadRequestError } from "../../errors";
 import { unrecordedAudit } from "../governance/access_record";

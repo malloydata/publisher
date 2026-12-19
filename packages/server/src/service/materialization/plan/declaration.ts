@@ -31,18 +31,21 @@
 
 import type { AnnotationFields } from "../domain/types";
 import { Annotations, type DocumentLocation } from "@malloydata/malloy";
-import { payloadOfNote, routeOfNote } from "../../annotation_reader";
+import {
+   payloadOfNote,
+   routeOfNote,
+} from "../../core/annotations/annotation_reader";
 import {
    hasEnvReference,
    parseRouteTag,
    routeHasKey,
    writesPath,
-} from "../../motly";
+} from "../../core/annotations/motly";
 import { Tag } from "@malloydata/malloy-tag";
 import {
    noteAttribution,
    type NotedSourceDef,
-} from "../../governance/ir/declared_notes";
+} from "../../model/ir/declared_notes";
 
 export type RouteTag = ReturnType<typeof parseRouteTag>["tag"];
 

@@ -33,7 +33,7 @@ import { createDuckDBRepository } from "../../storage/duckdb/DuckDBRepository";
 import { initializeSchema } from "../../storage/duckdb/schema";
 import { unrecordedAudit } from "../governance/access_record";
 import { Environment } from "../environment/environment";
-import { parsePackageName, VersionRef } from "../identity";
+import { parsePackageName, VersionRef } from "../core/identity";
 import { QueryPrivileges } from "./model_query_request";
 import type { Package } from "../package/package";
 

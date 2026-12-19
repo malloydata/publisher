@@ -60,9 +60,12 @@ import {
    unreadRouteKeys,
    writesPath,
    type AnnotationFinding,
-} from "../annotation_reader";
-import { COLUMN_COMPARE_VALUE, readColumnNote } from "../column_note";
-import { lastQueryMetadataWrite } from "../old_key_forms";
+} from "../core/annotations/annotation_reader";
+import {
+   COLUMN_COMPARE_VALUE,
+   readColumnNote,
+} from "../core/annotations/column_note";
+import { lastQueryMetadataWrite } from "../core/annotations/old_key_forms";
 import { QUERY_METADATA_INVALID_CODE } from "../materialization/domain/query_metadata_group";
 import { parseMalloynb } from "../deprecated/malloynb";
 import { CANONICAL_AUTHORIZE_ROUTES } from "../governance/authorize_routes";
@@ -70,14 +73,14 @@ import {
    FRESHNESS_WINDOW_PROBLEM,
    freshnessWindowSeconds,
 } from "../materialization/domain/freshness";
-import { identifier, stringLiteral } from "../malloy_text";
+import { identifier, stringLiteral } from "../core/malloy_text";
 import type { QueryMetadata } from "../query_metadata";
 import { readQueryMetadataGroup } from "../materialization/domain/query_metadata_group";
 import {
    type PackageManifestRead,
    readPackageManifest,
-} from "../package_manifest";
-import { nameTokenPattern, viewCallPattern } from "../view_call";
+} from "../core/package_manifest";
+import { nameTokenPattern, viewCallPattern } from "../core/view_call";
 import { declares, readRoute } from "../materialization/plan/declaration";
 import {
    MAY_DECLARE_STORAGE,

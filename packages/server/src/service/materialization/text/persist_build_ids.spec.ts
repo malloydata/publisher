@@ -3,7 +3,7 @@
 
 import { beforeAll, describe, expect, it } from "bun:test";
 import type { FixedConnectionMap } from "@malloydata/malloy";
-import { preparedQueryView } from "../../governance/ir/prepared_query";
+import { preparedQueryView } from "../../model/ir/prepared_query";
 import {
    duckdbTestConnections,
    loadTestRuntime,

@@ -27,7 +27,7 @@ import * as path from "path";
 import { type HttpErrorAnswer, internalErrorToHttpError } from "../../errors";
 import { unrecordedAudit } from "../../service/governance/access_record";
 import { Environment } from "../../service/environment/environment";
-import { parsePackageName } from "../../service/identity";
+import { parsePackageName } from "../../service/core/identity";
 import type { components } from "../../api";
 import type { Package } from "../../service/package/package";
 import type { MaterializationService } from "../../service/materialization/run/materialization_service";

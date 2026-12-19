@@ -17,10 +17,10 @@
  * or a name, so SQL text and literals never reach the record.
  */
 
-import { timezoneOf } from "./ir/compiled_model";
+import { timezoneOf } from "../model/ir/compiled_model";
 import type { ModelDef } from "@malloydata/malloy";
-import { forEachFieldPath } from "./ir/array_query";
-import { resolveStructRef } from "./ir/prepared_query";
+import { forEachFieldPath } from "../model/ir/array_query";
+import { resolveStructRef } from "../model/ir/prepared_query";
 import { sha256Hex, short } from "../address/digest";
 
 /** One query's shape. */

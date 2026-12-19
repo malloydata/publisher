@@ -21,9 +21,12 @@
  */
 
 import { BadRequestError } from "../../errors";
-import { PUBLISHER_ROUTES, routeOfNote } from "../annotation_reader";
+import {
+   PUBLISHER_ROUTES,
+   routeOfNote,
+} from "../core/annotations/annotation_reader";
 import { malloyParserFactory } from "../governance/authorize";
-import { MAX_ANNOTATION_CHARS } from "../motly";
+import { MAX_ANNOTATION_CHARS } from "../core/annotations/motly";
 
 const LINE_NOTES = new Set(["ANNOTATION", "DOC_ANNOTATION"]);
 const BLOCK_OPENERS = new Set([

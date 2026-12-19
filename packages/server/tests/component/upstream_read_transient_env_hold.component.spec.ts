@@ -26,7 +26,7 @@ import { ModelCompilationError } from "../../src/errors";
 import { unrecordedAudit } from "../../src/service/governance/access_record";
 import { Environment } from "../../src/service/environment/environment";
 import { packageLoadProblems } from "../../src/service/server_root/environment_store";
-import { parsePackageName } from "../../src/service/identity";
+import { parsePackageName } from "../../src/service/core/identity";
 import { MaterializationService } from "../../src/service/materialization/run/materialization_service";
 import { QueryPrivileges } from "../../src/service/query/model_query_request";
 import type { Package } from "../../src/service/package/package";

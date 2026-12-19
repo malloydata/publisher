@@ -11,8 +11,8 @@
 
 import type { ModelMaterializer, QueryMaterializer } from "@malloydata/malloy";
 import type { GraftRuntime } from "../../governance/gate_classification";
-import type { FlatPair } from "../../governance/ir/pair_flat_query";
-import type { readPreparedQuery } from "../../governance/ir/prepared_query";
+import type { FlatPair } from "../../model/ir/pair_flat_query";
+import type { readPreparedQuery } from "../../model/ir/prepared_query";
 import type { Binding } from "../domain/binding";
 import type { LegDecline, ServedCopyDeclineCode } from "../domain/leg_decline";
 import type { ServedCopyProblemReason } from "../domain/source_decline";

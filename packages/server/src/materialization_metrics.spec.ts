@@ -99,8 +99,8 @@ import {
    invalidCodes,
    ownedTagCodes,
    parseCodes,
-} from "./service/annotation_placement";
-import { GIVEN_CONTROL_UNKNOWN_KEY_CODE } from "./service/annotation_reader";
+} from "./service/core/annotations/annotation_placement";
+import { GIVEN_CONTROL_UNKNOWN_KEY_CODE } from "./service/core/annotations/annotation_reader";
 import { withoutMetrics } from "./telemetry";
 
 describe("materialization_metrics", () => {

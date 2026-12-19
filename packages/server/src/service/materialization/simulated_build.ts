@@ -30,8 +30,8 @@ import type { components } from "../../api";
 import { errorCodeOf } from "../../error_code";
 import { withoutMetrics } from "../../telemetry";
 import { SERVER_VERSION } from "../../version";
-import { exploreOf, outputColumnsOf } from "../governance/ir/compiled_model";
-import { TablePath } from "../quoting";
+import { exploreOf, outputColumnsOf } from "../model/ir/compiled_model";
+import { TablePath } from "../core/quoting";
 import { parseSourceID } from "../core/source_identity";
 import {
    BINARY_COLLATION,

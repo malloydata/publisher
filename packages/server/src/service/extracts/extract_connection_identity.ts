@@ -70,7 +70,7 @@
 import type { components } from "../../api";
 import { logger } from "../../logger";
 import { toPublicConnection } from "../connection_public_view";
-import { TablePath } from "../quoting";
+import { TablePath } from "../core/quoting";
 import { databricksHostName } from "./databricks_names";
 import { trinoPathPrefix } from "./trino_session";
 

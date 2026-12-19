@@ -24,7 +24,7 @@ import { logger } from "../../../logger";
 import { errorCodeOf } from "../../../error_code";
 import { errMessage } from "../../../utils";
 import { isTableNotFound } from "../../../relation_errors";
-import { TablePath } from "../../quoting";
+import { TablePath } from "../../core/quoting";
 import { builtTableSchema } from "./database_schema_capture";
 import {
    capturedNativeSchema,

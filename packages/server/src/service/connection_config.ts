@@ -21,10 +21,10 @@ import { configBoolean } from "./dialects/bigquery";
 import type { CoreConnectionEntry, NamedConnection } from "./dialects/types";
 import { logger } from "../logger";
 import { resolveCloudStorageCredentials } from "./gcs_s3_utils";
-import { simulationActive } from "./simulation";
+import { simulationActive } from "./core/simulation";
 import { DUCKLAKE } from "./dialects/ducklake";
 import { PUBLISHER } from "./dialects/publisher";
-import { reservedCatalogNameRefusal } from "./reserved_catalog_names";
+import { reservedCatalogNameRefusal } from "./core/reserved_catalog_names";
 import { MAX_STATEMENT_TIMEOUT_MS } from "../settings/registry/timeouts";
 import {
    ALLOW_UNVERIFIED_SSH_HOST_KEY_ENV,

@@ -43,10 +43,10 @@
  * an entry-point gate.
  */
 
-import { compileFacts, type CompileFacts } from "../../compile_facts";
-import { activeName } from "../../governance/ir/fields";
+import { compileFacts, type CompileFacts } from "../../model/compile_facts";
+import { activeName } from "../../model/ir/fields";
 import { parseSourceID } from "../../core/source_identity";
-import { VIEW_AUTHOR_COPY_SUFFIX } from "../../variant_copy";
+import { VIEW_AUTHOR_COPY_SUFFIX } from "../../core/variant_copy";
 import { VariantCompileCache } from "./variant_compile_cache";
 import { surfaceOf } from "../../governance/surface_view";
 import { runTargetName } from "./run_target";
@@ -65,16 +65,16 @@ import type {
 import {
    readPreparedQuery,
    resolveStructRefSource,
-} from "../../governance/ir/prepared_query";
+} from "../../model/ir/prepared_query";
 import {
    doubleQuotedString,
    identifier,
    stringLiteral,
-} from "../../malloy_text";
-import { queryTimezoneOf } from "../../governance/ir/compiled_model";
-import type { ModelConnectionInput } from "../../model_runtime";
-import type { RunViewCall } from "../../query_text";
-import { calledView } from "../../view_call";
+} from "../../core/malloy_text";
+import { queryTimezoneOf } from "../../model/ir/compiled_model";
+import type { ModelConnectionInput } from "../../model/model_runtime";
+import type { RunViewCall } from "../../core/query_text";
+import { calledView } from "../../core/view_call";
 import type { BuildManifest } from "../domain/types";
 import {
    generatePersistedResultFile,

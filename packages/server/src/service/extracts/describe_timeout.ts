@@ -8,7 +8,7 @@
  * the extract is refused as an unreachable origin.
  */
 
-import { within } from "../deadline";
+import { within } from "../core/deadline";
 
 /** How long a describe waits on its origin unless told otherwise. */
 export const DEFAULT_DESCRIBE_TIMEOUT_MS = 30_000;

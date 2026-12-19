@@ -23,7 +23,7 @@ import type {
 import type { Package } from "../service/package/package";
 import type { VersionService } from "../service/versions/version_service";
 import { toApiVersion } from "../storage/mappers/version";
-import { parseEnvironmentName } from "../service/identity";
+import { parseEnvironmentName } from "../service/core/identity";
 import { assertEnvironmentWritable } from "../service/logs/builtin_environment";
 
 type ApiPackageVersion = components["schemas"]["PackageVersion"];

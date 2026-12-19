@@ -17,7 +17,7 @@
  */
 
 import { ParseUtil } from "@malloydata/malloy-tag";
-import { identifier, stringLiteral } from "../../malloy_text";
+import { identifier, stringLiteral } from "../../core/malloy_text";
 import type { GivenReadTerm, TermUse } from "../domain/read_time_terms";
 import {
    lexAll,
@@ -25,7 +25,7 @@ import {
    statementHead,
    statementStarts,
    type Token,
-} from "../../malloy_lexer_core";
+} from "../../core/malloy_lexer_core";
 import { isName, offsetOf } from "./malloy_lexer";
 
 /** A zero-based Malloy range, as a compiled source's `location.range` carries. */

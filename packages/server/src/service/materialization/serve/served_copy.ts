@@ -33,8 +33,8 @@ import {
    identifier,
    nowComparison,
    stringLiteral,
-} from "../../malloy_text";
-import { governanceRouteOf } from "../../annotation_reader";
+} from "../../core/malloy_text";
+import { governanceRouteOf } from "../../core/annotations/annotation_reader";
 import { noteSource } from "../text/field_notes";
 import type { MaterializeReadTimeTerm } from "../domain/read_time_terms";
 import { storedMalloyType } from "../stored_column_types";
@@ -55,7 +55,7 @@ import {
    lexAll,
    statementHead,
    statementStarts,
-} from "../../malloy_lexer_core";
+} from "../../core/malloy_lexer_core";
 import { isName, offsetOf } from "../text/malloy_lexer";
 import {
    dropJoinDefinition,

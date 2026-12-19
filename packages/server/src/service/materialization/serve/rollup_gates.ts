@@ -11,20 +11,20 @@
  * table.
  */
 
-import { activeName } from "../../governance/ir/fields";
-import type { SourceDelta } from "../../governance/ir/source_graph";
+import { activeName } from "../../model/ir/fields";
+import type { SourceDelta } from "../../model/ir/source_graph";
 import type { queryShapeOf } from "./query_path";
 import {
    enforcedGatesOf,
    type EnforcedGates,
 } from "../../governance/access_record";
-import { givenWhereCodes } from "../../governance/ir/compiled_model";
+import { givenWhereCodes } from "../../model/ir/compiled_model";
 import {
    readPreparedQuery,
    resolveStructRefSource,
-} from "../../governance/ir/prepared_query";
+} from "../../model/ir/prepared_query";
 import { sameGateSet } from "../../governance/query_governor";
-import { malloyIdentifiers } from "../../query_text";
+import { malloyIdentifiers } from "../../core/query_text";
 import { LegDecline } from "../domain/leg_decline";
 import type { RollupVariantPlan } from "../domain/table_plans";
 import { entryGates, gateIdentifiers } from "../reads/gate_reads";

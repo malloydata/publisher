@@ -24,8 +24,8 @@ import {
    routeDeletesKey,
    routeOfNote,
    type PackageAnnotationFinding,
-} from "../../annotation_reader";
-import { declaredNotes } from "../../governance/ir/declared_notes";
+} from "../../core/annotations/annotation_reader";
+import { declaredNotes } from "../../model/ir/declared_notes";
 import { refusalKey } from "./refusal";
 import {
    materializeNotes,

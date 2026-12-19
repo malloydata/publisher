@@ -57,7 +57,11 @@ import {
    describeTurnedAwayByBroker,
    markTurnedAwayAs,
 } from "./describe_turned_away";
-import { compileFacts, compileFactsNow, readMetadata } from "../compile_facts";
+import {
+   compileFacts,
+   compileFactsNow,
+   readMetadata,
+} from "../model/compile_facts";
 import {
    buildPrepared,
    buildSQL,
@@ -203,7 +207,7 @@ import {
 import {
    extractColumnShapes,
    extractNestedOutputs,
-} from "../governance/ir/extract_query_shape";
+} from "../model/ir/extract_query_shape";
 import {
    inferFromDescribe,
    type GeneratedDescription,
@@ -214,8 +218,8 @@ import {
    annotationTexts,
    sourceRootOf,
    type SourceRoot,
-} from "../governance/ir/source_root";
-import { identifier, noteSource } from "../malloy_text";
+} from "../model/ir/source_root";
+import { identifier, noteSource } from "../core/malloy_text";
 import {
    readSnapshotTag,
    SNAPSHOT_AUTHOR,
@@ -245,12 +249,12 @@ import {
    LOAD_DESCRIBE_CONCURRENCY,
    WHAT_IF_DESCRIBE_TIMEOUT_MS,
 } from "./describe_timeout";
-import { viewReadsOf } from "../governance/ir/extract_view_reads";
+import { viewReadsOf } from "../model/ir/extract_view_reads";
 import {
    readPreparedQuery,
    runTargetSourceOf,
-} from "../governance/ir/prepared_query";
-import { modelDefOf } from "../governance/ir/compiled_model";
+} from "../model/ir/prepared_query";
+import { modelDefOf } from "../model/ir/compiled_model";
 import { readQueryFieldReads } from "../governance/classification";
 import {
    EXTRACT_DECLARATIONS_HEADER,
@@ -272,10 +276,10 @@ import {
    attachesToOf,
    publisherRouteOf,
    PUBLISHER_ROUTES,
-} from "../annotation_reader";
+} from "../core/annotations/annotation_reader";
 import { liveCallOf, type LiveCall } from "./extract_result_metadata";
-import { runSQLBounded } from "../bounded_sql";
-import { quoteIdentifier, sqlString, TablePath } from "../quoting";
+import { runSQLBounded } from "../core/bounded_sql";
+import { quoteIdentifier, sqlString, TablePath } from "../core/quoting";
 import {
    canonicalJson,
    sha256Hex,

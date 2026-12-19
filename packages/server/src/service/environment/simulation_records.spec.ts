@@ -33,7 +33,7 @@ import {
 import { testRetrieval } from "../../test_helpers/test_retrieval";
 import { Environment } from "./environment";
 import type { PackageAdmin } from "../server_root/environment_ports";
-import { parsePackageName } from "../identity";
+import { parsePackageName } from "../core/identity";
 
 const ENV_NAME = "testEnv";
 const ENV_ID = "env-1";

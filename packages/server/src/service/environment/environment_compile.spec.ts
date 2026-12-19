@@ -9,7 +9,7 @@ import {
    extractPreambleFromSource,
    packageRelativeModelPath,
 } from "./environment";
-import { isReportEligiblePath } from "../report";
+import { isReportEligiblePath } from "../reports/report";
 
 describe("extractPreambleFromSource", () => {
    it("should extract pragmas and imports before a source definition", () => {

@@ -18,7 +18,7 @@ import {
    type SurfaceRule,
    withHeldSources,
 } from "./surface_view";
-import type { QueryBoundaryPolicy } from "../model_policy";
+import type { QueryBoundaryPolicy } from "../model/model_policy";
 import {
    GivenValue,
    isSourceDef,
@@ -47,7 +47,7 @@ import {
    annotationTexts,
    ownLevelNotes,
    type AnnotationNote,
-} from "../annotations";
+} from "../core/annotations/annotations";
 import {
    containsAuthorizeAnnotationTag,
    type RowLevelGateRejectionCause,
@@ -66,7 +66,7 @@ import {
    extractRunTargetSourceNames,
    namesOnlyAsPathHeads,
    stripMalloyCommentsAndLiterals,
-} from "../query_text";
+} from "../core/query_text";
 import {
    CallerJoinWalkError,
    collectCallerJoins,
@@ -89,7 +89,7 @@ import {
    runTargetSourceOf,
    sqlTargetRef,
    queryGivenUsageIds,
-} from "./ir/prepared_query";
+} from "../model/ir/prepared_query";
 import {
    callerMaterializer,
    mintBuildRunnable,
@@ -99,13 +99,13 @@ import {
    type CallerRunnable,
    type CheckedRunnable,
 } from "./governed_runnable";
-import { derivedStructsReachable } from "./ir/source_graph";
-import { givenWhereCodes } from "./ir/compiled_model";
+import { derivedStructsReachable } from "../model/ir/source_graph";
+import { givenWhereCodes } from "../model/ir/compiled_model";
 import {
    arrayQueryJoinRefusal,
    arrayQueryJoins,
    governsAccess,
-} from "./ir/array_query";
+} from "../model/ir/array_query";
 import {
    assertFilterDimensionBindsToDeclaringSource,
    assertGraftedGateBindsToDeclaringSource,
@@ -143,7 +143,7 @@ import {
    type AuthorizeGateSite,
 } from "./authorize_metrics";
 import { decideLock, type LockOutcome } from "./authorize_lock";
-import { type HydrationRuntime } from "../model_runtime";
+import { type HydrationRuntime } from "../model/model_runtime";
 
 /** One caller join the live query reaches, and what it resolves to. */
 type ResolvedCallerJoin = {

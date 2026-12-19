@@ -20,7 +20,7 @@ import {
 } from "../../test_helpers/temp_storage";
 import { unrecordedAudit } from "../governance/access_record";
 import { Environment } from "../environment/environment";
-import { parsePackageName, VersionRef } from "../identity";
+import { parsePackageName, VersionRef } from "../core/identity";
 import { QueryPrivileges } from "../query/model_query_request";
 import type { Package } from "./package";
 import { setTransientRetryPolicyForTesting } from "./transient_retry";

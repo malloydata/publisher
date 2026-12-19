@@ -15,7 +15,7 @@ import {
 } from "@malloydata/malloy";
 import { beforeAll, describe, expect, it } from "bun:test";
 import { malloyGivenToApi, type MalloyGiven } from "./given";
-import { readReportModelFacts } from "../report_manifest";
+import { readReportModelFacts } from "../reports/report_manifest";
 
 const ROOT = "file:///given-required/";
 const MODEL = `##! experimental.givens

@@ -99,12 +99,12 @@ import {
    simulationActive,
    simulationWatchFailure,
    simulationWatchRefusal,
-} from "../service/simulation";
+} from "../service/core/simulation";
 import type { Environment } from "../service/environment/environment";
 import {
    environmentKeyOf,
    type EnvironmentKey,
-} from "../service/registry_keys";
+} from "../service/core/registry_keys";
 import { MaterializationService } from "../service/materialization/run/materialization_service";
 import {
    flushDuckDBAllocator,
@@ -115,7 +115,7 @@ import {
    backgroundWorkInFlight,
    trackBackgroundWork,
    trackBackgroundWorkAfter,
-} from "../service/background_work";
+} from "../service/core/background_work";
 import { locks } from "../service/locks";
 import {
    inFlightProbe,
@@ -132,7 +132,7 @@ import { createMcpApp } from "../routes/mcp";
 import type { AppServices } from "../routes/app_services";
 import { externalEnv, type Settings } from "../settings";
 import { initFailedLine } from "../redaction";
-import { acceptBundledExperimentalDialects } from "../service/experimental_dialects";
+import { acceptBundledExperimentalDialects } from "../service/model/experimental_dialects";
 
 /** What each `role` runs, in the words the startup log uses. */
 const PROCESS_ROLE_SUMMARY: Record<"serve" | "build" | "admin", string> = {

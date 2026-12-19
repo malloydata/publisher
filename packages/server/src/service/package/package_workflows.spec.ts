@@ -58,7 +58,7 @@ import {
    boundedDeclaration,
    computeSourceContentSha,
    MANIFEST_DECLARATION_MAX_BYTES,
-} from "../package_revision";
+} from "../core/package_revision";
 import { BUNDLED_CATALOG, BUNDLED_SKILL_NAMES } from "../skills/package_skills";
 import {
    SKILL_MD as HOSTILE_SKILL_MD,

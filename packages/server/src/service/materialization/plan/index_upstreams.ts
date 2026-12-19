@@ -45,7 +45,7 @@ import { parseSourceID } from "../../core/source_identity";
 import type { ModelDef } from "@malloydata/malloy";
 import path from "path";
 import { fileURLToPath } from "url";
-import { resolveStructRefSource } from "../../governance/ir/prepared_query";
+import { resolveStructRefSource } from "../../model/ir/prepared_query";
 import type {
    IndexedDimension,
    IndexReach,

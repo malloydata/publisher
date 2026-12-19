@@ -14,7 +14,7 @@ import os from "os";
 import path from "path";
 import { writePackageFiles } from "../../../test_helpers/temp_package";
 import { Environment } from "../../environment/environment";
-import { parsePackageName } from "../../identity";
+import { parsePackageName } from "../../core/identity";
 import { Model } from "../../package/model";
 import { stringCapabilitiesOf } from "./source_capability";
 

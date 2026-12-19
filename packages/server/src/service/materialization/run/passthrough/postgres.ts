@@ -40,12 +40,12 @@
 import type { DuckDBConnection } from "@malloydata/db-duckdb";
 import { logger } from "../../../../logger";
 import { escapeSQL } from "../../../duckdb_session_setup";
-import { quoteIdentifier } from "../../../quoting";
+import { quoteIdentifier } from "../../../core/quoting";
 import { STORAGE_DIALECT } from "../../domain/dialect";
 import { errorCodeOf } from "../../../../error_code";
 import { fromSubselect } from "../../subselect";
 import { errMessage } from "../../../../utils";
-import { runSQLBounded } from "../../../bounded_sql";
+import { runSQLBounded } from "../../../core/bounded_sql";
 
 /** DuckDB's widest DECIMAL. */
 const DECIMAL_MAX_PRECISION = 38;

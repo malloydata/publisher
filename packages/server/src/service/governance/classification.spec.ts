@@ -38,7 +38,7 @@ import {
 } from "./classification";
 import { classificationLeaks } from "../package/classification_report";
 import * as classificationReportModule from "../package/classification_report";
-import type { AnnotationsDef } from "../annotations";
+import type { AnnotationsDef } from "../core/annotations/annotations";
 import { compileModelFiles } from "../../test_helpers/get_context_join_fixture";
 import type { ModelDef } from "@malloydata/malloy";
 import { Package } from "../package/package";

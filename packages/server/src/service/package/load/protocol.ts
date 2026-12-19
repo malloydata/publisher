@@ -40,12 +40,12 @@ import type { IndexFreshnessFact } from "../../materialization/domain/freshness_
 import type { CheckFile, VersionContract } from "../../inputs/contract";
 import type { FindingDraft } from "../../inputs/binding_check";
 import type { SerializedNotebookCell } from "./notebook_cell_wire";
-import type { AuthorSqlInventory } from "../../author_sql_inventory";
-import type { PhysicalTableRead } from "../../physical_table_reads";
+import type { AuthorSqlInventory } from "../../model/author_sql_inventory";
+import type { PhysicalTableRead } from "../../model/physical_table_reads";
 import type {
    AnnotationFinding,
    PackageAnnotationFinding,
-} from "../../annotation_reader";
+} from "../../core/annotations/annotation_reader";
 import type {
    EligibilityRefusals,
    PackagePlan,
@@ -55,7 +55,7 @@ import type { SQLSourceDef, TableSourceDef } from "@malloydata/malloy";
 import type {
    PackageMaterializationConfig,
    PackageScope,
-} from "../../package_manifest";
+} from "../../core/package_manifest";
 import type { PackageRetrievalSettings } from "../package_retrieval_settings";
 import type { ApiPackageWarning } from "../../governance/classification";
 import type { DeprecatedManifestKey } from "../../deprecated/manifest_keys";

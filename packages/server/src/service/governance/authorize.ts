@@ -33,7 +33,7 @@
  * probe it builds is COMPILED, never RUN — the package-load worker's
  * `ProxyConnection.runSQL` deliberately throws. It bundles into that worker,
  * so keep its imports to `@malloydata/malloy`, `module`, `../../errors`,
- * `../annotations`, `./authorize_routes` and `./ir`.
+ * `../core/annotations/annotations`, `./authorize_routes` and `../model/ir`.
  */
 
 import { createRequire } from "module";
@@ -44,19 +44,19 @@ import {
    payloadOfNote,
    routeAttemptPatterns,
    routeOfNote,
-} from "../annotation_reader";
+} from "../core/annotations/annotation_reader";
 import { BadRequestError, ModelCompilationError } from "../../errors";
 import { logger } from "../../logger";
 import { grammarGivenNames } from "./authorize_grammar";
-import { quotedIdentifier } from "../malloy_text";
-import { type AnnotationNote } from "../annotations";
+import { quotedIdentifier } from "../core/malloy_text";
+import { type AnnotationNote } from "../core/annotations/annotations";
 import {
    canonicalAuthorizeRoute,
    RECOGNIZED_AUTHORIZE_SPELLINGS,
    ACCESS_FILTER_ROUTE,
    AUTHORIZE_ROUTE,
 } from "./authorize_routes";
-import { preparedQueryView, probeFilterList } from "./ir/prepared_query";
+import { preparedQueryView, probeFilterList } from "../model/ir/prepared_query";
 import {
    AuthorizeGrammarError,
    parseAuthorizeGrammarBody,

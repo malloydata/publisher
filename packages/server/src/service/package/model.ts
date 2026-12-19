@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { noteDeprecated } from "../../deprecations/deprecation_notes";
-import { compileFacts } from "../compile_facts";
+import { compileFacts } from "../model/compile_facts";
 import { surfaceOf, type SurfaceRule } from "../governance/surface_view";
 import type { InputVerdict } from "../inputs/refusal";
 import {
@@ -20,7 +20,7 @@ import * as Malloy from "@malloydata/malloy-interfaces";
 import {
    modelAnnotationFactsOf,
    type ModelAnnotationFacts,
-} from "../annotation_facts";
+} from "../core/annotations/annotation_facts";
 import { DataStyles } from "@malloydata/render";
 import { withSpan } from "../../telemetry";
 import { recordServedCopyOutcome } from "../../materialization_metrics";
@@ -60,9 +60,12 @@ import {
 import {
    renderTagFindingsCache,
    renderTagFindingsKey,
-} from "../render_tag_findings_cache";
-import { type RenderTagTarget, renderTagTargets } from "../render_tag_targets";
-import { modelInfoOf } from "../model_info";
+} from "../model/render_tag_findings_cache";
+import {
+   type RenderTagTarget,
+   renderTagTargets,
+} from "../model/render_tag_targets";
+import { modelInfoOf } from "../model/model_info";
 import { logger } from "../../logger";
 import { readPackageURL } from "../../utils";
 import { type QueryAudit } from "../governance/access_record";
@@ -89,7 +92,7 @@ import {
    ownModelAnnotations,
    ownModelNoteObjects,
    ownModelNotes,
-} from "../annotations";
+} from "../core/annotations/annotations";
 import {
    composeDeclaredQueryMetadata,
    type ReadableTag,
@@ -101,8 +104,8 @@ import {
    readReportModelFacts,
    type ServedReportManifest,
    type ReportModelFacts,
-} from "../report_manifest";
-import { isReportEligiblePath } from "../report";
+} from "../reports/report_manifest";
+import { isReportEligiblePath } from "../reports/report";
 import {
    docNotesAboveArtifact,
    isNotebookReaderError,
@@ -110,7 +113,7 @@ import {
    parseNotebookText,
    readNotebookCells,
    type NotebookReaderError,
-} from "../notebook";
+} from "../reports/notebook";
 import {
    isFilterNote,
    type FilterDefinition,
@@ -119,7 +122,7 @@ import {
 } from "../governance/filter";
 import { gateGivenSource } from "../governance/given";
 import { GivenBinder } from "../governance/givens";
-import { filterPublisherOwnedRenderLogs } from "../report_manifest";
+import { filterPublisherOwnedRenderLogs } from "../reports/report_manifest";
 import {
    docCommentTitleAndDescription,
    motlyTag,
@@ -127,7 +130,7 @@ import {
    readAutorun,
    readStartingGivens,
    tagText,
-} from "../motly";
+} from "../core/annotations/motly";
 import {
    onlyParseFailures,
    restrictedRejections,
@@ -143,7 +146,7 @@ import { compileErrorOf } from "../query/model_query_compile";
 import {
    createEventLoopYielder,
    type EventLoopYielder,
-} from "../event_loop_yield";
+} from "../core/event_loop_yield";
 import {
    buildDerivationBaseMap,
    buildJoinBaseMap,
@@ -152,7 +155,7 @@ import {
    lastRunStatementText,
    malloyIdentifiers,
    stripMalloyCommentsAndLiterals,
-} from "../query_text";
+} from "../core/query_text";
 import {
    mergeQueryMetadata,
    type ModelQueryMetadataInput,
@@ -170,8 +173,8 @@ import { type SiblingModelDefResolver } from "../governance/filter_binding_guard
 import {
    extractCheckedModel,
    type GateLoadWarning,
-} from "../model_load_checks";
-import { translatorMalloyError } from "../translator_error";
+} from "../model/model_load_checks";
+import { translatorMalloyError } from "../model/translator_error";
 import {
    createModelMaterializer,
    createModelRuntime,
@@ -181,13 +184,13 @@ import {
    type HydrationRuntime,
    type ModelConnectionInput,
    type ModelType,
-} from "../model_runtime";
+} from "../model/model_runtime";
 import {
    tileQueryInfo,
    type RunnableNotebookCell,
-} from "../model_notebook_cell";
-import { quotedIdentifier } from "../malloy_text";
-import { runReadsPublished, scrubHiddenIds } from "../model_projection";
+} from "../model/model_notebook_cell";
+import { quotedIdentifier } from "../core/malloy_text";
+import { runReadsPublished, scrubHiddenIds } from "../model/model_projection";
 import type { MaterializePlan } from "../materialization/domain/table_plans";
 import { RollupVariantServe } from "../materialization/serve/rollup_variants";
 import type { CapabilityRound } from "../materialization/domain/collation";
@@ -209,16 +212,16 @@ import { PersistedViewServe } from "../materialization/serve/view_variants";
 import { sourceChain } from "../materialization/text/source_map";
 import type { PersistedResultOf } from "../materialization/serve/serve_verdict";
 
-export type { ModelConnectionInput, ModelType } from "../model_runtime";
+export type { ModelConnectionInput, ModelType } from "../model/model_runtime";
 export type { ModelQueryResults } from "../query/model_serving";
-export type { RunnableNotebookCell } from "../model_notebook_cell";
+export type { RunnableNotebookCell } from "../model/model_notebook_cell";
 
 export type { ModelQueryMetadataInput } from "../query_metadata";
 import {
    ModelPolicy,
    type OffSurfaceContext,
    type QueryBoundaryPolicy,
-} from "../model_policy";
+} from "../model/model_policy";
 import {
    QueryPrivileges,
    type QueryRequest,
@@ -227,17 +230,17 @@ import { type QueryTarget, queryTargetOf } from "../query/query_target";
 import {
    atFileLine,
    modelAnnotationFindings,
-} from "../model_annotation_findings";
+} from "../model/model_annotation_findings";
 import {
    authorSqlInventory,
    type AuthorSqlInventory,
-} from "../author_sql_inventory";
+} from "../model/author_sql_inventory";
 import { extractBinderOf } from "../extracts/extract_binding";
 import { scrubPhysicalNames } from "../extracts/extract_name";
 import {
    physicalTableReads,
    type PhysicalTableRead,
-} from "../physical_table_reads";
+} from "../model/physical_table_reads";
 import {
    GENERATED_PREFIX,
    isGeneratedExtractName,
@@ -257,7 +260,10 @@ import {
    type ColumnContract,
    parseContract,
 } from "../materialization/domain/column_contract";
-import { type AnnotationFinding, routeGroup } from "../annotation_reader";
+import {
+   type AnnotationFinding,
+   routeGroup,
+} from "../core/annotations/annotation_reader";
 import { isTooLargeToSerialize } from "../query/model_limits";
 export { QueryPrivileges } from "../query/model_query_request";
 export type { QueryRequest } from "../query/model_query_request";
@@ -307,8 +313,11 @@ const MALLOY_VERSION = (
    }
 ).version;
 
-export type { OffSurfaceContext, QueryBoundaryPolicy } from "../model_policy";
-export { ModelPolicy, PackageModelPolicy } from "../model_policy";
+export type {
+   OffSurfaceContext,
+   QueryBoundaryPolicy,
+} from "../model/model_policy";
+export { ModelPolicy, PackageModelPolicy } from "../model/model_policy";
 
 /**
  * A non-fatal render-tag finding from {@link Model.validateRenderTags}: an issue
@@ -1593,7 +1602,7 @@ export class Model {
     *
     * Deliberately uncurated: `explores` curation shapes the discovery surface
     * agents see, and these facts are the raw material the manifest and the
-    * lint are built from. See `service/report_manifest.ts`.
+    * lint are built from. See `service/reports/report_manifest.ts`.
     */
    public getReportModelFacts(): ReportModelFacts | undefined {
       // Memoized: every input is fixed for this Model's life (a reload builds

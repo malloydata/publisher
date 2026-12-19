@@ -50,14 +50,14 @@ import {
    ownLevelNotes,
    type AnnotationNote,
    type AnnotationsDef,
-} from "../annotations";
+} from "../core/annotations/annotations";
 import { collectAuthorizeExprsForRoute } from "./authorize";
 import { CANONICAL_AUTHORIZE_ROUTES } from "./authorize_routes";
 import {
    resolveCompositeResolvedBase,
    resolveDeclaredSource,
    resolveQuerySourceBase,
-} from "./ir/source_graph";
+} from "../model/ir/source_graph";
 
 /**
  * Link budget for the ancestor walk. Exceeding it denies (the chain wasn't
@@ -65,7 +65,7 @@ import {
  */
 export const ANCESTOR_WALK_MAX_DEPTH = 32;
 
-/** The derivation hops a walk takes; see `./ir/source_graph.ts`. */
+/** The derivation hops a walk takes; see `../model/ir/source_graph.ts`. */
 export interface GateGraph {
    /** The `sourceRegistry` declaration `struct` was created from. */
    declaredSource(

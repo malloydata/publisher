@@ -13,7 +13,7 @@ import {
    installAndLoadExtension,
    sanitizeSecretName,
 } from "../duckdb_session_setup";
-import { quoteIdentifier } from "../quoting";
+import { quoteIdentifier } from "../core/quoting";
 import { BigQuery } from "@google-cloud/bigquery";
 import type { Connection, TableSourceDef } from "@malloydata/malloy";
 import { getImpersonatedAuthClient } from "../gcp_impersonation";

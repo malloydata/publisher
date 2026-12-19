@@ -34,7 +34,7 @@ import os from "os";
 import path from "path";
 import { CompileRefusedError } from "../../src/errors";
 import { Environment } from "../../src/service/environment/environment";
-import { parsePackageName } from "../../src/service/identity";
+import { parsePackageName } from "../../src/service/core/identity";
 import { QueryPrivileges } from "../../src/service/query/model_query_request";
 
 /** The tracked example packages, not the gitignored `publisher_data/` copy. */

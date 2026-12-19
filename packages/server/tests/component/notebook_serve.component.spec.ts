@@ -19,12 +19,12 @@ import {
    artifactNoteLine,
    docNotesAboveArtifact,
    isArtifactNoteText,
-} from "../../src/service/notebook";
+} from "../../src/service/reports/notebook";
 import {
    carriesArtifactTag,
    isReportEligiblePath,
    readReportTagOfText,
-} from "../../src/service/report";
+} from "../../src/service/reports/report";
 import {
    duckdbMalloyConfig,
    usePackageLoadPool,

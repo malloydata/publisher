@@ -54,7 +54,7 @@ import {
    runGrainJoinKeyCheck,
    runKeyCheck,
 } from "../../../src/service/materialization/run/inline_uniqueness";
-import { createModelRuntime } from "../../../src/service/model_runtime";
+import { createModelRuntime } from "../../../src/service/model/model_runtime";
 import { tryCompilePersistedViewCompanion } from "../../../src/service/materialization/plan/persisted_view_compile";
 import { type MaterializePlan } from "../../../src/service/materialization/domain/table_plans";
 import type { ServedCopyServe } from "../../../src/service/materialization/serve/served_copy_serve";
@@ -104,12 +104,12 @@ import type {
    KeyUniqueness,
 } from "../../../src/service/materialization/domain/types";
 import { Model } from "../../../src/service/package/model";
-import type { HydrationRuntime } from "../../../src/service/model_runtime";
+import type { HydrationRuntime } from "../../../src/service/model/model_runtime";
 import {
    malloyGivenToApi,
    type MalloyGiven,
 } from "../../../src/service/governance/given";
-import { ModelPolicy } from "../../../src/service/model_policy";
+import { ModelPolicy } from "../../../src/service/model/model_policy";
 import {
    orderingOfStruct,
    type ResultStructShape,

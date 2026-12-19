@@ -22,8 +22,8 @@ import {
    compileDocument,
    type CompiledDocument,
 } from "./compile_document";
-import type { NotebookCellSpan } from "../notebook";
-import type { ReportQueryTileSpec } from "../report_manifest";
+import type { NotebookCellSpan } from "../reports/notebook";
+import type { ReportQueryTileSpec } from "../reports/report_manifest";
 import {
    Environment,
    resetAdmissionTelemetryForTesting,

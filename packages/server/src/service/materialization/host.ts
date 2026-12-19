@@ -15,7 +15,11 @@ import type {
    ResourceRepository,
    Version,
 } from "../../storage/DatabaseInterface";
-import type { EnvironmentName, PackageName, VersionRef } from "../identity";
+import type {
+   EnvironmentName,
+   PackageName,
+   VersionRef,
+} from "../core/identity";
 import type { ApiConnection } from "../package/model";
 import type { ServingReader } from "./domain/serving_line";
 import type { BuildPlanPackage } from "./domain/plan_input";

@@ -21,9 +21,9 @@ import {
    runAsInternalStatement,
    sandboxedDuckDBOptions,
 } from "../../src/service/duckdb_lockdown";
-import { authorSqlInventory } from "../../src/service/author_sql_inventory";
+import { authorSqlInventory } from "../../src/service/model/author_sql_inventory";
 import { Environment } from "../../src/service/environment/environment";
-import { parsePackageName } from "../../src/service/identity";
+import { parsePackageName } from "../../src/service/core/identity";
 import { DuckDBConnection } from "../../src/storage/duckdb/DuckDBConnection";
 import { createDuckDBRepository } from "../../src/storage/duckdb/DuckDBRepository";
 import { initializeSchema } from "../../src/storage/duckdb/schema";

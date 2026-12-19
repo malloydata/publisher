@@ -28,7 +28,7 @@ import type { Model } from "../package/model";
 import type { Package } from "../package/package";
 import { writePackageFiles } from "../../test_helpers/temp_package";
 import { governorOf } from "../../test_helpers/governor";
-import { parsePackageName } from "../identity";
+import { parsePackageName } from "../core/identity";
 import { rollupEntityIds } from "../../test_helpers/rollup_entity_ids";
 
 let rootDir: string;

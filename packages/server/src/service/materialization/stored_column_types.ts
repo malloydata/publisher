@@ -26,12 +26,12 @@
  * Pure: the build and the served copy apply what it decides.
  */
 
-import { activeName } from "../governance/ir/fields";
-import { exploreOf } from "../governance/ir/compiled_model";
+import { activeName } from "../model/ir/fields";
+import { exploreOf } from "../model/ir/compiled_model";
 import { getDialect } from "@malloydata/malloy";
 import { capabilitiesOf, STORAGE_DIALECT } from "./domain/dialect";
-import { identifier } from "../malloy_text";
-import { quoteIdentifier } from "../quoting";
+import { identifier } from "../core/malloy_text";
+import { quoteIdentifier } from "../core/quoting";
 import { fromSubselect } from "./subselect";
 import type { Binding } from "./domain/binding";
 import type { StoredColumn } from "./domain/table_plans";

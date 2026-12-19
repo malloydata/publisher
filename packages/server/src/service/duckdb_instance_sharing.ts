@@ -95,7 +95,7 @@ import {
    refuseSetupLeftTransactionOpen,
    rollBackFailedSetup,
 } from "./duckdb_open_transaction";
-import { sqlString } from "./quoting";
+import { sqlString } from "./core/quoting";
 import { assertTestSeam } from "../test_seam";
 import { sha256Hex } from "./address/digest";
 

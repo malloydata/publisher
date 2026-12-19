@@ -18,7 +18,7 @@ import path from "path";
 import { Environment } from "../environment/environment";
 import type { Model } from "./model";
 import { Package } from "./package";
-import { parsePackageName } from "../identity";
+import { parsePackageName } from "../core/identity";
 
 const PKG = "window";
 

@@ -10,7 +10,7 @@
  * by the package-load worker against the live schemas.
  */
 
-import { identifier, stringLiteral } from "../malloy_text";
+import { identifier, stringLiteral } from "../core/malloy_text";
 import { typeDeclaration, type ServedColumn } from "../materialization";
 import { typeText, type CheckFile, type VersionContract } from "./contract";
 

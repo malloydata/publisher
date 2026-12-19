@@ -19,8 +19,14 @@
 import { mkSourceID, parseSourceID } from "../../core/source_identity";
 import * as path from "path";
 import { fileURLToPath } from "url";
-import { annotationTexts, type AnnotationsDef } from "../../annotations";
-import { byCodepoint, routeOfNote } from "../../annotation_reader";
+import {
+   annotationTexts,
+   type AnnotationsDef,
+} from "../../core/annotations/annotations";
+import {
+   byCodepoint,
+   routeOfNote,
+} from "../../core/annotations/annotation_reader";
 import {
    accessLiftEdits,
    applyEdits,
@@ -37,7 +43,7 @@ import {
    identifier,
    numberLiteral,
    stringLiteral,
-} from "../../malloy_text";
+} from "../../core/malloy_text";
 import type {
    BinaryOp,
    MeasureExpr,

@@ -59,7 +59,7 @@ import {
    withAccessRecord,
    type AccessRecord,
 } from "../governance/access_record";
-import * as arrayQueryIr from "../governance/ir/array_query";
+import * as arrayQueryIr from "../model/ir/array_query";
 import type { Model } from "../package/model";
 import { QueryPrivileges } from "./model_query_request";
 import { Package } from "../package/package";

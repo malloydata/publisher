@@ -30,7 +30,7 @@ import { unrecordedAudit } from "../../governance/access_record";
 import { BuildPlanRefreshingError } from "../../../errors";
 import { Environment } from "../../environment/environment";
 import { BUILD_PLAN_REFRESH_WAIT_MS } from "../plan_lifecycle";
-import { parsePackageName } from "../../identity";
+import { parsePackageName } from "../../core/identity";
 import { QueryPrivileges } from "../../query/model_query_request";
 import type { Package } from "../../package/package";
 

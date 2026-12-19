@@ -23,7 +23,7 @@ import {
    PERSIST_VIEW_INVALID_CODE,
    type AnnotationFinding,
    type PackageAnnotationFinding,
-} from "../../annotation_reader";
+} from "../../core/annotations/annotation_reader";
 import type { components } from "../../../api";
 import {
    isPersistedResultSourceID,

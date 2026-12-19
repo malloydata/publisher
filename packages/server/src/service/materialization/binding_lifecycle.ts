@@ -99,7 +99,7 @@ import {
    persistStoredColumnsOf,
 } from "./serve/bind";
 import type { ContractVerdict } from "./serve/serve_verdict";
-import { TablePath, UnquotableIdentifierError } from "../quoting";
+import { TablePath, UnquotableIdentifierError } from "../core/quoting";
 import * as warnings from "./package_warnings";
 import type { PlanLifecycle } from "./plan_lifecycle";
 import type { BoundTables } from "./host";

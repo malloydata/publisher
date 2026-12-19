@@ -27,7 +27,10 @@ import { parseTag } from "@malloydata/malloy-tag";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import * as fs from "fs";
 import * as path from "path";
-import { modelAnnotations, ownModelAnnotations } from "../annotations";
+import {
+   modelAnnotations,
+   ownModelAnnotations,
+} from "../core/annotations/annotations";
 import {
    loadPackageCopy,
    usePackageLoadPool,

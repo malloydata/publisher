@@ -59,7 +59,7 @@ import {
    UNCARRIED_ORDER,
    type SourceRoot,
    type Uncarried,
-} from "../governance/ir/source_root";
+} from "../model/ir/source_root";
 import { readRoute, storageOf } from "../materialization/plan/declaration";
 import {
    PLAIN_PROPERTY,
@@ -74,7 +74,7 @@ import {
    routeDeletesKey,
    writesPath,
    routeGroup,
-} from "../annotation_reader";
+} from "../core/annotations/annotation_reader";
 import { sha256Hex, short } from "../address/digest";
 
 /** One note as the scan parsed it: its text, 0-based line and UTF-16 span (its line break excluded). */

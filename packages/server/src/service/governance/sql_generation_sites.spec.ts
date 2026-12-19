@@ -19,7 +19,7 @@
  * - `service/governance/build_statement.ts`: a `BuildRunnable` (an author's
  *   declaration, or a query routed over stored tables that
  *   `QueryGovernor.governBuild()` let through) into a build's SQL;
- * - `service/compile_facts.ts`: an inspection into facts, never SQL text,
+ * - `service/model/compile_facts.ts`: an inspection into facts, never SQL text,
  *   and never a run;
  * - `service/package/raw_table_facts.ts`: a package data file's row count.
  *
@@ -54,7 +54,7 @@ import {
 
 const CALLER_MODULE = "service/query/query_execution.ts";
 const BUILD_MODULE = "service/governance/build_statement.ts";
-const FACTS_MODULE = "service/compile_facts.ts";
+const FACTS_MODULE = "service/model/compile_facts.ts";
 /** A package data file's row count: a raw read with no model, pinned to the listing. */
 const RAW_MODULE = "service/package/raw_table_facts.ts";
 const SQL_MODULES = [CALLER_MODULE, BUILD_MODULE, FACTS_MODULE, RAW_MODULE];
@@ -789,9 +789,9 @@ const CAST_PINS: Record<string, number> = {
    "service/model.ts#Model.preparedCellQueries": 1,
    "service/model.ts#Model.recordScopeFactsOver": 1,
    "service/model.ts#Model.stringCapabilityRuntime": 1,
-   "service/model_runtime.ts#hydrateNotebookCells": 1,
-   "service/model_runtime.ts#makeHydrationRuntime": 1,
-   "service/probe_compiler.ts#compileProbe": 1,
+   "service/model/model_runtime.ts#hydrateNotebookCells": 1,
+   "service/model/model_runtime.ts#makeHydrationRuntime": 1,
+   "service/model/probe_compiler.ts#compileProbe": 1,
    "service/query/model_serving.ts#roundStoredAnswerAsLive": 2,
 };
 
@@ -848,7 +848,7 @@ const ERASED_ARGUMENT_PINS: Record<string, number> = {
    "service/materialization/serve/read_admission.ts#queryReadsAccess": 2,
    "service/materialization/serve/served_copy_pairs.ts#pairGatesRead.reads": 1,
    "service/materialization/simulated_build.ts#declaredFields": 1,
-   "service/probe_compiler.ts#compileProbe": 1,
+   "service/model/probe_compiler.ts#compileProbe": 1,
 };
 
 /** `actual` against its pinned counts, both ways. */

@@ -14,7 +14,7 @@
  */
 
 import type { DuckDBConnection } from "@malloydata/db-duckdb";
-import { quoteIdentifier } from "../../quoting";
+import { quoteIdentifier } from "../../core/quoting";
 import { STORAGE_DIALECT } from "../domain/dialect";
 import { duckdbString } from "../domain/duckdb_sql";
 import type {

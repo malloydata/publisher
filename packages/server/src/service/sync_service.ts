@@ -17,7 +17,7 @@ import type {
    SyncRecord,
 } from "../storage/DatabaseInterface";
 import { isBareEntry, mergeSyncs, UNSAFE_KEYS } from "./connection_public_view";
-import { RESERVED_DUCKDB_CATALOG_NAMES } from "./reserved_catalog_names";
+import { RESERVED_DUCKDB_CATALOG_NAMES } from "./core/reserved_catalog_names";
 import { SYNC_NAME, SYNC_SOURCE_BUILTIN } from "./sync_names";
 
 type ApiSync = components["schemas"]["Sync"];

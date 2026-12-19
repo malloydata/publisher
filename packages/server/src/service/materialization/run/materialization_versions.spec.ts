@@ -40,7 +40,7 @@ import {
 import { runStoreBindingResolverFor } from "./run_history";
 import { autoRunTableName } from "../../../test_helpers/readable_table_name";
 import { writePackageFiles } from "../../../test_helpers/temp_package";
-import { parsePackageName, VersionRef } from "../../identity";
+import { parsePackageName, VersionRef } from "../../core/identity";
 import {
    openTempStorage,
    disposeTempStorage,

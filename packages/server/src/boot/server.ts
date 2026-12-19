@@ -83,7 +83,7 @@ if (loaded.get("check")) {
 // watching nothing, has nothing it could author, so it does not start. Whether
 // each watched environment exists is checked once the environments load,
 // before the readiness line (main_server.ts).
-const { simulationStartupRefusal } = await import("../service/simulation");
+const { simulationStartupRefusal } = await import("../service/core/simulation");
 const simulationRefusal = simulationStartupRefusal({
    simulate: loaded.get("materialize.simulate"),
    frozenConfig: loaded.get("frozenConfig"),

@@ -21,7 +21,10 @@ import { writePackageFiles } from "../../test_helpers/temp_package";
 import { testImportOf } from "../../test_helpers/test_file_url";
 import { Environment } from "../environment/environment";
 import { snapshotsChangingTables } from "../materialization/run/extract_catalog";
-import { createModelRuntime, makeHydrationRuntime } from "../model_runtime";
+import {
+   createModelRuntime,
+   makeHydrationRuntime,
+} from "../model/model_runtime";
 import { ExtractBinder } from "./extract_binding";
 import { NO_EXTRACTS, type ExtractScan } from "./extract_scan";
 

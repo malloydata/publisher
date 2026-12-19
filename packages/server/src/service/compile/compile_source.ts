@@ -1,7 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import { compileFacts } from "../compile_facts";
+import { compileFacts } from "../model/compile_facts";
 import { compiledSQL } from "../query/query_execution";
 import type { CheckedRunnable } from "../governance/governed_runnable";
 import {
@@ -34,7 +34,7 @@ import * as path from "path";
 import { fileURLToPath, pathToFileURL } from "url";
 import { recordAuthorizeGuardRejection } from "../governance/authorize_metrics";
 import { parseMalloynb } from "../deprecated/malloynb";
-import { compileNotebookCells } from "../model_notebook_cell";
+import { compileNotebookCells } from "../model/model_notebook_cell";
 import { NOTEBOOK_FILE_SUFFIX } from "../../constants";
 import {
    AccessDeniedError,
@@ -76,9 +76,12 @@ import {
    annotationNearMisses,
    indexRuleFindings,
    authoredNotes,
-} from "../annotation_near_miss";
-import { findingSeverity, routeOfNote } from "../annotation_reader";
-import { readColumnNote } from "../column_note";
+} from "../model/annotation_near_miss";
+import {
+   findingSeverity,
+   routeOfNote,
+} from "../core/annotations/annotation_reader";
+import { readColumnNote } from "../core/annotations/column_note";
 import { assertAnnotationsWithinLimits } from "./annotation_size";
 import {
    assertNoCallerAuthorizeAnnotation,
@@ -94,14 +97,14 @@ import {
 } from "./compile_restriction";
 import { malloyGivenToApi, type MalloyGiven } from "../governance/given";
 import { GivenBinder, isRuntimeGivenError } from "../governance/givens";
-import { VersionRef } from "../identity";
+import { VersionRef } from "../core/identity";
 import { Model, RENDER_TAG_CODE } from "../package/model";
-import { extractCheckedModel } from "../model_load_checks";
-import { ModelPolicy } from "../model_policy";
+import { extractCheckedModel } from "../model/model_load_checks";
+import { ModelPolicy } from "../model/model_policy";
 import {
    notebookLintProblems,
    reportedByDashboardLint,
-} from "../notebook_lint";
+} from "../reports/notebook_lint";
 import {
    loadVerdictOfPlan,
    type MaterializationSummary,
@@ -113,24 +116,24 @@ import {
    carriesArtifactTag,
    isReportEligiblePath,
    notebookReaderProblem,
-} from "../report";
-import { translatorMalloyError } from "../translator_error";
+} from "../reports/report";
+import { translatorMalloyError } from "../model/translator_error";
 import {
    ExtractRerootTextChangedError,
    extractBinderOf,
 } from "../extracts/extract_binding";
-import { formatProblem, lastRunStatementText } from "../query_text";
+import { formatProblem, lastRunStatementText } from "../core/query_text";
 import {
    refinementRefused,
    rerootViewCall,
    type ViewTarget,
 } from "../extracts/extract_reroot_query";
-import { explainUnresolvedTables } from "../unresolved_table_problem";
+import { explainUnresolvedTables } from "../model/unresolved_table_problem";
 import {
    PARAMETER_DEFAULT_NOT_LITERAL_CODE,
    undescribableParameterDefaults,
-} from "../model_info";
-import { overlayKey, overlayKeyOfPath } from "../overlay_key";
+} from "../model/model_info";
+import { overlayKey, overlayKeyOfPath } from "../core/overlay_key";
 import { withPackageSandboxUse } from "../package_sandbox_use";
 import {
    overlayByUrl,

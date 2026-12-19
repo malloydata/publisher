@@ -28,7 +28,7 @@ import {
    parseEnvironmentName,
    parsePackageName,
    VersionRef,
-} from "../../src/service/identity";
+} from "../../src/service/core/identity";
 import { QueryPrivileges } from "../../src/service/query/model_query_request";
 import type { Package } from "../../src/service/package/package";
 import {

@@ -9,7 +9,7 @@
 
 import { DUCKDB } from "../duckdb";
 import { MOTHERDUCK } from "../motherduck";
-import { sqlString as dialectString, TablePath } from "../../quoting";
+import { sqlString as dialectString, TablePath } from "../../core/quoting";
 import {
    type Collation,
    DUCKDB_COLLATE_DEFINITIONS,

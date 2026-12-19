@@ -40,7 +40,7 @@ import {
    type FinishedBuildPlan,
 } from "../service/materialization/plan/build_plan";
 import { newCrossFileCompanions } from "../service/materialization/plan/materialize_compile";
-import { overlayKey } from "../service/overlay_key";
+import { overlayKey } from "../service/core/overlay_key";
 import { type CorpusModel, HAMMER_URL } from "./persist_corpus";
 
 /** The digest every golden compiler key is computed with, per connection. */

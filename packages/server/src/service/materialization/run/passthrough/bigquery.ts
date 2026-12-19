@@ -47,7 +47,7 @@ import {
    type BuildReadCost,
 } from "../build_read_cost";
 import { BIGQUERY_COST_COLUMNS } from "../warehouse_sql";
-import { runSQLBounded } from "../../../bounded_sql";
+import { runSQLBounded } from "../../../core/bounded_sql";
 
 type ApiConnection = components["schemas"]["Connection"];
 

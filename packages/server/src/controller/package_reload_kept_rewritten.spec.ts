@@ -18,7 +18,7 @@ import { internalErrorToHttpError } from "../errors";
 import { unrecordedAudit } from "../service/governance/access_record";
 import { Environment } from "../service/environment/environment";
 import type { PackageAdmin } from "../service/server_root/environment_ports";
-import { parsePackageName } from "../service/identity";
+import { parsePackageName } from "../service/core/identity";
 import { QueryPrivileges } from "../service/query/model_query_request";
 import type { Package } from "../service/package/package";
 import { withNativeSchema } from "../test_helpers/host_manifest";

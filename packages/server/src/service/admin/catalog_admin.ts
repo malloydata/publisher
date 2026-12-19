@@ -65,13 +65,13 @@ import {
    schemaExists,
 } from "../materialization/run/storage_admin";
 import { parseS3Endpoint } from "../gcs_s3_utils";
-import { canonicalSha } from "../package_revision";
+import { canonicalSha } from "../core/package_revision";
 import { errorCodeOf } from "../../error_code";
 import { redactSecrets } from "../../redaction";
 import { errMessage } from "../../utils";
-import { quoteIdentifier, sqlString } from "../quoting";
-import { reservedCatalogNameRefusal } from "../reserved_catalog_names";
-import { refuseUnderSimulation } from "../simulation";
+import { quoteIdentifier, sqlString } from "../core/quoting";
+import { reservedCatalogNameRefusal } from "../core/reserved_catalog_names";
+import { refuseUnderSimulation } from "../core/simulation";
 import { containsStatementSeparator } from "../single_select";
 import { withStatementUsage } from "../statement_usage";
 import {
@@ -102,7 +102,7 @@ import {
    quotedList,
    tableFileMissing,
 } from "./storage_table_load";
-import { runSQLBounded } from "../bounded_sql";
+import { runSQLBounded } from "../core/bounded_sql";
 import {
    parseOwnedTableComment,
    readDuckLakeTableStats,
