@@ -468,6 +468,7 @@ export type RunStore = Pick<
    | "getEnvironmentByName"
    | "getLatestScheduledFireAt"
    | "getMaterializationById"
+   | "newestMaterializationHostFence"
    | "getVersion"
    | "listEnvironmentMaterializations"
    | "listMaterializations"

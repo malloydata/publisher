@@ -19,6 +19,7 @@ import {
    ChainedShapeNotCarriedError,
    ContractCaptureFailedError,
    CutSwapUnsettledError,
+   FenceStaleError,
    SchemaIncompatibleError,
    DefinitionChangedError,
    UpstreamConnectionUnprovenError,
@@ -761,6 +762,10 @@ const CASES: Array<[string, () => unknown]> = [
    [
       "MaterializationConflictError",
       () => new MaterializationConflictError("a build is running"),
+   ],
+   [
+      "FenceStaleError",
+      () => new FenceStaleError("epoch 3 is older than 4", 3, 4),
    ],
    [
       "IndexSourceUnbuiltError unbuilt",

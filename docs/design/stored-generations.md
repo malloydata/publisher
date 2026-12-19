@@ -53,9 +53,12 @@ No new applied field is added for it; `appliedGeneration` is a different number 
   not a freshness anchor. A host that does not echo `generation` on a reference costs a rebuild,
   never a wrong row.
 - **W4. A non-newer generation may be refused.** A stored instruction whose generation is not newer
-  than the newest Publisher has committed for its address may be refused. 0.28.0 does not check it;
-  the fence is SD-D3 in 0.29.0 ([server domain](server-domain.md)). Stating it now makes that
-  refusal part of the 0.28.0 contract rather than a new 400 later.
+  than the newest Publisher has committed for its address may be refused. 0.28.0 does not check it.
+  From 0.28.x it is checked under the fence (SD-D3, [server domain](server-domain.md)), only for a
+  run that sends `buildInstructions.fence`: a stored instruction older than the build its table's
+  stamp names, or an extract generation older than one its address committed, fails its source with
+  `fence_stale`. An unfenced run is not checked until 0.29.0. Stating it in 0.28.0 made that refusal
+  part of the 0.28.0 contract rather than a new 400 later.
 - **W5. Standalone minting.** With no host, Publisher mints a stored generation for its own runs as
   it does for an extract (`autoGeneration` in `domain/extract_generation.ts`): one more than the
   largest it knows for the address. In 0.28.0 "knows" is its run store's committed entries; C4
@@ -69,7 +72,8 @@ No new applied field is added for it; `appliedGeneration` is a different number 
 | --- | --- | --- | --- |
 | 0.27.2 (on `main`, #2754) | Accepted, optional; written back on the entry as it came; decides nothing; no monotonicity check; standalone runs mint none | Valid | Deprecated alias, warns |
 | 0.28.0 (PR-5) | **Required**: an instruction without one is a 400 (`BUILD_INSTRUCTIONS_INVALID`) | Accepted: a pre-K-E entry, treated as a different build from any that carries one | Removed: 400 (PR-4's B5), if Credible has stopped sending it |
-| 0.29.0 | Required; a non-newer one refused (W4, SD-D3) | See open question 1 | — |
+| 0.28.x | Required; under a fence (`buildInstructions.fence`) an older one is refused, `fence_stale` (W4, SD-D3); unfenced, unchanged | Accepted | — |
+| 0.29.0 | Required; a non-newer one refused (W4), fenced or not | See open question 1 | — |
 
 The 0.27.2 acceptance exists so a host can send the 0.28.0 shape before 0.28.0 requires it: it
 accepts `generation` on five fields, `BuildInstruction`, `ManifestEntry`, `ManifestReference`,
@@ -132,7 +136,7 @@ not a rollback; getting older data back takes a rebuild.
 
 In v1 a bind may decline a stored entry older than the newest bound for its `builtAddress` (#2730).
 In v0, 0.28.0's bind orders nothing by generation and declines no such entry; the first ordering
-check is SD-D3's fence in 0.29.0 (W4).
+check is SD-D3's fence, from 0.28.x for a fenced run (W4).
 
 **The api-doc wording.** On `main`, v0's sentence that a host may bind an older generation again, "a
 rollback to the last good table", by echoing its entry is on `ExtractManifestFields.generation`, the
@@ -252,11 +256,11 @@ and named in its upgrade guide, never a side effect of a refactor.
 
 ## 7. Decided questions
 
-Decided by Kyle on 2026-12-18.
+Decided by the maintainer on 2026-12-18.
 
 1. **When a generation-less stored entry stops being accepted.** v0 accepts one through 0.28.x and
-   refuses it in 0.29.0, together with the W4 fence (a stored generation that is not newer is
-   refused): the two are one rule, that every stored entry carries a generation and an older one is
+   refuses it in 0.29.0, together with the W4 refusal for every run (a stored generation that is
+   not newer is refused; from 0.28.x already under a fence): the two are one rule, that every stored entry carries a generation and an older one is
    refused. 0.28.0 adds the deprecation-register entry `stored-entry-without-generation` (removed in
    0.29.0) and an upgrade-guide row. The 0.28.0 flip rebuilds every stored table, so after a host's
    first full rebuild on 0.28.0 it holds none. v1 requires `(address, generation)` on every entry

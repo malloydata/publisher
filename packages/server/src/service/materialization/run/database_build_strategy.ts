@@ -9,6 +9,9 @@
  * text, which differs by dialect, is warehouse_sql.ts's.
  */
 
+import { runFence } from "../domain/fence";
+import { FenceStaleError } from "../../../errors";
+import { fenceStaleOf, inPlaceFence } from "./fence_in_place";
 import type { ColumnContract } from "../domain/column_contract";
 import { captureDatabaseContract } from "./column_contract_capture";
 import {
@@ -66,8 +69,16 @@ import {
 } from "../domain/target_containers";
 import { readTargetContainerOrUnread } from "./target_container_read";
 import type { TargetCheckpoint } from "./target_checkpoints";
-import { ownedTableMarkSql, stampStagingTable } from "./table_ownership";
-import { stampSecondsNow, type BuildStamp } from "./table_mark_sql";
+import {
+   ownedTableMarkSql,
+   readBuildStamp,
+   stampStagingTable,
+} from "./table_ownership";
+import {
+   stampAddress,
+   stampSecondsNow,
+   type BuildStamp,
+} from "./table_mark_sql";
 import { databaseTableSite } from "./table_site";
 
 /**
@@ -122,6 +133,7 @@ export class DatabaseTier {
 
    /** A delta for an incremental table the run can advance, else a rebuild in full. */
    async build(request: DatabaseBuildRequest): Promise<ManifestEntry> {
+      await refuseGenerationNotNewer(request);
       return (await buildDatabaseDelta(request)) ?? this.buildInFull(request);
    }
 
@@ -421,6 +433,39 @@ async function stampStaging(
       request.stampAs!.owner,
       build,
    );
+}
+
+/**
+ * Under a host fence, refuse an instruction whose generation is older than
+ * the build the table's stamp names at the same address
+ * (docs/design/stored-generations.md, "A non-newer generation may be
+ * refused"): a newer owner's build is there. The same generation is a
+ * re-send, which already_built.ts answers. A stamp that cannot be read
+ * refuses nothing; an unfenced run reads none.
+ */
+async function refuseGenerationNotNewer(
+   request: DatabaseBuildRequest,
+): Promise<void> {
+   const fence = runFence();
+   const generation = generationOf(request.instruction);
+   if (fence === undefined || generation === undefined || !request.stampAs) {
+      return;
+   }
+   const { physicalTableName } = request.instruction;
+   const stamp = await readBuildStamp(
+      databaseTableSite(request.connection, request.runOptions),
+      physicalTableName,
+   );
+   if (
+      typeof stamp === "object" &&
+      stamp.address === stampAddress(request.stampAs.address) &&
+      stamp.generation > generation
+   ) {
+      throw new FenceStaleError(
+         `${physicalTableName} was not written: generation ${generation} is older than generation ${stamp.generation}, which its table already holds`,
+         fence,
+      );
+   }
 }
 
 /** The build a staging table is stamped with, or undefined when it names no generation. */
@@ -759,10 +804,13 @@ async function swapInTransaction({
    const run = async (sql: string) => {
       await connection.runSQL(sql, runOptions);
    };
+   // A fenced run's epoch, checked and raised in the swap's transaction.
+   const prelude = await inPlaceFence({ dialect, physicalTableName, run });
    const swap = transactionalSwapSql(dialect, {
       quotedPhysical: TablePath.renderManifest(physicalTableName, dialect),
       quotedStaging: TablePath.renderManifest(stagingTableName, dialect),
       renameTarget: TablePath.renderRenameTarget(physicalTableName, dialect),
+      ...(prelude ? { prelude } : {}),
    });
    try {
       // Publisher's own transaction, several statements in one call: admitted
@@ -794,7 +842,7 @@ async function swapInTransaction({
          stagingTableName,
          connectionName,
       });
-      throw failure;
+      throw fenceStaleOf(failure, physicalTableName) ?? failure;
    }
 }
 

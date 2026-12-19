@@ -4996,6 +4996,45 @@
       ]
     }
   },
+  "FenceStaleError": {
+    "class": "FenceStaleError",
+    "http": {
+      "status": 422,
+      "json": {
+        "code": 422,
+        "message": "epoch 3 is older than 4",
+        "reason": "FENCE_STALE",
+        "retry": "none",
+        "scope": "all"
+      },
+      "logged": false,
+      "logs": []
+    },
+    "mcp": {
+      "message": "An unexpected internal error occurred during executeQuery.: epoch 3 is older than 4",
+      "suggestions": [
+        "Try the request again later.",
+        "If the problem persists, check server logs or contact support."
+      ],
+      "reason": "FENCE_STALE",
+      "retry": "none",
+      "scope": "all",
+      "logs": []
+    },
+    "mcpSetup": {
+      "message": "An unexpected internal error occurred during executeQuery (Setup).: epoch 3 is older than 4",
+      "suggestions": [
+        "Try the request again later.",
+        "If the problem persists, check server logs or contact support."
+      ],
+      "logs": [
+        [
+          "error",
+          "[MCP Server Error] Error accessing package/model for query"
+        ]
+      ]
+    }
+  },
   "IndexSourceUnbuiltError unbuilt": {
     "class": "IndexSourceUnbuiltError",
     "http": {

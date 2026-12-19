@@ -159,8 +159,44 @@ body is retried once on another replica, which may hold a newer generation
     (`details.activeMaterializationId`, from 0.26.1) rather than starting another.
   - When you give up on a worker you cannot reach, defer dropping the tables it was building until
     you know its runs have stopped.
+  - From 0.28.1, send a fence ([below](#the-fence-an-epoch-per-placement)), so a worker you have
+    replaced cannot overwrite what the new one wrote.
 - **Do not retry in lockstep** on `Retry-After`. Add your own jitter. From 0.26 an
   `ADMISSION_REFUSED` answer's `Retry-After` is already drawn from 5 to 10 s; jitter anyway.
+
+## The fence: an epoch per placement
+
+From 0.28.1 a host that moves packages between workers can send an epoch with each run,
+`buildInstructions.fence`: an integer of 1 or more that you raise each time you place the package on
+another worker. It is opt-in. A run without one is exactly as in 0.28.0, and a server that does not
+know the field ignores it.
+
+- **Where it is checked.**
+  - At create: an epoch older than one a run of the package on this server already carried is refused
+    with **422 `FENCE_STALE`**. That status is permanent, not a 409: do not retry the same epoch.
+  - At an extract's generation claim, inside its DuckLake transaction, against the epochs the
+    address's commits carry.
+  - At an in-place write on Postgres or DuckDB, inside the write's transaction, against the epoch the
+    `publisher_fences` table in the table's schema records for it. An in-place write is an incremental
+    delta, or the swap of a full refresh onto the table's name.
+  - Under a fence, an instruction whose `generation` is older than the build its table already holds
+    is refused too.
+  - A write refused this way fails its source with `code: fence_stale`. Nothing is written, and the
+    source is not `retryable`.
+  - An equal epoch is the same owner, and passes.
+- **What is not checked.** A stored table on BigQuery, Snowflake or any other warehouse relies on a
+  fresh generation per placement, as before. A run without a fence is not checked, even over a table
+  a fenced run wrote. Send the fence on every run of a fenced package.
+- **The echo.** A fenced run carries its epoch in `metadata.fence`. Before you commit a run's
+  manifest or advance a ledger from it, check the echo against your current epoch, and refuse a run
+  whose echo is older.
+- **Telling a server reads it.** The echo is the signal: a run created with a fence whose record
+  has no `metadata.fence` was built by a server that ignored the field (one older than 0.28.1, or one
+  rolled back to 0.28.0). Treat such a run as unfenced. `GET /api/v0/status` `version` tells you the
+  same thing up front.
+- **The `publisher_fences` table** holds one row per fenced table, `(table_name, fence)`. It is
+  Publisher's, and costs one row per table. Dropping it forgets the epochs, so the next fenced write
+  records its own.
 
 ## When the host is absent
 

@@ -251,6 +251,8 @@ export function createDuckDBRepository(
             packageName,
             version,
          ),
+      newestMaterializationHostFence: (environmentId, packageName) =>
+         materializations.newestHostFence(environmentId, packageName),
       getMaterializationById: (id) => materializations.getById(id),
       getActiveMaterialization: (environmentId, packageName, lockVersion) =>
          materializations.getActive(environmentId, packageName, lockVersion),

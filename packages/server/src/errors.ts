@@ -263,6 +263,11 @@ export type ErrorReason =
    // binding (a run already active, a table another run is writing, an
    // auto-run of a package a host manifest serves).
    | "MATERIALIZATION_CONFLICT"
+   // 422: a run's host fence (`buildInstructions.fence`) is older than one
+   // this server has recorded for the package: a newer owner exists. Only for
+   // a run that sent a fence. Permanent: retrying the same epoch fails the
+   // same way.
+   | "FENCE_STALE"
    // 409: a publish, an unarchive or a move of `latest` to a version whose
    // materialization scope differs from the package's (SD-K-D5);
    // `packageScope` and `requestedScope` name the two.
@@ -2519,6 +2524,34 @@ export class ChainedShapeNotCarriedError extends Error {
 }
 
 /**
+ * A run's host fence (`buildInstructions.fence`) is older than one
+ * already recorded: a newer owner of the package has written, so this
+ * runner must not. At create, 422 with `reason: FENCE_STALE`, a permanent
+ * refusal (never 409, which a host retries): retrying the same epoch fails
+ * the same way. During the run, a source's failure with `code: fence_stale`,
+ * nothing written, not retryable. Raised only for a run that sent a fence.
+ */
+export class FenceStaleError extends Error {
+   get kind(): "fence_stale" {
+      return "fence_stale";
+   }
+
+   /** The SourceFailure `code`. */
+   readonly code = "fence_stale";
+
+   constructor(
+      message: string,
+      /** The run's epoch. */
+      readonly fence: number,
+      /** The newer epoch recorded, when it was read. */
+      readonly currentFence?: number,
+   ) {
+      super(message);
+      this.name = "FenceStaleError";
+   }
+}
+
+/**
  * A re-sent build refused because a swap another runner cut short left the
  * previous table beside the table at its name, and this run could not put
  * it back, nor tell whether the table there is a committed build: building
@@ -4245,6 +4278,7 @@ interface ErrorByKind {
    chained_shape_not_carried: ChainedShapeNotCarriedError;
    contract_capture_failed: ContractCaptureFailedError;
    cut_swap_unsettled: CutSwapUnsettledError;
+   fence_stale: FenceStaleError;
    schema_incompatible: SchemaIncompatibleError;
    definition_changed: DefinitionChangedError;
    upstream_connection_unproven: UpstreamConnectionUnprovenError;
@@ -4386,6 +4420,7 @@ const ERROR_CLASSES: {
    chained_shape_not_carried: ChainedShapeNotCarriedError,
    contract_capture_failed: ContractCaptureFailedError,
    cut_swap_unsettled: CutSwapUnsettledError,
+   fence_stale: FenceStaleError,
    schema_incompatible: SchemaIncompatibleError,
    definition_changed: DefinitionChangedError,
    upstream_connection_unproven: UpstreamConnectionUnprovenError,
@@ -5483,6 +5518,15 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
             "This is not transient: the version's materialization scope differs from the package's latest version, and a retry fails the same way.",
          ],
       },
+   },
+   fence_stale: {
+      retry: "none",
+      scope: "all",
+      // Not 409: a host retries a conflict, and a stale fence fails the
+      // same way until the host sends its current epoch.
+      status: 422,
+      reason: "FENCE_STALE",
+      mcp: { advice: "internal" },
    },
    materialization_conflict: {
       retry: (error) => (error.clears ? "same_target" : "none"),

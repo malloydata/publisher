@@ -33,6 +33,7 @@ import { versionsOwner } from "./0029_versions_owner";
 import { syncs } from "./0030_syncs";
 import { versionFiles } from "./0031_version_files";
 import { materializationTargets } from "./0032_materialization_targets";
+import { materializationHostFence } from "./0033_materialization_host_fence";
 import type { Migration } from "./migration";
 
 /**
@@ -75,4 +76,5 @@ export const MIGRATIONS: readonly Migration[] = [
    syncs,
    versionFiles,
    materializationTargets,
+   materializationHostFence,
 ];
