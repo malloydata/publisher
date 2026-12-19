@@ -3368,6 +3368,11 @@ export class EnvironmentStore
       // offers a hidden file's Code view only where it would be answered.
       status.includeHiddenFilesAndSources =
          isRestIncludeHiddenFilesAndSources();
+      // Counts only, from memory: each package's detail is on the package.
+      status.materializationScheduler =
+         this.scheduleReader?.schedulerStatus() ?? {
+            enabled: false,
+         };
       return status;
    }
 

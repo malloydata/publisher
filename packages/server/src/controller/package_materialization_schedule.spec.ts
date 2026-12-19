@@ -74,7 +74,10 @@ describe("PackageController.getPackage: materializationSchedule", () => {
          schedule: HOURLY,
          versionId: "1.0.0",
          disarmedReason: "not_latest",
-         scheduler: { scheduleStatus },
+         scheduler: {
+            scheduleStatus,
+            schedulerStatus: () => ({ enabled: true }),
+         },
       }).getPackage("env", "pkg", false);
       expect(pkg.materializationSchedule).toEqual({
          cron: HOURLY,
@@ -96,7 +99,10 @@ describe("PackageController.getPackage: materializationSchedule", () => {
       const pkg = await controllerFor({
          schedule: HOURLY,
          versionId: "1.0.0",
-         scheduler: { scheduleStatus },
+         scheduler: {
+            scheduleStatus,
+            schedulerStatus: () => ({ enabled: true }),
+         },
       }).getPackage("env", "pkg", false);
       expect(pkg.materializationSchedule).toEqual(view);
       expect(scheduleStatus.firstCall.args).toEqual([

@@ -58,6 +58,10 @@ import { isActiveRun } from "../domain/types";
 export type ScheduleView =
    components["schemas"]["PackageMaterializationSchedule"];
 
+/** The scheduler as `/status` reports it (`materializationScheduler`). */
+export type SchedulerView =
+   components["schemas"]["MaterializationSchedulerStatus"];
+
 /**
  * Why a schedule a package declares is not armed, as the sweep finds it.
  * `scheduler_off` and `not_latest` are the package resource's own: with no
@@ -461,6 +465,31 @@ export class MaterializationScheduler {
          };
       }
       return { cron, state: "armed", failureStreak: 0 };
+   }
+
+   /** The scheduler, for `/status`: its bounds, and its schedules by state. */
+   public schedulerStatus(nowMs: number = Date.now()): SchedulerView {
+      const schedules = {
+         armed: 0,
+         due: 0,
+         held: 0,
+         stuck: 0,
+         disarmed: this.disarmed.size,
+         failing: 0,
+      };
+      for (const armed of this.state.values()) {
+         schedules[scheduleStateOf(armed, nowMs)]++;
+         if ((armed.failureStreak?.count ?? 0) >= FAILURE_STREAK_WARN) {
+            schedules.failing++;
+         }
+      }
+      return {
+         enabled: true,
+         intervalMs: this.config.tickIntervalMs,
+         maxRuns: this.config.maxRuns ?? 0,
+         inFlight: this.inFlight.size + this.firing.size,
+         schedules,
+      };
    }
 
    private stateCounts(): { stuck: number; failing: number } {

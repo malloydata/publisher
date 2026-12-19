@@ -21,6 +21,8 @@ type ApiEnvironment = components["schemas"]["Environment"];
 type ApiServerStatus = components["schemas"]["ServerStatus"];
 type ApiPackageMaterializationSchedule =
    components["schemas"]["PackageMaterializationSchedule"];
+type ApiMaterializationSchedulerStatus =
+   components["schemas"]["MaterializationSchedulerStatus"];
 
 /**
  * The standalone materialization scheduler, as a package's resource reads
@@ -39,6 +41,8 @@ export interface MaterializationScheduleReader {
       },
       cron: string,
    ): ApiPackageMaterializationSchedule;
+   /** Its bounds and its schedules by state, for `/status`. */
+   schedulerStatus(): ApiMaterializationSchedulerStatus;
 }
 
 /**

@@ -711,6 +711,31 @@ describe("MaterializationScheduler: the state each schedule reports", () => {
       expect(h.scheduler.schedules()).toEqual([]);
    });
 
+   it("counts its schedules by state for /status, failing beside the rest", async () => {
+      const h = harness({
+         packages: [
+            ...names(3),
+            { name: "policy", policyWarnings: ["schedule beside a window"] },
+         ],
+         maxRuns: 1,
+      });
+      await h.tickAt(T0);
+      expect(h.scheduler.schedulerStatus(T0)).toEqual({
+         enabled: true,
+         intervalMs: MINUTE,
+         maxRuns: 1,
+         inFlight: 1,
+         schedules: {
+            armed: 1,
+            due: 0,
+            held: 2,
+            stuck: 0,
+            disarmed: 1,
+            failing: 0,
+         },
+      });
+   });
+
    it("reports a schedule a host's refusal disarmed until a fire is accepted", async () => {
       const h = harness({ packages: names(1) });
       h.createFaults.push(

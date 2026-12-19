@@ -6638,6 +6638,14 @@ components:
                 type: string
               sessions:
                 $ref: "#/components/schemas/ConnectionSessions"
+        materializationScheduler:
+          x-audience: [host, public]
+          readOnly: true
+          $ref: "#/components/schemas/MaterializationSchedulerStatus"
+          description: >-
+            The standalone materialization scheduler: whether it runs, its
+            bounds, and how many schedules are in each state. Counts only;
+            each package's own schedule is its `materializationSchedule`.
         unrecoverable:
           type: array
           readOnly: true
@@ -10323,6 +10331,66 @@ components:
           description: >-
             Most recent write to this package's vectors. Absent when nothing
             has been embedded yet.
+
+    MaterializationSchedulerStatus:
+      type: object
+      readOnly: true
+      description: >-
+        The standalone materialization scheduler, as `/status` reports it.
+        With `enabled` false no other field is set.
+      required:
+        - enabled
+      properties:
+        enabled:
+          type: boolean
+          description: >-
+            Whether this server runs the scheduler
+            (`materialization.schedulerEnabled`, and simulated
+            materialization off).
+        intervalMs:
+          type: integer
+          description: How often it sweeps the packages for due schedules, in ms.
+        maxRuns:
+          type: integer
+          minimum: 0
+          description: >-
+            `materialization.schedulerMaxRuns`: the most runs its fires hold
+            in flight at once; 0, no cap.
+        inFlight:
+          type: integer
+          minimum: 0
+          description: >-
+            The runs its fires started that it has not seen settle, with the
+            fires still creating theirs: what `maxRuns` counts.
+        schedules:
+          type: object
+          description: >-
+            How many schedules it sweeps are in each state, as each package's
+            `materializationSchedule.state` reports it. `failing` overlaps
+            the rest: the schedules whose last 3 fires or more failed in a
+            row. A package that is not loaded, and a version that is not
+            its package's `latest` under a package-scoped schedule, are not
+            counted.
+          required: [armed, due, held, stuck, disarmed, failing]
+          properties:
+            armed:
+              type: integer
+              minimum: 0
+            due:
+              type: integer
+              minimum: 0
+            held:
+              type: integer
+              minimum: 0
+            stuck:
+              type: integer
+              minimum: 0
+            disarmed:
+              type: integer
+              minimum: 0
+            failing:
+              type: integer
+              minimum: 0
 
     PackageMaterializationSchedule:
       type: object
