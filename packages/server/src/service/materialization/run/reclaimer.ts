@@ -1715,9 +1715,7 @@ export class Reclaimer {
    committedBuildOf(
       environment: MaterializationEnvironment,
       listed: readonly Materialization[],
-   ): (
-      target: CommittedBuild,
-   ) => Promise<boolean | "unknown" | "attempt_unknown"> {
+   ): (target: CommittedBuild) => Promise<boolean | "unknown"> {
       const names = (
          target: CommittedBuild,
          entry: Pick<
@@ -1759,8 +1757,11 @@ export class Reclaimer {
                   b.address === target.address &&
                   b.generation === target.generation,
             ) || registered.entries.some((e) => names(target, e));
-         // A registered manifest does not say which attempt it committed.
-         if (named && target.run !== undefined) return "attempt_unknown";
+         // A host's manifest does not say which attempt it committed. One
+         // naming this build is taken as committing the build at the name:
+         // another attempt at the same generation (a re-send that rebuilt it
+         // over a rebuilt upstream) is the same build's SQL, complete, so
+         // the older copy is dropped rather than kept, owed, for good.
          return named;
       };
    }
