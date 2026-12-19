@@ -837,6 +837,8 @@ export class MaterializationService {
          lifecycle: this.lifecycle,
          dropManifestEntries: (...args) =>
             this.collaborators.dropManifestEntries(...args),
+         rebindLoadedVersions: (environmentName, packageName) =>
+            this.committer.rebindLoadedVersions(environmentName, packageName),
          // The locks a run's start takes for its active-run check, in the
          // same order (see createMaterialization), so a reclaim never
          // decides while a run starts, and never waits on a run's start

@@ -331,6 +331,20 @@ async function answer(name: string, versionId?: string): Promise<number> {
    return JSON.parse(((await res.json()) as { result: string }).result)[0].n;
 }
 
+/** What the server answers for `aside`, or the HTTP status that refused it. */
+async function answerAside(name: string): Promise<unknown> {
+   const res = await fetch(`${pkgApi(name)}/models/model.malloy/query`, {
+      method: "POST",
+      headers: json,
+      body: JSON.stringify({
+         query: "run: aside -> { select: r }",
+         compactJson: true,
+      }),
+   });
+   if (res.status !== 200) return -res.status;
+   return JSON.parse(((await res.json()) as { result: string }).result)[0].r;
+}
+
 async function listVersions(
    name: string,
 ): Promise<{ status: number; ids: string[]; latest: string | null }> {
@@ -461,6 +475,8 @@ interface Observed {
    retriedGeneration: number | undefined;
    /** What `run-mid-swap-aside`'s table served after the restart. */
    servedValue: unknown;
+   /** What the server answered for it, through the query path. */
+   queriedValue: unknown;
 }
 
 /** A run's record, as the run routes answer it. */
@@ -829,6 +845,14 @@ const boundaries: Boundary[] = [
             60_000,
          );
          const served = await fileDbValue("aside_t");
+         // What the server answers, before any rebuild: the restored table,
+         // bound again once the repair settled (the load, before the repair,
+         // found the name empty). The live source answers a fresh random().
+         let queried: unknown;
+         await pollUntil(
+            async () => (queried = await answerAside(id)) === served,
+            30_000,
+         ).catch(() => {});
          const targets = await runTargets(id, run.id);
          const tables = (await fileDbTables()).filter((t) =>
             t.startsWith("aside_t"),
@@ -837,6 +861,7 @@ const boundaries: Boundary[] = [
          return {
             run,
             servedValue: served,
+            queriedValue: queried,
             targets,
             tables,
             rebuildStatus: retry.status,
@@ -1550,6 +1575,9 @@ describe("crash matrix: a run's recorded targets", () => {
       expect(typeof asideBefore).toBe("number");
       // docs/local-state.md: restored, not rolled forward.
       expect(s.servedValue).toBe(asideBefore);
+      // And served: the server answers from it, not live, before any
+      // rebuild (the package's load, before the repair, left it unbound).
+      expect(s.queriedValue).toBe(asideBefore);
       expect(s.targets.map((t) => [t.kind, t.phase])).toEqual([
          ["stored", "failed"],
       ]);
