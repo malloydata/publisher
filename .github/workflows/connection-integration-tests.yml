@@ -43,7 +43,6 @@ on:
       - "packages/server/src/service/query_execution.ts"
       - "packages/server/src/service/model_serving.ts"
       - "packages/server/src/controller/connection.controller.ts"
-      - "packages/server/src/controller/legacy_report.controller.ts"
       - "packages/server/src/service/query_metadata.ts"
       - "packages/server/tests/integration/statement_usage/**"
       # Sessions a load opens against one Postgres database, read from the
@@ -169,7 +168,6 @@ on:
       - "packages/server/src/service/query_execution.ts"
       - "packages/server/src/service/model_serving.ts"
       - "packages/server/src/controller/connection.controller.ts"
-      - "packages/server/src/controller/legacy_report.controller.ts"
       - "packages/server/src/service/query_metadata.ts"
       - "packages/server/tests/integration/statement_usage/**"
       # Sessions a load opens against one Postgres database, read from the

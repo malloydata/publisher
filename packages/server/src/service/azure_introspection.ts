@@ -16,6 +16,7 @@ import type { Connection } from "@malloydata/malloy";
 import type { components } from "../api";
 import { logger } from "../logger";
 import { redactLocation } from "../redaction";
+import { azureQualifiedPath } from "./azure_paths";
 import {
    getFileType,
    isDataFile,
@@ -285,10 +286,16 @@ export async function describeAzureFile(
    fileUri: string,
    azureConnection?: ApiAzureConnection,
 ): Promise<ApiTable[]> {
+   // A service principal's secret is scoped to its account-qualified `az://`
+   // directory, so its blobs are read by that path.
+   const readable = (url: string) =>
+      azureConnection?.authType === "service_principal"
+         ? (azureQualifiedPath(url, azureConnection.accountName) ?? url)
+         : url;
    try {
       if (isAzureSingleFileUrl(fileUri)) {
          // Single file — describe directly via DuckDB
-         return [await describeRemoteFile(malloyConnection, fileUri)];
+         return [await describeRemoteFile(malloyConnection, readable(fileUri))];
       }
 
       // Glob pattern or container/directory URL — list blobs via Azure SDK
@@ -301,7 +308,10 @@ export async function describeAzureFile(
       const results = await Promise.all(
          blobs.map(async ({ url, blobName }) => {
             try {
-               const table = await describeRemoteFile(malloyConnection, url);
+               const table = await describeRemoteFile(
+                  malloyConnection,
+                  readable(url),
+               );
                return { ...table, resource: blobName };
             } catch (error) {
                logger.warn(

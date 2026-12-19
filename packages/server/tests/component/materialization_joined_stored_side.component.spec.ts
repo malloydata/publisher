@@ -10,6 +10,7 @@
  * its raw rows, and the reader's table answers as live does.
  */
 
+import { spyOnDuckDB } from "../../src/test_helpers/duckdb_prototype_spy";
 import { DuckDBConnection as MalloyDuckDBConnection } from "@malloydata/db-duckdb";
 import {
    afterEach,
@@ -18,7 +19,6 @@ import {
    expect,
    it,
    setDefaultTimeout,
-   spyOn,
 } from "bun:test";
 import * as path from "path";
 import { unrecordedAudit } from "../../src/service/access_record";
@@ -92,10 +92,7 @@ describe("a build over a joined #(materialize) source", () => {
       }));
       statements = [];
       const runSQL = MalloyDuckDBConnection.prototype.runSQL;
-      spy = spyOn(
-         MalloyDuckDBConnection.prototype,
-         "runSQL",
-      ).mockImplementation(function (
+      spy = spyOnDuckDB("runSQL").mockImplementation(function (
          this: MalloyDuckDBConnection,
          sql: string,
          ...rest: unknown[]
