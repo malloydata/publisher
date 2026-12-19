@@ -13,7 +13,8 @@
  * `materialization.schedule.*` event (`started`, `fired`, `skipped` with its
  * `reason`, `failed`, `retry_due`, `sweep_failed` with its `stage`,
  * `armed_from_now`, `stuck` and `unstuck`, `failing` and `recovered`), and
- * counts the schedules in each state as `publisher_materialization_schedules`.
+ * counts the schedules in each state as `publisher_materialization_schedules`
+ * and each fire by its outcome as `publisher_materialization_scheduled_fires_total`.
  *
  * Bounded: the runs its fires hold in flight are capped
  * (`materialization.schedulerMaxRuns`). A schedule one run holds through two
@@ -382,7 +383,7 @@ export class MaterializationScheduler {
       (
          this.timer as ReturnType<typeof setInterval> & { unref?: () => void }
       ).unref?.();
-      observeSchedules(() => this.stateCounts());
+      observeSchedules(() => this.schedulerStatus().schedules!);
       logger.info("materialization.schedule.started", {
          intervalMs: this.config.tickIntervalMs,
       });
@@ -442,7 +443,7 @@ export class MaterializationScheduler {
    public scheduleStatus(
       target: ScheduleTarget,
       cron: string,
-      nowMs: number = Date.now(),
+      nowMs: number = this.clock(),
    ): ScheduleView {
       const key = scheduleKey(target);
       const armed = this.state.get(key);
@@ -468,7 +469,7 @@ export class MaterializationScheduler {
    }
 
    /** The scheduler, for `/status`: its bounds, and its schedules by state. */
-   public schedulerStatus(nowMs: number = Date.now()): SchedulerView {
+   public schedulerStatus(nowMs: number = this.clock()): SchedulerView {
       const schedules = {
          armed: 0,
          due: 0,
@@ -490,18 +491,6 @@ export class MaterializationScheduler {
          inFlight: this.inFlight.size + this.firing.size,
          schedules,
       };
-   }
-
-   private stateCounts(): { stuck: number; failing: number } {
-      let stuck = 0;
-      let failing = 0;
-      for (const armed of this.state.values()) {
-         if (armed.stuck) stuck++;
-         if ((armed.failureStreak?.count ?? 0) >= FAILURE_STREAK_WARN) {
-            failing++;
-         }
-      }
-      return { stuck, failing };
    }
 
    /**
@@ -827,6 +816,7 @@ export class MaterializationScheduler {
             const capped = armed.capped;
             if (!capped) {
                armed.capped = { sinceMs: nowMs, warned: false };
+               recordScheduledFire("held");
                logger.info("materialization.schedule.skipped", fields);
             } else if (
                !capped.warned &&
@@ -1564,7 +1554,7 @@ export class MaterializationScheduler {
                   : {}),
             },
          );
-         recordScheduledFire("fired");
+         recordScheduledFire(retryOf !== undefined ? "retried" : "fired");
          logger.info("materialization.schedule.fired", {
             environmentName,
             packageName,
@@ -1582,7 +1572,6 @@ export class MaterializationScheduler {
             return { kind: "host_owned" };
          }
          if (err instanceof MaterializationConflictError) {
-            recordScheduledFire("conflict");
             const heldBy = err.active?.materializationId;
             // Warn, not debug: a run that holds the slot across fires is
             // stuck, and this is the only place it shows. Once per hold.
@@ -1593,7 +1582,11 @@ export class MaterializationScheduler {
                versionId,
                ...(heldBy !== undefined ? { heldBy } : {}),
             });
-            if (heldBy !== undefined) return { kind: "held", runId: heldBy };
+            if (heldBy !== undefined) {
+               recordScheduledFire("held");
+               return { kind: "held", runId: heldBy };
+            }
+            recordScheduledFire("conflict");
             // A conflict that clears with no run named (a table another
             // run is writing) is tried again like any transient error.
             return { kind: "transient" };

@@ -156,6 +156,7 @@ function harness(opts: {
       { tickIntervalMs: MINUTE, maxRuns: opts.maxRuns },
       new CronEvaluator(),
       () => 0,
+      () => now,
    );
    return {
       scheduler,
@@ -375,7 +376,11 @@ describe("MaterializationScheduler: a stuck schedule", () => {
                "publisher_materialization_schedules",
             ),
          ).toEqual([
+            { attributes: { state: "armed" }, value: 0 },
+            { attributes: { state: "due" }, value: 0 },
+            { attributes: { state: "held" }, value: 0 },
             { attributes: { state: "stuck" }, value: 2 },
+            { attributes: { state: "disarmed" }, value: 0 },
             { attributes: { state: "failing" }, value: 0 },
          ]);
       } finally {
@@ -509,7 +514,11 @@ describe("MaterializationScheduler: a failing schedule", () => {
                "publisher_materialization_schedules",
             ),
          ).toEqual([
+            { attributes: { state: "armed" }, value: 2 },
+            { attributes: { state: "due" }, value: 0 },
+            { attributes: { state: "held" }, value: 0 },
             { attributes: { state: "stuck" }, value: 0 },
+            { attributes: { state: "disarmed" }, value: 0 },
             { attributes: { state: "failing" }, value: 1 },
          ]);
       } finally {
@@ -709,6 +718,32 @@ describe("MaterializationScheduler: the state each schedule reports", () => {
       // None fired, and none is armed.
       expect(h.started()).toEqual([]);
       expect(h.scheduler.schedules()).toEqual([]);
+   });
+
+   it("counts each fire by its outcome: fired, held, and retried", async () => {
+      const metrics = await startMetricsHarness();
+      resetMaterializationTelemetryForTesting();
+      try {
+         const h = harness({ packages: names(2), maxRuns: 1 });
+         h.planned.set("p1", [
+            { outcome: "FAILED", metadata: { errorRetryable: true } },
+         ]);
+         // 00:00: p1 fires, p2 is held by the cap (counted once, however
+         // many sweeps it waits); p1's run fails at 00:10 and is retried.
+         await h.minutes(T0, T0 + 30 * MINUTE);
+         const count = (outcome: string) =>
+            metrics.collectCounter(
+               "publisher_materialization_scheduled_fires_total",
+               { outcome },
+            );
+         expect(h.started()).toEqual(["p1@00:00", "p2@00:10", "p1@00:20"]);
+         expect(await count("fired")).toBe(2);
+         expect(await count("retried")).toBe(1);
+         expect(await count("held")).toBe(2);
+      } finally {
+         resetMaterializationTelemetryForTesting();
+         await metrics.shutdown();
+      }
    });
 
    it("counts its schedules by state for /status, failing beside the rest", async () => {
