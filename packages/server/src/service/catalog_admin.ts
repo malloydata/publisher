@@ -19,7 +19,7 @@
 import { isDuckDBOutOfMemory } from "../driver_errors";
 import { settings } from "../settings";
 import type { DuckDBConnection } from "@malloydata/db-duckdb";
-import { createHash, randomUUID } from "crypto";
+import { randomUUID } from "crypto";
 import { Client, type QueryConfig } from "pg";
 import type { components } from "../api";
 import { BadRequestError, ConflictError } from "../errors";
@@ -107,6 +107,7 @@ import {
    parseOwnedTableComment,
    readDuckLakeTableStats,
 } from "./materialization";
+import { sha256Hex, short } from "./address/digest";
 
 type ApiConnection = components["schemas"]["Connection"];
 type DucklakeStorage = NonNullable<
@@ -1638,7 +1639,7 @@ export class CatalogAdmin {
       arrival?: Arrival<T>,
    ): Promise<T> {
       const key = tableLockName(catalog, schema, table);
-      const tag = `publisher-load:${createHash("sha256").update(key).digest("hex").slice(0, 16)}`;
+      const tag = `publisher-load:${short(sha256Hex(key), 16)}`;
       let lost = false;
       let locked = false;
       let client: Client;
@@ -1682,9 +1683,7 @@ export class CatalogAdmin {
          // Hashed here, since the statement below cannot take a bind parameter and must carry no request text.
          const lockId = BigInt.asIntN(
             64,
-            BigInt(
-               `0x${createHash("sha256").update(`arrive:${key}:${keyDigest}`).digest("hex").slice(0, 16)}`,
-            ),
+            BigInt(`0x${short(sha256Hex(`arrive:${key}:${keyDigest}`), 16)}`),
          );
          try {
             // Both timeouts are session state: statement_timeout is lifted so a role's own cannot cut the wait, and the implicit transaction rolls both back on a failed wait.
@@ -3229,7 +3228,7 @@ function idempotencyKeyDigest(key: string | undefined): string | undefined {
          `'Idempotency-Key' must be 1 to ${MAX_IDEMPOTENCY_KEY} characters.`,
       );
    }
-   return createHash("sha256").update(key).digest("hex");
+   return sha256Hex(key);
 }
 
 /** A page position as a list's `after`: opaque to the caller, a snapshot id to this server. */

@@ -178,6 +178,7 @@ import {
    type EnvironmentKey,
    packageKeyOf,
 } from "./registry_keys";
+import { sha256Hex, short } from "./address/digest";
 type ApiEnvironment = components["schemas"]["Environment"];
 type ApiConnection = components["schemas"]["Connection"];
 /** A load failure's `codes`, when its message carries any (`[code]` lines). */
@@ -4850,11 +4851,7 @@ export class EnvironmentStore
       let mountedCount = 0;
       for (const [groupedLocation, packagesForLocation] of locationGroups) {
          // A short hash keeps paths under Windows MAX_PATH.
-         const locationHash = crypto
-            .createHash("sha256")
-            .update(groupedLocation)
-            .digest("hex")
-            .substring(0, 16);
+         const locationHash = short(sha256Hex(groupedLocation), 16);
          const tempDownloadPath = safeJoinUnderRoot(
             absoluteTargetPath,
             `.temp_${locationHash}`,

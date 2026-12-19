@@ -1,9 +1,9 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import { createHash } from "crypto";
 import * as fs from "fs";
 import * as path from "path";
+import { sha256Hex } from "./address/digest";
 
 /**
  * When a refused configured package may be published again. Its first access
@@ -60,7 +60,8 @@ export async function localPackageFingerprint(
       return undefined;
    }
    lines.sort();
-   return createHash("sha256").update(lines.join("\n")).digest("hex");
+   // Its own line framing, kept: a stat fingerprint, not an identity.
+   return sha256Hex(lines.join("\n"));
 }
 
 /** One refused configured package's retry state. */
