@@ -22,6 +22,7 @@
  * It imports nothing from `service/model.ts`, so the load worker can run it.
  */
 
+import { STORED_ADDRESS_SCHEME } from "../../address/stored_address";
 import { buildTargetsOf } from "../../build_statement";
 import { parseSourceID } from "../../source_identity";
 import type { ExtractReaderStoredSource } from "../domain/plan_input";
@@ -213,7 +214,6 @@ import {
    addressSQL,
    buildSQLOf,
    compilerBuildId,
-   computeSourceEntityId,
    foldDistinctTableNames,
    isUnkeyable,
    planAddresses,
@@ -227,6 +227,7 @@ import {
    sourceBuildsOf,
    upstreamSchemasOfSource,
    upstreamTablesOf,
+   UNTEXTABLE,
    type PlanAddresses,
 } from "./addressing";
 import { withReadEdges } from "./table_reads";
@@ -2686,6 +2687,7 @@ function wireSourceOf(
            }
          : null,
       sourceEntityId,
+      addressScheme: STORED_ADDRESS_SCHEME,
       sql: addressSQL(source),
       // Verbatim; the resolved declaration is deliberately not a wire field
       // (see resolveIncrementalDeclaration).
@@ -2958,20 +2960,21 @@ export function finishBuildPlan(
          ? { keyCheckCompilers: ctx.keyCheckCompilers }
          : {}),
    };
-   const tableFolds = foldDistinctTableNames(plan);
+   // Each table's text address, computed once before the folds group
+   // them, and again with the folds for the tables a fold moves.
+   const unfolded = ctx.storedAddress
+      ? textAddressesOf(plan, ctx.storedAddress)
+      : {};
+   const tableFolds = foldDistinctTableNames({ ...plan, unfolded });
+   const textAddresses =
+      ctx.storedAddress && Object.keys(tableFolds).length > 0
+         ? textAddressesOf({ ...plan, tableFolds }, ctx.storedAddress)
+         : unfolded;
    const full = {
       ...plan,
       tableFolds,
-      addresses: planAddresses({ ...plan, tableFolds }),
-      // Beside the address, never instead of it: nothing reads it yet.
-      ...(ctx.storedAddress
-         ? {
-              textAddresses: textAddressesOf(
-                 { ...plan, tableFolds },
-                 ctx.storedAddress,
-              ),
-           }
-         : {}),
+      textAddresses,
+      addresses: planAddresses({ ...plan, tableFolds, textAddresses }),
    };
    type Full = typeof full;
    return applyRefusals<Full>(full, [
@@ -2983,7 +2986,9 @@ export function finishBuildPlan(
       (p) => spanningLocations(p, ctx.targetContainers),
       ...(ctx.keepIncrementalUnbuildable ? [] : [incrementalUnbuildable]),
       unusableUpstreams,
-      sameBuildStoredApart,
+      // After every refusal that names what to change: a table with no
+      // text address is refused whatever else holds.
+      untextable,
       // Every table and edge before any refusal dropped one, so a
       // downstream of a source refused above still names it.
       (p) => overMissingUpstreams(p, full),
@@ -3076,58 +3081,6 @@ function unusableUpstreams(
    return { findings, dropped };
 }
 
-/**
- * Refuse, as `upstream_table_unusable`, each persisted view or query, or
- * rollup, planned over the stored tables of two upstreams built by the same
- * SQL but placed at two addresses (`name=` gives each its own table). Malloy
- * reads a table by its build's key alone, which they share, so its build
- * would read one of them in both places, the other's possibly of another
- * age. Two at one address are one table, read once, and build.
- */
-function sameBuildStoredApart(
-   compiled: Omit<FinishedBuildPlan, "connections">,
-): Refusals {
-   const findings: PackageAnnotationFinding[] = [];
-   const dropped = new Set<string>();
-   for (const [sourceID, table] of Object.entries(compiled.tables)) {
-      if (table.kind !== "view" && table.kind !== "rollup") continue;
-      const upstreamIDs = table.overStoredBase?.upstreamSourceIDs ?? [];
-      const byKey = new Map<string, { address: string; name: string }[]>();
-      for (const id of upstreamIDs) {
-         const upstream = compiled.tables[id];
-         if (!upstream) continue;
-         try {
-            const key = compilerBuildId(upstream.source, upstream.target);
-            const placed = byKey.get(key) ?? [];
-            placed.push({
-               address: planAddressOf(compiled, id),
-               name: upstream.source.name,
-            });
-            byKey.set(key, placed);
-         } catch {
-            // Unaddressable: refused on its own path.
-         }
-      }
-      const apart = [...byKey.values()].find(
-         (placed) => new Set(placed.map((p) => p.address)).size > 1,
-      );
-      if (!apart) continue;
-      dropped.add(sourceID);
-      findings.push(
-         notBuiltFinding(
-            compiled,
-            sourceID,
-            UPSTREAM_TABLE_UNUSABLE_REASON,
-            `it reads ${apart.map((p) => `'${p.name}'`).join(", ")}, ` +
-               "built by the same SQL but stored as separate tables, and a " +
-               "build reads a table by its SQL alone, so it cannot read each " +
-               `one's own table; ${NEVER_RECOMPUTED}`,
-         ),
-      );
-   }
-   return { findings, dropped };
-}
-
 /** Why a downstream refused over its upstreams' tables is not built otherwise. */
 const NEVER_RECOMPUTED =
    "a downstream is never built by recomputing its upstreams from raw";
@@ -3170,16 +3123,6 @@ export function buildReadsTable(
       const enter = (id: string, tableName: string) => {
          const entered = compiled.tables[id];
          if (!entered) return;
-         manifest.update(
-            computeSourceEntityId(
-               entered.source,
-               compiled.connectionDigests,
-               entered.target,
-               compiled.tableFolds,
-               compiled.upstreamSchemas,
-            ),
-            { tableName },
-         );
          manifest.update(compilerBuildId(entered.source, entered.target), {
             tableName,
          });
@@ -4114,6 +4057,42 @@ function upstreamUnread(
       );
    }
    return { findings, dropped, omitted };
+}
+
+/**
+ * The compiled plan less every table with no text address, each refused
+ * alone as `address_unresolved`, naming why: its build is keyed by the
+ * address, so it is never built, bound or served under a guessed one, and is
+ * answered live (or refused, when it is never live). A failed upstream read
+ * is refused before, as `upstream_unread`, and so is any refusal that names
+ * what to change.
+ */
+function untextable(
+   compiled: Omit<FinishedBuildPlan, "connections">,
+): Refusals {
+   const findings: PackageAnnotationFinding[] = [];
+   const dropped = new Set<string>();
+   for (const [sourceID, address] of Object.entries(compiled.addresses)) {
+      if (typeof address === "string" || address.code !== UNTEXTABLE) {
+         continue;
+      }
+      if (!compiled.tables[sourceID]) continue;
+      dropped.add(sourceID);
+      const why = compiled.textAddresses?.[sourceID];
+      findings.push(
+         notBuiltFinding(
+            compiled,
+            sourceID,
+            "address_unresolved",
+            `its table has no content address: ${
+               typeof why === "object"
+                  ? why.untextable
+                  : "no text address was computed for it"
+            }`,
+         ),
+      );
+   }
+   return { findings, dropped };
 }
 
 /**

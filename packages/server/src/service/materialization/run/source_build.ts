@@ -495,7 +495,7 @@ function refuseMovedRead(sourceName: string, movedRead: MovedUpstreams): void {
  * the SQL inlined for it). A moved upstream the source does not read (a join
  * the query never uses) changes nothing, and is not refused.
  */
-function movedUpstreamsRead(
+export function movedUpstreamsRead(
    persistSource: PersistSource,
    quoted: Manifest["buildManifest"],
    pin: BuildPin,

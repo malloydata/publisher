@@ -288,8 +288,7 @@ export async function compilePackageBuildPlan(
       keyCheckCompilers: keyChecks.keyCheckCompilers,
       keepIncrementalUnbuildable,
       ...upstreamReaderOf(pkg, "run"),
-      // A build's plan computes each table's text address beside its
-      // address, from the connections as built.
+      // Each table's text address, from the connections as built.
       ...(await storedAddressPortOf(pkg)),
    });
 }
@@ -321,6 +320,8 @@ export async function computeLoadPlan(
          planProxiesAsHost: pkg.plansProxiesAsHost?.() === true,
          extractReaderStored: (await pkg.extractReaderStored?.()) ?? [],
          ...upstreamReaderOf(pkg, "load"),
+         // The load's plan addresses each table as the run that builds it.
+         ...(await storedAddressPortOf(pkg)),
       });
       return derivePackagePlan(compiled, pkg.getMaterializationConfig());
    });

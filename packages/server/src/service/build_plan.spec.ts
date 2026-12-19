@@ -3,7 +3,6 @@
 
 import {
    InMemoryURLReader,
-   makeDigest,
    Runtime,
    type PersistSource,
 } from "@malloydata/malloy";
@@ -19,7 +18,7 @@ import {
    resolvePackageConnections,
 } from "./materialization/plan/build_plan";
 import {
-   computeSourceEntityId,
+   plannedAddressOf,
    planAddresses,
    plannedSources,
    sourceBuildsOf,
@@ -52,7 +51,14 @@ function deriveBuildPlan(
       ? R
       : never
 ): ReturnType<typeof wirePlanOf> {
-   return wirePlanOf({ ...plan, addresses: planAddresses(plan) }, ...rest);
+   // A text address per table, as a package's plan computes them.
+   const textAddresses = Object.fromEntries(
+      Object.keys(plan.tables).map((id) => [id, `text:${id}`]),
+   );
+   return wirePlanOf(
+      { ...plan, addresses: planAddresses({ ...plan, textAddresses }) },
+      ...rest,
+   );
 }
 
 describe("source builds from getBuildTargets", () => {
@@ -378,8 +384,8 @@ source: leaky_metadata is raw -> { select: * }
    });
 });
 
-describe("computeSourceEntityId", () => {
-   it("hashes the connection digest with its build target's SQL, as the compiler keys a BuildID", () => {
+describe("plannedAddressOf", () => {
+   it("reads a planned table's text address, whatever its SQL", () => {
       const source = { connectionName: "duckdb" } as unknown as PersistSource;
       plannedSources({
          connections: [
@@ -390,15 +396,16 @@ describe("computeSourceEntityId", () => {
          ],
          unbuildable: [],
       } as unknown as Parameters<typeof plannedSources>[0]);
-
-      expect(computeSourceEntityId(source, { duckdb: "dig-1" })).toBe(
-         makeDigest("dig-1", "SELECT 7"),
-      );
-      // The digest is the connection's: the same SQL elsewhere is another
-      // table.
-      expect(computeSourceEntityId(source, { duckdb: "dig-2" })).not.toBe(
-         computeSourceEntityId(source, { duckdb: "dig-1" }),
-      );
+      expect(
+         plannedAddressOf(
+            {
+               connectionDigests: { duckdb: "dig-1" },
+               textAddresses: { s: "text-address" },
+            },
+            "s",
+            source,
+         ),
+      ).toBe("text-address");
    });
 
    it("refuses a source that maps onto no build target", () => {
@@ -406,9 +413,16 @@ describe("computeSourceEntityId", () => {
          name: "loose",
          connectionName: "duckdb",
       } as unknown as PersistSource;
-      expect(() => computeSourceEntityId(source, { duckdb: "dig-1" })).toThrow(
-         /no build target/,
-      );
+      expect(() =>
+         plannedAddressOf(
+            {
+               connectionDigests: { duckdb: "dig-1" },
+               textAddresses: { s: "text-address" },
+            },
+            "s",
+            source,
+         ),
+      ).toThrow(/no build target/);
    });
 });
 

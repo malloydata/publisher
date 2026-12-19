@@ -41,6 +41,12 @@ import {
    type VersionPhaseCell,
 } from "./version_cache";
 import { StagedVersion, VersionStore } from "./version_store";
+import type { VersionFiles } from "./package_content_hash";
+import {
+   decodeVersionFiles,
+   encodeVersionFiles,
+   versionFilesDiffer,
+} from "./version_file_hashes";
 import {
    declaredPackageScope,
    readPackageManifest,
@@ -66,6 +72,7 @@ export type VersionRegistry = Pick<
    | "setVersionManifestPath"
    | "markVersionHostOwned"
    | "setVersionRestoreStatus"
+   | "setVersionFiles"
    | "deleteVersion"
    | "deletePackageIfNoVersions"
 >;
@@ -97,7 +104,7 @@ export interface VersionHost<P> {
          Version,
          "versionId" | "manifestPath" | "sourceLocation" | "hostOwned"
       > &
-         Partial<Pick<Version, "contentHash" | "gitRef">>,
+         Partial<Pick<Version, "contentHash" | "gitRef" | "fileManifest">>,
       options?: {
          refreshSchemas?: boolean;
          contractLocation?: string;
@@ -1250,6 +1257,9 @@ export class VersionService<P = unknown> {
                         hostOwned: false,
                         contentHash: staged.contentHash,
                         gitRef: gitRef ?? null,
+                        ...(staged.files
+                           ? { fileManifest: encodeVersionFiles(staged.files) }
+                           : {}),
                      },
                      options.refreshSchemas ||
                         options.contractLocation ||
@@ -1310,6 +1320,11 @@ export class VersionService<P = unknown> {
                      sourceLocation: options.sourceLocation,
                      manifestPath: options.manifestLocation || null,
                      description: staged.description,
+                     // Its file manifest, read with the content hash: what
+                     // its files are verified against when written again.
+                     ...(staged.files
+                        ? { fileManifest: encodeVersionFiles(staged.files) }
+                        : {}),
                      // Its load bound the host manifest it names (not one whose
                      // fetch failed): the row is marked in the same insert.
                      hostOwned: host.hostMarked?.(loaded) ?? false,
@@ -1427,6 +1442,7 @@ export class VersionService<P = unknown> {
             `Version ${versionId} of package ${packageName} is already published with different content. Bump the "version" in publisher.json and publish again.`,
          );
       }
+      await this.verifyFiles(existing, staged);
       if (existing.archived) {
          throw new PackageVersionError(
             "VERSION_ARCHIVED",
@@ -3608,6 +3624,7 @@ export class VersionService<P = unknown> {
                   return { changed: now };
                }
                await store.place(fetched);
+               if (fetched.files) await this.backfillFiles(now, fetched.files);
                return now;
             },
          );
@@ -3616,6 +3633,55 @@ export class VersionService<P = unknown> {
          if (attempt >= 1) throw missing;
          row = outcome.changed;
       }
+   }
+
+   /**
+    * Hold `staged`, a version's files as just fetched, to the file manifest
+    * it was published with: a file whose content differs (one a link
+    * reaches, which the content hash names only by its target) refuses it
+    * (VERSION_CONFLICT). A version published before its manifest was kept
+    * takes this one, once.
+    */
+   private async verifyFiles(
+      existing: Version,
+      staged: StagedVersion,
+   ): Promise<void> {
+      if (!staged.files) return;
+      const kept = decodeVersionFiles(existing.fileManifest);
+      if (kept) {
+         const differ = versionFilesDiffer(kept, staged.files);
+         if (differ.length > 0) {
+            throw new PackageVersionError(
+               "VERSION_CONFLICT",
+               `Version ${existing.versionId} of package ${existing.packageName} is already published, and these files differ from what was published: ${differ.slice(0, 5).join(", ")}${differ.length > 5 ? `, and ${differ.length - 5} more` : ""}. Bump the "version" in publisher.json and publish again.`,
+            );
+         }
+         return;
+      }
+      await this.backfillFiles(existing, staged.files);
+   }
+
+   /** Keep `files` as the manifest of `version`, which has none. */
+   private async backfillFiles(
+      version: Version,
+      files: VersionFiles,
+   ): Promise<void> {
+      if (version.fileManifest) return;
+      await this.registry
+         .setVersionFiles(
+            this.environmentId,
+            version.packageName,
+            version.versionId,
+            encodeVersionFiles(files),
+         )
+         .catch((error) =>
+            // Its sources fold its id until a later write keeps it.
+            logger.warn("Could not keep a version's file manifest", {
+               packageName: version.packageName,
+               versionId: version.versionId,
+               error,
+            }),
+         );
    }
 
    /** Put a version compiled by its publish into the cache. */

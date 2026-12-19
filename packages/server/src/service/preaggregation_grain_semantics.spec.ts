@@ -20,7 +20,7 @@ import type { DuckDBConnection } from "@malloydata/db-duckdb";
 import type { BuildManifest, FixedConnectionMap } from "@malloydata/malloy";
 import { beforeAll, describe, expect, it } from "bun:test";
 import {
-   computeSourceEntityId,
+   compilerBuildId,
    plannedSources,
 } from "./materialization/plan/addressing";
 import {
@@ -81,7 +81,6 @@ const tables: Record<string, string> = {};
 
 beforeAll(async () => {
    ({ duckdb, connections } = duckdbTestConnections());
-   const digest = await duckdb.getDigest();
    const { runtime, materializer } = loadTestRuntime(connections, MODEL);
    const compiled = await materializer.getModel();
    const entries: BuildManifest["entries"] = {};
@@ -92,7 +91,8 @@ beforeAll(async () => {
       await duckdb.runSQL(
          `CREATE OR REPLACE TABLE ${table} AS ${source.getSQL()}`,
       );
-      entries[computeSourceEntityId(source, { duckdb: digest })] = {
+      // Filed under the key the compiler substitutes a table by.
+      entries[compilerBuildId(source)] = {
          tableName: table,
       };
       tables[source.name] = table;

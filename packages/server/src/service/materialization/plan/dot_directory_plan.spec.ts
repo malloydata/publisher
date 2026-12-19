@@ -11,6 +11,10 @@
  * of parts every model is collected into (a run's plan on the main thread).
  */
 
+import {
+   storedAddressFor,
+   withStoredAddress,
+} from "../../../test_helpers/text_address_packages";
 import { DuckDBConnection } from "@malloydata/db-duckdb";
 import {
    FixedConnectionMap,
@@ -102,7 +106,7 @@ async function planPackage(
          });
          if (mode === "per-model parts") mergeBuildPlanParts(parts, own);
       }
-      return parts;
+      return await withStoredAddress(parts, dir);
    } finally {
       restore();
    }
@@ -112,6 +116,7 @@ async function planPackage(
 function outcome(parts: BuildPlanParts) {
    const plan = derivePackagePlan(
       finishBuildPlan(parts, {
+         ...storedAddressFor(parts),
          connectionDigests: { duckdb: "digest" },
          connections: new Map(),
          versionScoped: false,
@@ -156,6 +161,7 @@ source: s is ${name} extend { measure: n is count() }
 function refusedOf(parts: BuildPlanParts): string[][] {
    const plan = derivePackagePlan(
       finishBuildPlan(parts, {
+         ...storedAddressFor(parts),
          connectionDigests: { duckdb: "digest" },
          connections: new Map(),
          versionScoped: false,
@@ -390,6 +396,7 @@ query: qe is e -> { aggregate: n is count() }
          );
          const derived = derivePackagePlan(
             finishBuildPlan(parts, {
+               ...storedAddressFor(parts),
                connectionDigests: { duckdb: "digest" },
                connections: new Map(),
                versionScoped: false,

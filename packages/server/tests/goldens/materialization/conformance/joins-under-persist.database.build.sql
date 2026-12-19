@@ -5,8 +5,8 @@
 -- ==== source line_totals
 -- sourceID: line_totals@<pkg>/m.malloy
 -- connection: duckdb
--- sourceEntityId: d80436e5dfcec1ac42a1775608b5cd4afb50af3bcbb9c7c6b66105b86943a782
--- compiler key: d80436e5dfcec1ac42a1775608b5cd4afb50af3bcbb9c7c6b66105b86943a782 (the sourceEntityId)
+-- sourceEntityId: abf8d89af7bd0ab869af26f3a5c2ccb9c6330599404139aa2f1970eb29452b17
+-- compiler key: d80436e5dfcec1ac42a1775608b5cd4afb50af3bcbb9c7c6b66105b86943a782
 -- build SQL:
 SELECT 
    base."region" as "region",
@@ -34,8 +34,8 @@ ORDER BY 2 desc NULLS LAST
 -- ==== source segment_totals
 -- sourceID: segment_totals@<pkg>/m.malloy
 -- connection: duckdb
--- sourceEntityId: a1e3ce7de9baaf4db09512ed00697f879397c2e2aa1922d40466c642862cb2bd
--- compiler key: a1e3ce7de9baaf4db09512ed00697f879397c2e2aa1922d40466c642862cb2bd (the sourceEntityId)
+-- sourceEntityId: 0d3e2ff16df54f58e279851454cb1e42a29c6354e5455bf9961d80aa20095e7e
+-- compiler key: a1e3ce7de9baaf4db09512ed00697f879397c2e2aa1922d40466c642862cb2bd
 -- build SQL:
 SELECT 
    c_0."segment" as "segment",
@@ -66,8 +66,8 @@ ORDER BY 2 desc NULLS LAST
 -- ==== source with_lines
 -- sourceID: with_lines@<pkg>/m.malloy
 -- connection: duckdb
--- sourceEntityId: 056030f5bb7dcb6787ded4b651210a5f820a27afad3664d22caa8daab7b02aa3
--- compiler key: 056030f5bb7dcb6787ded4b651210a5f820a27afad3664d22caa8daab7b02aa3 (the sourceEntityId)
+-- sourceEntityId: dd24eacaeea8a5051a1312c9fbdab0ed0f88f12d2b27d3c043f959642013f034
+-- compiler key: 056030f5bb7dcb6787ded4b651210a5f820a27afad3664d22caa8daab7b02aa3
 -- build SQL:
 SELECT 
    base."id" as "id",

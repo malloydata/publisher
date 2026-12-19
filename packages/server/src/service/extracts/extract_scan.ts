@@ -2550,6 +2550,8 @@ interface Ancestry {
    connections: Set<string>;
    reads: SourceRead[];
    givens: Set<string>;
+   /** Each given an ancestor reads, with the file that reads it: where its name resolves. */
+   givenReads: { name: string; from: FileStatements }[];
    /** The access gates the ancestors carry. */
    gated: { source: string; kind: string }[];
 }
@@ -2568,6 +2570,7 @@ function newAncestry(
       connections,
       reads,
       givens,
+      givenReads: [],
       gated: [],
    };
 }
@@ -2606,7 +2609,10 @@ function walkAncestry(
          }
          const refs = referencesOf(found.file.file, found.def.node);
          for (const c of refs.connections) walk.connections.add(c);
-         for (const g of refs.givens) walk.givens.add(g);
+         for (const g of refs.givens) {
+            walk.givens.add(g);
+            walk.givenReads.push({ name: g, from: found.file });
+         }
          walk.reads.push(...refs.reads);
          walkAncestry(walk, refs.names, found.file, byUrl, self);
          walk.entryOf.set(id, {
@@ -3951,28 +3957,36 @@ export async function storedDeclarationTexts(
       files.map((f) => [f.file.url, givenTextsOf(f.file)]),
    );
    /**
-    * A given `name` as `from` sees it: its own file's, else the nearest
-    * declaration in its import closure, breadth first, as the text closure
-    * reaches an ancestor's file through any depth of imports.
+    * A given `name` as `from`, the file that reads it, sees it: its own
+    * file's, else the nearest declaration in its import closure, breadth
+    * first, as the text closure reaches an ancestor's file through any depth
+    * of imports. A selective import brings in only the names it selects,
+    * each under its local name: `import { J is K }` reads `J` as that file's
+    * `K`, and an import that does not select `K` hides that file's `K`.
     */
    const givenText = (
       name: string,
       from: FileStatements,
    ): string | undefined => {
-      const seen = new Set<string>([from.file.url]);
-      let level = [from];
+      const seen = new Set<string>([JSON.stringify([from.file.url, name])]);
+      let level = [{ file: from, name }];
       while (level.length > 0) {
-         for (const file of level) {
-            const found = givensByUrl.get(file.file.url)?.get(name);
+         for (const { file, name: local } of level) {
+            const found = givensByUrl.get(file.file.url)?.get(local);
             if (found !== undefined) return found;
          }
-         const next: FileStatements[] = [];
-         for (const file of level) {
+         const next: { file: FileStatements; name: string }[] = [];
+         for (const { file, name: local } of level) {
             for (const imported of file.imports) {
                const reached = byUrl.get(imported.url);
-               if (!reached || seen.has(imported.url)) continue;
-               seen.add(imported.url);
-               next.push(reached);
+               const remote = imported.select
+                  ? imported.select.get(local)
+                  : local;
+               if (!reached || remote === undefined) continue;
+               const key = JSON.stringify([imported.url, remote]);
+               if (seen.has(key)) continue;
+               seen.add(key);
+               next.push({ file: reached, name: remote });
             }
          }
          level = next;
@@ -3989,6 +4003,9 @@ export async function storedDeclarationTexts(
             new Set(own.givens),
             file.flags,
          );
+         for (const g of own.givens) {
+            walk.givenReads.push({ name: g, from: file });
+         }
          // A view reads its source, then what its own text names.
          if (def.kind === "view" && def.parent) {
             walkAncestry(walk, [def.parent], file, byUrl, def);
@@ -4017,9 +4034,13 @@ export async function storedDeclarationTexts(
             aliases: walk.ordered
                .filter((_, i) => !definitionAt.has(i))
                .sort(compareCodepoints),
-            givens: [...walk.givens]
-               .map((g) => givenText(g, file) ?? `$${g}`)
-               .sort(compareCodepoints),
+            givens: [
+               ...new Set(
+                  walk.givenReads.map(
+                     ({ name: g, from }) => givenText(g, from) ?? `$${g}`,
+                  ),
+               ),
+            ].sort(compareCodepoints),
             flags: [...walk.flags].sort(compareCodepoints),
          });
       }

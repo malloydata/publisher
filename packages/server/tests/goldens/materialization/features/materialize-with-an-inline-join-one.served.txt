@@ -48,7 +48,7 @@ source: customers is customers_raw extend {
 }
 
 #(materialize) inline=["customers"]
-source: orders_wide is duckdb.virtual('e21cb38810563b21fbe28f4348e65671976629e516095208d031f9f3263acbf1')::orders_wide__served extend {
+source: orders_wide is duckdb.virtual('f87dc36251d2631bbf13693e6dab59abba9768e26ca0f5871d5624a7ecee12e5')::orders_wide__served extend {
   internal rename:
     customers__id__stored is customers__id
     customers__name__stored is customers__name
@@ -82,7 +82,7 @@ source: orders_wide is duckdb.virtual('e21cb38810563b21fbe28f4348e65671976629e51
 }
 
 #(materialize) name="orders_wide_local" inline=["customers"]
-source: orders_wide_local is duckdb.virtual('af106e366ef6b6a3cc9c6879b9ee78042dd3107bb9cbc7a746ad4a9f07863223')::orders_wide_local__served extend {
+source: orders_wide_local is duckdb.virtual('481400ecec10371960e68443fcb581a0c197e9915b8cf4336b4a42201739818c')::orders_wide_local__served extend {
   internal rename:
     customers__id__stored is customers__id
     customers__name__stored is customers__name

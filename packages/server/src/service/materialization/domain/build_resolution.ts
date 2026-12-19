@@ -86,17 +86,24 @@ export interface CompilerFiling {
  * ledger stays keyed by address. A withheld key is never handed to the
  * compiler: it would substitute one connection's table for the other's.
  *
- * Sources folded apart share one compiler key. `reached`, the persisted
- * sources the rendered source can read (by sourceID, through every
- * upstream the render may inline), decides which of them may fill it: a
- * key a reached source maps to holds only a reached source's own entry, or
- * none, never a same-SQL sibling's, whose table may be of another age.
- * Absent, the first source with an entry fills it.
+ * Sources of one SQL on one connection share one compiler key (two texts,
+ * or a `name=` placing them apart). `reached`, the persisted sources the
+ * rendered source can read (by sourceID, through every upstream the render
+ * may inline), decides which of them may fill it: a key a reached source
+ * maps to holds only a reached source's own entry, or none, never an
+ * unreached sibling's. Two reached sources of one key hold the same rows;
+ * the first by sourceID with an entry fills it, whatever order the walk
+ * reached them in, so the build reads one table for both,
+ * deterministically, and its `builtFrom` names that one. `prefer` (the
+ * addresses the build's own manifest holds) puts those first, so a render
+ * over a fuller manifest picks the table the build reads, never an
+ * excluded sibling's. Absent, the first source with an entry fills it.
  */
 export function fileForCompiler<M extends BuildManifest>(
    given: M,
    filing: CompilerFiling,
    reached?: ReadonlySet<string>,
+   prefer?: ReadonlySet<string>,
 ): M {
    const withheld = filing.withheldKeys ?? new Set<string>();
    const kept =
@@ -116,12 +123,19 @@ export function fileForCompiler<M extends BuildManifest>(
    const claimed = new Set<string>();
    if (reached !== undefined) {
       const filled = new Set<string>();
-      for (const sourceID of reached) {
+      const preferred = (id: string) => {
+         const address = filing.addressBySourceId[id];
+         return prefer && address !== undefined && prefer.has(address) ? 0 : 1;
+      };
+      const ordered = [...reached].sort(
+         (a, b) => preferred(a) - preferred(b) || (a < b ? -1 : a > b ? 1 : 0),
+      );
+      for (const sourceID of ordered) {
          const key = filing.compilerKeyBySourceId[sourceID];
          const address = filing.addressBySourceId[sourceID];
          if (key === undefined || address === undefined) continue;
          claimed.add(key);
-         if (!(address in full.entries)) continue;
+         if (!(address in full.entries) || filled.has(key)) continue;
          filled.add(key);
          if (key !== address) {
             entries[key] = full.entries[address];
@@ -368,7 +382,8 @@ export interface BuildPin {
     * The manifest the compiler renders the build over: {@link manifestOf},
     * filed under the compiler's keys ({@link fileForCompiler}) by the
     * filing the pin was given, with `reached` claiming the keys its
-    * sources map to.
+    * sources map to. A render with `as` files a key siblings share from
+    * the entry the pin itself binds, so it reads the table the build reads.
     */
    compilerManifest<M extends Quoted>(
       quoted: M,
@@ -462,7 +477,16 @@ export function pinBuild(
       bound,
       upstreams,
       manifestOf,
+      // A counterfactual render (`as`) prefers, for a key siblings share,
+      // the table the build itself reads: the pin's own bound entries.
       compilerManifest: (quoted, reached, as) =>
-         fileForCompiler(manifestOf(quoted, as), filing, reached),
+         fileForCompiler(
+            manifestOf(quoted, as),
+            filing,
+            reached,
+            as === undefined
+               ? undefined
+               : new Set(Object.keys(manifestOf(quoted).entries)),
+         ),
    };
 }

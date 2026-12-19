@@ -5587,6 +5587,9 @@ components:
             also another registered environment's (names that differ only in
             case, on a case-insensitive file system), or holds it, or lies
             inside it. Nothing was removed.
+          * PACKAGE_TREE_CHANGED: the package's files changed while the version
+            was being published (a file swapped for a link or for another file).
+            Nothing was placed; publish again.
           * PACKAGE_NOT_VERSIONED: a package update named a new `location` for a
             package with no versions, which is not installed in place. Publish the
             location as a version instead.
@@ -8875,6 +8878,10 @@ components:
             (`package-agents-not-read`), and a root `skills/` directory that no
             declared skill set reads, which is no longer read
             (`package-skills-dir-not-read`).
+            A published version's link findings, all `warn`: each path its
+            publish removed from the version, a link out of the package, a
+            dangling or looping link, or a special file
+            (`package-link-dropped`; `subject` is the path).
             Deprecated-format findings, all `warn`: each `.malloynb` notebook
             (`model` is its path), and each source a file declares deprecated
             `#(filter)` annotations on (`model` is that file, `subject` the
@@ -14737,6 +14744,9 @@ components:
                 `prod` on a case-insensitive file system), or holds it, or
                 lies inside it; deleting it would
                 delete the other's files, so nothing was removed.
+              * PACKAGE_TREE_CHANGED (409): the package's files changed while
+                the version was being published (a file swapped for a link or
+                for another file); nothing was placed. Publish again.
               * DELETE_INCOMPLETE (503): a package or environment delete, or
                 the delete of a package's last version, could not reclaim what
                 it owns (a build still running, a table whose
@@ -14795,7 +14805,7 @@ components:
             PACKAGE_NOT_FOUND, PACKAGE_FETCH_FAILED, PACKAGE_ARCHIVE_INVALID,
             INVALID_REQUEST,
             VERSION_ARCHIVED, VERSION_REGISTRY_UNBOUND,
-            DELETE_INCOMPLETE, ENVIRONMENT_FOLDER_SHARED,
+            DELETE_INCOMPLETE, ENVIRONMENT_FOLDER_SHARED, PACKAGE_TREE_CHANGED,
             SKILL_SETS_UNAVAILABLE, WORKFLOW_NOT_SERVED, WORKFLOW_NOT_DECLARED,
             SKILL_SET_NOT_SERVED, SKILL_SET_NOT_DECLARED, SIMULATION_ACTIVE,
             ROLE_NOT_SERVING.
@@ -15671,7 +15681,11 @@ components:
             any depth (declared ones included, used or not), query stages and
             `%{}` embeds (`#@ persist` and `#(materialize)`), plus every rollup over a source on that reach.
             Sorted. An over-approximation: an extra entry costs a needless
-            re-embed, never a stale index. `[]`: no run changes this index.
+            re-embed, never a stale index. Every entry moved once at 0.28.0,
+            when stored tables took their text addresses: a reseed counted as
+            `address_scheme_changed` rebuilds the same values, so it is no
+            reason to re-embed; re-embed only when `sqlHash` or
+            `requiredFilterDimensions` change. `[]`: no run changes this index.
             `null`: not known, so re-embed it after every run; today that is a
             `compose()` source on the reach, an upstream whose build is
             refused or reads a given, and anything the plan could not place.
@@ -16243,20 +16257,29 @@ components:
         sourceEntityId:
           type: string
           description: >-
-            Stable, content-addressed identity of this persisted source. A
-            deterministic UUID5 derived from the source's scope, its connection
-            `fingerprint`, and its canonical compiled SQL — deliberately
-            independent of package version, so it changes only when the source's
-            data identity changes. Consumers treat it as an opaque token and use
+            Stable, content-addressed identity of this persisted source: its
+            text address, under `addressScheme`. A digest of what its rows are
+            made of: its environment and package, its connection's identity,
+            the Malloy text that defines it and its ancestors, the upstream
+            columns it reads with their types, and the package files it reads.
+            Package-scoped and independent of the Malloy release and of the
+            SQL it compiles to, so it changes only when the source's data
+            identity changes. Consumers treat it as an opaque token and use
             the supplied value verbatim.
+        addressScheme:
+          type: string
+          enum: [publisher-stored/1]
+          description: >-
+            The scheme `sourceEntityId` is computed under. Every stored table
+            moved to `publisher-stored/1` at 0.28.0 and rebuilt once.
         sql:
           type: string
           description: >-
             The source's address SQL: what it computes, fully inlined, with no
             build manifest applied, so an upstream already built never changes
-            it. The table's address is derived from it. It is not the SQL a build
-            runs, which reads each dependency the build manifest holds from its
-            table.
+            it. The key the compiler files its table under is derived from it;
+            its address is not. It is not the SQL a build runs, which reads
+            each dependency the build manifest holds from its table.
         strippedTerms:
           type: array
           items:
@@ -17003,8 +17026,9 @@ components:
         declare `refresh="incremental"`, is ignored, and one whose
         `sourceEntityId` is no longer the source's (routine after a publish
         or rollback that changes the source) makes that source seed under
-        `lineage_changed`. So one corrupted or stale entry cannot wedge every
-        build of the package.
+        `lineage_changed`, or under `address_scheme_changed` when it carries
+        no `addressScheme` (recorded before 0.28.0's text address). So one
+        corrupted or stale entry cannot wedge every build of the package.
       additionalProperties: true
       required:
         [
@@ -17086,11 +17110,24 @@ components:
           type: string
           description: >-
             The publisher's CONTENT address for the source when the boundary was
-            measured (`PersistSourcePlan.sourceEntityId`, a fingerprint of the
-            build SQL) — NOT the caller-assigned
+            measured (`PersistSourcePlan.sourceEntityId`, its text address
+            from 0.28.0) — NOT the caller-assigned
             `BuildInstruction.sourceEntityId`. The match is what guarantees a
             boundary is never applied to a table whose definition has moved on
             since it was measured.
+        addressScheme:
+          x-audience: host
+          type: string
+          description: >-
+            From 0.28.0: the scheme `sourceEntityId` was computed under,
+            `publisher-stored/1`, written on every boundary a 0.28.0 run
+            reports. Returned verbatim. A boundary without it was measured
+            under a stored address from before the text address: its source
+            reseeds once, counted under the step reason
+            `address_scheme_changed` rather than `lineage_changed`, since the
+            table's values are the same and only its address moved. A host
+            must not read that reseed as a change of data (it never
+            re-embeds an index over it).
         advancedBy:
           type: string
           description: >-
@@ -17891,6 +17928,18 @@ components:
             An entry without it (one written before 0.26.0) binds as before.
             Absent on an extract's entry, whose generation is matched to its
             address by `extract.address`.
+        addressScheme:
+          x-audience: host
+          type: string
+          description: >-
+            From 0.28.0: the scheme `builtAddress` was computed under,
+            `publisher-stored/1` (the text address), written beside it by
+            every build of a stored table, a persisted view or query, and a
+            rollup. A host stores and echoes it unchanged. Absent on an entry
+            a release before 0.28.0 wrote: its `sourceEntityId` is an address
+            no 0.28.0 plan holds, so it binds nothing, and its table is
+            rebuilt once. Absent on an extract's entry, whose address scheme
+            never moved.
         builtFrom:
           type: array
           description: >-

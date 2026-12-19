@@ -21,6 +21,7 @@
  * crosses the package-load worker.
  */
 
+import type { VersionFiles } from "../versions/package_content_hash";
 import { escapeControl, identifier, stringLiteral } from "../malloy_text";
 import {
    columnShape,
@@ -931,6 +932,12 @@ export interface PackageLoadInputs {
     * `load-contract-unreadable`.
     */
    uncheckedTypes?: UncheckedInputType[];
+   /**
+    * The file manifest the published version was published with
+    * (`versions.files`), which its stored tables' text addresses fold for
+    * the files they read. Absent: none was kept, and they fold its id.
+    */
+   versionFiles?: VersionFiles;
 }
 
 /**
