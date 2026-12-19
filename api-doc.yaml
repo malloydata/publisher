@@ -14694,7 +14694,9 @@ components:
             field's own name), and is absent when the refusal names no sync
             (a `syncs` that is not a list, an entry that is not an object, a
             name that is not a string). Retrying unchanged fails the same
-            way. v1 answers it as `INVALID_REQUEST` with the same `sync`.
+            way. v1 answers it as `INVALID_REQUEST`, its `details.field`
+            naming the sync and the field (`syncs.<name>.<field>`, `syncs`
+            for the list), and carries no `sync`.
             A refused connection or storage destination keeps its plain 400.
 
             MATERIALIZATION_CONFLICT, on a 409, means a materialization run

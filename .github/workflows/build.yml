@@ -292,8 +292,7 @@ jobs:
           DLT_LIVE_PUBLISHER: "0.25.2"
         run: uv run --with-requirements ../requirements.lock.txt python -m unittest dlt_publisher_live_test
   # The -dlt image (Dockerfile target `dlt`) against its contract: the entrypoint, the
-  # read-only hashed venv, and the supervisor and its child over a socket. The release builds the same target
-  # (release.yml, stage-docker-dlt), signs it, and fails if it cannot.
+  # read-only hashed venv, and the supervisor and its child over a socket. CI builds it; no release publishes it yet.
   dlt_image:
     name: dlt image
     needs: test_gate
