@@ -76,6 +76,7 @@ on:
       - "packages/server/tests/component/r4/**"
       - "packages/server/tests/integration/materialization/**"
       - "packages/server/tests/integration/crash_matrix.integration.spec.ts"
+      - "packages/server/tests/integration/crash_matrix_resume.integration.spec.ts"
       - "packages/server/tests/integration/crash_matrix/**"
       - "packages/server/tests/integration/extracts/**"
       # Drift to refusal of a published version's inputs (docs/inputs.md).
@@ -203,6 +204,7 @@ on:
       - "packages/server/tests/component/r4/**"
       - "packages/server/tests/integration/materialization/**"
       - "packages/server/tests/integration/crash_matrix.integration.spec.ts"
+      - "packages/server/tests/integration/crash_matrix_resume.integration.spec.ts"
       - "packages/server/tests/integration/crash_matrix/**"
       - "packages/server/tests/integration/extracts/**"
       # Drift to refusal of a published version's inputs (docs/inputs.md).
@@ -732,13 +734,14 @@ jobs:
 
       # The crash matrix's Postgres rows: a run that dies between its extract
       # and its manifest, whose DuckLake catalog is in Postgres, and two
-      # runners repairing and re-sending one build on a Postgres warehouse.
+      # runners repairing and re-sending one build on a Postgres warehouse; and
+      # an interrupted run's resume on a Postgres catalog.
       - name: Run the crash matrix on Postgres
         env:
           PUBLISHER_TEST_POSTGRES_URL: postgresql://postgres:postgres@localhost:5432/malloy_test
         run: |
           cd packages/server
-          bun test --timeout 900000 --max-workers=1 ./tests/integration/crash_matrix.integration.spec.ts
+          bun test --timeout 900000 --max-workers=1 ./tests/integration/crash_matrix.integration.spec.ts ./tests/integration/crash_matrix_resume.integration.spec.ts
 
   postgres-gated-components:
     name: Postgres-gated components

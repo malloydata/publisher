@@ -1528,6 +1528,11 @@ export class Reclaimer {
       runId?: string;
       /** The tables runs of the package in this process are writing now, read under the locks. */
       inFlight?: () => readonly string[];
+      /**
+       * Called once the swept runs' repair is done, before their tables are
+       * reclaimed: a load's resume of its interrupted runs (run_resume.ts).
+       */
+      afterRepair?: () => Promise<void>;
    }): Promise<void> {
       const { environmentName, packageName } = request;
       return withReclaimReport(
@@ -1547,6 +1552,7 @@ export class Reclaimer {
                   packageName,
                   request,
                );
+               await request.afterRepair?.();
                const owing = async () =>
                   (
                      (await readRunHistory(
