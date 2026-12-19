@@ -369,6 +369,13 @@ person or an agent.
 
 The safety rules, which `merge --execute` enforces:
 
+- **Releases are held while the train lands.** `merge --execute` (and `replay --execute`) refuses
+  to start unless the "Next release" issue carries `hold-release`; it finds the issue as
+  `release.yml` does (`preview.mjs`: the open issue labelled `release-preview` that starts with
+  its marker). Set it with
+  `GH_TOKEN=… node scripts/release/preview.mjs hold --reason "merge train landing"` (or
+  `gh issue edit <n> --add-label hold-release`). It is checked once, at the start, and a failed
+  lookup refuses too. The hold stays on until the maintainer cuts the minor; a dry run says so.
 - **Nothing merges until the full train is green**: a successful `build.yml` and
   `release-gates.yml` run on the train's head, and every PR head as built.
 - **Each step's tree must match.** Before step k, `main`'s tree must be step k-1's (the base's for
@@ -436,7 +443,9 @@ counts.
    reproduce. It then checks that the final tree equals the last checkpoint's (or
    `--checkpoint <commit|tree>`) and prints the plan. It is a dry run unless `--execute`.
 6. **Land it (the maintainer).** `train.mjs replay --execute` is run by the maintainer with their
-   own credentials; agents and the dev box's token do not run it. It lands the replay with the
+   own credentials; agents and the dev box's token do not run it. Like `merge --execute`, it
+   refuses to start unless the Next release issue carries `hold-release`, which stays on until
+   the minor is cut. It lands the replay with the
    same mechanics, checks and `gh pr merge --squash --admin --match-head-commit` commands as
    `merge --execute`, and the same safety rules above. It requires a checkpoint commit (not a bare
    tree) with passing runs, every PR open, based on `main`, not from a fork, and at its boarded

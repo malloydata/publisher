@@ -67,6 +67,7 @@ import {
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { HOLD, isHeld, issuesPath, nextReleaseIssue } from "./preview.mjs";
 
 export const SKIP_CI = "[skip ci]";
 /** rerere for the train's own merges and commits, per command: nothing is
@@ -791,6 +792,7 @@ export class Train {
     const plan = mergePlan(m, { main });
     if (!execute) {
       this.log(`# dry run: ${m.steps.length} steps; nothing is run`);
+      this.log(HOLD_LINE);
       this.log(
         "node scripts/release/train.mjs verify   # every PR head as built",
       );
@@ -800,6 +802,7 @@ export class Train {
       for (const a of plan) this.log(describe(a));
       return { status: "dry-run", plan };
     }
+    this.requireHold();
     const cross = m.steps.filter(
       (s) => s.crossRepository || s.baseRef !== main,
     );
@@ -820,6 +823,19 @@ export class Train {
       `merged ${m.steps.length} PRs; ${main}'s tree is the train's ${m.headTree.slice(0, 12)}`,
     );
     return { status: "merged" };
+  }
+
+  /** Throws unless releases are held: `hold-release` on the Next release
+   * issue, found as preview.mjs (and release.yml through it) finds it. */
+  requireHold() {
+    const r = this.sh("gh", ["api", issuesPath("{owner}/{repo}").slice(1)], {
+      allowFail: true,
+    });
+    if (r.status !== 0) {
+      throw new Error(`cannot read the Next release issue: ${r.err.trim()}`);
+    }
+    const why = holdRefusal(nextReleaseIssue(JSON.parse(r.out || "[]")));
+    if (why) throw new Error(why);
   }
 
   /** Runs a `mergePlan`: checks, the head wait, and commands, in order; the
@@ -1445,6 +1461,7 @@ export class Train {
   async replay({ execute = false, main = "main", checkpoint } = {}) {
     const m = this.load();
     if (m.pending) throw new Error(`boarding #${m.pending.pr} is unfinished`);
+    if (execute) this.requireHold();
     const c = this.checkpointFor(m, checkpoint);
     const r = this.replayBuild(m, { main, upTo: c?.sha ?? undefined });
     this.log(
@@ -1483,6 +1500,7 @@ export class Train {
       this.log(
         "# dry run: nothing is pushed or merged; maintainer runs --execute",
       );
+      this.log(HOLD_LINE);
       for (const a of plan) this.log(describe(a));
       return { status: "dry-run", replay: r, checkpoint: c, plan };
     }
@@ -1547,6 +1565,30 @@ export class Train {
     return byOs;
   }
 }
+
+/** Why landing must wait for the hold, given the Next release issue (or null);
+ * null when it may land. */
+export function holdRefusal(issue) {
+  const how = [
+    "Hold releases first, so no release runs mid-train:",
+    '  node scripts/release/preview.mjs hold --reason "merge train landing"   # needs GH_TOKEN',
+  ];
+  if (!issue) {
+    return [
+      "there is no open Next release issue (label release-preview), so releases cannot be held;",
+      "it is created on the next push to main. Nothing is merged.",
+    ].join("\n");
+  }
+  if (isHeld(issue)) return null;
+  return [
+    `the Next release issue #${issue.number} does not carry ${HOLD}; nothing is merged.`,
+    ...how,
+    `  or: gh issue edit ${issue.number} --add-label ${HOLD}`,
+  ].join("\n");
+}
+
+/** The dry run's line about the hold. */
+export const HOLD_LINE = `# requires ${HOLD} on the Next release issue (preview.mjs hold); it stays on until the maintainer cuts the minor`;
 
 /** One plan entry as the line a person would run. */
 export function describe(a) {

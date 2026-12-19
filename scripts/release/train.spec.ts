@@ -13,6 +13,8 @@ import {
   checksGreen,
   costsOf,
   defaultSh,
+  HOLD_LINE,
+  holdRefusal,
   endsWithSkipCi,
   headMessage,
   isBoarded,
@@ -152,9 +154,18 @@ describe("mergePlan", () => {
 });
 
 describe("merge --execute against a fake git and gh", () => {
+  const nextRelease = (labels: string[]) => ({
+    number: 9,
+    body: "<!-- publisher-release-preview -->\nbody",
+    labels: labels.map((name) => ({ name })),
+  });
   function fake(
     m: ReturnType<typeof manifest>,
-    { wrongAt = 0, failOnce = 0 } = {},
+    {
+      wrongAt = 0,
+      failOnce = 0,
+      issues = [nextRelease(["release-preview", "hold-release"])] as unknown[],
+    } = {},
   ) {
     let mainTree = m.base.tree;
     const heads = new Map<number, string>();
@@ -194,6 +205,7 @@ describe("merge --execute against a fake git and gh", () => {
           ]),
         );
       }
+      if (cmd === "gh" && args[0] === "api") return ok(JSON.stringify(issues));
       if (cmd === "gh" && args[1] === "merge") {
         const s = m.steps.find((x) => x.pr === Number(args[2]))!;
         if (s.step === failOnce) {
@@ -250,6 +262,49 @@ describe("merge --execute against a fake git and gh", () => {
     expect(calls.filter((c) => c.startsWith("gh pr merge")).length).toBe(2);
   });
 
+  it("refuses to start without hold-release on the Next release issue", async () => {
+    for (const issues of [[nextRelease(["release-preview"])], []]) {
+      const m = manifest(2);
+      const { sh, calls } = fake(m, { issues });
+      await expect(
+        train(m, sh, "/nonexistent").merge({ execute: true }),
+      ).rejects.toThrow(
+        issues.length ? "hold-release" : "no open Next release",
+      );
+      expect(calls.filter((c) => c.startsWith("gh api"))).toEqual([
+        "gh api repos/{owner}/{repo}/issues?state=open&labels=release-preview&per_page=10",
+      ]);
+      expect(
+        calls.some(
+          (c) =>
+            c.startsWith("gh pr") ||
+            c.startsWith("git push") ||
+            c.startsWith("gh run"),
+        ),
+      ).toBe(false);
+    }
+  });
+
+  it("refuses when the Next release issue cannot be read", async () => {
+    const m = manifest(2);
+    const { sh: base, calls } = fake(m);
+    const sh = (cmd: string, args: string[]) =>
+      cmd === "gh" && args[0] === "api"
+        ? { status: 1, out: "", err: "HTTP 401" }
+        : base(cmd, args);
+    await expect(
+      train(m, sh, "/nonexistent").merge({ execute: true }),
+    ).rejects.toThrow("cannot read the Next release issue");
+    expect(calls.some((c) => c.startsWith("gh pr merge"))).toBe(false);
+  });
+
+  it("holdRefusal says how to set the label", () => {
+    const why = holdRefusal(nextRelease(["release-preview"]))!;
+    expect(why).toContain("preview.mjs hold");
+    expect(why).toContain("gh issue edit 9 --add-label hold-release");
+    expect(holdRefusal(nextRelease(["hold-release"]))).toBeNull();
+  });
+
   it("merges nothing when the head is not green", async () => {
     const m = manifest(2);
     const { sh: base, calls } = fake(m);
@@ -287,6 +342,7 @@ describe("merge --execute against a fake git and gh", () => {
     expect(lines.join("\n")).toContain(
       "gh pr merge 102 --squash --admin --match-head-commit $WRAP_2",
     );
+    expect(lines).toContain(HOLD_LINE);
   });
 });
 
@@ -690,12 +746,25 @@ describe("add and replay on a real repository", () => {
   afterAll(() => rmSync(root, { recursive: true, force: true }));
 
   const runs = new Set<string>();
+  let held = false;
   const sh = (cmd: string, args: string[], opts?: { allowFail?: boolean }) => {
     const ok = (out: unknown) => ({
       status: 0,
       err: "",
       out: JSON.stringify(out),
     });
+    if (cmd === "gh" && args[0] === "api") {
+      return ok([
+        {
+          number: 9,
+          body: "<!-- publisher-release-preview -->",
+          labels: [
+            { name: "release-preview" },
+            ...(held ? [{ name: "hold-release" }] : []),
+          ],
+        },
+      ]);
+    }
     if (cmd === "gh" && args[0] === "run") {
       const sha = args[args.indexOf("--commit") + 1];
       return ok(
@@ -846,6 +915,11 @@ describe("add and replay on a real repository", () => {
     expect(r.replay.steps[0].prHead).toBe(prs.get(1)!.head);
     expect(r.replay.steps[1].rerere).toEqual(["a.txt"]);
     expect(lines.join("\n")).toContain("gh pr merge 2 --squash --admin");
+    expect(lines).toContain(HOLD_LINE);
+    // --execute refuses before replaying anything while releases are not held.
+    await expect(t.replay({ execute: true })).rejects.toThrow(
+      "does not carry hold-release",
+    );
     expect(git(work, "worktree", "list").split("\n").length).toBe(1);
     expect(git(work, "status", "--porcelain", "--untracked-files=no")).toBe("");
 
@@ -875,9 +949,11 @@ describe("add and replay on a real repository", () => {
     const older = (await t.replay({ checkpoint: m.boardings[2].commit }))
       .status;
     expect(older).toBe("mismatch");
+    held = true;
     await expect(
       t.replay({ execute: true, checkpoint: m.boardings[2].commit }),
     ).rejects.toThrow("not the checkpoint's");
+    held = false;
   });
 
   it("stops a replay on a conflict the train never had, and takes its resolution", async () => {
