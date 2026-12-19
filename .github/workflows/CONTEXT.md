@@ -219,8 +219,10 @@ its `if:`: `npx test` and `bun-direct test` come from `runtime_test_skipped`, `c
 takes `unit_only: true` (its gate then requires only the unit shards), and the Playwright gate passes
 without shards. The connection, image-scan, store-migration and skills-npm jobs skip too. Each of these
 workflows lists `ready_for_review` in its `pull_request` types, so marking the PR ready starts the full
-run on the same head; its check runs replace the draft run's, and the queue never reuses a draft run,
-whose skipped jobs are not `success`. A new `pull_request` workflow that is heavy follows the same pattern.
+run on the same head; its check runs replace the draft run's. The queue never reuses a draft run because
+named jobs a draft skips (`Docker smoke test`, `dlt child contract`, the Linux groups, the Playwright
+shards) are not `success` there, so keep such a job in each `checks:` list. A `cross-platform` label still
+runs macOS and Windows on a draft. A heavy new `pull_request` workflow follows the same pattern.
 
 One step of `npx test`, the dlt-sync lifecycle against this build, is scoped by the gate job's `dlt_live`
 output: it runs when the diff reaches `skills/dlt-sync/` or the admin load, connection read and `sqlQuery`

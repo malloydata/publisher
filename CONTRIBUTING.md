@@ -43,10 +43,11 @@ for reviewers and for CodeRabbit, which reviews each pull request once it is rea
 
 A draft pull request runs a quick CI tier: typecheck, lint and formatting, the
 docs checks and the server unit tests. The component, integration, Playwright,
-connection, Docker and image suites wait until you mark it ready for review,
-which starts the full run; every push after that runs it again. So keep a pull
-request a draft until its own review is done, and mark it ready when you want
-the full tier. A draft cannot merge, and the merge queue always runs everything.
+runtime, Docker, connection, image-scan and store-migration suites wait until
+you mark it ready for review, which starts the full run; every push after that
+runs it again. So keep a pull request a draft until its own review is done, and
+mark it ready when you want the full tier. A draft cannot merge, and the merge
+queue never relies on a draft run.
 
 ## Pull Request Titles and Release Notes
 

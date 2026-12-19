@@ -88,7 +88,9 @@ jobs:
           # The jobs that test. In a run that tested, `npx test` and
           # `bun-direct test` are runtime_test, so they are named too. The
           # `Platform: (ubuntu-latest)` gate also passes on the skip path, so it
-          # proves nothing for reuse and is not named.
+          # proves nothing for reuse and is not named. Keep at least one job a
+          # draft skips (Docker smoke test, the Linux groups) in this list: that
+          # is what stops the queue reusing a draft run.
           checks: |
             Typecheck
             Lint and check formatting
@@ -506,7 +508,7 @@ jobs:
   runtime_test_skipped:
     name: ${{ matrix.runtime }} test
     needs: test_gate
-    if: ${{ needs.test_gate.outputs.skip == 'true' || github.event.pull_request.draft }}
+    if: ${{ !cancelled() && (needs.test_gate.outputs.skip == 'true' || github.event.pull_request.draft) }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     strategy:
