@@ -84,7 +84,10 @@ import { type ManifestEntry, entryDestination } from "../domain/types";
 import { capabilitiesOf, STORAGE_DIALECT } from "../domain/dialect";
 import { hasReservedTableSuffix } from "../domain/table_name";
 import {
+   type BuildStamp,
+   buildStampField,
    OWNED_TABLE_MARK,
+   parseBuildStampComment,
    parseOwnedTableComment,
    parseOwnedTableMark,
 } from "./table_mark_sql";
@@ -222,11 +225,17 @@ function encodeMarkValue(value: string): string {
  * location could not be read, which a caller's drop does not accept as proof
  * (see {@link markedFor}).
  */
-export function ownedTableComment(owner: string, table?: string): string {
+export function ownedTableComment(
+   owner: string,
+   table?: string,
+   build?: BuildStamp,
+): string {
    const mark = `${OWNED_TABLE_MARK} owner=${encodeMarkValue(owner)}`;
-   return table === undefined
-      ? mark
-      : `${mark} table=${encodeMarkValue(table)}`;
+   const located =
+      table === undefined ? mark : `${mark} table=${encodeMarkValue(table)}`;
+   return build === undefined
+      ? located
+      : `${located} ${buildStampField(build)}`;
 }
 
 /**
@@ -279,10 +288,11 @@ export function ownedTableMarkSql(
    owner: string,
    dialect: string,
    location?: string,
+   build?: BuildStamp,
 ): string {
    return tableCommentSql(
       segments,
-      ownedTableComment(owner, location),
+      ownedTableComment(owner, location, build),
       dialect,
    );
 }
@@ -503,6 +513,8 @@ export async function markOwnedTable(
    site: Pick<TableSite, "dialect" | "segments" | "run">,
    physicalTableName: string,
    owner: string,
+   /** The build that wrote the table, stamped with the mark. */
+   build?: BuildStamp,
 ): Promise<void> {
    try {
       const segments = site.segments(physicalTableName);
@@ -531,12 +543,71 @@ export async function markOwnedTable(
          location = tableLocationOf(read);
       }
       await site.run(
-         ownedTableMarkSql(segments, owner, site.dialect, location),
+         ownedTableMarkSql(segments, owner, site.dialect, location, build),
       );
    } catch (err) {
       logger.warn(
          "Could not mark a built table as this package's; its run's records say so instead",
          { physicalTableName, owner, code: errorCodeOf(err) },
+      );
+   }
+}
+
+/**
+ * The build stamp on the table `physicalTableName` at `site`
+ * ({@link BuildStamp}): `none` when the table carries none (no table, no
+ * mark, a mark with no stamp), `unread` when the probe failed, and
+ * `unsupported` on a dialect whose marks cannot be read. Never throws.
+ */
+export async function readBuildStamp(
+   site: Pick<TableSite, "dialect" | "segments" | "run">,
+   physicalTableName: string,
+): Promise<BuildStamp | "none" | "unread" | "unsupported"> {
+   if (!tableOwnershipDialectSupported(site.dialect)) return "unsupported";
+   let rows: Record<string, unknown>[];
+   try {
+      rows = await probeAt(
+         site,
+         ownedTableProbeSql(site.segments(physicalTableName), site.dialect),
+      );
+   } catch {
+      return "unread";
+   }
+   const tables = rows.filter(
+      (row) => String(field(row, "kind") ?? "").toUpperCase() !== "VIEW",
+   );
+   if (tables.length !== 1) return "none";
+   return parseBuildStampComment(field(tables[0], "comment")) ?? "none";
+}
+
+/**
+ * Stamp the staging table `stagingTableName` at `site` with `owner`'s mark
+ * and the build that wrote it, before its swap, so the rename carries the
+ * stamp onto the served name. Best-effort: a stamp that cannot be written
+ * leaves the table unstamped, which a later build reads as a build of
+ * unknown generation (it rebuilds, never skips). Never throws.
+ */
+export async function stampStagingTable(
+   site: Pick<TableSite, "dialect" | "segments" | "run">,
+   stagingTableName: string,
+   owner: string,
+   build: BuildStamp,
+): Promise<void> {
+   if (!tableOwnershipDialectSupported(site.dialect)) return;
+   try {
+      await site.run(
+         ownedTableMarkSql(
+            site.segments(stagingTableName),
+            owner,
+            site.dialect,
+            undefined,
+            build,
+         ),
+      );
+   } catch (err) {
+      logger.warn(
+         "Could not stamp a staging table with its build; the table it becomes is read as a build of unknown generation",
+         { stagingTableName, owner, code: errorCodeOf(err) },
       );
    }
 }

@@ -2515,6 +2515,32 @@ export class ChainedShapeNotCarriedError extends Error {
  * left as it was: the read runs before the write is swapped in or committed
  * wherever the build has a staging table or a transaction.
  */
+/**
+ * A re-sent build refused because a swap another runner cut short left the
+ * previous table beside the table at its name, and this run could not put
+ * it back, nor tell whether the table there is a committed build: building
+ * would replace the last good copy with nothing committed in its place.
+ * Retryable: the cut runner's repair, or a later re-send, settles it.
+ */
+export class CutSwapUnsettledError extends Error {
+   get kind(): "cut_swap_unsettled" {
+      return "cut_swap_unsettled";
+   }
+
+   /** The SourceFailure `code`. */
+   readonly code = "cut_swap_unsettled";
+
+   constructor(table: string, why: string) {
+      super(
+         `The table ${table} is not built: a swap another runner cut short ` +
+            `left its previous build beside it, and ${why}. Nothing was ` +
+            `written; a retry settles it once the other runner's repair, or ` +
+            `this one, has.`,
+      );
+      this.name = "CutSwapUnsettledError";
+   }
+}
+
 export class ContractCaptureFailedError extends Error {
    get kind(): "contract_capture_failed" {
       return "contract_capture_failed";
@@ -4206,6 +4232,7 @@ interface ErrorByKind {
    chained_upstream_missing: ChainedUpstreamMissingError;
    chained_shape_not_carried: ChainedShapeNotCarriedError;
    contract_capture_failed: ContractCaptureFailedError;
+   cut_swap_unsettled: CutSwapUnsettledError;
    schema_incompatible: SchemaIncompatibleError;
    definition_changed: DefinitionChangedError;
    upstream_connection_unproven: UpstreamConnectionUnprovenError;
@@ -4346,6 +4373,7 @@ const ERROR_CLASSES: {
    chained_upstream_missing: ChainedUpstreamMissingError,
    chained_shape_not_carried: ChainedShapeNotCarriedError,
    contract_capture_failed: ContractCaptureFailedError,
+   cut_swap_unsettled: CutSwapUnsettledError,
    schema_incompatible: SchemaIncompatibleError,
    definition_changed: DefinitionChangedError,
    upstream_connection_unproven: UpstreamConnectionUnprovenError,
@@ -5874,6 +5902,7 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
    chained_upstream_missing: UNHANDLED,
    chained_shape_not_carried: UNHANDLED,
    contract_capture_failed: UNHANDLED,
+   cut_swap_unsettled: UNHANDLED,
    schema_incompatible: UNHANDLED,
    definition_changed: UNHANDLED,
    upstream_connection_unproven: UNHANDLED,

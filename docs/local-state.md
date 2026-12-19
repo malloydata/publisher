@@ -129,6 +129,9 @@ two of them. What a restart does about each gap:
 | Run                                                            | After `MANIFEST_ROWS_READY`, before `MANIFEST_FILE_READY`                                             | A run record in `MANIFEST_ROWS_READY` whose manifest nothing serves                                                                    | Marks it `FAILED`. When its package next loads or runs, drops each table the run's manifest names that no committed run, loaded copy or registered manifest names, one at an author's `name=` included. What serves under each name is whatever the swap left there: see [What a name serves after an interrupted run](#what-a-name-serves-after-an-interrupted-run) | A new build is accepted                                                  |
 | Run                                                            | After `MANIFEST_FILE_READY`                                                                           | A settled run                                                                                                                          | Nothing to do                                                                                                                                                                                                                                                                                                                                                        | A new build is accepted                                                  |
 | Run                                                            | Between the swap of one target onto its served name and the build of the next                         | A run record in `PENDING`; the first target's name holds this run's table, the next target's the previous build's                      | Marks it `FAILED` (`RUN_INTERRUPTED`, retryable). Each name keeps the table it holds, so the two serve rows of different builds until a later run commits ([below](#what-a-name-serves-after-an-interrupted-run))                                                                                                                                                    | A new build is accepted; a forced one makes every target one build again |
+| Run                                                            | Between the two renames of a swap, off Postgres and DuckDB                                            | No table at the served name, the previous one at `<name>_o`, the new one under its staging name; the target `swapping`                 | Standalone: at the package's next load or run, puts the previous table back under its name and drops the staging table. Host-instructed: recorded in the target's `owes`, settled by the host's re-send. The target `failed`                                                                                                                                         | A new build is accepted                                                  |
+| Run                                                            | After a delta's range is recorded, before its statement                                               | The table as before the run; the target `building` with its `deltaRange`                                                               | Marks the run `FAILED` (`RUN_INTERRUPTED`); the repair finds nothing running and records the target `failed`                                                                                                                                                                                                                                                         | A new build applies the delta once: no key twice                         |
+| Run                                                            | After an extract generation is written, before the manifest                                           | The generation's table, which no manifest names; the target `swapped` with its entry                                                   | Marks the run `FAILED` (`RUN_INTERRUPTED`); the generation is reclaimed as any unrecorded one is                                                                                                                                                                                                                                                                     | A new build writes a later generation                                    |
 | Run                                                            | `SIGTERM` while a build statement runs                                                                | Nothing active: the shutdown aborted the run, waited for it to unwind, and recorded it ([A run and a shutdown](#a-run-and-a-shutdown)) | Nothing to do: the run is `FAILED` "Interrupted: the server shut down" (`RUN_INTERRUPTED`, retryable)                                                                                                                                                                                                                                                                | A new build is accepted                                                  |
 
 Three invariants hold after any of these: nothing half-made is served (a table is served whole or
@@ -162,11 +165,132 @@ name:
   They stay so until a later run of the package rebuilds them and commits.
 - **A name the run was swapping when it stopped.** On Postgres and DuckDB a swap is one
   transaction, so the name holds one table or the other. Elsewhere (BigQuery, Snowflake, MySQL,
-  Trino, Databricks, SQL Server) the served table is renamed aside to its backup name first,
-  `<name>_o<id>` (`<id>` the first 11 characters of the source's `sourceEntityId`, hyphens
-  removed), so a kill between that rename and the next leaves **no table at the name**: a query of
-  that source fails with a not-found until the next build of it, whose swap puts a table back (and
-  restores the backup should that swap fail). The previous rows are in the backup meanwhile.
+  Trino, Databricks, SQL Server) the served table is renamed aside to `<name>_o<run>` first (a
+  backup name of that run's own), so a kill between that rename and the next leaves **no table at
+  the name**. From 0.28.0, for a standalone run, the package's next load or run puts the previous
+  table back from that backup (and drops the interrupted run's table, should it already hold the
+  name): the previous good build serves again, never the cut-short one
+  ([below](#what-a-run-records-as-it-builds)). For a host-instructed run, the name stays as the
+  kill left it until the host re-sends the instruction, which settles it first. Before 0.28.0, the
+  name stayed empty until the next build of the source.
+
+### What a run records as it builds
+
+From 0.28.0 a run records each table it builds in the run store's `materialization_targets` (a
+table in `publisher.db`, or in the [catalog on Postgres](#a-catalog-on-postgres)), one row per
+table, keyed by the run, the source entity and the table. Every table the run means to build is
+recorded `planned` before it builds any, and each later phase is written **before** the warehouse
+step it guards, so a row never says less than the warehouse may hold:
+
+| Phase      | Written before                                                                       | What the warehouse may hold                                                                                           |
+| ---------- | ------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------- |
+| `planned`  | the run's first build                                                                | Nothing of this run's                                                                                                 |
+| `building` | the staging table's first statement; a delta's script; an extract generation's write | A staging table (its name in `stagingTableName`), part of a delta, or part of a generation; a statement may still run |
+| `built`    | the swap                                                                             | A complete staging table whose contract was read                                                                      |
+| `swapping` | the swap's first statement                                                           | Either table under the served name; off Postgres and DuckDB, possibly none, with the previous one at `<name>_o`       |
+| `swapped`  | nothing more (written once the table is in place, with its manifest entry)           | This run's table under the served name                                                                                |
+| `failed`   | nothing (written once the build stopped)                                             | The previous table under the served name                                                                              |
+
+A phase that cannot be written stops the build before its step: the build fails, its staging table is
+dropped and the previous table keeps serving. A delta also records the range it applies
+(`deltaRange`) and its generation in `building`. `swapped` and `failed` are written best-effort,
+since the step they follow has already happened. `get-materialization` answers the run's rows as
+`targets` (a host-only field). A run's rows go with its record.
+
+Each target's `statementHandles` say where its statements run: its connection, the run's tag
+(`publisherRun`, which every build statement carries as a BigQuery job label, a Snowflake
+`QUERY_TAG` property and a Postgres `application_name`, see [query-metadata.md](query-metadata.md)),
+and on Postgres the backend (`pid` and `backend_start`) each statement ran on, recorded before the
+statement is sent.
+
+A build writes its staging table under a name of its generation's own, `<name>_<address,
+8 characters>g<generation, base 36, 3 characters>`, 13 characters as the name before
+generations was, so the staging table a crash left for generation `g` is never the one generation
+`g+1` writes.
+
+**The build stamp.** Every stored table carries, in its ownership mark (its comment, or a BigQuery
+table's description), the build that wrote it: `build=<address, 12 characters>:<generation>`, with
+`:r` for a full rebuild of an incremental table. It is written on the staging table before the swap,
+so the rename carries it, and again with the mark after every build, a delta included. On Postgres
+the staging table's stamp is written in the same statement string as its `CREATE TABLE … AS`, which
+Postgres commits as one transaction, so no crash leaves a complete staging table unstamped. On every
+other dialect it is written by the next statement, so a process that dies between the two leaves an
+unstamped staging table, which no repair can tell from another runner's build: it stays, reported
+in its target's `owes`, until an operator drops it or a build of that generation replaces it. A release
+before 0.28.0 reads a mark with a stamp as no mark at all; 0.28.0 is a release you do not roll back
+from ([upgrading-to-0.28.md](upgrading-to-0.28.md)).
+
+**One actor per table.** Only one actor ever changes a stored table, its backup or its staging
+table, so no two runners settle the same table at once:
+
+- A **host-instructed** run's tables are its host's. The host sends one placement of an instruction
+  at a time, and that placement, the re-send, is the only actor that settles what an interrupted
+  run left at the table (below). The runner the interrupted run was on changes nothing there.
+- A **standalone** run is single-replica: its own repair settles what it left.
+
+Each swap moves the served table aside to a backup name of its own run (`<name>_o<11 hex
+characters of the run's id>`), so no two swaps share one. A table found under the backup name
+every swap shared before 0.28.0 (`<name>_o<address>`) is reported in `owes`, and put back only
+when the name is empty.
+
+**The repair.** The first time a package loads or runs after one of its runs was failed as
+interrupted (`RUN_INTERRUPTED`, retryable), before anything of that run is reclaimed, each of its
+targets left `building`, `built` or `swapping` is repaired, then recorded `failed`:
+
+- `building`: the statements the run left running are found by what the target recorded and
+  cancelled (a Postgres backend by its pid, start and `application_name`; BigQuery jobs by their
+  `publisher_run` label, in the connection's location; Snowflake queries by their `QUERY_TAG`). A
+  cancel that cannot be confirmed (MySQL, Trino, Databricks or SQL Server, a BigQuery connection
+  with no location, a read that fails) leaves the target owed, and the next load or run tries
+  again. A cancel stops only that run's own statements, so it is done for either kind of run.
+- **A host-instructed run**: nothing else. No table is renamed, parked, restored or dropped. What
+  the run left (its staging table, its backup, a table under the shared pre-0.28.0 backup name) is
+  recorded in the target's `owes`, for the host's re-send to settle.
+- **A standalone run**, `swapping`, off Postgres and DuckDB: the cut swap is settled as a re-send
+  settles one (below), the run itself settling: an empty name gets the backup back; the run's own
+  build at the name is kept, its backup dropped, only when a committed manifest names it, and
+  otherwise is parked under a scratch name only that run uses (`<name>_r<11 hex characters of
+the run's id>`) while the backup is put back, then dropped.
+- **A standalone run**'s staging table is dropped only once its cancel is confirmed and its stamp
+  names that run (`build=…@<run>`). One no stamp proves is the run's stays, the repair stays owed,
+  and the target reports it in `owes`.
+
+**A re-sent instruction.** A host's instruction for the same generation of the same address into
+the same table as a build that already happened builds nothing: the entry a run on this server
+recorded for it (`swapped`) is committed again, while the table's stamp still names that build, or,
+on a server with no such record, the entry is read back from the table its stamp proves. Either
+carries `reused: "already_built"`. A table rebuilt or dropped since builds again, and an
+incremental table only its stamp proves is rebuilt in full, since its boundary cannot be proven
+from the table. A standalone run mints a generation of its own, and is never taken for a re-send.
+A re-send that finds a swap cut short at its table (only where the swap renames aside, so never on
+Postgres or DuckDB) adopts nothing, and settles it first, whichever generation the cut was at. It
+finds each cut's backup through the run that cut it: the run the table at the name is stamped by
+(the staging table renamed in carries it); when the name is empty, the run the staging table of
+its generation, or of the one before, is stamped by; and the runs whose targets owe a backup at the
+table. Then, with the repair's own reading of "committed" (a committed run of this server, or a
+host's registered manifest):
+
+- an empty name gets a backup back, so the name is never left empty;
+- the table at the name is a committed build of the source (the cut build, or one built since): a
+  backup beside it, an older copy, is dropped;
+- it is the cut build and is not committed: it is parked under the re-sending run's scratch name,
+  the backup put back, and the parked copy dropped (put back under the name if the restore fails);
+- whether it is committed cannot be read, the table at the name is neither a committed build of
+  the source nor the cut build (only a table whose stamp names the cut build is ever moved), or a
+  step fails: the re-send is refused, retryably (`cut_swap_unsettled`), and builds nothing.
+
+A backup it settles is struck from what earlier targets owe. What it could not settle is reported
+in its target's `owes`; a copy it parked and could not drop is dropped by the next re-send of that
+table.
+
+**A delta from an outgrown ledger.** A delta's boundary names the build it describes (the ledger's
+`builtGeneration`). When the table's stamp names a newer build at the same address (a reseed or a
+delta landed whose manifest never reached the ledger), the table is rebuilt in full instead
+(step reason `table_rebuilt_since_ledger`), so a delta never writes a key twice across runners. A
+stamp that cannot be read is not trusted either: the table is rebuilt in full (step reason
+`table_unreadable`). A boundary written before 0.28.0 names no build and is not guarded, but none is
+read for a 0.28.0 table: 0.28.0 re-addresses every stored table, so each is rebuilt in full once on
+upgrade, and that build's boundary names it.
 
 The durability specs under `packages/server/tests/integration/durability/` (and a few unit specs) pin
 known gaps: each asserts the fixed behaviour, names its issue, and is skipped unless

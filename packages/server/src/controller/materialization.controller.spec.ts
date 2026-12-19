@@ -1134,6 +1134,7 @@ describe("MaterializationController responses", () => {
             createMaterialization: sinon.stub().resolves(run(version)),
             stopMaterialization: sinon.stub().resolves(run(version)),
             getMaterialization: sinon.stub().resolves(run(version)),
+            getMaterializationTargets: sinon.stub().resolves([]),
             listMaterializations: sinon.stub().resolves([run(version)]),
          } as unknown as MaterializationService;
          const controller = new MaterializationController(service);
@@ -1148,5 +1149,45 @@ describe("MaterializationController responses", () => {
             expect(answer.metadata).toEqual(run(version).metadata);
          }
       }
+   });
+
+   it("answers a run's targets on get-materialization alone, each as the wire names it", async () => {
+      const service = {
+         getMaterialization: sinon.stub().resolves(run(null)),
+         getMaterializationTargets: sinon.stub().resolves([
+            {
+               materializationId: "m1",
+               sourceEntityId: "a",
+               environmentId: "env-1",
+               kind: "stored",
+               address: "a",
+               generation: 2,
+               physicalTableName: "t",
+               stagingTableName: "t_a_g2",
+               phase: "building",
+               statementHandles: { connectionName: "w" },
+               entry: null,
+               deltaRange: null,
+               owes: null,
+               updatedAt: new Date(0),
+            },
+         ]),
+      } as unknown as MaterializationService;
+      const answer = await new MaterializationController(
+         service,
+      ).getMaterialization("env", "pkg", "m1");
+      expect(answer.targets).toEqual([
+         {
+            sourceEntityId: "a",
+            kind: "stored",
+            address: "a",
+            generation: 2,
+            physicalTableName: "t",
+            stagingTableName: "t_a_g2",
+            phase: "building",
+            statementHandles: { connectionName: "w" },
+            updatedAt: new Date(0).toISOString(),
+         },
+      ]);
    });
 });

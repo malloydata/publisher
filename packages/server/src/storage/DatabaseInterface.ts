@@ -469,6 +469,52 @@ export interface ResourceRepository extends Partial<VersionContractStore> {
     */
    renewMaterializationLease(id: string): Promise<boolean>;
    deleteMaterialization(id: string): Promise<void>;
+   /**
+    * Write one target's row (insert, or update the row of the same run and
+    * source entity). Throws when the store does not take it: the build does
+    * not take the step the phase guards.
+    */
+   writeMaterializationTarget(write: MaterializationTargetWrite): Promise<void>;
+   /** Write several targets' first rows in one transaction. */
+   writeMaterializationTargets(
+      writes: readonly MaterializationTargetWrite[],
+   ): Promise<void>;
+   /**
+    * The newest `swapped` target with an entry for `generation` of the build
+    * at `address` into `physicalTableName`, in environment `environmentId`,
+    * of any run but `excludeRunId`: what proves a re-sent instruction was
+    * already built. Null when there is none.
+    */
+   findSwappedMaterializationTarget(query: {
+      environmentId: string;
+      address: string;
+      generation: number;
+      physicalTableName: string;
+      excludeRunId: string;
+   }): Promise<MaterializationTarget | null>;
+   /**
+    * Replace the statement handles of one target's row, its phase kept:
+    * where a statement of its build runs, learned once the phase is written.
+    */
+   writeMaterializationTargetHandles(
+      key: Pick<
+         MaterializationTargetWrite,
+         "materializationId" | "sourceEntityId" | "physicalTableName"
+      >,
+      handles: StatementHandles,
+   ): Promise<void>;
+   /**
+    * The targets of environment `environmentId` at `physicalTableName` that
+    * owe tables to the warehouse (`owes` not empty), of any run.
+    */
+   listOwingMaterializationTargets(query: {
+      environmentId: string;
+      physicalTableName: string;
+   }): Promise<MaterializationTarget[]>;
+   /** A run's targets, by source entity and table. */
+   listMaterializationTargets(
+      materializationId: string,
+   ): Promise<MaterializationTarget[]>;
 }
 
 /** A named entry of a connection or destination list, as its row stores it. */
@@ -532,6 +578,91 @@ export interface Materialization {
    leaseOwner?: string | null;
    leaseExpiresAt?: Date | null;
 }
+
+/**
+ * Where a run's build of one table has got to, each written before the
+ * warehouse step it guards (docs/local-state.md, "What a run records as it
+ * builds"):
+ * - `planned`: the run means to build it, and has written nothing;
+ * - `building`: its statement that writes may be running (a staging CTAS,
+ *   a delta, an extract generation's write);
+ * - `built`: the staging table is complete and its contract read;
+ * - `swapping`: the swap onto the served name may be under way;
+ * - `swapped`: the served name holds this build (`entry` says what it is);
+ * - `failed`: the build stopped; the served name holds what it held before.
+ */
+export type MaterializationTargetPhase =
+   | "planned"
+   | "building"
+   | "built"
+   | "swapping"
+   | "swapped"
+   | "failed";
+
+/**
+ * Where a build's warehouse statements run, so a statement a dead process
+ * left running can be found: the connection, and where the warehouse names
+ * the statement, its handle.
+ */
+export interface StatementHandles {
+   connectionName: string;
+   [handle: string]: unknown;
+}
+
+/** One table a run builds, as `materialization_targets` keeps it. */
+export interface MaterializationTarget {
+   materializationId: string;
+   sourceEntityId: string;
+   environmentId: string;
+   /** `stored` (a table swapped onto its name) or `extract` (a generation's own table). */
+   kind: "stored" | "extract";
+   /** The address the build is at, which its generation counts at. */
+   address: string;
+   generation: number | null;
+   physicalTableName: string;
+   /** The name a stored build writes before its swap; null for an extract or a delta. */
+   stagingTableName: string | null;
+   phase: MaterializationTargetPhase;
+   statementHandles: StatementHandles | null;
+   /** The manifest entry, once swapped. */
+   entry: Record<string, unknown> | null;
+   /** The range an incremental delta applies, recorded before it runs. */
+   deltaRange: Record<string, unknown> | null;
+   /**
+    * Tables the build left in the warehouse that a later repair or re-send
+    * must settle; empty or null when it owes none.
+    */
+   owes: string[] | null;
+   updatedAt: Date;
+}
+
+/**
+ * A write of one target's row: its key (the run, the source entity and the
+ * table), its phase and the fields that phase learned. A field left out
+ * keeps what the row holds; the first write of a row must name `kind` and
+ * `address`.
+ */
+export type MaterializationTargetWrite = Pick<
+   MaterializationTarget,
+   | "materializationId"
+   | "sourceEntityId"
+   | "physicalTableName"
+   | "environmentId"
+   | "phase"
+> &
+   Partial<
+      Pick<
+         MaterializationTarget,
+         | "kind"
+         | "address"
+         | "generation"
+         | "stagingTableName"
+         | "statementHandles"
+         | "entry"
+         | "deltaRange"
+         | "owes"
+      >
+   >;
 
 /**
  * Set (`true`) in the metadata of a deleted version's run that still owes

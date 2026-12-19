@@ -15,6 +15,8 @@
  */
 
 import { STORED_ADDRESS_SCHEME } from "../../address/stored_address";
+import type { BuildStamp } from "./table_mark_sql";
+import type { TargetCheckpoint } from "./target_checkpoints";
 import { isGeneration } from "../domain/generation";
 import { parseSourceID } from "../../source_identity";
 import { rollupLabel } from "../domain/rollup_measures";
@@ -98,6 +100,7 @@ import { withSpan } from "../../../telemetry";
 import { errMessage } from "../../../utils";
 import { TablePath, UnquotableIdentifierError } from "../../quoting";
 import { DatabaseTier } from "./database_build_strategy";
+import { ALREADY_BUILT, alreadyBuilt } from "./already_built";
 import {
    edgesBySourceID,
    materializePlansOf,
@@ -265,6 +268,7 @@ async function markBuiltOwnedTable(
    persistSource: PersistSource,
    ownedTarget: OwnedTableTarget,
    connection: MalloyConnection,
+   build: BuildStamp | undefined,
 ): Promise<void> {
    await atTableSite(
       ownedTarget,
@@ -274,6 +278,7 @@ async function markBuiltOwnedTable(
             site,
             ownedTarget.physicalTableName,
             packageOwnerOf(run),
+            build,
          ),
       { write: true },
    ).catch((err) =>
@@ -282,6 +287,26 @@ async function markBuiltOwnedTable(
          code: errorCodeOf(err),
       }),
    );
+}
+
+/**
+ * The build a table holds once `built` is in place, as its mark stamps it:
+ * the generation its entry will name ({@link withInstructedGeneration}) at
+ * the address it was built at, a reseed when it rebuilt an incremental table
+ * in full. Undefined when the entry names no generation.
+ */
+function buildStampOf(
+   built: ManifestEntry,
+   instruction: BuildInstruction,
+   address: string,
+): BuildStamp | undefined {
+   const generation = withInstructedGeneration(built, instruction).generation;
+   if (!isGeneration(generation)) return undefined;
+   return {
+      address,
+      generation,
+      reseed: built.refresh === "full" || instruction.reseed === true,
+   };
 }
 
 /**
@@ -327,6 +352,70 @@ function recordGatedSourceFailure(
             : {}),
       },
    );
+}
+
+/** What a re-send's check reads of its run ({@link alreadyBuilt}). */
+function resendSeams(
+   run: InstructedRun,
+   checkpoint: TargetCheckpoint | undefined,
+): Pick<
+   Parameters<typeof alreadyBuilt>[0],
+   "targets" | "hostInstructed" | "runId" | "committed" | "owe"
+> {
+   const runId = run.buildMetadata?.publisherRunId;
+   return {
+      ...(run.targets ? { targets: run.targets } : {}),
+      hostInstructed: run.planFacts.hostInstructed === true,
+      ...(runId ? { runId } : {}),
+      ...(run.committedBuild ? { committed: run.committedBuild } : {}),
+      ...(checkpoint ? { owe: (names) => checkpoint.owe(names) } : {}),
+   };
+}
+
+/**
+ * The run's record of the stored table `instruction` builds
+ * (target_checkpoints.ts), at `address`, the content address it is built
+ * at, or undefined when the run records none.
+ */
+function checkpointOf(
+   run: InstructedRun,
+   instruction: BuildInstruction,
+   address: string,
+   connectionName: string,
+): TargetCheckpoint | undefined {
+   return run.targets?.of({
+      sourceEntityId: instruction.sourceEntityId,
+      kind: "stored",
+      address,
+      ...(typeof instruction.generation === "number"
+         ? { generation: instruction.generation }
+         : {}),
+      physicalTableName: instruction.physicalTableName,
+      connectionName,
+   });
+}
+
+/**
+ * Record a stored table's build as swapped, with its entry
+ * (target_checkpoints.ts). Never throws: the swap has happened, so a record
+ * that fails is logged and the build stands.
+ */
+async function recordSwapped(
+   checkpoint: TargetCheckpoint | undefined,
+   built: ManifestEntry,
+   run: InstructedRun,
+   instruction: BuildInstruction,
+): Promise<void> {
+   if (!checkpoint) return;
+   try {
+      await checkpoint.phase("swapped", { entry: built });
+   } catch (err) {
+      logger.warn("Could not record a built table on its run's targets", {
+         runId: run.buildMetadata?.publisherRunId,
+         sourceEntityId: instruction.sourceEntityId,
+         code: errorCodeOf(err),
+      });
+   }
 }
 
 /** A stored table's node in the run's walk (run_walk.ts). */
@@ -459,6 +548,7 @@ export class InstructedBuild {
          hostInstructed = false,
          uniqueness,
          packageRuns,
+         committedBuild,
       } = options;
       const { builds, tables, connections } = compiled;
       const index = indexInstructions(instructions, tables);
@@ -481,6 +571,8 @@ export class InstructedBuild {
          ...(options.rebuiltToVerify && !hostInstructed
             ? { rebuiltToVerify: options.rebuiltToVerify }
             : {}),
+         ...(options.targets ? { targets: options.targets } : {}),
+         ...(committedBuild ? { committedBuild } : {}),
          index,
          // Once per run: it depends only on the plan.
          planFacts: {
@@ -907,6 +999,14 @@ export class InstructedBuild {
          ),
       );
       const entry = withInstructedGeneration(checked, instruction);
+      // The served name holds this build, and the entry says what it is.
+      // Best-effort: the table is in place whatever comes of the write.
+      await recordSwapped(
+         checkpointOf(run, instruction, sourceEntityId, graphConnectionName),
+         entry,
+         run,
+         instruction,
+      );
       run.builtSources.push(persistSource.name);
       reportSourceBuilt(
          {
@@ -1103,6 +1203,14 @@ export class InstructedBuild {
       // Set once the build itself starts: a source that fails before it
       // (ownership, uniqueness) ran no build to time.
       let buildStartedAt: number | undefined;
+      // The run's record of this table, each phase written before the step
+      // it guards (target_checkpoints.ts).
+      const checkpoint = checkpointOf(
+         run,
+         instruction,
+         sourceEntityId,
+         graphConnectionName,
+      );
       const checkBuildAndMark = async (): Promise<ManifestEntry> => {
          // A `name=` another package holds fails the source before anything
          // is written, the uniqueness check included.
@@ -1121,6 +1229,26 @@ export class InstructedBuild {
          // recorded: refused before anything is written when it failed or
          // is not recorded (pair_leaf_gate.ts).
          assertPairLeafKeys(run, persistSource);
+
+         // A re-sent instruction for a build that already happened commits
+         // that build's entry and builds nothing; an incremental table only
+         // its stamp proves is rebuilt in full (already_built.ts).
+         const proof = await alreadyBuilt({
+            instruction,
+            address: sourceEntityId,
+            persistSource,
+            connection,
+            ...resendSeams(run, checkpoint),
+            incremental:
+               sourceIncrementalRefresh(run.incremental, persistSource, {
+                  physicalTableName: instruction.physicalTableName,
+                  sourceEntityId,
+               }) !== undefined,
+         });
+         if (proof && "entry" in proof) return proof.entry;
+         const buildInstruction: BuildInstruction = proof?.reseed
+            ? { ...instruction, reseed: true }
+            : instruction;
 
          // An inlined join_one must match at most one row: checked on
          // the source's own connection before anything is written.
@@ -1148,7 +1276,7 @@ export class InstructedBuild {
          run.onBuildStarted?.(instruction, ownedTarget !== undefined);
          let built = await this.seams.buildOneSource({
             persistSource,
-            instruction,
+            instruction: buildInstruction,
             connection,
             manifest: run.manifest,
             environment: run.environment,
@@ -1164,6 +1292,14 @@ export class InstructedBuild {
             ...(overStoredUpstreams ? { overStoredUpstreams } : {}),
             ...rollupOptions(compiled.tables[persistSource.sourceID]),
             ...(run.signal ? { signal: run.signal } : {}),
+            ...(checkpoint ? { checkpoint } : {}),
+            stampAs: {
+               owner: packageOwnerOf(run),
+               address: sourceEntityId,
+               ...(run.buildMetadata?.publisherRunId
+                  ? { run: run.buildMetadata.publisherRunId }
+                  : {}),
+            },
          });
          // A manifest travels without its build plan, so this is the only
          // signal that a table belongs to a rollup in no model file; served
@@ -1190,6 +1326,7 @@ export class InstructedBuild {
                persistSource,
                markTarget,
                connection,
+               buildStampOf(built, instruction, sourceEntityId),
             );
          }
          return built;
@@ -1205,6 +1342,8 @@ export class InstructedBuild {
               )
             : await checkBuildAndMark();
       } catch (buildErr) {
+         // Only a build that began wrote anything to record.
+         if (buildStartedAt !== undefined) await checkpoint?.failed();
          // Retired once the name's lock is let go: the retire takes the
          // table, package and version locks (run/README.md).
          if (ownedTarget && buildErr instanceof TableOwnershipError) {
@@ -2530,7 +2669,12 @@ function withBuiltProvenance(
    const { builtFrom: _unset, ...rest } = entry;
    return {
       ...rest,
-      builtAt: new Date().toISOString(),
+      // An entry a re-sent instruction did not build keeps when its build
+      // finished.
+      builtAt:
+         entry.reused === ALREADY_BUILT && entry.builtAt
+            ? entry.builtAt
+            : new Date().toISOString(),
       builtAddress: address,
       addressScheme: STORED_ADDRESS_SCHEME,
       ...(builtFrom.length > 0 ? { builtFrom } : {}),
