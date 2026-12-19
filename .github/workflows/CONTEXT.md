@@ -157,8 +157,16 @@ with the result. It holds no secret but stays on GitHub-hosted
 `ubuntu-latest`, where its absolute budgets were calibrated, and it is **not a required check yet**: its flake rate on PRs decides
 that. It path-filters, which is only safe because it is not required (see below).
 
-One workflow holds real warehouse credentials, and should be treated as such when edited:
-`connection-integration-tests.yml` (the full connection matrix).
+Two workflows hold real warehouse credentials, and each should be treated as such when edited:
+`connection-integration-tests.yml` (the full connection matrix) and `warehouse-conformance.yml`
+(materialization conformance on BigQuery and Snowflake: nightly, on demand, and on a same-repo PR
+carrying the `warehouse-conformance` label). The second uploads an artifact from a public repository,
+so it names the `warehouse-conformance` environments for its secrets (main only, or a reviewer's
+approval for a labelled PR), uploads only the spec's scrubbed report, and fails the job rather than
+upload a file holding any piece of either key or the Snowflake account. The environments protect
+nothing until an admin creates both with those rules and moves the `SNOW_CI_*` secrets into them:
+until then a job naming a missing environment gets an unprotected one created on the fly, and reads
+the repository and organization secrets as before.
 
 Every workflow a pull request triggers shares one `concurrency:` rule: runs for a PR are grouped by
 its number and a new push cancels the one in flight, while every other event (push to `main`,
