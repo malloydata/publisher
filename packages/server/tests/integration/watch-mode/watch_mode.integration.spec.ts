@@ -19,14 +19,15 @@ import {
  * copy-mode gate it depends on.
  *
  * Watch mode only recompiles source edits when the server is started with
- * `--watch-env` (i.e. `PUBLISHER_WATCH=<env>`): that flag mounts local-dir
- * packages as in-place symlinks instead of copies, so an edit to the source
- * directory is visible to the chokidar watcher, which recompiles just that
- * package via `Environment.getPackage(name, reload=true)`. Without the flag
+ * `--watch-env` (i.e. `PUBLISHER_WATCH=<env>`): that flag serves local-dir
+ * packages from their source directories, where they are, instead of copies
+ * (nothing is linked or copied under `publisher_data/`), so an edit to the
+ * source directory is visible to the chokidar watcher, which recompiles just
+ * that package via `Environment.getPackage(name, reload=true)`. Without the flag
  * packages stay copies and source edits do not propagate, even if a watcher is
  * started over REST: production keeps the decoupled copy semantics.
  *
- * That mount decision is made in the `EnvironmentStore` constructor, before any
+ * That decision is made in the `EnvironmentStore` constructor, before any
  * package loads, and the admin API's `PUT /watch-mode` resolves the env from the on-disk
  * `publisher.config.json`. Neither can be driven through the shared in-process
  * REST harness (one cached server + store for the whole file), so this suite
@@ -45,7 +46,7 @@ interface TestServer {
    baseUrl: string;
    /** The admin listener, where watch mode is one resource. */
    adminUrl: string;
-   /** publisher_data/<env>/<pkg>: a symlink under watch mode, a real dir otherwise. */
+   /** publisher_data/<env>/<pkg>: absent under watch mode, the published package otherwise. */
    mountedPkgPath: string;
    /** Writable source package dir the tests mutate to simulate source edits. */
    srcDir: string;
@@ -117,8 +118,8 @@ const modelsText = async (baseUrl: string): Promise<string> => {
 
 /**
  * Boot a dedicated Publisher server subprocess from source against a seeded
- * config. With `watch: true` the env is passed via `PUBLISHER_WATCH`, enabling
- * the in-place symlink mount and auto-starting the watcher after env load.
+ * config. With `watch: true` the env is passed via `PUBLISHER_WATCH`, serving
+ * the package from its source and auto-starting the watcher after env load.
  */
 async function startServer(opts: { watch: boolean }): Promise<TestServer> {
    const src = writeSourcePackage(PKG_NAME);
@@ -186,20 +187,18 @@ describe("Watch-mode source-edit live reload via --watch-env (E2E)", () => {
       server = null;
    });
 
-   // ── in-place mount ────────────────────────────────────────────────
+   // ── served by location ────────────────────────────────────────────
 
-   it("mounts a local-dir package in place (resolving to the source)", () => {
-      // A copy would resolve to a distinct path under publisher_data; an
-      // in-place mount resolves back to the source dir. realpath covers both a
-      // POSIX symlink and a Windows directory junction.
-      expect(fs.realpathSync(server!.mountedPkgPath)).toBe(
-         fs.realpathSync(server!.srcDir),
-      );
-      if (process.platform !== "win32") {
-         expect(fs.lstatSync(server!.mountedPkgPath).isSymbolicLink()).toBe(
-            true,
-         );
+   it("serves a local-dir package from its source, placing nothing under publisher_data", () => {
+      // No copy, no symlink and no junction: the package is read where it is.
+      let linked = false;
+      try {
+         fs.lstatSync(server!.mountedPkgPath);
+         linked = true;
+      } catch {
+         // Nothing there, not even a dangling link.
       }
+      expect(linked).toBe(false);
    });
 
    // ── status lifecycle / validation ─────────────────────────────────
@@ -287,8 +286,8 @@ describe("Watch-mode source-edit live reload via --watch-env (E2E)", () => {
    });
 
    it("compiles an import that climbs between the mounted package's own directories", async () => {
-      // The package root is a symlink to the source: the import confinement
-      // compares realpaths, so a ../ that stays inside the source still reads.
+      // The package root is the source directory: a ../ that stays inside it
+      // still reads.
       fs.mkdirSync(path.join(server!.srcDir, "lib", "sub"), {
          recursive: true,
       });
@@ -358,21 +357,22 @@ describe("Watch-mode source-edit live reload via --watch-env (E2E)", () => {
 
    it("survives a transient compile error during reload and recovers", async () => {
       // The most common watch action is saving a model mid-edit with a
-      // transient syntax error. That must not destroy the in-place mount: a
-      // failed-load cleanup that rm'd the mount symlink would brick the package
-      // until a restart. Write an invalid model, confirm the mount survives,
-      // then fix it and confirm the package recompiles and serves the new source.
+      // transient syntax error. That must not touch the source directory: a
+      // failed-load cleanup that removed it would destroy the author's work.
+      // Write an invalid model, confirm the source survives, then fix it and
+      // confirm the package recompiles and serves the new source.
       const badPath = path.join(server!.srcDir, "broken.malloy");
       const broken = { [badPath]: "source: broken is duckdb.sql(\n" }; // parse error
       fs.writeFileSync(badPath, broken[badPath]);
 
       // Over a window long enough for the watcher to fire and fail the reload,
-      // the mounted package path must never disappear.
-      const mountGone = await pollUntil(
-         async () => !fs.existsSync(server!.mountedPkgPath),
+      // the source must never disappear.
+      const sourceGone = await pollUntil(
+         async () =>
+            !fs.existsSync(path.join(server!.srcDir, "publisher.json")),
          8_000,
       );
-      expect(mountGone).toBe(false);
+      expect(sourceGone).toBe(false);
 
       // The failed recompile must be visible off-box, not just on stderr:
       // /status reports the package as a loadErrors entry with stale: true
@@ -408,8 +408,8 @@ describe("Watch-mode source-edit live reload via --watch-env (E2E)", () => {
       );
       expect(staleStatus).toBe(true);
 
-      // Fix the model; the package must recompile (proving the mount, hence the
-      // live source, is still reachable) and serve the recovered source.
+      // Fix the model; the package must recompile (proving the live source is
+      // still served) and serve the recovered source.
       const recovered = await writeUntilServed(
          {
             [badPath]:

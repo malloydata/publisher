@@ -167,11 +167,11 @@ for (const mode of ["versioned", "watched"] as const) {
 
 describe("load error paths beyond boot", () => {
    it("names the file package-relative in a failed reload and its stale loadErrors entry", async () => {
-      const { server } = boot("watched", GOOD);
+      boot("watched", GOOD);
       const env = await environment();
       await env.getPackage(parsePackageName("broken"), false);
       fs.writeFileSync(
-         path.join(server, "publisher_data", ENV, "broken", "model.malloy"),
+         path.join(env.packageRoot("broken"), "model.malloy"),
          BROKEN,
       );
       const message = await messageOf(() =>
@@ -245,12 +245,12 @@ describe("load error paths beyond boot", () => {
 
 describe("load error paths: recompiles, outside paths and every load", () => {
    it("names the file package-relative on a save a reload refused, and serves the model before it", async () => {
-      const { server } = boot("watched", GOOD);
+      boot("watched", GOOD);
       const env = await environment();
       const pkg = await env.getPackage(parsePackageName("broken"), false);
       const before = pkg.getModel("model.malloy");
       fs.writeFileSync(
-         path.join(server, "publisher_data", ENV, "broken", "model.malloy"),
+         path.join(env.packageRoot("broken"), "model.malloy"),
          BROKEN,
       );
       const reloadError = await messageOf(() =>
