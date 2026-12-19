@@ -85,7 +85,8 @@ interface Entry {
    sourceName?: string;
    physicalTableName: string;
    refresh?: string;
-   ledger?: { seededBy?: string; advancedBy?: string };
+   generation?: number;
+   ledger?: { seededGeneration?: number; advancedBy?: string };
 }
 
 const entryOfA = (m: Materialization) =>
@@ -270,7 +271,8 @@ describe.skipIf(!POSTGRES_URL)(
          expect(second.status).toBe("MANIFEST_FILE_READY");
          const a = entryOfA(second)!;
          expect(a.refresh).toBe("full");
-         expect(a.ledger?.seededBy).toBe(second.id);
+         // Seeded by this build: its own generation starts the history.
+         expect(a.ledger?.seededGeneration).toBe(a.generation);
 
          const { served, live, servedFrom } = await servedAndLive();
          expect(servedFrom).toBe("database");
@@ -296,7 +298,8 @@ describe.skipIf(!POSTGRES_URL)(
          expect(second.status).toBe("MANIFEST_FILE_READY");
          const a = entryOfA(second)!;
          expect(a.refresh).toBe("full");
-         expect(a.ledger?.seededBy).toBe(second.id);
+         // Seeded by this build: its own generation starts the history.
+         expect(a.ledger?.seededGeneration).toBe(a.generation);
 
          const { served, live, servedFrom } = await servedAndLive();
          expect(servedFrom).toBe("database");
@@ -306,14 +309,18 @@ describe.skipIf(!POSTGRES_URL)(
       it("reseeds a committed table retyped out of band on a forced run", async () => {
          const first = await build();
          expect(first.status).toBe("MANIFEST_FILE_READY");
-         expect(entryOfA(first)?.ledger?.seededBy).toBe(first.id);
+         // Seeded by this build: its own generation starts the history.
+         expect(entryOfA(first)?.ledger?.seededGeneration).toBe(
+            entryOfA(first)?.generation,
+         );
 
          await retypeAndLandARow("a");
          const second = await build({ forceRefresh: true });
          expect(second.status).toBe("MANIFEST_FILE_READY");
          const a = entryOfA(second)!;
          expect(a.refresh).toBe("full");
-         expect(a.ledger?.seededBy).toBe(second.id);
+         // Seeded by this build: its own generation starts the history.
+         expect(a.ledger?.seededGeneration).toBe(a.generation);
 
          const { served, live, servedFrom } = await servedAndLive();
          expect(servedFrom).toBe("database");
@@ -346,7 +353,8 @@ describe.skipIf(!POSTGRES_URL)(
          const a = entryOfA(third)!;
          expect(a.physicalTableName).toBe("a");
          expect(a.refresh).toBe("full");
-         expect(a.ledger?.seededBy).toBe(third.id);
+         // Seeded by this build: its own generation starts the history.
+         expect(a.ledger?.seededGeneration).toBe(a.generation);
 
          const { served, live, servedFrom } = await servedAndLive();
          expect(servedFrom).toBe("database");

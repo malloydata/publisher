@@ -48,7 +48,7 @@ source: zoned is orders_raw extend {
 source: rezoned is orders extend { timezone: 'America/New_York' }
 
 #(materialize)
-source: mat is duckdb.virtual('eae11fcde4b5b91f7571923a182628d686e43b4d324795e8e63d896255f534eb')::mat__served extend {
+source: mat is duckdb.virtual('340c46f71e00b1cb5159df9512e2c3322dbb68a65fa72ea665e5a82ddbb5d753')::mat__served extend {
   private rename:
     id__stored is id
     customer_id__stored is customer_id
@@ -62,7 +62,7 @@ source: mat is duckdb.virtual('eae11fcde4b5b91f7571923a182628d686e43b4d324795e8e
 }
 
 #(materialize) inline=["customers"]
-source: wide is duckdb.virtual('a55afd4939ad8e5de2177af551a7b36316f114ae00b27bc8af37a5e89910fb13')::wide__served extend {
+source: wide is duckdb.virtual('29f73ef8ce742b04e9c54580e5cf89bb653814dfdefa24ede978f3e19145ba24')::wide__served extend {
   internal rename:
     customers__id__stored is customers__id
     customers__name__stored is customers__name

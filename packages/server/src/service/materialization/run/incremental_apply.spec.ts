@@ -1058,6 +1058,7 @@ const LEDGER = {
    derivedStrategy: "range_replace" as const,
    physicalTableName: "analytics.daily",
    connectionName: "wh",
+   addressScheme: "publisher-stored/1",
    advancedByMaterializationId: "run-1",
    advancedAt: new Date("2024-06-01T00:00:00Z"),
    createdAt: new Date("2024-05-01T00:00:00Z"),
@@ -1096,6 +1097,18 @@ describe("ledgerLineageMismatch", () => {
       );
       expect(mismatch?.reasonCode).toBe("lineage_changed");
       expect(mismatch?.reason).toContain("content address");
+   });
+
+   it("names a boundary recorded before the text address address_scheme_changed", () => {
+      const { addressScheme: _scheme, ...before } = LEDGER;
+      const mismatch = ledgerLineageMismatch(
+         { ...before, sourceEntityId: "sid-under-0.27" },
+         LINEAGE,
+      );
+      expect(mismatch?.reasonCode).toBe("address_scheme_changed");
+      expect(mismatch?.reason).toContain("publisher-stored/1");
+      // At the source's own address it is no mismatch, whatever it carries.
+      expect(ledgerLineageMismatch(before, LINEAGE)).toBeUndefined();
    });
 
    it("rejects a boundary advanced on another connection", () => {

@@ -10,7 +10,7 @@
  * `where:` holding one is not built, a dimension over one is computed at read,
  * and a rollup over a base that filters with one is not built: every one of
  * those answers equals live at both clocks. A persisted view that filters
- * with one is built and served as of its build, as a v1 `#@ persist` is: it
+ * with one is built and served as of its build, as a v1 `#(materialize)` is: it
  * equals live at the build's clock, keeps the build's window after the clock
  * moves, and is rebuilt on every run. An absolute filter string builds and
  * serves from its table.
@@ -74,9 +74,9 @@ source: r_2025 is ev extend {
 
 source: v is ev extend {
   measure: n is count()
-  #@ persist
+  #(materialize)
   view: last7 is { where: ts ~ f'last 7 days'; group_by: id; aggregate: n }
-  #@ persist
+  #(materialize)
   view: in2025 is { where: ts ~ f'2025'; group_by: g; aggregate: n }
 }
 `,

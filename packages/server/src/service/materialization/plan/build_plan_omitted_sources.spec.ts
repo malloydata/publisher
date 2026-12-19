@@ -10,6 +10,10 @@
  * exactly the sources the working plan held.
  */
 
+import {
+   storedAddressFor,
+   withStoredAddress,
+} from "../../../test_helpers/text_address_packages";
 import { DuckDBConnection } from "@malloydata/db-duckdb";
 import {
    FixedConnectionMap,
@@ -139,7 +143,10 @@ async function plan(
       });
       // As the package appears inside a source ID's file URL, so a test can
       // replace it: on Windows the path is D:\..., the URL /D:/....
-      return { parts, dir: pathToFileURL(dir).pathname };
+      return {
+         parts: await withStoredAddress(parts, dir),
+         dir: pathToFileURL(dir).pathname,
+      };
    } finally {
       restore();
    }
@@ -149,6 +156,7 @@ async function plan(
 function wirePlan(parts: BuildPlanParts) {
    return derivePackagePlan(
       finishBuildPlan(parts, {
+         ...storedAddressFor(parts),
          connectionDigests: { duckdb: "digest" },
          connections: new Map(),
          versionScoped: false,

@@ -112,12 +112,14 @@ interface Entry {
    refresh?: string;
    upstreamReuse?: string;
    builtAt?: string;
+   generation?: number;
+   builtAddress?: string;
    ledger?: Record<string, unknown> & {
       parent?: {
          sourceEntityId: string;
          advancedBy?: string;
-         seededBy?: string;
          builtAt?: string;
+         generation?: number;
          coveredThrough?: string;
          coveredThroughType?: string;
       };
@@ -126,6 +128,7 @@ interface Entry {
       sourceEntityId: string;
       physicalTableName: string;
       builtAt?: string;
+      generation?: number;
       coveredThrough?: string;
    }[];
 }
@@ -334,7 +337,7 @@ class Fixture {
       await this.settle(created.id);
       return wire(
          await controller.getMaterialization(ENV, PKG, created.id),
-      ) as Materialization;
+      ) as unknown as Materialization;
    }
 
    async build(opts: object): Promise<Materialization> {
@@ -412,6 +415,15 @@ class Fixture {
 
 const sumOf = (rows: Row[]) => rows.reduce((s, r) => s + r.amt, 0);
 
+/** The generations a host has minted, by address. */
+const minted = new Map<string, number>();
+/** The next generation a host mints for a build at `address`: monotonic. */
+function mintGeneration(address: string): number {
+   const next = (minted.get(address) ?? 0) + 1;
+   minted.set(address, next);
+   return next;
+}
+
 // These run on Postgres.
 const databaseTiers = POSTGRES_URL ? [POSTGRES] : [];
 
@@ -470,11 +482,13 @@ for (const tier of databaseTiers) {
          }
          // An incremental extension's boundary names the parent build it
          // was reached over.
+         // A build writes its generation: never absent on either side.
+         expect(parent.generation).toBeGreaterThanOrEqual(1);
          expect(entryNamed(first, "ext_rr")![1].ledger?.parent).toEqual({
             sourceEntityId: parentAddress,
             advancedBy: first.id,
-            seededBy: first.id,
             builtAt: parent.builtAt,
+            generation: parent.generation,
             coveredThrough: parent.ledger?.coveredThrough as string,
             coveredThroughType: "timestamp",
          });
@@ -670,16 +684,22 @@ for (const tier of databaseTiers) {
 
       it("records the parent's history since its seed on its ledger", () => {
          const ledger = entryNamed(runs.parentOnly, "ev")![1].ledger!;
-         expect(ledger.seededBy).toBe(runs.first.id);
+         // Each build of the parent's table, by the generation it wrote.
+         const g = (run: Materialization) =>
+            entryNamed(run, "ev")![1].generation!;
+         expect(ledger.seededGeneration).toBe(g(runs.first));
+         expect(ledger.generation).toBe(g(runs.parentOnly));
          expect(
-            (ledger.advances as { from: string; advancedBy: string }[]).map(
-               (a) => [a.from, a.advancedBy],
+            (ledger.advances as { from: number; generation: number }[]).map(
+               (a) => [a.from, a.generation],
             ),
          ).toEqual([
-            [runs.first.id, runs.extOnly.id],
-            [runs.extOnly.id, runs.all.id],
-            [runs.all.id, runs.parentOnly.id],
+            [g(runs.first), g(runs.extOnly)],
+            [g(runs.extOnly), g(runs.all)],
+            [g(runs.all), g(runs.parentOnly)],
          ]);
+         // No run's id names a build in it.
+         expect(ledger.seededBy).toBeUndefined();
       });
    });
 
@@ -871,6 +891,13 @@ source: ext_rr is ev extend { dimension: big is amt > 5 }
                           ...(newest.builtAt
                              ? { builtAt: newest.builtAt }
                              : {}),
+                          // Echoed as stored, as a host echoes them.
+                          ...(newest.generation !== undefined
+                             ? { generation: newest.generation }
+                             : {}),
+                          ...(newest.builtAddress
+                             ? { builtAddress: newest.builtAddress }
+                             : {}),
                        },
                     ]
                   : [];
@@ -881,6 +908,7 @@ source: ext_rr is ev extend { dimension: big is amt > 5 }
                sourceEntityId: s.sourceEntityId,
                sourceID: s.sourceID,
                materializedTableId: `mt-${s.name}`,
+               generation: mintGeneration(s.sourceEntityId),
                physicalTableName: `${tier.prefix}host_${s.name}`,
                realization: "COPY",
                ...(reseed ? { reseed: true } : {}),
@@ -1068,6 +1096,7 @@ source: ext_rr is ev extend { dimension: big is amt > 5 }
                   sourceEntityId: s.sourceEntityId,
                   sourceID: s.sourceID,
                   materializedTableId: `mt-${s.name}`,
+                  generation: mintGeneration(s.sourceEntityId),
                   physicalTableName: host(s.name),
                   realization: "COPY",
                })),
@@ -1135,11 +1164,13 @@ source: ext_rr is ev extend { dimension: big is amt > 5 }
          const ext = echoed.find(
             (l) => l?.physicalTableName === host("ext_rr"),
          );
+         // A build writes its generation: never absent on either side.
+         expect(parent.generation).toBeGreaterThanOrEqual(1);
          expect(ext?.parent).toEqual({
             sourceEntityId: parentAddress,
             advancedBy: first.id,
-            seededBy: first.id,
             builtAt: parent.builtAt,
+            generation: parent.generation,
             coveredThrough: parent.ledger?.coveredThrough as string,
             coveredThroughType: "timestamp",
          });
@@ -1234,6 +1265,12 @@ source: ext_rr is ev extend { dimension: big is amt > 5 }
             physicalTableName: built.physicalTableName,
             connectionName: "warehouse",
             ...(built.builtAt ? { builtAt: built.builtAt } : {}),
+            ...(built.generation !== undefined
+               ? { generation: built.generation }
+               : {}),
+            ...(stored.builtAddress
+               ? { builtAddress: stored.builtAddress }
+               : {}),
             ...(stored.dataAsOf ? { dataAsOf: stored.dataAsOf } : {}),
             ...(stored.nativeSchema
                ? { nativeSchema: stored.nativeSchema }
@@ -1251,6 +1288,7 @@ source: ext_rr is ev extend { dimension: big is amt > 5 }
                   sourceEntityId: s.sourceEntityId,
                   sourceID: s.sourceID,
                   materializedTableId: `mt-${s.name}`,
+                  generation: mintGeneration(s.sourceEntityId),
                   physicalTableName: host(s.name),
                   realization: "COPY",
                })),
@@ -1368,7 +1406,9 @@ source: ext_rr is ev extend { dimension: big is amt > 5 }
          // The extension's read names the parent's build again, so only
          // the dropped ledger keeps it from a delta (as in call 2).
          expect(ext(5).ledger?.parent?.advancedBy).toBe(runs[5].id);
-         expect(ext(5).ledger?.parent?.seededBy).toBe(runs[0].id);
+         expect(ext(5).ledger?.parent?.generation).toBe(
+            entryNamed(runs[5], "ev")![1].generation,
+         );
          expect(droppedWarnings).toHaveLength(1);
          expect(ext(7).refresh).toBe("full");
          expect(seedsMismatched.map((s) => s.reasonCode)).toEqual([

@@ -3,7 +3,7 @@
 
 /**
  * Freshness values (#2314). Finds every declaration of the retired `freshness.fallback="fail"`, and of
- * any other fallback outside `live` and `stale_ok`. A Publisher release that
+ * any other fallback outside `live` and `refuse` (`stale_ok` fails from 0.28.0). A Publisher release that
  * retires `fail` fails to load the package, or refuses the manifest, at each
  * of these places, for `fail` and for every other invalid value alike. It
  * also reports a `freshness.window` that is not a positive duration (a whole
@@ -49,7 +49,7 @@ interface Finding {
 
 const SKIP_DIRS = new Set(["node_modules", ".git", "publisher_data"]);
 
-const ACCEPTED = new Set(["live", "stale_ok"]);
+const ACCEPTED = new Set(["live", "refuse"]);
 
 /** Whether a window is one the load reads: a whole number above zero and a unit. */
 function validWindow(value: unknown): boolean {

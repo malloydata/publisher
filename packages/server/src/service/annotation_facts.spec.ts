@@ -57,13 +57,13 @@ const ACCOUNTS = `duckdb.sql("select * from (values (7, 'acme'), (8, 'globex')) 
 const BASE = `
 source: accounts is ${ACCOUNTS} extend {
    primary_key: account_id
-   #(index) refresh="incremental"
+   #(index) freshness.window="12h"
    dimension: name is account_name
 }
 
 #(materialize)
 source: stored is ${ROWS} extend {
-   #(index) freshness.window="1d" freshness.fallback="live"
+   #(index)
    dimension: reg is region
    join_one: accounts with account_id
    #(rollup) grain=["region"]
@@ -75,7 +75,7 @@ source: stored is ${ROWS} extend {
 #(materialize) refresh="incremental" watermark="id"
 source: growing is ${ROWS}
 
-#@ persist
+#(materialize)
 source: legacy is ${ROWS}
 
 source: live is ${ROWS} extend {
@@ -163,7 +163,7 @@ describe("annotation facts on a loaded package's compile response", () => {
          {
             name: "name",
             kind: "dimension",
-            indexPolicy: { refresh: "incremental" },
+            indexPolicy: { freshness: { window: "12h" } },
          },
       ]);
       const stored = named(sources, "stored").annotatedFields ?? [];
@@ -171,12 +171,12 @@ describe("annotation facts on a loaded package's compile response", () => {
          {
             name: "reg",
             kind: "dimension",
-            indexPolicy: { freshness: { window: "1d", fallback: "live" } },
+            indexPolicy: {},
          },
          {
             name: "accounts.name",
             kind: "dimension",
-            indexPolicy: { refresh: "incremental" },
+            indexPolicy: { freshness: { window: "12h" } },
          },
       ]);
       // A bare `#(index)` declares the index with no policy keys.
@@ -185,7 +185,7 @@ describe("annotation facts on a loaded package's compile response", () => {
       ]);
    });
 
-   it("reports #(materialize), incremental and bare #@ persist sources by their plan origin (#@ persist on a source is #(materialize)), and nothing on a live source", () => {
+   it("reports #(materialize), incremental and bare #(materialize) sources by their plan origin (#(materialize) on a source is #(materialize)), and nothing on a live source", () => {
       const sources = loaded.base;
       expect(named(sources, "stored").materialization).toEqual({
          origin: "materialize",
@@ -328,7 +328,7 @@ describe("materialization read from a plan entry", () => {
             graphs: [],
             sources: {
                "q_src@a/m.malloy": entry({
-                  origin: "persist",
+                  origin: "materialize",
                   refresh: "incremental",
                   extract: {} as never,
                }),
@@ -376,7 +376,7 @@ describe("materialization read from a plan entry", () => {
                // tells it from `y`'s.
                x: entry({
                   name: "other",
-                  origin: "persist",
+                  origin: "materialize",
                   refresh: "incremental",
                   modelPath: "n.malloy",
                }),
@@ -389,7 +389,7 @@ describe("materialization read from a plan entry", () => {
                // `materialize`; z's refresh tells it from w's.
                z: entry({
                   name: "s",
-                  origin: "persist",
+                  origin: "materialize",
                   refresh: "incremental",
                   modelPath: "m.malloy",
                }),

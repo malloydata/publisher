@@ -207,6 +207,7 @@ describe("package writes, simulation on", () => {
    it("refuses the delete of a package that has versions, and keeps it", async () => {
       internals(ctx.env).versionService = {
          isVersioned: async () => true,
+         hasVersionRecords: async () => true,
          cache: { loadedVersionsOf: () => [] },
       };
       await expect(ctx.env.deletePackage("pkg")).rejects.toBeInstanceOf(

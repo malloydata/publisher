@@ -73,7 +73,8 @@ type ExtractDeclarationCode =
    | "extract-refinement-filters-output"
    | "extract-target-duplicate"
    | "extract-unknown-key"
-   | "extract-unparseable";
+   | "extract-unparseable"
+   | "storage-retired";
 
 /** Every code an extract's load may report. */
 export type ExtractLoadCode =
@@ -108,6 +109,7 @@ export const LOAD_CODE_SUBJECTS: Readonly<
    "extract-refinement-filters-output": "text",
    "extract-table-unqualified": "text",
    "extract-target-duplicate": "text",
+   "storage-retired": "text",
    "extract-unknown-key": "text",
    "extract-unparseable": "text",
 };

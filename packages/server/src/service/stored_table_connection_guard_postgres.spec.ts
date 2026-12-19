@@ -41,13 +41,13 @@ const MODEL = `##! experimental.persistence
 source: orders_a is ${TENANTS[0]}.sql("SELECT tenant FROM orders")
 source: orders_b is ${TENANTS[1]}.sql("SELECT tenant FROM orders")
 
-#@ persist
+#(materialize)
 source: summary_a is orders_a -> {
   group_by: tenant
   aggregate: n is count()
 }
 
-#@ persist
+#(materialize)
 source: summary_b is orders_b -> {
   group_by: tenant
   aggregate: n is count()
@@ -60,7 +60,7 @@ source: joined_b is ${TENANTS[1]}.sql("SELECT 1 AS k") extend {
   join_cross: s is summary_b
 }
 
-#@ persist
+#(materialize)
 source: only_b is ${TENANTS[1]}.sql("SELECT tenant, 'only' AS tag FROM orders") -> {
   group_by: tenant, tag
   aggregate: n is count()

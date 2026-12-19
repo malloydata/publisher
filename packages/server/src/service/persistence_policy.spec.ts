@@ -212,34 +212,34 @@ source: m is duckdb.sql("SELECT 1 as x")
    // ── Rule 3: schedule XOR freshness ────────────────────────────────────
 
    it(
-      "rejects a schedule declared alongside package-level freshness",
+      "fails the load of a schedule declared alongside package-level freshness",
       async () => {
-         const pkg = await loadPackage(PLAIN_MODEL, {
-            scope: "version",
-            materialization: {
-               schedule: "0 6 * * *",
-               freshness: { window: "24h" },
-            },
-         });
-         const joined = pkg.formatInvalidPersistencePolicy();
-         expect(joined).toContain("mutually exclusive");
+         await expect(
+            loadPackage(PLAIN_MODEL, {
+               scope: "version",
+               materialization: {
+                  schedule: "0 6 * * *",
+                  freshness: { window: "24h" },
+               },
+            }),
+         ).rejects.toThrow(
+            /materialization\.freshness\.window[^\n]*\[freshness-schedule-with-window\]/,
+         );
       },
       { timeout: 30000 },
    );
 
    it(
-      "rejects a schedule declared alongside a source-level freshness",
+      "fails the load of a schedule declared alongside a source-level freshness",
       async () => {
-         const pkg = await loadPackage(FRESHNESS_SOURCE_MODEL, {
-            scope: "version",
-            materialization: { schedule: "0 6 * * *" },
-         });
-         const joined = pkg.formatInvalidPersistencePolicy();
-         expect(joined).toContain("mutually exclusive");
-         expect(joined).toContain(
-            "source 'f' in model.malloy declares freshness",
+         await expect(
+            loadPackage(FRESHNESS_SOURCE_MODEL, {
+               scope: "version",
+               materialization: { schedule: "0 6 * * *" },
+            }),
+         ).rejects.toThrow(
+            /"f" declares freshness\.window[^\n]*\[freshness-schedule-with-window\]/,
          );
-         expect(joined).not.toContain("mutually exclusive in publisher.json");
       },
       { timeout: 30000 },
    );

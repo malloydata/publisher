@@ -29,9 +29,9 @@ import { CAPABILITIES } from "../domain/dialect";
 import type { LedgerEntry, ManifestEntry } from "../domain/types";
 import {
    newestIncrementalEntries,
-   RESEEDED_TABLES_KEY,
-   reseededAfter,
+   rebuiltSince,
    SUPERSEDED_TABLES_KEY,
+   WRITES_KEY,
 } from "../domain/serving_line";
 import type { Materialization } from "../../../storage/DatabaseInterface";
 import { TablePath } from "../../quoting";
@@ -96,6 +96,8 @@ function run(
       status?: Materialization["status"];
       coveredThrough?: string;
       metadata?: Record<string, unknown>;
+      /** The generation its build wrote, at `sourceEntityId`. */
+      generation?: number;
    } = {},
 ): Materialization {
    const at = new Date(Date.UTC(2024, 5, 1, 0, 0, committed++));
@@ -104,6 +106,9 @@ function run(
       physicalTableName: "analytics.daily",
       connectionName: "wh",
       builtAt: at.toISOString(),
+      ...(options.generation !== undefined
+         ? { builtAddress: sourceEntityId, generation: options.generation }
+         : {}),
       ledger: ledgerOf(sourceEntityId, options.coveredThrough),
    } as ManifestEntry;
    return {
@@ -217,49 +222,126 @@ describe("a standalone run reads its boundary through supersession", () => {
 });
 
 describe("a rebuild that swapped in and never committed", () => {
-   const reseededBy = (status: Materialization["status"], at: Date) =>
-      ({
-         id: `reseed-${committed++}`,
+   /** A run, of `status`, that recorded a full rebuild of the table. */
+   const reseededBy = (
+      status: Materialization["status"],
+      record: { address: string; generation?: number },
+   ) => {
+      const at = new Date(Date.UTC(2024, 5, 1, 0, 0, committed++));
+      return {
+         id: `reseed-${committed}`,
          version: null,
          status,
          createdAt: at,
          completedAt: at,
          metadata: {
-            [RESEEDED_TABLES_KEY]: [
-               { table: "ANALYTICS.daily", at: at.toISOString() },
+            [WRITES_KEY]: [
+               {
+                  sourceEntityId: record.address,
+                  physicalTableName: "ANALYTICS.daily",
+                  connectionName: "wh",
+                  ...(record.generation !== undefined
+                     ? { generation: record.generation }
+                     : {}),
+                  rebuilt: true,
+               },
             ],
          },
          manifest: null,
-      }) as unknown as Materialization;
+      } as unknown as Materialization;
+   };
 
-   it("leaves no boundary built before it, so the source seeds", async () => {
-      const v1 = run("v1");
-      const killed = reseededBy(
-         "FAILED",
-         new Date(v1.completedAt!.getTime() + 5),
-      );
+   it("leaves no boundary of an earlier generation in force, so the source seeds", async () => {
+      const v1 = run("v1", { generation: 1 });
+      const killed = reseededBy("FAILED", { address: "v1", generation: 2 });
       expect(
          await plan({ boundLedger: boundFrom([v1, killed]) }, lineageOf("v1")),
       ).toMatchObject({ mode: "seed", reasonCode: "no_boundary" });
    });
 
-   it("leaves a boundary built after it in force", async () => {
-      const killed = reseededBy("FAILED", new Date(Date.UTC(2024, 4, 1)));
+   it("leaves a boundary of a later generation in force", async () => {
+      const killed = reseededBy("FAILED", { address: "v1", generation: 1 });
       expect(
          await plan(
-            { boundLedger: boundFrom([killed, run("v1")]) },
+            { boundLedger: boundFrom([killed, run("v1", { generation: 2 })]) },
             lineageOf("v1"),
          ),
       ).toMatchObject({ mode: "delta" });
    });
 
-   it("is read by table identity, and takes a boundary with no builtAt as older", () => {
+   it("compares generations, never the clocks the runs were recorded at", () => {
+      const rebuilt = rebuiltSince([
+         reseededBy("FAILED", { address: "v1", generation: 3 }),
+      ]);
+      const entry = (generation: number) => ({
+         physicalTableName: "daily",
+         address: "v1",
+         generation,
+         // Built long after the record, by every clock.
+         builtAt: "2999-01-01T00:00:00.000Z",
+      });
+      expect(rebuilt(entry(2))).toBe(true);
+      expect(rebuilt(entry(3))).toBe(false);
+      expect(rebuilt(entry(4))).toBe(false);
+   });
+
+   it("takes a rebuild of the table at another address as since the boundary's build, until a rebuild at its own address follows", () => {
+      const other = reseededBy("FAILED", { address: "v2", generation: 1 });
+      const entry = {
+         physicalTableName: "analytics.daily",
+         address: "v1",
+         generation: 5,
+      };
+      expect(rebuiltSince([other])(entry)).toBe(true);
+      const own = reseededBy("MANIFEST_FILE_READY", {
+         address: "v1",
+         generation: 6,
+      });
+      expect(rebuiltSince([other, own])({ ...entry, generation: 6 })).toBe(
+         false,
+      );
+      // Its own rebuild settles only what it wrote.
+      expect(rebuiltSince([other, own])(entry)).toBe(true);
+   });
+
+   it("is read by table identity", () => {
+      const rebuilt = rebuiltSince([
+         reseededBy("CANCELLED", { address: "v1", generation: 2 }),
+      ]);
+      const entry = (physicalTableName: string) => ({
+         physicalTableName,
+         address: "v1",
+         generation: 1,
+      });
+      expect(rebuilt(entry("analytics.daily"))).toBe(true);
+      expect(rebuilt(entry("other"))).toBe(false);
+   });
+
+   it("reads a rebuild an earlier release recorded as it did then, by when it was recorded", () => {
       const at = new Date(Date.UTC(2024, 5, 1));
-      const rebuilt = reseededAfter([reseededBy("CANCELLED", at)]);
-      expect(rebuilt("analytics.daily", "2024-05-31T00:00:00.000Z")).toBe(true);
-      expect(rebuilt("daily", "2024-06-02T00:00:00.000Z")).toBe(false);
-      expect(rebuilt("daily", undefined)).toBe(true);
-      expect(rebuilt("other", undefined)).toBe(false);
+      const legacy = {
+         id: "legacy",
+         version: null,
+         status: "CANCELLED",
+         createdAt: at,
+         completedAt: at,
+         metadata: {
+            reseededTables: [
+               { table: "ANALYTICS.daily", at: at.toISOString() },
+            ],
+         },
+         manifest: null,
+      } as unknown as Materialization;
+      const rebuilt = rebuiltSince([legacy]);
+      const entry = (builtAt?: string) => ({
+         physicalTableName: "daily",
+         address: "v1",
+         generation: 1,
+         ...(builtAt ? { builtAt } : {}),
+      });
+      expect(rebuilt(entry("2024-05-31T00:00:00.000Z"))).toBe(true);
+      expect(rebuilt(entry("2024-06-02T00:00:00.000Z"))).toBe(false);
+      expect(rebuilt(entry())).toBe(true);
    });
 });
 

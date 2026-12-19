@@ -16,8 +16,7 @@ import { startedStore } from "../test_helpers/started_store";
  * A configured package boot publishes as a version, refused for its
  * `#(extract)` declarations, reports each finding on /status
  * (`loadErrors[].extractFindings`), as a publish over the API does: a
- * hand-written extract's, and a generated one's (a `storage=` declaration
- * rewritten to an extract).
+ * hand-written extract's, and a retired `storage=` declaration's.
  */
 
 const ENV = "org";
@@ -89,7 +88,7 @@ function configure(packages: { name: string; location: string }[]) {
 }
 
 describe("a configured package refused for its extract declarations at boot", () => {
-   it("lists each finding on /status, for a hand-written extract and a generated one", async () => {
+   it("lists each finding on /status, for a hand-written extract and a retired storage= declaration", async () => {
       configure([
          {
             name: "hand",
@@ -99,9 +98,9 @@ describe("a configured package refused for its extract declarations at boot", ()
             ),
          },
          {
-            name: "generated",
+            name: "retired",
             location: source(
-               "generated",
+               "retired",
                `#(materialize) storage="lake" refresh="incremental" watermark="seq" merge_key="id,seq"\nsource: orders is duckdb.sql("SELECT 1 AS id, 2 AS seq") -> { select: id, seq }\n`,
             ),
          },
@@ -129,13 +128,13 @@ describe("a configured package refused for its extract declarations at boot", ()
                into: { connection: "lake", table: "orders" },
             },
          ],
-         generated: [
+         retired: [
             {
-               code: "extract-destination-unconfigured",
+               code: "storage-retired",
                modelPath: "m.malloy",
                line: 2,
                message:
-                  "lake has no managed DuckLake connection over its catalog: add one",
+                  '#(materialize) storage="lake" on orders is retired: write `#(extract) into="<the managed DuckLake connection over lake>.m__orders__a62d" refresh="incremental" watermark="seq" merge_key="id,seq"` in its place.',
             },
          ],
       });

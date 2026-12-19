@@ -334,11 +334,11 @@ for the estimating skill's own queries, does not apply to it.
 
 ### 6. Watch mode
 
-Simulation runs in watch mode's recompile, only for packages `--watch-env` mounts in place
+Simulation runs in watch mode's recompile, only for packages `--watch-env` serves from their source
 (`watchEnvironments`, `server/settings/registry/launch.ts`); a published version plans as today, and
 the author never publishes locally. A save that compiles re-runs plan, simulated build and rebind; one
 that fails keeps the previous simulation and marks the package `stale: true`. A package published
-before watch mode needs `--watch-env <env> --init` once (AGENTS.md section 6); a scaffolded
+before watch mode is served from its source on the next `--watch-env` boot (AGENTS.md section 6); a scaffolded
 `npm start` is already in watch mode. Only the first watched environment recompiles on a save, so a
 second one is simulated at load and on `reload_package` only.
 

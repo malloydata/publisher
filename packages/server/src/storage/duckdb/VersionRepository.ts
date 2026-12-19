@@ -18,6 +18,7 @@ import {
 import type { CatalogDriver, CatalogQueries } from "../catalog_driver";
 import { revisionOf } from "../revision";
 import { newId } from "./rows";
+import { pruneOrphanTargets } from "./MaterializationTargetRepository";
 
 type Row = Record<string, unknown>;
 
@@ -157,10 +158,10 @@ export class VersionRepository {
             row = await tx.get<Row>(
                // seq: the package's highest plus one (docs/publisher-v1.md,
                // Publish), in this transaction, under the package's lock.
-               `INSERT INTO versions (version_id, environment_id, package_name, dir_name, content_hash, source_location, manifest_path, host_owned, owner, archive_status, archived_at, promoted_at, demoted_at, description, git_commit_sha, git_ref, created_at, updated_at, seq, origin, parent_version, pinned)
+               `INSERT INTO versions (version_id, environment_id, package_name, dir_name, content_hash, source_location, manifest_path, host_owned, owner, archive_status, archived_at, promoted_at, demoted_at, description, git_commit_sha, git_ref, created_at, updated_at, seq, origin, parent_version, pinned, files)
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'unarchive', NULL, ?, NULL, ?, NULL, ?, ?, ?,
                         (SELECT coalesce(max(seq), 0) + 1 FROM versions WHERE environment_id = ? AND package_name = ?),
-                        'publish', NULL, false)
+                        'publish', NULL, false, ?)
                 RETURNING *`,
                [
                   versionId,
@@ -181,6 +182,7 @@ export class VersionRepository {
                   now,
                   environmentId,
                   packageName,
+                  version.fileManifest ?? null,
                ],
             );
          } catch (err) {
@@ -204,6 +206,7 @@ export class VersionRepository {
             `DELETE FROM materializations WHERE ${CLEARED_BY_PUBLISH}`,
             [environmentId, packageName, versionId],
          );
+         await pruneOrphanTargets(tx, environmentId);
          // Where the version's host keeps its contract, with the row: a
          // capture left for other content is forgotten with it.
          if (options.contractLocation !== undefined) {
@@ -503,6 +506,7 @@ export class VersionRepository {
             `DELETE FROM materializations ${byPackage} AND NOT (${OWED_RECLAIM_RUN}) AND NOT (${RUNNING_VERSION_RUN})`,
             key,
          );
+         await pruneOrphanTargets(tx, pkg.environment_id);
          const deleted = await tx.all<{ version_id: string }>(
             `DELETE FROM versions ${byPackage} RETURNING version_id`,
             key,
@@ -539,6 +543,29 @@ export class VersionRepository {
       );
       if (!row) throw versionNotFound(packageName, versionId);
       return mapRow(row);
+   }
+
+   /**
+    * Record the file manifest of a version that has none: a version
+    * published before it was kept, its files written to disk again. Never
+    * replaces one.
+    */
+   async setFiles(
+      environmentId: string,
+      packageName: string,
+      versionId: string,
+      fileManifest: string,
+   ): Promise<void> {
+      await this.db.run(
+         `UPDATE versions SET revision = coalesce(revision, 1) + 1, files = ?, updated_at = ? WHERE ${KEY} AND files IS NULL`,
+         [
+            fileManifest,
+            new Date().toISOString(),
+            environmentId,
+            packageName,
+            versionId,
+         ],
+      );
    }
 
    async setRestoreStatus(
@@ -670,6 +697,7 @@ function mapRow(row: Row): Version {
             ? String(row.owner).startsWith("host:")
             : row.host_owned == null && row.manifest_path != null),
       owner: text(row.owner),
+      fileManifest: text(row.files),
       restoreStatus: text(row.restore_status) as VersionRestoreStatus | null,
       // The column holds `archive` or `unarchive`.
       archived: row.archive_status === "archive",
@@ -708,6 +736,7 @@ async function deletePackageRows(
       `DELETE FROM materializations ${byPackage} AND NOT (${OWED_RECLAIM_RUN}) AND NOT (${RUNNING_VERSION_RUN})`,
       [environmentId, packageName],
    );
+   await pruneOrphanTargets(tx, environmentId);
    await tx.run("DELETE FROM packages WHERE environment_id = ? AND name = ?", [
       environmentId,
       packageName,

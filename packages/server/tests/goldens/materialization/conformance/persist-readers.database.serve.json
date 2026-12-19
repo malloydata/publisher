@@ -10,13 +10,7 @@
     "verdicts": [
       "summary:serves"
     ],
-    "warnings": [
-      {
-        "code": "deprecated-persist-keys",
-        "message": "#@ persist source \"summary\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. 0.28.0 fails the load (`persist-retired`); write `#(materialize) name=\"summary\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
-        "subject": "summary"
-      }
-    ]
+    "warnings": []
   },
   "queries": [
     {
@@ -67,7 +61,7 @@
             "outcome": "skipped",
             "reason": "OPTED_OUT",
             "sourceName": "summary",
-            "tableId": "2375b815017e854f15706b749efb4d263a5bc0f59e2a56b56a5e4b2ccedd16da"
+            "tableId": "6623f85d3f15f763e81ad081db37de4d8e4b0a574ae140e7eb95fbd7fc51196e"
           }
         ],
         "notConsidered": [],
@@ -139,7 +133,7 @@
             "outcome": "skipped",
             "reason": "OPTED_OUT",
             "sourceName": "summary",
-            "tableId": "2375b815017e854f15706b749efb4d263a5bc0f59e2a56b56a5e4b2ccedd16da"
+            "tableId": "6623f85d3f15f763e81ad081db37de4d8e4b0a574ae140e7eb95fbd7fc51196e"
           }
         ],
         "notConsidered": [],
@@ -209,7 +203,7 @@
             "origin": "materialize",
             "outcome": "used",
             "sourceName": "summary",
-            "tableId": "2375b815017e854f15706b749efb4d263a5bc0f59e2a56b56a5e4b2ccedd16da"
+            "tableId": "6623f85d3f15f763e81ad081db37de4d8e4b0a574ae140e7eb95fbd7fc51196e"
           }
         ],
         "notConsidered": [],
@@ -229,7 +223,7 @@
           "measuredOn": "table",
           "mode": "local",
           "origin": "materialize",
-          "tableId": "2375b815017e854f15706b749efb4d263a5bc0f59e2a56b56a5e4b2ccedd16da",
+          "tableId": "6623f85d3f15f763e81ad081db37de4d8e4b0a574ae140e7eb95fbd7fc51196e",
           "tableSql": "sha256:673810cd0b4ec5cc",
           "tier": "database",
           "via": "served_copy"

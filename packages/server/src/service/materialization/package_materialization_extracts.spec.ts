@@ -173,10 +173,10 @@ describe("a package whose only stored sources are extracts", () => {
          physicalTableName: `${name}__x0123456789abcdef__g1`,
          destination: "lake_dest",
          dataAsOf: "2026-12-01T00:00:00Z",
+         generation: 1,
          extract: {
             target: `lake.${name}`,
             address: `${name}__x0123456789abcdef`,
-            generation: 1,
             ...(snapshot !== undefined ? { snapshot } : {}),
          },
       });
@@ -237,10 +237,10 @@ describe("a package whose only stored sources are extracts", () => {
          destination: "lake_dest",
          dataAsOf: dayAgo,
          ...(hostMax !== undefined ? { freshnessMaxSeconds: hostMax } : {}),
+         generation: 1,
          extract: {
             target: `lake.${name}`,
             address: `${name}__x0123456789abcdef`,
-            generation: 1,
             snapshot: 1,
          },
       });
@@ -309,10 +309,10 @@ describe("an extract's recorded build failure", () => {
       physicalTableName: `orders__x0123456789abcdef__g${g}`,
       destination: "lake_dest",
       dataAsOf: "2026-12-01T00:00:00Z",
+      generation: g,
       extract: {
          target: "lake.orders",
          address: "orders__x0123456789abcdef",
-         generation: g,
          snapshot: g,
       },
    });
@@ -326,20 +326,6 @@ describe("an extract's recorded build failure", () => {
    };
    const row = (m: PackageMaterialization) =>
       m.materializationSummary()?.items.find((i) => i.kind === "extract");
-
-   it("an entry whose host sent only extract.generation adds no package warning: it is log-only", async () => {
-      const m = facade();
-      await m.plan.refreshExtractPlan(async () => [
-         { ...extract("orders"), destination },
-      ]);
-      const { extract: ext, ...rest } = generation(1);
-      bind(m, { ...rest, extract: ext });
-      expect(
-         m
-            .warnings([])
-            .filter((w) => w.code === "deprecated-extract-generation-entry"),
-      ).toEqual([]);
-   });
 
    it("is forgotten once a bind accepts a newer generation, and stands over the one bound when it failed", async () => {
       const m = facade();

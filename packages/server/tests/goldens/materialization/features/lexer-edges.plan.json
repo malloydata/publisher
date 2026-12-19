@@ -1,51 +1,6 @@
 {
   "internal": {
-    "annotationFindings": [
-      {
-        "at": {
-          "range": {
-            "end": {
-              "character": 11,
-              "line": 3
-            },
-            "start": {
-              "character": 0,
-              "line": 3
-            }
-          },
-          "url": "<pkg>/m.malloy"
-        },
-        "code": "deprecated-persist",
-        "message": "#@ persist source \"café\": `#@ persist` on a source is deprecated: write `#(materialize)`, which Publisher reads it as, and which plans, builds and serves it the same way. 0.28.0 fails the load (`persist-retired`)",
-        "model": "m.malloy",
-        "outcome": "deprecated",
-        "rewrite": "write `#(materialize)` in place of the `#@ persist` line (`#@ -persist` stays valid). A query-shaped source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
-        "route": "@",
-        "subject": "café"
-      },
-      {
-        "at": {
-          "range": {
-            "end": {
-              "character": 11,
-              "line": 14
-            },
-            "start": {
-              "character": 0,
-              "line": 14
-            }
-          },
-          "url": "<pkg>/m.malloy"
-        },
-        "code": "deprecated-persist",
-        "message": "#@ persist source \"via_sql\": `#@ persist` on a source is deprecated: write `#(materialize)`, which Publisher reads it as, and which plans, builds and serves it the same way. 0.28.0 fails the load (`persist-retired`)",
-        "model": "m.malloy",
-        "outcome": "deprecated",
-        "rewrite": "write `#(materialize)` in place of the `#@ persist` line (`#@ -persist` stays valid). A query-shaped source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
-        "route": "@",
-        "subject": "via_sql"
-      }
-    ],
+    "annotationFindings": [],
     "builds": [
       {
         "connectionName": "duckdb",
@@ -85,7 +40,6 @@
         "persist": {
           "name": "caf_850f7dc4"
         },
-        "persistSynonym": true,
         "sourceID": "café@<pkg>/m.malloy",
         "sourceName": "café",
         "storedColumns": [
@@ -118,7 +72,6 @@
         "persist": {
           "name": "via_sql"
         },
-        "persistSynonym": true,
         "sourceID": "via_sql@<pkg>/m.malloy",
         "sourceName": "via_sql",
         "storedColumns": [
@@ -259,22 +212,7 @@
       "注文@<pkg>/m.malloy": "m.malloy"
     }
   },
-  "loadWarnings": [
-    {
-      "code": "deprecated-persist",
-      "message": "#@ persist source \"café\": `#@ persist` on a source is deprecated: write `#(materialize)`, which Publisher reads it as, and which plans, builds and serves it the same way. 0.28.0 fails the load (`persist-retired`); write `#(materialize)` in place of the `#@ persist` line (`#@ -persist` stays valid). A query-shaped source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
-      "model": "m.malloy",
-      "severity": "warn",
-      "subject": "café"
-    },
-    {
-      "code": "deprecated-persist",
-      "message": "#@ persist source \"via_sql\": `#@ persist` on a source is deprecated: write `#(materialize)`, which Publisher reads it as, and which plans, builds and serves it the same way. 0.28.0 fails the load (`persist-retired`); write `#(materialize)` in place of the `#@ persist` line (`#@ -persist` stays valid). A query-shaped source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
-      "model": "m.malloy",
-      "severity": "warn",
-      "subject": "via_sql"
-    }
-  ],
+  "loadWarnings": [],
   "wirePlan": {
     "graphs": [
       {
@@ -302,6 +240,7 @@
     "refusedSources": {},
     "sources": {
       "café@<pkg>/m.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {
           "name": "caf_850f7dc4"
         },
@@ -324,11 +263,12 @@
         "preaggregate": null,
         "queryMetadata": null,
         "refresh": null,
-        "sourceEntityId": "906722090c9ae623e7254ab13cf1d687ac6d844df492f8397cdae8f437d09bbe",
+        "sourceEntityId": "4e081b786c33dd59be75dd1ec6a6edfcc52ce4127044c5c4d86e13de7ca9ee5d",
         "sourceID": "café@<pkg>/m.malloy",
-        "sql": "sha256:8fd9507f4e361a0c"
+        "sql": "sha256:e855a1717c8cedfe"
       },
       "via_sql@<pkg>/m.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {
           "name": "via_sql"
         },
@@ -351,11 +291,12 @@
         "preaggregate": null,
         "queryMetadata": null,
         "refresh": null,
-        "sourceEntityId": "2405df3b7488da9e3e7d9cdeedb73b54628640971bb8f1bb5af19c95e29c6ede",
+        "sourceEntityId": "3fa59124aa4620aedbaa2c2a8ac68247147f0decbdb41b0d91a335acdb0a4a68",
         "sourceID": "via_sql@<pkg>/m.malloy",
-        "sql": "sha256:fae23182c7b575c7"
+        "sql": "sha256:7a895750a9a7fcca"
       },
       "注文@<pkg>/m.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {
           "name": "orders_cjk"
         },
@@ -410,7 +351,7 @@
         "preaggregate": null,
         "queryMetadata": null,
         "refresh": null,
-        "sourceEntityId": "f82b7a7c65d7a942ab50f90ce47c7d11515bc1234214e9c8e799d4dfe78ac652",
+        "sourceEntityId": "69bbd69bdce3e98002c5d5ba4fafc726830b84d674552ca1dc95161addfa3bac",
         "sourceID": "注文@<pkg>/m.malloy",
         "sql": "sha256:98304b3de5930b27"
       }

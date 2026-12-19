@@ -40,10 +40,10 @@ const PKG = "pkg";
 
 // `afast` builds first (name order); `slow`'s CTAS takes a few seconds.
 const MODEL = `##! experimental.persistence
-#@ persist
+#(materialize)
 source: afast is duckdb.sql("""SELECT 1 AS k""")
 
-#@ persist
+#(materialize)
 source: slow is duckdb.sql("""SELECT a.range % 10 AS k, count(*) AS n FROM range(400000000) a GROUP BY 1""")
 `;
 

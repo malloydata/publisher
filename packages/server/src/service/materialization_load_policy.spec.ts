@@ -10,8 +10,10 @@
  *    control-plane worker load both run), a reload of a package that loaded
  *    before, and a restart that loads the package from config. The failure
  *    names the mistake with its code; the package never serves around it.
- *  - The SAME mistake gets the same outcome on every annotation: `#@ persist`
- *    on a source, `#(materialize)`, `#(rollup)`, a persisted view and a persisted named query (the table below).
+ *  - The SAME mistake gets the same outcome on every annotation:
+ *    `#(materialize)`, `#(rollup)`, a persisted view and a persisted named
+ *    query (the table below). On a source the retired `#@ persist` line
+ *    fails as `persist-retired` whatever its mistake.
  *  - A VALID annotation Publisher cannot build is refused alone: the package
  *    loads, the item is not built, and it answers live with live's rows.
  */
@@ -52,11 +54,14 @@ interface Route {
    model(line: string): string;
 }
 
+const QUERY_SHAPED = (line: string) =>
+   `${HEADER}source: raw is ${ROWS}\n${line}\nsource: daily is raw -> { group_by: category; aggregate: total is amount.sum() }\n`;
+
 const ROUTES: Record<string, Route> = {
-   persist: {
-      name: "#@ persist",
-      model: (line) =>
-         `${HEADER}source: raw is ${ROWS}\n${line}\nsource: daily is raw -> { group_by: category; aggregate: total is amount.sum() }\n`,
+   persist: { name: "a retired #@ persist", model: QUERY_SHAPED },
+   queryShaped: {
+      name: "#(materialize) on a query-shaped source",
+      model: QUERY_SHAPED,
    },
    materialize: {
       name: "#(materialize)",
@@ -90,8 +95,7 @@ const MISTAKES: Mistake[] = [
    {
       name: "a key that names nothing",
       lines: {
-         // On a source `#@ persist` is `#(materialize)`'s synonym.
-         persist: ['#@ persist name="t" storage=""', "materialize-invalid"],
+         persist: ['#@ persist name="t" storage=""', "persist-retired"],
          materialize: ['#(materialize) storage=""', "materialize-invalid"],
          // A rollup drops its storage= with a warning: its empty name= is the
          // same mistake.
@@ -104,7 +108,7 @@ const MISTAKES: Mistake[] = [
    {
       name: "an unknown key",
       lines: {
-         persist: ['#@ persist nmae="t"', "persist-unknown-key"],
+         persist: ['#@ persist nmae="t"', "persist-retired"],
          materialize: ['#(materialize) nmae="t"', "materialize-unknown-key"],
          rollup: [
             '#(rollup) grain=["category"] stroage="lake"',
@@ -117,8 +121,7 @@ const MISTAKES: Mistake[] = [
    {
       name: "an unknown key written inside the directive or a group",
       lines: {
-         // On a source every key inside `persist { … }` is an old key form.
-         persist: ['#@ persist { nmae="t" }', "annotation-old-key-form"],
+         persist: ['#@ persist { nmae="t" }', "persist-retired"],
          materialize: [
             '#(materialize) freshness.windw="1h"',
             "materialize-unknown-key",
@@ -145,7 +148,7 @@ const MISTAKES: Mistake[] = [
       name: "an @env. reference",
       lines: {
          // An unquoted name=@env. is the same mistake, not a quoting one.
-         persist: ["#@ persist name=@env.TABLE", "materialize-invalid"],
+         persist: ["#@ persist name=@env.TABLE", "persist-retired"],
          materialize: ["#(materialize) name=@env.TABLE", "materialize-invalid"],
          rollup: [
             '#(rollup) grain=["category"] name=@env.TABLE',
@@ -158,7 +161,7 @@ const MISTAKES: Mistake[] = [
    {
       name: "a name= Publisher reserves for its own tables",
       lines: {
-         persist: ['#@ persist name="t__p0123abcd"', "materialize-invalid"],
+         persist: ['#@ persist name="t__p0123abcd"', "persist-retired"],
          materialize: [
             '#(materialize) name="t__p0123abcd"',
             "materialize-invalid",
@@ -196,7 +199,7 @@ const ROUTE_MISTAKES: [
       "persist",
       "a retired realization=",
       '#@ persist name="t" realization="COPY"',
-      "persist-retired-key",
+      "persist-retired",
    ],
    [
       "view",
@@ -220,9 +223,9 @@ const ROUTE_MISTAKES: [
       "persist",
       "an unsafe name=",
       '#@ persist name="t; drop"',
-      "persist-invalid",
+      "persist-retired",
    ],
-   ["persist", "an unquoted name=", "#@ persist name=t", "persist-invalid"],
+   ["persist", "an unquoted name=", "#@ persist name=t", "persist-retired"],
    [
       "query",
       'a lone refresh="incremental"',
@@ -230,15 +233,15 @@ const ROUTE_MISTAKES: [
       "materialize-query-invalid",
    ],
    [
-      "persist",
+      "queryShaped",
       "a lookback= without merge_key=",
-      '#@ persist name="t" refresh="incremental" watermark="category" lookback="2d"',
+      '#(materialize) name="t" refresh="incremental" watermark="category" lookback="2d"',
       "materialize-invalid",
    ],
    [
-      "persist",
+      "queryShaped",
       "a lookback= that is not a duration",
-      '#@ persist name="t" refresh="incremental" watermark="category" merge_key="category" lookback="2 months"',
+      '#(materialize) name="t" refresh="incremental" watermark="category" merge_key="category" lookback="2 months"',
       "materialize-invalid",
    ],
    [
@@ -333,9 +336,13 @@ describe("the load-versus-refused policy", () => {
          writePackageFiles(
             path.join(envPath, "names"),
             {
-               "a.malloy": ROUTES.persist.model("#@ persist name=bare"),
-               "b.malloy": ROUTES.persist.model('#@ persist name="t; drop"'),
-               "c.malloy": ROUTES.persist.model('#@ persist nmae="t"'),
+               "a.malloy": ROUTES.queryShaped.model(
+                  '#(materialize) name="t__p0123abcd"',
+               ),
+               "b.malloy": ROUTES.queryShaped.model(
+                  '#(materialize) name="t; drop"',
+               ),
+               "c.malloy": ROUTES.queryShaped.model('#(materialize) nmae="t"'),
             },
             { manifest: { name: "names", description: "fixture" } },
          );
@@ -344,9 +351,9 @@ describe("the load-versus-refused policy", () => {
          const lines = error.message.split("\n");
          expect(lines.filter((l) => l.startsWith("a.malloy:"))).toHaveLength(1);
          expect(lines.filter((l) => l.startsWith("b.malloy:"))).toHaveLength(1);
-         expect(lines.some((l) => l.endsWith("[persist-unknown-key]"))).toBe(
-            true,
-         );
+         expect(
+            lines.some((l) => l.endsWith("[materialize-unknown-key]")),
+         ).toBe(true);
       },
       { timeout: 60000 },
    );
@@ -579,7 +586,7 @@ source: orders is ${ROWS} extend {
          "an incremental source whose window field no refresh can honour: refused alone, its sibling planned",
          async () => {
             const pkg = await load(`${HEADER}source: raw is ${ROWS}
-#@ persist refresh="incremental" watermark="id"
+#(materialize) refresh="incremental" watermark="id"
 source: inc is raw -> { group_by: id, category; calculate: prev is lag(id) }
 
 #(materialize)

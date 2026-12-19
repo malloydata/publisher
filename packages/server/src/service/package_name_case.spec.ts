@@ -348,7 +348,7 @@ describe("a compile naming a package in another case", () => {
       // own, so its load reaches the commit there too.
       const other = path.join(dev.getEnvironmentPath(), "SALES");
       if (!fs.existsSync(other)) {
-         fs.cpSync(path.join(dev.getEnvironmentPath(), "Sales"), other, {
+         fs.cpSync(dev.packageRoot("Sales"), other, {
             recursive: true,
             dereference: true,
          });

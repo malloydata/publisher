@@ -106,10 +106,13 @@ describe("retry and scope", () => {
       expect(partial.retry).toBe("same_target");
       expect(JSON.stringify(partial)).toContain("Repeating the same delete");
       expect(JSON.stringify(partial)).not.toContain("retrying fails");
+      // A tree that changed under its publish settles: publish again.
+      expect(
+         errorRetry(new PackageVersionError("PACKAGE_TREE_CHANGED", "changed")),
+      ).toBe("same_target");
       const pool = (cause: "breaker" | "cap") =>
          new ConnectionPoolExhaustedError("pool", {
             connection: "pg",
-            lane: "query",
             class: "query",
             cap: 1,
             inUse: 1,

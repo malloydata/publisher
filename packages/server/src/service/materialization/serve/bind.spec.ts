@@ -136,6 +136,45 @@ describe("deriveDatabaseServeBindings", () => {
       ]);
    });
 
+   it("adds a captured list or struct holding a zoned timestamp, which the plan cannot spell either", () => {
+      const [binding] = derive({
+         entry: {
+            schema: [
+               { name: "id", type: "BIGINT" },
+               { name: "region", type: "VARCHAR" },
+               { name: "seen", type: "TIMESTAMP WITH TIME ZONE[]" },
+               {
+                  name: "visit",
+                  type: 'STRUCT("t" TIMESTAMP WITH TIME ZONE, "s" VARCHAR)',
+               },
+               { name: "naive", type: "TIMESTAMP[]" },
+               { name: "m", type: "MAP(VARCHAR, TIMESTAMP WITH TIME ZONE)" },
+            ],
+         },
+      });
+      expect(binding?.schema).toEqual([
+         { name: "id", type: "BIGINT" },
+         { name: "region", type: "VARCHAR" },
+         { name: "seen", type: "TIMESTAMP WITH TIME ZONE[]" },
+         {
+            name: "visit",
+            type: 'STRUCT("t" TIMESTAMP WITH TIME ZONE, "s" VARCHAR)',
+         },
+      ]);
+   });
+
+   it("binds a table whose every column is a captured zoned timestamp, though the plan spells none", () => {
+      const [binding] = derive({
+         plan: { storedColumns: [] },
+         entry: {
+            schema: [{ name: "seen", type: "TIMESTAMP WITH TIME ZONE[]" }],
+         },
+      });
+      expect(binding?.schema).toEqual([
+         { name: "seen", type: "TIMESTAMP WITH TIME ZONE[]" },
+      ]);
+   });
+
    it("reads a zoned timestamp from the captured warehouse types when the build captured no columns (a Postgres table, whose name its schema reader refuses)", () => {
       const [binding] = derive({
          entry: {
@@ -159,7 +198,7 @@ describe("deriveDatabaseServeBindings", () => {
       expect(derive({ plan: { storedColumns: [] } })).toEqual([]);
    });
 
-   it("binds nothing for a v1 #@ persist source (no #(materialize) plan) or a manifest without its address", () => {
+   it("binds nothing for a v1 #(materialize) source (no #(materialize) plan) or a manifest without its address", () => {
       expect(
          deriveDatabaseServeBindings({
             entries: { addr1: { tableName: "t" } },
@@ -249,7 +288,7 @@ describe("storedColumnsOfOutput", () => {
    });
 });
 
-describe("deriveDatabaseServeBindings: v1 database #@ persist (the v1 cutover, G1)", () => {
+describe("deriveDatabaseServeBindings: v1 database #(materialize) (the v1 cutover, G1)", () => {
    const V1 = "daily@file:///pkg/m.malloy";
    const VIEW = "ov__by_region__view@file:///pkg/m.malloy";
    const sources = {
@@ -295,7 +334,7 @@ describe("deriveDatabaseServeBindings: v1 database #@ persist (the v1 cutover, G
               }),
       });
 
-   it("binds nothing for a #@ persist source when the bind is given no persistSchema", () => {
+   it("binds nothing for a #(materialize) source when the bind is given no persistSchema", () => {
       expect(derive({ v1: false })).toEqual([]);
    });
 
@@ -604,6 +643,7 @@ describe("applyObservedColumns: each table held to its column contract", () => {
          tableName: "orders_t",
          schema: built,
          contract,
+         generation: 7,
          builtAt: "2026-11-20T00:00:00.000Z",
       },
    };
@@ -717,6 +757,7 @@ describe("applyObservedColumns: each table held to its column contract", () => {
             {
                sourceEntityId: "addr1",
                tableName: "orders_t",
+               generation: 7,
                builtAt: "2026-11-20T00:00:00.000Z",
                code,
                columns: [...columns],

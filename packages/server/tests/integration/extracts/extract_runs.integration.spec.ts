@@ -482,7 +482,8 @@ describe.skipIf(!url)("extract runs, end to end", () => {
                   materializedTableId: "bad",
                   physicalTableName: `${address}__g2`,
                   destination: "credible",
-                  extract: { generation: 1 },
+                  generation: 1,
+                  extract: {},
                },
             ],
          },
@@ -502,7 +503,8 @@ describe.skipIf(!url)("extract runs, end to end", () => {
                   materializedTableId: "g1",
                   physicalTableName: `${address}__g1`,
                   destination: "credible",
-                  extract: { generation: 1 },
+                  generation: 1,
+                  extract: {},
                },
             ],
          },
@@ -515,7 +517,8 @@ describe.skipIf(!url)("extract runs, end to end", () => {
       expect(g1).toMatchObject({
          physicalTableName: `${address}__g1`,
          destination: "credible",
-         extract: { target: "credible.orders", address, generation: 1 },
+         generation: 1,
+         extract: { target: "credible.orders", address },
       });
       expect(typeof g1.dataAsOf).toBe("string");
       // Not bound yet: its readers answer EXTRACT_AWAITING_BUILD.
@@ -592,8 +595,8 @@ describe.skipIf(!url)("extract runs, end to end", () => {
                   materializedTableId: "g2",
                   physicalTableName: `${address}__g1`,
                   destination: "credible",
+                  generation: 2,
                   extract: {
-                     generation: 2,
                      mode: "incremental",
                      base: { generation: 1, entry: g1 },
                   },
@@ -608,7 +611,8 @@ describe.skipIf(!url)("extract runs, end to end", () => {
       const g2 = built.manifest!.entries![address] as Entry;
       expect(g2).toMatchObject({
          physicalTableName: `${address}__g1`,
-         extract: { generation: 2, base: { generation: 1 } },
+         generation: 2,
+         extract: { base: { generation: 1 } },
       });
       expect(typeof g2.extract.snapshot).toBe("number");
       await bind("hosted", [g2]);
@@ -666,8 +670,8 @@ describe.skipIf(!url)("extract runs, end to end", () => {
                   materializedTableId: "g3",
                   physicalTableName: `${address}__g1`,
                   destination: "credible",
+                  generation: 3,
                   extract: {
-                     generation: 3,
                      mode: "incremental",
                      base: { generation: 1, entry: g1 },
                   },
@@ -751,7 +755,8 @@ describe.skipIf(!url)("extract runs, end to end", () => {
       const [next] = Object.values(second.manifest!.entries!) as Entry[];
       expect(next).toMatchObject({
          physicalTableName: entry.physicalTableName,
-         extract: { generation: 2, base: { generation: 1 } },
+         generation: 2,
+         extract: { base: { generation: 1 } },
       });
       await until(
          async () => (await count())[0]?.n === 4,

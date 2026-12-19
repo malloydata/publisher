@@ -17,9 +17,9 @@
  */
 
 import type { ModelDef } from "@malloydata/malloy";
-import { createHash } from "crypto";
 import { annotationNearMisses, authoredNotes } from "./annotation_near_miss";
 import type { AnnotationFinding } from "./annotation_reader";
+import { sha256Hex } from "./address/digest";
 
 /** The findings of each IR, so the plan and the result share one scan. */
 const byModelDef = new WeakMap<ModelDef, readonly AnnotationFinding[]>();
@@ -58,9 +58,8 @@ function findingsOfNotes(
    notes: ReturnType<typeof authoredNotes>,
    notebook: boolean,
 ): readonly AnnotationFinding[] {
-   const key = createHash("sha256")
-      .update(JSON.stringify([notebook, notes]))
-      .digest("hex");
+   // Its own JSON, kept: a per-process memo key.
+   const key = sha256Hex(JSON.stringify([notebook, notes]));
    const cached = byNotes.get(key);
    if (cached !== undefined) {
       annotationFindingsCacheStats.hits++;

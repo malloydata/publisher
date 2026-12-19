@@ -13,6 +13,7 @@
  * package-relative.
  */
 
+import { isGeneration } from "../domain/generation";
 import {
    connectionRefusalDetail,
    pinBuild,
@@ -577,8 +578,9 @@ export function packageRelativeRun(
  * The stored upstream tables a database build's SQL reads, as
  * `ManifestEntry.builtFrom` records them: each entry of the run's manifest,
  * other than the table being built (`rootAddress`), whose table the SQL reads
- * by its whole name ({@link readsTable}), with its entry's `builtAt`. Sorted
- * by address. Undefined when it reads none.
+ * by its whole name ({@link readsTable}), with the build of it read: its
+ * entry's generation (and `builtAt`, when that build finished: provenance,
+ * never compared). Sorted by address. Undefined when it reads none.
  */
 export function builtFromOf(
    buildSQL: string,
@@ -602,8 +604,8 @@ export function builtFromOf(
 
 /**
  * `ManifestEntry.builtFrom` for the stored tables at `addresses` a build
- * read, each with its entry's `builtAt`. Sorted by address. Undefined when
- * none has a table.
+ * read, each with its entry's generation and `builtAt` ({@link builtFromOf}).
+ * Sorted by address. Undefined when none has a table.
  */
 function builtFromAddresses(
    addresses: readonly string[],
@@ -620,6 +622,10 @@ function builtFromAddresses(
             ? { storageDestinationName: entryDestination(entry) }
             : {}),
          ...(entry.builtAt ? { builtAt: entry.builtAt } : {}),
+         // Which build of it was read, counted at its own address.
+         ...(isGeneration(entry.generation)
+            ? { generation: entry.generation }
+            : {}),
          // An incremental upstream's boundary as read: an extension's range
          // ends no later (incremental_upstream.ts).
          ...(entry.ledger
