@@ -67,6 +67,7 @@ const NEW_ENTRY_FIELDS = [
    "builtFrom",
    "builtAddress",
    "addressScheme",
+   "generation",
 ];
 
 const withoutNewFields = (entry: FrozenEntry): FrozenEntry =>

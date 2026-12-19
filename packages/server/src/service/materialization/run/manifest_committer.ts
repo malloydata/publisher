@@ -46,6 +46,7 @@ import {
    entryDestination,
 } from "../domain/types";
 import { addressMoved } from "../domain/binding";
+import { isGeneration } from "../domain/generation";
 import {
    fetchManifestEntries,
    MANIFEST_FETCH_TIMEOUT_MS,
@@ -399,6 +400,10 @@ export class ManifestCommitter {
                   ? { contract: entry.contract }
                   : {}),
                ...(entry.builtAt ? { builtAt: entry.builtAt } : {}),
+               // The build that last wrote its table.
+               ...(isGeneration(entry.generation)
+                  ? { generation: entry.generation }
+                  : {}),
                // The address its build ran at: a bind declines it filed
                // under another (`address_moved`).
                ...(entry.builtAddress !== undefined
@@ -657,6 +662,11 @@ export class ManifestCommitter {
                // Which build of an incremental table it is, for an extension
                // over it (incremental_upstream.ts).
                ...(e.builtAt ? { builtAt: e.builtAt } : {}),
+               // The build that last wrote it, which a run that carries it
+               // keeps.
+               ...(e.generation !== undefined
+                  ? { generation: e.generation }
+                  : {}),
                // The address it was built at, held to its key below.
                ...(e.builtAddress !== undefined
                   ? { builtAddress: e.builtAddress }
@@ -887,7 +897,8 @@ export function referenceManifestToEntries(
          ...(ref.dataAsOf ? { dataAsOf: ref.dataAsOf } : {}),
          // Which build of it a downstream's builtFrom names.
          ...(ref.builtAt ? { builtAt: ref.builtAt } : {}),
-         // Its generation, as the host echoed it: carried, read for nothing.
+         // Its generation, as the host echoed it: which build of it a
+         // downstream's builtFrom, and an extract's upstream, name.
          ...(ref.generation !== undefined
             ? { generation: ref.generation }
             : {}),
@@ -910,7 +921,8 @@ export function referenceManifestToEntries(
 
 /**
  * `base` without the facts that name one build of the table when `ref` names
- * another: its `ledger` when `ref` carries another `builtAt`, and its
+ * another: its `ledger` when `ref` carries another `builtAt` or another
+ * `generation`, its `builtAt` when `ref` carries another generation, and its
  * `builtAt` when `ref` carries a ledger entry another run advanced. The
  * merged entry would otherwise carry one build's boundary beside another's
  * `builtAt`, and an extension over it would read that boundary as the build
@@ -927,12 +939,21 @@ function withoutForeignBuild(
    const out = { ...base };
    const otherBuiltAt =
       ref.builtAt !== undefined && ref.builtAt !== base.builtAt;
+   // Two generations at one address are two builds, whatever else matches.
+   const otherGeneration =
+      ref.generation !== undefined &&
+      base.generation !== undefined &&
+      ref.generation !== base.generation;
    const otherAdvance =
       ref.ledger !== undefined &&
       (ref.ledger.advancedBy === undefined ||
          ref.ledger.advancedBy !== base.ledger?.advancedBy);
-   if (otherBuiltAt) delete out.ledger;
-   if (out.builtAt !== undefined && ref.builtAt === undefined && otherAdvance) {
+   if (otherBuiltAt || otherGeneration) delete out.ledger;
+   if (
+      out.builtAt !== undefined &&
+      ref.builtAt === undefined &&
+      (otherAdvance || otherGeneration)
+   ) {
       delete out.builtAt;
    }
    const otherTable =
@@ -940,7 +961,7 @@ function withoutForeignBuild(
          ref.physicalTableName !== base.physicalTableName) ||
       (ref.connectionName !== undefined &&
          ref.connectionName !== base.connectionName);
-   if (otherBuiltAt || otherAdvance || otherTable) {
+   if (otherBuiltAt || otherAdvance || otherTable || otherGeneration) {
       delete out.mergeKeyNotUnique;
    }
    // Another table's columns are not this one's: a reference that names
@@ -953,7 +974,7 @@ function withoutForeignBuild(
    // The address `base`'s table was built at says nothing of another table
    // or another build: left unknown, as the reference left it, rather than
    // claimed for a table whose build never supplied it.
-   if (otherTable || otherBuiltAt || otherAdvance) {
+   if (otherTable || otherBuiltAt || otherAdvance || otherGeneration) {
       delete out.builtAddress;
       delete out.generation;
    }

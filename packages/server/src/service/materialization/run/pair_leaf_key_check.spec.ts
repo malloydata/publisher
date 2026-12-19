@@ -89,6 +89,7 @@ async function scenario() {
    const instruction = {
       sourceEntityId: address,
       materializedTableId: "mt-pairs",
+      generation: 1,
       physicalTableName: "flights_pairs_t",
       realization: "COPY",
    } as BuildInstruction;
