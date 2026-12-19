@@ -14,6 +14,7 @@
  * committer does.
  */
 
+import { STORED_ADDRESS_SCHEME } from "../../address/stored_address";
 import { parseSourceID } from "../../source_identity";
 import { rollupLabel } from "../domain/rollup_measures";
 import { tableNamesFoldCase } from "../domain/storage_table_path";
@@ -2502,7 +2503,8 @@ export function withInstructedGeneration(
 /**
  * A built entry with its provenance: `builtAt`, now, `builtAddress`, the
  * content address it was built at (a bind declines it filed under any other,
- * `address_moved`), and in `builtFrom` each
+ * `address_moved`), with the scheme it was computed under
+ * (`addressScheme`), and in `builtFrom` each
  * stored table a build read that its SQL did not already name (a rollup
  * built over its base's table, `readFrom`).
  */
@@ -2531,6 +2533,7 @@ function withBuiltProvenance(
       ...rest,
       builtAt: new Date().toISOString(),
       builtAddress: address,
+      addressScheme: STORED_ADDRESS_SCHEME,
       ...(builtFrom.length > 0 ? { builtFrom } : {}),
    };
 }

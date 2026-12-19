@@ -17795,6 +17795,18 @@ components:
             An entry without it (one written before 0.26.0) binds as before.
             Absent on an extract's entry, whose generation is matched to its
             address by `extract.address`.
+        addressScheme:
+          x-audience: host
+          type: string
+          description: >-
+            From 0.28.0: the scheme `builtAddress` was computed under,
+            `publisher-stored/1` (the text address), written beside it by
+            every build of a stored table, a persisted view or query, and a
+            rollup. A host stores and echoes it unchanged. Absent on an entry
+            a release before 0.28.0 wrote: its `sourceEntityId` is an address
+            no 0.28.0 plan holds, so it binds nothing, and its table is
+            rebuilt once. Absent on an extract's entry, whose address scheme
+            never moved.
         builtFrom:
           type: array
           description: >-

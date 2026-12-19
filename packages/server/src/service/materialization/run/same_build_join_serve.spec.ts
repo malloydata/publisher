@@ -223,6 +223,10 @@ for (const [label, keys, apart] of [
             // was built at, its key: a bind declines one filed under another
             // (`address_moved`). The view and the named query compile to one
             // SQL but are two texts, so two tables.
+            // And the scheme its address was computed under.
+            expect(entries.map((e) => e.addressScheme)).toEqual(
+               entries.map(() => "publisher-stored/1"),
+            );
             expect(
                entries
                   .map((e) => [
