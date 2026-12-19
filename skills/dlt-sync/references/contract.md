@@ -86,7 +86,7 @@ Planned for a follow-up release: `builtin:stripe`, `builtin:github` and `builtin
 | Network | `any` by default, with the metadata floor: `run` talks to Publisher on loopback, and your own machine has nothing to isolate. `--network public` reaches only public addresses and the two Publisher endpoints (`--admin`, `--api`), whatever address they resolve to; the floor still holds for them. The exemption is by (address, port) for the whole process, so under `public` a source can reach those endpoints too, and under `any` a source can call Publisher's unauthenticated admin API (drop a schema, a catalog) and any other local service. The guard covers connections through Python's `socket` module only: it is not a sandbox against the source's own code or a subprocess it starts. |
 | Freshness | After all the streams have run, once, one line per stream with a range in: `dataAsOf` (as the builder stamps it: the end of the stream's newest range that is in, which is the run's clock when every range landed) and the lag behind now. Alerting on it belongs to whatever schedules the run. |
 
-`reset <sync>` takes the same run lock first and is refused while a run holds it (`fix:` wait for it to finish, then reset again), then drops the sync's schema and its tables and removes its kept staged runs, leaving `.run.lock` in place.
+A link at `dlt-sync-staging` or `dlt-sync-staging/<sync>` is refused by `run` and `reset` alike, since it would send their files elsewhere. `reset <sync>` takes the same run lock first and is refused while a run holds it (`fix:` wait for it to finish, then reset again), then drops the sync's schema and its tables and removes its kept staged runs, leaving `.run.lock` in place.
 
 ### The tool's own refusals
 

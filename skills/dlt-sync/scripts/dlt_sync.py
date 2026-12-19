@@ -2160,9 +2160,12 @@ def staging_dir(data_path: str, sync: str, run: str | None = None) -> Path:
 def refuse_linked_staging(directory: Path, data_path: str, sync: str) -> None:
     """A link at the staging root or its parent would send the lock, a run's files and a reset's deletions into another directory."""
     expected = Path(data_path).resolve() / STAGING_DIR / sync
+    fix = f"replace it with a plain directory, or remove it ({expected} is where staging lives)"
     for path in (directory.parent, directory):
-        if path.is_symlink() or directory.resolve() != expected:
-            raise Refusal(f"{path} is a link, or leads outside the catalog's data path", f"replace it with a plain directory, or remove it ({expected} is where staging lives)")
+        if path.is_symlink():
+            raise Refusal(f"{path} is a link", fix)
+    if directory.resolve() != expected:
+        raise Refusal(f"{directory} leads outside the catalog's data path", fix)
 
 
 def lock_sync(data_path: str, sync: str, again: str = "run again") -> BinaryIO:
