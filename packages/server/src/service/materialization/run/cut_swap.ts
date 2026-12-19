@@ -428,9 +428,10 @@ export interface ParkedSettleFinished {
  *   (the settle finished), then the parked table dropped;
  * - the name is empty, the backup gone and the parked table there: not
  *   done, both owed: whoever took the backup may be between its own two
- *   renames, so the uncommitted parked build is not put in over it; a later
- *   load reads it again (with no backup recorded, the parked table goes
- *   back);
+ *   renames, so the uncommitted parked build is not put in over it. The
+ *   next build of the table fills the name (a host's re-send, or the next
+ *   standalone run), and the next load then drops the parked copy (the
+ *   case below); with no backup recorded, the parked table goes back;
  * - the name holds a table and the parked table is there with no backup:
  *   the backup was put back, and the parked table is dropped;
  * - the name holds a table and the backup is still beside it: the park
