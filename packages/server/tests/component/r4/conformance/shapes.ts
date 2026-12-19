@@ -284,6 +284,17 @@ const POSTGRES_NEST: Gap = {
       "the Postgres stand-in stores the nest in types the model does not declare (served-copy-not-served), so the served copy declines the source and it answers live",
 };
 
+/**
+ * Publisher reads no string collation on Snowflake, so it cannot prove a
+ * string key's two sides compare under one, and refuses `inline=` on it
+ * (docs/materialization.md, `inline=`): the source serves live.
+ */
+const SNOWFLAKE_STRING_KEY: Gap = {
+   kind: "live",
+   reason:
+      "inline= on a string key is refused on Snowflake, whose collations Publisher does not read, so the source answers live (materialize-not-built)",
+};
+
 export const SHAPES: Shape[] = [
    {
       name: "baseline",
@@ -650,13 +661,8 @@ source: nested is orders_raw -> {
             malloy:
                "run: nested -> { group_by: region; aggregate: t is total.sum() }",
             gaps: {
-               // The warehouse conformance variant (warehouse/warehouse_shapes.ts).
-               "snowflake:materialize_database": {
-                  kind: "live",
-                  reason:
-                     "Snowflake stores the database table's nest as ARRAY/VARIANT, so the served copy declines the source and it answers live",
-               },
-               // The local Postgres stand-in.
+               // The local Postgres stand-in. Snowflake serves this query
+               // from the table: it leaves the nest out per query.
                "postgres:materialize_database": POSTGRES_NEST,
             },
          },
@@ -1516,16 +1522,25 @@ source: with_day is orders_raw extend {
             name: "a joined dimension",
             malloy:
                "run: with_day -> { group_by: region, d.day_orders; aggregate: total }",
+            gaps: {
+               "snowflake:materialize_database": SNOWFLAKE_STRING_KEY,
+            },
          },
          {
             name: "a row-grain aggregate through the join",
             malloy:
                "run: with_day -> { group_by: region; aggregate: day_share is sum(amount / d.day_total) }",
+            gaps: {
+               "snowflake:materialize_database": SNOWFLAKE_STRING_KEY,
+            },
          },
          {
             name: "an order filtered on its day's total",
             malloy:
                "run: with_day -> { where: d.day_total > 100; aggregate: total, n is count() }",
+            gaps: {
+               "snowflake:materialize_database": SNOWFLAKE_STRING_KEY,
+            },
          },
          {
             name: "an aggregate at the join's own grain",
