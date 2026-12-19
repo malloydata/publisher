@@ -86,6 +86,19 @@ interface ScheduleState {
    hostOwned?: boolean;
 }
 
+/**
+ * Whether a run built everything a scheduled fire builds: all the package's
+ * sources (no `sourceNames`), into its own tables (not a host's instructed
+ * run). Only such a run can stand in for a fire.
+ */
+function buildsWholePackage(metadata: Record<string, unknown> | null): boolean {
+   const sourceNames = metadata?.sourceNames;
+   return (
+      !(Array.isArray(sourceNames) && sourceNames.length > 0) &&
+      metadata?.mode !== "orchestrated"
+   );
+}
+
 /** How a fire ended, for the caller that moves the schedule on. */
 type FireOutcome =
    /** A run was created. */
@@ -642,7 +655,8 @@ export class MaterializationScheduler {
    /**
     * Whether the run a due occurrence is held behind has settled, so the
     * occurrence may fire. A run created at or after the occurrence came due
-    * that committed covers it: the schedule moves to the first instant after
+    * that committed, and built what a fire builds ({@link buildsWholePackage}),
+    * covers it: the schedule moves to the first instant after
     * that run began and fires only if that one has passed too. A run that is
     * gone no longer holds anything. A failed read leaves it held, to read
     * again on the next sweep. Sweeps can overlap, so one whose read returns
@@ -686,7 +700,8 @@ export class MaterializationScheduler {
       delete armed.heldBy;
       if (
          run.status === "MANIFEST_FILE_READY" &&
-         run.createdAt.getTime() >= held.dueAtMs
+         run.createdAt.getTime() >= held.dueAtMs &&
+         buildsWholePackage(run.metadata)
       ) {
          armed.nextFireAtMs = this.cron
             .nextAfter(armed.schedule, run.createdAt)

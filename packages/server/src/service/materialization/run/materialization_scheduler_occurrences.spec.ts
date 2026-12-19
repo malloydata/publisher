@@ -250,6 +250,20 @@ describe("MaterializationScheduler: a due occurrence behind a running build", ()
       expect(h.started()).toEqual(["00:00", "02:00"]);
    });
 
+   it("does not count a run that built only some sources, or a host's tables, as covering it", async () => {
+      for (const metadata of [
+         { sourceNames: ["orders"] },
+         { mode: "orchestrated" },
+      ]) {
+         const h = harness();
+         await h.tickAt(T0);
+         h.at(T0 + HOUR);
+         h.startRun("on_demand", 15 * MINUTE, "MANIFEST_FILE_READY", metadata);
+         await h.minutes(T0 + HOUR + MINUTE, T0 + HOUR + 20 * MINUTE);
+         expect(h.started()).toEqual(["00:00", "01:15"]);
+      }
+   });
+
    it("fires a held occurrence when the run that covered its instant failed", async () => {
       const h = harness();
       await h.tickAt(T0);
