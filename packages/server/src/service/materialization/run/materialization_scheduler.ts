@@ -508,7 +508,7 @@ export class MaterializationScheduler {
          if (running) {
             recordSchedulerFireSkipped();
             running.skipped += 1;
-            const runningForMs = Date.now() - running.startedAtMs;
+            const runningForMs = this.clock() - running.startedAtMs;
             if (running.skipped === 1) {
                // Never cleared by a timeout: the fire may still be running,
                // and a second beside it would build the same thing twice. A
@@ -526,8 +526,7 @@ export class MaterializationScheduler {
             }
             return;
          }
-         const entry = { startedAtMs: Date.now(), skipped: 0 };
-         const dispatchedAtMs = this.clock();
+         const entry = { startedAtMs: this.clock(), skipped: 0 };
          this.firing.set(key, entry);
          const retryOf = armed.retryOf;
          let outcome: FireOutcome;
@@ -548,72 +547,17 @@ export class MaterializationScheduler {
                      packageName,
                      versionId,
                      skippedFires: entry.skipped,
-                     ranForMs: Date.now() - entry.startedAtMs,
+                     ranForMs: this.clock() - entry.startedAtMs,
                   },
                );
             }
          }
          sweep.fired++;
-         const nextInstantMs = this.cron
-            .nextAfter(schedule, new Date(nowMs))
-            .getTime();
-         if (outcome.kind === "transient") {
-            // Still due: tried again after a backoff, counted from when the
-            // create failed (a create can take minutes: a version load),
-            // unless the backoff would reach the next instant after that,
-            // which then takes it over.
-            const failedAtMs = nowMs + (this.clock() - dispatchedAtMs);
-            const beforeMs = this.cron
-               .nextAfter(schedule, new Date(failedAtMs))
-               .getTime();
-            const failures = (armed.createRetry?.failures ?? 0) + 1;
-            const retryAtMs =
-               failedAtMs +
-               this.jittered(CREATE_RETRY_BASE_MS * 2 ** (failures - 1));
-            if (retryAtMs < beforeMs) {
-               armed.createRetry = { retryAtMs, failures, beforeMs };
-               return;
-            }
-         }
-         delete armed.createRetry;
-         if (outcome.kind === "held") {
-            // The occurrence stays due behind the run that holds the slot,
-            // so it is coalesced, never dropped: it fires once that run
-            // settles (heldRunSettled), however many instants pass meanwhile.
-            armed.heldBy = {
-               runId: outcome.runId,
-               dueAtMs: armed.nextFireAtMs,
-            };
-            return;
-         }
-         // Fired, or failed: a persistent failure retries on the next cron
-         // occurrence (cron cadence), never every tick.
-         armed.nextFireAtMs = nextInstantMs;
-         delete armed.retryOf;
-         delete armed.retryBeforeMs;
-         if (outcome.kind === "host_owned") {
-            // Warned once, when the refusals begin; each instant asks again.
-            const fields = {
-               reason: "host_owned",
-               environmentName,
-               packageName,
-               versionId,
-            };
-            if (armed.hostOwned) {
-               logger.debug("materialization.schedule.skipped", fields);
-            } else {
-               logger.warn("materialization.schedule.skipped", fields);
-            }
-            armed.hostOwned = true;
-            return;
-         }
-         delete armed.hostOwned;
-         if (outcome.kind === "fired") {
-            armed.watching = {
-               runId: outcome.runId,
-               retried: retryOf !== undefined,
-            };
-         }
+         this.settleFire(target, armed, schedule, outcome, {
+            nowMs,
+            dispatchedAtMs: entry.startedAtMs,
+            retryOf,
+         });
       } catch (err) {
          logger.warn("materialization.schedule.sweep_failed", {
             stage: "package",
@@ -622,6 +566,95 @@ export class MaterializationScheduler {
             versionId,
             code: errorCodeOf(err),
          });
+      }
+   }
+
+   /**
+    * Move a schedule on after its fire: what the occurrence waits for next,
+    * by how the fire ended. A create that failed transiently stays due
+    * behind a backoff; one held by a run in the slot waits for that run;
+    * anything else passes to the next instant, and a run that was created
+    * is watched until it settles.
+    */
+   private settleFire(
+      target: {
+         environmentName: string;
+         packageName: string;
+         versionId?: string;
+      },
+      armed: ScheduleState,
+      schedule: string,
+      outcome: FireOutcome,
+      fire: {
+         /** The sweep's time. */
+         nowMs: number;
+         /** The clock when the fire began, to count how long it took. */
+         dispatchedAtMs: number;
+         /** The failed run the fire retried, if it was a retry. */
+         retryOf: string | undefined;
+      },
+   ): void {
+      const { environmentName, packageName, versionId } = target;
+      const { nowMs, dispatchedAtMs, retryOf } = fire;
+      const nextInstantMs = this.cron
+         .nextAfter(schedule, new Date(nowMs))
+         .getTime();
+      if (outcome.kind === "transient") {
+         // Still due: tried again after a backoff, counted from when the
+         // create failed (a create can take minutes: a version load),
+         // unless the backoff would reach the next instant after that,
+         // which then takes it over.
+         const failedAtMs = nowMs + (this.clock() - dispatchedAtMs);
+         const beforeMs = this.cron
+            .nextAfter(schedule, new Date(failedAtMs))
+            .getTime();
+         const failures = (armed.createRetry?.failures ?? 0) + 1;
+         const retryAtMs =
+            failedAtMs +
+            this.jittered(CREATE_RETRY_BASE_MS * 2 ** (failures - 1));
+         if (retryAtMs < beforeMs) {
+            armed.createRetry = { retryAtMs, failures, beforeMs };
+            return;
+         }
+      }
+      delete armed.createRetry;
+      if (outcome.kind === "held") {
+         // The occurrence stays due behind the run that holds the slot,
+         // so it is coalesced, never dropped: it fires once that run
+         // settles (heldRunSettled), however many instants pass meanwhile.
+         armed.heldBy = {
+            runId: outcome.runId,
+            dueAtMs: armed.nextFireAtMs,
+         };
+         return;
+      }
+      // Fired, or failed: a persistent failure retries on the next cron
+      // occurrence (cron cadence), never every tick.
+      armed.nextFireAtMs = nextInstantMs;
+      delete armed.retryOf;
+      delete armed.retryBeforeMs;
+      if (outcome.kind === "host_owned") {
+         // Warned once, when the refusals begin; each instant asks again.
+         const fields = {
+            reason: "host_owned",
+            environmentName,
+            packageName,
+            versionId,
+         };
+         if (armed.hostOwned) {
+            logger.debug("materialization.schedule.skipped", fields);
+         } else {
+            logger.warn("materialization.schedule.skipped", fields);
+         }
+         armed.hostOwned = true;
+         return;
+      }
+      delete armed.hostOwned;
+      if (outcome.kind === "fired") {
+         armed.watching = {
+            runId: outcome.runId,
+            retried: retryOf !== undefined,
+         };
       }
    }
 
