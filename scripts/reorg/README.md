@@ -53,7 +53,7 @@ destination that already exists, and `unmapped:` for a file that stays loose at 
 
 - relative specifiers in code: imports, re-exports, `import()`, `require`, `mock.module`, and
   here-relative joins (`path.join(__dirname | import.meta.dir |
-  dirname(fileURLToPath(import.meta.url)), …)`), each re-resolved once;
+dirname(fileURLToPath(import.meta.url)), …)`), each re-resolved once;
 - paths built from segments (`path.join(SERVER_DIR, "src", "server.ts")`), and a moved file's id
   in a regular expression (`/^service\/model_serving\.ts$/`) or a `file.ts:name` / `file.ts#name`
   key;
@@ -78,8 +78,9 @@ keep the paths they were written with.
 After M4 it installs `module_public.mjs`, each module's public files (decision D5), and its lint
 rule R21 into `eslint.config.mjs`'s import-direction rules, then seeds R21's ratchet
 (`MODULE_PUBLIC_ALLOWLIST`, its own, so it never excuses another rule) with the outside imports of a
-module's internals that stand at that moment, read by ESLint itself. A re-run finds R21 installed
-and leaves its ratchet alone. `import_direction.spec.ts` needs a hand edit to know R21's list is
+module's internals that stand at that moment, read by ESLint itself. `src/module_public.spec.ts`
+(installed with it) fails on a stale entry, so the list only shrinks. A re-run finds R21 installed
+and leaves its ratchet alone; if the first run installed it but seeding failed, seed it by hand. `import_direction.spec.ts` needs a hand edit to know R21's list is
 separate.
 
 ## What it does not do

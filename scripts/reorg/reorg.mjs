@@ -306,6 +306,16 @@ function rewriteAll(phase, repoMoves, oldFiles) {
         o.replace(/\//g, "\\/").replace(/\./g, "\\."),
         n.replace(/\//g, "\\/").replace(/\./g, "\\."),
       ]);
+  const escapedIdMap = new Map(escapedIds);
+  const escapedIdRe = escapedIds.length
+    ? new RegExp(
+        `(?<![\\w/\\\\])(?:${escapedIds
+          .map(([o]) => o.replace(/[\\^$.*+?()[\]{}|]/g, "\\$&"))
+          .sort((a, b) => b.length - a.length)
+          .join("|")})(?![\\w])`,
+        "g",
+      )
+    : undefined;
   const dirIdMap = [...dirMoves]
     .map(([o, n]) => [o.slice(SRC.length + 1), n.slice(SRC.length + 1)])
     .sort((a, b) => b[0].length - a[0].length);
@@ -373,27 +383,34 @@ function rewriteAll(phase, repoMoves, oldFiles) {
       // regular expression (`/^service\/model_serving\.ts$/`), in server code.
       if (oldPath.startsWith(`${SERVER}/`)) {
         text = text.replace(
-          /(['"`])([\w./-]+\.ts)([:#][\w$]+)\1/g,
+          /(['"`])([\w./-]+\.ts)([:#][A-Za-z_$][\w$]*)\1/g,
           (all, q, id, name) => {
             const n = mapId(id);
             return n === undefined ? all : `${q}${n}${name}${q}`;
           },
         );
-        for (const [o, n] of escapedIds)
-          if (text.includes(o)) text = text.split(o).join(n);
+        // Anchored, and in one pass, so `old_service\/x\.ts` is not touched
+        // and A -> B, B -> C never chains.
+        if (escapedIdRe)
+          text = text.replace(escapedIdRe, (m) => escapedIdMap.get(m) ?? m);
         // A path built from segments: `path.join(SERVER_DIR, "src",
         // "server.ts")`, `path.join(SRC, "service", "model_serving.ts")`.
         text = text.replace(
           /((?:(['"])[\w.-]+\2\s*,\s*)+(['"])[\w.-]+\3)(?=\s*,?\s*\))/g,
-          (all) => {
+          (all, _r, _q1, _q2, offset, whole) => {
+            // Only after a server directory: `SRC, "service", …`, or a run
+            // that names `src` itself; never after a here-relative head.
+            const before = whole.slice(Math.max(0, offset - 60), offset);
+            const afterSrcVar = /\b\w*SRC\w*\s*,\s*$/i.test(before);
+            const afterServerVar = /\b\w*SERVER\w*\s*,\s*$/i.test(before);
             const segs = [...all.matchAll(/(['"])([\w.-]+)\1/g)].map(
               (m) => m[2],
             );
             if (segs.length < 2) return all;
-            const at = segs.indexOf("src");
-            const lead = at >= 0 ? segs.slice(0, at + 1) : [];
-            const tail = (at >= 0 ? segs.slice(at + 1) : segs).join("/");
-            if (!tail.includes("/") && at < 0) return all;
+            const at = segs[0] === "src" && afterServerVar ? 0 : -1;
+            if (at < 0 && !afterSrcVar) return all;
+            const lead = at >= 0 ? segs.slice(0, 1) : [];
+            const tail = (at >= 0 ? segs.slice(1) : segs).join("/");
             const n = mapId(tail);
             if (n === undefined) return all;
             return [...lead, ...n.split("/")].map((x) => `"${x}"`).join(", ");
@@ -589,6 +606,14 @@ function installModulePublic() {
       );
   for (const [anchor, repl] of edits) cfg = cfg.replace(anchor, repl);
   fs.copyFileSync(path.join(HERE, "module_public.mjs"), target);
+  fs.copyFileSync(
+    path.join(HERE, "module_public.d.mts"),
+    path.join(ROOT, SERVER, "module_public.d.mts"),
+  );
+  fs.copyFileSync(
+    path.join(HERE, "module_public.spec.ts.txt"),
+    path.join(ROOT, SRC, "module_public.spec.ts"),
+  );
   fs.writeFileSync(cfgPath, cfg);
   return true;
 }
@@ -601,8 +626,8 @@ async function seedModulePublicAllowlist() {
   const req = createRequire(path.join(serverDir, "package.json"));
   const { loadESLint } = req("eslint");
   const ESLint = await loadESLint({ useFlatConfig: true });
-  // The shared allowlist is emptied for this run, so a pair another rule
-  // allows still counts for R21, whose ratchet is its own.
+  // R21 as ESLint reports it; the pairs the shared allowlist excuses are
+  // judged directly below.
   const eslint = new ESLint({ cwd: serverDir });
   const results = await eslint.lintFiles(["src/**/*.ts"]);
   const keys = new Set();
@@ -632,9 +657,11 @@ async function seedModulePublicAllowlist() {
     .map((k) => `   ${JSON.stringify(k)}: "reorg",`)
     .join("\n");
   const out = text.replace(
-    /export const MODULE_PUBLIC_ALLOWLIST = \{[\s\S]*?\n\};/,
+    /export const MODULE_PUBLIC_ALLOWLIST = \{(?:\}|\n[\s\S]*?\n\});/,
     `export const MODULE_PUBLIC_ALLOWLIST = {\n${body}\n};`,
   );
+  if (!out.includes("export const MODULE_PUBLIC_RULE"))
+    throw new Error("module_public.mjs: seeding lost MODULE_PUBLIC_RULE");
   fs.writeFileSync(file, out);
   return sorted.length;
 }
@@ -887,6 +914,12 @@ async function apply(phases, { commit, trailers }) {
       return;
     }
     const n = await seedModulePublicAllowlist();
+    formatChanged([
+      `${SERVER}/module_public.mjs`,
+      `${SERVER}/module_public.d.mts`,
+      `${SRC}/module_public.spec.ts`,
+      `${SERVER}/eslint.config.mjs`,
+    ]);
     console.log(
       `R21 installed; ${n} outside imports of internals seeded as its ratchet`,
     );
