@@ -2128,6 +2128,16 @@ function withRefusedFreshness(
    for (const [id, refused] of Object.entries(refusedSources ?? {})) {
       const table = tables[id];
       if (refused.freshness !== undefined || !table) continue;
+      // A source over an extract's address is never built, whatever reads
+      // it, so it is answered from the extract as in 0.27, never held.
+      if (
+         refused.reason === "upstream_unread" &&
+         (upstreamTablesOf(table.source) ?? []).some((t) =>
+            namesExtractAddress(t.table),
+         )
+      ) {
+         continue;
+      }
       const freshness = resolveFreshness(
          table.source,
          packageMaterialization,

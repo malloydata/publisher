@@ -455,7 +455,11 @@ export function computeServeVerdicts(facts: ServeVerdictFacts): ServeVerdict[] {
          });
          continue;
       }
-      const base = facts.readThroughBase?.(sourceID);
+      // A held refusal refuses its queries before any served copy reads
+      // them, so it names no read-through base (the binding lifecycle holds
+      // it whether or not one exists).
+      const held = heldRefused(refused);
+      const base = held ? undefined : facts.readThroughBase?.(sourceID);
       out.push({
          sourceName: refused.name,
          sourceID,
@@ -465,7 +469,7 @@ export function computeServeVerdicts(facts: ServeVerdictFacts): ServeVerdict[] {
          verdict: "live",
          reason: "refused",
          message:
-            base === undefined && heldRefused(refused)
+            held
                ? `Not built, and its freshness.fallback is refuse, so queries ` +
                  `on it are refused (409 SOURCE_REFUSED, load-table-unbuilt) ` +
                  `until a plan addresses it: ${refused.message}`

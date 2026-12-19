@@ -12816,9 +12816,11 @@ components:
         service account, service principal or access key, and the grants it
         is given) is not part of a stored table's identity: one stored table
         serves every principal on the connection, built with what its first
-        builder could see. A connection whose principals see different rows
-        must not use stored tables, or must be split into one connection per
-        visibility class (docs/materialization.md).
+        builder could see. The exception is a connection identified by its
+        driver's own digest (such as a Postgres one with no host or
+        database), whose user is still hashed. A connection whose principals
+        see different rows must not use stored tables, or must be split into
+        one connection per visibility class (docs/materialization.md).
       properties:
         resource:
           type: string

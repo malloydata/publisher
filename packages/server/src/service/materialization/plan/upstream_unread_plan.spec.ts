@@ -16,6 +16,7 @@ import {
    upstreamTableKey,
 } from "../domain/upstream_schemas";
 import { plannedAddressOf } from "./addressing";
+import { derivePackagePlan } from "./build_plan";
 import { compilePackageBuildPlan } from "./build_plan_compile";
 
 const MODEL = `##! experimental.persistence
@@ -191,5 +192,51 @@ source: over_extract is duckdb.table('orders__xaaaaaaaaaaaaaaaa') -> { group_by:
       expect(refusal.message).toBe(
          `#(materialize) on source "over_extract" is not built, so it is answered from the extract it reads (never from the extract's origin), and fails until that extract is built: its build reads "orders__xaaaaaaaaaaaaaaaa" on connection "duckdb", an extract's address, which no build writes (a reader reads the extract's bound generation), so its table is never built: read it without storing it, or store over the extract query's own source.`,
       );
+   });
+});
+
+describe("a refuse-declared source whose upstream has no reading", () => {
+   const refusedOf = async (table: string) => {
+      const pkg = await packages.create(
+         `##! experimental.persistence
+#(materialize) name="r" freshness.window="1d" freshness.fallback="refuse"
+source: r is duckdb.table('${table}') -> { group_by: cat }
+`,
+         {
+            readUpstreamSchemas: async (tables: UpstreamTable[]) =>
+               Object.fromEntries(
+                  tables.map((t) => [
+                     upstreamTableKey(t),
+                     {
+                        unread: "catalog_query_failed",
+                     } as UpstreamSchemaReading,
+                  ]),
+               ),
+         },
+      );
+      const duckdb = await pkg.getMalloyConnection("duckdb");
+      await duckdb.runSQL(
+         `CREATE OR REPLACE TABLE ${table} AS SELECT 'a' AS cat`,
+      );
+      const compiled = await compilePackageBuildPlan(pkg);
+      const [refused] = Object.values(
+         derivePackagePlan(compiled, null).plan!.refusedSources ?? {},
+      );
+      return refused;
+   };
+
+   it("is held never live until a read addresses it", async () => {
+      const refused = await refusedOf("t");
+      expect(refused).toMatchObject({
+         reason: "upstream_unread",
+         neverLive: true,
+      });
+   });
+
+   it("is not held when it reads an extract's address, which no read resolves", async () => {
+      const refused = await refusedOf("orders__xaaaaaaaaaaaaaaaa");
+      expect(refused.reason).toBe("upstream_unread");
+      expect(refused.neverLive).toBeUndefined();
+      expect(refused.freshness).toBeUndefined();
    });
 });
