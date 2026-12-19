@@ -320,7 +320,10 @@ const PINS: [string, () => unknown | Promise<unknown>, unknown][] = [
             fs.rmSync(root, { recursive: true, force: true });
          }
       },
-      "c6759ef82e06709e9434e5959c7f468004d67c659af5e0380bb79bdf99da3399",
+      // The path is `path.relative`'s, so its separator is the platform's.
+      process.platform === "win32"
+         ? "be2146848d3d23754c220dff808b6a7aeda8d7759c9a0441e343d60d0cce9c6d"
+         : "c6759ef82e06709e9434e5959c7f468004d67c659af5e0380bb79bdf99da3399",
    ],
 ];
 

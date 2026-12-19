@@ -5,6 +5,10 @@ SPDX-License-Identifier: MIT
 
 # Hashing in the server
 
+> **Status: implemented (0.28.0).** The primitives, the pins and the ratchet are in the server. The one
+> live-spelling exception, `contractDigest`, moves onto `addressSpelling/1` with the 0.28.0 address flip, which
+> removes its entry.
+
 Every derived hash, digest and identity in Publisher's server is built from five primitives. This document names
 them, gives the one canonical encoding, says which hash composes from which primitive, and lists the hashes that
 deliberately keep a preimage of their own, each with its reason. `packages/server/src/hash_ratchet.spec.ts`
