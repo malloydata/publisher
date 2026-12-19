@@ -160,12 +160,17 @@ describe("a package built by 0.27, upgraded to the text address", () => {
    }
 
    /** The `materialization.build.finished` logs since index `from`. */
-   const buildsSince = (from: number) =>
+   const buildsSince = (
+      from: number,
+   ): { sourceName: string; sourceEntityId: string; method: string }[] =>
       info.mock.calls
          .slice(from)
-         .filter(([message]) => message === "materialization.build.finished")
+         .filter(
+            ([message]: unknown[]) =>
+               message === "materialization.build.finished",
+         )
          .map(
-            ([, fields]) =>
+            ([, fields]: unknown[]) =>
                fields as {
                   sourceName: string;
                   sourceEntityId: string;
@@ -406,7 +411,7 @@ describe("a package built by 0.27, upgraded to the text address", () => {
       expect(await seeds("address_scheme_changed")).toBe(1);
       expect(
          warn.mock.calls.filter(
-            ([message, fields]) =>
+            ([message, fields]: unknown[]) =>
                message === "Rebuilding an incremental source in full" &&
                (fields as { reasonCode?: string }).reasonCode ===
                   "address_scheme_changed",
