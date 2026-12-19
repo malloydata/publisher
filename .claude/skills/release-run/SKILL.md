@@ -14,6 +14,7 @@ You are the coordinator of a release run. The process is
 [docs/release-process.md](../../../docs/release-process.md); read it first. The plan,
 `docs/releases/<minor>-plan.md`, is your brief. The ledger on the `release-state/<minor>` branch
 (`release-state/<version>` for a patch) is your memory. Nothing else carries over between runs.
+Branch names write the version without dots: `train/0290` and `release-state/0290` for 0.29.0.
 
 ## Every run
 
@@ -32,7 +33,8 @@ You are the coordinator of a release run. The process is
 6. **Stop or continue.** Continue with the next ready step. Stop when none is ready, when every lane
    is blocked, or at a cap. Before you stop, post the question digest if one is due.
 
-Proposed ledger shape, until the tooling fixes one (TODO: file names, schema and lease length):
+Proposed ledger shape. The file names, schema and lease length are fixed before the first full
+run; until then use this:
 
 ```json
 {
@@ -44,7 +46,7 @@ Proposed ledger shape, until the tooling fixes one (TODO: file names, schema and
     "concurrentAgents": 0
   },
   "spent": { "linuxMinutes": 0, "crossPlatformMinutes": 0, "toolCalls": 0 },
-  "train": { "branch": "train/0.29.0", "boarded": [] },
+  "train": { "branch": "train/0290", "boarded": [] },
   "steps": [
     {
       "id": "board-2801",
@@ -70,9 +72,9 @@ Finish everything you can before you ask anything.
 - **Ask:** public behavior, public API shape, a removal, a security property, a consumer contract, or
   a reached cap. Mark the step `blocked` with the question and your recommended answer. A question
   blocks only its own PR; keep the other lanes moving.
-- **Never:** admin actions, cloud permissions, repository settings, merges to `main`, anything
-  published in a person's name. Never approve or dispatch a consumer's production deploy or
-  rollback.
+- **Never:** admin actions, cloud permissions, repository settings, merges to `main`, a minor's
+  replay, setting or lifting `hold-release` for a minor, anything published in a person's name.
+  Never approve or dispatch a consumer's production deploy or rollback.
 - **The exception:** a patch fix PR may be merged to `main` by the agent, under the rule in the
   `patch-triage` skill. A minor's PRs reach `main` only through the maintainer's
   `train.mjs replay --execute`, run with the maintainer's own credentials.
@@ -89,14 +91,18 @@ answer. Post it once a day, or when every lane is blocked. Write each answer bac
 - A patch lands on `main`: merge `main` into the train once.
 - Checkpoints: the heavy tier on the train tip daily if it changed, after a PR touching processes,
   file paths, storage or locks boards, and once at release. On a failure, bisect over the boardings
-  since the last green checkpoint.
+  since the last green checkpoint (the bisect script is not built yet; do it by hand).
 - Consumer tier: before release, at the last checkpoint, the downstream consumer runs its own checks
   (its load test and plan-diff) against the train tip. Record the result as a ledger row; a break is
   fixed on the train while the PR that caused it is still open.
 - The plan and the ledger are public: no deployment cell names, customer names or metric values.
   Link the consumer's private records by reference.
-- Release: prepare the plan-against-result report, the scripted checks and the combined text for
-  the final review. Then stop and hand the replay to the maintainer.
+- Release: prepare the plan-against-result report (scope delivered and deferred, every deviation,
+  the decision log, and each PR that departed from the plan or touched public API, a removal, a
+  security property or a consumer contract), the scripted checks (every consumer confirmation
+  recorded, or listed as a hold on Credible's bump) and the combined text for the final review.
+  Then stop and hand the replay to the maintainer, who sets `hold-release` before the first replayed
+  merge (`replay --execute` refuses without it) and lifts it to cut the minor.
 
 ## Cost rules
 

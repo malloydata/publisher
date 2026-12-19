@@ -11,20 +11,55 @@ ship as patch releases, with the same pieces at a smaller scale.
 
 This page is the maintainers' process. [RELEASING.md](../RELEASING.md) covers the release machinery
 itself: PR titles, changesets, the release gates, the `hold-release` label and recovering a failed
-run. The `release-run` and `patch-triage` skills in `.claude/skills/` are the agents' briefs.
+run. [CONTRIBUTING.md](../CONTRIBUTING.md) covers contributions from outside the team. The
+`release-run` and `patch-triage` skills in `.claude/skills/` are the agents' briefs. Each rule is
+stated in one of these files, and the others link to it.
+
+Branch names write a version without its dots: the train for 0.28.0 is `train/0280`, and its ledger
+is on `release-state/0280`.
 
 At a glance:
 
-1. **Plan.** An engineer writes the release plan. A second engineer reviews it against a rubric, and
-   an agent dry-runs it for questions.
+1. **Plan.** An engineer writes the release plan. A second engineer reviews it against a rubric,
+   with an API, an architecture and a domain-model review, and an agent dry-runs it for questions.
 2. **Build.** PRs board a train branch one at a time as they become ready. Tests run in tiers, with
    the heavy ones at checkpoints.
 3. **Release.** A final review compares the result with the plan. The maintainer squash-merges the
-   PRs to `main`, and the release is cut.
+   PRs to `main` under `hold-release`, and lifts the hold to cut the release.
 4. **Roll out.** The release moves through the downstream deployment's stages, each checked against
    the plan's signals.
 5. **Close out.** Costs, a short retrospective, and follow-ups. Problems found later ship as patch
    releases.
+
+## Issues, labels and states
+
+The issue is the queue: an agent picks work up from an issue and reports back on it, and nothing is
+worked from a chat thread or a private list.
+
+**Labels.** One scheme: a source (`page`, `rollout`, `telemetry`, `support`, `customer`, `internal`,
+`community`), a type, one priority, an area, and the working labels `triage`, `needs-info`,
+`regression` and `agent-ok`. An issue filed through a form starts with its type and `triage`.
+
+**States.** An issue moves through eight states, each with one owner for the step out of it.
+
+| State           | Meaning                                                                | Who moves it on                                                         |
+| --------------- | ---------------------------------------------------------------------- | ----------------------------------------------------------------------- |
+| New             | Filed, unread                                                          | The triage agent                                                        |
+| Triaged         | Labelled, deduplicated, reproduced or marked `needs-info`              | The triage agent routes it; a person for security or a product decision |
+| Ready for agent | Reproduced, admitted to a patch or a minor's plan, labelled `agent-ok` | The fix agent claims it                                                 |
+| In fix          | One PR open, with the failing test first                               | The reviewer, then whoever may merge it                                 |
+| In release      | Merged to `main`, or boarded on a train; a row in a release ledger     | The release coordinator                                                 |
+| Rolling out     | The release carrying it is moving through the downstream stages        | The rollout agent                                                       |
+| Verified        | Its rollout check passed in production                                 | The rollout agent closes it and tells the reporter                      |
+| Closed          | Done, declined, duplicate or stale                                     |                                                                         |
+
+Routing decides the vehicle: a patch (section 4) or the next minor's plan. A security problem leaves
+this flow and is handled privately by a person, as [SECURITY.md](../SECURITY.md) describes.
+
+Open: whether a person, not the triage agent, sets `agent-ok` on an issue from an outside source,
+and whether an automatic patch may touch dependencies, lockfiles, workflows, or build and publish
+configuration. The recommendation is that a person sets it and an automatic patch may not, so a
+public issue cannot reach an npm release with no required human action.
 
 ## 1. Plan the release
 
@@ -33,12 +68,44 @@ minor completes with at most two rounds of questions.
 
 The plan is a file, `docs/releases/<minor>-plan.md`, opened as a PR so its review is on record. Copy
 [releases/TEMPLATE-plan.md](releases/TEMPLATE-plan.md). It has sixteen parts, from scope to the last
-production check, and a rubric. After kickoff it is the record every agent reads and writes.
+production check, and a rubric. After kickoff it is the record every agent reads. One plan covers a
+minor across both Publisher and its downstream consumer, so it names consumer steps and PR numbers,
+but no deployment cells, customers or metric values. Open: whether plans move to `docs/plans/`, the
+path the downstream service uses.
 
-Review before kickoff:
+### The target design and the three design reviews
 
-1. **Engineer review.** A second engineer marks the rubric on the plan PR. The author revises until
-   every row passes. The train starts only when every row passes.
+A review needs something to review against. The target design is the design the code base is
+aiming for, kept as files: `docs/design/architecture.md` (the components, what each owns, which may
+call which, what state each stores, and what happens when a dependency is down) and
+`docs/design/domain/<area>.md` (an area's concepts, the single owner of each fact, lifecycle states,
+invariants and glossary). Each holds a gaps ledger: where the code falls short today, each gap with
+an owner and a plan or a recorded decision to accept it. The API target is the API spec and its
+design docs, which stay where they are. Only an area's owner approves a change to its target file.
+
+A plan that changes the design changes the target in the same PR: the plan PR carries the diff to
+the target files. A plan that changes no target file is saying it changes no design, and the
+reviewer checks that claim.
+
+Every plan gets three design reviews before kickoff, each against the target and the plan's diff to
+it:
+
+| Review       | The reviewer asks                                                                                                                                                                                                            | Passes when                                                                                                      |
+| ------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| API          | What does each new or changed endpoint, wire field, reason value and error produce? Is it public? What can a consumer one version older still do? Read against the API spec and [consumer-contract.md](consumer-contract.md) | Every endpoint is placed by its resource, spec-first; every wire change has a Consumers row                      |
+| Architecture | Which component owns each new responsibility? What new call, dependency, background loop or stored state appears? What happens when each dependency is down, and when the two sides are one deploy apart?                    | No responsibility has two owners; every new dependency has a failure mode and a rollback; no boundary is crossed |
+| Domain model | Which concepts does the change add or alter? Where is each fact held, and is it held once? What are the lifecycle states and who moves them?                                                                                 | Every concept has one type and one owner; no fact is stored twice or inferred from another system's state        |
+
+The plan carries a short section for each, which an agent drafts from the code and the design docs.
+To keep the engineer's judgement ahead of the draft, the engineer first writes five lines: the
+resources, their owners, the invariants, and what must not change. The agent expands from those and
+lists where the code disagrees. One engineer may do all three for a small plan.
+
+### Review before kickoff
+
+1. **Engineer review.** A second engineer marks the rubric on the plan PR, including the three
+   design reviews. The author revises until every row passes. The train starts only when every row
+   passes. This is the first of two human reviews; the second is the merge into `main` (section 3).
 2. **Agent dry run.** A fresh agent reads the plan and the code it touches, and lists every question
    it would have to ask. Each is answered in the plan, or added to Decisions with a default.
 3. **Kickoff.** The plan PR merges. A small PR adds `docs/upgrading-to-<minor>.md` with its empty
@@ -65,25 +132,31 @@ a test vehicle and is never merged itself.
    processes, file paths, storage or locks boards, and once at release. A script bisects a failure
    over the boardings since the last green checkpoint.
 
-`train.mjs` lives in `scripts/release/`. TODO: the `add` and `replay` subcommands, with `rerere`,
-are still to be built; the bisect script too.
+`train.mjs` lives in `scripts/release/`. Its `add` and `replay` subcommands, with `rerere`, are
+[#2800](https://github.com/malloydata/publisher/pull/2800), built on
+[#2794](https://github.com/malloydata/publisher/pull/2794). Not built yet: CI on the train tip, the
+bisect script, and dropping a PR from the train.
 
 ### What runs where
 
 | Tier       | What runs                                                    | When                                                  | Rough cost                                           |
 | ---------- | ------------------------------------------------------------ | ----------------------------------------------------- | ---------------------------------------------------- |
-| Quick      | Lint, typecheck, unit tests                                  | Each push to a draft PR                               | about 10 Linux minutes                               |
+| Quick      | Lint, typecheck, unit tests                                  | Each push to a draft PR                               | about 66 Linux minutes, about 24 minutes of waiting  |
 | PR         | Full Linux CI, path-filtered                                 | When a PR is marked ready, and each push after        | about 237 Linux minutes                              |
 | Train      | Full Linux CI                                                | Train tip after boardings, debounced                  | about 135 Linux minutes                              |
 | Checkpoint | Windows and macOS, the upgrade test, the hammer              | Daily if changed, after a risky PR boards, at release | about 150 Windows and macOS minutes, plus the hammer |
 | Consumer   | The consumer's load test and plan-diff against the train tip | At the last checkpoint before release                 | about 20 minutes on a dev box                        |
 | Release    | Nothing new: the gates reuse the last checkpoint             | At release                                            | 0                                                    |
 
-The consumer tier is new: before release, the downstream consumer runs its own checks against the
-train tip, so a consumer break is found while the PR that caused it can still be fixed on the train.
+The quick tier is [#2799](https://github.com/malloydata/publisher/pull/2799), a small change to
+`build.yml`, measured on its own draft. The consumer tier is new: before release, the downstream
+consumer runs its own checks against the train tip, so a consumer break is found while the PR that
+caused it can still be fixed on the train.
 
-TODO: the quick tier needs a small change to `build.yml`. Today every draft push runs the PR tier.
-Its cost is an estimate.
+Two cheaper checks are planned to run earlier, and neither is built yet. An OpenAPI breaking-change
+diff runs on every PR, and its result must match the changeset level and a Consumers row in the
+plan. The consumer generates its client from the spec and type-checks it against the train tip at
+every boarding.
 
 We considered two alternatives. Merging breaking PRs straight to `main` and cutting patches from a
 maintenance branch would make every patch fix a backport, and the release tooling assumes `main`.
@@ -98,25 +171,43 @@ GitHub's merge queue cannot keep breaking changes off `main` until the minor shi
 - Stack a PR on another only when it needs that code.
 - After your PR boards, tell the coordinator before you push, and batch fixes into one push.
 - Add the `cross-platform` label for changes to processes, signals, file paths, links or locks.
+- A change to a wire field, reason value, message text or default needs a row in the plan's
+  Consumers part, even when it looks harmless. A consumer may classify some failures by message text
+  and forward only known reason values.
 
 Unchanged: independent review, changesets deciding the version, the release gates and the
 `hold-release` label, and patch releases merging one PR at a time.
 
 ## 3. Release
 
-Every PR was reviewed on its own, so the final review covers only what shows at the end:
+Every PR had its agent review, so a minor's second human review, the merge into `main`, covers the
+train's result as a whole. It happens before the replay.
 
 - **Plan against result.** The plan's reviewer reads a report of scope delivered and deferred, every
-  deviation from the plan, and the decision log.
+  deviation from the plan, and the decision log. From the agent reviews, the report lists each PR
+  that departed from the plan or touched public API, a removal, a security property or a consumer
+  contract, so the review is spent there.
 - **Scripted checks.** The last checkpoint is green on the exact tree. Every breaking changeset has
-  an upgrade row. Every register entry due is removed. Every consumer confirmation is recorded.
+  an upgrade row. Every register entry due is removed. Every consumer confirmation is recorded, or
+  listed as a hold on Credible's bump.
 - **Combined text.** The upgrade guide, the release notes and the train's conflict resolutions, read
   as a whole.
 
-Then the maintainer runs `train.mjs replay --execute`. It rebuilds the squash sequence from `main`
-(`rerere` repeats every resolution). It checks that its tree equals the last passing checkpoint. It
-squash-merges each PR back to back, with `[skip ci]` on all but the last. The release gates find the
-checkpoint's run for the same tree and mark `main` without running again, and the release is cut.
+Then the maintainer runs `train.mjs replay --execute` with their own credentials; no agent runs it.
+It rebuilds the squash sequence from `main` (`rerere` repeats every resolution) and checks that its
+tree equals the last passing checkpoint. For each PR in boarding order, it pushes the PR branch to a
+commit with exactly that step's tree and squash-merges it with the admin flag, pinned to that
+commit, with `[skip ci]` on all but the last. It checks `main`'s tree before and after each step,
+stops at the first mismatch, and never pushes or force-pushes to `main`. This is the one exception
+to the merge queue, on purpose: the queue would re-test every intermediate tree, which the train
+already tested as a whole.
+
+`hold-release` stays on for the whole replay. Intermediate commits carry `[skip ci]`, so they get no
+gate marks and cannot be released, but the last commit does get marks and the schedule would
+release it by itself. So the maintainer sets the hold before the first replayed merge, and
+`replay --execute` refuses to run without it ([#2800](https://github.com/malloydata/publisher/pull/2800)).
+The release gates find the checkpoint's run for the same tree and mark `main` without running again,
+and the maintainer lifts the hold to cut the minor.
 
 The rules that keep this safe:
 
@@ -155,8 +246,9 @@ have to start one.
 
 - **Rollout checks.** A check that breaches its threshold in any rollout stage opens an issue
   labelled `regression`, with the stage, the version and the evidence.
-- **Reported issues.** Anyone can file one on GitHub. The bug-report form will require the
-  Publisher version and how it is run, so a report can be reproduced and matched to the release that fixes it.
+- **Reported issues.** Anyone can file one on GitHub. The bug-report form
+  ([#2796](https://github.com/malloydata/publisher/pull/2796)) requires the Publisher version and how
+  it is run, so a report can be reproduced and matched to the release that fixes it.
 
 A triage agent runs daily over new issues. It labels each one, removes duplicates, and reproduces
 the report on the reported version and on `main`. When something is missing, it asks the reporter
@@ -181,10 +273,15 @@ once, labels the issue `needs-info`, and closes it after 14 days without a reply
    its changeset is a patch. Patches merge one PR at a time. If a minor's train is running, `main` is
    merged into it as usual.
 4. **Announce, then release.** Once the gates pass on `main`, the agent posts on the "Next release"
-   issue that the patch, with its fixes, releases in two business hours (US Mountain time) unless
-   someone holds it. Then it removes the hold and the release runs.
-5. **Confirm.** The rollout checks for the fixed issues run as for a minor. When they pass, the agent
-   closes each issue with a link to the release and tells the reporter.
+   issue, with `hold-release` set, that the patch, with its fixes, releases in two hours unless
+   someone holds it. When the window ends it removes the hold, and the next scheduled run releases
+   the newest marked commit, which is the patch. It sets the hold again if a minor's train is being
+   replayed or another patch is queued. Open: whether the two hours count business hours only (the
+   recommendation is two business hours, US Mountain time, so a patch never releases overnight
+   unseen).
+5. **Confirm.** The rollout checks for the fixed issues run as for a minor. When they pass, the
+   patch agent hands each issue to the rollout agent, which closes it with a link to the release and
+   tells the reporter.
 
 ### Limits
 
@@ -192,9 +289,10 @@ once, labels the issue `needs-info`, and closes it after 14 days without a reply
   message text or default changes ([consumer-contract.md](consumer-contract.md) maps them). The
   consumer's plan-diff against the patch is clean. A consumer may classify some failures by message
   text and forward only known reason values, so a change that looks harmless here can break it. A
-  fix that fails a gate goes to the next minor. An additive exception (an optional field or a new
-  code) needs the maintainer's named approval in the PR and a consumer confirmation that it
-  tolerates the addition.
+  fix that fails a gate goes to the next minor. A named exception needs the maintainer's approval:
+  it is additive and opt-in (such as an optional request field and one new error code, off unless
+  the host sends it), named in the plan, and carries a consumer row showing the consumer tolerates
+  it.
 - At most one patch a day, and at most five fixes in one.
 - A fix that fails its rollout check is reverted in the next patch. A second failed fix for the same
   issue goes to a person.
@@ -204,9 +302,9 @@ once, labels the issue `needs-info`, and closes it after 14 days without a reply
 
 Done: the `regression`, `needs-info` and `community` labels exist on the repository.
 
-TODO, to set up: issue forms that require the version (PR #2796); the scheduled triage agent
-and the patch agent it hands reproduced issues to; the two-hour hold window on the "Next release"
-issue; rollout checks that open issues when they breach.
+To set up: the `triage` and `agent-ok` labels; the scheduled triage agent and the patch agent it
+hands reproduced issues to; rollout checks that open issues when they breach. A bad release is
+pulled by moving `latest` back, which a person does ([RELEASING.md](../RELEASING.md)).
 
 ### Maintenance patches for a held version (exception)
 
@@ -224,37 +322,34 @@ maintenance patch:
 
 ## 5. Community contributions
 
-PRs from outside the team will not follow this process, and they should not have to. A Publisher
-reviewer decides whether a contribution goes in and into which release. An agent then does the
-process work around it and keeps the author informed.
+PRs from outside the team do not follow this process, and they should not have to.
+[CONTRIBUTING.md](../CONTRIBUTING.md) says what a contributor can expect: labelling, CI, triage, the
+decision, the follow-up work and credit. A maintainer reviews each one and decides whether it goes
+in and into which release. Labelling and the review request are automatic
+([#2797](https://github.com/malloydata/publisher/pull/2797)).
 
-1. **Intake.** A PR from someone outside the maintainers is labelled `community`. Within two
-   business days the triage agent thanks the author, checks the DCO sign-off, and posts a summary:
-   what the change does, whether it is breaking, and what the process still needs (tests, changeset,
-   upgrade row, docs). It requests a review from the code owners.
-2. **CI.** Workflows on a fork's PR run only after a maintainer approves them, and never with
-   secrets. The quick and PR tiers run then. Real-warehouse, Windows and macOS runs wait until the
-   contribution is accepted and its code has been read.
-3. **Reviewer decision.** Within a week a reviewer records one of four outcomes on the PR: accept for
-   a patch, accept for the next minor (it becomes a row in that release's plan), request changes, or
-   decline with a reason. A change to behavior or design is first discussed in an issue.
-4. **The agent ushers it.** After acceptance the agent adds what the process needs without rewriting
-   the author's change: the changeset, the upgrade row, a migration-number reservation, extra tests,
-   docs. It pushes to the author's branch only when the author allows maintainer edits and agrees.
-   Otherwise it opens a follow-up PR built on theirs, with the author credited. Accepted
-   contributions then board the train or ship in a patch like any other PR.
-5. **Credit and close.** The release notes credit the author. When the release ships, the agent
-   comments with the version that carries their change.
-
-An agent never merges a community PR without a reviewer's acceptance, and never runs a fork's code
+Two agents work around it, and neither decides it. The triage agent does the intake (section 6).
+The community usher, a separate agent, does the process work after acceptance: the changeset, the
+upgrade row, a migration-number reservation, extra tests, docs, and the comment naming the release
+that carries the change. Accepted contributions then board the train or ship in a patch like any
+other PR. No agent merges a community PR without the reviewer's acceptance, or runs a fork's code
 with secrets.
 
-Done: automatic `community` labelling, and review routing: the labelling workflow (PR #2797)
-requests the maintainer's review, so no CODEOWNERS file is needed.
-
-TODO, to set up: a section in [CONTRIBUTING.md](../CONTRIBUTING.md) describing this path.
-
 ## 6. How agents run it
+
+Each agent has one job, one trigger and the least access that job needs. They hand work to each
+other only through issues and ledger steps.
+
+| Agent               | Trigger                        | Does                                                                                            |
+| ------------------- | ------------------------------ | ----------------------------------------------------------------------------------------------- |
+| Triage              | Daily, and on a new issue      | Labels, deduplicates, reproduces, asks once, routes; the intake summary on a community PR       |
+| Plan dry run        | A plan PR opens                | Lists every question the plan leaves open                                                       |
+| Design drafter      | A plan PR opens                | Drafts the plan's API, architecture and domain-model sections for the engineer's reviews        |
+| Release coordinator | Kickoff                        | Runs the train: boards PRs, runs checkpoints, bisects, keeps the ledger (`release-run`)         |
+| Reviewer            | A draft PR is complete         | One full independent review, then delta reviews of the fixes                                    |
+| Fix and patch       | An issue is ready for an agent | Test first, one PR per issue; merges and releases patches after the hold (`patch-triage`)       |
+| Rollout             | Each promotion downstream      | Runs the stage's checks, opens regression issues, closes verified issues and tells the reporter |
+| Community usher     | A community PR is accepted     | Adds what the process needs, keeps the author informed                                          |
 
 ### What the agent decides, and what it asks
 
@@ -264,8 +359,9 @@ The agent finishes everything it can before it asks anything.
   conflict resolutions, CI flakes.
 - **Asks:** public behavior, public API shape, a removal, a security property, a consumer contract,
   or a reached cap.
-- **Never:** admin actions, cloud permissions, repository settings, merges to `main`, anything
-  published in a person's name. Patch fixes are the one exception to merging to `main` (section 4).
+- **Never:** admin actions, cloud permissions, repository settings, merges to `main`, a minor's
+  replay, anything published in a person's name. Patch fixes are the one exception to merging to
+  `main` (section 4).
 - **How it asks:** a question blocks only its own PR. Open questions go into one digest on the
   tracking issue, each with a recommended answer, posted once a day or when every lane is blocked.
   Answers are written back into the plan, so nothing is asked twice.
@@ -284,7 +380,8 @@ The phases run hours or days apart, in separate agent runs. None can rely on ano
 - **Every run starts the same way:** read the ledger, take the first step whose dependencies are
   done, do it, record the result, then stop or take the next.
 - **Where it lives.** The plan merges to `main` with the plan PR. The ledger is a JSON file and a
-  readable summary on a `release-state/<minor>` branch (`release-state/<version>` for a patch),
+  readable summary on a `release-state/<minor>` branch, such as `release-state/0290`
+  (`release-state/<version>` for a patch, such as `release-state/0281`),
   committed with `[skip ci]`, so its history is the audit trail and writes never start CI. The
   tracking issue mirrors a summary for people and carries the question digests. The train manifest
   is part of the ledger. One ledger covers both repositories: the consumer's steps are rows in it,
@@ -292,8 +389,8 @@ The phases run hours or days apart, in separate agent runs. None can rely on ano
   public, so the plan and the ledger carry no deployment cell names, customer names or metric
   values; those live in the consumer's private records, linked by reference.
 
-TODO: the ledger's file names, JSON schema and lease length are not fixed yet. The `release-run`
-skill uses a proposed shape until the tooling lands.
+Not fixed yet: the ledger's file names, JSON schema and lease length, which are set before the
+first full run. The `release-run` skill uses a proposed shape until then.
 
 ### Running unattended
 
