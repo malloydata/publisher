@@ -67,6 +67,8 @@ interface Declared {
    rollup?: { grain: string[]; measures: string[] };
    /** A `#(materialize)` source's annotation content keys, canonical. */
    materialize?: MaterializeContent;
+   /** A persisted view's source and view, by name. */
+   view?: { source: string; view: string };
 }
 
 function declaredOf(
@@ -108,6 +110,7 @@ function declaredOf(
             return {
                reads: view.sourceName,
                text: `${view.sourceName}.${view.viewName}`,
+               view: { source: view.sourceName, view: view.viewName },
             };
          }
          const query = names.persistedQueries[sourceID];
@@ -283,6 +286,35 @@ function packageFilesRead(
 export type { Untextable } from "./addressing";
 import type { Untextable } from "./addressing";
 
+/**
+ * The text of a view its source re-annotates through `include:` (`source: s2
+ * is s include { #(materialize) public: v }`) but an ancestor declares: the
+ * re-annotating source's own text, whose ancestors hold the view's body,
+ * with the view's name. Undefined unless an ancestor of that text declares
+ * a view of that name, so a view no text holds stays untextable.
+ */
+function inheritedViewText(
+   modelPath: string,
+   declared: Declared,
+   texts: ReadonlyMap<string, StoredTextData>,
+): (StoredTextData & { inheritedView: string }) | undefined {
+   if (!declared.view) return undefined;
+   const { source, view } = declared.view;
+   const own = texts.get(storedTextKey(modelPath, source));
+   if (!own) return undefined;
+   const ancestors = new Set(own.ancestors.map(([name]) => name));
+   const declares = [...texts.keys()].some((key) => {
+      const [, name] = JSON.parse(key) as [string, string];
+      const dot = name.lastIndexOf(".");
+      return (
+         dot > 0 &&
+         name.slice(dot + 1) === view &&
+         ancestors.has(name.slice(0, dot))
+      );
+   });
+   return declares ? { ...own, kind: "view", inheritedView: view } : undefined;
+}
+
 /** Each planned table's text address, or why it has none, by sourceID. */
 export function textAddressesOf(
    plan: {
@@ -305,11 +337,12 @@ export function textAddressesOf(
       const declared = declaredOf(sourceID, table, names);
       const connectionName = table.source.connectionName;
       const identity = inputs.identities[connectionName];
-      const text: StoredTextData | undefined =
+      const text: (StoredTextData & { inheritedView?: string }) | undefined =
          declared && table.modelPath !== undefined
-            ? inputs.port.texts.get(
+            ? (inputs.port.texts.get(
                  storedTextKey(table.modelPath, declared.text),
-              )
+              ) ??
+              inheritedViewText(table.modelPath, declared, inputs.port.texts))
             : undefined;
       if (!declared || !text) {
          out[sourceID] = { untextable: "its declaration's text was not read" };

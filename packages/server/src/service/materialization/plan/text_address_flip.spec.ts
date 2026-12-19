@@ -72,28 +72,25 @@ describe("a stored table's address is its text address", () => {
 
 describe("a table with no text address fails closed", () => {
    it("is refused as address_unresolved, and has no address", async () => {
-      // An include that re-annotates its base's view: the view's text is
-      // its declaring source's, which no definition of `b` holds.
-      const compiled = await compilePackageBuildPlan(
-         await packages.create({
-            "m.malloy": `##! experimental { persistence access_modifiers }
-source: a is ${ROWS} extend {
-  measure: n is count()
-  view: v is { group_by: category; aggregate: n }
-}
-source: b is a include {
-  #@ persist
-  public: v
-  public: *
-}
+      // A package whose port reads no definition's text: nothing to hash.
+      const pkg = await packages.create({
+         "m.malloy": `##! experimental { persistence }
+#(materialize)
+source: s is ${ROWS} -> { group_by: category }
 `,
+      });
+      const compiled = await compilePackageBuildPlan({
+         ...pkg,
+         storedAddressPort: async () => ({
+            ...(await pkg.storedAddressPort!())!,
+            texts: new Map(),
          }),
-      );
+      });
       const wire = derivePackagePlan(compiled, null).plan!;
       expect(Object.keys(wire.sources)).toEqual([]);
       const [refused] = Object.values(wire.refusedSources ?? {});
       expect(refused).toMatchObject({
-         name: "b__v__view",
+         name: "s",
          reason: "address_unresolved",
       });
       expect(refused.message).toContain("its declaration's text was not read");
@@ -103,6 +100,70 @@ source: b is a include {
       });
       expect(compiled.addresses?.[id]).toMatchObject({ code: "untextable" });
    });
+});
+
+describe("a view an include: re-annotates, which an ancestor declares", () => {
+   const view = (
+      base: string,
+      reannotate: string,
+   ) => `##! experimental { persistence access_modifiers }
+source: s is ${ROWS} extend {
+  measure: n is count()
+${base}  view: vv is { group_by: category; aggregate: n }
+  view: ww is { group_by: id; aggregate: n }
+}
+source: s2 is s include {
+${reannotate}
+  public: *
+}
+`;
+   const addressesOf = async (model: string) => {
+      const compiled = await compilePackageBuildPlan(
+         await packages.create({ "m.malloy": model }),
+      );
+      const wire = derivePackagePlan(compiled, null).plan!;
+      return {
+         refused: Object.values(wire.refusedSources ?? {}).map((r) => r.reason),
+         planned: Object.fromEntries(
+            Object.values(wire.sources).map((s) => [s.name, s.sourceEntityId]),
+         ),
+      };
+   };
+
+   for (const [label, base] of [
+      ["undeclared on its ancestor", ""],
+      ["declared on its ancestor too", "  #(materialize)\n"],
+   ] as const) {
+      it(`is addressed from the re-annotating source's text, ${label}`, async () => {
+         const one = await addressesOf(
+            view(base, "  #(materialize)\n  public: vv"),
+         );
+         expect(one.refused).toEqual([]);
+         expect(one.planned["s2__vv__view"]).toMatch(/^[0-9a-f]{64}$/);
+         // Each view its own address, and the body edited in the ancestor
+         // moves it.
+         const two = await addressesOf(
+            view(
+               base,
+               "  #(materialize)\n  public: vv\n  #(materialize)\n  public: ww",
+            ),
+         );
+         expect(two.planned["s2__ww__view"]).toMatch(/^[0-9a-f]{64}$/);
+         expect(two.planned["s2__ww__view"]).not.toBe(
+            two.planned["s2__vv__view"],
+         );
+         const edited = await addressesOf(
+            view(base, "  #(materialize)\n  public: vv").replace(
+               "group_by: category; aggregate: n",
+               "group_by: category; aggregate: n2 is count()",
+            ),
+         );
+         expect(edited.planned["s2__vv__view"]).toMatch(/^[0-9a-f]{64}$/);
+         expect(edited.planned["s2__vv__view"]).not.toBe(
+            one.planned["s2__vv__view"],
+         );
+      });
+   }
 });
 
 describe("a table whose upstream catalog read failed", () => {
