@@ -134,12 +134,12 @@ address. A frozen, self-contained copy; it changes only by a deliberate version 
 
 There are four type spellers. None of the other three can fold into it without a value change:
 
-| Speller                           | Where                                                                    | Verdict                                                                                                                                                                                                                                                                      |
-| --------------------------------- | ------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `addressSpelling/1`               | `address/address_spelling.ts`                                            | **The primitive.** The stored text address's upstream fold.                                                                                                                                                                                                                  |
-| `spelledNative`                   | `materialization/domain/native_type.ts`                                  | **Stays until the flip.** Today's upstream fold (`upstreamSchemaFold`) uses it, and the flip deletes that fold.                                                                                                                                                              |
-| `spelledType` / `releaseSpelling` | `materialization/domain/column_contract.ts`, `domain/native_synonyms.ts` | **Stays, value unchanged.** It is live: contracts extend it within a release. Manifest entries store its value. `contractDigest` no longer uses it: it moved onto `addressSpelling/1` at the 0.28.0 flip.                                                                                                     |
-| The raw type text                 | `retrieval/index/schema_index.ts` (`schemaFingerprint`)                  | **Stays.** It is an embedding cache key, not an identity.                                                                                                                                                                                                                    |
+| Speller                           | Where                                                                    | Verdict                                                                                                                                                                                                   |
+| --------------------------------- | ------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `addressSpelling/1`               | `address/address_spelling.ts`                                            | **The primitive.** The stored text address's upstream fold.                                                                                                                                               |
+| `spelledNative`                   | `materialization/domain/native_type.ts`                                  | **Stays until the flip.** Today's upstream fold (`upstreamSchemaFold`) uses it, and the flip deletes that fold.                                                                                           |
+| `spelledType` / `releaseSpelling` | `materialization/domain/column_contract.ts`, `domain/native_synonyms.ts` | **Stays, value unchanged.** It is live: contracts extend it within a release. Manifest entries store its value. `contractDigest` no longer uses it: it moved onto `addressSpelling/1` at the 0.28.0 flip. |
+| The raw type text                 | `retrieval/index/schema_index.ts` (`schemaFingerprint`)                  | **Stays.** It is an embedding cache key, not an identity.                                                                                                                                                 |
 
 ## Which hash composes from which primitive
 
@@ -199,9 +199,9 @@ A hash on this list keeps its own shape. The reason is also a one-line comment a
 
 **A live type speller in a hash** (`LIVE_SPELLINGS`):
 
-| Where                                                          | Why                                                                                                                                                       |
-| -------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| _(none)_                                                       | `contractDigest` (now `address/contract_digest.ts`) moved onto `addressSpelling/1` at the 0.28.0 flip, which deleted its entry.                          |
+| Where    | Why                                                                                                                             |
+| -------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| _(none)_ | `contractDigest` (now `address/contract_digest.ts`) moved onto `addressSpelling/1` at the 0.28.0 flip, which deleted its entry. |
 
 **Their own framing** (`OWN_FRAMING`), through the primitives' hash function:
 
