@@ -4,7 +4,8 @@
 // Reclaimer.committedBuildOf: whether a committed manifest names a build a
 // cut-short swap left at its name (cut_swap.ts). A committed run of this
 // store, or a manifest a host registered, its stored entries included; and,
-// when the query names the attempt, only that attempt's commit counts.
+// when the query names the attempt, only that attempt's commit in this store counts (a host's manifest names
+// no attempt).
 
 import { describe, expect, it } from "bun:test";
 import type { Materialization } from "../../../storage/DatabaseInterface";
@@ -87,13 +88,11 @@ describe("whether a committed manifest names a build", () => {
       expect(await committed(BUILD)).toBe(true);
    });
 
-   it("cannot tell which attempt a host's registered manifest committed", async () => {
+   it("takes a host's registered manifest naming the build as committing it, whichever attempt", async () => {
       const committed = reclaimer.committedBuildOf(
          registering({ [ADDRESS]: { tableName: "orders", generation: 2 } }),
          [],
       );
-      expect(await committed({ ...BUILD, run: "run-a" })).toBe(
-         "attempt_unknown",
-      );
+      expect(await committed({ ...BUILD, run: "run-a" })).toBe(true);
    });
 });

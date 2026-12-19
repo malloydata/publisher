@@ -100,7 +100,7 @@ export async function alreadyBuilt(args: {
       address: string;
       generation: number;
       run?: string;
-   }) => Promise<boolean | "unknown" | "attempt_unknown">;
+   }) => Promise<boolean | "unknown">;
    /** Record tables this re-send leaves owed on its target. */
    owe?: (names: string[]) => Promise<void>;
 }): Promise<AlreadyBuilt | undefined> {

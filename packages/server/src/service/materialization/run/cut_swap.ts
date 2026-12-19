@@ -51,15 +51,10 @@ export interface CommittedBuildQuery {
    run?: string;
 }
 
-/**
- * Whether a committed manifest names a build; `unknown` when that cannot be
- * read; `attempt_unknown` when a manifest names the build but not which
- * run's attempt it committed (a host's registered manifest), so the cut
- * build may be another attempt at it.
- */
+/** Whether a committed manifest names a build; `unknown` when that cannot be read. */
 export type CommittedBuild = (
    build: CommittedBuildQuery,
-) => Promise<boolean | "unknown" | "attempt_unknown">;
+) => Promise<boolean | "unknown">;
 
 /** What settling a cut-short swap decided. */
 export interface CutSwapSettled {
@@ -280,7 +275,7 @@ async function settleBesideServed(
       ]);
    }
    const cutBuild = servedStamp.run === backup.run;
-   let committed: boolean | "unknown" | "attempt_unknown" = "unknown";
+   let committed: boolean | "unknown" = "unknown";
    try {
       if (args.committed) {
          committed = await args.committed({
@@ -298,15 +293,6 @@ async function settleBesideServed(
          "whether the table at its name is a committed build could not be read",
          [perRun, ...owesBeside],
       );
-   }
-   if (committed === "attempt_unknown") {
-      // A manifest names this build, but maybe another attempt at it: the
-      // table at the name stays, and so does the older copy, owed.
-      logger.info(
-         "Kept a cut-short swap's backup: a committed manifest names the build at its name, but not which attempt",
-         { physicalTableName: physical, backup: perRun },
-      );
-      return { found: true, owes: [perRun, ...owesBeside] };
    }
    if (committed) {
       try {

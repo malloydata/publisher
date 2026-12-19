@@ -148,7 +148,7 @@ export interface InstructedBuildOptions {
       address: string;
       generation: number;
       run?: string;
-   }) => Promise<boolean | "unknown" | "attempt_unknown">;
+   }) => Promise<boolean | "unknown">;
    /**
     * Auto-run only: the inline uniqueness checks' passes, read from the run
     * before and recorded for the run after (inline_uniqueness.ts). Undefined
