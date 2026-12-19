@@ -207,6 +207,7 @@ export const LEDGER_ADVANCES_CAP = 8;
 export function readAdvanceChain(
    raw: Readonly<Record<string, unknown>> | undefined,
 ): LedgerAdvanceChain | undefined {
+   if (!generationKeysCurrent(raw)) return undefined;
    const seededGeneration = raw?.seededGeneration;
    const advances = raw?.advances;
    if (!isGeneration(seededGeneration)) return undefined;
@@ -242,8 +243,32 @@ export function readAdvanceChain(
 export function ledgerGeneration(
    raw: Readonly<Record<string, unknown>> | undefined,
 ): number | undefined {
+   if (!generationKeysCurrent(raw)) return undefined;
    const generation = raw?.generation;
    return isGeneration(generation) ? generation : undefined;
+}
+
+/**
+ * The ledger key that pairs the generation keys (`generation`,
+ * `seededGeneration`, `advances`) with the `advancedBy` they were written
+ * beside. A release before generations carries keys it does not know
+ * unchanged while it rewrites `advancedBy`, so after a rollback and a
+ * refresh there, the generation keys describe a build that no longer
+ * wrote the table.
+ */
+export const LEDGER_GENERATION_ADVANCED_BY = "generationAdvancedBy";
+
+/**
+ * Whether a ledger entry's generation keys still describe the build that
+ * last advanced it: its `advancedBy` is the one they were written beside
+ * ({@link LEDGER_GENERATION_ADVANCED_BY}). Otherwise they read as absent,
+ * which proves nothing, so an extension rebuilds rather than taking deltas
+ * over rows an older release restated.
+ */
+function generationKeysCurrent(
+   raw: Readonly<Record<string, unknown>> | undefined,
+): boolean {
+   return raw?.[LEDGER_GENERATION_ADVANCED_BY] === raw?.advancedBy;
 }
 
 /** One extension whose last-read parent build no record names. */

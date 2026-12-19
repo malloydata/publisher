@@ -96,6 +96,7 @@ import {
    type LedgerAdvanceChain,
    MATERIALIZE_EXTENSION_GENERATION_UNPROVEN_CODE,
    type IncrementalDeclaration,
+   LEDGER_GENERATION_ADVANCED_BY,
    ledgerGeneration,
    readAdvanceChain,
 } from "../domain/incremental";
@@ -1388,6 +1389,7 @@ export function ledgerExtensionKeys(
       seededGeneration: _carriedSeededGeneration,
       advances: _carriedAdvances,
       seededBy: _retiredSeededBy,
+      [LEDGER_GENERATION_ADVANCED_BY]: _carriedGenerationAdvancedBy,
       ...carried
    } = carriedLedgerExtensions(refresh, reseed) ?? {};
    const generation = isGeneration(written) ? written : undefined;
@@ -1395,9 +1397,16 @@ export function ledgerExtensionKeys(
    const chain = refresh
       ? nextAdvanceChain(refresh, did, generation)
       : undefined;
+   const writesGenerationKeys =
+      (refresh && generation !== undefined) || chain !== undefined;
    const keys: Record<string, unknown> = {
       ...carried,
       ...(advancedBy ? { advancedBy } : {}),
+      // Pairs the generation keys with this advancedBy, so a release that
+      // rewrites one and carries the other is caught (domain/incremental.ts).
+      ...(writesGenerationKeys && advancedBy
+         ? { [LEDGER_GENERATION_ADVANCED_BY]: advancedBy }
+         : {}),
       ...(refresh && generation !== undefined ? { generation } : {}),
       ...(parent ? { parent } : {}),
       ...(chain
