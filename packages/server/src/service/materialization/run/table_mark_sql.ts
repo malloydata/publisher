@@ -97,7 +97,7 @@ export function stampNames(
 /** A `build=` field's value read back, or undefined when it is not one. */
 function parseBuildStamp(value: string): BuildStamp | undefined {
    const m =
-      /^([0-9a-z]{1,12}):([1-9][0-9]{0,15})(:r)?(:h)?(?::t([0-9a-z]{1,10}))?(?:@([^\s@]{1,128}))?$/.exec(
+      /^([0-9a-z]{1,12}):([1-9][0-9]{0,15})(:r)?(:h)?(?::t([0-9a-z]{1,8}))?(?:@([^\s@]{1,128}))?$/.exec(
          value,
       );
    if (!m) return undefined;

@@ -1623,6 +1623,7 @@ export class Reclaimer {
             continue;
          }
          if (targets.some(isOpenTarget)) owing.push(m);
+         else await this.markTargetsRepaired(m.id);
       }
       if (owing.length === 0) return;
       const environment = await this.deps.host.getEnvironment(
@@ -1669,19 +1670,32 @@ export class Reclaimer {
                // open by nothing, so no later load reads its targets again;
                // one still owing is read again by the next load.
                if (repaired === "owed") continue;
-               const current = await this.repository.getMaterializationById(
-                  m.id,
-               );
-               if (!current) continue;
-               await this.repository.updateMaterialization(m.id, {
-                  metadata: {
-                     ...(current.metadata ?? {}),
-                     [TARGETS_REPAIRED_KEY]: true,
-                  },
-               });
+               await this.markTargetsRepaired(m.id);
             }
          },
       );
+   }
+
+   /**
+    * Mark swept run `runId` as owing no repair of its targets, so no later
+    * load or run reads them again. Best-effort: unmarked, it is read again
+    * and answers the same.
+    */
+   private async markTargetsRepaired(runId: string): Promise<void> {
+      try {
+         const current = await this.repository.getMaterializationById(runId);
+         if (!current) return;
+         await this.repository.updateMaterialization(runId, {
+            metadata: {
+               ...(current.metadata ?? {}),
+               [TARGETS_REPAIRED_KEY]: true,
+            },
+         });
+      } catch (err) {
+         logger.debug("Could not mark a swept run's targets repaired", {
+            code: errorCodeOf(err),
+         });
+      }
    }
 
    /**

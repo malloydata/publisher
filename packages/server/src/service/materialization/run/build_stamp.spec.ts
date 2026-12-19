@@ -87,7 +87,7 @@ describe("the build stamp", () => {
             `malloy-publisher:table owner=e ${buildStampField(build)}`,
          ),
       ).toEqual({ ...build, address: "7e489f685eb7" });
-      // A standalone run's stamp says neither host nor, before 0.28.0, a time.
+      // A standalone run's stamp says no host; one with no `:t` names no time.
       expect(
          parseBuildStampComment(
             "malloy-publisher:table owner=e build=7e489f685eb7:7",
@@ -97,6 +97,12 @@ describe("the build stamp", () => {
 
    it("refuses a malformed stamp as it refuses any malformed mark", () => {
       for (const comment of [
+         // Out of order, upper case, empty, or past any time a Date holds.
+         "malloy-publisher:table owner=a build=7e489f685eb7:1:h:r",
+         "malloy-publisher:table owner=a build=7e489f685eb7:1:t",
+         "malloy-publisher:table owner=a build=7e489f685eb7:1:tABC",
+         "malloy-publisher:table owner=a build=7e489f685eb7:1:t:h",
+         "malloy-publisher:table owner=a build=7e489f685eb7:1:tzzzzzzzzz",
          "malloy-publisher:table owner=a build=",
          "malloy-publisher:table owner=a build=7e489f685eb7:0",
          "malloy-publisher:table owner=a build=7e489f685eb7:x",

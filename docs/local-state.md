@@ -210,7 +210,7 @@ generations was, so the staging table a crash left for generation `g` is never t
 
 **The build stamp.** Every stored table carries, in its ownership mark (its comment, or a BigQuery
 table's description), the build that wrote it:
-`build=<address, 12 characters>:<generation>[:r][:h][:t<seconds>]`: `:r` for a full rebuild of an
+`build=<address, 12 characters>:<generation>[:r][:h][:t<seconds>][@<run>]`: `:r` for a full rebuild of an
 incremental table, `:h` for a build a host instructed, and `:t` the time the stamp was written, in
 seconds since the epoch, base 36 (at or before the build's `builtAt`). It is written on the staging table before the swap,
 so the rename carries it, and again with the mark after every build, a delta included. On Postgres
