@@ -24,10 +24,7 @@
  * Effects: the delta's SQL in the warehouse; logs and counts each step.
  */
 
-import {
-   transactionKeywords,
-   transactsInScriptingBlock,
-} from "./warehouse_sql";
+import { transactsInScriptingBlock } from "./warehouse_sql";
 import { fenceStaleOf, withFenceFirst } from "./fence_in_place";
 import { STORED_ADDRESS_SCHEME } from "../../address/stored_address";
 import { stampAddress } from "./table_mark_sql";
@@ -1178,11 +1175,7 @@ export async function applyIncrementalStep(params: {
       await applyDeltaScript(
          target.runner,
          target.dialect,
-         withFenceFirst(
-            step.statements,
-            transactionKeywords(target.dialect).begin,
-            fence,
-         ),
+         withFenceFirst(target.dialect, step.statements, fence),
          target.abortSignal,
       );
    } catch (err) {

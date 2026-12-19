@@ -20,6 +20,7 @@ import {
    withRunFence,
 } from "../domain/fence";
 import { passesUnless } from "./warehouse_sql";
+import { withFenceFirst } from "./fence_in_place";
 
 describe("buildInstructions.fence", () => {
    it("is optional: absent or null is no fence", () => {
@@ -45,6 +46,12 @@ describe("the run's ambient fence", () => {
       expect(await withRunFence(undefined, async () => runFence())).toBe(
          undefined,
       );
+      // An unfenced run started inside a fenced one does not inherit it.
+      expect(
+         await withRunFence(4, () =>
+            withRunFence(undefined, async () => runFence()),
+         ),
+      ).toBeUndefined();
       expect(runFence()).toBeUndefined();
    });
 });
@@ -83,6 +90,21 @@ describe("fenceStatements", () => {
       expect(fenceTableSql("duckdb", "f")).not.toContain("PRIMARY KEY");
    });
 
+   it("puts the fence in the write's transaction: after its BEGIN, or in one made around a one-statement write", () => {
+      const fence = ["F1", "F2"];
+      expect(withFenceFirst("duckdb", ["BEGIN", "W", "COMMIT"], fence)).toEqual(
+         ["BEGIN", "F1", "F2", "W", "COMMIT"],
+      );
+      expect(withFenceFirst("duckdb", ["MERGE"], fence)).toEqual([
+         "BEGIN",
+         "F1",
+         "F2",
+         "MERGE",
+         "COMMIT",
+      ]);
+      expect(withFenceFirst("duckdb", ["MERGE"], undefined)).toEqual(["MERGE"]);
+   });
+
    it("recognizes the failure it raises, and nothing else", () => {
       expect(isFenceStaleFailure(new Error(`x ${FENCE_STALE_MARKER} y`))).toBe(
          true,
@@ -109,14 +131,16 @@ describe("fence statements on DuckDB", () => {
       await duckdb.runSQL(`CREATE TABLE ${schema}.orders AS SELECT 1 AS x`);
       const quotedFenceTable = `${schema}.publisher_fences`;
       await duckdb.runSQL(fenceTableSql("duckdb", quotedFenceTable));
-      const write = async (fence: number, extra: string[] = []) => {
-         const body = fenceStatements({
+      const statements = (fence: number) =>
+         fenceStatements({
             dialect: "duckdb",
             quotedFenceTable,
             table: `${schema}.orders`,
             fence,
             passesUnless: (f, m) => passesUnless("duckdb", f, m),
          })!;
+      const write = async (fence: number, extra: string[] = []) => {
+         const body = statements(fence);
          const sql = inTransaction(
             "BEGIN TRANSACTION",
             [
@@ -143,7 +167,7 @@ describe("fence statements on DuckDB", () => {
          (
             await duckdb.runSQL(`SELECT x FROM ${schema}.orders ORDER BY x`)
          ).rows.map((r) => Number((r as { x: unknown }).x));
-      return { write, recorded, rows };
+      return { write, recorded, rows, statements };
    }
 
    it("records the first epoch, and a newer or equal epoch writes", async () => {
@@ -164,6 +188,21 @@ describe("fence statements on DuckDB", () => {
       expect(isFenceStaleFailure(await stale.catch((e) => e))).toBe(true);
       expect(await f.recorded()).toEqual([5]);
       expect(await f.rows()).toEqual([1, 5]);
+   });
+
+   it("a one-statement write made one transaction with its fence rolls the epoch back when it fails", async () => {
+      const f = await fixture();
+      await f.write(2);
+      const body = withFenceFirst(
+         "duckdb",
+         ["SELECT error('the merge failed')"],
+         f.statements(8),
+      );
+      await expect(
+         duckdb.runSQL(body.map((x) => `${x};`).join("\n")),
+      ).rejects.toThrow("merge failed");
+      await duckdb.runSQL("ROLLBACK").catch(() => undefined);
+      expect(await f.recorded()).toEqual([2]);
    });
 
    it("a write that fails after its epoch is recorded rolls the epoch back with it (a crash before commit)", async () => {

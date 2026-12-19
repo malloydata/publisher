@@ -21,7 +21,11 @@ import {
 } from "../domain/fence";
 import { TablePath } from "../../quoting";
 import { runAsInternalStatement } from "../../duckdb_lockdown";
-import { passesUnless } from "./warehouse_sql";
+import {
+   inOneTransaction,
+   passesUnless,
+   transactionKeywords,
+} from "./warehouse_sql";
 import { FenceStaleError } from "../../../errors";
 
 /**
@@ -54,16 +58,22 @@ export async function inPlaceFence(args: {
    });
 }
 
-/** `body` with `fence` run first, after its BEGIN when it opens with one. */
+/**
+ * `body` with `fence` run first in the same transaction: after its BEGIN
+ * when it opens with one, otherwise with a transaction made around both (a
+ * one-statement delta, such as a merge, has none, and DuckDB commits each
+ * statement of a call on its own).
+ */
 export function withFenceFirst(
+   dialect: string,
    body: readonly string[],
-   begin: string | undefined,
    fence: readonly string[] | undefined,
 ): string[] {
    if (!fence?.length) return [...body];
-   return begin !== undefined && body[0] === begin
+   const { begin } = transactionKeywords(dialect);
+   return body[0] === begin
       ? [body[0], ...fence, ...body.slice(1)]
-      : [...fence, ...body];
+      : inOneTransaction(dialect, [...fence, ...body]);
 }
 
 /** A write's failure as the fence's refusal, when a newer epoch wrote the table. */

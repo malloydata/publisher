@@ -73,7 +73,9 @@ export function withRunFence<T>(
    fence: number | undefined,
    work: () => Promise<T>,
 ): Promise<T> {
-   return fence === undefined ? work() : ambient.run(fence, work);
+   // Unfenced clears an outer run's epoch, so nothing started from inside a
+   // fenced run's context inherits it.
+   return fence === undefined ? ambient.exit(work) : ambient.run(fence, work);
 }
 
 /** The epoch of the run this code is building for, or undefined. */

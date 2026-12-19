@@ -194,9 +194,17 @@ know the field ignores it.
   has no `metadata.fence` was built by a server that ignored the field (one older than 0.28.1, or one
   rolled back to 0.28.0). Treat such a run as unfenced. `GET /api/v0/status` `version` tells you the
   same thing up front.
+- **Epochs only rise.** The create check compares against the newest epoch any run of the package
+  on that server carried, with no expiry. A host that resets its counter is refused with 422 on that
+  worker until it sends an epoch above the old ones.
+- **`fence_stale` from an older generation.** Under a fence, an instruction whose `generation` is
+  older than the build its table holds fails `fence_stale` even when its epoch is the newest: number
+  generations upward across placements.
 - **The `publisher_fences` table** holds one row per fenced table, `(table_name, fence)`. It is
-  Publisher's, and costs one row per table. Dropping it forgets the epochs, so the next fenced write
-  records its own.
+  Publisher's, and costs one row per table. A fenced run needs permission to create it in the
+  written table's schema, and it shows when that schema's tables are listed. Dropping it forgets the
+  epochs, so the next fenced write records its own. On DuckDB the table has no key, so two workers'
+  very first fenced writes to one table can both pass. Every later write is checked.
 
 ## When the host is absent
 
