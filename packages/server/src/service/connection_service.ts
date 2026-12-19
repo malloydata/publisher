@@ -15,6 +15,7 @@ import type {
 } from "../storage/DatabaseInterface";
 import type { ConnectionAdmin } from "./environment_ports";
 import { parseEnvironmentName } from "./identity";
+import { refuseNestedSyncs } from "./sync_service";
 
 type ApiConnection = components["schemas"]["Connection"];
 type ReleaseCallback = () => Promise<void>;
@@ -128,7 +129,6 @@ export class ConnectionService {
    ): Promise<void> {
       // Stored under the name the caller addressed (the controller refuses a
       // body naming another).
-      const connection: ApiConnection = { ...payload, name: connectionName };
       await this.environmentStore.finishedInitialization;
 
       await assertEnvironmentWritable(
@@ -136,6 +136,9 @@ export class ConnectionService {
          environmentName,
          "adding a connection",
       );
+
+      refuseNestedSyncs("Connection", [payload]);
+      const connection: ApiConnection = { ...payload, name: connectionName };
 
       logger.info(
          `Adding connection "${connectionName}" to environment "${environmentName}"`,
@@ -188,6 +191,8 @@ export class ConnectionService {
 
          updateEnvironmentConnections(environment, nextMalloyConfig);
       });
+      // A connection that lists a sync's schema may be the first to bring a landing pair; the syncs are the environment's own, so no other row is read.
+      await environment.landSyncs(environment.syncs());
 
       logger.info(
          `Successfully added connection "${connection.name}" to environment "${environmentName}"`,
@@ -206,6 +211,10 @@ export class ConnectionService {
          environmentName,
          "updating a connection",
       );
+
+      refuseNestedSyncs("Connection", [
+         { ...connection, name: connectionName },
+      ]);
 
       logger.info(
          `Updating connection "${connectionName}" in environment "${environmentName}"`,
@@ -232,7 +241,7 @@ export class ConnectionService {
          const updatedConnection = {
             ...mergeConnectionUpdate(
                dbConnection.config as ApiConnection,
-               connection,
+               connection as ApiConnection,
             ),
             name: connectionName,
          };
@@ -266,6 +275,7 @@ export class ConnectionService {
 
          updateEnvironmentConnections(environment, nextMalloyConfig);
       });
+      await environment.landSyncs(environment.syncs());
 
       logger.info(
          `Successfully updated connection "${connectionName}" in environment "${environmentName}"`,

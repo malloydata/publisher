@@ -73,7 +73,7 @@ A Publisher refusal prints `error: stream <name>: Publisher refused it: <status>
 | `LOAD_IN_PROGRESS` | 409 | The resend of a load found its first send, or an earlier write to the table, still running after a 30-second wait | Wait for it, then run again. |
 | `LOAD_FILES_LOST` | 424 | Files the table needs are missing from storage | The table's files are missing from storage: drop that table (`DELETE /catalogs/<c>/schemas/<s>/tables/<t>` on the admin API) or `reset` the sync, then run again. |
 | `LOAD_CONFLICT` | 409 | Another request changed the table while the load ran; nothing was written | Run again. |
-| `SCHEMA_IS_DESTINATION` | 409 | A storage destination of an environment on this server builds into the sync's schema | Use another sync name or catalog. |
+| `SCHEMA_IS_DESTINATION` | 409 | The schema is one a storage destination of an environment on this server builds into, or (0.27.3) one a sync of such an environment lands in, which is the case when a managed connection lists the sync and a storage destination writes this catalog | Use another sync name or catalog. |
 | `IDEMPOTENCY_KEY_REUSED` | 409 | The load's key was used for a different request | Run again; a new run gets new keys. |
 | `CATALOG_DATABASE_NOT_CONFIGURED` | 503 | Publisher has no `PUBLISHER_ADMIN_CATALOG_DATABASE` | Start Publisher with it set to the Postgres connection string. |
 
