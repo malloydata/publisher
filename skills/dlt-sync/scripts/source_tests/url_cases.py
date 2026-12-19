@@ -335,6 +335,10 @@ class UrlSourceTests(Support):
             _settings(options={"skip": None, "header": "yes"}),
             _settings(options={"skip": True}),
             _settings(options={"skip": False}),
+            _settings(options={"delimiter": ""}),
+            _settings(options={"delimiter": ";;"}),
+            _settings(options={"delimiter": "\u00e9"}),
+            _settings(options={"sheet": ""}),
         ],
     )
     def test_settings_that_are_not_a_public_https_file_in_a_known_format_are_refused(self, settings):

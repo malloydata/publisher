@@ -2,7 +2,7 @@
 
     settings: url       the https address of the file, with no user or password and no query string in it
               format    csv, parquet, xlsx or json (a JSON array, or one object per line)
-              options   optional: header (bool), delimiter (str), sheet (str), skip (int, rows to skip first)
+              options   optional: header (bool), delimiter (one ASCII character), sheet (str, not blank), skip (int, rows to skip first)
     secrets:  url       optional: the address when it needs a token in its query; read before `settings.url`, which then is not used
 
 The stream is always `file`. A query in `settings.url` is refused, since settings are read back and logged.
@@ -93,6 +93,8 @@ DEFAULT_PORTS = {"https": 443, "http": 80}
 OPTION_TYPES = {"header": bool, "delimiter": str, "sheet": str, "skip": int}
 # A settings url: https, a host with no userinfo, backslash, control character or space, and no query (a url with a query is a secret).
 SETTINGS_URL_PATTERN = r"^https://[^\s\x00-\x1f\x7f/?#@\\]+([/#][^\s\x00-\x1f\x7f?]*)?$"
+# pyarrow takes one ASCII character as the delimiter, and a blank sheet names none.
+OPTION_RULES: dict[str, dict[str, Any]] = {"delimiter": {"pattern": r"^[\t -~]$"}, "sheet": {"pattern": r"^.+$"}, "skip": {"minimum": 0}}
 _JSON_TYPES = {bool: "boolean", str: "string", int: "integer"}
 # What `dlt_sync.py manifest` publishes for this built-in, its schema generated from the constants above. The address is in
 # `settings.url` or, when it needs a token in its query, `secrets.url`.
@@ -103,7 +105,7 @@ MANIFEST: dict[str, Any] = {
         "options": {
             "type": "object",
             "required": False,
-            "properties": {name: {"type": _JSON_TYPES[kind], **({"minimum": 0} if name == "skip" else {})} for name, kind in OPTION_TYPES.items()},
+            "properties": {name: {"type": _JSON_TYPES[kind], **OPTION_RULES.get(name, {})} for name, kind in OPTION_TYPES.items()},
             "additionalProperties": False,
         },
     },
@@ -192,6 +194,9 @@ def check(settings: dict[str, Any]) -> None:
     if not isinstance(options, dict) or any(not isinstance(options.get(k, t()), t) or (t is int and isinstance(options.get(k), bool)) for k, t in OPTION_TYPES.items()):
         raise ValueError("a url source's options are malformed")
     if set(options) - set(OPTION_TYPES) or options.get("skip", 0) < 0:
+        raise ValueError("a url source's options are malformed")
+    delimiter = options.get("delimiter", ",")
+    if not (len(delimiter) == 1 and (delimiter == "\t" or " " <= delimiter <= "~")) or options.get("sheet") == "":
         raise ValueError("a url source's options are malformed")
 
 

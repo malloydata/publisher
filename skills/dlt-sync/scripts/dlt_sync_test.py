@@ -1577,6 +1577,7 @@ class ManifestCheckTests(unittest.TestCase):
         dlt_sync.check_manifest(self.MANIFEST, {"owner": "octo", "format": "", "options": None}, {"key": "SEKRET-KEY", "token": "t"})
         self.assertEqual(str(self.refused(settings={"owner": ""})), "settings.owner is missing")
         self.assertEqual(str(self.refused(settings={"owner": "octo", "format": ""})), "one of settings.format, secrets.token is needed")
+        self.assertEqual(str(self.refused(settings={"owner": "octo", "format": "csv", "options": ""})), "settings.options must be of type object")
 
     def test_the_refusal_is_the_manifest_checks_own_class_and_the_others_are_not(self):
         self.assertIsInstance(self.refused(secrets={}), dlt_sync.ManifestRefusal)

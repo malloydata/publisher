@@ -703,7 +703,7 @@ def check_manifest(manifest: Mapping[str, Any], settings: Mapping[str, Any], sec
             raise ManifestRefusal(f"secrets.{key} is missing", "give the sync that secret", "credential-rejected")
     for key, rule in manifest.get("settings", {}).items():
         value = settings.get(key)
-        if value is None or value == "":  # a blank is unset, as `atLeastOne` reads it
+        if value is None or (value == "" and rule.get("type") == "string"):  # a blank string is unset, as `atLeastOne` reads it; a blank of another type breaks its type
             fault = f"settings.{key} is missing" if rule.get("required") else None
         else:
             fault = rule_breach(rule, value, f"settings.{key}")

@@ -1422,6 +1422,7 @@ class ChildContractTests(unittest.TestCase):
             "type of a boolean": ("url", {"url": https, "format": "csv", "options": {"header": bad}}, {}, "options.header"),
             "type of an integer": ("url", {"url": https, "format": "csv", "options": {"skip": True}}, {}, "options.skip"),
             "minimum": ("url", {"url": https, "format": "csv", "options": {"skip": -1}}, {}, "options.skip"),
+            "pattern of an option": ("url", {"url": https, "format": "csv", "options": {"delimiter": ";;"}}, {}, "options.delimiter"),
             "additionalProperties": ("url", {"url": https, "format": "csv", "options": {bad: 1}}, {}, "options"),
             "atLeastOne": ("url", {"format": "csv"}, {}, "secrets.url"),
         }
