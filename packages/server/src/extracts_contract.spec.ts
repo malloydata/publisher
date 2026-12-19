@@ -57,7 +57,14 @@ const flat = (text: string | undefined) => (text ?? "").replace(/\s+/g, " ");
 /** A target's form: a named query, a view of a source, or a query-shaped source. */
 const TARGET_FORM = ["queryName", "sourceName", "viewName"];
 
-/** The components both specs declare. */
+/**
+ * The components both specs declare alike. `ExtractInstruction` is compared
+ * with its upstream channel masked (`maskUpstreamChannel`): v1 reads an
+ * incremental build's base entry and a chained build's upstream entries from
+ * the copy's serving entries (`Version.serving.entries`), while v0 passes them
+ * on the instruction (`base.entry`, `upstreams`). Everything else in it must
+ * still match.
+ */
 const SHARED = [
    "ExtractPlan",
    "ExtractInstruction",
@@ -93,6 +100,20 @@ function inV0Words(schema: Schema, name: string): Schema {
          .replaceAll("`refresh` `incremental`", "`mode` `incremental`");
    }
    text = text
+      // v1's activation gate reads the applied serving generation, where v0
+      // compares a bound manifest's digest.
+      .replaceAll(
+         "AND the version's applied serving generation (`VersionStatus.serving.servingGeneration`) equals the one the host bound. The host hashes nothing: the entries travel inline in `Version.serving`, and a serving generation names exactly one serving state on a copy, since the same generation with other state is refused (`SERVING_GENERATION_STALE`); `servingStateHash` is there to confirm it.",
+         "AND the version's bound-manifest digest (v0 `boundManifestDigest`, v1 `manifestBinding.digest`) equals the sha256 of the bytes the host wrote. The bound URI alone is not sufficient: a host that rewrites one URI in place cannot tell two builds apart by it.",
+      )
+      .replaceAll(
+         "an incremental one in its base generation's table",
+         "an incremental one in `base.entry`'s table",
+      )
+      .replaceAll(
+         "v1 `Version.serving.entries: []`",
+         "v1 an external manifest `[]`",
+      )
       .replaceAll("tableName", "physicalTableName")
       .replaceAll("destinationName", "destination")
       .replaceAll("RunManifest", "BuildManifest")
@@ -129,13 +150,55 @@ function propertyOf(schema: Schema, name: string): Schema | undefined {
    );
 }
 
+/**
+ * An `ExtractInstruction` with the one place v0 and v1 differ masked: how the
+ * build gets its base and upstream entries. v0's `base.entry` and `upstreams`
+ * properties go, `base` requires only its `generation`, and the description's
+ * sentences about the channel become one placeholder on either side.
+ */
+function maskUpstreamChannel(schema: Schema, name: string): Schema {
+   if (name !== "ExtractInstruction") return schema;
+   const copy = structuredClone(schema);
+   delete copy.properties?.upstreams;
+   const base = copy.properties?.base;
+   if (base) {
+      delete base.properties?.entry;
+      base.required = ["generation"];
+      base.description = "<base>";
+   }
+   const mask = (text: string) =>
+      flat(text)
+         .replace(
+            /`base\.entry`'s table \(|the base generation's table \(/,
+            "<base-table> (",
+         )
+         .replace(
+            /the table of (`base\.entry`|the base generation's entry), /,
+            "the table of <base-entry>, ",
+         )
+         .replace(
+            /it takes the next generation number\. .*? An incremental build always extends/,
+            "it takes the next generation number. <channel> An incremental build always extends",
+         )
+         .replace(
+            /`base\.entry\.extract\.snapshot`|the base entry's `extract\.snapshot`/,
+            "<base-snapshot>",
+         )
+         .replace(
+            /(Each echoed entry is checked|The entries a build reads are checked)\. .*? a head that is not that snapshot\./,
+            "<checks>",
+         );
+   copy.description = mask(copy.description ?? "");
+   return copy;
+}
+
 describe("the extracts contract", () => {
    it("v0 and v1 declare the same extract components, bar each spec's table names", () => {
       for (const name of SHARED) {
          expect(v1[name]).toBeDefined();
-         expect(withoutV0Alias(v0[name], name)).toEqual(
-            inV0Words(v1[name], name),
-         );
+         expect(
+            maskUpstreamChannel(withoutV0Alias(v0[name], name), name),
+         ).toEqual(maskUpstreamChannel(inV0Words(v1[name], name), name));
       }
       // v1 names the bound table by its tableId where it has one.
       expect(v1.ExtractStatus.properties?.tableId).toBeDefined();
@@ -296,24 +359,35 @@ describe("the extracts contract", () => {
                ...(name === "v0" ? ["generation"] : []),
                mode,
                "base",
-               "upstreams",
+               ...(name === "v0" ? ["upstreams"] : []),
             ]),
          );
          expect(instruction.properties?.[mode]?.enum).toEqual([
             "full",
             "incremental",
          ]);
-         // The starting state is echoed whole: the base's entry, each upstream's.
-         expect(instruction.properties?.base?.required).toEqual([
-            "generation",
-            "entry",
-         ]);
-         expect(instruction.properties?.base?.properties?.entry?.$ref).toBe(
-            ref("ManifestEntry"),
-         );
-         expect(instruction.properties?.upstreams?.items?.$ref).toBe(
-            ref("ManifestEntry"),
-         );
+         // v0 echoes the starting state whole on the instruction: the base's
+         // entry, each upstream's. v1 names the base generation only, and the
+         // build reads both from the copy's serving entries.
+         if (name === "v0") {
+            expect(instruction.properties?.base?.required).toEqual([
+               "generation",
+               "entry",
+            ]);
+            expect(instruction.properties?.base?.properties?.entry?.$ref).toBe(
+               ref("ManifestEntry"),
+            );
+            expect(instruction.properties?.upstreams?.items?.$ref).toBe(
+               ref("ManifestEntry"),
+            );
+         } else {
+            expect(instruction.properties?.base?.required).toEqual([
+               "generation",
+            ]);
+            expect(flat(instruction.description)).toContain(
+               "the serving entries are a build's one upstream channel",
+            );
+         }
          expect(flat(instruction.description)).toContain(
             "a build is refused when generation N is already recorded, as a table or a snapshot",
          );
@@ -378,7 +452,15 @@ describe("the extracts contract", () => {
          ]);
          expect(
             sorted(schemas.ExtractUpstreamGeneration.required ?? []),
-         ).toEqual(sorted(["kind", "target", "generation"]));
+         ).toEqual(
+            sorted([
+               "kind",
+               "target",
+               "generation",
+               // v1 names a build by its identity, address and generation.
+               ...(name === "v1" ? ["address"] : []),
+            ]),
+         );
          expect(
             sorted(schemas.ExtractUpstreamStoredTable.required ?? []),
          ).toEqual(
@@ -386,8 +468,8 @@ describe("the extracts contract", () => {
                "kind",
                "sourceEntityId",
                "physicalTableName",
-               // v1's moves with the v1 slice.
-               ...(name === "v1" ? ["builtAt"] : []),
+               // v1 names a build by its identity, address and generation.
+               ...(name === "v1" ? ["builtAddress", "generation"] : []),
             ]),
          );
          // The build read is named by its generation; builtAt is
@@ -442,9 +524,13 @@ describe("the extracts contract", () => {
          } else {
             // v1 has no `extract.generation`: the entry's own is the one.
             expect(fields.properties?.generation).toBeUndefined();
-            expect(flat(entryGeneration?.description)).toContain(
-               "required on an extract's entry",
-            );
+            // and it is required on every v1 entry, stored or extract.
+            expect(
+               propertyOf(schemas.ManifestEntry, "generation"),
+            ).toBeDefined();
+            expect(
+               schemas.ManifestEntry.allOf?.flatMap((s) => s.required ?? []),
+            ).toContain("generation");
             expect(flat(entryGeneration?.description)).not.toContain(
                "extract.generation",
             );
@@ -838,7 +924,9 @@ describe("the extracts contract", () => {
          const fields = flat(schemas.ExtractManifestFields.description);
          // C1: an empty manifest is a valid bind that unbinds.
          expect(fields).toContain(
-            'A manifest with no entries (v0 `{"entries": {}}`, v1 an external manifest `[]`) is a valid bind',
+            schemas === v0
+               ? 'A manifest with no entries (v0 `{"entries": {}}`, v1 an external manifest `[]`) is a valid bind'
+               : 'A manifest with no entries (v0 `{"entries": {}}`, v1 `Version.serving.entries: []`) is a valid bind',
          );
          // C3: one address per target; two entries for one target bind neither.
          expect(fields).toContain("so it plans one `address` per target");
@@ -854,12 +942,19 @@ describe("the extracts contract", () => {
          expect(fields).not.toContain("a deleted run's");
          // drop-materialized-table is database-tier only; it never reaches an extract.
          expect(fields).not.toContain("drop-materialized-table");
-         // C2: the digest is required, the URI is not enough.
+         // C2: v0's gate needs the digest, since the URI is not enough; v1's
+         // reads the applied serving generation, since entries travel inline.
          const status = flat(schemas.ExtractStatus.description);
-         expect(status).toContain(
-            "AND the version's bound-manifest digest (v0 `boundManifestDigest`, v1 `manifestBinding.digest`) equals the sha256 of the bytes the host wrote",
-         );
-         expect(status).toContain("The bound URI alone is not sufficient");
+         if (schemas === v0) {
+            expect(status).toContain(
+               "AND the version's bound-manifest digest (v0 `boundManifestDigest`, v1 `manifestBinding.digest`) equals the sha256 of the bytes the host wrote",
+            );
+            expect(status).toContain("The bound URI alone is not sufficient");
+         } else {
+            expect(status).toContain(
+               "AND the version's applied serving generation (`VersionStatus.serving.servingGeneration`) equals the one the host bound. The host hashes nothing",
+            );
+         }
       }
       for (const phrase of [
          "**An empty manifest**",
@@ -1228,7 +1323,7 @@ describe("the extracts contract", () => {
          );
          expect(schemas.QueryPathExtract.required ?? []).toContain("snapshot");
          expect(flat(schemas.ExtractInstruction.description)).toContain(
-            "its table name is the base's, the table of `base.entry`, `<address>__g<k>` where k is the full generation that began the chain (never `__g<base.generation>` when the base is itself incremental), and it takes the next generation number",
+            `its table name is the base's, the table of ${schemas === v0 ? "`base.entry`" : "the base generation's entry"}, \`<address>__g<k>\` where k is the full generation that began the chain (never \`__g<base.generation>\` when the base is itself incremental), and it takes the next generation number`,
          );
       }
       const d = flat(docs);
@@ -1335,23 +1430,45 @@ describe("the extracts contract", () => {
    });
 
    it("an incremental or chained build's echoed starting state is checked", () => {
+      // v1 reads the base and upstream entries from the copy's serving
+      // entries; v0 takes them on the instruction.
+      const v1Text = flat(v1.ExtractInstruction.description);
+      for (const phrase of [
+         "the serving entries are a build's one upstream channel",
+         "each matched by its build identity, the address and `generation`",
+         "A `400` (`INVALID_REQUEST`, its `InvalidRequestDetails` naming the field) answers a `base.generation` for which the copy's serving entries hold no entry at this extract's `extract.address`",
+         "A `failures` entry answers what only the catalog can tell: a base snapshot that does not exist on that table, and a head that is not that snapshot.",
+         "equals the base entry's `extract.snapshot` (every generation's entry carries one, a full base's the snapshot that created the table)",
+      ]) {
+         expect(v1Text).toContain(phrase);
+      }
       for (const schemas of [v0, v1]) {
          const text = flat(schemas.ExtractInstruction.description);
          for (const phrase of [
-            "(v0 the whole entry; v1 the external-manifest form, read-only fields left out)",
-            "so they are a second way to pass upstreams, for extracts only",
             "An incremental build always extends the table's head",
-            "inside the commit's transaction the build checks that the base table's latest snapshot equals `base.entry.extract.snapshot` (every generation's entry carries one, a full base's the snapshot that created the table)",
             "So the next build after a rollback to an older generation is a full reseed. Two builds of one address never both commit.",
             "A chained extract, or one over a stored table, never extends its base: an incremental instruction for it builds a full generation of the same number instead (`<address>__g<generation>`, its entry with no `base`), and the run logs why (reason `chained`)",
             "starts from the boundary the base generation recorded in its snapshot's tag, the newest watermark its copy held at or below a cap on that build's clock for a date or timestamp",
             "never from the echoed `watermark`, which is informational",
+         ]) {
+            expect(text).toContain(phrase);
+         }
+      }
+      {
+         const schemas = v0;
+         const text = flat(schemas.ExtractInstruction.description);
+         for (const phrase of [
+            "(v0 the whole entry; v1 the external-manifest form, read-only fields left out)",
+            "so they are a second way to pass upstreams, for extracts only",
+            "inside the commit's transaction the build checks that the base table's latest snapshot equals `base.entry.extract.snapshot` (every generation's entry carries one, a full base's the snapshot that created the table)",
             `A \`400\` (v0 \`reason\` \`BUILD_INSTRUCTIONS_INVALID\`; v1 \`INVALID_REQUEST\`, its \`InvalidRequestDetails\` naming the field) answers: \`base.entry\` whose ${schemas === v0 ? "generation (`generation`, or its deprecated alias `extract.generation`)" : "`generation`"} is not \`base.generation\`, whose \`extract.address\` or \`extract.target\` is not this version's plan's`,
             "an `upstreams` entry whose `extract.target` is not one this extract reads, whose `extract.address` is not that upstream's plan address in this version",
             "A `failures` entry answers what only the catalog can tell: a `base.entry` snapshot that does not exist on that table, and a head that is not that snapshot.",
          ]) {
             expect(text).toContain(phrase);
          }
+      }
+      for (const schemas of [v0, v1]) {
          expect(
             flat(
                schemas.ExtractManifestFields.properties?.watermark?.description,
@@ -1376,10 +1493,16 @@ describe("the extracts contract", () => {
       expect(d).toContain(
          "A 400 (v0 `reason` `BUILD_INSTRUCTIONS_INVALID`; v1 `INVALID_REQUEST`, its `InvalidRequestDetails` naming the field)",
       );
-      // An extract upstream on the manifest entry is {kind, target, generation}.
+      // An extract upstream on the manifest entry is {kind, target, generation},
+      // and on v1 also the `address` its generations are counted under.
       for (const schemas of [v0, v1]) {
          expect(keys(schemas.ExtractUpstreamGeneration)).toEqual(
-            sorted(["kind", "target", "generation"]),
+            sorted([
+               "kind",
+               "target",
+               "generation",
+               ...(schemas === v1 ? ["address"] : []),
+            ]),
          );
       }
    });
@@ -1887,13 +2010,19 @@ describe("the extracts contract", () => {
          const instruction = flat(schemas.ExtractInstruction.description);
          const fields = flat(schemas.ExtractManifestFields.description);
          // H1: the table-name rule, full and incremental.
+         const baseTable =
+            schemas === v0
+               ? "`base.entry`'s table"
+               : "the base generation's table";
          expect(instruction).toContain(
-            `The instruction's \`${table}\` must be \`<address>__g<generation>\` for a full generation, and \`base.entry\`'s table (\`<address>__g<k>\`) for an incremental one`,
+            `The instruction's \`${table}\` must be \`<address>__g<generation>\` for a full generation, and ${baseTable} (\`<address>__g<k>\`) for an incremental one`,
          );
          expect(
             flat(schemas.ExtractPlan.properties?.address?.description),
          ).toContain(
-            "a full one in the table `<address>__g<generation>`, an incremental one in `base.entry`'s table, `<address>__g<k>`",
+            schemas === v0
+               ? "a full one in the table `<address>__g<generation>`, an incremental one in `base.entry`'s table, `<address>__g<k>`"
+               : "a full one in the table `<address>__g<generation>`, an incremental one in its base generation's table, `<address>__g<k>`",
          );
          // M1, M2: expiry spares what manifests and serving replicas name.
          expect(fields).toContain(

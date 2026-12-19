@@ -238,12 +238,4 @@ export const storage = [
       defaultText: "`60000` (1 min)",
       aliases: { env: ["PUBLISHER_MATERIALIZATION_SCHEDULER_INTERVAL_MS"] },
    }),
-   setting({
-      key: "materialization.resumeOnBoot",
-      type: boolean(),
-      default: true,
-      description:
-         "Resume a standalone run a crash or shutdown interrupted, once, when its package next loads.",
-      notes: 'On (the default), a standalone run that a crash, a `SIGKILL` or a shutdown interrupted (`RUN_INTERRUPTED`), and that recorded the tables it builds, is resumed once its package next loads: a new run, linked to it both ways (`metadata.resumeOf` on the new run, `metadata.resumedBy` on the interrupted one), keeps each table the interrupted run had already swapped into place (`reused: "resumed"` on its entry), and builds the rest. A run is resumed at most once: a resumed run that is interrupted in turn is recorded `RUN_INTERRUPTED_REPEATEDLY`, not retryable, and is not resumed. A host-instructed run is never resumed: its host sends the instruction again. Off, an interrupted run stays `FAILED`, retryable, as before 0.28.0. See [local-state.md](local-state.md#a-run-resumed-on-boot).',
-   }),
 ];

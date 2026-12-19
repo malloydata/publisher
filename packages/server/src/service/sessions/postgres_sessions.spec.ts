@@ -267,10 +267,44 @@ describe("a build session's client check", () => {
       expect(next.sent).toEqual([laneSettingsSQL("build", "b", undefined)]);
    });
 
-   it("is asked again after a failure that is not a refusal", async () => {
+   it("fails the lend as the session's own when the connection breaks during it, so the broker replaces the session", async () => {
       const d = driver();
-      const dropped = recordingClient("57P01");
-      await d.lend(dropped.session, "build", "b");
+      // The connection's own error: no SQLSTATE.
+      const lost = recordingClient();
+      lost.session.client = {
+         query: async (sql: string) => {
+            if (sql === BUILD_CLIENT_CHECK_SQL) {
+               throw new Error("Connection terminated unexpectedly");
+            }
+            return { rows: [] };
+         },
+      } as unknown as Client;
+      const err = await d
+         .lend(lost.session, "build", "b")
+         .catch((e: unknown) => e);
+      expect(isSessionSetupFailure(err)).toBe(true);
+   });
+
+   it("fails the lend when the backend is terminated during it, before the client hears the connection close", async () => {
+      // pg_terminate_backend: 57P01 reaches the statement first, and the
+      // session's `error` and `end` come after, so `broken` is still false.
+      const d = driver();
+      const terminated = recordingClient("57P01");
+      const err = await d
+         .lend(terminated.session, "build", "b")
+         .catch((e: unknown) => e);
+      expect(terminated.session.broken).toBe(false);
+      expect(isSessionSetupFailure(err)).toBe(true);
+      // Not a refusal of the setting: the next session is asked again.
+      const next = recordingClient();
+      await d.lend(next.session, "build", "b");
+      expect(next.sent).toContain(BUILD_CLIENT_CHECK_SQL);
+   });
+
+   it("lets another database answer leave the session lent, and asks again next time", async () => {
+      const d = driver();
+      const denied = recordingClient("42501");
+      await d.lend(denied.session, "build", "b");
       const next = recordingClient();
       await d.lend(next.session, "build", "b");
       expect(next.sent).toContain(BUILD_CLIENT_CHECK_SQL);

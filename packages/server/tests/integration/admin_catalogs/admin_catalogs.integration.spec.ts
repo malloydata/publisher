@@ -570,6 +570,7 @@ describe.skipIf(!SUPERUSER)(
                      fakeOf<Environment>({
                         getEnvironmentName: () => "prod",
                         listStorageDestinations: () => destinations,
+                        syncSchemasIn: () => [],
                         listApiConnections: () => connections,
                      }),
                   ],

@@ -7,7 +7,8 @@
  * host), and by `catalog` (`true` for its catalog connection's sessions);
  * where it differs by pool, by `class` (`query` or `build`; a catalog read's
  * is `query`) and, kept for the deprecation window, `lane` (`metadata` for a
- * catalog read). Every other label is a closed code.
+ * catalog read; deprecation:db-session-metric-lane). Every other label is a
+ * closed code.
  */
 
 import {

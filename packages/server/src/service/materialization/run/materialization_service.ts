@@ -19,13 +19,6 @@ import {
    RunTargets,
    type PlannedTarget,
 } from "./target_checkpoints";
-import {
-   RESUME_OF_KEY,
-   resumedTargetsOf,
-   RunResumer,
-   type ResumeConfig,
-   type ResumedTargets,
-} from "./run_resume";
 import { isGeneration } from "../domain/generation";
 import { trackBackgroundWork } from "../../background_work";
 import { errorCodeOf } from "../../../error_code";
@@ -143,7 +136,7 @@ import {
    type EligibilityTier,
    planRefusalOf,
 } from "./materialization_instructed_run";
-import { isActiveRun, outcomeFor } from "./run_status";
+import { interruptedByShutdown, isActiveRun, outcomeFor } from "./run_status";
 import { packageRelativeRun, withPackageScope } from "./build_upstreams";
 import { recordSweptRuns, tallySources } from "./run_telemetry";
 import type { QueryContext } from "../../query_metadata";
@@ -198,8 +191,6 @@ export interface RunBuildOptions {
    runContext?: components["schemas"]["RunContext"];
    /** The version createMaterialization resolved; null when unversioned. */
    version: string | null;
-   /** The interrupted run this run resumes (run_resume.ts). */
-   resumeOf?: string;
 }
 
 /**
@@ -289,11 +280,6 @@ interface CreateMaterializationOptions {
     * `latest` that moves meanwhile never changes what this run builds.
     */
    versionId?: VersionRef;
-   /**
-    * The interrupted run this run resumes (run_resume.ts): recorded on the
-    * run, and its swapped tables are kept rather than built.
-    */
-   resumeOf?: string;
 }
 
 /** One run's arguments, as each stage of the build reads them. */
@@ -814,11 +800,6 @@ export class MaterializationService {
     */
    readonly reclaimer: Reclaimer;
    /**
-    * Resumes a standalone run a crash or shutdown interrupted, once its
-    * package next loads (run_resume.ts). Off until {@link configureResume}.
-    */
-   readonly resumer: RunResumer;
-   /**
     * The tables each unsettled run in this process has started writing, by
     * run, so a retired run's drop keeps a table another run may have
     * rewritten since (Reclaimer.reclaimRetiredRunTables).
@@ -883,13 +864,6 @@ export class MaterializationService {
                decide,
                drop,
             ),
-      });
-      this.resumer = new RunResumer({
-         store: repository,
-         environmentIdOf: (name) => this.resolveEnvironmentId(name),
-         create: (environmentName, packageName, options) =>
-            this.createMaterialization(environmentName, packageName, options),
-         stopping: () => this.lifecycle.interrupting,
       });
       const real = this.realCollaborators();
       this.collaborators = {
@@ -1261,7 +1235,6 @@ export class MaterializationService {
          trigger,
          // Deprecated inputs the run accepted; refusing each is planned for 0.28.0.
          ...(deprecations.length > 0 ? { deprecations } : {}),
-         ...(options.resumeOf ? { [RESUME_OF_KEY]: options.resumeOf } : {}),
          // The wire Materialization has no version field, so the version a
          // run built rides its metadata, beside the scope that decided whose
          // tables it builds.
@@ -1640,7 +1613,7 @@ export class MaterializationService {
          (version === null && !environment.hasLoadedPackage(packageName))
       ) {
          // Aborted by the server's shutdown: interrupted, not cancelled.
-         if (retired.aborted && this.lifecycle.interrupting) {
+         if (interruptedByShutdown(retired)) {
             return this.lifecycle.transition(
                created.id,
                "FAILED",
@@ -1723,9 +1696,6 @@ export class MaterializationService {
                         trigger,
                         runContext: options.runContext ?? undefined,
                         version,
-                        ...(options.resumeOf
-                           ? { resumeOf: options.resumeOf }
-                           : {}),
                      },
                      signal,
                   ),
@@ -2004,16 +1974,6 @@ export class MaterializationService {
          environmentName,
          packageName,
          ...(run ? { runId: run.id } : {}),
-         // A load (not a run) resumes what its interrupted runs owe, once
-         // their repair has settled, before their tables are reclaimed: the
-         // resume, active and not yet recorded, keeps them until it claims
-         // the ones it keeps.
-         ...(run
-            ? {}
-            : {
-                 afterRepair: () =>
-                    this.resumer.resumePackage(environmentName, packageName),
-              }),
          inFlight: () => [
             ...(run?.writes ?? []),
             ...[...this.buildsInFlight.values()]
@@ -2641,10 +2601,6 @@ export class MaterializationService {
          target.environmentId,
       );
       await targets.plan(plannedTargetsOf(target, derived));
-      // A resume keeps the tables the run it resumes swapped into place.
-      const resumed = run.opts.resumeOf
-         ? await resumedTargetsOf(this.repository, run.opts.resumeOf)
-         : undefined;
       let extracts: MechanismBuilder | undefined;
       let built = await this.executeInstructedBuild(
          run,
@@ -2665,7 +2621,6 @@ export class MaterializationService {
                  return [extracts];
               },
          targets,
-         resumed,
       );
       if (derived.untouched && Object.keys(derived.untouched).length > 0) {
          built = {
@@ -2702,7 +2657,6 @@ export class MaterializationService {
       state: RunState,
       otherBuilders: InstructedBuildOptions["otherBuilders"],
       targets: RunTargets,
-      resumed: ResumedTargets | undefined,
    ): Promise<InstructedBuildResult> {
       const { id, packageName, opts, signal, orchestrated } = run;
       const { environmentId, environment, pkg, compiled } = target;
@@ -2741,7 +2695,6 @@ export class MaterializationService {
          clearedTiers,
          ...(rebuiltToVerify ? { rebuiltToVerify } : {}),
          targets,
-         ...(resumed ? { resumed } : {}),
          // The repair's own check, read fresh as each build asks.
          committedBuild: async (build) =>
             this.reclaimer.committedBuildOf(
@@ -3338,13 +3291,7 @@ export class MaterializationService {
       drainMs: number;
       cancelMs: number;
    }): Promise<void> {
-      this.resumer.stop();
       return this.lifecycle.stopForShutdown(options);
-   }
-
-   /** Turn resume on boot on or off (`materialization.resumeOnBoot`), and give it the scheduler's admission. */
-   configureResume(config: ResumeConfig): void {
-      this.resumer.configure(config);
    }
 
    /** Cancel a non-terminal materialization. */

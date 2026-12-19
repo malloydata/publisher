@@ -2648,29 +2648,6 @@ export const CONTRACT: Record<string, Case[]> = {
          expect: fails("PUBLISHER_MATERIALIZATION_SCHEDULER_INTERVAL_MS"),
       },
    ],
-   "materialization.resumeOnBoot": [
-      { name: "unset", expect: value(true) },
-      {
-         name: "PUBLISHER_MATERIALIZATION_RESUME_ON_BOOT=false",
-         env: { PUBLISHER_MATERIALIZATION_RESUME_ON_BOOT: "false" },
-         expect: value(false),
-      },
-      {
-         name: "--no-materialization-resume-on-boot",
-         argv: ["--no-materialization-resume-on-boot"],
-         expect: value(false),
-      },
-      {
-         name: "in the file",
-         file: { materialization: { resumeOnBoot: false } },
-         expect: value(false),
-      },
-      {
-         name: "not a boolean",
-         env: { PUBLISHER_MATERIALIZATION_RESUME_ON_BOOT: "sometimes" },
-         expect: fails("PUBLISHER_MATERIALIZATION_RESUME_ON_BOOT"),
-      },
-   ],
 
    // ── allow, authorize, logging, shutdown ───────────────────────────────
    "allow.proxyConnections": [

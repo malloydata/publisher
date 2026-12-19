@@ -15,7 +15,6 @@
  */
 
 import type { RunTargets } from "./target_checkpoints";
-import type { ResumedTargets } from "./run_resume";
 import type { Manifest, PersistSource } from "@malloydata/malloy";
 import {
    MaterializationEligibilityError,
@@ -24,6 +23,7 @@ import {
    DefinitionChangedError,
    SchemaIncompatibleError,
    UpstreamConnectionUnprovenError,
+   CutSwapUnsettledError,
 } from "../../../errors";
 import { logger } from "../../../logger";
 import type {
@@ -134,11 +134,6 @@ export interface InstructedBuildOptions {
     */
    targets?: RunTargets;
    /**
-    * A resume's run only: the tables the run it resumes swapped into place,
-    * kept rather than built (run_resume.ts).
-    */
-   resumed?: ResumedTargets;
-   /**
     * Whether a committed manifest names a build (Reclaimer.committedBuildOf):
     * what a re-send settling a swap another runner cut short asks.
     */
@@ -214,7 +209,6 @@ export interface InstructedRun
       | "rebuiltToVerify"
       | "targets"
       | "committedBuild"
-      | "resumed"
    > {
    planFacts: ChainedPlanFacts;
    index: InstructionIndex;
@@ -697,7 +691,8 @@ export function recordInstructedBuildFailure(
       buildErr instanceof ContractCaptureFailedError ||
       buildErr instanceof SchemaIncompatibleError ||
       buildErr instanceof UpstreamConnectionUnprovenError ||
-      buildErr instanceof MergeKeyNullError
+      buildErr instanceof MergeKeyNullError ||
+      buildErr instanceof CutSwapUnsettledError
          ? { code: buildErr.code }
          : {}),
       // The session broker refused one of its statements: when to try again,

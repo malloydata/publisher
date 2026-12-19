@@ -1,7 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-// The `materialization_targets` table (migration 0030) through the repository,
+// The `materialization_targets` table (migration 0031) through the repository,
 // on DuckDB always and on Postgres when PUBLISHER_TEST_POSTGRES_URL names a
 // superuser URL (the spec creates a database of its own and drops it): a
 // run's targets, each phase written over the row before it, and the rows

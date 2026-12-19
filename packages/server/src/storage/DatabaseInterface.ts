@@ -11,6 +11,7 @@ import type { ConnectionRecord } from "./records/connection";
 import type { EnvironmentRecord } from "./records/environment";
 import type { PackageRecord } from "./records/package";
 import type { StorageDestination } from "./records/storage_destination";
+import type { SyncInput, SyncRecord } from "./records/sync";
 import type {
    NewVersion,
    Version,
@@ -23,6 +24,7 @@ export type { ConnectionRecord } from "./records/connection";
 export type { EnvironmentRecord } from "./records/environment";
 export type { PackageRecord } from "./records/package";
 export type { StorageDestination } from "./records/storage_destination";
+export type { SyncInput, SyncRecord } from "./records/sync";
 export type {
    NewVersion,
    Version,
@@ -124,8 +126,9 @@ export interface ResourceRepository extends Partial<VersionContractStore> {
    ): Promise<void>;
    /**
     * What one environment request changed, in one transaction: its
-    * description, and each list it carried as that list's desired state
-    * (environment_change.ts). Nothing it did not carry is read or written.
+    * description, each list it carried as that list's desired state, and its
+    * syncs (environment_change.ts). Nothing it did not carry is read or
+    * written, and a step that fails undoes the others.
     */
    applyEnvironmentChange(
       environmentId: string,
@@ -346,6 +349,18 @@ export interface ResourceRepository extends Partial<VersionContractStore> {
    /** Deletes the rows in one transaction: all of them, or none if a delete fails. */
    deleteConnections(ids: string[]): Promise<void>;
 
+   // Syncs, keyed by the id of the environment that holds them; the
+   // environment's cascade removes them.
+   listSyncs(environmentId: string): Promise<SyncRecord[]>;
+   /** Reads no secret, unlike {@link listSyncs}. */
+   listSyncNames(environmentId: string): Promise<string[]>;
+   getSync(environmentId: string, name: string): Promise<SyncRecord | null>;
+   /** Reads the environment's syncs and writes the list `decide` returns, in one transaction; answers the list as written, or undefined when the environment has no row. */
+   updateSyncs(
+      environment: string,
+      decide: (current: SyncRecord[]) => SyncInput[],
+   ): Promise<SyncRecord[] | undefined>;
+
    // Storage destinations
    listStorageDestinations(
       environmentId: string,
@@ -504,6 +519,8 @@ export interface EnvironmentChange {
    description?: string;
    connections?: readonly NamedSettings[];
    storageDestinations?: readonly NamedSettings[];
+   /** The syncs `updateSyncs` takes: the environment's whole list, decided from what the transaction reads. */
+   syncs?: (current: SyncRecord[]) => SyncInput[];
    /**
     * Whether a list carried is its desired state, deleting the rows it does
     * not hold (the default), or entries to write over rows of the same name
@@ -669,13 +686,6 @@ export const SHUTDOWN_INTERRUPTED_RUN_ERROR =
  * for it to stop.
  */
 export const RUN_INTERRUPTED_CODE = "RUN_INTERRUPTED";
-
-/**
- * The code a run that resumed an interrupted one records once it is
- * interrupted in turn, beside `errorRetryable: false`: a run is resumed at
- * most once (run_resume.ts), so a second interruption ends the chain.
- */
-export const RUN_INTERRUPTED_REPEATEDLY_CODE = "RUN_INTERRUPTED_REPEATEDLY";
 
 /** What an interrupted run's metadata gains as it is settled. */
 export const INTERRUPTED_RUN_METADATA = {
