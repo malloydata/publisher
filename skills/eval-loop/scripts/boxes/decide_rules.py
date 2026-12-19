@@ -905,6 +905,9 @@ def app_rules_text(cfg: Any = None) -> str:
 RELEASE_EVENTS = ("pr_opened", "merged", "published")
 KEPT_STATES = ("kept", *RELEASE_EVENTS)  # a candidate whose edit the next one is built on
 CANDIDATE_EVENTS = ("open", "predicted", *OUTCOMES, *RELEASE_EVENTS, "reopened")
+# Stored as candidate events but not steps of a change's life: R could not serve a model the run goes on
+# from, and later served it (record.py owe_model). Where a change stands never reads them.
+SERVE_EVENTS = ("serve_owed", "owed_served")
 CANDIDATE_STANDING_VERSION = 1
 
 

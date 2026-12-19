@@ -135,22 +135,32 @@ if sha:
 # itself and builds its search index; a reload on top of that starts a second build over the first. The
 # helper waits until the served content differs from what it saw last (kept beside it: what was served
 # before the agent started, then what each call printed), and prints what is served. The wait is one
-# deadline, WATCH_WAIT_S from the helper's start: every request and every pause is cut to what is left of
-# it, so a server that answers slowly cannot stretch it.
+# deadline, WATCH_WAIT_S from the helper's start. No request starts once it has passed, and each request,
+# its whole reply included, is given only what is left of it: the request runs in a thread the helper
+# stops waiting for at the deadline. A socket timeout alone would not do, since it bounds the gap between
+# two reads, so a server that streams its reply slowly could stretch the wait without limit.
 WATCH_WAIT_S = 60
 WATCH_WAIT = """# the watching server recompiles a saved file by itself: no reload is asked for
 python3 -c '
-import json, pathlib, time, urllib.request
+import json, pathlib, threading, time, urllib.request
 base = "{rest_url}/api/v0"
 seen = pathlib.Path("{seen}")
 deadline = time.monotonic() + {wait}
 def sha():
-    try:
-        left = max(1, min(30, deadline - time.monotonic()))
-        with urllib.request.urlopen(base + "/environments/{environment}/packages/{package}/status", timeout=left) as r:
-            return json.load(r).get("sourceContentSha")
-    except Exception:
+    left = deadline - time.monotonic()
+    if left <= 0:
         return None
+    got = []
+    def ask():
+        try:
+            with urllib.request.urlopen(base + "/environments/{environment}/packages/{package}/status", timeout=left) as r:
+                got.append(json.loads(r.read()).get("sourceContentSha"))
+        except Exception:
+            pass
+    t = threading.Thread(target=ask, daemon=True)
+    t.start()
+    t.join(left)
+    return got[0] if got else None
 before = seen.read_text().strip() if seen.is_file() else None
 now = last = sha()
 while not (now and now != before) and time.monotonic() < deadline:
@@ -612,12 +622,17 @@ def improve_cluster(issue: dict[str, Any], cases: dict[str, Any],
         reload_cmd = WATCH_WAIT.format(rest_url=a.rest_url.rstrip("/"), environment=a.environment,
                                        package=a.package, seen=str(seen), wait=WATCH_WAIT_S)
         # What is served before the agent edits anything: the helper's first call waits for another content
-        # than this. With nothing kept, the content from before the edit would pass at once.
+        # than this. With nothing kept, the content from before the edit would pass at once, so no agent is
+        # started without it.
         before = served_sha(a.rest_url, a.environment, a.package)
-        if before:
-            seen.write_text(before)
-        else:
-            seen.unlink(missing_ok=True)
+        if not before:
+            raise SystemExit(
+                f"could not read what the model server serves for {a.environment}/{a.package} "
+                f"(no sourceContentSha from {a.rest_url.rstrip('/')}/api/v0/environments/{a.environment}"
+                f"/packages/{a.package}/status), so the helper could not tell the agent's edit from the "
+                f"model before it. No agent was started. Fix: check the server is up and serving the "
+                f"package (`curl -s {a.rest_url.rstrip('/')}/api/v0/status`), then run again")
+        seen.write_text(before)
     else:
         served = (a.server_root / "publisher_data" / a.environment / a.package
                   if a.server_root else None)

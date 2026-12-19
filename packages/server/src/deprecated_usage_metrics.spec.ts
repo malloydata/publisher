@@ -174,6 +174,9 @@ describe("publisher_deprecated_usage_total", () => {
                   reads++;
                   return { serialize: () => ({ name: "env" }) } as never;
                },
+               serializeEnvironment: (environment: {
+                  serialize: () => unknown;
+               }) => environment.serialize(),
             } as never,
          });
          const reload = await request(app).get(
