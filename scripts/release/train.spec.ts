@@ -827,6 +827,14 @@ describe("add and replay on a real repository", () => {
         force: true,
       },
     );
+    // A stale resolution of #1 vs #2's conflict, recorded and discarded.
+    git(work, "checkout", "-q", "--detach", prs.get(1)!.head);
+    spawnSync("git", ["merge", "--no-edit", prs.get(2)!.head], { cwd: work });
+    writeFileSync(path.join(work, "a.txt"), "one\nSTALE\nthree\n");
+    git(work, "add", "a.txt");
+    git(work, "commit", "-q", "--no-edit");
+    git(work, "checkout", "-q", "train/test");
+
     const r = await t.replay({});
     expect(r.status).toBe("dry-run");
     expect(r.replay.headTree).toBe(tree);

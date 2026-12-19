@@ -61,7 +61,6 @@ import {
   mkdtempSync,
   readFileSync,
   rmSync,
-  statSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -1224,11 +1223,22 @@ export class Train {
       const files = g("diff", "--name-only", "--diff-filter=U")
         .split("\n")
         .filter(Boolean);
-      const rr = path.resolve(wt, g("rev-parse", "--git-path", "MERGE_RR"));
-      if (files.length && existsSync(rr) && statSync(rr).size > 0) {
-        this.sh("git", ["-C", wt, "rerere", "forget", "--", ...files], {
-          allowFail: true,
-        });
+      // MERGE_RR can be empty when rerere already holds a resolution, so
+      // the unmerged files decide.
+      if (files.length) {
+        const f = this.sh(
+          "git",
+          ["-C", wt, "rerere", "forget", "--", ...files],
+          { allowFail: true },
+        );
+        if (f.status !== 0) {
+          this.log(
+            `# warning: rerere forget failed at ${commit.slice(0, 12)}: ${f.err.trim()}`,
+          );
+        }
+        // forget leaves the old resolution in the files; put the markers back
+        // so rerere records a preimage, not that resolution.
+        g("checkout", "-m", "--", ...files);
         g("rerere");
         this.sh("git", ["-C", wt, "checkout", "-q", commit, "--", ...files], {
           allowFail: true,
