@@ -280,16 +280,19 @@ PRs reach `main` through a merge queue, which may land several PRs in one push. 
    passed, a run or a few earlier, so a red run still releases what was green.
 4. **It stages the release, with nothing released yet.** It builds that commit with each package's
    version written in, checks the packages (the scaffolder's smoke test among them) and packs them
-   into the tarballs npm will get. It builds the multi-arch Docker image, pushes it under a
-   `stage-<version>` tag only, and signs and verifies it with cosign. Then it puts the tarballs, the
+   into the tarballs npm will get. It builds the multi-arch Docker image and its `-dlt` variant, pushes
+   each under a `stage-<version>` or `stage-<version>-dlt` tag only, and signs and verifies each with
+   cosign; a failed `-dlt` build fails the release here, before anything is tagged. Then it puts the tarballs, the
    plan and the notes into a draft GitHub Release. Anything that can fail because
    of the commit fails here.
 5. **It tags the commit** (`v0.19.4`, and `@malloy-publisher/skills@0.2.3` for an independent
    package that changed). This is the release's point of no return: the tag claims the version. Each
    tag is annotated with the release's record: the commit, each staged tarball's integrity hash and
-   the signed image's digest.
+   the signed digests of the image and of the `-dlt` image.
 6. **It publishes only what was staged,** in order: the tarballs go to npm with trusted publishing
-   and provenance, then the version and floating tags are pointed at the signed image digest, then
+   and provenance, then the version and floating tags are pointed at the signed image digest and `<version>-dlt` at the
+   `-dlt` digest (both verified before any tag moves; a release tagged before the `-dlt` image existed
+   has none in its record, and is published without it), then
    the draft becomes the GitHub Release. It adds `Released in v0.19.4` to the release-status comment on every
    PR the release includes. Each step marks the commit as it finishes: `publisher/npm`,
    `publisher/docker`, `publisher/release`. Last, the "Next release" issue is rewritten.
@@ -326,9 +329,9 @@ workflow run that published them, and so the commit that run started on, which i
 the time; the tag names the commit the packages were built from. Images are signed by
 `docker-image.yml` run from `main`.
 
-**Staging leaves tags on Docker Hub.** A release's image is pushed under `stage-<version>` before it
-is signed, and canaries under one rolling `stage-canary` tag. They are never pulled by anything; only
-a signed digest gets a version, `latest`, `0.N` or `canary` tag.
+**Staging leaves tags on Docker Hub.** A release's images are pushed under `stage-<version>` and
+`stage-<version>-dlt` before they are signed, and canaries under one rolling `stage-canary` tag. They are never pulled by anything; only
+a signed digest gets a version, `<version>-dlt`, `latest`, `0.N` or `canary` tag.
 
 **Names only move forward.** npm's `latest`, the Docker `latest` and `0.N` tags and GitHub's latest
 release are moved only to a version newer than every other tag, so a run re-run after a newer

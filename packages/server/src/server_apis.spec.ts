@@ -211,6 +211,89 @@ describe("assertServerApis", () => {
       expect(() => assertWith(off, { PUBLISHER_ADMIN_PORT: "" })).not.toThrow();
    });
 
+   it("lets a process that runs syncs hold the catalog database with the admin API off, and refuses it without sync.command", () => {
+      const off = { ...BOTH, role: "build" as const, adminApiEnabled: false };
+      const catalog = {
+         PUBLISHER_ADMIN_CATALOG_DATABASE: "postgres://h/ducklake",
+      };
+      withSettings(
+         { file: { sync: { command: ["dlt-child"] } }, env: catalog },
+         () => expect(() => assertServerApis(off)).not.toThrow(),
+      );
+      expect(() => assertWith({ ...off, role: "serve" }, catalog)).toThrow(
+         "adminApiEnabled is false, but PUBLISHER_ADMIN_CATALOG_DATABASE is set. Without the admin API only a process with sync.command set may hold it.",
+      );
+      withSettings(
+         {
+            file: { sync: { command: ["dlt-child"] } },
+            env: { ...catalog, PUBLISHER_ADMIN_PORT: "4100" },
+         },
+         () =>
+            expect(() => assertServerApis(off)).toThrow(
+               "adminApiEnabled is false, but PUBLISHER_ADMIN_PORT is set.",
+            ),
+      );
+   });
+
+   it("answers every combination of role, admin API, admin port, catalog database and sync.command", () => {
+      const roles = ["serve", "build"] as const;
+      for (const role of roles) {
+         for (const adminApiEnabled of [true, false]) {
+            for (const port of [false, true]) {
+               for (const catalog of [false, true]) {
+                  for (const syncs of [false, true]) {
+                     const env: Record<string, string> = {
+                        ...(port ? { PUBLISHER_ADMIN_PORT: "4100" } : {}),
+                        ...(catalog
+                           ? {
+                                PUBLISHER_ADMIN_CATALOG_DATABASE:
+                                   "postgres://h/ducklake",
+                             }
+                           : {}),
+                     };
+                     // The admin port never runs with the admin API off, nor beside a build.
+                     const refused =
+                        (port && (!adminApiEnabled || role === "build")) ||
+                        (catalog &&
+                           !syncs &&
+                           (!adminApiEnabled || role === "build"));
+                     const label = `${role} api=${adminApiEnabled} port=${port} catalog=${catalog} syncs=${syncs}`;
+                     withSettings(
+                        {
+                           env,
+                           ...(syncs
+                              ? { file: { sync: { command: ["dlt-child"] } } }
+                              : {}),
+                        },
+                        () => {
+                           const run = () =>
+                              assertServerApis({
+                                 ...BOTH,
+                                 role,
+                                 adminApiEnabled,
+                              });
+                           if (refused) expect(run, label).toThrow();
+                           else expect(run, label).not.toThrow();
+                        },
+                     );
+                  }
+               }
+            }
+         }
+      }
+   });
+
+   it("refuses a build process the catalog database unless it runs syncs, with the admin API on too", () => {
+      expect(() =>
+         assertWith(
+            { ...BOTH, role: "build" },
+            { PUBLISHER_ADMIN_CATALOG_DATABASE: "postgres://h/ducklake" },
+         ),
+      ).toThrow(
+         "role is build and PUBLISHER_ADMIN_CATALOG_DATABASE is set without sync.command",
+      );
+   });
+
    it("requires the admin port for role admin, and no declared environments", () => {
       const off = { ...BOTH, role: "admin" as const };
       expect(() => assertWith(off, {})).toThrow(

@@ -409,9 +409,11 @@ the work across processes with different reach:
   listed under [Process roles](configuration.md#process-roles) and refuses every other with `403`
   `ROLE_NOT_SERVING`. It mounts neither MCP nor the Console, so give it no MCP port to expose: a
   `PUBLISHER_MCP_PORT` that is set is not bound, and the startup log says so. Set `adminApiEnabled: false` on a build
-  process, which withholds the admin API. A build process never holds the admin API's catalog credential: it
-  refuses to start with `PUBLISHER_ADMIN_CATALOG_DATABASE` set, whatever the admin port or `adminApiEnabled`. It still
-  holds the database writer role the environment push hands it, which its builds commit with.
+  process, which withholds the admin API. A build process that runs syncs (`sync.command` set) may still hold
+  `PUBLISHER_ADMIN_CATALOG_DATABASE`, which its sync commits need, and that credential reaches every catalog in the
+  database ([known gap 10](security-posture.md#known-gaps)); without `sync.command`, a build process refuses to start with
+  a catalog database, whatever the admin port or `adminApiEnabled`. It also holds the database writer role the
+  environment push hands it, which its builds commit with.
 - `admin` runs only the admin API, for the process that holds the catalog credential
   ([ducklake.md](ducklake.md), "Running it on its own").
 
@@ -533,6 +535,55 @@ docker run -d \
 Permissions section shows how to verify one. The old `*-dev` tags (e.g. `:0.0.198-dev`) are frozen at
 0.0.198-dev6 (May 2026); they still resolve, so an existing deployment pinned to one keeps working,
 but don't use them for new deployments.
+
+### The dlt child image
+
+A release also publishes `ms2data/malloy-publisher:<version>-dlt`, built beside the plain image from the Dockerfile's
+`dlt` target and signed like it; CI builds and scans it from source on each change, but the weekly scan of published images
+covers only `:latest`. It is not Publisher: the plain image stays the parent, and the `-dlt`
+image is the child an [ingest](ingest-design.md) runs in. It holds Python, the pinned `dlt` and `pyarrow` and the
+dependencies of the [`dlt-sync` skill](../skills/dlt-sync/SKILL.md)'s `dlt_sync.py` (a hashed lock in a read-only virtual
+environment, so nothing installs at run time), and that script. A source
+in the operator's `sync.sourcesDir` can import only what the lock holds. The image sets no `ENV`.
+
+Its `CMD` is `/usr/local/bin/publisher-dlt-supervisor`, which listens on the abstract socket `@publisher-dlt-child` and runs
+one child per connection for a relay in another container (`dist/dlt_relay.mjs` in the plain image, set as `sync.command`).
+The relay sends the secrets' variables and the request; the supervisor starts the child with them, answers with the child's
+stdout, and closes the socket only after it has killed and reaped everything it started. It serves one connection at a time, and
+one child runs at a time per Publisher process (a gate in `runChild`, which holds until the child's last event is handled and its staging
+is emptied), so a relay is never queued behind a running child and no child reaches another sync's staged objects. The relay's exit code
+is for operators (0 when the supervisor closed after taking the request, 1 otherwise); Publisher reads the run's last `finished`
+event, and a child that ends without one fails its own run as `ingest-child-lost`.
+
+**What the pod template gives the child container.**
+- A shared network namespace (one pod), which is all the socket needs.
+- Two variables, `DLT_SOCKET_NAME` (`@publisher-dlt-child`) and `DLT_PARENT_UID` (1000, the `publisher` container's). The
+  supervisor exits at start if either is missing or malformed, and keeps both out of the child's environment.
+- A read-only root filesystem and an emptyDir at `/tmp`. Nothing writes into the image at run time.
+- `/dev/termination-log` is a channel the child can write and the pod's status shows. The supervisor truncates it at start and after every run, so it carries nothing from one run to the next, and never writes content there.
+- `seccompProfile: RuntimeDefault`: unconfined, a uid's kernel keyring would outlive a run, and a child could add a key to it.
+- `sync.workDir`'s `sources` (read-only) and `staging`, mounted at the same paths as in the `publisher` container. The child writes
+  `staging.dir` there, with its own files in `dlt/` and its staged objects in `out/`, which Publisher makes; Publisher copies each staged file from `out/` into `host/` on its own mount, because the child's files belong to another uid. `host/` and the rest of the
+  work directory belong to the parent alone and are not mounted in the child container. The child's group is 2000, and
+  the `publisher` container's user must also be in group 2000, so it can read and remove what the child stages.
+
+**What the supervisor does.** It binds the name before any child exists and exits if it cannot, and serves only a peer whose
+`SO_PEERCRED` uid is `DLT_PARENT_UID`. The child runs as the supervisor's own uid, so it cannot take the name or be served,
+and the supervisor makes itself undumpable, which keeps the child out of its memory and its descriptors. Each child gets
+`no_new_privs`, runs the venv's interpreter directly with `-I`, and has a fresh directory under `/tmp` as its `HOME` and working directory.
+If anything this uid owns survives a wipe (a tree of any depth is removed, but an entry that cannot be unlinked stays), the supervisor logs
+a code and refuses to start another child until a retry clears it. Separation across runs comes from time: before a child starts, the supervisor removes what its uid owns, and any name inside a directory it owns, in that child's own
+staging directory, and leaves another sync's alone; after every run it has killed and reaped everything in the container
+(including a `kubectl exec` shell run as the same uid, so debug as another uid), then empties `/tmp`, removes this uid's
+`/dev/shm` and `/dev/mqueue` entries and its SysV shared memory, semaphores and message queues, and leaves other uids' entries,
+which the parent shares. On a pod stop it kills and reaps the same way and exits 143. It exits 70, which ends the container, if a run lowered any of its resource limits or `accept` keeps failing.
+
+The supervisor must be PID 1, which it needs in order to reap and signal every process in the container, and
+refuses to serve otherwise. Do not run the pod with `shareProcessNamespace: true`, and do not add `--init`: either puts
+another process at PID 1 and the supervisor exits at start. Outside a container, `sync.command` runs the child directly: a virtual
+environment's `python <skill>/scripts/dlt_sync.py sync`, built once with `uv venv` and `uv pip install --require-hashes -r requirements.lock.txt`,
+where the lock is `skills/dlt-sync/requirements.lock.txt` in this repository: the served skill leaves it out (`.skillignore`), so take it from a
+checkout, or use the `-dlt` image's `/opt/dlt/venv`, which is that install (not `uv run`, whose `uv` stays the child's parent and outlives Publisher).
 
 ### Docker Compose
 

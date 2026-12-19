@@ -1,0 +1,219 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+// The host's real transport (child_transport.ts) against the real dlt child (skills/dlt-sync/scripts/dlt_sync.py sync).
+
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "bun:test";
+import { spawnSync } from "child_process";
+import fs from "fs";
+import os from "os";
+import path from "path";
+import { installSettings } from "../../test_helpers/settings_env";
+import {
+   CHILD_PROTOCOL,
+   type RunEvent,
+   type RunInput,
+   type RunRequest,
+} from "./child_protocol";
+import { runChild, type ChildOutcome } from "./child_transport";
+
+const SCRIPT = path.resolve(
+   __dirname,
+   "../../../../../skills/dlt-sync/scripts/dlt_sync.py",
+);
+
+// An empty input makes the child say `protocol` and leave, which it does only once uv has made the script's environment (dlt and pyarrow at their pins).
+function childAvailable(): boolean {
+   // The host's child needs process groups, which win32 lacks (assertSyncConfig refuses it too).
+   if (process.platform === "win32") return false;
+   const probe = spawnSync("uv", ["run", SCRIPT, "sync"], {
+      input: "",
+      encoding: "utf8",
+      timeout: 120_000,
+   });
+   // No uv on this machine: nothing to say. uv present but the child will not start (offline, no cache) is worth saying; the dlt child contract job in CI is what fails then.
+   if (probe.error) return false;
+   const started =
+      probe.status === 0 &&
+      probe.stdout.startsWith('{"type":"started","version":2}');
+   if (!started) {
+      console.warn(
+         "child_dlt.spec.ts is skipped: `uv run` could not start the dlt child",
+      );
+   }
+   return started;
+}
+
+const SHOP = `
+from datetime import datetime, timedelta, timezone
+
+import dlt
+
+BASE = datetime(2000, 1, 2, tzinfo=timezone.utc)
+
+
+@dlt.source(name="shop")
+def shop(count: int = 12):
+    @dlt.resource(name="orders", write_disposition="merge", primary_key="id")
+    def orders(updated_at=dlt.sources.incremental("updated_at", initial_value=BASE)):
+        for i in range(count):
+            yield {"id": i + 1, "updated_at": BASE + timedelta(days=i * 5)}
+
+    @dlt.resource(name="products", write_disposition="replace")
+    def products():
+        for i in range(3):
+            yield {"sku": f"sku_{i}", "price": 1.5 + i}
+
+    return orders, products
+`;
+
+let scratch: string;
+let restore: () => void = () => undefined;
+
+beforeAll(() => {
+   scratch = fs.mkdtempSync(path.join(os.tmpdir(), "ingest-dlt-"));
+   fs.mkdirSync(path.join(scratch, "sources"));
+   // The host makes the run's two directories: what the child stages, and dlt's own files.
+   fs.mkdirSync(path.join(scratch, "staging"));
+   fs.mkdirSync(path.join(scratch, "staging", "out"));
+   fs.mkdirSync(path.join(scratch, "staging", "dlt"));
+   fs.writeFileSync(path.join(scratch, "sources", "shop.py"), SHOP);
+});
+afterEach(() => {
+   restore();
+   restore = () => undefined;
+});
+afterAll(() => {
+   fs.rmSync(scratch, { recursive: true, force: true });
+});
+
+const stream = (name: string, fields: Array<[string, string]>) => ({
+   name,
+   type: fields.map(([field, type]) => ({
+      name: field,
+      type: type as RunInput["streams"][number]["type"][number]["type"],
+   })),
+   cursorType: null,
+   boundary: null,
+});
+
+const orders = (over: object = {}) => ({
+   ...stream("orders", [
+      ["id", "number"],
+      ["updated_at", "timestamptz"],
+   ]),
+   ...over,
+});
+const products = () =>
+   stream("products", [
+      ["sku", "string"],
+      ["price", "number"],
+   ]);
+
+function inputFor(overrides: Partial<RunRequest> = {}): RunRequest {
+   return {
+      runId: "run-1",
+      asOf: "2000-03-01T00:00:00Z",
+      protocol: CHILD_PROTOCOL,
+      network: "any",
+      planOnly: false,
+      source: "shop.py:shop",
+      settings: {},
+      secrets: { token: "SEKRET-VALUE" },
+      sources: { dir: path.join(scratch, "sources") },
+      staging: { dir: path.join(scratch, "staging"), maxBytes: 1 << 30 },
+      streams: [orders(), products()],
+      ...overrides,
+   };
+}
+
+async function run(
+   input: RunRequest,
+): Promise<{ outcome: ChildOutcome; events: RunEvent[] }> {
+   restore = installSettings({
+      file: { sync: { command: ["uv", "run", SCRIPT, "sync"] } },
+   }).restore;
+   const events: RunEvent[] = [];
+   const outcome = await runChild(input, {
+      signal: new AbortController().signal,
+      onEvent: async (event) => {
+         events.push(event);
+      },
+   });
+   return { outcome, events };
+}
+
+describe.skipIf(!childAvailable())("the host against the dlt child", () => {
+   it("agrees on a plan-only run: planned for each stream, done, nothing staged", async () => {
+      const { outcome, events } = await run(inputFor({ planOnly: true }));
+      expect(outcome).toEqual({ kind: "done" });
+      expect(events.map((event) => event.type)).toEqual([
+         "planned",
+         "planned",
+         "finished",
+      ]);
+      const [first, second] = events;
+      expect(first).toMatchObject({
+         stream: "orders",
+         mode: "merge",
+         cursor: "updated_at",
+         key: ["id"],
+      });
+      expect(first.type === "planned" && first.ranges).toHaveLength(8);
+      expect(second).toMatchObject({
+         stream: "products",
+         mode: "replace",
+         cursor: null,
+         key: null,
+      });
+      expect(fs.readdirSync(path.join(scratch, "staging", "out"))).toEqual([]);
+   });
+
+   it("agrees on a pull: each range's objects are absolute files in staging/out with the bytes the child reported", async () => {
+      const staging = path.join(scratch, "staging", "out");
+      const { outcome, events } = await run(inputFor());
+      expect(outcome).toEqual({ kind: "done" });
+      const completes = events.filter(
+         (event): event is Extract<RunEvent, { type: "range_complete" }> =>
+            event.type === "range_complete",
+      );
+      expect(completes.filter((c) => c.stream === "orders")).toHaveLength(8);
+      const objects = completes.flatMap((complete) => complete.objects);
+      expect(objects.length).toBeGreaterThan(0);
+      for (const object of objects) {
+         expect(path.isAbsolute(object.path)).toBe(true);
+         expect(path.dirname(object.path)).toBe(staging);
+         expect(fs.statSync(object.path).size).toBe(object.bytes);
+      }
+      const rows = (name: string) =>
+         completes
+            .filter((c) => c.stream === name)
+            .flatMap((c) => c.objects)
+            .reduce((sum, object) => sum + object.rows, 0);
+      expect(rows("orders")).toBe(12);
+      expect(rows("products")).toBe(3);
+      for (const file of fs.readdirSync(staging)) {
+         fs.rmSync(path.join(staging, file));
+      }
+   });
+
+   it("maps the child's codes to the host's: an unknown stream and a source outside sources.dir", async () => {
+      const unknown = await run(
+         inputFor({ streams: [stream("ghost", [["id", "number"]])] }),
+      );
+      expect(unknown.outcome).toEqual({ kind: "done" });
+      expect(unknown.events[0]).toEqual({
+         type: "stream_failed",
+         stream: "ghost",
+         range: null,
+         code: "ingest-stream-unknown",
+         message: "The source has no such stream.",
+      });
+      restore();
+      const outside = await run(inputFor({ source: "../shop.py:shop" }));
+      expect(outside.outcome).toEqual({
+         kind: "failed",
+         code: "ingest-source-error",
+      });
+   });
+});

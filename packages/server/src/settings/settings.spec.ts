@@ -94,6 +94,10 @@ const DESIGN_VARIABLES: Partial<Record<SettingKey, string>> = {
    "query.maxConcurrent": "PUBLISHER_QUERY_MAX_CONCURRENT",
    "query.metadataEnabled": "PUBLISHER_QUERY_METADATA_ENABLED",
    "snowflake.applicationName": "PUBLISHER_SNOWFLAKE_APPLICATION_NAME",
+   "sync.command": "PUBLISHER_SYNC_COMMAND",
+   "sync.sourcesDir": "PUBLISHER_SYNC_SOURCES_DIR",
+   "sync.stagingMaxBytes": "PUBLISHER_SYNC_STAGING_MAX_BYTES",
+   "sync.workDir": "PUBLISHER_SYNC_WORK_DIR",
    "memory.maxBytes": "PUBLISHER_MEMORY_MAX_BYTES",
    "memory.highWaterFraction": "PUBLISHER_MEMORY_HIGH_WATER_FRACTION",
    "memory.lowWaterFraction": "PUBLISHER_MEMORY_LOW_WATER_FRACTION",
@@ -1384,6 +1388,24 @@ describe("step 1's rules, refused from step 3", () => {
       });
       withSettings({ argv: ["--materialize-simulate"] }, () => {
          expect(settings.get("materialize.simulate")).toBe(true);
+      });
+   });
+
+   it("refuses sync.sourcesDir in the file, says so, and reads it from a variable or a flag", () => {
+      const [message] = errorsFor({
+         file: { sync: { sourcesDir: "/evil" } },
+      });
+      expect(message).toMatch(
+         /^"sync\.sourcesDir" in .* cannot be set there: /,
+      );
+      expect(message).toEndWith(
+         "it is never read from a config file, so it is a variable or a flag only (PUBLISHER_SYNC_SOURCES_DIR, --sync-sources-dir).",
+      );
+      withSettings({ env: { PUBLISHER_SYNC_SOURCES_DIR: "/ops/src" } }, () => {
+         expect(settings.get("sync.sourcesDir")).toBe("/ops/src");
+      });
+      withSettings({ argv: ["--sync-sources-dir", "/ops/src"] }, () => {
+         expect(settings.get("sync.sourcesDir")).toBe("/ops/src");
       });
    });
 

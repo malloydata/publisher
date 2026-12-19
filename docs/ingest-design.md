@@ -8,7 +8,7 @@ SPDX-License-Identifier: MIT
 > **Status: partly shipped.** The `dlt-sync` skill ships (`check`, `run`, `reset`) with its child protocol contract,
 > `docs/dlt-child-protocol.yaml` (#2685). D2's admin fixes (#2459, 0.25.0) and D1's `role` setting (#2583, 0.26.3)
 > ship. The environment's `syncs` field ships in 0.27.3 (#2687): its record, its write rules and its schema.
-> Publisher's side of the hosted child ships as well: the `sync.command`, `sync.workDir` and `sync.stagingMaxBytes`
+> Publisher's side of the hosted child ships as well: the `sync.command`, `sync.workDir`, `sync.sourcesDir` and `sync.stagingMaxBytes`
 > settings, the child's transport and relay, and the `-dlt` image that carries it. Nothing builds a stream through the
 > child yet: dlt ingest itself, the `#(pipeline) dlt=` declaration and its build, is planned for 0.28.0 and is proposed
 > here. Routes, fields and codes of the proposed part are sketches until they are built, and a name in
@@ -255,7 +255,7 @@ builder's and the skill's, and the parity case in `dlt_publisher_live_test.py` i
 ## 7. Execution and security
 
 **Publisher runs `sync.command` as a [pipeline child](external-pipelines.md#2-the-child-contract) per (run, sync);**
-unset, ingests fail `ingest-child-unavailable`. Every `sync.*` setting is launch-only: an environment variable or a
+unset, ingests fail `ingest-child-not-configured`. Every `sync.*` setting is launch-only: an environment variable or a
 flag, never config, REST or a push. Behind a host, a build runner is that Publisher, started with `role: build`
 (`serve | build | admin`), the server-pieces PR's setting, shipped in 0.26.3 (#2583; D1).
 
@@ -265,7 +265,8 @@ flag, never config, REST or a push. Behind a host, a build runner is that Publis
   the request.
 - **Behind a host,** the child's isolation is the build runner's
   ([build runner Decision 4](build-runner.md#9-open-decisions)). The hosted realization, a relay and a supervisor,
-  is a proposal in [external pipelines §5](external-pipelines.md#5-where-a-child-runs).
+  is a proposal in [external pipelines §5](external-pipelines.md#5-where-a-child-runs); they are dlt's hosted child,
+  and dbt's hosted child gets its own decision.
 
 ## 8. API and status
 
@@ -483,23 +484,34 @@ A `cursor` stream needs a key, since only the keyed merge absorbs the lag's over
 
 **What every pipeline child shares is [external pipelines](external-pipelines.md#2-the-child-contract)':** transport,
 framing, secrets, identity, cancel, no free text, exit, redaction and where a child runs. This appendix holds only
-what is dlt's own. `sync.command` set on Windows refuses startup; one child runs at a time per Publisher process.
+what is dlt's own. `sync.command` set on Windows refuses startup.
+
+**One child at a time per Publisher process,** standalone and hosted alike, by one gate in `runChild`
+(`child_transport.ts`), whichever run or package asks. A child, the handling of each of its events (a staged object is
+claimed into `host/` inside `onEvent`, so no claim outlives the gate) and the emptying of its run's staging all finish
+before the next child starts. So no child reaches another sync's staged objects, across runs and packages alike; a run
+directory made early is emptied of the child uid's entries at its own start (the supervisor's start wipe covers only the request's own `staging.dir`), and its `sources/` copy is readable by a running child of another sync (code and `config.toml`, never a credential).
+A sync's `settings`, through the RunInput, are its one non-secret configuration; a source's own `.dlt/` is never read in child mode.
+A cleanup that fails (a run directory that cannot be removed, a staging that cannot be emptied, a startup sweep that
+leaves something) refuses every later child in the process, `ingest-child-unavailable`, until it restarts. The gate's
+cost: a source that never returns holds it, so every other sync in the process waits until that run is cancelled, and
+no run has a time limit.
 
 | Request field | Meaning |
 |---|---|
 | `runId`, `asOf`, `protocol` | the host's run id; its clock at run start, after which no interval ends; the dlt contract's version |
 | `sources.dir`, `source`, `settings`, `secrets` | the per-run copy of `sync.sourcesDir` (no symlinks, at most 50 MiB), inside which `source` resolves, or a `builtin:`; its parameters; each secret named by its `DLT_SECRET_<n>` variable, never by value |
-| `staging` | `{dir, maxBytes}`, one per (run, sync), `maxBytes` from `sync.stagingMaxBytes` (default 20 GiB) |
+| `staging` | `{dir, maxBytes}`, one per (run, sync), `maxBytes` from `sync.stagingMaxBytes` (default 20 GiB). Publisher makes `dir` and, exclusively, `dir/dlt` (dlt's own files: `DLT_DATA_DIR`, its pipelines and `TMPDIR`) and `dir/out` (what the child stages); the child's `HOME`, dlt's project directory and working directory are one fresh temporary directory it removes on exit, never staging. The host collects only from `out/`, and everything under `dir` counts against `maxBytes` |
 | `streams[]` | each stream's name, the type's top-level fields, its `boundary` (the table's `max(cursor)`, or null) and its cursor's type |
 | `network` | `public` under `role: build`, else `any` |
 
 | Event `type` (names pending, [Decision 3](external-pipelines.md#7-open-decisions)) | Fields | Meaning |
 |---|---|---|
-| `started` | `protocol` | the version check: another version is `ingest-child-unavailable` |
+| `started` | `protocol` | the version check: another version is `ingest-child-protocol-mismatch`, retryable |
 | `planned` | `stream`, `mode`, `cursor`, `key`, `ranges[{range, from, to}]` | the stream's plan, a pure function of the request |
 | `range_complete` | `stream`, `range`, `from`, `to`, `objects[{path, rows, bytes}]` | the range is staged as Parquet |
 | `stream_failed` | `stream`, `range`, `code` | the stream ends: `credential-rejected`, `source-error`, `stream-unknown`, `stream-too-large`, `staging-full`, `type-mismatch`, each mapped to its `ingest-*` code, an unknown one to `ingest-source-error`. The child's codes are a new family under [annotation rules §2](annotation-rules.md#2-casing), so kebab-case |
-| `finished` | `outcome`, and `code` when the run can't go on | a cancel ends `{"type":"finished","outcome":"cancelled"}`; a child that exits without it is `ingest-child-lost` |
+| `finished` | `outcome`, and `code` when the run can't go on | a cancel ends `{"type":"finished","outcome":"cancelled"}`; a child that ends without it, relay or direct, ends its own run's remaining syncs `ingest-child-lost` too, and nothing latches past the run |
 
 **Rules.**
 - Stateless and pure: nothing is held between runs, and a rerun of one request plans the same ranges.
@@ -508,10 +520,23 @@ what is dlt's own. `sync.command` set on Windows refuses startup; one child runs
 - **Types.** The child stages a value only when it converts to the declared type without loss, and otherwise fails the
   stream `type-mismatch`.
 - **The child's environment** is an allowlist in every role, plus the variables holding its own sync's secrets.
+- **Behind a host,** the child runs in the `-dlt` image's supervisor, which listens on an abstract socket named by
+  `DLT_SOCKET_NAME` and serves only the peer whose uid is `DLT_PARENT_UID`, and makes it harder for a same-uid child to reach
+  another run, as defense in depth between a build's syncs and not a hard boundary (the threat model in
+  [external pipelines §5](external-pipelines.md#5-where-a-child-runs)), with five obligations: undumpable,
+  one listener bound first, the peer's uid checked first, kill-and-reap on every exit of its own, and a wipe of what a run
+  left that refuses the next child if anything survives it. The supervisor's wipes are the request's own `staging.dir`
+  (what its uid owns), what the child made directly in the staging root, `/tmp`, the pod-shared IPC and the termination
+  log; the run directory and its `dlt/` and `out/` are Publisher's, and the wipe leaves them. At teardown it opens the
+  child's directories in `staging.dir` to the group, so Publisher can remove them. The child contract above is
+  unchanged, and a run's outcome is its last `finished` event, whatever the relay's exit code (for operators) says.
+- **SIGTERM.** A child can stop its own build's container: its SIGTERM reaches the supervisor, which kills and reaps and
+  exits. Accepted: it ends only that build's pod.
 - **No message.** A dlt code carries no text; the host writes a fixed string per code.
 - **What a killed child leaves** (Decision 2 there): nothing past the last commit; the host removes `staging.dir`.
 - **Write confinement** (Decision 4 there): the child holds no lake credential and writes only its `staging.dir`; the
-  host checks and commits.
+  host checks and commits, collecting from `staging.dir/out` alone: an object in `dlt/` or beside it is
+  `ingest-path-outside-staging`.
 - **The network guard.** Under `public` the child connects only to a public address, every IPv6 form that carries an
   IPv4 address judged by that address, resolved once and re-checked on each redirect. Under either network it refuses
   link-local and cloud metadata addresses. It covers Python sockets, not a native driver's own.
@@ -546,7 +571,7 @@ what is dlt's own. `sync.command` set on Windows refuses startup; one child runs
 | the sync's schema missing at build (defensive, since the load checks the landing) | `ingest-landing-missing`, cleared by a `syncs` change | false |
 | the sync's record could not be read | `ingest-sync-unreadable` | true |
 | staging past `sync.stagingMaxBytes` | `ingest-staging-full` | true |
-| the command missing or speaking another protocol; the child exits without `finished` | `ingest-child-unavailable`; `ingest-child-lost` | true |
+| the command missing (`ingest-child-not-configured`) or the child speaking another protocol version (`ingest-child-protocol-mismatch`); the child exits without `finished` | each retryable: a fault of the process, not the source, and fixing it is no event the stop rule sees; `ingest-child-lost`, retryable | true; true |
 | a line that is not a known event | `pipeline-protocol-error` | true |
 | an API error | `ingest-source-error` | true |
 | another write changed the table (`LOAD_CONFLICT`) | `ingest-build-conflict` | true |

@@ -287,6 +287,15 @@ export async function performGracefulShutdownAfterDrain(
    }
 
    try {
+      // No sync child outlives the server: its process group dies with it.
+      // Lazy-imported to keep the transport out of this module's graph.
+      const { killChildren } = await import("./service/ingest/child_transport");
+      killChildren();
+   } catch (_error) {
+      /* do nothing: killing children never fails a shutdown */
+   }
+
+   try {
       // So a slow compile leaves no orphan workers. Lazy-imported to keep the
       // pool out of this module's import graph in tests.
       const { getPackageLoadPool } = await import(

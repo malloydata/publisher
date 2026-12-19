@@ -84,6 +84,7 @@ jobs:
             Lint and check formatting
             dlt child contract
             dlt run against Publisher
+            dlt image
             Docker smoke test
             npx test
             bun-direct test
@@ -290,6 +291,35 @@ jobs:
         env:
           DLT_LIVE_PUBLISHER: "0.25.2"
         run: uv run --with-requirements ../requirements.lock.txt python -m unittest dlt_publisher_live_test
+  # The -dlt image (Dockerfile target `dlt`) against its contract: the entrypoint, the
+  # read-only hashed venv, and the supervisor and its child over a socket. The release builds the same target
+  # (release.yml, stage-docker-dlt), signs it, and fails if it cannot.
+  dlt_image:
+    name: dlt image
+    needs: test_gate
+    if: ${{ !cancelled() && needs.test_gate.outputs.skip != 'true' }}
+    runs-on: ${{ vars.CREDIBLE_RUNNERS == 'true' && 'credible-ubuntu-24.04' || 'ubuntu-latest' }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+      - name: Build the dlt and dlt-venv targets
+        run: |
+          docker build --target dlt -t publisher-dlt:ci .
+          docker build --target dlt-venv -t publisher-dlt-venv:ci .
+      # The relay is built from this tree and run by the smoke as the pod runs it: against the supervisor, from a container on its network namespace.
+      - name: Build the relay
+        run: bun build packages/server/src/service/ingest/dlt_relay.ts --target node --format esm --outfile "$RUNNER_TEMP/dlt_relay.mjs"
+      - name: Run the image tests
+        env:
+          DLT_IMAGE: publisher-dlt:ci
+          DLT_VENV_IMAGE: publisher-dlt-venv:ci
+          DLT_RELAY: ${{ runner.temp }}/dlt_relay.mjs
+          DLT_RELAY_IMAGE: oven/bun:${{ env.BUN_VERSION }}-slim
+        run: python3 scripts/docker_dlt_smoke.py
   # Smoke-tests the built server under two invocation scenarios.
   #
   # Note on scope: the published `bin` entry uses `#!/usr/bin/env node`, so the
@@ -871,6 +901,8 @@ jobs:
         run: scripts/docker-smoke-query.sh malloy-publisher:smoke-test
       - name: Assert every external imports from the pruned image
         run: scripts/docker-smoke-externals.sh malloy-publisher:smoke-test
+      - name: Assert the dlt relay is at its contracted path and relays over a socket
+        run: scripts/docker-smoke-relay.sh malloy-publisher:smoke-test
       - name: Container logs (always)
         if: always()
         run: docker logs malloy-publisher-smoke || true

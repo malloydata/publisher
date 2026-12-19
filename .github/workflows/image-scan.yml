@@ -60,7 +60,7 @@ concurrency:
 
 jobs:
   image:
-    name: Trivy image scan (built from source, ${{ matrix.platform }})
+    name: Trivy image scan (built from source, ${{ matrix.platform }}${{ matrix.target && format(', {0}', matrix.target) || '' }})
     # Both platforms the release publishes, each on a native runner (the same
     # ones docker-image.yml uses). The per-architecture base images and prebuilt
     # binaries differ, so a finding can exist on one platform only.
@@ -74,6 +74,15 @@ jobs:
             runner: ${{ vars.CREDIBLE_RUNNERS == 'true' && 'credible-ubuntu-24.04' || 'ubuntu-latest' }}
           - platform: linux/arm64
             arch: arm64
+            runner: ubuntu-24.04-arm
+          # The -dlt image (Dockerfile target `dlt`), which the release ships beside the plain one.
+          - platform: linux/amd64
+            arch: amd64
+            target: dlt
+            runner: ${{ vars.CREDIBLE_RUNNERS == 'true' && 'credible-ubuntu-24.04' || 'ubuntu-latest' }}
+          - platform: linux/arm64
+            arch: arm64
+            target: dlt
             runner: ubuntu-24.04-arm
     timeout-minutes: 45
     steps:
@@ -110,26 +119,27 @@ jobs:
         with:
           context: .
           file: ./Dockerfile
+          target: ${{ matrix.target }}
           load: true
           build-args: |
             DUCKDB_VERSION=${{ steps.duckdb.outputs.version }}
             APT_REFRESH=${{ steps.day.outputs.value }}
             CI_DUCKDB_EXTENSION_MIRROR=${{ steps.duckdb.outputs.extension_mirror }}
-          tags: malloy-publisher:scan
+          tags: malloy-publisher:scan${{ matrix.target && format('-{0}', matrix.target) || '' }}
           # Read-only: build.yml's docker_smoke_test builds the same amd64 image with the
           # same arguments and writes this cache. Writing it again here would store a
           # second copy per PR without making either build faster. Nothing writes an
           # arm64 cache, so the arm64 build runs uncached rather than adding one.
-          cache-from: ${{ matrix.arch == 'amd64' && 'type=gha' || '' }}
+          cache-from: ${{ matrix.arch == 'amd64' && !matrix.target && 'type=gha' || '' }}
 
       - name: Run Trivy image scan
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           scan-type: image
-          image-ref: malloy-publisher:scan
+          image-ref: malloy-publisher:scan${{ matrix.target && format('-{0}', matrix.target) || '' }}
           scanners: vuln
           format: sarif
-          output: trivy-image-${{ matrix.arch }}.sarif
+          output: trivy-image-${{ matrix.arch }}${{ matrix.target && format('-{0}', matrix.target) || '' }}.sarif
           severity: CRITICAL,HIGH,MEDIUM
           trivyignores: .trivyignore.yaml
 
@@ -140,15 +150,15 @@ jobs:
         if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
         uses: github/codeql-action/upload-sarif@54f647b7e1bb85c95cddabcd46b0c578ec92bc1a # v4.36.3
         with:
-          sarif_file: trivy-image-${{ matrix.arch }}.sarif
-          category: trivy-image-${{ matrix.arch }}
+          sarif_file: trivy-image-${{ matrix.arch }}${{ matrix.target && format('-{0}', matrix.target) || '' }}.sarif
+          category: trivy-image-${{ matrix.arch }}${{ matrix.target && format('-{0}', matrix.target) || '' }}
 
       - name: Fail on CRITICAL vulnerabilities
         if: ${{ !cancelled() }}
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           scan-type: image
-          image-ref: malloy-publisher:scan
+          image-ref: malloy-publisher:scan${{ matrix.target && format('-{0}', matrix.target) || '' }}
           scanners: vuln
           format: table
           severity: CRITICAL

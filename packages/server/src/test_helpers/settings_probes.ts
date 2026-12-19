@@ -1,6 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import path from "path";
 import {
    inputCheckModeSetting,
    strictPublishDefault,
@@ -180,6 +181,14 @@ export const PROBES: Record<string, (context: SettingsContext) => unknown> = {
    "sessions.metadataStatementTimeoutMs": () =>
       laneSettingsSQL("metadata", "probe", undefined),
    "snowflake.applicationName": () => getSnowflakeApplicationName(),
+   "sync.command": () => settings.get("sync.command") ?? null,
+   "sync.sourcesDir": () => settings.get("sync.sourcesDir") ?? null,
+   "sync.stagingMaxBytes": () => settings.get("sync.stagingMaxBytes"),
+   // The default resolves against the process's cwd, so it is shown relative to it.
+   "sync.workDir": () =>
+      settings.isSet("sync.workDir")
+         ? settings.get("sync.workDir")
+         : path.relative(path.resolve("."), settings.get("sync.workDir")),
    "memory.maxBytes": () => getMemoryGovernorConfig()?.maxMemoryBytes ?? null,
    "memory.highWaterFraction": () =>
       getMemoryGovernorConfig()?.highWaterFraction,

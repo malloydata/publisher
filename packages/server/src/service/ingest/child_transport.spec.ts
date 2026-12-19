@@ -1,0 +1,872 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+import {
+   afterAll,
+   afterEach,
+   beforeAll,
+   describe,
+   expect,
+   it,
+   spyOn,
+} from "bun:test";
+import fs from "fs";
+import os from "os";
+import path from "path";
+import { logger } from "../../logger";
+import { settings } from "../../settings";
+import { installSettings } from "../../test_helpers/settings_env";
+import { mentions } from "../../test_helpers/log_lines";
+import {
+   CHILD_PROTOCOL,
+   type RunEvent,
+   type RunRequest,
+} from "./child_protocol";
+import {
+   assertSyncConfig,
+   runChild,
+   type ChildOutcome,
+} from "./child_transport";
+
+const TESTDATA = path.join(__dirname, "testdata");
+const fixture = (name: string) => path.join(TESTDATA, `${name}.ts`);
+
+let scratch: string;
+let restore: () => void = () => undefined;
+const cleanups: Array<() => void> = [];
+
+beforeAll(() => {
+   scratch = fs.mkdtempSync(path.join(os.tmpdir(), "ingest-child-"));
+});
+afterEach(() => {
+   restore();
+   restore = () => undefined;
+   for (const cleanup of cleanups.splice(0)) cleanup();
+});
+afterAll(() => {
+   fs.rmSync(scratch, { recursive: true, force: true });
+});
+
+/** Installs `sync.command` (in the file: an env var would split on commas). */
+function useCommand(...argv: string[]): void {
+   restore = installSettings({ file: { sync: { command: argv } } }).restore;
+}
+const useFixture = (name: string, ...args: string[]) =>
+   useCommand(process.execPath, fixture(name), ...args);
+
+function inputFor(overrides: Partial<RunRequest> = {}): RunRequest {
+   return {
+      runId: "run-1",
+      asOf: "2024-06-01T00:00:00Z",
+      protocol: CHILD_PROTOCOL,
+      network: "any",
+      planOnly: false,
+      source: "stripe.py:charges",
+      settings: {},
+      secrets: { api_key: "SEKRET-VALUE" },
+      sources: { dir: "/sources" },
+      staging: { dir: path.join(scratch, "staging"), maxBytes: 1 << 30 },
+      streams: [
+         {
+            name: "orders",
+            type: [
+               { name: "id", type: "number" },
+               { name: "updated_at", type: "timestamp" },
+            ],
+            cursorType: "timestamp",
+            boundary: null,
+         },
+      ],
+      ...overrides,
+   };
+}
+
+interface Run {
+   outcome: ChildOutcome;
+   events: RunEvent[];
+   ms: number;
+   /** What `onGone` reported: whether the transport confirmed the child gone. */
+   gone?: boolean;
+}
+
+async function run(
+   input: RunRequest = inputFor(),
+   options: { signal?: AbortSignal; graceMs?: number } = {},
+): Promise<Run> {
+   const events: RunEvent[] = [];
+   const started = Date.now();
+   let gone: boolean | undefined;
+   const outcome = await runChild(input, {
+      signal: options.signal ?? new AbortController().signal,
+      graceMs: options.graceMs,
+      onEvent: async (event) => {
+         events.push(event);
+      },
+      onGone: (confirmed) => {
+         gone = confirmed;
+      },
+   });
+   return { outcome, events, ms: Date.now() - started, gone };
+}
+
+function alive(pid: number): boolean {
+   try {
+      process.kill(pid, 0);
+      return true;
+   } catch {
+      return false;
+   }
+}
+
+/** A killed process lingers as a zombie until it is reaped, so give it a bounded while to be gone. */
+async function expectDead(pid: string | number): Promise<void> {
+   const deadline = Date.now() + 5_000;
+   while (alive(Number(pid)) && Date.now() < deadline) await Bun.sleep(20);
+   expect(alive(Number(pid))).toBe(false);
+}
+
+/** Waits for `file` to hold at least `lines` lines; the child writes it as it starts. */
+async function lines(file: string, count = 1): Promise<string[]> {
+   const deadline = Date.now() + 20_000;
+   for (;;) {
+      const text = fs.existsSync(file) ? fs.readFileSync(file, "utf8") : "";
+      const found = text.split("\n").filter(Boolean);
+      if (found.length >= count) return found;
+      if (Date.now() > deadline)
+         throw new Error(`no ${count} lines in ${file}`);
+      await Bun.sleep(25);
+   }
+}
+
+const scratchFile = (name: string) => path.join(scratch, name);
+
+describe("runChild over a command", () => {
+   it("runs a good child: started, planned, range_complete, finished", async () => {
+      useFixture("child_good");
+      const { outcome, events } = await run();
+      expect(outcome).toEqual({ kind: "done" });
+      expect(events.map((event) => event.type)).toEqual([
+         "planned",
+         "range_complete",
+         "finished",
+      ]);
+      expect(events[0]).toMatchObject({
+         stream: "orders",
+         cursor: "id",
+         key: ["id"],
+      });
+      // The child's unknown field is dropped.
+      expect(events[0]).not.toHaveProperty("future_field");
+   });
+
+   it("fails ingest-child-not-configured when no sync.command is set", async () => {
+      restore = installSettings({}).restore;
+      expect((await run()).outcome).toEqual({
+         kind: "failed",
+         code: "ingest-child-not-configured",
+      });
+   });
+
+   it("is unavailable for a missing executable, and no log line carries its argv", async () => {
+      const spies = (["debug", "info", "warn", "error"] as const).map((level) =>
+         spyOn(logger, level),
+      );
+      try {
+         useCommand("/no/such/dir/ARGV-MARKER-bin", "--token=ARGV-MARKER-arg");
+         const { outcome } = await run();
+         expect(outcome).toEqual({ kind: "unavailable" });
+         for (const spy of spies) {
+            expect(mentions(spy.mock.calls as unknown[][], "ARGV-MARKER")).toBe(
+               false,
+            );
+            expect(mentions(spy.mock.calls as unknown[][], "SEKRET")).toBe(
+               false,
+            );
+         }
+      } finally {
+         for (const spy of spies) spy.mockRestore();
+      }
+   });
+
+   it("logs a child's non-zero exit or signal once, by code or signal name only, and a clean exit not at all", async () => {
+      const warn = spyOn(logger, "warn");
+      const logged = () =>
+         (warn.mock.calls as unknown[][]).filter(
+            ([message]) => message === "A sync's child did not exit cleanly",
+         );
+      try {
+         for (const [script, detail] of [
+            ["process.exit(3)", { code: 3 }],
+            ["process.kill(process.pid, 'SIGKILL')", { signal: "SIGKILL" }],
+            ["process.stdout.write('ARGV-MARKER secret text')", undefined],
+         ] as const) {
+            warn.mockClear();
+            useCommand(process.execPath, "-e", script);
+            await run();
+            if (detail === undefined) expect(logged()).toEqual([]);
+            else
+               expect(logged()).toEqual([
+                  ["A sync's child did not exit cleanly", detail],
+               ]);
+            restore();
+         }
+      } finally {
+         warn.mockRestore();
+      }
+   });
+
+   it("is unavailable when the first line is not the protocol line", async () => {
+      for (const mode of ["no-protocol", "bad-json-first"]) {
+         useFixture("child_liar", mode);
+         const { outcome, events } = await run();
+         expect(outcome).toEqual({ kind: "unavailable" });
+         expect(events).toEqual([]);
+         restore();
+      }
+   });
+
+   it("fails ingest-child-protocol-mismatch when the child names another protocol version", async () => {
+      useFixture("child_liar", "wrong-protocol");
+      const { outcome, events } = await run();
+      expect(outcome).toEqual({
+         kind: "failed",
+         code: "ingest-child-protocol-mismatch",
+      });
+      expect(events).toEqual([]);
+   });
+
+   it("is lost when the child exits mid-range, with the events it sent", async () => {
+      useFixture("child_mid_range");
+      const { outcome, events } = await run();
+      expect(outcome).toEqual({ kind: "lost" });
+      expect(events.map((event) => event.type)).toEqual(["planned"]);
+   });
+
+   it("kills what an exited child left in its group, so a helper holding stdout cannot hang the run", async () => {
+      const pids = scratchFile("orphan.pids");
+      useFixture("child_orphan", `--pids=${pids}`);
+      const { outcome } = await run(inputFor(), { graceMs: 60_000 });
+      expect(outcome).toEqual({ kind: "lost" });
+      const [helper] = await lines(pids);
+      await expectDead(helper);
+   });
+
+   describe("a helper in another session that holds the child's stdout", () => {
+      /** Outcome, or "hung" if the run is still pending after `ms`. */
+      async function settle(
+         running: Promise<Run>,
+         ms: number,
+      ): Promise<Run | "hung"> {
+         return Promise.race([
+            running,
+            Bun.sleep(ms).then(() => "hung" as const),
+         ]);
+      }
+      const killHelper = (pids: string) => () => {
+         for (const pid of fs
+            .readFileSync(pids, "utf8")
+            .split("\n")
+            .filter(Boolean)) {
+            try {
+               process.kill(Number(pid), "SIGKILL");
+            } catch {
+               // Already gone.
+            }
+         }
+      };
+
+      it("does not hang the run after done", async () => {
+         const pids = scratchFile("setsid-done.pids");
+         useFixture("child_setsid", `--pids=${pids}`, "--mode=done");
+         cleanups.push(killHelper(pids));
+         const result = await settle(run(inputFor(), { graceMs: 400 }), 8_000);
+         expect(result).not.toBe("hung");
+         expect((result as Run).outcome).toEqual({ kind: "done" });
+      });
+
+      it("does not hang the run after a cancel", async () => {
+         const pids = scratchFile("setsid-idle.pids");
+         useFixture("child_setsid", `--pids=${pids}`, "--mode=idle");
+         cleanups.push(killHelper(pids));
+         const controller = new AbortController();
+         const running = run(inputFor(), {
+            signal: controller.signal,
+            graceMs: 400,
+         });
+         await lines(pids);
+         await Bun.sleep(300);
+         controller.abort();
+         const result = await settle(running, 8_000);
+         expect(result).not.toBe("hung");
+         expect((result as Run).outcome.kind).toBe("lost");
+      });
+   });
+
+   it("confirms a child gone only when its process exited without terminate(): a clean end is, a killed one is not", async () => {
+      useFixture("child_good");
+      expect((await run()).gone).toBe(true);
+      restore();
+      const pids = scratchFile("unconfirmed.pids");
+      useFixture("child_flooder", `--pids=${pids}`, "--shape=line");
+      const killed = await run();
+      expect(killed.outcome).toEqual({ kind: "lost" });
+      expect(killed.gone).toBe(false);
+   });
+
+   it("ends a child that sends a line over 1 MiB: lost, and the child is killed", async () => {
+      const pids = scratchFile("line.pids");
+      useFixture("child_flooder", `--pids=${pids}`, "--shape=line");
+      const { outcome } = await run();
+      expect(outcome).toEqual({ kind: "lost" });
+      const [pid] = await lines(pids);
+      await expectDead(pid);
+   });
+
+   it("ends a child that floods with no newline: lost, and the child is killed", async () => {
+      const pids = scratchFile("flood.pids");
+      useFixture("child_flooder", `--pids=${pids}`);
+      const { outcome } = await run();
+      expect(outcome).toEqual({ kind: "lost" });
+      const [pid] = await lines(pids);
+      await expectDead(pid);
+   });
+
+   it("fails a line that is not one JSON object with a known type pipeline-protocol-error, and a bad code lost; a planned that breaks the protocol, an undeclared cursor, key or stream: ingest-plan-rejected", async () => {
+      for (const [mode, expected] of [
+         ["unknown-event", { kind: "failed", code: "pipeline-protocol-error" }],
+         ["bad-json", { kind: "failed", code: "pipeline-protocol-error" }],
+         ["no-type", { kind: "failed", code: "pipeline-protocol-error" }],
+         ["bad-code", { kind: "lost" }],
+         ["message-on-stream-failed", { kind: "lost" }],
+         ["message-on-finished", { kind: "lost" }],
+         [
+            "message-on-planned",
+            { kind: "failed", code: "ingest-plan-rejected", stream: "orders" },
+         ],
+         ["bad-code-failed", { kind: "lost" }],
+         [
+            "undeclared-cursor",
+            { kind: "failed", code: "ingest-plan-rejected", stream: "orders" },
+         ],
+         [
+            "undeclared-key",
+            { kind: "failed", code: "ingest-plan-rejected", stream: "orders" },
+         ],
+         ["unknown-stream", { kind: "failed", code: "ingest-plan-rejected" }],
+      ] as const) {
+         useFixture("child_liar", mode);
+         const { outcome, events } = await run();
+         expect([mode, outcome]).toEqual([mode, expected]);
+         expect(events).toEqual([]);
+         restore();
+      }
+   });
+
+   it("ignores unknown fields", async () => {
+      useFixture("child_liar", "extra-fields");
+      const { outcome, events } = await run();
+      expect(outcome).toEqual({ kind: "done" });
+      expect(events).toEqual([
+         {
+            type: "planned",
+            stream: "orders",
+            mode: "merge",
+            cursor: "updated_at",
+            key: ["id"],
+            ranges: [
+               {
+                  range: 0,
+                  from: "2024-01-01T00:00:00Z",
+                  to: "2024-01-02T00:00:00Z",
+               },
+            ],
+         },
+         { type: "finished", outcome: "done" },
+      ]);
+   });
+
+   it("maps a child's codes onto ingest-* codes with the host's own message", async () => {
+      useFixture("child_liar", "mapped-codes");
+      const { outcome, events } = await run();
+      expect(outcome).toEqual({
+         kind: "failed",
+         code: "ingest-stream-unknown",
+      });
+      expect(events.map((event) => event.type)).toEqual([
+         "stream_failed",
+         "stream_failed",
+         "stream_failed",
+         "finished",
+      ]);
+      expect(events.map((event) => (event as { code?: string }).code)).toEqual([
+         "ingest-credential-rejected",
+         "ingest-source-error",
+         "ingest-type-mismatch",
+         "ingest-stream-unknown",
+      ]);
+      const text = JSON.stringify(events);
+      for (const leaked of ["alice", "bob", "secret-value", "free text"]) {
+         expect(text).not.toContain(leaked);
+      }
+   });
+
+   it("drops a final line with no newline, so a child that never finished it is lost", async () => {
+      useFixture("child_liar", "no-final-newline");
+      const { outcome, events } = await run();
+      expect(outcome).toEqual({ kind: "lost" });
+      expect(events).toEqual([]);
+   });
+
+   it("keeps the lines a child sent before it exited however long onEvent takes", async () => {
+      useFixture("child_paced");
+      const events: string[] = [];
+      const outcome = await runChild(inputFor(), {
+         signal: new AbortController().signal,
+         graceMs: 500,
+         onEvent: async (event) => {
+            events.push(event.type);
+            // Longer than the grace, with the child already gone and `done` buffered.
+            if (event.type === "planned") await Bun.sleep(1_500);
+         },
+      });
+      expect(outcome).toEqual({ kind: "done" });
+      expect(events).toEqual(["planned", "finished"]);
+   });
+
+   it("stops reading at the terminal event", async () => {
+      useFixture("child_liar", "after-done");
+      const { outcome, events } = await run();
+      expect(outcome).toEqual({ kind: "done" });
+      expect(events.map((event) => event.type)).toEqual(["finished"]);
+   });
+
+   it("hands the child only the allowlisted environment, and its input on one line", async () => {
+      const out = scratchFile("env.json");
+      useCommand(
+         process.execPath,
+         "-e",
+         `const l=require("fs");let b="";process.stdin.on("data",d=>{b+=d;if(b.includes("\\n")){l.writeFileSync(${JSON.stringify(out)},JSON.stringify({env:process.env,input:b}));process.stdout.write(JSON.stringify({type:"started",version:2})+"\\n"+JSON.stringify({type:"finished",outcome:"done"})+"\\n");}});`,
+      );
+      const previous = process.env.PUBLISHER_TEST_LEAK;
+      const previousHome = process.env.HOME;
+      process.env.PUBLISHER_TEST_LEAK = "leaked";
+      process.env.HOME = "/home/fixture";
+      try {
+         const { outcome } = await run();
+         expect(outcome).toEqual({ kind: "done" });
+      } finally {
+         if (previous === undefined) delete process.env.PUBLISHER_TEST_LEAK;
+         else process.env.PUBLISHER_TEST_LEAK = previous;
+         process.env.HOME = previousHome;
+      }
+      const seen = JSON.parse(fs.readFileSync(out, "utf8"));
+      expect(seen.env.PUBLISHER_TEST_LEAK).toBeUndefined();
+      expect(seen.env.HOME).toBe("/home/fixture");
+      expect(Object.keys(seen.env).sort()).toEqual(
+         Object.keys(seen.env)
+            .filter((name) =>
+               [
+                  "PATH",
+                  "HOME",
+                  "LANG",
+                  "LC_ALL",
+                  "TMPDIR",
+                  "UV_CACHE_DIR",
+                  "XDG_CACHE_HOME",
+                  "HTTP_PROXY",
+                  "HTTPS_PROXY",
+                  "NO_PROXY",
+                  "SSL_CERT_FILE",
+                  "REQUESTS_CA_BUNDLE",
+                  "DLT_SECRET_0",
+               ].includes(name),
+            )
+            .sort(),
+      );
+      expect(seen.input.endsWith("\n")).toBe(true);
+      expect(JSON.parse(seen.input)).toMatchObject({
+         runId: "run-1",
+         protocol: 2,
+         secrets: { api_key: "DLT_SECRET_0" },
+      });
+   });
+
+   it("writes the request as one line and closes stdin, so the child sees EOF at once", async () => {
+      const dump = scratchFile("eof.json");
+      useFixture("child_env", `--dump=${dump}`);
+      expect((await run()).outcome).toEqual({ kind: "done" });
+      expect(JSON.parse(fs.readFileSync(dump, "utf8")).eof).toBe(true);
+   });
+
+   it("sets each secret in the child's environment under a reserved name the request carries, and never puts a value on stdin", async () => {
+      const dump = scratchFile("secrets.json");
+      useFixture("child_env", `--dump=${dump}`);
+      const { outcome } = await run(
+         inputFor({ secrets: { token: "TOK-1", api_key: "SEKRET-VALUE" } }),
+      );
+      expect(outcome).toEqual({ kind: "done" });
+      const seen = JSON.parse(fs.readFileSync(dump, "utf8"));
+      expect(JSON.parse(seen.line).secrets).toEqual({
+         api_key: "DLT_SECRET_0",
+         token: "DLT_SECRET_1",
+      });
+      expect(seen.env.DLT_SECRET_0).toBe("SEKRET-VALUE");
+      expect(seen.env.DLT_SECRET_1).toBe("TOK-1");
+      expect(seen.line).not.toContain("SEKRET-VALUE");
+      expect(seen.line).not.toContain("TOK-1");
+   });
+
+   it("hands a secret named like a cloud credential to the child only as a numbered variable, and keeps the host's own out", async () => {
+      const dump = scratchFile("aws-named.json");
+      useFixture("child_env", `--dump=${dump}`);
+      const hostValue = process.env.AWS_ACCESS_KEY_ID;
+      process.env.AWS_ACCESS_KEY_ID = "HOST-AKIA-VALUE";
+      try {
+         const { outcome } = await run(
+            inputFor({ secrets: { AWS_ACCESS_KEY_ID: "SYNC-AKIA-VALUE" } }),
+         );
+         expect(outcome).toEqual({ kind: "done" });
+      } finally {
+         if (hostValue === undefined) delete process.env.AWS_ACCESS_KEY_ID;
+         else process.env.AWS_ACCESS_KEY_ID = hostValue;
+      }
+      const seen = JSON.parse(fs.readFileSync(dump, "utf8"));
+      expect(seen.env.AWS_ACCESS_KEY_ID).toBeUndefined();
+      expect(seen.env.DLT_SECRET_0).toBe("SYNC-AKIA-VALUE");
+      expect(JSON.parse(seen.line).secrets).toEqual({
+         AWS_ACCESS_KEY_ID: "DLT_SECRET_0",
+      });
+      expect(seen.line).not.toContain("SYNC-AKIA-VALUE");
+      expect(seen.line).not.toContain("HOST-AKIA-VALUE");
+   });
+
+   it("fails an old child, which speaks protocol 1 and would take a secret's name for its value, as unavailable and never as a rejected credential", async () => {
+      useFixture("child_legacy");
+      const { outcome, events } = await run();
+      expect(outcome).toEqual({ kind: "unavailable" });
+      expect(events).toEqual([]);
+   });
+
+   it.each(["any", "public"] as const)(
+      "tells the child the request's network, %s",
+      async (network) => {
+         const out = scratchFile(`network-${network}.json`);
+         restore = installSettings({
+            file: {
+               sync: {
+                  command: [
+                     process.execPath,
+                     "-e",
+                     `const l=require("fs");let b="";process.stdin.on("data",d=>{b+=d;if(b.includes("\\n")){l.writeFileSync(${JSON.stringify(out)},b);process.stdout.write(JSON.stringify({type:"started",version:2})+"\\n"+JSON.stringify({type:"finished",outcome:"done"})+"\\n");}});`,
+                  ],
+               },
+            },
+         }).restore;
+         const { outcome } = await run(inputFor({ network }));
+         expect(outcome).toEqual({ kind: "done" });
+         expect(JSON.parse(fs.readFileSync(out, "utf8")).network).toBe(network);
+      },
+   );
+
+   it("keeps a child's detail out of every event and writes it, redacted, to the debug log only", async () => {
+      const debug = spyOn(logger, "debug");
+      try {
+         useFixture("child_liar", "mapped-codes");
+         const { events } = await run(
+            inputFor({ secrets: { api_key: "free text" } }),
+         );
+         const text = JSON.stringify(events);
+         for (const leaked of ["alice", "bob", "secret-value", "free text"]) {
+            expect(text).not.toContain(leaked);
+         }
+         const logged = JSON.stringify(debug.mock.calls);
+         expect(logged).toContain("alice@example.com");
+         expect(logged).not.toContain("free text");
+      } finally {
+         debug.mockRestore();
+      }
+   });
+
+   it("fails an event whose field holds a secret value the host set, as a plan that breaks the protocol, and forwards none of it", async () => {
+      useFixture("child_liar", "secret-in-field");
+      const { outcome, events } = await run();
+      expect(outcome).toEqual({
+         kind: "failed",
+         code: "ingest-plan-rejected",
+         stream: "orders",
+      });
+      expect(JSON.stringify(events)).not.toContain("SEKRET-VALUE");
+   });
+
+   it("never logs a secret on any path", async () => {
+      const spies = (["debug", "info", "warn", "error"] as const).map((level) =>
+         spyOn(logger, level),
+      );
+      try {
+         for (const mode of [
+            "mapped-codes",
+            "bad-code",
+            "no-protocol",
+            "secret-in-field",
+         ]) {
+            useFixture("child_liar", mode);
+            await run();
+            restore();
+         }
+         for (const spy of spies) {
+            expect(mentions(spy.mock.calls as unknown[][], "SEKRET")).toBe(
+               false,
+            );
+         }
+      } finally {
+         for (const spy of spies) spy.mockRestore();
+      }
+   });
+});
+
+describe("cancel", () => {
+   it("signals SIGTERM on abort, and a child that exits on it is not killed", async () => {
+      const eof = scratchFile("cancel.eof");
+      const trace = scratchFile("cancel.trace");
+      useFixture("child_hold", `--eof=${eof}`, `--trace=${trace}`);
+      const controller = new AbortController();
+      const running = run(inputFor(), {
+         signal: controller.signal,
+         graceMs: 5_000,
+      });
+      // The child traces after it sent its protocol line; let the host read it.
+      await lines(trace);
+      await Bun.sleep(200);
+      controller.abort();
+      const { outcome, ms } = await running;
+      expect(outcome).toEqual({ kind: "lost" });
+      expect(fs.readFileSync(eof, "utf8")).toBe("sigterm");
+      expect(ms).toBeLessThan(5_000);
+   });
+
+   it("settles a cancelled run as cancelled when the child reports it, and the child is confirmed gone", async () => {
+      const trace = scratchFile("cancels.trace");
+      useFixture("child_cancels", `--trace=${trace}`);
+      const controller = new AbortController();
+      const running = run(inputFor(), {
+         signal: controller.signal,
+         graceMs: 5_000,
+      });
+      await lines(trace);
+      await Bun.sleep(200);
+      controller.abort();
+      const { outcome, events, gone, ms } = await running;
+      expect(outcome).toEqual({ kind: "cancelled" });
+      expect(events).toEqual([{ type: "finished", outcome: "cancelled" }]);
+      expect(gone).toBe(true);
+      expect(ms).toBeLessThan(5_000);
+   });
+
+   it("kills a child that ignores SIGTERM, with its process group, after the grace", async () => {
+      const pids = scratchFile("ignores.pids");
+      useFixture("child_ignores_term", `--pids=${pids}`);
+      const controller = new AbortController();
+      const running = run(inputFor(), {
+         signal: controller.signal,
+         graceMs: 400,
+      });
+      const [child, helper] = await lines(pids, 2);
+      expect(alive(Number(child))).toBe(true);
+      await Bun.sleep(300);
+      const aborted = Date.now();
+      controller.abort();
+      const { outcome } = await running;
+      expect(Date.now() - aborted).toBeGreaterThanOrEqual(350);
+      expect(outcome.kind).toBe("lost");
+      await expectDead(child);
+      await expectDead(helper);
+   });
+
+   it("ends a child that never sends its protocol line", async () => {
+      const pids = scratchFile("silent.pids");
+      useFixture("child_silent", `--pids=${pids}`);
+      const controller = new AbortController();
+      const running = run(inputFor(), {
+         signal: controller.signal,
+         graceMs: 5_000,
+      });
+      const [pid] = await lines(pids);
+      controller.abort();
+      const { outcome, ms } = await running;
+      expect(outcome).toEqual({ kind: "unavailable" });
+      expect(ms).toBeLessThan(5_000);
+      await expectDead(pid);
+   });
+
+   it("is unavailable without spawning when already aborted", async () => {
+      const trace = scratchFile("already.trace");
+      useFixture("child_good", `--trace=${trace}`);
+      const controller = new AbortController();
+      controller.abort();
+      const { outcome } = await run(inputFor(), { signal: controller.signal });
+      expect(outcome).toEqual({ kind: "unavailable" });
+      expect(fs.existsSync(trace)).toBe(false);
+   });
+
+   it("rejects with the error onEvent threw, and frees the gate", async () => {
+      useFixture("child_good");
+      const failure = new Error("the handler broke");
+      await expect(
+         runChild(inputFor(), {
+            signal: new AbortController().signal,
+            graceMs: 400,
+            onEvent: async () => {
+               throw failure;
+            },
+         }),
+      ).rejects.toBe(failure);
+      expect((await run()).outcome).toEqual({ kind: "done" });
+   });
+});
+
+describe("one child at a time", () => {
+   it("makes a second runChild wait for the first", async () => {
+      const trace = scratchFile("gate.trace");
+      useFixture("child_good", `--trace=${trace}`, "--delay=400");
+      const [first, second] = await Promise.all([run(), run()]);
+      expect(first.outcome).toEqual({ kind: "done" });
+      expect(second.outcome).toEqual({ kind: "done" });
+      const kinds = (await lines(trace, 4)).map((entry) => entry.split(" ")[0]);
+      // Never two starts before an end.
+      expect(kinds).toEqual(["start", "end", "start", "end"]);
+   });
+
+   it("starts the next child only after the first's events are all handled: a claim is never deferred past the gate", async () => {
+      const trace = scratchFile("claims.trace");
+      useFixture("child_good", `--trace=${trace}`);
+      const log: string[] = [];
+      const claimsSlowly = (name: string) =>
+         runChild(inputFor(), {
+            signal: new AbortController().signal,
+            onEvent: async (event) => {
+               log.push(`${name} ${event.type}`);
+               await Bun.sleep(150);
+               log.push(`${name} ${event.type} handled`);
+               if (event.type === "finished") {
+                  // What the other child's start would show in the trace by now.
+                  log.push(
+                     `${name} traced ${
+                        fs
+                           .readFileSync(trace, "utf8")
+                           .split("\n")
+                           .filter((l) => l.startsWith("start")).length
+                     }`,
+                  );
+               }
+            },
+         });
+      const [first, second] = await Promise.all([
+         claimsSlowly("a"),
+         claimsSlowly("b"),
+      ]);
+      expect([first.kind, second.kind]).toEqual(["done", "done"]);
+      // Each saw only its own child started when it handled its last event: the other's start waited for it.
+      expect(
+         log.filter((l) => l.includes("traced")).map((l) => l.split(" ")[2]),
+      ).toEqual(["1", "2"]);
+   });
+
+   it("empties the run's staging in the gate: leave finishes before the next child starts", async () => {
+      const trace = scratchFile("leave.trace");
+      useFixture("child_good", `--trace=${trace}`);
+      const log: string[] = [];
+      const run1 = (name: string) =>
+         runChild(inputFor(), {
+            signal: new AbortController().signal,
+            onEvent: async () => undefined,
+            leave: async () => {
+               await Bun.sleep(150);
+               log.push(
+                  `${name} left, children started: ${
+                     fs
+                        .readFileSync(trace, "utf8")
+                        .split("\n")
+                        .filter((l) => l.startsWith("start")).length
+                  }`,
+               );
+            },
+         });
+      await Promise.all([run1("a"), run1("b")]);
+      expect(log).toEqual([
+         "a left, children started: 1",
+         "b left, children started: 2",
+      ]);
+   });
+
+   it("refuses a run whose enter throws, in the gate and with no child, and frees the gate", async () => {
+      const trace = scratchFile("enter.trace");
+      useFixture("child_good", `--trace=${trace}`, "--delay=200");
+      const refusal = new Error("the work directory is closed");
+      const closed = { value: false };
+      const first = run();
+      // Waiting on the gate while the first runs, it is judged when it gets in, not when it was asked.
+      const second = runChild(inputFor(), {
+         signal: new AbortController().signal,
+         onEvent: async () => undefined,
+         enter: () => {
+            if (closed.value) throw refusal;
+         },
+      });
+      closed.value = true;
+      await first;
+      await expect(second).rejects.toBe(refusal);
+      expect(
+         fs
+            .readFileSync(trace, "utf8")
+            .split("\n")
+            .filter((l) => l.startsWith("start")),
+      ).toHaveLength(1);
+      expect((await run()).outcome).toEqual({ kind: "done" });
+   });
+
+   it("lets a waiting run go when its signal aborts", async () => {
+      const trace = scratchFile("waiter.trace");
+      useFixture("child_hold", `--trace=${trace}`);
+      const holder = new AbortController();
+      const holding = run(inputFor(), {
+         signal: holder.signal,
+         graceMs: 2_000,
+      });
+      await lines(trace);
+      const waiter = new AbortController();
+      const waiting = run(inputFor(), { signal: waiter.signal });
+      await Bun.sleep(100);
+      waiter.abort();
+      expect((await waiting).outcome).toEqual({ kind: "unavailable" });
+      holder.abort();
+      await holding;
+   });
+});
+
+describe("assertSyncConfig", () => {
+   it("accepts no command, and a command anywhere with process groups", () => {
+      restore = installSettings({}).restore;
+      expect(() => assertSyncConfig("win32")).not.toThrow();
+      restore();
+      useCommand("uv", "run");
+      expect(() => assertSyncConfig("linux")).not.toThrow();
+      expect(() => assertSyncConfig("darwin")).not.toThrow();
+   });
+
+   it("fails startup on win32 when a command is set, naming the platform", () => {
+      useCommand("uv", "run");
+      expect(() => assertSyncConfig("win32")).toThrow(/win32/);
+   });
+
+   it("defaults sync.workDir under the server root's publisher_data, as main_server resolves root", () => {
+      restore = installSettings({}).restore;
+      expect(settings.get("sync.workDir")).toBe(
+         path.join(path.resolve("."), "publisher_data", ".sync"),
+      );
+      restore();
+      restore = installSettings({ argv: ["--root", "elsewhere"] }).restore;
+      expect(settings.get("sync.workDir")).toBe(
+         path.resolve("elsewhere", "publisher_data", ".sync"),
+      );
+   });
+});

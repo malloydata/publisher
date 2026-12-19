@@ -1199,12 +1199,16 @@ describe("syncs on an environment push", () => {
       const current = await openStore();
       await add(current, [twilio()]);
       const rotated = "ROTATED-1";
-      const echo = await current.syncs.plan(ENV, [
-         { name: "twilio", source: "builtin:twilio", package: "shop" },
-      ]);
-      const rotation = await current.syncs.plan(ENV, [
-         twilio({ account_sid: rotated }),
-      ]);
+      const echo = await current.syncs.plan(
+         ENV,
+         [{ name: "twilio", source: "builtin:twilio", package: "shop" }],
+         { request: true },
+      );
+      const rotation = await current.syncs.plan(
+         ENV,
+         [twilio({ account_sid: rotated })],
+         { request: true },
+      );
       await current.syncs.apply(ENV, rotation);
       await current.syncs.apply(ENV, echo);
       expect(await secretsOf(current)).toEqual({ account_sid: rotated });
@@ -1223,7 +1227,9 @@ describe("syncs on an environment push", () => {
 
    it("warns, and stores nothing, for syncs of an environment with no row", async () => {
       const current = await openStore();
-      const plan = await current.syncs.plan("ghost_env", [twilio()]);
+      const plan = await current.syncs.plan("ghost_env", [twilio()], {
+         request: true,
+      });
       const warn = spyOn(logger, "warn").mockImplementation(
          (() => logger) as never,
       );
@@ -1590,7 +1596,7 @@ describe("a sync's secrets and fields", () => {
    });
 });
 
-describe("a sync's source is a built-in, never a path or a file", () => {
+describe("a sync's source is a built-in or a file in sync.sourcesDir, never a path", () => {
    const refused = [
       "/etc/cron.d/x.py:f",
       "../x.py:f",
@@ -1602,25 +1608,29 @@ describe("a sync's source is a built-in, never a path or a file", () => {
       "builtin:Url",
       "x..py:f",
    ];
+   const sourcesDir = { PUBLISHER_SYNC_SOURCES_DIR: "/ops/sources" };
 
-   it("refuses a path on an environment push, naming the rule", async () => {
-      const current = await openStore();
-      for (const source of refused) {
-         await expect(
-            add(current, [{ name: "orders", source }]),
-         ).rejects.toThrow(/`source`.*must be `builtin:<name>`/);
-      }
-      expect(await connectionRows(current)).toEqual([]);
-      await add(current);
-      for (const source of refused) {
-         await expect(
-            push(current, [{ name: "orders", source }]),
-         ).rejects.toThrow(/`source`.*must be `builtin:<name>`/);
-      }
-      expect(await current.syncs.get(ENV, "orders")).toBeNull();
-   });
+   for (const env of [{}, sourcesDir]) {
+      const label = Object.keys(env).length === 0 ? "unset" : "set";
+      it(`refuses a path on an environment push, with sync.sourcesDir ${label}`, async () => {
+         const current = await openStore(env);
+         for (const source of refused) {
+            await expect(
+               add(current, [{ name: "orders", source }]),
+            ).rejects.toThrow(/`source`.*must be `builtin:<name>`/);
+         }
+         expect(await connectionRows(current)).toEqual([]);
+         await add(current);
+         for (const source of refused) {
+            await expect(
+               push(current, [{ name: "orders", source }]),
+            ).rejects.toThrow(/`source`.*must be `builtin:<name>`/);
+         }
+         expect(await current.syncs.get(ENV, "orders")).toBeNull();
+      });
+   }
 
-   it("accepts a built-in", async () => {
+   it("accepts a built-in with sync.sourcesDir unset", async () => {
       const current = await openStore();
       await add(current, [
          { name: "orders", source: "builtin:url", package: "shop" },
@@ -1630,27 +1640,68 @@ describe("a sync's source is a built-in, never a path or a file", () => {
       );
    });
 
-   it("refuses a file source on a push and at a config load, saying it arrives with the hosted child", async () => {
+   it("refuses a file source with sync.sourcesDir unset, naming the setting", async () => {
+      const current = await openStore();
+      await expect(
+         add(current, [
+            { name: "orders", source: "orders.py:source", package: "shop" },
+         ]),
+      ).rejects.toThrow(/sync\.sourcesDir.*PUBLISHER_SYNC_SOURCES_DIR/);
+   });
+
+   it("loads a config's file source with sync.sourcesDir unset, with one warning, where the same write is refused", async () => {
       const current = await openStore();
       const sync = {
          name: "orders",
          source: "orders.py:source",
          package: "shop",
       };
-      await expect(add(current, [sync])).rejects.toThrow(
-         /file source arrives with the hosted dlt child/,
+      const warn = spyOn(logger, "warn").mockImplementation(
+         (() => logger) as never,
       );
-      await add(current);
-      await expect(push(current, [sync])).rejects.toThrow(
-         /file source arrives with the hosted dlt child/,
+      try {
+         await current.addEnvironment(
+            { name: ENV, connections: [lake()], syncs: [sync] },
+            true,
+         );
+         const warned = warn.mock.calls.filter((args) =>
+            mentions(args, "sync.sourcesDir"),
+         );
+         expect(warned).toHaveLength(1);
+         expect(String(warned[0][0])).toContain(`Sync "orders"`);
+      } finally {
+         warn.mockRestore();
+      }
+      expect(
+         current.getLoadedEnvironments().map((e) => e.getEnvironmentName()),
+      ).toContain(ENV);
+      expect((await current.syncs.get(ENV, "orders"))?.source).toBe(
+         "orders.py:source",
       );
+      await expect(push(current, [sync])).rejects.toThrow(/sync\.sourcesDir/);
+      // A path is refused at boot too: the grammar check runs on every path.
       await expect(
          current.addEnvironment(
-            { name: "other", connections: [lake()], syncs: [sync] },
+            {
+               name: "other",
+               connections: [lake()],
+               syncs: [
+                  { name: "orders", source: "../x.py:f", package: "shop" },
+               ],
+            },
             true,
          ),
-      ).rejects.toThrow(/file source arrives with the hosted dlt child/);
-      expect(await current.syncs.get(ENV, "orders")).toBeNull();
+      ).rejects.toThrow(/must be `builtin:<name>`/);
+   });
+
+   it("accepts a file source only with sync.sourcesDir set", async () => {
+      const current = await openStore(sourcesDir);
+      await add(current, [
+         { name: "orders", source: "orders.py:source", package: "shop" },
+      ]);
+      expect((await current.syncs.get(ENV, "orders"))?.source).toBe(
+         "orders.py:source",
+      );
    });
 });
 

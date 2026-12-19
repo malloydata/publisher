@@ -30,7 +30,20 @@ export type ExternalVariable =
    // Size the native pool DuckDB's blocking calls run on (libuv reads the
    // first; Bun both); read for statement_usage's `native_pool`.
    | "UV_THREADPOOL_SIZE"
-   | "GOMAXPROCS";
+   | "GOMAXPROCS"
+   // Passed on to a sync's dlt child (service/ingest/child_transport.ts).
+   | "PATH"
+   | "HOME"
+   | "LANG"
+   | "LC_ALL"
+   | "TMPDIR"
+   | "UV_CACHE_DIR"
+   | "XDG_CACHE_HOME"
+   | "HTTP_PROXY"
+   | "HTTPS_PROXY"
+   | "NO_PROXY"
+   | "SSL_CERT_FILE"
+   | "REQUESTS_CA_BUNDLE";
 
 export function externalEnv(name: ExternalVariable): string | undefined {
    return process.env[name];

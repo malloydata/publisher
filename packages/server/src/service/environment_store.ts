@@ -3764,7 +3764,9 @@ export class EnvironmentStore
          environmentKeyOf(environmentName),
       );
       // Before any disk work: a bad sync refuses the whole request.
-      const planned = await this.planSyncs(environmentName, environment);
+      const planned = await this.planSyncs(environmentName, environment, {
+         request: syncPath === "request",
+      });
       environment = planned.environment;
       const syncPlan = planned.plan;
       if (!existingEnvironment && syncPath === "request") {
@@ -4027,7 +4029,9 @@ export class EnvironmentStore
       return this.withEnvironmentLock(environmentName, async () => {
          // Refused before anything changes: a bad sync. Planned under the mutex,
          // against the syncs an update ahead of this one has stored.
-         const planned = await this.planSyncs(environmentName, environment);
+         const planned = await this.planSyncs(environmentName, environment, {
+            request: true,
+         });
          const existingEnvironment = this.environments.get(
             environmentKeyOf(environmentName),
          );
@@ -4086,6 +4090,7 @@ export class EnvironmentStore
    private async planSyncs(
       environmentName: string,
       environment: ApiEnvironment,
+      options: { request: boolean },
    ): Promise<{ environment: ApiEnvironment; plan: SyncPlan | undefined }> {
       refuseNestedSyncs("Connection", environment.connections);
       refuseNestedSyncs("Storage destination", environment.storageDestinations);
@@ -4093,7 +4098,7 @@ export class EnvironmentStore
       if (syncs === undefined) return { environment, plan: undefined };
       return {
          environment: rest,
-         plan: await this.syncs.plan(environmentName, syncs),
+         plan: await this.syncs.plan(environmentName, syncs, options),
       };
    }
 

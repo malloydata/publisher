@@ -7038,11 +7038,13 @@ components:
         source:
           type: string
           minLength: 1
-          pattern: "^builtin:[a-z][a-z0-9_]*$"
+          pattern: "^(builtin:[a-z][a-z0-9_]*|[A-Za-z_][A-Za-z0-9_]*\\.py:[A-Za-z_][A-Za-z0-9_]*)$"
           description: >
             The dlt source the sync reads: `builtin:<name>`, a source the dlt
-            child ships. Anything else, a file source included, is refused with
-            a 400 whose message names `source`. Set on create;
+            child ships, or `<name>.py:<function>`, a Python source in the
+            operator's `sync.sourcesDir`. A path is refused with a 400 whose
+            message names `source`, and a file source is refused when the
+            server has no `sync.sourcesDir`. Set on create;
             a write may change it, and the stored sync takes the new one, with
             none of the stored secrets unless the entry sends them again.
         package:

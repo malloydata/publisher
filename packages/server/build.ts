@@ -24,6 +24,7 @@ const result = await build({
       "./src/server.ts",
       "./src/instrumentation.ts",
       "./src/package_load/package_load_worker.ts",
+      "./src/service/ingest/dlt_relay.ts",
    ],
    outdir: "./dist",
    target: "node",
@@ -107,6 +108,16 @@ if (fs.existsSync("./dist/package_load/package_load_worker.js")) {
       "./dist/package_load_worker.js",
       "./dist/package_load_worker.mjs",
    );
+}
+
+// A path contract: a host's build runner sets sync.command to bun /publisher/packages/server/dist/dlt_relay.mjs, so move it only with them.
+fs.renameSync("./dist/service/ingest/dlt_relay.js", "./dist/dlt_relay.mjs");
+for (const dir of ["./dist/service/ingest", "./dist/service"]) {
+   try {
+      fs.rmdirSync(dir);
+   } catch {
+      /* the directory may hold sourcemaps; leave it */
+   }
 }
 
 // Add shebang to server.mjs for npx/bunx compatibility

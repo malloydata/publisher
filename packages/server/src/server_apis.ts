@@ -9,8 +9,9 @@ import { settings } from "./settings";
  * (`role`, `adminApiEnabled`; config.ts). The admin API's catalog
  * credential reaches every catalog in its catalog database, so a deployment that
  * serves other people's environments turns the admin API off, and one that holds
- * the credential is `role: admin`; a setting that says otherwise refuses to start
- * rather than running what was turned off.
+ * the credential is `role: admin` or runs syncs (`sync.command`, which commits
+ * through it); a setting that says otherwise refuses to start rather than
+ * running what was turned off.
  */
 export function assertServerApis(apis: ServerApiSettings): void {
    const { role, adminApiEnabled, declaresEnvironments } = apis;
@@ -26,21 +27,27 @@ export function assertServerApis(apis: ServerApiSettings): void {
          "role is build and PUBLISHER_ADMIN_PORT is set with adminApiEnabled on, so the admin API would run beside a build: set adminApiEnabled to false.",
       );
    }
-   if (role === "build" && settings.isSet("admin.catalogDatabase")) {
+   // A sync's commit goes through the catalog credential, so a process that runs syncs holds it without the API.
+   const commitsSyncs = (settings.get("sync.command") ?? []).length > 0;
+   if (
+      role === "build" &&
+      settings.isSet("admin.catalogDatabase") &&
+      !commitsSyncs
+   ) {
       throw new Error(
-         "role is build and PUBLISHER_ADMIN_CATALOG_DATABASE is set: a build process does not hold the admin API's catalog credential, whatever the admin port or adminApiEnabled.",
+         "role is build and PUBLISHER_ADMIN_CATALOG_DATABASE is set without sync.command: a build runner holds the catalog credential only to commit a sync's tables.",
       );
    }
    if (!adminApiEnabled) {
       const adminSettings = [
          settings.isSet("admin.port") ? "PUBLISHER_ADMIN_PORT" : undefined,
-         settings.isSet("admin.catalogDatabase")
+         settings.isSet("admin.catalogDatabase") && !commitsSyncs
             ? "PUBLISHER_ADMIN_CATALOG_DATABASE"
             : undefined,
       ].filter((name) => name !== undefined);
       if (adminSettings.length > 0) {
          throw new Error(
-            `adminApiEnabled is false, but ${adminSettings.join(" and ")} ${adminSettings.length > 1 ? "are" : "is"} set.`,
+            `adminApiEnabled is false, but ${adminSettings.join(" and ")} ${adminSettings.length > 1 ? "are" : "is"} set.${adminSettings.includes("PUBLISHER_ADMIN_CATALOG_DATABASE") ? " Without the admin API only a process with sync.command set may hold it." : ""}`,
          );
       }
    }

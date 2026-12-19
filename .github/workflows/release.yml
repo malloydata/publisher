@@ -528,6 +528,8 @@ jobs:
       latest: ${{ steps.plan.outputs.latest }}
       tags: ${{ steps.plan.outputs.tags }}
       digest: ${{ steps.plan.outputs.digest }}
+      dlt_digest: ${{ steps.plan.outputs.dlt_digest }}
+      dlt_image: ${{ steps.plan.outputs.dlt_image }}
       draft_id: ${{ steps.plan.outputs.draft_id }}
     steps:
       - name: Release App token
@@ -740,15 +742,37 @@ jobs:
       stage_tag: stage-${{ needs.plan.outputs.publisher_version }}
       update_description: true
 
+  # The -dlt image (Dockerfile target `dlt`): built, signed and verified like the plain one,
+  # and REQUIRED: stage-draft waits on it, so a failed build leaves no draft, no tag and
+  # nothing published. It is staged for every commit that has the target (dlt_image); a
+  # commit from before it has nothing to build, and its release goes without.
+  stage-docker-dlt:
+    name: Stage the -dlt image
+    needs: [plan, deprecation-gate]
+    if: >-
+      needs.plan.outputs.action == 'release' && needs.plan.outputs.publisher_version != ''
+      && needs.plan.outputs.dlt_image == 'true'
+    permissions:
+      contents: read
+      id-token: write
+    uses: ./.github/workflows/docker-image.yml
+    secrets: inherit
+    with:
+      current_version: ${{ needs.plan.outputs.publisher_version }}
+      ref: ${{ needs.plan.outputs.sha }}
+      stage_tag: stage-${{ needs.plan.outputs.publisher_version }}-dlt
+      target: dlt
+
   stage-draft:
     name: Stage the draft release
-    needs: [plan, stage-npm, stage-docker]
+    needs: [plan, stage-npm, stage-docker, stage-docker-dlt]
     outputs:
       draft_id: ${{ steps.draft.outputs.draft_id }}
     if: >-
       !cancelled() && needs.plan.outputs.action == 'release'
       && needs.stage-npm.result == 'success'
       && (needs.stage-docker.result == 'success' || needs.stage-docker.result == 'skipped')
+      && (needs.stage-docker-dlt.result == 'success' || ((needs.plan.outputs.publisher_version == '' || needs.plan.outputs.dlt_image != 'true') && needs.stage-docker-dlt.result == 'skipped'))
     runs-on: ubuntu-latest
     timeout-minutes: 15
     environment: release
@@ -808,7 +832,7 @@ jobs:
 
   tag:
     name: Tag the release
-    needs: [plan, stage-docker, stage-draft]
+    needs: [plan, stage-docker, stage-docker-dlt, stage-draft]
     if: >-
       !cancelled() && (needs.plan.outputs.action == 'resume'
       || (needs.plan.outputs.action == 'release' && needs.stage-draft.result == 'success'))
@@ -858,7 +882,7 @@ jobs:
 
       # The point of no return: everything is staged, and the tags claim their
       # versions. Each is annotated with the release's record (record.mjs): the
-      # commit, each staged tarball's integrity and the signed image's digest,
+      # commit, each staged tarball's integrity and the signed images' digests,
       # the account a resumed release is checked against. Before anything
       # publishes, since the published server fetches its bundled examples at
       # the release's tag.
@@ -869,10 +893,12 @@ jobs:
           SHA: ${{ needs.plan.outputs.sha }}
           TAGS: ${{ needs.plan.outputs.tags }}
           DIGEST: ${{ needs.stage-docker.outputs.digest }}
+          DLT_DIGEST: ${{ needs.stage-docker-dlt.outputs.digest }}
+          DLT_IMAGE: ${{ needs.plan.outputs.dlt_image }}
           COMPUTED: ${{ needs.plan.outputs.computed_version }}
         run: |
           node scripts/release/record.mjs tag --sha "$SHA" --tags "$TAGS" --digest "$DIGEST" \
-            --computed "$COMPUTED" staged-npm/*.tgz
+            --dlt-digest "$DLT_DIGEST" --dlt-image "$DLT_IMAGE" --computed "$COMPUTED" staged-npm/*.tgz
 
       # A resumed release's tags must already carry its record, on the commit
       # the plan resumes, on main. Tags are created one at a time, so a run can
@@ -929,7 +955,7 @@ jobs:
   # and nothing of it shipped: abandoning it leaves nothing behind.
   publish-docker:
     name: Tag the release image
-    needs: [plan, stage-docker, tag, publish-npm]
+    needs: [plan, stage-docker, stage-docker-dlt, tag, publish-npm]
     if: >-
       !cancelled() && needs.publish-npm.result == 'success' && needs.plan.outputs.publisher_version != ''
     runs-on: ubuntu-latest
@@ -959,13 +985,17 @@ jobs:
         with:
           cosign-release: v3.1.3
 
-      # The staged digest was signed and verified when it was built; it is
-      # verified again before any tag names it. The floating tags only move
-      # forward (forward.mjs).
+      # The staged digests were signed and verified when they were built; both are
+      # verified again before ANY tag moves, so a bad -dlt digest moves nothing. A
+      # resumed release takes them from its record alone; a record from before the
+      # -dlt image has no -dlt digest, and that image is skipped for it. The
+      # floating tags only move forward (forward.mjs).
       - name: Point the version and floating tags at the signed digest
         env:
           VERSION: ${{ needs.plan.outputs.publisher_version }}
           DIGEST: ${{ needs.stage-docker.outputs.digest || needs.plan.outputs.digest }}
+          DLT_DIGEST: ${{ needs.stage-docker-dlt.outputs.digest || needs.plan.outputs.dlt_digest }}
+          DLT_IMAGE: ${{ needs.plan.outputs.dlt_image }}
         run: |
           set -euo pipefail
           if [ -z "$DIGEST" ]; then
@@ -973,11 +1003,22 @@ jobs:
             exit 1
           fi
           scripts/release/verify-image.sh "${DOCKER_IMAGE}@${DIGEST}"
+          if [ -n "$DLT_DIGEST" ]; then
+            scripts/release/verify-image.sh "${DOCKER_IMAGE}@${DLT_DIGEST}"
+          elif [ "$DLT_IMAGE" = true ]; then
+            echo "::error title=No -dlt image::the commit of $VERSION has the -dlt image, but no -dlt digest reached this job"
+            exit 1
+          else
+            echo "::notice title=No -dlt image::the record of $VERSION names no -dlt image (its commit predates the -dlt image), so none is tagged"
+          fi
           eval "$(node scripts/release/forward.mjs --version "$VERSION")"
           tags=("$VERSION")
           [ "$line" = true ] && tags+=("${VERSION%.*}")
           [ "$latest" = true ] && tags+=(latest)
           scripts/release/tag-image.sh "$DOCKER_IMAGE" "$DIGEST" "${tags[@]}"
+          if [ -n "$DLT_DIGEST" ]; then
+            scripts/release/tag-image.sh "$DOCKER_IMAGE" "$DLT_DIGEST" "${VERSION}-dlt"
+          fi
 
   github-release:
     name: GitHub Release

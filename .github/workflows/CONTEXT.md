@@ -194,14 +194,14 @@ with a `Test gate` job: a checkout with full history, then the local action `.gi
   a base commit X, tested together with X, is not reused even after X is reverted on `main`. The run
   and its jobs and steps are read through the Actions API (`actions: read`), not from check runs by
   name, which any token with `checks: write` could post. Each workflow names only jobs that test:
-  `build.yml` the Linux groups, `Typecheck`, `Lint and check formatting`, `dlt child contract`, `dlt run against Publisher`, `Docker smoke test`,
+  `build.yml` the Linux groups, `Typecheck`, `Lint and check formatting`, `dlt child contract`, `dlt run against Publisher`, `dlt image`, `Docker smoke test`,
   `npx test` and `bun-direct test` (in a run that tested, those two are `runtime_test`), and
   `app-playwright.yml` the shards. The two gates, `Platform: (ubuntu-latest)` and
   `Playwright (packages/app)`, also pass on the skip path, so they prove nothing for reuse.
 
 When it skips:
 
-- `Typecheck`, `Lint and check formatting`, `dlt child contract`, `dlt run against Publisher` and `Docker smoke test` are skipped by their `if:`, which
+- `Typecheck`, `Lint and check formatting`, `dlt child contract`, `dlt run against Publisher`, `dlt image` and `Docker smoke test` are skipped by their `if:`, which
   a required check counts as passed.
 - `npx test` and `bun-direct test` come from `runtime_test_skipped`, which passes without running.
   A matrix job skipped by `if:` reports its name unexpanded (`${{ matrix.runtime }} test`), which
@@ -359,7 +359,7 @@ it is the merge base and not the tag.
   | Event | Jobs |
   |---|---|
   | push to `main` | `push-comment` (the status comment on every PR in the push: queued, or ships nothing), `preview` (the "Next release" issue) |
-  | schedule (`21 7 * * *` today) | `plan`, then `deprecation-gate`, then `stage-npm`, `stage-docker` and `stage-draft`, then `tag`, then `publish-npm`, `publish-docker`, `github-release` and `mark-release`, from the marks `release-gates.yml` left |
+  | schedule (`21 7 * * *` today) | `plan`, then `deprecation-gate`, then `stage-npm`, `stage-docker`, `stage-docker-dlt` and `stage-draft`, then `tag`, then `publish-npm`, `publish-docker`, `github-release` and `mark-release`, from the marks `release-gates.yml` left |
   | hourly | `canary-plan`; then `canary-build` (no key), `canary-npm` (publishes, installs nothing) and `canary-image` (`docker-image.yml`); then `canary-image-tag` (moves the image's `canary` only when `canary-npm` gave npm's `canary` the same version), `canary-comment` and `mark-canary` (`publisher/canary`) |
   | `workflow_dispatch` | `release` (the scheduled chain, now; with `skip_gates`, a repository admin releases `main`'s newest commit without its gate marks, and the notes say so; with `version`, a repository admin numbers the Publisher line by hand, checked by `overrideProblems` and recorded in the plan, the job summary and the tags' record), `canary`, `abandon` (delete an unfinished release of which nothing shipped, so the next release moves past it), or `set-latest` (point the latest names at a finished release, and hold releases when that moves them back) |
 
@@ -391,7 +391,7 @@ was staged).
   and a `version` that differs from it fails the plan. Under `hold-release` a dispatch with `version`
   fails, where any other release run stops green. Only a token that can write
   contents sees drafts, so this job holds the release App's token; it installs nothing.
-- **`deprecation-gate`** runs before both stage jobs, which need it: it checks out the planned
+- **`deprecation-gate`** runs before every stage job, which all need it: it checks out the planned
   commit and runs `PUBLISHER_RELEASE_VERSION=<version> bun test
   ./packages/server/src/deprecations/expiry.spec.ts`, which fails while a register entry is at or past
   its `removeIn`. A failure stages no package and no image; the fix is the removal or a dated slip
@@ -406,6 +406,11 @@ was staged).
   page on Docker Hub, with a one-line description naming Credible, so the page is written with the
   image and says what that commit's README says. A canary leaves the page alone; a failed write
   leaves the image as it is.
+- **`stage-docker-dlt`** is `stage-docker` for the `dlt` target (`stage-<version>-dlt`), and required:
+  `stage-draft` waits on it, so a failed build leaves no draft or tag. `publish-docker` tags it
+  `<version>-dlt` from the digest the tag's record holds (`image-dlt`), verifying both images before any tag moves. It runs
+  only when the plan's `dlt_image` is true, a fact about the commit (it has `docker/dlt/publisher-dlt-supervisor`): an older
+  commit has no target to build, and `record.mjs tag` refuses a missing -dlt digest for any commit that has it.
 - **`stage-draft`** creates the draft GitHub Release with the tarballs, the plan and the notes as
   assets, and outputs its id.
 - **`tag`** reads the commit's gate marks again before a fresh release tags; a resumed release is

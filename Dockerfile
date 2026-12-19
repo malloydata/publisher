@@ -252,6 +252,49 @@ RUN if [ -n "$PUBLISHER_VERSION" ]; then \
 RUN --mount=type=cache,target=/root/.bun \
     bun run build:server-only:bundle
 
+# The -dlt image (`--target dlt`): the dlt child that Publisher's runners talk to over a
+# Unix socket. It is not Publisher: the parent stays on the default image. These stages sit
+# before `final` because a build with no --target builds the LAST stage.
+#
+# uv by digest, in a build stage only: the runtime image has neither uv nor pip, so a run
+# installs nothing. The lock is skills/dlt-sync/requirements.lock.txt (regenerate it with the
+# REGEN command in skills/dlt-sync/scripts/dlt_lock_test.py); a hash that does not match fails
+# this build.
+FROM ghcr.io/astral-sh/uv:0.13.6@sha256:af22a52f5eafef3d78e551599d405c02df61919d18028f0cea8eda93bc9986d0 AS dlt-uv
+
+FROM python:3.13.18-slim AS dlt-venv
+COPY --from=dlt-uv /uv /usr/local/bin/uv
+COPY skills/dlt-sync/requirements.lock.txt /tmp/requirements.lock.txt
+# Bytecode is compiled here because the runtime tree is read-only.
+RUN uv venv --python /usr/local/bin/python3 /opt/dlt/venv && \
+    uv pip install --python /opt/dlt/venv/bin/python --require-hashes --no-deps --compile-bytecode \
+    --no-cache -r /tmp/requirements.lock.txt && \
+    chmod -R a-w,a+rX /opt/dlt/venv
+
+FROM python:3.13.18-slim AS dlt
+# Same refresh as base-deps. iptables (Debian's nft-backed one, which also ships ip6tables) is
+# for a host's init container.
+ARG APT_REFRESH=
+RUN echo "apt refresh: ${APT_REFRESH:-not set}" && \
+    apt-get update && apt-get upgrade -y && apt-get install -y --no-install-recommends \
+    iptables && \
+    iptables --version | grep -q nf_tables && ip6tables --version | grep -q nf_tables && \
+    rm -rf /var/lib/apt/lists/*
+COPY --from=dlt-venv /opt/dlt/venv /opt/dlt/venv
+# pip and the wheel ensurepip carries are removed: nothing in this image installs anything,
+# and the child sets UV_OFFLINE and PIP_NO_INDEX for itself (dlt_sync.py). The image sets no ENV.
+# Root-owned and not writable, so an operator's source cannot change what runs; the venv is
+# locked down in its own stage so this one adds no second copy of it.
+COPY --chmod=0555 skills/dlt-sync/scripts/dlt_sync.py /opt/dlt/skill/dlt_sync.py
+COPY --chmod=0755 docker/dlt/publisher-dlt-entrypoint docker/dlt/publisher-dlt-supervisor /usr/local/bin/
+RUN python3 -m pip uninstall -y pip && rm -rf /usr/local/lib/python3.13/ensurepip && \
+    find /opt/dlt/skill -name __pycache__ -prune -exec rm -rf {} + && \
+    /opt/dlt/venv/bin/python -m compileall -q /opt/dlt/skill && \
+    chmod -R a-w,a+rX /opt/dlt/skill
+USER 10003:2000
+ENTRYPOINT ["/usr/local/bin/publisher-dlt-entrypoint"]
+CMD ["/usr/local/bin/publisher-dlt-supervisor"]
+
 # Final image
 FROM base-deps AS final
 WORKDIR /publisher

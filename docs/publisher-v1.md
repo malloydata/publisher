@@ -1998,6 +1998,10 @@ and setting one logs a startup warning rather than failing.
 | _new_ | `admin.allowedHosts` | `PUBLISHER_ADMIN_ALLOWED_HOSTS` | `--admin-allowed-hosts` | the Host names, besides loopback, the admin listener answers (a Host check against DNS rebinding); an entry is a bare hostname or IP literal, and a leading `.` or `*` is refused to reserve a wildcard |
 | _new_ | `admin.memoryLimit` | `PUBLISHER_ADMIN_MEMORY_LIMIT` | `--admin-memory-limit` | the memory cap of an admin load or copy session (default `1.5GB`), held to `duckdb.memoryLimit` when that is lower |
 | _new_ | `admin.maxTempDirectorySize` | `PUBLISHER_ADMIN_MAX_TEMP_DIRECTORY_SIZE` | `--admin-max-temp-directory-size` | the spill cap of an admin load or copy session (default `6GiB`) |
+| _new_ | `sync.command` | `PUBLISHER_SYNC_COMMAND` | `--sync-command` | the argv of the dlt child a sync runs in (a list, no shell; a repeated flag builds it), refused on Windows |
+| _new_ | `sync.workDir` | `PUBLISHER_SYNC_WORK_DIR` | `--sync-work-dir` | where a run of a sync keeps the source files it copies for the child and the Parquet the child stages |
+| _new_ | `sync.sourcesDir` | `PUBLISHER_SYNC_SOURCES_DIR` | `--sync-sources-dir` | the operator-installed directory a sync's `<name>.py:<function>` source is read from; a variable and a flag only (never the config file), so a push or a write cannot name a host path; unset means a sync runs only `builtin:<name>` sources |
+| _new_ | `sync.stagingMaxBytes` | `PUBLISHER_SYNC_STAGING_MAX_BYTES` | `--sync-staging-max-bytes` | the most bytes a child may stage in one run (default 20 GiB) |
 
 Step 2 has shipped, so a new setting takes only its derived name, as `PUBLISHER_VERSION_PROMOTION`
 did from the start, and never needs an alias.

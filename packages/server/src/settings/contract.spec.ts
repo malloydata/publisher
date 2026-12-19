@@ -943,6 +943,81 @@ export const CONTRACT: Record<string, Case[]> = {
       },
       { name: "blank", env: { MCP_CORS_ORIGINS: "" }, expect: value(false) },
    ],
+   "sync.command": [
+      { name: "unset", expect: value(null) },
+      {
+         name: "PUBLISHER_SYNC_COMMAND splits on commas and trims",
+         env: { PUBLISHER_SYNC_COMMAND: "uv, run ,dlt_sync.py" },
+         expect: value(["uv", "run", "dlt_sync.py"]),
+      },
+      {
+         name: "the flag, repeated",
+         argv: ["--sync-command", "uv", "--sync-command", "run"],
+         expect: value(["uv", "run"]),
+      },
+      {
+         name: "the file's array",
+         file: { sync: { command: ["uv", "run"] } },
+         expect: value(["uv", "run"]),
+      },
+      {
+         name: "blank is none",
+         env: { PUBLISHER_SYNC_COMMAND: "" },
+         expect: value(null),
+      },
+   ],
+   "sync.sourcesDir": [
+      { name: "unset", expect: value(null) },
+      {
+         name: "PUBLISHER_SYNC_SOURCES_DIR",
+         env: { PUBLISHER_SYNC_SOURCES_DIR: "/ops/sources" },
+         expect: value("/ops/sources"),
+      },
+      {
+         name: "the flag",
+         argv: ["--sync-sources-dir", "/ops/sources"],
+         expect: value("/ops/sources"),
+      },
+      {
+         name: "blank",
+         env: { PUBLISHER_SYNC_SOURCES_DIR: "" },
+         expect: value(null),
+      },
+   ],
+   "sync.stagingMaxBytes": [
+      { name: "unset is 20 GiB", expect: value(21_474_836_480) },
+      {
+         name: "PUBLISHER_SYNC_STAGING_MAX_BYTES",
+         env: { PUBLISHER_SYNC_STAGING_MAX_BYTES: "1048576" },
+         expect: value(1_048_576),
+      },
+      {
+         name: "the flag",
+         argv: ["--sync-staging-max-bytes", "1048576"],
+         expect: value(1_048_576),
+      },
+      {
+         name: "not a count",
+         env: { PUBLISHER_SYNC_STAGING_MAX_BYTES: "lots" },
+         expect: fails("PUBLISHER_SYNC_STAGING_MAX_BYTES"),
+      },
+   ],
+   "sync.workDir": [
+      {
+         name: "unset is under publisher_data",
+         expect: value(path.join("publisher_data", ".sync")),
+      },
+      {
+         name: "PUBLISHER_SYNC_WORK_DIR",
+         env: { PUBLISHER_SYNC_WORK_DIR: "/data/sync" },
+         expect: value("/data/sync"),
+      },
+      {
+         name: "the flag",
+         argv: ["--sync-work-dir", "/data/sync"],
+         expect: value("/data/sync"),
+      },
+   ],
    "logs.enabled": [
       { name: "unset", expect: value(false) },
       {

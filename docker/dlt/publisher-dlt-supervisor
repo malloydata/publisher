@@ -1,0 +1,652 @@
+#!/usr/bin/env python3
+# Copyright (c) Credible Data Inc.
+# SPDX-License-Identifier: MIT
+
+"""The -dlt image's PID 1: one dlt child per connection on an abstract socket, for a relay in the same pod. See docs/external-pipelines.md §5."""
+
+import argparse
+import contextlib
+import ctypes
+import errno
+import json
+import os
+import re
+import resource
+import select
+import signal
+import socket
+import stat
+import struct
+import sys
+import tempfile
+import time
+import types
+
+CHILD = ["/opt/dlt/venv/bin/python", "-I", "/opt/dlt/skill/dlt_sync.py", "sync"]  # -I: no user site, no PYTHON* variables, no working directory on the path
+CHILD_ENV = {"PATH": "/usr/local/bin:/usr/bin:/bin", "LANG": "C.UTF-8"}
+SECRET_VARIABLE = re.compile(r"DLT_SECRET_[0-9]+")
+SOCKET_NAME = re.compile(r"@[A-Za-z0-9._-]+")
+UID = re.compile(r"[0-9]{1,10}")
+# Publisher kills a cancelled child after CANCEL_GRACE_MS (10 s); ours ends first.
+GRACE_SECONDS = 8.0
+PR_SET_DUMPABLE = 4
+PR_SET_NO_NEW_PRIVS = 38
+IPC_RMID = 0
+# A same-uid child can lower any limit on PID 1 with prlimit, and later children inherit it: every limit is snapshotted at start, checked after
+# each run, and set back in each child before it starts. A lowered one ends the container.
+LIMITS = tuple(sorted({getattr(resource, name) for name in dir(resource) if name.startswith("RLIMIT_")}))
+ACCEPT_FAILURES = 3
+
+# The relay's wire, version 1: docs/external-pipelines.md §5.
+VERSION = 1
+MAX_LINE = 16 << 20
+
+
+# `dirty`: something this uid owns survived the last wipe, so no child may start. `stop`: SIGTERM arrived (the wakeup byte can be lost when its socket is full).
+STATE = types.SimpleNamespace(dirty=False, stop=False, limits=None)
+
+
+class ProtocolError(Exception):
+    pass
+
+
+class Refused(Exception):
+    pass
+
+
+class Fatal(Exception):
+    """Ends the container: PID 1 can no longer be trusted to serve the next run."""
+
+
+class Shutdown(Exception):
+    pass
+
+
+class Lines:
+    """Splits the relay's byte stream into newline-terminated lines, newline kept."""
+
+    def __init__(self):
+        self.buffer = bytearray()
+
+    def feed(self, data):
+        self.buffer += data
+        lines = []
+        while (end := self.buffer.find(b"\n")) != -1:
+            if end + 1 > MAX_LINE:
+                raise ProtocolError("a line past the limit")
+            lines.append(bytes(self.buffer[: end + 1]))
+            del self.buffer[: end + 1]
+        if len(self.buffer) > MAX_LINE:
+            raise ProtocolError("a line past the limit")
+        return lines
+
+
+def frame(line, kind):
+    """The line's JSON object when it is a version-1 frame of `kind`."""
+    try:
+        decoded = json.loads(line)
+    except ValueError:
+        raise ProtocolError("a line that is not JSON")
+    if not (isinstance(decoded, dict) and decoded.get("type") == kind and decoded.get("v") == VERSION):
+        raise ProtocolError(f"a line that is not a version-{VERSION} {kind} frame")
+    return decoded
+
+
+def accepted_environment(request, offered):
+    """The offered variables the request lists and that are secret variables: a name the request does not list never reaches the child."""
+    try:
+        listed = json.loads(request).get("secrets")
+    except (ValueError, AttributeError):
+        return {}
+    if not isinstance(listed, dict):
+        return {}
+    return {name: offered[name] for name in listed.values() if isinstance(name, str) and SECRET_VARIABLE.fullmatch(name) and name in offered}
+
+
+def kill_everything(group=None):
+    """SIGKILLs the child's group, then, as PID 1, every other process we may signal."""
+    if group is not None:
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.killpg(group, signal.SIGKILL)
+    with contextlib.suppress(ProcessLookupError, PermissionError):
+        os.kill(-1, signal.SIGKILL)
+
+
+def remove_owned(top):
+    """Removes what this uid owns under `top`, and any name inside a directory it owns, so a run leaves nothing for the next: other uids' entries elsewhere and mount points (volumes) stay.
+    It walks by directory descriptor, so a tree nested past PATH_MAX is removed like any other, and one descriptor is open at a time.
+    Returns whether an owned entry remains; the codes of what failed are logged, never a path."""
+    uid, failed = os.getuid(), set()
+
+    def fail(error):
+        failed.add(errno.errorcode.get(error.errno, "EIO"))
+
+    try:
+        fd = os.open(top, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except FileNotFoundError:
+        return False
+    except OSError as error:
+        fail(error)
+        say(f"cleanup left entries: {','.join(sorted(failed))}")
+        return True
+    # Each frame is (names still to visit, the directory's device, whether we own it, its name in its parent).
+    frames = [(os.listdir(fd), os.fstat(fd).st_dev, False, None)]
+    while frames:
+        names, device, owned, name = frames[-1]
+        if names:
+            entry = names.pop()
+            try:
+                info = os.stat(entry, dir_fd=fd, follow_symlinks=False)
+            except FileNotFoundError:
+                continue
+            except OSError as error:
+                fail(error)
+                continue
+            mine = info.st_uid == uid
+            if stat.S_ISDIR(info.st_mode):
+                if info.st_dev != device:  # a mount point: a volume, not a run's leftovers
+                    continue
+                try:
+                    if mine:  # a child may have made a directory it cannot enter
+                        path_fd = os.open(entry, os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+                        try:
+                            os.chmod(f"/proc/self/fd/{path_fd}", 0o700)
+                        finally:
+                            os.close(path_fd)
+                    child = os.open(entry, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+                except FileNotFoundError:
+                    continue
+                except OSError as error:
+                    if mine:
+                        fail(error)
+                    continue
+                os.close(fd)  # only the directory being emptied stays open: its parent is reached again by ".."
+                fd = child
+                frames.append((os.listdir(fd), info.st_dev, mine, entry))
+            elif mine or owned:  # any name inside a directory we own: removing a hard link's name leaves its other owner's file alone
+                try:
+                    os.unlink(entry, dir_fd=fd)
+                except FileNotFoundError:
+                    pass
+                except OSError as error:
+                    fail(error)
+            continue
+        frames.pop()
+        if not frames:
+            break
+        try:
+            parent = os.open("..", os.O_RDONLY | os.O_DIRECTORY, dir_fd=fd)
+        except OSError as error:
+            fail(error)
+            break
+        os.close(fd)
+        fd = parent
+        if owned or frames[-1][2]:  # ours, or inside one of ours, where any entry may be removed
+            try:
+                os.rmdir(name, dir_fd=fd)
+            except OSError as error:
+                # A foreign directory inside ours may keep what is its owner's; one that is ours must go.
+                if error.errno != errno.ENOENT and (owned or error.errno != errno.ENOTEMPTY):
+                    fail(error)
+    os.close(fd)
+    if failed:
+        say(f"cleanup left entries: {','.join(sorted(failed))}")
+    return bool(failed)
+
+
+def empty_termination_log(path="/dev/termination-log"):
+    """Truncates the pod's termination message, which the child can write and nothing reads, so it carries nothing from one run to the next.
+    Truncation is the only write: the supervisor never puts content there. Absent outside a pod; a file it cannot open is skipped, by code."""
+    try:
+        os.close(os.open(path, os.O_WRONLY | os.O_TRUNC))
+    except FileNotFoundError:
+        pass
+    except OSError as error:
+        say(f"cleanup skipped the termination log: {errno.errorcode.get(error.errno, 'EIO')}")
+
+
+def clean_leftovers():
+    """What a run, or a container killed mid-run, leaves behind: /tmp, this uid's entries in the pod-shared POSIX IPC, its SysV objects, and the termination log.
+    Whether anything owned remains is kept in STATE, because no child may start while it does."""
+    left = [remove_owned("/tmp")]
+    for shared in ("/dev/shm", "/dev/mqueue"):  # the pod's IPC namespace is the parent's too: only this uid's entries
+        left.append(remove_owned(shared))
+    left.append(remove_ipc())
+    empty_termination_log()
+    STATE.dirty = any(left)
+    return STATE.dirty
+
+
+def remove_ipc():
+    """Removes this uid's SysV shared memory, semaphores and message queues (the pod's IPC namespace is shared with the parent),
+    and returns whether any could not be removed."""
+    libc = ctypes.CDLL(None, use_errno=True)
+    removers = {"shm": lambda i: libc.shmctl(i, IPC_RMID, None), "sem": lambda i: libc.semctl(i, 0, IPC_RMID), "msg": lambda i: libc.msgctl(i, IPC_RMID, None)}
+    failed = set()
+    for kind, remove in removers.items():
+        try:
+            with open(f"/proc/sysvipc/{kind}") as table:
+                rows = table.read().splitlines()
+        except FileNotFoundError:
+            continue
+        except OSError as error:
+            failed.add(errno.errorcode.get(error.errno, "EIO"))
+            continue
+        header = rows[0].split()
+        for row in rows[1:]:
+            fields = row.split()
+            # The creator too: an owner can IPC_SET an object to another uid, and we may still remove it as its creator.
+            if os.getuid() in (int(fields[header.index("uid")]), int(fields[header.index("cuid")])):
+                if remove(int(fields[1])) != 0:
+                    failed.add(errno.errorcode.get(ctypes.get_errno(), "EIO"))
+    if failed:
+        say(f"cleanup left SysV objects: {','.join(sorted(failed))}")
+    return bool(failed)
+
+
+def open_run_directories(top):
+    """Makes every directory this uid owns under `top` group-writable (2770), so Publisher, in the group, can remove the run directory a child left, even one the child made 0700.
+    Deletes nothing, so it cannot race a claim; follows no symlink, and goes into no directory it does not own (`top` itself is Publisher's)."""
+    uid = os.getuid()
+    try:
+        fd = os.open(top, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except OSError:
+        return
+    frames = [(os.listdir(fd), os.fstat(fd).st_dev)]
+    while frames:
+        names, device = frames[-1]
+        if names:
+            entry = names.pop()
+            try:
+                info = os.stat(entry, dir_fd=fd, follow_symlinks=False)
+                if not stat.S_ISDIR(info.st_mode) or info.st_uid != uid or info.st_dev != device:
+                    continue
+                path_fd = os.open(entry, os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+                try:
+                    os.chmod(f"/proc/self/fd/{path_fd}", 0o2770)
+                finally:
+                    os.close(path_fd)
+                child = os.open(entry, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+            except OSError:
+                continue
+            os.close(fd)  # one descriptor open at a time, as in remove_owned
+            fd = child
+            frames.append((os.listdir(fd), info.st_dev))
+            continue
+        frames.pop()
+        if not frames:
+            break
+        try:
+            parent = os.open("..", os.O_RDONLY | os.O_DIRECTORY, dir_fd=fd)
+        except OSError:
+            break
+        os.close(fd)
+        fd = parent
+    os.close(fd)
+
+
+def remove_top_level(root):
+    """Removes what this uid owns directly in the staging root (a file or directory a child made there), and nothing inside a directory it does not own:
+    a run directory Publisher made, and the objects in it, are not touched. Returns whether anything owned remains."""
+    uid, failed = os.getuid(), False
+    try:
+        names = os.listdir(root)
+    except OSError as error:
+        if error.errno != errno.ENOENT:
+            say(f"cleanup left entries: {errno.errorcode.get(error.errno, 'EIO')}")
+        return error.errno != errno.ENOENT
+    for name in names:
+        path = os.path.join(root, name)
+        try:
+            info = os.lstat(path)
+            if info.st_uid != uid:
+                continue
+            if stat.S_ISDIR(info.st_mode) and not os.path.ismount(path):
+                failed |= remove_owned(path)
+                os.rmdir(path)
+            elif not stat.S_ISDIR(info.st_mode):
+                os.unlink(path)
+        except FileNotFoundError:
+            pass
+        except OSError as error:
+            say(f"cleanup left entries: {errno.errorcode.get(error.errno, 'EIO')}")
+            failed = True
+    return failed
+
+
+def staging_directory(request):
+    """The request's own staging directory, which is all a start wipes: another sync's objects, not yet claimed, sit beside it."""
+    try:
+        directory = json.loads(request)["staging"]["dir"]
+    except (ValueError, KeyError, TypeError):
+        return None
+    directory = directory.rstrip("/") if isinstance(directory, str) and os.path.isabs(directory) else ""
+    return directory or None
+
+
+def reap_all():
+    """Reaps until no child is left; the SIGKILLed are gone at once."""
+    while True:
+        try:
+            os.waitpid(-1, 0)
+        except ChildProcessError:
+            return
+
+
+def reap():
+    """Reaps every exited child without waiting; returns their pids."""
+    pids = []
+    while True:
+        try:
+            pid, _ = os.waitpid(-1, os.WNOHANG)
+        except ChildProcessError:
+            return pids
+        if pid == 0:
+            return pids
+        pids.append(pid)
+
+
+def spawn(env, directory, stdin, stdout):
+    """Forks the child into its own session, group and working directory (posix_spawn cannot chdir); the supervisor is single-threaded, so the fork is safe."""
+    pid = os.fork()
+    if pid == 0:
+        try:
+            os.setsid()
+            os.chdir(directory)
+            os.dup2(stdin, 0)
+            os.dup2(stdout, 1)
+            os.dup2(os.open(os.devnull, os.O_WRONLY), 2)  # nothing a source prints reaches the runner's log
+            for number in (signal.SIGPIPE, signal.SIGXFSZ):
+                signal.signal(number, signal.SIG_DFL)
+            if STATE.limits is not None and not restore_limits(STATE.limits):
+                os._exit(127)  # fails closed: no child starts with limits another run lowered
+            os.execve(CHILD[0], CHILD, env)
+        finally:
+            os._exit(127)
+    return pid
+
+
+class Session:
+    """One connection: collects the environment and request, runs the child, and relays its stdout until nothing it started is left."""
+
+    def __init__(self, conn, wake, grace):
+        self.conn, self.wake, self.grace = conn, wake, grace
+        self.lines = Lines()
+        self.offered = None
+        self.request = None
+        self.pid = None
+        self.exited = False
+        self.cancelled = False
+        self.kill_at = None
+        self.child_in = self.child_out = None
+        self.to_child = b""
+        self.to_relay = bytearray()
+
+    def run(self):
+        try:
+            while not self.finished():
+                self.step()
+        except ConnectionError:
+            pass  # the relay is gone
+        except Refused:
+            say("refused to start a child: owned entries remain")
+        except (ProtocolError, ValueError, RecursionError):
+            say("a connection sent a request this supervisor does not accept")
+        except OSError:
+            say("a connection ended on an I/O error")
+        finally:
+            self.teardown()
+
+    def finished(self):
+        return (self.pid is None and self.cancelled) or (self.exited and self.child_out is None and not self.to_relay)
+
+    def step(self):
+        readers = [self.wake, self.conn] + ([self.child_out] if self.child_out is not None and not self.to_relay else [])
+        writers = ([self.conn] if self.to_relay else []) + ([self.child_in] if self.child_in is not None else [])
+        timeout = None if self.kill_at is None else max(0.0, self.kill_at - time.monotonic())
+        ready, writable, _ = select.select(readers, writers, [], timeout)
+        if STATE.stop:
+            raise Shutdown
+        if self.kill_at is not None and time.monotonic() >= self.kill_at:  # checked after every wakeup, so a busy fd cannot defer it
+            self.kill_group(signal.SIGKILL)
+            self.kill_at = None
+        if self.wake in ready:
+            self.wake.recv(4096)
+            if self.pid in reap():
+                self.exited = True
+                self.kill_at = None
+                kill_everything(self.pid)  # what the child left behind goes before its stdout is closed out
+        if self.conn in ready:
+            data = self.conn.recv(65536)
+            if not data:
+                raise ConnectionError
+            self.receive(data)
+        if self.child_out in ready:
+            data = os.read(self.child_out, 65536)
+            if data:
+                self.to_relay += data
+            else:
+                os.close(self.child_out)
+                self.child_out = None
+        if self.conn in writable:
+            del self.to_relay[: self.conn.send(self.to_relay, socket.MSG_NOSIGNAL)]
+        if self.child_in in writable:
+            self.write_child()
+
+    def receive(self, data):
+        for line in self.lines.feed(data):
+            if self.offered is None:
+                offered = frame(line, "env").get("env")
+                if not (isinstance(offered, dict) and all(isinstance(k, str) and isinstance(v, str) and "\0" not in v for k, v in offered.items())):
+                    raise ProtocolError("an environment that is not an object of strings")
+                self.offered = offered
+            elif self.request is None:
+                self.request = line
+            else:
+                frame(line, "cancel")
+                self.cancel()
+        if self.pid is None and not self.cancelled and self.request is not None:
+            self.start()
+
+    def start(self):
+        line = self.request
+        if STATE.limits is not None and limits_lowered(STATE.limits, read_limits()):
+            raise Fatal("a resource limit was lowered")
+        if STATE.dirty:
+            clean_leftovers()  # one more try
+        if (directory := staging_directory(line)) is not None:
+            STATE.dirty |= remove_owned(directory)  # before the child: a leftover from a failed run may have written here while the directory was made
+            root = os.path.dirname(directory)
+            if root not in ("", "/"):
+                STATE.dirty |= remove_top_level(root)  # and what a child made directly in the staging root, beside the run directories
+        if STATE.dirty:
+            raise Refused  # never start a child beside something the last one left
+        run_dir = tempfile.mkdtemp(prefix="run-", dir="/tmp")  # the child's HOME, working directory and dlt project directory, gone with /tmp after the run
+        env = {**CHILD_ENV, "HOME": run_dir, "DLT_PROJECT_DIR": run_dir, **accepted_environment(line, self.offered)}  # dlt reads .dlt/config.toml from its project directory: never one on staging
+        stdin_read, self.child_in = os.pipe()
+        self.child_out, stdout_write = os.pipe()
+        try:
+            self.pid = spawn(env, run_dir, stdin_read, stdout_write)
+        finally:
+            os.close(stdin_read)
+            os.close(stdout_write)
+        os.set_blocking(self.child_in, False)
+        os.set_blocking(self.child_out, False)
+        self.to_child = line
+        self.write_child()
+
+    def write_child(self):
+        try:
+            self.to_child = self.to_child[os.write(self.child_in, self.to_child) :]
+        except BlockingIOError:
+            return
+        except OSError:
+            self.to_child = b""  # the child is already gone
+        if not self.to_child:
+            os.close(self.child_in)
+            self.child_in = None
+
+    def cancel(self):
+        if self.pid is None:
+            self.cancelled = True
+        elif not self.exited and self.kill_at is None:
+            self.kill_group(signal.SIGTERM)
+            self.kill_at = time.monotonic() + self.grace
+
+    def kill_group(self, number):
+        if self.pid is not None:
+            with contextlib.suppress(ProcessLookupError, PermissionError):
+                os.killpg(self.pid, number)
+
+    def teardown(self):
+        kill_everything(self.pid)
+        reap_all()
+        clean_leftovers()
+        if self.request is not None and (directory := staging_directory(self.request)) is not None:
+            open_run_directories(directory)  # after the reap, before the relay can exit: Publisher removes the run directory next
+        for fd in (self.child_in, self.child_out):
+            if fd is not None:
+                os.close(fd)
+        self.conn.close()
+
+
+def read_limits():
+    # RLIMIT_LOCKS is among them and ignored by Linux, so lowering it is harmless.
+    limits = {}
+    for number in LIMITS:
+        with contextlib.suppress(ValueError, OSError):  # one this kernel does not have
+            limits[number] = resource.getrlimit(number)
+    return limits
+
+
+def restore_limits(snapshot):
+    """Sets every limit back to the startup snapshot; False if any cannot be, as a lowered hard limit cannot be raised."""
+    for number, pair in snapshot.items():
+        try:
+            resource.setrlimit(number, pair)
+        except (ValueError, OSError):
+            return False
+    return True
+
+
+def limits_lowered(before, now):
+    def rank(value):
+        return float("inf") if value == resource.RLIM_INFINITY else value
+
+    return any(number in now and (rank(now[number][0]) < rank(before[number][0]) or rank(now[number][1]) < rank(before[number][1])) for number in before)
+
+
+def say(message):
+    print(f"publisher-dlt-supervisor: {message}", file=sys.stderr, flush=True)
+
+
+def listen(name):
+    """The one listener, close-on-exec and bound before any child exists, so a child cannot take the name; it is never closed or rebound while we run."""
+    server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM | socket.SOCK_CLOEXEC)
+    try:
+        server.bind("\0" + name[1:])
+    except OSError as error:
+        sys.exit(f"publisher-dlt-supervisor: refusing to serve: it cannot bind {name}: {error.strerror}")
+    server.listen(64)  # only one relay connects at a time (Publisher serializes them), so the accept queue is at most one deep; 64 is slack
+    return server
+
+
+def read_config(environ, own_uid=None):
+    """The socket's name and the uid served, from the pod template's DLT_SOCKET_NAME and DLT_PARENT_UID; nothing is defaulted, and nothing binds before both are good."""
+    name, uid = environ.get("DLT_SOCKET_NAME", ""), environ.get("DLT_PARENT_UID", "")
+    if not SOCKET_NAME.fullmatch(name):
+        sys.exit(f"publisher-dlt-supervisor: refusing to serve: DLT_SOCKET_NAME must be an abstract name starting with @, not {name!r}")
+    if not UID.fullmatch(uid) or int(uid) >= 2**32 - 1:
+        sys.exit(f"publisher-dlt-supervisor: refusing to serve: DLT_PARENT_UID must be a non-negative integer, not {uid!r}")
+    if int(uid) == (os.getuid() if own_uid is None else own_uid):  # the child shares our uid, and would be served
+        sys.exit("publisher-dlt-supervisor: refusing to serve: DLT_PARENT_UID is this container's own uid")
+    return name, int(uid)
+
+
+def peer_uid(conn):
+    return struct.unpack("iII", conn.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("iII")))[1]
+
+
+def serve(server, name, grace, parent_uid):
+    wake_read, wake_write = socket.socketpair()
+    wake_read.setblocking(False)
+    wake_write.setblocking(False)
+    signal.set_wakeup_fd(wake_write.fileno(), warn_on_full_buffer=False)
+    signal.signal(signal.SIGCHLD, lambda *_: None)  # the handler only writes the wakeup fd; nothing in it can exit
+    signal.signal(signal.SIGTERM, lambda *_: setattr(STATE, "stop", True))
+    say(f"listening on {name}")
+    failures = 0
+    while True:
+        ready, _, _ = select.select([server, wake_read], [], [])
+        if STATE.stop:
+            raise Shutdown
+        if wake_read in ready:
+            wake_read.recv(4096)
+            reap()
+        if server in ready:
+            try:
+                conn, _ = server.accept()
+            except OSError:
+                failures += 1
+                say("could not accept a connection")
+                if failures >= ACCEPT_FAILURES:
+                    raise Fatal("accept keeps failing")  # not a hot loop on EMFILE: a PID 1 that cannot accept ends the container
+                continue
+            failures = 0
+            try:
+                uid = peer_uid(conn)
+            except OSError:
+                uid = None
+            if uid != parent_uid:  # the name is shared by every container of the pod, and the child's own uid is one of them
+                say(f"refused a connection from uid {uid}")
+                conn.close()
+                continue
+            conn.setblocking(False)
+            Session(conn, wake_read, grace).run()
+            if STATE.limits is not None and limits_lowered(STATE.limits, read_limits()):
+                raise Fatal("a resource limit was lowered")
+
+
+def grace_seconds(text):
+    grace = float(text)
+    if not 0 < grace < 10:  # Publisher's own kill is at 10 s
+        raise argparse.ArgumentTypeError("must be above 0 and below 10")
+    return grace
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(prog="publisher-dlt-supervisor")
+    parser.add_argument("--grace", type=grace_seconds, default=GRACE_SECONDS, help="seconds from a cancel's SIGTERM to the group's SIGKILL")
+    args = parser.parse_args(argv)
+    name, parent_uid = read_config(os.environ)
+    if os.getpid() != 1:
+        sys.exit(f"publisher-dlt-supervisor: refusing to serve: it must be PID 1, and its pid is {os.getpid()}")
+    # Undumpable before any child, and never re-exec'd (execve resets it): the child shares our uid, so this is what keeps it out of our memory.
+    libc = ctypes.CDLL(None, use_errno=True)
+    if libc.prctl(PR_SET_DUMPABLE, 0, 0, 0, 0) != 0 or libc.prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0:  # no_new_privs is inherited by every child
+        sys.exit("publisher-dlt-supervisor: refusing to serve: it cannot make itself undumpable and without new privileges")
+    signal.signal(signal.SIGINT, signal.SIG_DFL)  # Python's KeyboardInterrupt handler would let a child stop PID 1
+    os.umask(0o002)  # the child's files are group-writable: the host removes staging as the child's group
+    STATE.limits = read_limits()
+    clean_leftovers()  # a container restarted after an OOM kill, which skipped every teardown, starts clean; staging is wiped at each child's start
+    server = listen(name)
+    status = 0
+    try:
+        serve(server, name, args.grace, parent_uid)
+    except Shutdown:
+        status = 143
+    except Fatal as error:
+        say(str(error))
+        status = 70
+    except BaseException as error:  # nothing else may end PID 1 without taking the container's processes with it
+        say(f"stopped on {type(error).__name__}")
+        status = 1
+    finally:
+        kill_everything()  # on every exit path, before the listener closes: the kernel frees the name a moment before it kills the namespace
+        reap_all()
+        server.close()
+    return status
+
+
+if __name__ == "__main__":
+    sys.exit(main())

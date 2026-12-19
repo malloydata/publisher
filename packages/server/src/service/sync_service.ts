@@ -11,6 +11,7 @@ import {
    normalizeSettingKey,
    redactSecrets,
 } from "../redaction";
+import { settings } from "../settings";
 import type {
    ResourceRepository,
    SyncInput,
@@ -18,7 +19,7 @@ import type {
 } from "../storage/DatabaseInterface";
 import { isBareEntry, mergeSyncs, UNSAFE_KEYS } from "./connection_public_view";
 import { RESERVED_DUCKDB_CATALOG_NAMES } from "./reserved_catalog_names";
-import { SYNC_NAME, SYNC_SOURCE_BUILTIN } from "./sync_names";
+import { SYNC_NAME, SYNC_SOURCE_BUILTIN, SYNC_SOURCE_FILE } from "./sync_names";
 
 type ApiSync = components["schemas"]["Sync"];
 
@@ -76,12 +77,20 @@ function assertSyncName(name: unknown): string {
    return name;
 }
 
-/** A built-in: a source the dlt child ships. A file source (`<name>.py:<function>`) arrives with the hosted child, and is refused until then. */
-function assertSyncSource(source: string, name: string) {
+/** A built-in, or a file in `sync.sourcesDir` named without a path: refused on a live write without the setting, warned at boot or reload. */
+function assertSyncSource(source: string, name: string, request: boolean) {
    if (SYNC_SOURCE_BUILTIN.test(source)) return;
-   throw new BadRequestError(
-      `Sync "${name}": \`source\` ${JSON.stringify(source)} must be \`builtin:<name>\` (${SYNC_SOURCE_BUILTIN.source}). A file source arrives with the hosted dlt child.`,
-   );
+   if (!SYNC_SOURCE_FILE.test(source)) {
+      throw new BadRequestError(
+         `Sync "${name}": \`source\` ${JSON.stringify(source)} must be \`builtin:<name>\` or \`<name>.py:<function>\`, with no path (${SYNC_SOURCE_BUILTIN.source} or ${SYNC_SOURCE_FILE.source}).`,
+      );
+   }
+   if (settings.get("sync.sourcesDir")) return;
+   const message = `Sync "${name}": \`source\` ${JSON.stringify(source)} names a file, and this server has no \`sync.sourcesDir\` (PUBLISHER_SYNC_SOURCES_DIR, --sync-sources-dir) to read one from.`;
+   if (request) {
+      throw new BadRequestError(`${message} Use \`builtin:<name>\`.`);
+   }
+   logger.warn(`${message} A run of this sync will fail.`);
 }
 
 /** Refuses a connection or storage destination that carries `syncs`: they belong to the environment, and a list stored in an entry's config would keep its secrets there. */
@@ -293,7 +302,7 @@ const isCredentialShaped = (_key: string | undefined, inner: unknown) =>
    (redactSecrets(inner, "operator") !== inner || isAuthSchemeValue(inner));
 
 // Entries come back as sent, so a merge can tell an omitted `secrets` from an empty one; no message quotes a secret, its key or a settings value.
-export function parseSyncs(raw: unknown): ApiSync[] {
+export function parseSyncs(raw: unknown, request: boolean): ApiSync[] {
    if (!Array.isArray(raw)) {
       throw new BadRequestError(
          "The `syncs` of an environment must be a list.",
@@ -334,7 +343,7 @@ export function parseSyncs(raw: unknown): ApiSync[] {
                `Sync "${name}": \`source\` must be the dlt source it reads.`,
             );
          }
-         assertSyncSource(source, name);
+         assertSyncSource(source, name, request);
       }
       // `null` unsets, as on a connection.
       if (
@@ -569,8 +578,13 @@ export class SyncService {
    }
 
    // Fails fast (400) before anything changes; apply() resolves again inside its transaction.
-   async plan(environment: string, raw: unknown): Promise<SyncPlan> {
-      const incoming = parseSyncs(raw);
+   async plan(
+      environment: string,
+      raw: unknown,
+      // A live write (REST or push), not a boot, restore or reload from config.
+      { request }: { request: boolean },
+   ): Promise<SyncPlan> {
+      const incoming = parseSyncs(raw, request);
       // Read whatever the path: an environment with no row has none, and a refusal must come before any change.
       const stored = await this.list(environment);
       // Before anything is written: what apply() would store must fit, so it is the same computation.
