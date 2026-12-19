@@ -22,7 +22,7 @@
 // (the checked-out train/<v>; the first `add` opens it at --base) as a merge
 // commit whose subject carries `[skip ci]` and whose trailers name the PR and
 // head. It refuses a PR whose checks are not all green (unless --force), and
-// a head already boarded; a newer head of a boarded PR boards its delta. rerere
+// its latest boarded head; a newer head of a boarded PR boards its delta. rerere
 // is on (this repository's config), so each conflict is resolved once: a
 // conflict stops it, resolve and `git add`, then `add --resume`.
 // `checkpoint` records a commit (default origin/train/<v>) whose build.yml and
@@ -380,10 +380,12 @@ export function boardingOrder(m) {
 
 /** Whether `sha` of PR `pr` is already on the train (as a step or a boarding). */
 export function isBoarded(m, pr, sha) {
-  return (
-    (m.steps ?? []).some((s) => s.pr === pr && s.prHead === sha) ||
-    (m.boardings ?? []).some((b) => b.pr === pr && b.sha === sha)
-  );
+  return latestBoarded(m, pr) === sha;
+}
+
+/** The head a PR was last boarded at, or undefined. */
+export function latestBoarded(m, pr) {
+  return boardingOrder(m).find((e) => e.pr === pr)?.prHead;
 }
 
 /** The files git reports it resolved from rerere's recorded resolutions. */
@@ -916,18 +918,22 @@ export class Train {
 
   /** `add <pr>`: merges the PR's current head onto the train's tip. */
   add({ pr: n, force = false, base = "origin/main", now = () => new Date() }) {
-    this.ensureRerere();
-    const m = this.exists() ? this.load() : this.open(base);
-    if (m.pending) {
+    const pending = this.exists() && this.load().pending;
+    if (pending) {
       throw new Error(
-        `boarding #${m.pending.pr} stopped on a conflict; finish it with add --resume`,
+        `boarding #${pending.pr} stopped on a conflict; finish it with add --resume`,
       );
-    }
-    if (this.git("rev-parse", "--abbrev-ref", "HEAD") !== m.branch) {
-      throw new Error(`check out ${m.branch} first`);
     }
     if (this.git("status", "--porcelain", "--untracked-files=no")) {
       throw new Error("the worktree has changes; add needs a clean one");
+    }
+    this.ensureRerere();
+    const m = this.exists() ? this.load() : this.open(base);
+    if (m.status !== "boarding" && m.status !== "built") {
+      throw new Error(`cannot board a train that is ${m.status}`);
+    }
+    if (this.git("rev-parse", "--abbrev-ref", "HEAD") !== m.branch) {
+      throw new Error(`check out ${m.branch} first`);
     }
     const tip = m.tip ?? m.head;
     const head = this.git("rev-parse", "HEAD");
@@ -947,6 +953,27 @@ export class Train {
       throw new Error(
         `#${n} is already boarded at ${p.headRefOid.slice(0, 12)}`,
       );
+    }
+    const old = latestBoarded(m, n);
+    if (
+      old &&
+      this.sh("git", ["merge-base", "--is-ancestor", old, p.headRefOid], {
+        allowFail: true,
+      }).status !== 0
+    ) {
+      this.git("fetch", "--quiet", "origin", `pull/${n}/head`);
+      if (
+        this.sh("git", ["merge-base", "--is-ancestor", old, p.headRefOid], {
+          allowFail: true,
+        }).status !== 0 &&
+        !force
+      ) {
+        throw new Error(
+          `#${n}'s head ${p.headRefOid.slice(0, 12)} does not contain its boarded head ${old.slice(0, 12)} ` +
+            "(force-pushed?); the train keeps the old content, so its replay would not match. " +
+            "Rebuild the train, or --force",
+        );
+      }
     }
     const { green, bad } = this.checks(n);
     if (!green && !force) {
@@ -1010,7 +1037,11 @@ export class Train {
         throw new Error(`boarding #${n}: git merge failed\n${r.err}`);
       }
       // Every conflict was one rerere had seen; its resolution is staged.
+      // Pending first, so a failed commit leaves add --resume to finish it.
+      m.pending = { ...boarding, files: byRerere };
+      this.save(m);
       this.git("commit", "--quiet", "--no-verify", "-m", message);
+      delete m.pending;
     }
     return this.recordBoarding(m, boarding, {
       files: byRerere,
@@ -1039,6 +1070,15 @@ export class Train {
     }
     const tip = m.tip ?? m.head;
     const message = boardMessage({ ...b, branch: m.branch });
+    const onTip = (rev) =>
+      this.sh("git", ["merge-base", "--is-ancestor", tip, rev], {
+        allowFail: true,
+      }).status === 0;
+    if (!onTip(this.merging() ? "HEAD" : "HEAD^1")) {
+      throw new Error(
+        `the boarding is not on the train's tip ${tip.slice(0, 12)}`,
+      );
+    }
     if (this.merging()) {
       if (this.git("rev-parse", "MERGE_HEAD") !== b.sha) {
         throw new Error(
@@ -1060,15 +1100,6 @@ export class Train {
         );
       }
       this.git("commit", "--amend", "--quiet", "--no-verify", "-m", message);
-    }
-    if (
-      this.sh("git", ["merge-base", "--is-ancestor", tip, "HEAD^1"], {
-        allowFail: true,
-      }).status !== 0
-    ) {
-      throw new Error(
-        `the boarding is not on the train's tip ${tip.slice(0, 12)}`,
-      );
     }
     const { files, ...boarding } = b;
     delete m.pending;
@@ -1155,7 +1186,7 @@ export class Train {
 
   /** Teaches rerere every resolution the train's own merges made (its
    * boardings, its step merges, main merged in), in worktree `wt`, so that a
-   * replay on another machine, or after the cache expired, repeats them. */
+   * replay after the cache expired, or with a stale entry, repeats them. */
   learn(wt, from, to) {
     const g = (...a) => this.git("-C", wt, ...a);
     const lines = g(
@@ -1172,17 +1203,36 @@ export class Train {
     for (const line of lines) {
       const [commit, first, ...others] = line.split(" ");
       g("checkout", "-q", "--detach", first);
+      // No autoupdate here: the conflicts stay in the index, so a resolution
+      // recorded earlier (perhaps a discarded one) is forgotten and the
+      // train's own replaces it.
       this.sh(
         "git",
-        ["-C", wt, "merge", "--no-commit", "--no-ff", "-q", ...others],
-        {
-          allowFail: true,
-        },
+        [
+          "-C",
+          wt,
+          "-c",
+          "rerere.autoupdate=false",
+          "merge",
+          "--no-commit",
+          "--no-ff",
+          "-q",
+          ...others,
+        ],
+        { allowFail: true },
       );
+      const files = g("diff", "--name-only", "--diff-filter=U")
+        .split("\n")
+        .filter(Boolean);
       const rr = path.resolve(wt, g("rev-parse", "--git-path", "MERGE_RR"));
-      if (existsSync(rr) && statSync(rr).size > 0) {
+      if (files.length && existsSync(rr) && statSync(rr).size > 0) {
+        this.sh("git", ["-C", wt, "rerere", "forget", "--", ...files], {
+          allowFail: true,
+        });
         g("rerere");
-        g("checkout", "-q", commit, "--", ".");
+        this.sh("git", ["-C", wt, "checkout", "-q", commit, "--", ...files], {
+          allowFail: true,
+        });
         g("rerere");
         learned++;
       }
@@ -1195,20 +1245,58 @@ export class Train {
    * one merge per PR in boarding order, each at its latest boarded head,
    * rerere repeating the resolutions. Throws on a conflict rerere cannot
    * resolve. */
-  replayBuild(m, { main }) {
+  replayBuild(m, { main, upTo }) {
     this.ensureRerere();
+    if (m.replayWorktree) {
+      this.sh("git", ["worktree", "remove", "--force", m.replayWorktree], {
+        allowFail: true,
+      });
+      rmSync(path.dirname(m.replayWorktree), { recursive: true, force: true });
+      delete m.replayWorktree;
+      this.save(m);
+    }
     this.git("fetch", "--quiet", "origin");
     const baseSha = this.git("rev-parse", `origin/${main}^{commit}`);
     const order = boardingOrder(m);
     if (!order.length) throw new Error("nothing is boarded");
     for (const s of order) this.git("cat-file", "-e", `${s.prHead}^{commit}`);
     const tip = m.tip ?? m.head;
+    // Learn up to the checkpoint when it is on the train: a main merge after
+    // the last boarding is in it.
+    const to =
+      upTo &&
+      this.sh("git", ["merge-base", "--is-ancestor", tip, upTo], {
+        allowFail: true,
+      }).status === 0
+        ? upTo
+        : tip;
+    // Replay reproduces merges only; a commit straight on the train is not.
+    for (const line of this.git(
+      "rev-list",
+      "--first-parent",
+      "--no-merges",
+      "--parents",
+      `${m.base.sha}..${to}`,
+    )
+      .split("\n")
+      .filter(Boolean)) {
+      const [c, parent] = line.split(" ");
+      if (
+        this.git("rev-parse", `${c}^{tree}`) !==
+        this.git("rev-parse", `${parent}^{tree}`)
+      ) {
+        this.log(
+          `# warning: ${c.slice(0, 12)} changes the train outside a merge; the replay will not have it`,
+        );
+      }
+    }
+    let keep = false;
     const scratch = mkdtempSync(path.join(tmpdir(), "train-replay-"));
     const wt = path.join(scratch, "wt");
     this.git("worktree", "add", "--quiet", "--detach", wt, baseSha);
     const g = (...a) => this.git("-C", wt, ...a);
     try {
-      const learned = this.learn(wt, m.base.sha, tip);
+      const learned = this.learn(wt, m.base.sha, to);
       g("checkout", "-q", "--detach", baseSha);
       const steps = [];
       let prevTree = g("rev-parse", "HEAD^{tree}");
@@ -1228,12 +1316,24 @@ export class Train {
           const files = g("diff", "--name-only", "--diff-filter=U")
             .split("\n")
             .filter(Boolean);
-          if (files.length || !byRerere.length) {
+          if (files.length) {
+            // A conflict the train never had (a delta merged in a new order):
+            // resolve it here once; rerere records it for the next replay.
+            keep = true;
+            m.replayWorktree = wt;
+            this.save(m);
             throw new Error(
-              `replay step ${s.step} (#${s.pr}): ` +
-                (files.length
-                  ? `rerere has no resolution for ${files.join(", ")}; board the fix again (add) so the train records one`
-                  : `git merge failed\n${r.err}`),
+              [
+                `replay step ${s.step} (#${s.pr}): rerere has no resolution for ${files.join(", ")}.`,
+                `Resolve it in ${wt}, \`git add\` the files and \`git commit --no-edit\` there`,
+                "(rerere records it), then run replay again. The final tree is still checked",
+                "against the checkpoint.",
+              ].join("\n"),
+            );
+          }
+          if (!byRerere.length) {
+            throw new Error(
+              `replay step ${s.step} (#${s.pr}): git merge failed\n${r.err}`,
             );
           }
           g("commit", "--quiet", "--no-verify", "-m", message);
@@ -1268,11 +1368,13 @@ export class Train {
         learned,
       };
     } finally {
-      this.sh("git", ["worktree", "remove", "--force", wt], {
-        allowFail: true,
-      });
-      rmSync(scratch, { recursive: true, force: true });
-      this.sh("git", ["worktree", "prune"], { allowFail: true });
+      if (!keep) {
+        this.sh("git", ["worktree", "remove", "--force", wt], {
+          allowFail: true,
+        });
+        rmSync(scratch, { recursive: true, force: true });
+        this.sh("git", ["worktree", "prune"], { allowFail: true });
+      }
     }
   }
 
@@ -1298,8 +1400,8 @@ export class Train {
   async replay({ execute = false, main = "main", checkpoint } = {}) {
     const m = this.load();
     if (m.pending) throw new Error(`boarding #${m.pending.pr} is unfinished`);
-    const r = this.replayBuild(m, { main });
     const c = this.checkpointFor(m, checkpoint);
+    const r = this.replayBuild(m, { main, upTo: c?.sha ?? undefined });
     this.log(
       `# replay of ${m.branch} on origin/${main} (${r.base.sha.slice(0, 12)}): ` +
         `${r.steps.length} PRs, ${r.learned} resolutions taught to rerere`,
@@ -1448,9 +1550,14 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
         ? train.addResume()
         : train.add({
             pr: (() => {
-              const arg = process.argv[3];
-              if (!arg || arg.startsWith("--"))
-                throw new Error("add takes a PR number: add <pr>");
+              const arg = process.argv
+                .slice(3)
+                .find(
+                  (a, i, all) =>
+                    !a.startsWith("--") &&
+                    !["--base", "--branch", "--dir"].includes(all[i - 1]),
+                );
+              if (!arg) throw new Error("add takes a PR number: add <pr>");
               return parsePrs(arg)[0];
             })(),
             force: flag("force"),
@@ -1465,7 +1572,8 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
         main: option("main") ?? "main",
         checkpoint: option("checkpoint"),
       });
-      if (r.status === "mismatch") process.exit(1);
+      if (r.status === "mismatch" || r.status === "no-checkpoint")
+        process.exit(1);
     } else if (command === "costs") {
       train.costs(
         String(option("runs") ?? "")
