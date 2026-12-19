@@ -217,6 +217,7 @@ for (const target of targets) {
                      const verdict: Verdict = run!.loadError
                         ? {
                              failure: `load: ${run!.loadError}`,
+                             answerFailure: `load: ${run!.loadError}`,
                              answeredBy: "-",
                              tolerated: [],
                           }
@@ -271,6 +272,8 @@ for (const target of targets) {
                      if (ANSWER_STILL_LIVE.has(gap.kind)) {
                         it(`${q.name}: equal to live, gap ${gap.kind} included`, () => {
                            expect(setupError).toBeUndefined();
+                           // Undefined only when the case never ran.
+                           expect(verdicts[i]).toBeDefined();
                            expect(verdicts[i]?.answerFailure).toBeUndefined();
                         });
                      }

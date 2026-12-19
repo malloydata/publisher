@@ -285,14 +285,16 @@ const POSTGRES_NEST: Gap = {
 };
 
 /**
- * Publisher reads no string collation on Snowflake, so it cannot prove a
- * string key's two sides compare under one, and refuses `inline=` on it
- * (docs/materialization.md, `inline=`): the source serves live.
+ * `inline=` on a string key is built only where Publisher proves both sides
+ * compare under one collation (docs/materialization.md, `inline=`): never
+ * on Snowflake, whose collations it does not read, and on BigQuery and
+ * Postgres only when both sides are plain columns of tables, which a
+ * `wh.sql()` source and a query source are not. The source answers live.
  */
-const SNOWFLAKE_STRING_KEY: Gap = {
+const STRING_KEY_UNREAD: Gap = {
    kind: "live",
    reason:
-      "inline= on a string key is refused on Snowflake, whose collations Publisher does not read, so the source answers live (materialize-not-built)",
+      "inline= on a string key whose collation Publisher cannot read (Snowflake; a side that is not a plain table column) is refused, so the source answers live (materialize-not-built)",
 };
 
 export const SHAPES: Shape[] = [
@@ -1497,6 +1499,14 @@ source: enriched_ext is enriched extend {
    {
       name: "materialize: an inline join_one on a composite key",
       extract: { refusal: "[extract-not-query]", reason: NOT_QUERY },
+      // The warehouse conformance variant: each warehouse refuses the
+      // string key (region) and the source answers live. A query's own gap
+      // is read first.
+      gaps: {
+         "snowflake:materialize_database": STRING_KEY_UNREAD,
+         "bigquery:materialize_database": STRING_KEY_UNREAD,
+         "postgres:materialize_database": STRING_KEY_UNREAD,
+      },
       about: "#(materialize) inline= on a join_one keyed by (region, order_date): each order meets its region's day, stored as columns of the order (v2 only)",
       variants: ["materialize_database"],
       files: {
@@ -1522,25 +1532,16 @@ source: with_day is orders_raw extend {
             name: "a joined dimension",
             malloy:
                "run: with_day -> { group_by: region, d.day_orders; aggregate: total }",
-            gaps: {
-               "snowflake:materialize_database": SNOWFLAKE_STRING_KEY,
-            },
          },
          {
             name: "a row-grain aggregate through the join",
             malloy:
                "run: with_day -> { group_by: region; aggregate: day_share is sum(amount / d.day_total) }",
-            gaps: {
-               "snowflake:materialize_database": SNOWFLAKE_STRING_KEY,
-            },
          },
          {
             name: "an order filtered on its day's total",
             malloy:
                "run: with_day -> { where: d.day_total > 100; aggregate: total, n is count() }",
-            gaps: {
-               "snowflake:materialize_database": SNOWFLAKE_STRING_KEY,
-            },
          },
          {
             name: "an aggregate at the join's own grain",
