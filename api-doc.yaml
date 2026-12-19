@@ -15474,7 +15474,9 @@ components:
                 when its package next loads (`resumedBy`).
                 `RUN_INTERRUPTED_REPEATEDLY` (from 0.28.0): a resume
                 (`resumeOf`) interrupted in turn; a run is resumed at most
-                once, so it is not resumed, and `errorRetryable` is `false`.
+                once, so it is not resumed, and `errorRetryable` is `false`:
+                nothing retries it on its own. A build requested again by hand
+                can succeed.
             resumeOf:
               x-audience: [host, public]
               type: string

@@ -139,7 +139,10 @@ not at all, and a publish or a delete is committed or not), `.staging/` and `.le
 every version folder has a row. A run's tables are the exception to "committed content only": a
 table an interrupted run already swapped into place serves its rows, as
 [below](#what-a-name-serves-after-an-interrupted-run) says. The crash matrix asserts each recovery
-in this table.
+in this table. "A new build is accepted" holds once the run is settled; from 0.28.0 an interrupted
+standalone run that recorded the tables it builds is first resumed when its package next loads
+([A run resumed on boot](#a-run-resumed-on-boot)), and until the resume settles it holds the
+package's run slot like any run, so a new build answers 409 naming it.
 
 A run killed before `MANIFEST_ROWS_READY`, while it builds, has no manifest. Its Publisher-named
 tables are dropped the same way, under the same keep rules. A table at an author's `name=` is kept:
@@ -475,8 +478,11 @@ the host's re-send is the one actor that settles them, so its record gains
 `metadata.resumeSkipped: "host_instructed"` and nothing else. An interrupted run is not resumed
 either when a later run of its package and version was created (`superseded`), when it recorded no
 table (`nothing_recorded`), or when the resume cannot be created, for example its version is no
-longer `latest` (`refused`). A run the scheduler fired resumes as a scheduled run, and only when
-the scheduler's cap on its runs in flight has room; until then it waits.
+longer `latest` (`refused`). Any later run of the same package and version supersedes it,
+whichever sources that run built: the rule is conservative, and a source the later run did not build
+is rebuilt by the next run of it. A run the scheduler fired resumes as a scheduled run; a fire that
+meets the resume is held behind it, as behind any run. Nothing is resumed once a shutdown has begun:
+a run the shutdown would interrupt as it is created is left for the next boot.
 
 `materialization.resumeOnBoot` (`PUBLISHER_MATERIALIZATION_RESUME_ON_BOOT`,
 `--no-materialization-resume-on-boot`) turns it off: an interrupted run then stays `FAILED`,

@@ -14,7 +14,6 @@ import {
    keptByResume,
    resumeDecision,
    RunResumer,
-   type ResumeAdmission,
    type ResumeCreateOptions,
    type ResumedTargets,
 } from "./run_resume";
@@ -329,7 +328,7 @@ describe("RunResumer", () => {
       expect(created).toHaveLength(1);
    });
 
-   it("holds a scheduled run's resume while the scheduler's cap is full, and resumes it once admitted", async () => {
+   it("resumes a scheduled run as a scheduled run", async () => {
       const r = run("r1", 0, {
          metadata: {
             mode: "auto",
@@ -337,46 +336,28 @@ describe("RunResumer", () => {
             ...INTERRUPTED_RUN_METADATA,
          },
       });
-      let open = false;
-      const counted: string[] = [];
-      const admission: ResumeAdmission = {
-         admit: () => open,
-         resumed: (resume) => counted.push(resume.id),
-      };
-      const { resumer, created, byId } = resumerOver([r], {
-         r1: [target("swapped")],
-      });
-      resumer.configure({ enabled: true, admission, retryMs: 10 });
-      try {
-         await resumer.resumePackage("e", "pkg");
-         expect(created).toHaveLength(0);
-         expect(byId.get("r1")!.metadata?.resumeSkipped).toBeUndefined();
-         open = true;
-         const deadline = Date.now() + 5_000;
-         while (created.length === 0 && Date.now() < deadline) {
-            await new Promise((resolve) => setTimeout(resolve, 10));
-         }
-         // Let the pass that created it finish its marks.
-         await resumer.resumePackage("e", "pkg");
-         expect(created).toHaveLength(1);
-         expect(created[0].trigger).toBe("scheduler");
-         expect(counted).toEqual(["resume-of-r1"]);
-      } finally {
-         resumer.stop();
-      }
-   });
-
-   it("an on-demand run is never held by the scheduler's admission", async () => {
-      const r = run("r1", 0);
       const { resumer, created } = resumerOver([r], {
          r1: [target("swapped")],
       });
-      resumer.configure({
-         enabled: true,
-         admission: { admit: () => false, resumed: () => undefined },
-      });
       await resumer.resumePackage("e", "pkg");
       expect(created).toHaveLength(1);
+      expect(created[0].trigger).toBe("scheduler");
+   });
+
+   it("resumes nothing once a shutdown has begun, even a pass already under way", async () => {
+      const r = run("r1", 0);
+      const { resumer, created, byId } = resumerOver([r], {
+         r1: [target("swapped")],
+      });
+      const pass = resumer.resumePackage("e", "pkg");
+      // The shutdown begins before the pass reads its runs.
+      resumer.stop();
+      await pass;
+      await resumer.resumePackage("e", "pkg");
+      expect(created).toHaveLength(0);
+      // Not recorded either way: the next boot decides.
+      expect(byId.get("r1")!.metadata?.resumeSkipped).toBeUndefined();
+      expect(byId.get("r1")!.metadata?.resumedBy).toBeUndefined();
    });
 });
 

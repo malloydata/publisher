@@ -28,8 +28,9 @@
  * turn is recorded {@link RUN_INTERRUPTED_REPEATEDLY_CODE}, not retryable,
  * and not resumed. One that fails ends FAILED as any run does. A run a host
  * instructed is never resumed: the host re-sends it, and the re-send is the
- * one actor that settles its tables. A run the scheduler fired is resumed
- * only when the scheduler's admission takes it ({@link ResumeAdmission}).
+ * one actor that settles its tables. A run the scheduler fired resumes as a
+ * scheduled run; a fire that meets it is held behind it, as behind any run.
+ * Nothing is resumed once a shutdown has begun ({@link RunResumer.stop}).
  */
 
 import type { Connection as MalloyConnection } from "@malloydata/malloy";
@@ -128,21 +129,6 @@ export function resumeDecision(
    return { kind: "resume" };
 }
 
-/**
- * The scheduler's say over resuming a run it fired: a resume is one of its
- * runs in flight, so it counts against the scheduler's cap. Absent, every
- * resume is admitted.
- */
-export interface ResumeAdmission {
-   /** Whether `run`, which the scheduler fired, may resume now. */
-   admit(run: Materialization): boolean;
-   /** The resume of a scheduler-fired run, created: the scheduler's from now on. */
-   resumed(
-      resume: Materialization,
-      owner: { environmentName: string; packageName: string },
-   ): void;
-}
-
 /** What a resume's create is given: the interrupted run's own options. */
 export interface ResumeCreateOptions {
    versionId?: VersionRef;
@@ -169,7 +155,7 @@ export interface RunResumerDeps {
       packageName: string,
       options: ResumeCreateOptions,
    ): Promise<Materialization>;
-   /** True once a shutdown has begun: nothing more is resumed. */
+   /** True once a shutdown has interrupted the runs: nothing more is resumed. */
    stopping(): boolean;
 }
 
@@ -177,9 +163,6 @@ export interface RunResumerDeps {
 export interface ResumeConfig {
    /** `materialization.resumeOnBoot`. */
    enabled: boolean;
-   admission?: ResumeAdmission;
-   /** How often a resume the admission held is offered again, in ms. */
-   retryMs?: number;
 }
 
 /** The scheduler's runs, as their metadata names them. */
@@ -192,12 +175,12 @@ export class RunResumer {
    private config: ResumeConfig = { enabled: false };
    /** One pass per package at a time: two loads never resume one run twice. */
    private readonly passes = new Map<string, Promise<void>>();
-   /** Packages with a resume the admission held, offered again on a timer. */
-   private readonly held = new Map<
-      string,
-      { environmentName: string; packageName: string }
-   >();
-   private timer: ReturnType<typeof setInterval> | undefined;
+   /**
+    * Set as a shutdown begins, before it drains the runs in flight: a
+    * resume created then would be interrupted at once, and recorded as a
+    * resume interrupted in turn.
+    */
+   private stopped = false;
 
    constructor(private readonly deps: RunResumerDeps) {}
 
@@ -209,11 +192,13 @@ export class RunResumer {
       return this.config.enabled;
    }
 
-   /** No resume is offered again. */
+   /** A shutdown has begun: nothing more is resumed. */
    stop(): void {
-      if (this.timer) clearInterval(this.timer);
-      this.timer = undefined;
-      this.held.clear();
+      this.stopped = true;
+   }
+
+   private get halted(): boolean {
+      return this.stopped || this.deps.stopping();
    }
 
    /**
@@ -221,7 +206,7 @@ export class RunResumer {
     * each it does not resume. Never throws.
     */
    resumePackage(environmentName: string, packageName: string): Promise<void> {
-      if (!this.config.enabled || this.deps.stopping()) {
+      if (!this.config.enabled || this.halted) {
          return Promise.resolve();
       }
       const key = `${environmentName}\u0000${packageName}`;
@@ -250,7 +235,8 @@ export class RunResumer {
       const store = this.deps.store();
       const history = await readRunHistory(store, environmentId, packageName);
       for (const run of history) {
-         if (settledForResume(run) || this.deps.stopping()) continue;
+         if (this.halted) return;
+         if (settledForResume(run)) continue;
          const targets = await store.listMaterializationTargets(run.id);
          const decision = resumeDecision(run, history, targets);
          if (!decision || decision.kind === "wait") continue;
@@ -298,16 +284,10 @@ export class RunResumer {
       run: Materialization,
       owner: { environmentName: string; packageName: string },
    ): Promise<void> {
-      const { admission } = this.config;
-      if (firedByScheduler(run) && admission && !admission.admit(run)) {
-         this.hold(owner);
-         logger.info(
-            "Holding the resume of an interrupted scheduled run: the scheduler is at its cap",
-            { runId: run.id, packageName: owner.packageName },
-         );
-         return;
-      }
       const metadata = run.metadata ?? {};
+      // Read again at the last moment: a shutdown that began meanwhile
+      // would interrupt the resume as it is created.
+      if (this.halted) return;
       let resumed: Materialization;
       try {
          resumed = await this.deps.create(
@@ -337,7 +317,6 @@ export class RunResumer {
          });
          return;
       }
-      if (firedByScheduler(run)) admission?.resumed(resumed, owner);
       await this.mark(run, { [RESUMED_BY_KEY]: resumed.id });
       logger.info("Resumed an interrupted run", {
          runId: run.id,
@@ -345,28 +324,6 @@ export class RunResumer {
          packageName: owner.packageName,
          versionId: run.version,
       });
-   }
-
-   /** Offer `owner`'s held resume again once the admission may take it. */
-   private hold(owner: { environmentName: string; packageName: string }): void {
-      this.held.set(
-         `${owner.environmentName}\u0000${owner.packageName}`,
-         owner,
-      );
-      if (this.timer) return;
-      this.timer = setInterval(() => {
-         const owners = [...this.held.values()];
-         this.held.clear();
-         if (owners.length === 0) {
-            clearInterval(this.timer);
-            this.timer = undefined;
-            return;
-         }
-         for (const o of owners) {
-            void this.resumePackage(o.environmentName, o.packageName);
-         }
-      }, this.config.retryMs ?? 60_000);
-      (this.timer as { unref?: () => void }).unref?.();
    }
 
    /** Merge `fields` into `run`'s metadata. Best-effort, logged. */
