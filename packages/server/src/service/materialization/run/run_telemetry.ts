@@ -85,6 +85,7 @@ export {
    recordEligibilityRefused,
    recordIncrementalStep,
    recordKeyCheck,
+   observeSchedules,
    recordManifestBindDegraded,
    recordRebind,
    recordScheduledFire,
