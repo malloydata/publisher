@@ -23,6 +23,8 @@ import {
 import {
    lazyCounter,
    lazyHistogram,
+   lazyInstrument,
+   publisherMeter,
    resetInstrumentsForTesting,
 } from "./telemetry";
 import type { components } from "./api";
@@ -726,6 +728,48 @@ export function recordExtractRefusal(reason: ExtractRefusalReason): void {
 /** Record a due standalone-scheduler fire skipped while its previous fire ran. */
 export function recordSchedulerFireSkipped(): void {
    schedulerFireSkippedCounter().add(1);
+}
+
+/**
+ * The states `publisher_materialization_schedules` counts schedules in:
+ * `stuck`, held through two of its cron's instants by one run that has not
+ * settled; `failing`, its last three fires or more failed in a row.
+ */
+export const SCHEDULE_STATES = ["stuck", "failing"] as const;
+export type ScheduleStateLabel = (typeof SCHEDULE_STATES)[number];
+
+let observedSchedules: (() => Record<ScheduleStateLabel, number>) | null = null;
+
+const schedulesGauge = lazyInstrument(() => {
+   const gauge = publisherMeter().createObservableGauge(
+      "publisher_materialization_schedules",
+      {
+         description:
+            "Standalone-scheduler schedules in each state, every state reported, 0 when none is in it. Label: state ('stuck': held through two of its cron's instants by one run that has not settled; the run is not stopped. 'failing': its last 3 fires or more failed in a row; it keeps firing on its cron).",
+      },
+   );
+   gauge.addCallback((result) => {
+      if (!observedSchedules) return;
+      let counts: Record<ScheduleStateLabel, number>;
+      try {
+         counts = observedSchedules();
+      } catch {
+         // A scrape must not fail on this gauge; it reports nothing this time.
+         return;
+      }
+      for (const state of SCHEDULE_STATES) {
+         result.observe(counts[state] ?? 0, { state });
+      }
+   });
+   return gauge;
+});
+
+/** `publisher_materialization_schedules`, read from `count` at each scrape. */
+export function observeSchedules(
+   count: () => Record<ScheduleStateLabel, number>,
+): void {
+   observedSchedules = count;
+   schedulesGauge();
 }
 
 /** Record the outcome and duration of a materialization build. */

@@ -1063,6 +1063,11 @@ export interface MaterializationSchedulerConfig {
     * scheduler's own MAX_FIRES_PER_TICK unless a test sets it.
     */
    maxFiresPerTick?: number;
+   /**
+    * Most runs the scheduler's own fires hold in flight at once
+    * (`materialization.schedulerMaxRuns`); `0` or unset: no cap.
+    */
+   maxRuns?: number;
 }
 
 /**
@@ -1081,6 +1086,7 @@ export const getMaterializationSchedulerConfig =
       }
       return {
          tickIntervalMs: settings.get("materialization.schedulerIntervalMs"),
+         maxRuns: settings.get("materialization.schedulerMaxRuns"),
       };
    };
 

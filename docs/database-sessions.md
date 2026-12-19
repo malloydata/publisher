@@ -98,7 +98,11 @@ not take a `query` session, and the reverse.
 **One queue per pool.** A caller that finds no session waits in its pool's queue, strictly first
 in, first out. The queue holds `sessions.queueMax` callers (default 100); one more fails at once.
 An interactive caller waits `sessions.waitMs` (default 10 s); a package load, a publish and a bind
-wait until their own deadline ([§4](#4-the-catalog-connection)). An interactive caller past its wait
+wait until their own deadline ([§4](#4-the-catalog-connection)). A materialization or extract
+build's statement waits as long as a build statement may run (`sessions.buildStatementTimeoutMs`,
+60 min by default; with `0`, without limit), so builds past a connection's `build` pool queue and
+are admitted as others finish, rather than failing. Stopping the run ends the wait of a materialized
+table's build statement; any other statement of a stopped build waits until a session comes free. An interactive caller past its wait
 fails with `503 CONNECTION_POOL_EXHAUSTED` ([§5](#5-admission-the-queue-and-refusal)); a load or a
 publish that reaches its deadline answers `504 PACKAGE_LOAD_TIMEOUT` (§13), and a bind's read its own
 timeout.

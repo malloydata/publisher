@@ -563,6 +563,14 @@ export const INTERRUPTED_RUN_METADATA = {
 } as const;
 
 /**
+ * The code a run records in its metadata (`errorCode`), beside
+ * `errorRetryable: false`, when `materialization.runTimeoutSeconds` ended
+ * it: FAILED, not CANCELLED, which says someone asked for it to stop. A
+ * scheduled run's retry is its schedule's next instant.
+ */
+export const RUN_TIMED_OUT_CODE = "RUN_TIMED_OUT";
+
+/**
  * Whether `m` was settled because its process went away mid-run: the open
  * sweep (its process died), the lease sweep (it stopped renewing its lease),
  * or its own process's shutdown (aborted, and unwound before the store
