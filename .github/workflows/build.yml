@@ -6,7 +6,10 @@ name: build
 on:
   push:
     branches: [main]
+  # `ready_for_review`: a draft runs the quick tier only (below), so marking it
+  # ready must start the full run.
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
   # The merge queue: its required checks run here on the queue's own commit
   # (main, the PRs queued ahead, and this one), not on the PR branch.
   merge_group:
@@ -33,6 +36,12 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  # The draft tier: on a draft pull request only `Typecheck`, `Lint and check
+  # formatting`, `Docs checks` and the server unit shards run. The other test
+  # jobs skip by their `if:` and the required gates pass, which merges nothing:
+  # a draft cannot merge, and `ready_for_review` starts the full run, whose
+  # checks replace these on the same commit (.github/workflows/CONTEXT.md).
+  #
   # Whether the test jobs below can skip their work (.github/actions/test-gate):
   # a documentation-only change, or, in the merge queue only, a commit whose
   # content is the queued pull request's head, where these jobs passed in this
@@ -250,7 +259,7 @@ jobs:
   skills_dlt:
     name: dlt child contract
     needs: test_gate
-    if: ${{ !cancelled() && needs.test_gate.outputs.skip != 'true' }}
+    if: ${{ !cancelled() && needs.test_gate.outputs.skip != 'true' && !github.event.pull_request.draft }}
     runs-on: ${{ vars.CREDIBLE_RUNNERS == 'true' && 'credible-ubuntu-24.04' || 'ubuntu-latest' }}
     timeout-minutes: 15
     steps:
@@ -298,7 +307,7 @@ jobs:
   runtime_test:
     name: ${{ matrix.runtime }} test
     needs: test_gate
-    if: ${{ !cancelled() && needs.test_gate.outputs.skip != 'true' }}
+    if: ${{ !cancelled() && needs.test_gate.outputs.skip != 'true' && !github.event.pull_request.draft }}
     runs-on: ${{ vars.CREDIBLE_RUNNERS == 'true' && 'credible-ubuntu-24.04' || 'ubuntu-latest' }}
     timeout-minutes: 30
     # The catalog database of the dlt lifecycle test below (npx only); the other leg never connects to it.
@@ -497,16 +506,16 @@ jobs:
   runtime_test_skipped:
     name: ${{ matrix.runtime }} test
     needs: test_gate
-    if: ${{ needs.test_gate.outputs.skip == 'true' }}
+    if: ${{ needs.test_gate.outputs.skip == 'true' || github.event.pull_request.draft }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     strategy:
       matrix:
         runtime: [npx, bun-direct]
     steps:
-      - name: Skipped by the test gate
+      - name: Skipped by the test gate or the draft tier
         env:
-          REASON: ${{ needs.test_gate.outputs.reason }}
+          REASON: ${{ github.event.pull_request.draft && 'A draft pull request runs the quick tier only.' || needs.test_gate.outputs.reason }}
         run: echo "$REASON"
 
   # Smoke-tests the production Docker image: builds it locally with the same
@@ -517,7 +526,7 @@ jobs:
   docker_smoke_test:
     name: Docker smoke test
     needs: test_gate
-    if: ${{ !cancelled() && needs.test_gate.outputs.skip != 'true' }}
+    if: ${{ !cancelled() && needs.test_gate.outputs.skip != 'true' && !github.event.pull_request.draft }}
     runs-on: ${{ vars.CREDIBLE_RUNNERS == 'true' && 'credible-ubuntu-24.04' || 'ubuntu-latest' }}
     timeout-minutes: 45
     # id-token is used only on main, to write the donated runners' layer cache;
@@ -903,3 +912,4 @@ jobs:
       linux: true
       macos_windows: false
       skip_tests: ${{ needs.test_gate.outputs.skip == 'true' }}
+      unit_only: ${{ github.event.pull_request.draft == true }}

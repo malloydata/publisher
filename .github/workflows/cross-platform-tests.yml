@@ -41,6 +41,14 @@ on:
         type: boolean
         required: false
         default: false
+      unit_only:
+        description: >-
+          build.yml on a draft pull request: only the server unit shards run;
+          the other Linux groups skip and `Platform: (ubuntu-latest)` passes
+          when the unit shards did.
+        type: boolean
+        required: false
+        default: false
       restore_cache:
         description: >-
           Restore and save the Bun install cache. release-gates.yml passes
@@ -87,7 +95,7 @@ jobs:
 
   linux_server_component:
     name: "Linux: server component (${{ matrix.shard }}/3)"
-    if: inputs.linux && !inputs.skip_tests
+    if: inputs.linux && !inputs.skip_tests && !inputs.unit_only
     strategy:
       fail-fast: false
       matrix:
@@ -164,7 +172,7 @@ jobs:
 
   linux_server_integration:
     name: "Linux: server integration"
-    if: inputs.linux && !inputs.skip_tests
+    if: inputs.linux && !inputs.skip_tests && !inputs.unit_only
     runs-on: ${{ vars.CREDIBLE_RUNNERS == 'true' && 'credible-ubuntu-24.04' || 'ubuntu-latest' }}
     timeout-minutes: 30
     steps:
@@ -185,7 +193,7 @@ jobs:
 
   linux_clients:
     name: "Linux: SDK, Console, skills, examples, scripts, CLI, scaffolder"
-    if: inputs.linux && !inputs.skip_tests
+    if: inputs.linux && !inputs.skip_tests && !inputs.unit_only
     runs-on: ${{ vars.CREDIBLE_RUNNERS == 'true' && 'credible-ubuntu-24.04' || 'ubuntu-latest' }}
     timeout-minutes: 30
     steps:
@@ -276,10 +284,15 @@ jobs:
         env:
           NEEDS: ${{ toJSON(needs) }}
           SKIP: ${{ inputs.skip_tests }}
+          UNIT_ONLY: ${{ inputs.unit_only }}
         run: |
           if [ "$SKIP" = "true" ]; then
             echo "Skipped by build.yml's test gate."
             exit 0
+          fi
+          if [ "$UNIT_ONLY" = "true" ]; then
+            echo "A draft pull request: only the server unit shards ran."
+            NEEDS=$(echo "$NEEDS" | jq '{linux_server_unit}')
           fi
           echo "$NEEDS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
           failed=$(echo "$NEEDS" | jq -r '[to_entries[] | select(.value.result != "success") | .key] | join(", ")')

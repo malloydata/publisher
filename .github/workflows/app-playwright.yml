@@ -5,8 +5,11 @@ name: App Playwright E2E
 
 # Every pull request, whatever its base, as build.yml does: a PR stacked on
 # another PR's branch changes the Console as much as one into main.
+# A draft runs no shard: the gate passes, and `ready_for_review` starts the
+# full run (build.yml, "The draft tier").
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
   # The merge queue: `Playwright (packages/app)` is a required check, so it
   # runs on the queue's commit too.
   merge_group:
@@ -98,7 +101,7 @@ jobs:
   playwright_shard:
     name: "Playwright shard (${{ matrix.shard }}/3)"
     needs: test_gate
-    if: ${{ !cancelled() && needs.test_gate.outputs.skip != 'true' }}
+    if: ${{ !cancelled() && needs.test_gate.outputs.skip != 'true' && !github.event.pull_request.draft }}
     strategy:
       fail-fast: false
       matrix:
@@ -259,9 +262,14 @@ jobs:
           NEEDS: ${{ toJSON(needs) }}
           SKIP: ${{ needs.test_gate.outputs.skip }}
           REASON: ${{ needs.test_gate.outputs.reason }}
+          DRAFT: ${{ github.event.pull_request.draft == true }}
         run: |
           if [ "$SKIP" = "true" ]; then
             echo "Skipped by the test gate: $REASON"
+            exit 0
+          fi
+          if [ "$DRAFT" = "true" ]; then
+            echo "A draft pull request runs no Playwright shard."
             exit 0
           fi
           echo "$NEEDS" | jq -r 'to_entries[] | select(.key != "test_gate") | "\(.key): \(.value.result)"'

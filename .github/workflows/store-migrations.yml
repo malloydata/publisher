@@ -32,7 +32,10 @@
 name: store migrations
 
 on:
+  # A draft runs none of these (build.yml, "The draft tier"); `ready_for_review`
+  # starts them.
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - "packages/server/src/storage/**"
       - "packages/server/tests/fixtures/stores/**"
@@ -65,6 +68,7 @@ concurrency:
 jobs:
   upgrade:
     name: upgrade (latest release -> this PR)
+    if: ${{ !github.event.pull_request.draft }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -116,6 +120,7 @@ jobs:
 
   downgrade:
     name: downgrade (this PR -> latest release)
+    if: ${{ !github.event.pull_request.draft }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -165,6 +170,7 @@ jobs:
 
   hammer:
     name: hammer (store-migrations scenarios)
+    if: ${{ !github.event.pull_request.draft }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
