@@ -7934,6 +7934,14 @@ components:
                 match the version's plan for the source (matched by `sourceEntityId`, not by table address); otherwise
                 the source is rebuilt (`refreshed: full`), so a boundary never applies to a table whose definition,
                 watermark or merge keys have moved on. `reseed` overrides it either way."
+            addressScheme:
+              type: string
+              description: >-
+                The scheme `sourceEntityId` was computed under, as the boundary
+                was reported (`publisher-stored/1` from 0.28.0); echoed
+                unchanged. A boundary without it was measured under a pre-0.28
+                address: its source rebuilds in full, counted under the step
+                reason `address_scheme_changed`.
             tableId:
               type: string
               description: The table's stable identity, the `tableId` of the manifest entry the boundary was reported
@@ -8175,6 +8183,14 @@ components:
                 definition (a source's pre-edit table filed under the source's new address), so the source is unbound and
                 follows its declared fallback (live, or `409 SOURCE_REFUSED` under `freshness.fallback=refuse`), and the decline is logged and counted with reason `address_moved`.
                 Absent on an extract's entry, whose generation is matched to its address by `extract.address`."
+            addressScheme:
+              type: string
+              description: >-
+                From 0.28.0: the scheme `sourceEntityId` (and `builtAddress`)
+                was computed under, `publisher-stored/1`, written by every build
+                of a stored table. Not read-only: a host stores it and echoes it
+                unchanged. An entry without it was built before 0.28.0 under the
+                old address, and is never bound. An open set.
             sourceName:
               type: string
             modelPath:
@@ -8795,6 +8811,13 @@ components:
             exactly the entries that carry `extract` (`ExtractPlan`), which is what marks an extract's entry today.
             `kind` says what declared the source within its mechanism."
           readOnly: true
+        addressScheme:
+          type: string
+          readOnly: true
+          description: >-
+            The scheme `sourceEntityId` is computed under: `publisher-stored/1`
+            from 0.28.0, when every stored table moved to it and rebuilt once.
+            An open set.
         neverLive:
           type: boolean
           description: True when this entry's table is the only answer its readers get, derived from its fallback, not its

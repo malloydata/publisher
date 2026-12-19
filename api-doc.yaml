@@ -13168,7 +13168,8 @@ components:
           description: Name of the PostgreSQL database
         userName:
           type: string
-          description: PostgreSQL username for authentication
+          description: >-
+            PostgreSQL username for authentication. The principal the connection runs as. It is not part of a stored table's identity: one stored table serves every principal on the connection, so a connection whose principals see different rows must not use stored tables, or must be split (docs/materialization.md).
         password:
           x-audience: host
           type: string
@@ -13231,7 +13232,8 @@ components:
           description: Name of the MySQL database
         user:
           type: string
-          description: MySQL username for authentication
+          description: >-
+            MySQL username for authentication. The principal the connection runs as. It is not part of a stored table's identity: one stored table serves every principal on the connection, so a connection whose principals see different rows must not use stored tables, or must be split (docs/materialization.md).
         password:
           x-audience: host
           type: string
@@ -13259,7 +13261,8 @@ components:
           description: Name of the database to open
         user:
           type: string
-          description: SQL Server login name
+          description: >-
+            SQL Server login name. The principal the connection runs as. It is not part of a stored table's identity: one stored table serves every principal on the connection, so a connection whose principals see different rows must not use stored tables, or must be split (docs/materialization.md).
         password:
           x-audience: host
           type: string
@@ -13665,6 +13668,7 @@ components:
             through the impersonated credential. Not supported on DuckDB
             attachedDatabases entries or federated builds from a BigQuery
             source through DuckDB, which require a service account key.
+            The principal the connection runs as. It is not part of a stored table's identity: one stored table serves every principal on the connection, so a connection whose principals see different rows must not use stored tables, or must be split (docs/materialization.md).
         maximumBytesBilled:
           type: string
           description: Maximum bytes to bill for query execution (prevents runaway costs)
@@ -13687,7 +13691,8 @@ components:
           description: Snowflake account identifier
         username:
           type: string
-          description: Snowflake username for authentication
+          description: >-
+            Snowflake username for authentication. The principal the connection runs as. It is not part of a stored table's identity: one stored table serves every principal on the connection, so a connection whose principals see different rows must not use stored tables, or must be split (docs/materialization.md).
         password:
           x-audience: host
           type: ["string", "null"]
@@ -13717,7 +13722,8 @@ components:
             build runs as. It does not restrict which schemas are discoverable.
         role:
           type: ["string", "null"]
-          description: Snowflake role name
+          description: >-
+            Snowflake role name. The principal the connection runs as. It is not part of a stored table's identity: one stored table serves every principal on the connection, so a connection whose principals see different rows must not use stored tables, or must be split (docs/materialization.md).
         responseTimeoutMilliseconds:
           type: integer
           description: Query response timeout in milliseconds
@@ -13740,7 +13746,8 @@ components:
           description: Trino schema name
         user:
           type: string
-          description: Trino username for authentication
+          description: >-
+            Trino username for authentication. The principal the connection runs as. It is not part of a stored table's identity: one stored table serves every principal on the connection, so a connection whose principals see different rows must not use stored tables, or must be split (docs/materialization.md).
         password:
           x-audience: host
           type: string
@@ -13767,7 +13774,8 @@ components:
           description: Personal access token for authentication
         oauthClientId:
           type: string
-          description: OAuth M2M client ID (service principal)
+          description: >-
+            OAuth M2M client ID (service principal). The principal the connection runs as. It is not part of a stored table's identity: one stored table serves every principal on the connection, so a connection whose principals see different rows must not use stored tables, or must be split (docs/materialization.md).
         oauthClientSecret:
           x-audience: host
           type: string
@@ -15939,10 +15947,14 @@ components:
             the parameter it binds, `s(x is 50) extend { … }`, whose build
             cannot be keyed: write it as a query source over the invocation,
             `s(x is 50) -> { select: * } extend { … }`, which is stored);
-            `address_unresolved` (a run's own refusal of a source whose
-            build Malloy could not key, so its content address could not be
-            resolved, of any other shape: it alone is not built,
-            and the rest of the package is); a row-level gate the
+            `address_unresolved` (a source whose content address could not
+            be computed: a build Malloy could not key, a connection whose
+            identity did not resolve, a definition whose text was not read, a
+            `virtual()` read, a `.sql()` read whose output is not recorded,
+            or an input that is not among its ancestors; `message` names
+            which. It alone is not built, and the rest of the package is; it
+            is answered live, or refused with `load-table-unbuilt` when its
+            `freshness.fallback` is `refuse`); a row-level gate the
             table could not keep, named by the gate's kind, `access_filter`
             for a row filter (`#(access_filter)`, any of the gates that
             refused it) and `authorize` for a lock (`#(authorize)`);
@@ -16270,10 +16282,10 @@ components:
             the supplied value verbatim.
         addressScheme:
           type: string
-          enum: [publisher-stored/1]
           description: >-
-            The scheme `sourceEntityId` is computed under. Every stored table
-            moved to `publisher-stored/1` at 0.28.0 and rebuilt once.
+            The scheme `sourceEntityId` is computed under: `publisher-stored/1`
+            from 0.28.0, when every stored table moved to it and rebuilt once.
+            An open set: a later release may name another scheme.
         sql:
           type: string
           description: >-

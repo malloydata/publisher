@@ -389,7 +389,7 @@ class ConnectionUnresolvedError extends Error {
       super(
          `'${source.name}' has no content address: its connection ` +
             `'${source.connectionName}' did not resolve, so it is not built ` +
-            `and is answered live`,
+            `and is answered live (refused, when its freshness.fallback is refuse)`,
       );
    }
 }
@@ -407,7 +407,7 @@ class UntextableError extends Error {
    constructor(source: PersistSource, why: string) {
       super(
          `'${source.name}' has no content address: ${why}, so it is not ` +
-            `built and is answered live`,
+            `built and is answered live (refused, when its freshness.fallback is refuse)`,
       );
    }
 }
@@ -427,7 +427,7 @@ class AddressSharedAcrossConnectionsError extends Error {
          `'${source.name}' has no content address: a source on another ` +
             `connection (${connections.map((c) => `'${c}'`).join(", ")}) ` +
             `compiles to the same address, so no stored table is told apart ` +
-            `by connection; it is not built and is answered live`,
+            `by connection; it is not built and is answered live (refused, when its freshness.fallback is refuse)`,
       );
    }
 }

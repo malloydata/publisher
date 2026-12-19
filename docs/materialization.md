@@ -758,9 +758,9 @@ it reads, the compiler flags, and the `#(materialize)` keys that define content,
 never reads the SQL a Malloy release compiles to or how a release spells a type, so an upgrade
 that changes only those moves no address; a deliberate per-dialect epoch bump, named in the
 release notes, is the one way a release rebuilds what it changes. The connection's identity names
-the dataset it reaches (host, port, database, user, path, catalog) and never a credential, a
-`setupSQL` or a host's `fingerprint`: rotating a credential or setting a fingerprint moves no
-address. An edit to `setupSQL` that changes the data the connection reads (a different `ATTACH`,
+the dataset it reaches (host, port, database, path, catalog) and never a credential, the
+principal it runs as, a `setupSQL` or a host's `fingerprint`: rotating a credential, changing the
+principal or setting a fingerprint moves no address ([below](#one-stored-table-serves-every-principal-on-a-connection)). An edit to `setupSQL` that changes the data the connection reads (a different `ATTACH`,
 a secret, a search path) leaves the old tables at their addresses: run a full build after it. Two
 definitions of one text share one table; two of different texts are two tables, whatever SQL they
 compile to. A source whose text address cannot be computed is refused, as `address_unresolved`.
@@ -950,6 +950,29 @@ entry's `nativeSchema` lists every column of that table with its warehouse type,
 the model marks private or internal. No row value is returned. Publisher does not authenticate
 callers, so the gateway in front of it must restrict the materialization routes to operators (see
 [the operating model](security-posture.md#operating-model-a-microservice-behind-your-gateway)).
+
+### One stored table serves every principal on a connection
+
+The principal a connection runs as (its user, role, impersonated service account or auth client)
+is not part of a stored table's identity, so every principal on a connection is served the same
+stored table:
+
+- **Different rows per principal.** A connection whose principals see different rows or values
+  must not use stored tables: Snowflake row access and masking policies, Postgres row-level
+  security, BigQuery authorized views. Or give each visibility class its own connection:
+  connections are separate identities, so their tables never meet.
+- **The first build decides.** A stored table holds what the principal that built it could see,
+  and every principal on the connection is served that table.
+- **Name resolution.** An unqualified `conn.table('orders')` resolves through the principal's
+  `search_path` or default namespace when the table is built, and does not follow a later principal
+  change. Use fully qualified names where principals differ.
+- **Rotation rebuilds nothing.** Changing or rotating a principal (Vault dynamic users, per-lease
+  service users included) moves no address. The one exception is a connection whose identity is
+  the driver's own digest, which can include the user: there a principal change still rebuilds.
+
+Before 0.28.0 a change of `user` on Postgres, MySQL and Trino rebuilt every stored table of the
+connection; it no longer does. Publisher's own access controls (givens, `#(access_filter)`,
+`#(authorize)`) are unaffected: they are evaluated per request on the table, as before.
 
 ### Build failure codes
 

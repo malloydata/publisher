@@ -712,6 +712,9 @@ export function addressLeftovers(
          for (const recorded of reclaimableEntries(other)) {
             if (
                recorded.sourceEntityId === entry.sourceEntityId ||
+               // Recorded under the text address: a 0.28 build drops its own
+               // copies, so only a pre-flip key can have left one.
+               recorded.addressScheme !== undefined ||
                entryDestination(recorded) ||
                recordedTableKey(recorded) !== key
             ) {
@@ -1277,6 +1280,12 @@ type DropManifestEntries = Reclaimer["dropManifestEntries"];
  * the package still references.
  */
 export class Reclaimer {
+   /**
+    * The address leftovers this process has dropped, by environment,
+    * package, connection and name ({@link reclaimAddressLeftovers}).
+    */
+   private readonly sweptLeftovers = new Set<string>();
+
    constructor(
       private readonly deps: {
          repository: () => RunStore;
@@ -3196,6 +3205,15 @@ export class Reclaimer {
                   if (!connection) continue;
                   for (const name of table.names) {
                      if (kept.keep.has(leafReferenceKey(name))) continue;
+                     // Dropped once already by this process: the old run
+                     // stays in history, so it would be named every commit.
+                     const sweptKey = JSON.stringify([
+                        environmentName,
+                        packageName,
+                        table.connectionName,
+                        name,
+                     ]);
+                     if (this.sweptLeftovers.has(sweptKey)) continue;
                      try {
                         await onWritableConnection(
                            environment,
@@ -3217,6 +3235,7 @@ export class Reclaimer {
                               ),
                         );
                         recordDropTables("success", "database", "reclaim");
+                        this.sweptLeftovers.add(sweptKey);
                         dropped.push(name);
                      } catch (err) {
                         recordDropTables("failed", "database", "reclaim");

@@ -91,7 +91,9 @@ export interface CompilerFiling {
  * rendered source can read (by sourceID, through every upstream the render
  * may inline), decides which of them may fill it: a key a reached source
  * maps to holds only a reached source's own entry, or none, never an
- * unreached sibling's. Two reached sources of one key hold the same rows;
+ * unreached sibling's. Two reached sources of one key compute the same rows,
+ * though each table was built at its own time, so the one read may be of the
+ * other's age (D37);
  * the first by sourceID with an entry fills it, whatever order the walk
  * reached them in, so the build reads one table for both,
  * deterministically, and its `builtFrom` names that one. `prefer` (the

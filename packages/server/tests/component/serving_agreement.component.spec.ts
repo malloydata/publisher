@@ -252,7 +252,7 @@ async function buildDaily(pkg: Package, table: string): Promise<string> {
 }
 
 describe("serving after a connection edit and a rebuild", () => {
-   it("serves from the table built under the new address", async () => {
+   it("serves from the table rebuilt at the same address: a fingerprint moves no stored address", async () => {
       const { env, pkg } = await loadPackage({ "model.malloy": DUCK_MODEL }, [
          duck("data-1"),
       ]);

@@ -976,6 +976,10 @@ build. A connection that sets neither keeps the identity it had before. Together
 bound above, this means raising a timeout that cancelled a build also rebuilds every persisted
 source on a connection without a `fingerprint`.
 
+## The principal and stored tables
+
+A connection's user, role, impersonated service account or auth client is its principal. The principal a connection runs as is not part of a stored table's identity, so one stored table serves every principal on the connection, built with what its first builder could see. A connection whose principals see different rows (warehouse row-level security, masking policies, authorized views) must not use stored tables, or must be split into one connection per visibility class. See [materialization.md](materialization.md#one-stored-table-serves-every-principal-on-a-connection).
+
 ## Credentials in API responses
 
 A connection's credentials are write-only. `password`, `connectionString`, `serviceAccountKeyJson`,
