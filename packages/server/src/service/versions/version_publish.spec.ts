@@ -728,8 +728,8 @@ describe("a published version holds no link", () => {
       const files = await kept();
       expect(files?.files.has("in.csv")).toBe(true);
       expect([...(files?.refused ?? [])]).toEqual([
-         ["gone.csv", "dropped: link-dangling"],
-         ["out.csv", "dropped: link-out-of-package"],
+         ["gone.csv", "dropped: link-unresolved"],
+         ["out.csv", "dropped: link-unresolved"],
       ]);
       expect(
          droppedEntryWarnings(files).map((w) => [w.code, w.subject]),

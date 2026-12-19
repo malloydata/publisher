@@ -105,16 +105,16 @@ describe("a manifest across normalizing", () => {
          ["in.csv", { size: 1, sha256: "aa" }],
          ["o.csv", { size: 1, sha256: "aa" }],
       ]),
-      refused: new Map([["out.csv", "dropped: link-out-of-package"]]),
+      refused: new Map([["out.csv", "dropped: link-unresolved"]]),
    };
 
    it("records each dropped entry by path, a dot path left out", () => {
       const files = withDropped({ files: new Map(), refused: new Map() }, [
-         { path: "out.csv", reason: "link-out-of-package" },
-         { path: ".hidden/x", reason: "link-dangling" },
+         { path: "out.csv", reason: "link-unresolved" },
+         { path: ".hidden/x", reason: "link-unresolved" },
       ]);
       expect([...files.refused]).toEqual([
-         ["out.csv", "dropped: link-out-of-package"],
+         ["out.csv", "dropped: link-unresolved"],
       ]);
       expect(droppedEntryWarnings(files)).toEqual([
          expect.objectContaining({
@@ -146,7 +146,7 @@ describe("a manifest across normalizing", () => {
             ["d/x.csv", { size: 1, sha256: "aa" }],
             ["d/sub/y.csv", { size: 1, sha256: "bb" }],
          ]),
-         refused: new Map([["d/out.csv", "dropped: link-out-of-package"]]),
+         refused: new Map([["d/out.csv", "dropped: link-unresolved"]]),
       };
       expect(versionFilesDiffer(unfollowed, copied)).toEqual([]);
    });
@@ -156,7 +156,7 @@ describe("a manifest across normalizing", () => {
       // placed tree is the same, without it, either way.
       const dangling: VersionFiles = {
          ...plainNow,
-         refused: new Map([["out.csv", "dropped: link-dangling"]]),
+         refused: new Map([["out.csv", "dropped: link-unresolved"]]),
       };
       expect(versionFilesDiffer(plainNow, dangling)).toEqual([]);
       const kept: VersionFiles = {

@@ -85,10 +85,10 @@ describe("normalizePackageTree", () => {
       );
       try {
          expect(await normalizePackageTree(dir)).toEqual([
-            { path: "data/gone.csv", reason: "link-dangling" },
-            { path: "data/out.csv", reason: "link-out-of-package" },
+            { path: "data/gone.csv", reason: "link-unresolved" },
+            { path: "data/out.csv", reason: "link-unresolved" },
             { path: "data/s.sock", reason: "special-file" },
-            { path: "data/up", reason: "link-loop" },
+            { path: "data/up", reason: "link-unresolved" },
          ]);
       } finally {
          await new Promise<void>((resolve) => server.close(() => resolve()));
@@ -147,10 +147,10 @@ describe("normalizePackageTree", () => {
       fs.symlinkSync("a", path.join(dir, "0"));
       const dropped = await normalizePackageTree(dir);
       expect(dropped).toEqual([
-         { path: "0/gone.csv", reason: "link-dangling" },
-         { path: "0/out.csv", reason: "link-out-of-package" },
-         { path: "a/gone.csv", reason: "link-dangling" },
-         { path: "a/out.csv", reason: "link-out-of-package" },
+         { path: "0/gone.csv", reason: "link-unresolved" },
+         { path: "0/out.csv", reason: "link-unresolved" },
+         { path: "a/gone.csv", reason: "link-unresolved" },
+         { path: "a/out.csv", reason: "link-unresolved" },
       ]);
       expect(fs.readdirSync(path.join(dir, "0"))).toEqual([]);
    });
@@ -163,7 +163,7 @@ describe("normalizePackageTree", () => {
       fs.symlinkSync("../d2", path.join(dir, "d1", "to2"));
       fs.symlinkSync("../d1", path.join(dir, "d2", "to1"));
       const dropped = await normalizePackageTree(dir);
-      expect(dropped.every((d) => d.reason === "link-loop")).toBe(true);
+      expect(dropped.every((d) => d.reason === "link-unresolved")).toBe(true);
       expect(dropped.length).toBeGreaterThan(0);
       expect(kind(path.join(dir, "d1", "to2"))).toBe("dir");
       expect(
@@ -275,7 +275,7 @@ describe("normalizePackageTree", () => {
          );
          fs.symlinkSync(outside, path.join(dir, "away"), "junction");
          expect(await normalizePackageTree(dir)).toEqual([
-            { path: "away", reason: "link-out-of-package" },
+            { path: "away", reason: "link-unresolved" },
          ]);
          expect(kind(path.join(dir, "deeper"))).toBe("dir");
          expect(

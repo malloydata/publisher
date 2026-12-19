@@ -56,14 +56,12 @@ export function droppedEntryWarnings(
       .filter(([, reason]) => reason.startsWith(DROPPED_PREFIX))
       .map(([file, reason]) => {
          const why = reason.slice(DROPPED_PREFIX.length);
+         // One wording for every link, whatever it led to: what a link out
+         // of the package leads to is never reported.
          const what =
-            why === "link-out-of-package"
-               ? "it is a link that leads out of the package"
-               : why === "link-dangling"
-                 ? "it is a link to nothing"
-                 : why === "link-loop"
-                   ? "it is a link that leads back into itself"
-                   : "it is not a regular file";
+            why === "special-file"
+               ? "it is not a regular file"
+               : "it is a link that leads to no file or directory in the package";
          return {
             code: "package-link-dropped",
             subject: file,
