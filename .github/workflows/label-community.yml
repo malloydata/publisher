@@ -1,11 +1,12 @@
 name: Label community PRs
 
-# Adds the `community` label to a pull request whose author is not a maintainer.
+# Adds the `community` label to a pull request whose author is not a maintainer,
+# and requests a review from the maintainer who reviews community contributions.
 #
 # SECURITY: pull_request_target runs in the base repository's context with a
 # token that can write. So this workflow never checks out, builds or runs code
 # from the pull request, and reads nothing from it but the number and the
-# author's association. Its one action is a call to the labels API. Do not add
+# author's association. It only calls the labels and review-request APIs. Do not add
 # a checkout step or a step that runs pull-request content.
 on:
   pull_request_target:
@@ -29,3 +30,9 @@ jobs:
           GH_REPO: ${{ github.repository }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
         run: gh api "repos/$GH_REPO/issues/$PR_NUMBER/labels" -f "labels[]=community"
+      - name: Request a review
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: gh api "repos/$GH_REPO/pulls/$PR_NUMBER/requested_reviewers" -f "reviewers[]=kylenesbit"
