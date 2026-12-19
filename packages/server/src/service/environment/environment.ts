@@ -195,7 +195,7 @@ import {
    landingSchemas,
    type LandedSchemas,
    type LandingSchemas,
-} from "../sync_schemas";
+} from "../syncs/sync_schemas";
 import {
    BUILD_PLAN_REFRESH_WAIT_MS,
    type PackageMaterialization,

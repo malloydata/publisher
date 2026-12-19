@@ -2,10 +2,10 @@
 // SPDX-License-Identifier: MIT
 
 import { describe, expect, it, spyOn } from "bun:test";
-import type { components } from "../api";
-import { logger } from "../logger";
+import type { components } from "../../api";
+import { logger } from "../../logger";
 import type { DuckDBConnection } from "@malloydata/db-duckdb";
-import { createSchemas } from "./materialization/run/storage_admin";
+import { createSchemas } from "../materialization/run/storage_admin";
 import { createSyncSchemas, landingSchemas } from "./sync_schemas";
 
 type ApiConnection = components["schemas"]["Connection"];

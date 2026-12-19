@@ -5,13 +5,13 @@ import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { PUBLISHER_DATA_DIR } from "../constants";
-import { installSettings } from "../test_helpers/settings_env";
-import { startedStore } from "../test_helpers/started_store";
-import type { Environment } from "./environment/environment";
-import { EnvironmentStore } from "./server_root/environment_store";
-import { parseEnvironmentName, parsePackageName } from "./core/identity";
-import { VersionService } from "./versions/version_service";
+import { PUBLISHER_DATA_DIR } from "../../constants";
+import { installSettings } from "../../test_helpers/settings_env";
+import { startedStore } from "../../test_helpers/started_store";
+import type { Environment } from "./environment";
+import { EnvironmentStore } from "../server_root/environment_store";
+import { parseEnvironmentName, parsePackageName } from "../core/identity";
+import { VersionService } from "../versions/version_service";
 
 /**
  * Watch mode serves a local package from its source directory, by its

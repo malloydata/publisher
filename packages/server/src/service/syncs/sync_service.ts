@@ -1,27 +1,27 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import type { components } from "../api";
-import { BadRequestError } from "../errors";
-import { assertSafePackageName } from "../path_safety";
-import { logger } from "../logger";
+import type { components } from "../../api";
+import { BadRequestError } from "../../errors";
+import { assertSafePackageName } from "../../path_safety";
+import { logger } from "../../logger";
 import {
    containsSecretName,
    isSecretFieldName,
    normalizeSettingKey,
    redactSecrets,
-} from "../redaction";
+} from "../../redaction";
 import type {
    ResourceRepository,
    SyncInput,
    SyncRecord,
-} from "../storage/DatabaseInterface";
+} from "../../storage/DatabaseInterface";
 import {
    isBareEntry,
    mergeSyncs,
    UNSAFE_KEYS,
-} from "./connections/connection_public_view";
-import { RESERVED_DUCKDB_CATALOG_NAMES } from "./core/reserved_catalog_names";
+} from "../connections/connection_public_view";
+import { RESERVED_DUCKDB_CATALOG_NAMES } from "../core/reserved_catalog_names";
 import { SYNC_NAME, SYNC_SOURCE_BUILTIN } from "./sync_names";
 
 type ApiSync = components["schemas"]["Sync"];

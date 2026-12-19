@@ -16,7 +16,7 @@ import type { Connection } from "@malloydata/malloy";
 import type { components } from "../../api";
 import { logger } from "../../logger";
 import { redactLocation } from "../../redaction";
-import { azureQualifiedPath } from "../azure_paths";
+import { azureQualifiedPath } from "./azure_paths";
 import {
    getFileType,
    isDataFile,

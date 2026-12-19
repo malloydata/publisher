@@ -98,7 +98,7 @@ import {
    recordConnectionType,
 } from "../connections/connection_type";
 import { UnknownConnectionKeys } from "../address/stored_identity";
-import { storedAddressPortOf } from "../stored_address_port";
+import { storedAddressPortOf } from "./stored_address_port";
 import type { VersionFiles } from "../versions/package_content_hash";
 import { droppedEntryWarnings } from "../versions/version_file_hashes";
 import {

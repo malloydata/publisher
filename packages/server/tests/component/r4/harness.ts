@@ -89,7 +89,7 @@ import {
 } from "../../../src/service/materialization/plan/addressing";
 import { computePackageBuildPlan } from "../../../src/service/materialization/plan/build_plan_compile";
 import { UnknownConnectionKeys } from "../../../src/service/address/stored_identity";
-import { storedAddressPortOf } from "../../../src/service/stored_address_port";
+import { storedAddressPortOf } from "../../../src/service/package/stored_address_port";
 import {
    addressSQL,
    compilerBuildId,

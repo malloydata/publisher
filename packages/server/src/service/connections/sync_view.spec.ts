@@ -2,12 +2,12 @@
 // SPDX-License-Identifier: MIT
 
 import { describe, expect, it } from "bun:test";
-import type { components } from "../api";
+import type { components } from "../../api";
 import {
    mergeSyncs,
    toPublicConnection,
    toPublicSync,
-} from "./connections/connection_public_view";
+} from "./connection_public_view";
 
 type ApiConnection = components["schemas"]["Connection"];
 type ApiSync = components["schemas"]["Sync"];

@@ -5,10 +5,10 @@ import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import type { components } from "../api";
-import { logger } from "../logger";
-import { Environment } from "./environment/environment";
-import * as storageAdmin from "./materialization/run/storage_admin";
+import type { components } from "../../api";
+import { logger } from "../../logger";
+import { Environment } from "./environment";
+import * as storageAdmin from "../materialization/run/storage_admin";
 
 type ApiConnection = components["schemas"]["Connection"];
 

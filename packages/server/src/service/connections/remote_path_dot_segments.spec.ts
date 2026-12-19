@@ -12,13 +12,13 @@
  */
 import { describe, expect, it } from "bun:test";
 import { azureQualifiedPath } from "./azure_paths";
-import { buildCloudStorageSecretSQL } from "./connections/cloud_storage_secret";
+import { buildCloudStorageSecretSQL } from "./cloud_storage_secret";
 import {
    allowForLockdown,
    allowedForLockdown,
    refusedOnLockedInstance,
    remotePathHasDotSegment,
-} from "./duckdb/duckdb_lockdown";
+} from "../duckdb/duckdb_lockdown";
 
 const CLIMBING = [
    "az://acct.blob.core.windows.net/c/dir/../other/x.parquet",

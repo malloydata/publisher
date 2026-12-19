@@ -173,8 +173,10 @@ const EXPLORER_PACKAGE_IMPORTS_BUT_STYLESHEET = {
 //       (docs/design/server-domain.md, section 4.3), each counting type-only
 //       imports:
 //   R15 (SD-R13) service/core/** imports only service/core,
-//       materialization/domain, settings/** and the root leaves (a root file
-//       that is not an entry point); storage/** only through an interface.
+//       materialization/domain, settings/**, service/locks/**,
+//       deprecations/**, the hash primitives and the root leaves (a root
+//       file that is not an entry point); storage/** only through an
+//       interface.
 //   R16 (SD-R14) an adapter (controller/**, mcp/**, routes/**, runtime/**,
 //       usecases/**, logs-package/**, malloy_behaviour/**, and the root
 //       entry points: server.ts, main_server.ts and the rest) never imports
@@ -496,10 +498,13 @@ const IMPORT_DIRECTION_RULES = [
          !SD_CORE.test(m) &&
          !MZ_DOMAIN.test(m) &&
          !/^settings(\/|$)/.test(m) &&
+         !/^service\/locks(\/|$)/.test(m) &&
+         !/^deprecations(\/|$)/.test(m) &&
+         m !== HASH_PRIMITIVES &&
          !isRootLeaf(m),
       allowTypeImports: false,
       message:
-         "service/core/ imports only itself, materialization/domain/, settings/ and the root leaves; it reads storage/ through an interface",
+         "service/core/ imports only itself, materialization/domain/, settings/, service/locks/, deprecations/, the hash primitives and the root leaves; it reads storage/ through an interface",
    },
    {
       id: "R16",

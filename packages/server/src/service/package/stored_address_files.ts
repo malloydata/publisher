@@ -11,10 +11,10 @@
  */
 
 import * as path from "path";
-import { storedDeclarationTexts } from "./extracts/extract_scan";
-import type { StoredAddressPort } from "./materialization/domain/plan_input";
-import type { VersionFiles } from "./versions/package_content_hash";
-import { selectFiles } from "./versions/version_file_hashes";
+import { storedDeclarationTexts } from "../extracts/extract_scan";
+import type { StoredAddressPort } from "../materialization/domain/plan_input";
+import type { VersionFiles } from "../versions/package_content_hash";
+import { selectFiles } from "../versions/version_file_hashes";
 
 /**
  * The package's DuckDB sandbox: the one connection that reads the package's

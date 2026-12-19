@@ -37,7 +37,7 @@ describe("the sync source grammar and the API specs'", () => {
    for (const file of ["api-doc.yaml", "api-doc.v1.yaml"]) {
       it(`is the pattern of Sync.source in ${file}`, () => {
          const spec = readFileSync(
-            resolve(import.meta.dir, "../../../../", file),
+            resolve(import.meta.dir, "../../../../../", file),
             "utf8",
          ).replace(/\r\n/g, "\n");
          const match = spec.match(
@@ -54,7 +54,7 @@ describe("the sync source grammar and the API specs'", () => {
 describe("the sync name rule and the API specs'", () => {
    const spec = (file: string) =>
       readFileSync(
-         resolve(import.meta.dir, "../../../../", file),
+         resolve(import.meta.dir, "../../../../../", file),
          "utf8",
       ).replace(/\r\n/g, "\n");
 
@@ -85,7 +85,7 @@ describe("the Sync schema in api-doc.yaml and what a write may send", () => {
    const sync = (
       parse(
          readFileSync(
-            resolve(import.meta.dir, "../../../../api-doc.yaml"),
+            resolve(import.meta.dir, "../../../../../api-doc.yaml"),
             "utf8",
          ),
       ) as {

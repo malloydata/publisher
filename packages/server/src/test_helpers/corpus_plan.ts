@@ -30,7 +30,7 @@ import {
    type StoredAddressInputs,
    textAddressesOf,
 } from "../service/materialization/plan/text_addresses";
-import { storedAddressPortOf } from "../service/stored_address_port";
+import { storedAddressPortOf } from "../service/package/stored_address_port";
 import {
    collectModelBuildPlan,
    modelPlanArgs,

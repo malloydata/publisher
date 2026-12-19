@@ -66,6 +66,7 @@ export const MODULE_PUBLIC = {
       "duckdb_instance_sharing",
    ],
    "service/sessions": ["broker", "scope"],
+   "service/syncs": ["sync_service", "sync_schemas"],
    "service/model": "open",
    "service/governance": "open",
    "service/reports": "open",
@@ -75,7 +76,6 @@ export const MODULE_PUBLIC = {
       "StorageManager",
       "catalog_driver",
       "mappers/",
-      "records/",
    ],
    settings: ["index", "external"],
    deprecations: ["registry", "deprecation_notes"],
@@ -576,6 +576,12 @@ export const MODULE_PUBLIC_ALLOWLIST = {
       "reorg",
    "service/package/package.ts -> service/versions/version_file_hashes":
       "reorg",
+   "service/package/stored_address_files.ts -> service/versions/package_content_hash":
+      "reorg",
+   "service/package/stored_address_files.ts -> service/versions/version_file_hashes":
+      "reorg",
+   "service/package/stored_address_port.ts -> service/connections/secret_free_digest":
+      "reorg",
    "service/package_sources/gcs_source.ts -> service/connections/google_credentials":
       "reorg",
    "service/package_sources/git_source.ts -> service/connections/db_utils":
@@ -643,15 +649,9 @@ export const MODULE_PUBLIC_ALLOWLIST = {
       "reorg",
    "service/sessions/sqlserver_sessions.ts -> settings/registry/timeouts":
       "reorg",
-   "service/stored_address_files.ts -> service/versions/package_content_hash":
+   "service/syncs/sync_schemas.ts -> service/connections/destination_overlap":
       "reorg",
-   "service/stored_address_files.ts -> service/versions/version_file_hashes":
-      "reorg",
-   "service/stored_address_port.ts -> service/connections/secret_free_digest":
-      "reorg",
-   "service/sync_schemas.ts -> service/connections/destination_overlap":
-      "reorg",
-   "service/sync_service.ts -> service/connections/connection_public_view":
+   "service/syncs/sync_service.ts -> service/connections/connection_public_view":
       "reorg",
    "service/versions/manifest_location.ts -> service/package_sources/azure_blob":
       "reorg",

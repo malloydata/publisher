@@ -214,7 +214,7 @@ import {
    sessionsPerDestination as destinationSessionsPerDestination,
 } from "../duckdb/destination_sessions";
 import { openProxy, type ProxyEndpoint } from "./proxy";
-import { azureQualifiedPath } from "../azure_paths";
+import { azureQualifiedPath } from "./azure_paths";
 import { quoteIdentifier, TablePath } from "../core/quoting";
 import { runSQLBounded } from "../core/bounded_sql";
 import { canonicalJson, sha256Hex, short } from "../address/digest";

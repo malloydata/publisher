@@ -13,7 +13,7 @@
  * `new Worker(...)` does not load the whole server module graph.
  */
 import type { StoredAddressPort } from "../../materialization/domain/plan_input";
-import { storedAddressFilesOf } from "../../stored_address_files";
+import { storedAddressFilesOf } from "../stored_address_files";
 import { compileFacts } from "../../model/compile_facts";
 import {
    type CacheManager,

@@ -6,17 +6,17 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import request from "supertest";
-import { ConnectionController } from "../controller/connection.controller";
-import { ConnectionSaveError } from "../errors";
-import { logger } from "../logger";
-import type { ResourceRepository } from "../storage/DatabaseInterface";
-import { installSettings } from "../test_helpers/settings_env";
-import { mentions } from "../test_helpers/log_lines";
-import { buildRouteApp } from "../test_helpers/route_app";
-import { startedStore } from "../test_helpers/started_store";
-import { changedConnectionNames, Environment } from "./environment/environment";
-import { EnvironmentStore } from "./server_root/environment_store";
-import { parseEnvironmentName } from "./core/identity";
+import { ConnectionController } from "../../controller/connection.controller";
+import { ConnectionSaveError } from "../../errors";
+import { logger } from "../../logger";
+import type { ResourceRepository } from "../../storage/DatabaseInterface";
+import { installSettings } from "../../test_helpers/settings_env";
+import { mentions } from "../../test_helpers/log_lines";
+import { buildRouteApp } from "../../test_helpers/route_app";
+import { startedStore } from "../../test_helpers/started_store";
+import { changedConnectionNames, Environment } from "./environment";
+import { EnvironmentStore } from "../server_root/environment_store";
+import { parseEnvironmentName } from "../core/identity";
 
 /**
  * An environment's syncs arrive in its push or the config file, are stored

@@ -8,9 +8,9 @@
  */
 
 import { describe, expect, it } from "bun:test";
-import type { components } from "../api";
-import { ManifestBindFailedError } from "../errors";
-import { admitPatch } from "./package/package_patch";
+import type { components } from "../../api";
+import { ManifestBindFailedError } from "../../errors";
+import { admitPatch } from "./package_patch";
 
 type ApiPackage = components["schemas"]["Package"];
 

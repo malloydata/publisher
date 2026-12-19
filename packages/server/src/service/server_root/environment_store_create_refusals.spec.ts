@@ -5,10 +5,10 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { BadRequestError, internalErrorToHttpError } from "../errors";
-import { EnvironmentStore } from "./server_root/environment_store";
-import { installSettings } from "../test_helpers/settings_env";
-import { startedStore } from "../test_helpers/started_store";
+import { BadRequestError, internalErrorToHttpError } from "../../errors";
+import { EnvironmentStore } from "./environment_store";
+import { installSettings } from "../../test_helpers/settings_env";
+import { startedStore } from "../../test_helpers/started_store";
 
 /**
  * An environment create whose package has no name or no location is a bad

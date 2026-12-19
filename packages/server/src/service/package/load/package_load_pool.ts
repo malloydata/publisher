@@ -65,7 +65,7 @@ import {
 } from "../../../errors";
 import { logger } from "../../../logger";
 import { UnknownConnectionKeys } from "../../address/stored_identity";
-import { connectionStoredIdentity } from "../../stored_address_port";
+import { connectionStoredIdentity } from "../stored_address_port";
 import { recordUnhandledRejection } from "../../../process_safety";
 import {
    databaseFailureClass,

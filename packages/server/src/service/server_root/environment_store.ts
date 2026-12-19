@@ -181,7 +181,11 @@ import {
    resolvePackageLocation,
 } from "../package_sources";
 import { toPublicSync } from "../connections/connection_public_view";
-import { refuseNestedSyncs, SyncService, type SyncPlan } from "../sync_service";
+import {
+   refuseNestedSyncs,
+   SyncService,
+   type SyncPlan,
+} from "../syncs/sync_service";
 import { sessionBroker } from "../sessions/instance";
 import {
    environmentKeyOf,

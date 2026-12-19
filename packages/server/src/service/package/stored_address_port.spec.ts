@@ -17,13 +17,13 @@ import * as path from "path";
 import {
    DIGEST_IDENTITY_PREFIX,
    UnknownConnectionKeys,
-} from "./address/stored_identity";
-import { applyConnectionFingerprint } from "./connections/connection";
-import { compilePackageBuildPlan } from "./materialization/plan/build_plan_compile";
+} from "../address/stored_identity";
+import { applyConnectionFingerprint } from "../connections/connection";
+import { compilePackageBuildPlan } from "../materialization/plan/build_plan_compile";
 import {
    recordedDriverDigest,
    secretFreeDigest,
-} from "./connections/secret_free_digest";
+} from "../connections/secret_free_digest";
 import {
    connectionStoredIdentity,
    storedAddressPortOf,
@@ -32,13 +32,13 @@ import {
    ROWS,
    textAddressesOf,
    textAddressPackages,
-} from "../test_helpers/text_address_packages";
+} from "../../test_helpers/text_address_packages";
 import {
    hashPackageTree,
    hashPackageTreeWithFiles,
    type VersionFiles,
-} from "./versions/package_content_hash";
-import { packageFilesIdentity } from "./extracts/extract_binding";
+} from "../versions/package_content_hash";
+import { packageFilesIdentity } from "../extracts/extract_binding";
 
 /** Whether the temporary directory's file system folds case, as macOS's does by default. */
 function caseInsensitive(): boolean {

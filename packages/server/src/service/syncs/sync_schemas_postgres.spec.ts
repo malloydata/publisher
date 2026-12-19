@@ -23,13 +23,13 @@ import { mkdirSync, mkdtempSync, rmSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 import { Client } from "pg";
-import type { components } from "../api";
-import { ConnectionController } from "../controller/connection.controller";
-import { logger } from "../logger";
-import { installSettings } from "../test_helpers/settings_env";
-import { startedStore } from "../test_helpers/started_store";
-import { Environment } from "./environment/environment";
-import { EnvironmentStore } from "./server_root/environment_store";
+import type { components } from "../../api";
+import { ConnectionController } from "../../controller/connection.controller";
+import { logger } from "../../logger";
+import { installSettings } from "../../test_helpers/settings_env";
+import { startedStore } from "../../test_helpers/started_store";
+import { Environment } from "../environment/environment";
+import { EnvironmentStore } from "../server_root/environment_store";
 
 type ApiConnection = components["schemas"]["Connection"];
 

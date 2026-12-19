@@ -5,9 +5,9 @@ import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import {
    bootDomainServer,
    type DomainServer,
-} from "../test_helpers/domain_harness";
-import { MaterializationScheduler } from "./materialization/run/materialization_scheduler";
-import type { MaterializationService } from "./materialization/run/materialization_service";
+} from "../../../test_helpers/domain_harness";
+import { MaterializationScheduler } from "./materialization_scheduler";
+import type { MaterializationService } from "./materialization_service";
 
 /**
  * `/status` reports the standalone scheduler: off, or its bounds and its
