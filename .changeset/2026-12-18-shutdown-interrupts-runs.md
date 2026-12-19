@@ -13,3 +13,5 @@ A build statement no longer runs on after a Publisher process that dies without 
 Every stored build statement now names its run, whatever `query.metadataEnabled` says, so a statement a dead process left running can be found and cancelled: a BigQuery job label and a Snowflake `QUERY_TAG` property `publisher_run` (the run's record id), and, on Postgres, the build session's `application_name` (`malloy-publisher/build/build/<run id>`). Statement text is unchanged on every backend. See [docs/query-metadata.md](docs/query-metadata.md#the-run-tag-on-build-statements).
 
 **What to do on Snowflake:** stored builds on a Snowflake connection share the connector's session pool with queries, so Publisher does not set `ABORT_DETACHED_QUERY` for them. Run `ALTER USER <publisher user> SET ABORT_DETACHED_QUERY = TRUE` once so Snowflake aborts a build statement a dead process left running; it is harmless for queries too. See [docs/local-state.md](docs/local-state.md#a-run-and-a-shutdown).
+
+address: shape-only snowflake
