@@ -4931,6 +4931,9 @@ export class ExtractBinder {
                  }
                : {}),
             ...(max !== undefined ? { freshnessMaxSeconds: max } : {}),
+            ...(d.packageWindowMax
+               ? { packageWindowMax: { ...d.packageWindowMax } }
+               : {}),
             exactCompare: [...d.exactCompare],
             ...(d.queryMetadata
                ? { queryMetadata: { ...d.queryMetadata } }

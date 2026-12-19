@@ -29,7 +29,9 @@
  */
 
 import type { BuildPlan } from "../domain/types";
+import type { ExtractPackageWindowMax } from "../domain/extract_generation";
 import {
+   extractMaxBelowPackageWindowMessage,
    freshnessWindowSeconds,
    isFreshnessFallback,
    refusesPastBound,
@@ -101,6 +103,18 @@ interface CheckInput {
     * policy edit is judged before a load derives a plan under it.
     */
    underPolicy?: boolean;
+   /**
+    * The package's planned extracts. Each `freshness.max=` the package
+    * default window bounds is held to `materialization`'s window
+    * ({@link extractMaxBelowPackageWindow}).
+    */
+   extracts?: readonly PolicyBoundExtract[];
+}
+
+/** An extract as {@link extractMaxBelowPackageWindow} reads it. */
+export interface PolicyBoundExtract {
+   modelPath: string;
+   packageWindowMax?: ExtractPackageWindowMax;
 }
 
 type Entry = NonNullable<BuildPlan["sources"]>[string];
@@ -168,8 +182,39 @@ export function freshnessCheckFindings(
       ...indexKeys(ctx),
       ...sharedTableMismatch(ctx),
       ...maxBelowWindow(ctx),
+      ...extractMaxBelowPackageWindow(input.extracts ?? [], ctx.packageWindow),
       ...maxBelowScheduleGap(ctx),
    ];
+}
+
+/**
+ * Check 5 on an extract that takes the package default window: its
+ * `freshness.max=` shorter than `packageWindow`. The extract scan reports
+ * it under `publisher.json` as the load read it, and drops the extract; an
+ * extract the scan kept is reported here only under a window a policy
+ * PATCH proposes, which the scan did not see. Its text is the scan's.
+ */
+function extractMaxBelowPackageWindow(
+   extracts: readonly PolicyBoundExtract[],
+   packageWindow: string | undefined,
+): FreshnessCheckFinding[] {
+   const window = packageWindow || undefined;
+   const seconds =
+      window !== undefined ? freshnessWindowSeconds(window) : undefined;
+   if (window === undefined || seconds === undefined) return [];
+   const out: FreshnessCheckFinding[] = [];
+   for (const e of extracts) {
+      const bound = e.packageWindowMax;
+      const max = bound ? freshnessWindowSeconds(bound.max) : undefined;
+      if (!bound || max === undefined || max >= seconds) continue;
+      out.push({
+         code: FRESHNESS_MAX_BELOW_WINDOW_CODE,
+         message: `${bound.subject}: ${extractMaxBelowPackageWindowMessage(bound.max, window)}`,
+         model: e.modelPath,
+         enforceable: true,
+      });
+   }
+   return out;
 }
 
 /**
