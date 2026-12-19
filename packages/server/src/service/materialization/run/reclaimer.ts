@@ -27,7 +27,7 @@ import {
    supersededGenerations,
    type RenameGuard,
 } from "../domain/table_ledger";
-import { entryGeneration } from "../domain/extract_generation";
+import { entryGeneration } from "../domain/generation";
 import { settings } from "../../../settings";
 import type { Connection as MalloyConnection } from "@malloydata/malloy";
 import {

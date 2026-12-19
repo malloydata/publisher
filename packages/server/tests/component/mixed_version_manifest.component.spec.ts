@@ -61,7 +61,13 @@ const GOLDEN = path.join(
 );
 
 /** The fields an older worker never reads: what this server added. */
-const NEW_ENTRY_FIELDS = ["contract", "builtAt", "builtFrom", "builtAddress"];
+const NEW_ENTRY_FIELDS = [
+   "contract",
+   "builtAt",
+   "builtFrom",
+   "builtAddress",
+   "generation",
+];
 
 const withoutNewFields = (entry: FrozenEntry): FrozenEntry =>
    Object.fromEntries(

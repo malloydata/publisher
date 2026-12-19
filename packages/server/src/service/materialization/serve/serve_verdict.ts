@@ -259,10 +259,11 @@ export interface ServeVerdict {
    /**
     * With `contract_missing` or `incompatible`: the table generation the
     * verdict judged, so a consumer drops a verdict about a table it has
-    * since replaced: its `physicalTableName`, and the `builtAt` its entry
-    * carried (absent when the entry carried none).
+    * since replaced: its `physicalTableName`, the `generation` its entry
+    * named (the build judged, counted at its address), and the `builtAt` it
+    * carried (each absent when the entry carried none).
     */
-   table?: { physicalTableName: string; builtAt?: string };
+   table?: { physicalTableName: string; generation?: number; builtAt?: string };
    /** With `incompatible`: what changed, and the columns it changed. */
    incompatibility?: { code: string; columns: string[] };
    /** What the verdict means for this source, in a sentence. */
@@ -300,6 +301,7 @@ export interface ReadThroughBase {
 export interface ContractVerdict {
    reason: "contract_missing" | "incompatible";
    physicalTableName: string;
+   generation?: number;
    builtAt?: string;
    incompatibility?: { code: string; columns: string[] };
 }
@@ -676,6 +678,9 @@ function contractLiveVerdict(s: VerdictSubject): ServeVerdict | undefined {
    if (!judged) return undefined;
    const table = {
       physicalTableName: judged.physicalTableName,
+      ...(judged.generation !== undefined
+         ? { generation: judged.generation }
+         : {}),
       ...(judged.builtAt ? { builtAt: judged.builtAt } : {}),
    };
    return judged.reason === "contract_missing"
