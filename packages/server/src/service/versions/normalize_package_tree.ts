@@ -196,19 +196,26 @@ export async function normalizePackageTree(
 ): Promise<DroppedEntry[]> {
    const realRoot = await fs.promises.realpath(root);
    const dropped = new Map<string, DroppedReason>();
-   // What the copies have written so far, against the fixed limits.
-   let entriesWritten = 0;
+   // What the copies have reached and written so far, against the fixed
+   // limits: each copied directory and each entry one holds is one entry.
+   let entriesReached = 0;
    let bytesWritten = 0;
-   const charge = (bytes: number) => {
-      entriesWritten += 1;
-      bytesWritten += bytes;
-      if (entriesWritten > limits.entries || bytesWritten > limits.bytes) {
-         throw tooLarge(limits);
-      }
+   const countEntry = () => {
+      entriesReached += 1;
+      if (entriesReached > limits.entries) throw tooLarge(limits);
    };
    const copyFile = async (source: ResolvedFile, target: string) => {
-      charge(source.size ?? (await fs.promises.lstat(source.file)).size);
+      bytesWritten += source.size ?? 0;
+      if (bytesWritten > limits.bytes) throw tooLarge(limits);
       await copyResolvedFile(source, target);
+   };
+   /** An entry gone since it was listed: the tree changed under the publish. */
+   const treeChanged = (error: unknown): never => {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === "ENOENT" || code === "ENOTDIR") {
+         throw new PackageTreeChangedError(code);
+      }
+      throw error;
    };
 
    /**
@@ -258,7 +265,7 @@ export async function normalizePackageTree(
       relative: string,
       holding: ReadonlySet<string>,
    ): Promise<void> => {
-      charge(0);
+      countEntry();
       await fs.promises.mkdir(to, { recursive: true });
       let entries: fs.Dirent[];
       try {
@@ -267,6 +274,9 @@ export async function normalizePackageTree(
          return;
       }
       for (const entry of entries) {
+         // Every entry a copied directory holds is counted, copied or
+         // removed: links that multiply reach each of them again.
+         countEntry();
          const source = path.join(from, entry.name);
          const target = path.join(to, entry.name);
          const at = `${relative}/${entry.name}`;
@@ -274,7 +284,7 @@ export async function normalizePackageTree(
          if (entry.isSymbolicLink()) kind = await resolve(source);
          else if (entry.isDirectory()) kind = { dir: source };
          else if (entry.isFile()) {
-            const stats = await fs.promises.lstat(source);
+            const stats = await fs.promises.lstat(source).catch(treeChanged);
             kind = {
                file: source,
                dev: stats.dev,
@@ -283,14 +293,13 @@ export async function normalizePackageTree(
             };
          } else kind = { drop: "special-file" };
          if ("drop" in kind) {
-            // Counted too: a copied directory of removed links, reached
-            // through links that multiply, would otherwise grow unbounded.
-            charge(0);
             dropped.set(at, kind.drop);
          } else if ("file" in kind) {
             await copyFile(kind, target);
          } else {
-            const real = await fs.promises.realpath(kind.dir);
+            const real = await fs.promises
+               .realpath(kind.dir)
+               .catch(treeChanged);
             // Checked again here, as each file is: the tree may have moved.
             if (!within(realRoot, real)) {
                dropped.set(at, "link-out-of-package");

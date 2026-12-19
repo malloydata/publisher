@@ -213,6 +213,24 @@ describe("normalizePackageTree", () => {
       expect(error).toBeInstanceOf(ArchiveTooLargeError);
    });
 
+   it("counts the loops a copied directory removes, too", async () => {
+      const dir = root();
+      fs.mkdirSync(path.join(dir, "l0"));
+      for (let i = 0; i < 50; i++) {
+         fs.symlinkSync(".", path.join(dir, "l0", `self${i}`));
+      }
+      for (let i = 1; i <= 8; i++) {
+         fs.mkdirSync(path.join(dir, `l${i}`));
+         fs.symlinkSync(`../l${i - 1}`, path.join(dir, `l${i}`, "a"));
+         fs.symlinkSync(`../l${i - 1}`, path.join(dir, `l${i}`, "b"));
+      }
+      const error = await normalizePackageTree(dir, {
+         entries: 2_000,
+         bytes: 1024 ** 3,
+      }).catch((e: unknown) => e);
+      expect(error).toBeInstanceOf(ArchiveTooLargeError);
+   });
+
    it("refuses links whose copies pass the byte limit", async () => {
       const dir = root();
       fs.writeFileSync(path.join(dir, "big.csv"), "x".repeat(600));
