@@ -338,6 +338,62 @@ Signing is verified when the image is staged, and again before a tag names it. A
 a moment to serve a new signature, so verifying retries for about two and a half minutes before it
 fails.
 
+## Minor releases: the merge train
+
+A minor release lands many PRs that were built and reviewed apart. Merging them one by one through
+the queue runs every PR's CI again on each rebase and the gates again on every push. The merge train
+tests the whole set once, as one tree, and then lands it PR by PR so that `main` ends on exactly the
+tree that was tested. `scripts/release/train.mjs` does the git and GitHub work, the same way for a
+person or an agent.
+
+1. **Build the train.** From a clean worktree:
+   `node scripts/release/train.mjs build --base origin/main --prs 2701,2702,2710 --branch train/0.28.0`.
+   It merges each PR's head onto the base in the order given, one merge commit per PR whose message
+   ends with `[skip ci]`, then one empty commit without it. A conflict stops it with the step and
+   its files: resolve them, `git add`, `git commit --no-edit`, and run `build --resume`. The manifest
+   (`MANIFEST.json` and `MANIFEST.md`, under `.git/train/<branch>/` unless `--dir` says otherwise)
+   records each step: PR, PR head, train commit, tree, and whether it was resolved by hand.
+2. **Review each resolution.** `train.mjs interdiff --step <k>` prints where step k's diff differs
+   from the PR's own diff. A step merged cleanly usually prints nothing; a resolved step prints
+   exactly what the resolution changed, which is what the review reads.
+3. **Test it once.** Push the branch (`git push origin HEAD:refs/heads/train/0.28.0`), open a draft
+   PR from it for Linux CI (`build.yml`), and dispatch the gates on it once:
+   `gh workflow run release-gates.yml --ref train/0.28.0`. That run is every release gate for
+   the release (`GATES` in `scripts/release/statuses.mjs`); off `main` it posts no marks, it
+   records them. Run the hammer on it once too (`gh workflow run hammer-nightly.yml --ref
+   train/0.28.0`).
+4. **Fix and rebuild.** A failure is fixed on the PR it belongs to, then the train is rebuilt
+   (`build` again). A rebuild runs Linux CI only; dispatch the gates again only on the final train.
+5. **Merge.** `train.mjs verify` reports any PR whose head moved since the build (rebuild if one
+   did). `train.mjs merge --dry-run` prints every command; `merge --execute` runs them.
+
+The safety rules, which `merge --execute` enforces:
+
+- **Nothing merges until the full train is green**: a successful `build.yml` and
+  `release-gates.yml` run on the train's head, and every PR head as built.
+- **Each step's tree must match.** Before step k, `main`'s tree must be step k-1's (the base's for
+  the first). The PR's branch is pushed (an explicit refspec, never forced) to a commit with step
+  k's tree whose parents are `main`'s head and the train commit, so the squash merges exactly that
+  step; it is merged with `gh pr merge --squash --admin --match-head-commit`; then `main`'s tree
+  must be step k's. The first mismatch stops the train: someone else merged, or a head moved.
+- **`main` ends on the tested tree**: after the last step, `main`'s tree must be the train's head's.
+  Nothing pushes to `main` directly, and nothing force-pushes.
+
+The cost rules:
+
+- Step commits, the commits pushed to PR branches and every squash merge but the last carry
+  `[skip ci]`, so landing N PRs starts CI once, not N times.
+- Rebuilds run Linux CI only. The gates (macOS, Windows, the main-thread check, the upgrade test)
+  run once, on the full train, through the `release-gates.yml` dispatch, and the hammer once
+  beside it.
+- When the last PR lands, `main`'s head has the train's tree, so its gate run reuses the train's run
+  (`gate-reuse.mjs`) and marks `main` without running the suites again. The upgrade gate is reused
+  only while npm's `latest` is the version the train run upgraded from; a release in between makes
+  it run again.
+- `train.mjs costs --runs <id,id,...> --branch train/0.28.0` sums job-minutes by OS for those runs
+  (from the Actions jobs API, each job rounded up to a minute) and records them in the manifest's
+  Costs section.
+
 ## Breaking changes
 
 ### What counts as breaking

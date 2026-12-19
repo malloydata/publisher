@@ -14,7 +14,17 @@
 #   gates do not run (paths-ignore) does not start one. A push that changes
 #   only a test the gates run does, though it ships nothing: the test decides
 #   the gates' result, and its run is how a fix to it reaches a release.
-# - workflow_dispatch: gate main's head now.
+# - workflow_dispatch: gate main's head now, or, with --ref, any branch: the
+#   merge train gates its full train this way (RELEASING.md). Only a run on
+#   main posts marks; every run records what it found (the gate-marks
+#   artifact).
+#
+# A gate run of this tree that already passed is reused (`reuse`,
+# scripts/release/gate-reuse.mjs): when an earlier run tested a commit with the
+# same git tree and the same gate workflows, and passed a gate, that gate's job
+# is skipped and `mark` marks this commit from that run. The upgrade gate is
+# reused only when the run upgraded from npm's `latest` of now. Any lookup
+# error reuses nothing.
 #
 # Nothing on the merge path waits on a gate. When a run on main ends, the
 # "Next release" issue is rewritten with what it found (preview.mjs).
@@ -48,8 +58,36 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  reuse:
+    name: Reuse a passing run of this tree
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      reused: ${{ steps.find.outputs.reused }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      # Fails closed: an error answers {}, and every gate runs.
+      - name: Find a run to reuse
+        id: find
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/release/gate-reuse.mjs find --sha "$GITHUB_SHA" --run "$GITHUB_RUN_ID"
+
+  # A gate job runs unless `reuse` found a passing run for its context. Each
+  # gate needs `reuse` and tests its own context in `if` (gate-reuse.spec.ts).
   cross-platform:
     name: Gate (macOS, Windows)
+    needs: reuse
+    if: ${{ !cancelled() && !fromJSON(needs.reuse.outputs.reused || '{}')['publisher/cross-platform'] }}
     permissions:
       contents: read
     uses: ./.github/workflows/cross-platform-tests.yml
@@ -60,17 +98,21 @@ jobs:
 
   main-thread:
     name: Gate (main thread)
+    needs: reuse
+    if: ${{ !cancelled() && !fromJSON(needs.reuse.outputs.reused || '{}')['publisher/main-thread'] }}
     permissions:
       contents: read
     uses: ./.github/workflows/main-thread-regression.yml
 
   mark:
     name: Mark the gates
-    needs: [cross-platform, main-thread]
+    needs: [reuse, cross-platform, main-thread]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    environment: ci-evidence
+    # Only main reaches the App's key; a run on another branch (the merge
+    # train) judges its gates and records them, and posts nothing.
+    environment: ${{ github.ref == 'refs/heads/main' && 'ci-evidence' || '' }}
     permissions:
       contents: read
       actions: read
@@ -79,6 +121,7 @@ jobs:
     steps:
       - name: CI evidence App token
         id: app
+        if: ${{ github.ref == 'refs/heads/main' }}
         uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
         with:
           client-id: ${{ vars.CI_EVIDENCE_CLIENT_ID }}
@@ -105,6 +148,9 @@ jobs:
           RUN_TOKEN: ${{ github.token }}
           CROSS_PLATFORM: ${{ needs.cross-platform.result }}
           MAIN_THREAD: ${{ needs.main-thread.result }}
+          REUSED: ${{ needs.reuse.outputs.reused }}
+          MARKS: ${{ runner.temp }}/marks.tsv
+          ON_MAIN: ${{ github.ref == 'refs/heads/main' }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           set -euo pipefail
@@ -150,10 +196,22 @@ jobs:
             done
             echo success
           }
-          mark() {  # context, state
-            if [ "$2" = none ]; then echo "$1: no mark"; return; fi
+          # A gate that did not run here (none) takes the mark of the run
+          # `reuse` found for it, description and link included.
+          : >"$MARKS"
+          mark() {  # context, state[, description]
+            local state="$2" description="${3:-$2}" url="$RUN_URL" from posted
+            from="$(jq -r --arg c "$1" '.[$c] // empty | "\(.url)\t\(.description)"' <<<"${REUSED:-"{}"}")" || from=""
+            if [ "$state" = none ] && [ -n "$from" ]; then
+              state=success url="${from%%$'\t'*}" description="${from#*$'\t'}"
+            fi
+            if [ "$state" = none ]; then echo "$1: no mark"; return; fi
+            printf '%s\t%s\t%s\t%s\n' "$1" "$state" "$description" "$url" >>"$MARKS"
+            posted="$description"
+            [ "$url" = "$RUN_URL" ] || posted="$description (reused: same tree)"
+            if [ "$ON_MAIN" != true ]; then echo "$1=$state (not main: recorded only)"; return; fi
             node scripts/release/statuses.mjs set --sha "$GITHUB_SHA" --context "$1" \
-              --state "$2" --description "$2" --url "$RUN_URL"
+              --state "$state" --description "$posted" --url "$url"
           }
           # The roll-up passes only when every macOS and Windows job (the
           # client suites and each server shard) ran and passed.
@@ -161,6 +219,22 @@ jobs:
             "Gate (macOS, Windows) / Platform: (macOS, Windows)")"
           mark publisher/main-thread "$(verdict "$MAIN_THREAD" "Gate (main thread) / " \
             "Gate (main thread) / main-thread regression")"
+      # What this run decided, for a later run of the same tree to reuse.
+      - name: Record the marks
+        if: ${{ !cancelled() }}
+        env:
+          MARKS: ${{ runner.temp }}/marks.tsv
+        run: |
+          mkdir -p "$RUNNER_TEMP/gate-marks"
+          touch "$MARKS"
+          node scripts/release/gate-reuse.mjs record --sha "$GITHUB_SHA" \
+            --marks "$MARKS" --out "$RUNNER_TEMP/gate-marks/marks.json"
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: gate-marks
+          path: ${{ runner.temp }}/gate-marks/marks.json
+          retention-days: 14
 
   preview:
     name: Next release issue
