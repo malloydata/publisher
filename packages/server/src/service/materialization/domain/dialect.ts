@@ -308,6 +308,13 @@ export interface DialectFacts {
     */
    readOnly: boolean;
    /**
+    * Its connector carries a statement's query metadata beside the
+    * statement (a BigQuery job label, a Snowflake `QUERY_TAG`), not as a
+    * leading SQL comment in its text, so tagging a statement leaves its
+    * text, and a result cache keyed by it, as they were.
+    */
+   nativeQueryTag: boolean;
+   /**
     * The name an author would recognize in a message, where Malloy's is not
     * it (`standardsql (BigQuery)`). Undefined: Malloy's own.
     */
@@ -351,6 +358,7 @@ const NONE: DialectRow = Object.freeze({
    containerCatalog: undefined,
    caseSensitiveCollationNames: false,
    readOnly: false,
+   nativeQueryTag: false,
    displayName: undefined,
 });
 
@@ -425,6 +433,7 @@ export const CAPABILITIES: Record<DialectName, DialectRow> = {
    standardsql: Object.freeze({
       ...NONE,
       displayName: "standardsql (BigQuery)",
+      nativeQueryTag: true,
       decodedTablePath: true,
       naiveWatermarkExact: true,
       bytewiseStringCompare: true,
@@ -452,6 +461,7 @@ export const CAPABILITIES: Record<DialectName, DialectRow> = {
    }),
    snowflake: Object.freeze({
       ...NONE,
+      nativeQueryTag: true,
       containerCatalog: "schemata",
       naiveWatermarkExact: true,
       bytewiseStringCompare: true,

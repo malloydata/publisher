@@ -105,6 +105,22 @@ export const access = [
       },
    }),
    setting({
+      key: "shutdown.runDrainSeconds",
+      type: integer({ min: 0 }),
+      default: 0,
+      description:
+         "Seconds a shutdown waits for materialization runs to finish before interrupting them.",
+      notes: "On SIGTERM (or any graceful shutdown), how long to wait for the materialization runs in flight in this process to finish on their own before interrupting them (see {shutdown.runCancelSeconds}). The wait starts as the shutdown begins and ends early once no run is left. `0`, the default, interrupts them at once. A run that finishes in time commits as usual. Size `terminationGracePeriodSeconds` (Kubernetes) or `--stop-timeout` (Docker) above the longer of {shutdown.drainDurationSeconds} and this plus {shutdown.runCancelSeconds}, plus {shutdown.gracefulCloseTimeoutSeconds}: the runs' waits begin with the shutdown and run beside the listeners' drain, and the graceful-close wait follows both, or the process is killed first.runCancelSeconds} and {shutdown.gracefulCloseTimeoutSeconds}, or the process is killed first. See [local-state.md](local-state.md#a-run-and-a-shutdown).",
+   }),
+   setting({
+      key: "shutdown.runCancelSeconds",
+      type: integer({ min: 0 }),
+      default: 10,
+      description:
+         "Seconds a shutdown waits for interrupted materialization runs to unwind before closing the store.",
+      notes: "On SIGTERM (or any graceful shutdown), once {shutdown.runDrainSeconds} has passed, every materialization run still in flight in this process is aborted as a stop is, so its warehouse statement is cancelled where the driver can (a BigQuery job's cancel, a Postgres cancel, a DuckDB interrupt), and the shutdown waits up to this long for the runs to unwind before it closes Publisher's store. Each run that unwinds records `FAILED` with `Interrupted: the server shut down`, `metadata.errorCode` `RUN_INTERRUPTED` and `metadata.errorRetryable` `true`. A run still unwinding when the wait ends (a statement that ignores its cancel) is left active, and the next boot fails it the same way. `0` aborts the runs and does not wait. See [local-state.md](local-state.md#a-run-and-a-shutdown).",
+   }),
+   setting({
       key: "shutdown.gracefulCloseTimeoutSeconds",
       type: integer({ min: 0 }),
       default: 0,
