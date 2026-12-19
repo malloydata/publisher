@@ -1081,6 +1081,7 @@ describe.skipIf(!url)("extract builds", () => {
             materializedTableId: "u1",
             physicalTableName: `${up.address}__g1`,
             destination: "credible",
+            generation: 1,
             extract: {},
          },
       ];

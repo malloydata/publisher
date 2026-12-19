@@ -1960,9 +1960,9 @@ query: customers_extract is pg.table('public.orders') -> { select: id }
                   `b.malloy:5: [materialize-not-built] ${message}`,
                ],
                [
-                  "persist-query-not-built",
+                  "materialize-query-not-built",
                   "warn",
-                  `b.malloy:8: [persist-query-not-built] ${queryMessage}`,
+                  `b.malloy:8: [materialize-query-not-built] ${queryMessage}`,
                ],
                [
                   "rollup-not-built",
