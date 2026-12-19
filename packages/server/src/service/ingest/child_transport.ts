@@ -7,6 +7,8 @@ import { spawn } from "child_process";
 import { errorCodeOf } from "../../error_code";
 import { logger } from "../../logger";
 import { externalEnv, settings, type ExternalVariable } from "../../settings";
+import { assertTestSeam } from "../../test_seam";
+import { Lock, type Release } from "../locks";
 import {
    CHILD_PROTOCOL,
    ChildProtocolViolation,
@@ -64,8 +66,6 @@ export interface RunChildOptions {
    onEvent(event: RunEvent): Promise<void>;
    /** The grace before a cancelled or finished child is killed; tests shorten it. */
    graceMs?: number;
-   /** Called once the run is over, with whether the child is confirmed gone: a process that exited on its own, never one that needed `terminate()`. */
-   onGone?(confirmed: boolean): void;
    /** Awaited in the gate, before the child starts; one that throws refuses the run with no child: a cleanup that failed closed the work directory, and a run already waiting here is held to it too. */
    enter?(): void | Promise<void>;
    /** Awaited once the child is gone and its last event is handled, before the gate frees: the run's staging is emptied here, so the next child (any sync's, the same uid) reaches none of it. */
@@ -97,47 +97,71 @@ class LineReader {
    }
 }
 
-/** The process-wide one-at-a-time gate: a child, the handling of its events (a staged object is claimed in `onEvent`) and `leave` all finish before the next starts, whichever run or package asks. A source that never returns holds it until the run is cancelled; no run has a time limit. It also holds the children that are alive. */
-class ChildRuns {
-   private readonly waiting: Array<() => void> = [];
-   private busy = false;
+/** The process-wide one-at-a-time gate: a child, the handling of its events (a staged object is claimed in `onEvent`) and `leave` all finish before the next starts, whichever run or package asks. A source that never returns holds it until the run is cancelled; no run has a time limit. It also holds the children that are alive, and once closed (shutdown) admits no run. */
+export class ChildRuns {
    readonly live = new Set<Child>();
+   readonly #lock = new Lock("syncChild");
+   readonly #waiters = new Set<() => void>();
+   #closed = false;
 
-   /** The gate's release, or undefined when `signal` aborts first. */
-   acquire(signal: AbortSignal): Promise<(() => void) | undefined> {
-      if (signal.aborted) return Promise.resolve(undefined);
-      let released = false;
-      const release = () => {
-         if (released) return;
-         released = true;
-         const next = this.waiting.shift();
-         if (next) next();
-         else this.busy = false;
-      };
-      if (!this.busy) {
-         this.busy = true;
-         return Promise.resolve(release);
-      }
-      return new Promise((resolve) => {
-         const grant = () => {
-            signal.removeEventListener("abort", onAbort);
-            resolve(release);
-         };
-         const onAbort = () => {
-            this.waiting.splice(this.waiting.indexOf(grant), 1);
-            resolve(undefined);
-         };
-         this.waiting.push(grant);
-         signal.addEventListener("abort", onAbort, { once: true });
+   /** The gate's release, or undefined when `signal` aborts or the gate closes first. */
+   async acquire(signal: AbortSignal): Promise<Release | undefined> {
+      if (signal.aborted || this.#closed) return undefined;
+      const acquired = this.#lock.acquire();
+      let giveUp!: () => void;
+      const gaveUp = new Promise<undefined>((resolve) => {
+         giveUp = () => resolve(undefined);
+         signal.addEventListener("abort", giveUp, { once: true });
+         this.#waiters.add(giveUp);
       });
+      try {
+         const release = await Promise.race([acquired, gaveUp]);
+         if (release && this.#closed) {
+            release();
+            return undefined;
+         }
+         if (!release) {
+            // A lock cannot cancel one waiter: the abandoned acquire hands its turn straight on when it arrives.
+            void acquired.then(
+               (handOn) => handOn(),
+               () => undefined,
+            );
+         }
+         return release;
+      } finally {
+         signal.removeEventListener("abort", giveUp);
+         this.#waiters.delete(giveUp);
+      }
+   }
+
+   /** No child may outlive the server: kills the live ones and admits no run from now on. */
+   close(): void {
+      this.#closed = true;
+      for (const giveUp of this.#waiters) giveUp();
+      for (const child of this.live) child.terminate();
+   }
+
+   /** Runs `fn` counted as holding the gate (the test-only held set), so a lock `fn` takes is order-checked against it. */
+   holding<T>(fn: () => Promise<T>): Promise<T> {
+      return this.#lock.holding(fn);
+   }
+
+   reopen(): void {
+      this.#closed = false;
    }
 }
 
 const runs = new ChildRuns();
 
-/** No child may outlive the server. */
+/** Kills every live child and refuses every run, waiting or later: the server is going down. */
 export function killChildren(): void {
-   for (const child of runs.live) child.terminate();
+   runs.close();
+}
+
+/** Lets runs in again after `killChildren`. */
+export function reopenChildRunsForTests(): void {
+   assertTestSeam("reopenChildRunsForTests");
+   runs.reopen();
 }
 
 /** Reads a stream to its end; a read error ends it too, since `closed` reports the rest. */
@@ -175,7 +199,6 @@ function startChild(
    child.stdin.on("error", () => undefined);
    child.stdin.end(request);
    let exited = false;
-   let terminated = false;
    const exitListeners: Array<() => void> = [];
    const killGroup = () => {
       if (exited || child.pid === undefined) return;
@@ -187,7 +210,6 @@ function startChild(
    };
    // A helper that left the group (setsid) still holds the pipes, and only closing them frees the run.
    const terminate = () => {
-      terminated = true;
       killGroup();
       child.stdout.destroy();
       child.stdin.destroy();
@@ -226,7 +248,6 @@ function startChild(
          if (exited) listener();
          else exitListeners.push(listener);
       },
-      gone: () => exited && !terminated,
    };
 }
 
@@ -239,7 +260,7 @@ export async function runChild(
    if (!release) return { kind: "unavailable" };
    try {
       await options.enter?.();
-      return await converse(input, options);
+      return await runs.holding(() => converse(input, options));
    } finally {
       release();
    }
@@ -247,13 +268,7 @@ export async function runChild(
 
 async function converse(
    { secrets, ...request }: RunRequest,
-   {
-      signal,
-      onEvent,
-      graceMs = CANCEL_GRACE_MS,
-      onGone,
-      leave,
-   }: RunChildOptions,
+   { signal, onEvent, graceMs = CANCEL_GRACE_MS, leave }: RunChildOptions,
 ): Promise<ChildOutcome> {
    const { env, names } = secretVariables(secrets);
    const secretValues = Object.values(secrets).filter((v) => v !== "");
@@ -261,6 +276,7 @@ async function converse(
    const command = settings.get("sync.command") ?? [];
    if (command.length === 0) {
       logger.warn("A sync ran with no sync.command set");
+      await leave?.();
       return { kind: "failed", code: "ingest-child-not-configured" };
    }
    let link: Child;
@@ -270,6 +286,7 @@ async function converse(
       logger.warn("A sync's child could not be started", {
          code: errorCodeOf(error),
       });
+      await leave?.();
       return { kind: "unavailable" };
    }
    runs.live.add(link);
@@ -410,8 +427,9 @@ async function converse(
       clearTimeout(idle);
       await chunks.return?.(undefined);
    }
+   // Its output is over, so whatever it still says is lost: a child that closed stdout and stays alive must not hold the gate.
+   settle();
    await link.closed;
-   onGone?.(link.gone());
    clearTimeout(grace);
    signal.removeEventListener("abort", stop);
    runs.live.delete(link);

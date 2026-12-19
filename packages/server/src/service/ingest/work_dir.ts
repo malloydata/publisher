@@ -263,17 +263,31 @@ async function ensureWorkDirs(): Promise<{
    return roots;
 }
 
-/** Why no sync child may run in this process any more: a run's directories could not be removed, so the next child could reach what is left. Cleared only by a startup that sweeps clean. */
-let blocked: string | undefined;
+/** Whether a failed cleanup has closed the work directory: a run's directories could not be removed, so the next child could reach what is left. Reopened only by a startup that sweeps clean. */
+class WorkDirClosure {
+   #reason: string | undefined;
 
-function failClosed(what: string, error: unknown): void {
-   blocked = `${what}; no sync child runs in this process until it restarts`;
-   logger.warn(blocked, { code: errorCodeOf(error) });
+   close(what: string, error: unknown): void {
+      this.#reason = `${what}; no sync child runs in this process until it restarts`;
+      logger.warn(this.#reason, { code: errorCodeOf(error) });
+   }
+
+   reopen(): void {
+      this.#reason = undefined;
+   }
+
+   assertOpen(): void {
+      if (this.#reason) throw new WorkDirUnsafeError(this.#reason);
+   }
 }
+
+const closure = new WorkDirClosure();
+
+const failClosed = (what: string, error: unknown) => closure.close(what, error);
 
 /** Throws while a failed cleanup has closed the work directory for this process. */
 export function assertWorkDirOpen(): void {
-   if (blocked) throw new WorkDirUnsafeError(blocked);
+   closure.assertOpen();
 }
 
 /** Makes `dir` and fails on one that exists, a link included: never adopted. `made` lists it once it exists, for the caller's rollback. */
@@ -674,7 +688,7 @@ export async function resolveSourceFile(source: string): Promise<string> {
 /** At startup with a transport set: creates and checks the work directory, then sweeps the run directories an earlier process left (a failed check or sweep is logged and stops every child, never the boot, and an overlapping `sync.sourcesDir` skips the sweep); a set `sync.sourcesDir` is checked the same way. */
 export async function prepareWorkDir(): Promise<void> {
    if ((settings.get("sync.command") ?? []).length === 0) return;
-   blocked = undefined;
+   closure.reopen();
    let overlapped = false;
    if (settings.get("sync.sourcesDir")) {
       await checkedSourcesDir().catch((error: unknown) => {

@@ -446,11 +446,40 @@ export function parseRunEvent(
    }
    const event = eventOf(fields, streams, secrets);
    assertNoSecrets(event, secrets);
-   const detail = detailOf(fields);
+   const detail = detailOfEvent(fields, streams);
    // Only the displayed detail is masked: every other field is kept as it is or the event is refused.
    if (detail !== undefined)
       onDetail?.(redactSecrets(maskSecrets(detail, secrets)));
    return event;
+}
+
+/** A `planned` line whose `detail` breaks the protocol is a broken plan, as any other field of it is. */
+function detailOfEvent(
+   fields: Fields,
+   streams: readonly RunInputStream[],
+): string | undefined {
+   try {
+      return detailOf(fields);
+   } catch (error) {
+      if (
+         fields.type === "planned" &&
+         error instanceof ChildProtocolViolation
+      ) {
+         throw planViolation(error, fields, streams);
+      }
+      throw error;
+   }
+}
+
+function planViolation(
+   error: ChildProtocolViolation,
+   fields: Fields,
+   streams: readonly RunInputStream[],
+): PlanViolation {
+   return new PlanViolation(
+      error.message,
+      streams.find((s) => s.name === fields.stream)?.name,
+   );
 }
 
 function eventOf(
@@ -477,10 +506,7 @@ function eventOf(
             return event;
          } catch (error) {
             if (error instanceof ChildProtocolViolation) {
-               throw new PlanViolation(
-                  error.message,
-                  streams.find((s) => s.name === fields.stream)?.name,
-               );
+               throw planViolation(error, fields, streams);
             }
             throw error;
          }

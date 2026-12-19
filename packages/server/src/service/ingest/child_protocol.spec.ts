@@ -9,6 +9,7 @@ import {
    CHILD_CODE,
    CHILD_MESSAGES,
    CHILD_PROTOCOL,
+   HOST_MESSAGES,
    secretVariables,
    ChildProtocolViolation,
    FramingViolation,
@@ -271,6 +272,10 @@ describe("parseRunEvent", () => {
          expect(() => parseOne(event)).toThrow(ChildProtocolViolation);
       }
       expect(() => parseOne(planned({ message: "x" }))).toThrow(PlanViolation);
+      expect(() => parseOne(planned({ detail: 7 }))).toThrow(PlanViolation);
+      expect(() =>
+         parseOne(planned({ detail: "x".repeat(MAX_DETAIL_CHARS + 1) })),
+      ).toThrow(PlanViolation);
       const details: string[] = [];
       const failed = parseRunEvent(
          line({
@@ -590,6 +595,22 @@ describe("docs/dlt-child-protocol.yaml", () => {
          doc.components.schemas.RunInput.properties.secrets.additionalProperties.pattern,
       );
       expect(Object.values(names).every((n) => pattern.test(n))).toBe(true);
+   });
+
+   it("lists the host's own verdicts the protocol never reads from a child, all of HOST_MESSAGES", () => {
+      const listed = (text: string) =>
+         [...text.matchAll(/ingest-[a-z-]+/g)].map((m) => m[0]).sort();
+      const raw = fs.readFileSync(
+         path.join(__dirname, "../../../../../docs/dlt-child-protocol.yaml"),
+         "utf8",
+      );
+      const lists = [
+         ...raw.matchAll(/host's own verdicts\s*\(([^)]*)\)/g),
+         ...raw.matchAll(/Codes the host decides itself\s*\(([^)]*)\)/g),
+      ].map((m) => listed(m[1]));
+      expect(lists).toHaveLength(2);
+      for (const list of lists)
+         expect(list).toEqual(Object.keys(HOST_MESSAGES).sort());
    });
 
    it("states the code grammar the host accepts", () => {

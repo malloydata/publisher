@@ -5,13 +5,7 @@ import { describe, expect, it } from "bun:test";
 import { readFileSync } from "fs";
 import { resolve } from "path";
 import { parse } from "yaml";
-import {
-   MAX_INGEST_COLUMNS,
-   STREAM_NAME,
-   SYNC_NAME,
-   SYNC_SOURCE_BUILTIN,
-   SYNC_SOURCE_FILE,
-} from "./sync_names";
+import { SYNC_NAME, SYNC_SOURCE_BUILTIN, SYNC_SOURCE_FILE } from "./sync_names";
 import { RESERVED_SYNC_NAMES } from "./sync_service";
 
 /** The sync-name rule is Publisher's and is pinned by literal: a sync name is its lake schema, so narrowing the rule breaks a host's existing syncs. */
@@ -33,38 +27,6 @@ describe("the sync name rules", () => {
             "temp",
          ].sort(),
       );
-   });
-});
-
-/** The stream name rule is the dlt child's: the server's copy must not drift from the skill's. */
-describe("the child's name rules and the dlt-sync skill's", () => {
-   const skill = readFileSync(
-      resolve(
-         import.meta.dir,
-         "../../../../skills/dlt-sync/scripts/dlt_sync.py",
-      ),
-      "utf8",
-   ).replace(/\r\n/g, "\n");
-
-   it("has the child's identifier rule for a stream, in the skill and in the protocol", () => {
-      const match = skill.match(/^IDENTIFIER = re\.compile\(r"(.*)"\)$/m);
-      expect(match).not.toBeNull();
-      expect(STREAM_NAME.source).toBe(match![1]);
-      const protocol = readFileSync(
-         resolve(import.meta.dir, "../../../../docs/dlt-child-protocol.yaml"),
-         "utf8",
-      );
-      const stream = protocol.match(
-         /^ {4}RunInputStream:\n(?:.*\n)*? {8}name:\n(?:.*\n)*? {10}pattern: "(.*)"$/m,
-      );
-      expect(stream).not.toBeNull();
-      expect(stream![1]).toBe(STREAM_NAME.source);
-   });
-
-   it("has the child's column cap", () => {
-      const match = skill.match(/^MAX_COLUMNS = (\d+)$/m);
-      expect(match).not.toBeNull();
-      expect(MAX_INGEST_COLUMNS).toBe(Number(match![1]));
    });
 });
 

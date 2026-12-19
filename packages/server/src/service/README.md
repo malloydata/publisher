@@ -106,7 +106,7 @@ nesting by hand in rank order. Of `locks/index.ts`, only `locks.detach` has prod
 `locks.with` and `locks.within` are exercised only by `locks.spec.ts`. Top to bottom: `server` 5 (`EnvironmentRegistry`),
 `environment` 10 (`EnvironmentNode`), `connections` 20 (a field of `Environment`), `packages` 25
 (`PackageRegistry`), `package` 30 and `packagePlacement` 47 (`PackageNode`), `versionSlot` 40 and
-`versionSlotFiles` 45 (`VersionSlot`), `tableSet` 50 (`TableClaims`, keyed by package), `tableName` 60
+`versionSlotFiles` 45 (`VersionSlot`), `syncChild` 48 (`ChildRuns`, `ingest/child_transport.ts`), `tableSet` 50 (`TableClaims`, keyed by package), `tableName` 60
 (`table_ownership.ts`, keyed by `leafKey`), `themeStore` 85, `storeConn` 95 (`storage/`) and
 `statementGate` 96 (`duckdb_statement_gate.ts`). A lock is taken only while every lock held has a lower
 rank; peers of one rank go in key order. Under test, `locks/held.ts` throws `LockOrderError` on any

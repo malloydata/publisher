@@ -42,7 +42,7 @@ info:
       to its debug log, and never puts it in an event it forwards. `stream_failed.code` and `finished.code` are an open set; the host maps
       `config-rejected`, `credential-rejected`, `source-error`, `staging-full`, `stream-too-large`, `stream-unknown` and `type-mismatch` to its
       `ingest-*` build-failure codes (`type-mismatch` to `ingest-type-mismatch`) and any other to `ingest-source-error`. The host's own verdicts
-      (`ingest-sources-too-large`, `ingest-path-outside-staging`) are never read from a child.
+      (`ingest-plan-rejected`, `ingest-sources-too-large`, `ingest-source-unavailable`, `ingest-path-outside-staging`) are never read from a child.
     - The host never rewrites a field it keeps. An event whose bound or path holds
       a secret value it set in the child's environment (at any length: a sync's secrets are at least 8 characters) is refused, a `planned` as a plan that breaks the protocol (`ingest-plan-rejected`). A `detail` has every secret masked, longest first and
       across overlaps. The host keeps none of the child's stderr. That catches a secret printed as it is, not one the
@@ -336,7 +336,8 @@ components:
         staging-full to ingest-staging-full and stream-too-large (the stream's data, or the memory to read it, is
         past what one run takes; deterministic, so a retry will not change it) to ingest-stream-too-large; any other to
         ingest-source-error. Codes the host decides itself
-        (ingest-sources-too-large, ingest-path-outside-staging) are never read from a child.
+        (ingest-plan-rejected, ingest-sources-too-large, ingest-source-unavailable, ingest-path-outside-staging)
+        are never read from a child.
       type: string
       pattern: "^[a-z][a-z0-9-]{0,63}$"
     RunEvent:

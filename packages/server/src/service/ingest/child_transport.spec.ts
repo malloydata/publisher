@@ -24,6 +24,9 @@ import {
 } from "./child_protocol";
 import {
    assertSyncConfig,
+   ChildRuns,
+   killChildren,
+   reopenChildRunsForTests,
    runChild,
    type ChildOutcome,
 } from "./child_transport";
@@ -92,8 +95,6 @@ interface Run {
    outcome: ChildOutcome;
    events: RunEvent[];
    ms: number;
-   /** What `onGone` reported: whether the transport confirmed the child gone. */
-   gone?: boolean;
 }
 
 async function run(
@@ -102,18 +103,14 @@ async function run(
 ): Promise<Run> {
    const events: RunEvent[] = [];
    const started = Date.now();
-   let gone: boolean | undefined;
    const outcome = await runChild(input, {
       signal: options.signal ?? new AbortController().signal,
       graceMs: options.graceMs,
       onEvent: async (event) => {
          events.push(event);
       },
-      onGone: (confirmed) => {
-         gone = confirmed;
-      },
    });
-   return { outcome, events, ms: Date.now() - started, gone };
+   return { outcome, events, ms: Date.now() - started };
 }
 
 function alive(pid: number): boolean {
@@ -307,17 +304,6 @@ describe("runChild over a command", () => {
          expect(result).not.toBe("hung");
          expect((result as Run).outcome.kind).toBe("lost");
       });
-   });
-
-   it("confirms a child gone only when its process exited without terminate(): a clean end is, a killed one is not", async () => {
-      useFixture("child_good");
-      expect((await run()).gone).toBe(true);
-      restore();
-      const pids = scratchFile("unconfirmed.pids");
-      useFixture("child_flooder", `--pids=${pids}`, "--shape=line");
-      const killed = await run();
-      expect(killed.outcome).toEqual({ kind: "lost" });
-      expect(killed.gone).toBe(false);
    });
 
    it("ends a child that sends a line over 1 MiB: lost, and the child is killed", async () => {
@@ -641,7 +627,7 @@ describe("cancel", () => {
       expect(ms).toBeLessThan(5_000);
    });
 
-   it("settles a cancelled run as cancelled when the child reports it, and the child is confirmed gone", async () => {
+   it("settles a cancelled run as cancelled when the child reports it", async () => {
       const trace = scratchFile("cancels.trace");
       useFixture("child_cancels", `--trace=${trace}`);
       const controller = new AbortController();
@@ -652,10 +638,9 @@ describe("cancel", () => {
       await lines(trace);
       await Bun.sleep(200);
       controller.abort();
-      const { outcome, events, gone, ms } = await running;
+      const { outcome, events, ms } = await running;
       expect(outcome).toEqual({ kind: "cancelled" });
       expect(events).toEqual([{ type: "finished", outcome: "cancelled" }]);
-      expect(gone).toBe(true);
       expect(ms).toBeLessThan(5_000);
    });
 
@@ -819,6 +804,85 @@ describe("one child at a time", () => {
             .filter((l) => l.startsWith("start")),
       ).toHaveLength(1);
       expect((await run()).outcome).toEqual({ kind: "done" });
+   });
+
+   it("frees the gate of a child that closes stdout and stays alive: lost, and the child is killed after the grace", async () => {
+      const pids = scratchFile("closes-stdout.pids");
+      useCommand("sh", path.join(TESTDATA, "child_closes_stdout.sh"), pids);
+      const started = Date.now();
+      const { outcome } = await run(inputFor(), { graceMs: 300 });
+      expect(outcome).toEqual({ kind: "lost" });
+      expect(Date.now() - started).toBeLessThan(5_000);
+      const [pid] = await lines(pids);
+      await expectDead(pid);
+      useFixture("child_good");
+      expect((await run()).outcome).toEqual({ kind: "done" });
+   });
+
+   it("leaves the run's directories when no command is set, and when the child cannot start", async () => {
+      const left: string[] = [];
+      const leave = async () => {
+         left.push("left");
+      };
+      const options = {
+         signal: new AbortController().signal,
+         onEvent: async () => undefined,
+         leave,
+      };
+      restore = installSettings({}).restore;
+      expect((await runChild(inputFor(), options)).kind).toBe("failed");
+      restore();
+      useCommand(path.join(scratch, "no-such-program"));
+      expect(await runChild(inputFor(), options)).toEqual({
+         kind: "unavailable",
+      });
+      expect(left).toEqual(["left", "left"]);
+   });
+
+   describe("killChildren", () => {
+      afterEach(() => reopenChildRunsForTests());
+
+      it("kills the live child and turns every waiting and later run away, so no child starts during shutdown", async () => {
+         const trace = scratchFile("shutdown.trace");
+         useFixture("child_hold", `--trace=${trace}`);
+         const holding = run(inputFor(), { graceMs: 5_000 });
+         await lines(trace);
+         const waiting = run(inputFor(), { graceMs: 5_000 });
+         await Bun.sleep(100);
+         killChildren();
+         expect((await waiting).outcome).toEqual({ kind: "unavailable" });
+         expect((await holding).outcome).toEqual({ kind: "lost" });
+         expect((await run()).outcome).toEqual({ kind: "unavailable" });
+         expect(
+            fs
+               .readFileSync(trace, "utf8")
+               .split("\n")
+               .filter((l) => l.startsWith("start")),
+         ).toHaveLength(1);
+      });
+
+      it("admits runs again once reopened", async () => {
+         useFixture("child_good");
+         killChildren();
+         expect((await run()).outcome).toEqual({ kind: "unavailable" });
+         reopenChildRunsForTests();
+         expect((await run()).outcome).toEqual({ kind: "done" });
+      });
+   });
+
+   it("hands the gate straight on when a waiter that gave up would have been next", async () => {
+      const gate = new ChildRuns();
+      const holder = new AbortController();
+      const release = await gate.acquire(holder.signal);
+      const quitter = new AbortController();
+      const quitting = gate.acquire(quitter.signal);
+      const patient = gate.acquire(new AbortController().signal);
+      quitter.abort();
+      expect(await quitting).toBeUndefined();
+      release?.();
+      const next = await patient;
+      expect(next).toBeDefined();
+      next?.();
    });
 
    it("lets a waiting run go when its signal aborts", async () => {

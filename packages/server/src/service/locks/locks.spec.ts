@@ -39,6 +39,7 @@ describe("the ranks", () => {
          ["versionSlot", 40],
          ["versionSlotFiles", 45],
          ["packagePlacement", 47],
+         ["syncChild", 48],
          ["tableSet", 50],
          ["tableName", 60],
          ["themeStore", 85],
