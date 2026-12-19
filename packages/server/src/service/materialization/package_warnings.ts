@@ -375,8 +375,8 @@ export function lateRowWarnings(
       if (!source) return [];
       const rows = late.count === 1 ? "1 row" : `${late.count} rows`;
       const them = late.count === 1 ? "it" : "them";
-      const annotation =
-         source.origin === "materialize" ? "#(materialize)" : "#@ persist";
+      // A positive `#@ persist` fails the load, so the source is `#(materialize)`.
+      const annotation = "#(materialize)";
       const fields = source.annotationFields ?? {};
       // lookback= is valid only beside merge_key=, so the advice names both
       // when the source has no merge key.
@@ -477,8 +477,8 @@ export function incrementalCheckWarnings(
          ? checks.get(source.sourceEntityId)
          : undefined;
       if (!state) return [];
-      const annotation =
-         source.origin === "materialize" ? "#(materialize)" : "#@ persist";
+      // A positive `#@ persist` fails the load, so the source is `#(materialize)`.
+      const annotation = "#(materialize)";
       const key = source.annotationFields?.merge_key;
       const at = {
          ...(source.modelPath ? { model: source.modelPath } : {}),

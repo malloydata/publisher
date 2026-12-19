@@ -370,7 +370,7 @@ export const DEPRECATIONS = [
       docs: "docs/publisher-v1.md",
    },
 
-   // ── Time-boxed: deprecated now, removed in 0.28.0 ─────────────────────────
+   // ── Time-boxed: removed in 0.28.0 ─────────────────────────────────────────
    {
       id: "freshness-check-warnings",
       kind: "deprecation",
@@ -386,6 +386,7 @@ export const DEPRECATIONS = [
          "each is a coded package warning, which names its source on the package's `warnings`",
       docs: "docs/freshness.md",
    },
+   // ── Slipped to 0.29.0 ──────────────────────────────────────────────────────
    {
       id: "content-manifest-location",
       kind: "deprecation",

@@ -3040,7 +3040,7 @@ export class ExtractBinder {
    /**
     * The entries of the manifest this load will bind
     * (`ExtractEnvironment.entriesAtLoad`), read by the first scan: what a
-    * statement and a generated extract's load verdict read until the
+    * statement's load verdict reads until the
     * package sets its own bound entries, so a restart reads a bound
     * generation, never its origin.
     */

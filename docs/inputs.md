@@ -786,7 +786,7 @@ when the broken binding is upstream, the input a build reads:
   stale past it. Rebuilds over a broken upstream fail, and the table keeps serving.
 - **When no stored table satisfies the contract** (none built yet, past its freshness bound,
   explicit or the default of twice its declared window, or failing its check), what answers depends on where the data lives:
-  - a **warehouse-backed** source (`#(materialize)`, a rollup, `#@ persist`) whose
+  - a **warehouse-backed** source (`#(materialize)`, a rollup) whose
     `freshness.fallback` is `live`, the default, answers live on the warehouse, provided its
     upstream is healthy. If the upstream is broken (it fails its own contract), the source is
     refused. Under `freshness.fallback="refuse"`, the opt-out for a source whose live query costs
@@ -1248,7 +1248,7 @@ Decided 2026-12-12, for the enforcing release (0.25.0):
     `SOURCE_REFUSED` with `load-table-expired`. The load warning for a retired `stale_ok` is
     `freshness-stale-ok-retired`.
 28a. **The declaration alone decides a table's freshness, for every kind** (decided 2026-12-12;
-    host overrides removed 2026-12-13): a `#(materialize)` or `#@ persist` source, a rollup, a
+    host overrides removed 2026-12-13): a `#(materialize)` source, a rollup, a
     persisted view or query and an extract each read `freshness.max` from their own declaration,
     never inherited, and their window and fallback from their resolved declaration. A build
     manifest carries a table's `dataAsOf` and nothing else about its freshness: a window

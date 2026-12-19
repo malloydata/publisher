@@ -64,6 +64,11 @@ describe("the rollup vocabulary", () => {
    it("produces rollup as a rollup's origin, and no longer reads preaggregate as one", () => {
       expect(originOfTable("rollup", "r@file:///m.malloy")).toBe("rollup");
       expect(originOf(undefined)).toBe("materialize");
+      // An entry a release before 0.28.0 stored with `persist` reads as
+      // `materialize`; null, as an absent origin, too.
+      expect(originOf("persist")).toBe("materialize");
+      expect(originOf(null)).toBe("materialize");
+      expect(originOf("rollup")).toBe("rollup");
       expect(isRollupOrigin("preaggregate")).toBe(false);
       expect(isRollupOrigin("rollup")).toBe(true);
       expect(isRollupOrigin("persist")).toBe(false);

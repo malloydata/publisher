@@ -1616,7 +1616,19 @@ async function servedSql(
    if (ctx.source === undefined || !plansAnyTable(ctx.pkg)) return undefined;
    const served = ctx.pkg.getModel(ctx.modelName);
    if (!served?.getModelDef()) return undefined;
-   return served.routedSql(ctx.source, ctx.givens);
+   try {
+      return await served.routedSql(ctx.source, ctx.givens);
+   } catch (error) {
+      // A bad given is the caller's error, as in the compile's own SQL.
+      if (isRuntimeGivenError(error)) throw error;
+      // Only a preview: one the served model cannot route keeps the
+      // compile's own SQL rather than failing a compile that succeeded.
+      logger.debug("compile.served_sql.fell_back_to_live", {
+         modelPath: ctx.modelName,
+         error: error instanceof Error ? error.message : String(error),
+      });
+      return undefined;
+   }
 }
 
 async function compileVirtualFile(

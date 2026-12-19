@@ -744,13 +744,6 @@ function rollupDeclarations(
    return runs.flatMap((run) => routeDeclarations(run, "rollup"));
 }
 
-/**
- * Each top-level `storage=` statement of a rollup note, as an offset span in
- * its text, found by MOTLY's statement parser (never inside a quoted value).
- * None for a note whose payload is not the tail of its text (a dedented
- * block note) or that does not parse: those keep their text, and the warning
- * still says to remove the key.
-
 /** The code every retired `storage=` declaration fails the load with. */
 export const STORAGE_RETIRED_CODE = "storage-retired";
 
