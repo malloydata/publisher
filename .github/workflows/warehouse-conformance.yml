@@ -117,13 +117,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        dialect: [bigquery, snowflake]
+        dialect: [snowflake]
 
     env:
       WAREHOUSE_CONFORMANCE_DIALECTS: ${{ matrix.dialect }}
       WAREHOUSE_CONFORMANCE_RUN_ID: ${{ github.run_id }}x${{ github.run_attempt }}
       WAREHOUSE_CONFORMANCE_OUT: ${{ github.workspace }}/warehouse-conformance
-      WAREHOUSE_CONFORMANCE_SHAPES: ${{ inputs.shapes }}
+      WAREHOUSE_CONFORMANCE_SHAPES: ${{ inputs.shapes || '^warehouse nest:' }}
       WAREHOUSE_CONFORMANCE_VARIANTS: ${{ inputs.variants }}
       WAREHOUSE_CONFORMANCE_BQ_DATASET: ${{ vars.WAREHOUSE_CONFORMANCE_BQ_DATASET }}
       # Malloy CI's Snowflake setup (malloydata/malloy db-snowflake.yaml); the

@@ -256,6 +256,47 @@ source: nested is nested_raw extend {
          },
       ],
    },
+   {
+      name: "warehouse nest: a big integer and a NUMERIC inside a nest",
+      about: "A query-shaped #(materialize) source whose nest carries a sum and a max past 2^53 and a NUMERIC with nine decimal places. docs/materialization.md says a nest of a database table outside DuckDB is never on its table and sends every query over the source live; this checks which queries are served and that each served answer equals live exactly",
+      files: {
+         "m.malloy": `${HEADER}
+import "raw.malloy"
+
+@PERSIST(typed_nest)
+source: typed_nest is typed_raw -> {
+  group_by: g
+  aggregate:
+    big_sum is big.sum()
+    dec_sum is dec.sum()
+    n is count()
+  nest: by_kind is {
+    group_by: \`MixedCase\`
+    aggregate:
+      kind_big_sum is big.sum()
+      kind_big_max is big.max()
+      kind_dec_sum is dec.sum()
+  }
+}
+`,
+      },
+      queries: [
+         {
+            name: "the top level, reading no nest",
+            malloy:
+               "run: typed_nest -> { select: g, big_sum, dec_sum, n; order_by: g }",
+         },
+         {
+            name: "the stored rows, nest included",
+            malloy: "run: typed_nest -> { select: *; order_by: g }",
+         },
+         {
+            name: "through the nested rows: a big integer and a NUMERIC",
+            malloy:
+               "run: typed_nest -> { group_by: k is by_kind.`MixedCase`; aggregate: b is by_kind.kind_big_sum.sum(), m is by_kind.kind_big_max.max(), d is by_kind.kind_dec_sum.sum(); order_by: k }",
+         },
+      ],
+   },
 ];
 
 /** A shape that writes DuckDB SQL cannot run on another engine. */
