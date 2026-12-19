@@ -1289,6 +1289,16 @@ export class Reclaimer {
           */
          supersededGraceMs?: number;
          /**
+          * Bind the package's loaded copies again from the store
+          * (ManifestCommitter.rebindLoadedVersions): after a repair put a
+          * table back under its name, which the load, run before the repair,
+          * found empty and left unbound. Absent (a spec's): no rebind.
+          */
+         rebindLoadedVersions?: (
+            environmentName: string,
+            packageName: string,
+         ) => Promise<unknown>;
+         /**
           * How long one probe of a destination table may take
           * ({@link DESTINATION_PROBE_TIMEOUT_MS}).
           */
@@ -1652,6 +1662,7 @@ export class Reclaimer {
             await this.connectionResolverFor(environment, packageName, version),
          );
       }
+      let settledAny = false;
       await this.underPackageLocks(
          environment,
          environmentId,
@@ -1676,6 +1687,9 @@ export class Reclaimer {
                   connectionFor: resolvers.get(m.version)!,
                   committed,
                   inFlight,
+                  onSettledName: () => {
+                     settledAny = true;
+                  },
                   onWritable: (name, connection, fn) =>
                      onWritableConnection(environment, name, connection, fn),
                });
@@ -1687,6 +1701,24 @@ export class Reclaimer {
             }
          },
       );
+      // A repair put a table back under a name the package's load found
+      // empty: that table waits on the load's unread retry, whose backoff
+      // may give up first. Bound again now, outside the locks, as a rebind
+      // takes the package's lock; only when a served name changed.
+      if (settledAny) {
+         await this.deps
+            .rebindLoadedVersions?.(environmentName, packageName)
+            .catch((err: unknown) =>
+               logger.warn(
+                  "Could not rebind a package after repairing its run",
+                  {
+                     environmentName,
+                     packageName,
+                     code: errorCodeOf(err),
+                  },
+               ),
+            );
+      }
    }
 
    /**
