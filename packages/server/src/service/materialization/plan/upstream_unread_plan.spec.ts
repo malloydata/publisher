@@ -245,6 +245,10 @@ source: r is ${from}
          reason: "upstream_unread",
          neverLive: true,
       });
+      expect(refused.message).toContain(
+         "so queries on it are refused until a plan addresses it",
+      );
+      expect(refused.message).not.toContain("live");
    });
 
    it("is not held when the unread table is an extract's address, which no read resolves", async () => {

@@ -58,7 +58,7 @@ import {
    readsTable,
    resultOfBuildName,
 } from "../domain/table_name";
-import { neverLiveOf } from "../domain/never_live";
+import { heldRefused, neverLiveOf } from "../domain/never_live";
 import {
    incrementalPolicyRejections,
    incrementalUnbuildableReason,
@@ -2146,12 +2146,23 @@ function withRefusedFreshness(
       );
       if (!freshness) continue;
       const { neverLive: _was, ...rest } = refused;
-      refusedSources![id] = {
-         ...rest,
-         freshness,
-         ...neverLiveOf(freshness),
-      };
+      const entry = { ...rest, freshness, ...neverLiveOf(freshness) };
+      refusedSources![id] = heldRefused(entry)
+         ? { ...entry, message: heldMessage(entry.message) }
+         : entry;
    }
+}
+
+/**
+ * A held refusal's message: its finding said what answers it live, which a
+ * held refusal never is, so that clause says it is refused instead.
+ */
+function heldMessage(message: string): string {
+   return message.replace(
+      /, so the (?:source is served|view is served|query is answered) live:/,
+      ", so queries on it are refused until a plan addresses it (its " +
+         "freshness.fallback is refuse):",
+   );
 }
 
 /** A plan entry's `freshnessMaxSeconds`, present only when declared. */
