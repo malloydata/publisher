@@ -146,6 +146,10 @@ export class ChildRuns {
       return this.#lock.holding(fn);
    }
 
+   get closed(): boolean {
+      return this.#closed;
+   }
+
    reopen(): void {
       this.#closed = false;
    }
@@ -278,6 +282,11 @@ async function converse(
       logger.warn("A sync ran with no sync.command set");
       await leave?.();
       return { kind: "failed", code: "ingest-child-not-configured" };
+   }
+   // The last check before the synchronous start-and-register: `close()` may have landed while `enter` was pending.
+   if (runs.closed) {
+      await leave?.();
+      return { kind: "unavailable" };
    }
    let link: Child;
    try {

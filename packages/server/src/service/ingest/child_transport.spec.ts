@@ -812,10 +812,11 @@ describe("one child at a time", () => {
    it("frees the gate of a child that closes stdout and stays alive: lost, and the child is killed after the grace", async () => {
       const pids = scratchFile("closes-stdout.pids");
       useCommand("sh", path.join(TESTDATA, "child_closes_stdout.sh"), pids);
-      const started = Date.now();
-      const { outcome } = await run(inputFor(), { graceMs: 300 });
+      const { outcome, ms } = await run(inputFor(), { graceMs: 1_000 });
       expect(outcome).toEqual({ kind: "lost" });
-      expect(Date.now() - started).toBeLessThan(5_000);
+      // Held for the grace and no longer: the grace is armed when the output ends, not after a further wait.
+      expect(ms).toBeGreaterThanOrEqual(900);
+      expect(ms).toBeLessThan(2_500);
       const [pid] = await lines(pids);
       await expectDead(pid);
       useFixture("child_good");
@@ -864,6 +865,33 @@ describe("one child at a time", () => {
          ).toHaveLength(1);
       });
 
+      it("starts no child for a run that holds the gate while its enter is pending when the server closes", async () => {
+         const trace = scratchFile("enter-closed.trace");
+         useFixture("child_good", `--trace=${trace}`);
+         let entered!: () => void;
+         const inEnter = new Promise<void>((resolve) => (entered = resolve));
+         let unblock!: () => void;
+         const blocked = new Promise<void>((resolve) => (unblock = resolve));
+         const left: string[] = [];
+         const running = runChild(inputFor(), {
+            signal: new AbortController().signal,
+            onEvent: async () => undefined,
+            enter: async () => {
+               entered();
+               await blocked;
+            },
+            leave: async () => {
+               left.push("left");
+            },
+         });
+         await inEnter;
+         killChildren();
+         unblock();
+         expect(await running).toEqual({ kind: "unavailable" });
+         expect(fs.existsSync(trace)).toBe(false);
+         expect(left).toEqual(["left"]);
+      });
+
       it("admits runs again once reopened", async () => {
          useFixture("child_good");
          killChildren();
@@ -882,6 +910,10 @@ describe("one child at a time", () => {
       const patient = gate.acquire(new AbortController().signal);
       quitter.abort();
       expect(await quitting).toBeUndefined();
+      let admitted = false;
+      void patient.then(() => (admitted = true));
+      await Bun.sleep(20);
+      expect(admitted).toBe(false);
       release?.();
       const next = await patient;
       expect(next).toBeDefined();
