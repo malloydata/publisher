@@ -518,6 +518,19 @@ describe("MaterializationScheduler: a scheduled run that failed", () => {
       expect(h.started()).toEqual(["00:00", "00:08"]);
    });
 
+   it("lets a run that covers a pending retry consume it: the next instant keeps its own retry", async () => {
+      const h = harness();
+      h.plannedOutcomes.push(retryable, retryable, retryable);
+      // 00:00 fails at 00:10; its retry is due at 00:12, when a manual run
+      // of the whole package begins and covers it.
+      await h.minutes(T0, T0 + 11 * MINUTE);
+      h.at(T0 + 12 * MINUTE);
+      h.startRun("on_demand", 8 * MINUTE);
+      await h.minutes(T0 + 12 * MINUTE, T0 + HOUR + 20 * MINUTE);
+      // 01:00 fails at 01:10 and is retried, as its own occurrence.
+      expect(h.started()).toEqual(["00:00", "01:00", "01:12"]);
+   });
+
    it("does not retry a run whose failure a retry would not help", async () => {
       const h = harness();
       h.plannedOutcomes.push({

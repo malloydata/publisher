@@ -715,6 +715,10 @@ export class MaterializationScheduler {
          armed.nextFireAtMs = this.cron
             .nextAfter(armed.schedule, run.createdAt)
             .getTime();
+         // The occurrence is consumed: a retry or a backoff armed for it
+         // does not carry over to the next one.
+         delete armed.retryOf;
+         delete armed.createRetry;
          logger.info("materialization.schedule.skipped", {
             reason: "covered_by_run",
             environmentName,
