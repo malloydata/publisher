@@ -9,6 +9,7 @@ import fs, { type FileHandle } from "fs/promises";
 import path from "path";
 import { errorCodeOf } from "../../error_code";
 import { logger } from "../../logger";
+import { stepsOutside } from "../../path_safety";
 import { settings } from "../../settings";
 import { SYNC_NAME, SYNC_SOURCE_FILE } from "../sync_names";
 import { SOURCE_UNAVAILABLE_MESSAGES } from "./child_protocol";
@@ -38,6 +39,9 @@ export interface RunDirs {
 export class WorkDirUnsafeError extends Error {
    readonly code = "ingest-child-unavailable";
 }
+
+/** `sync.sourcesDir` holds or lies in the server root or `sync.workDir`: what the startup sweep empties may be the operator's. */
+class SourcesOverlapError extends WorkDirUnsafeError {}
 
 /** A staged object is not a regular file inside its run's staging directory; the range fails `ingest-path-outside-staging`. */
 export class StagedObjectError extends Error {
@@ -228,8 +232,8 @@ async function ensureWorkDirs(): Promise<{
       [
          roots.staging,
          stagingStat,
-         (m: number) => (m & 0o1020) !== 0o1020,
-         "is not group-writable and sticky",
+         (m: number) => (m & 0o1020) !== 0o1020 || (m & 0o002) !== 0,
+         "is not group-writable and sticky, or is writable by others",
       ],
       [
          roots.host,
@@ -290,6 +294,9 @@ async function makeExclusive(
    made.push(dir);
    await chmodDirectory(dir, mode);
 }
+
+/** The name `createRunDirs` gives a run's directory in each subtree: `<run>-<sync>-<16 hex>`. */
+const RUN_LEAF = /^[A-Za-z0-9_-]{0,64}-[a-z][a-z0-9_]{0,62}-[0-9a-f]{16}$/;
 
 /** The two directories the child works in, made by Publisher so the child's names are never the ones that decide where it writes. */
 async function makeStagingDirs(
@@ -508,10 +515,11 @@ async function copyStagedObject(
    }
 }
 
-/** Removes what an earlier process left in all three subtrees; whether it all went. */
+/** Removes the run directories an earlier process left in the three subtrees, and only names a run makes; anything else is left and logged. Whether the subtrees are clean. */
 async function sweepWorkDir(): Promise<boolean> {
    const root = path.resolve(settings.get("sync.workDir"));
    let clean = true;
+   let removed = 0;
    const failed = (error: unknown) => {
       clean = false;
       logger.warn("Failed to remove a stale sync work directory", {
@@ -530,10 +538,19 @@ async function sweepWorkDir(): Promise<boolean> {
             for (const entry of await fs.readdir(via, {
                withFileTypes: true,
             })) {
+               if (!RUN_LEAF.test(entry.name)) {
+                  clean = false;
+                  logger.warn(
+                     "A sync work directory holds an entry that is not a run directory; it is left in place",
+                     { subtree, entry: entry.name },
+                  );
+                  continue;
+               }
                const child = path.join(via, entry.name);
                try {
                   if (entry.isDirectory()) await removeTree(child);
                   else await fs.unlink(child);
+                  removed += 1;
                } catch (error) {
                   failed(error);
                }
@@ -545,6 +562,9 @@ async function sweepWorkDir(): Promise<boolean> {
          failed(error);
       }
    }
+   if (removed > 0) {
+      logger.info("Removed stale sync run directories", { removed });
+   }
    return clean;
 }
 
@@ -552,14 +572,6 @@ async function sweepWorkDir(): Promise<boolean> {
 export class SourceUnavailableError extends Error {
    readonly code = "ingest-source-unavailable";
 }
-
-const inside = (child: string, parent: string) => {
-   const relative = path.relative(parent, child);
-   return (
-      relative === "" ||
-      (!relative.startsWith("..") && !path.isAbsolute(relative))
-   );
-};
 
 /** The real path of `dir`, or its resolved one while it does not exist. */
 async function realOrResolved(dir: string): Promise<string> {
@@ -619,21 +631,27 @@ async function checkedSourcesDir(): Promise<string> {
    let reason =
       (await untrustedChain(named)) ??
       (dir === named ? undefined : await untrustedChain(dir));
+   let overlapped = false;
    for (const [name, other] of where) {
       const real = await realOrResolved(other);
-      if (inside(dir, real) || inside(real, dir)) {
+      if (
+         !stepsOutside(path.relative(real, dir)) ||
+         !stepsOutside(path.relative(dir, real))
+      ) {
+         overlapped = true;
          reason ??= `overlaps ${name}`;
       }
    }
    if (reason) {
-      throw new WorkDirUnsafeError(
-         `The sync sources directory ${dir} ${reason} (mode ${mode.toString(8)})`,
-      );
+      const message = `The sync sources directory ${dir} ${reason} (mode ${mode.toString(8)})`;
+      throw overlapped
+         ? new SourcesOverlapError(message)
+         : new WorkDirUnsafeError(message);
    }
    return dir;
 }
 
-/** The real path of the file a stored `<name>.py:<fn>` source names, inside the checked `sync.sourcesDir`: a link out of it is refused. */
+/** The path of the file a stored `<name>.py:<fn>` source names, inside the checked `sync.sourcesDir`: opened without following a link, so a link in the directory is refused as `copySources` refuses it. */
 export async function resolveSourceFile(source: string): Promise<string> {
    if (!SYNC_SOURCE_FILE.test(source)) {
       throw new SourceUnavailableError("the source is not a file source");
@@ -644,28 +662,23 @@ export async function resolveSourceFile(source: string): Promise<string> {
       }
       throw error;
    });
-   const file = await fs
-      .realpath(path.join(dir, source.slice(0, source.indexOf(":"))))
-      .catch(() => {
-         throw new SourceUnavailableError(SOURCE_UNAVAILABLE_MESSAGES.missing);
-      });
-   if (path.dirname(file) !== dir) {
-      throw new SourceUnavailableError(
-         "the source file is not a regular file of sync.sourcesDir",
-      );
-   }
-   await (
-      await openRegularFile(file, sourceEntry(path.basename(file)))
-   ).close();
+   const name = source.slice(0, source.indexOf(":"));
+   const file = path.join(dir, name);
+   await fs.lstat(file).catch(() => {
+      throw new SourceUnavailableError(SOURCE_UNAVAILABLE_MESSAGES.missing);
+   });
+   await (await openRegularFile(file, sourceEntry(name))).close();
    return file;
 }
 
-/** At startup with a transport set: creates and checks the work directory, then sweeps what an earlier process left (a failed check is logged, not fatal; a failed sweep stops every child); a set `sync.sourcesDir` is checked the same way. */
+/** At startup with a transport set: creates and checks the work directory, then sweeps the run directories an earlier process left (a failed check or sweep is logged and stops every child, never the boot, and an overlapping `sync.sourcesDir` skips the sweep); a set `sync.sourcesDir` is checked the same way. */
 export async function prepareWorkDir(): Promise<void> {
    if ((settings.get("sync.command") ?? []).length === 0) return;
    blocked = undefined;
+   let overlapped = false;
    if (settings.get("sync.sourcesDir")) {
       await checkedSourcesDir().catch((error: unknown) => {
+         overlapped = error instanceof SourcesOverlapError;
          logger.warn(
             `The sync sources directory cannot be used; syncs of a source file will not run: ${error instanceof Error ? error.message : ""}`,
             { code: errorCodeOf(error) },
@@ -680,6 +693,14 @@ export async function prepareWorkDir(): Promise<void> {
             code: errorCodeOf(error),
          });
       }
+      failClosed("The sync work directory could not be prepared", error);
+      return;
+   }
+   if (overlapped) {
+      // Its files may be the operator's, and the sweep would delete them.
+      logger.warn(
+         "The sync work directory is not swept: sync.sourcesDir overlaps it or the server root",
+      );
       return;
    }
    if (!(await sweepWorkDir())) {

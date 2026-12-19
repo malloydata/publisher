@@ -418,10 +418,12 @@ describe("run directories", () => {
       await expect(one("run-1")).rejects.toBeInstanceOf(WorkDirUnsafeError);
    });
 
-   it("refuses a staging directory its group cannot write, or that is not sticky", async () => {
+   it("refuses a staging directory its group cannot write, that is not sticky, or that others can write", async () => {
       const root = preparedRoot(0o2750, 0o3750);
       await expect(one("run-1")).rejects.toBeInstanceOf(WorkDirUnsafeError);
       fs.chmodSync(path.join(root, "staging"), 0o2770);
+      await expect(one("run-1")).rejects.toBeInstanceOf(WorkDirUnsafeError);
+      fs.chmodSync(path.join(root, "staging"), 0o3777);
       await expect(one("run-1")).rejects.toBeInstanceOf(WorkDirUnsafeError);
    });
 
@@ -790,6 +792,8 @@ describe("run directories", () => {
    });
 
    describe("prepareWorkDir at startup", () => {
+      // The shape createRunDirs gives a run's directory: <run>-<sync>-<16 hex>.
+      const LEAF = "run-stripe-0123456789abcdef";
       it("does nothing without a transport", async () => {
          const root = useWorkDir();
          await prepareWorkDir();
@@ -813,7 +817,7 @@ describe("run directories", () => {
       it("sweeps a crashed run's deep tree with the same depth budget as cleanup", async () => {
          const root = useWorkDir({ command: ["uv"] });
          await prepareWorkDir();
-         let at = path.join(root, "staging", "crashed-run");
+         let at = path.join(root, "staging", LEAF);
          fs.mkdirSync(at);
          for (let level = 0; level < 30; level += 1) {
             at = path.join(at, `d${level}`);
@@ -823,15 +827,136 @@ describe("run directories", () => {
          expect(fs.readdirSync(path.join(root, "staging"))).toEqual([]);
       });
 
-      it("sweeps a symlink in staging without touching its target", async () => {
+      it("sweeps a symlink named like a run directory without touching its target", async () => {
          const root = useWorkDir({ command: ["uv"] });
          await prepareWorkDir();
          const outside = fs.mkdtempSync(path.join(scratch, "outside-"));
          fs.writeFileSync(path.join(outside, "precious"), "keep");
-         fs.symlinkSync(outside, path.join(root, "staging", "planted"));
+         fs.symlinkSync(outside, path.join(root, "staging", LEAF));
          await prepareWorkDir();
          expect(fs.readdirSync(path.join(root, "staging"))).toEqual([]);
          expect(fs.existsSync(path.join(outside, "precious"))).toBe(true);
+      });
+
+      it("removes only the names a run makes: an entry of another shape is left in place, logged, and no child runs", async () => {
+         const root = useWorkDir({ command: ["uv"] });
+         await prepareWorkDir();
+         const dirs = await one("old-run");
+         for (const subtree of ["sources", "staging", "host"]) {
+            fs.writeFileSync(path.join(root, subtree, "tool.py"), "keep");
+         }
+         const warn = spyOn(logger, "warn");
+         try {
+            await prepareWorkDir();
+            expect(
+               (warn.mock.calls as unknown[][]).some(
+                  ([message, meta]) =>
+                     String(message).includes("not a run directory") &&
+                     (meta as { entry?: string })?.entry === "tool.py",
+               ),
+            ).toBe(true);
+         } finally {
+            warn.mockRestore();
+         }
+         for (const subtree of ["sources", "staging", "host"]) {
+            expect(
+               fs.readFileSync(path.join(root, subtree, "tool.py"), "utf8"),
+            ).toBe("keep");
+         }
+         // What is a run's own is removed all the same.
+         expect(fs.existsSync(dirs.staging)).toBe(false);
+         await expect(
+            createRunDirs("run-2", ["stripe"]),
+         ).rejects.toBeInstanceOf(WorkDirUnsafeError);
+      });
+
+      it("leaves a name that only looks like part of a run directory: a wrong hex length or case, an invalid sync name", async () => {
+         const root = useWorkDir({ command: ["uv"] });
+         await prepareWorkDir();
+         const names = [
+            "run-stripe-0123456789abcde",
+            "run-stripe-0123456789ABCDEF",
+            "run-Stripe-0123456789abcdef",
+            "run-stripe-0123456789abcdef.bak",
+         ];
+         for (const name of names) {
+            fs.mkdirSync(path.join(root, "sources", name));
+            await prepareWorkDir();
+            expect(fs.existsSync(path.join(root, "sources", name))).toBe(true);
+            fs.rmdirSync(path.join(root, "sources", name));
+         }
+      });
+
+      describe("when sync.sourcesDir overlaps what the sweep would empty", () => {
+         /** A leftover run directory in each subtree, and an operator's file in `sources`. */
+         function seed(root: string) {
+            for (const subtree of ["sources", "staging", "host"]) {
+               fs.mkdirSync(path.join(root, subtree, LEAF), {
+                  recursive: true,
+               });
+            }
+            fs.writeFileSync(path.join(root, "sources", "stripe.py"), "mine");
+         }
+
+         it("keeps an operator's file when sync.sourcesDir is <workDir>/sources, and sweeps nothing", async () => {
+            const root = useWorkDir({ command: ["uv"] });
+            await prepareWorkDir();
+            seed(root);
+            restore();
+            restore = installSettings({
+               env: { PUBLISHER_SYNC_SOURCES_DIR: path.join(root, "sources") },
+               file: { sync: { command: ["uv"], workDir: root } },
+            }).restore;
+            await prepareWorkDir();
+            expect(
+               fs.readFileSync(path.join(root, "sources", "stripe.py"), "utf8"),
+            ).toBe("mine");
+            for (const subtree of ["sources", "staging", "host"]) {
+               expect(fs.existsSync(path.join(root, subtree, LEAF))).toBe(true);
+            }
+         });
+
+         it("sweeps nothing when sync.sourcesDir is inside the server root", async () => {
+            const base = fs.mkdtempSync(path.join(scratch, "rootsweep-"));
+            const root = path.join(base, "work");
+            const server = path.join(base, "server");
+            fs.mkdirSync(path.join(server, "ops"), { recursive: true });
+            restore = installSettings({
+               cwd: server,
+               env: { PUBLISHER_ROOT: server },
+               file: { sync: { command: ["uv"], workDir: root } },
+            }).restore;
+            await prepareWorkDir();
+            seed(root);
+            restore();
+            restore = installSettings({
+               cwd: server,
+               env: {
+                  PUBLISHER_ROOT: server,
+                  PUBLISHER_SYNC_SOURCES_DIR: path.join(server, "ops"),
+               },
+               file: { sync: { command: ["uv"], workDir: root } },
+            }).restore;
+            await prepareWorkDir();
+            expect(fs.existsSync(path.join(root, "sources", LEAF))).toBe(true);
+         });
+
+         it("still sweeps when sync.sourcesDir is elsewhere, however it fails its other checks", async () => {
+            const root = useWorkDir({ command: ["uv"] });
+            await prepareWorkDir();
+            seed(root);
+            fs.rmSync(path.join(root, "sources", "stripe.py"));
+            restore();
+            const elsewhere = fs.mkdtempSync(path.join(scratch, "ops-"));
+            restore = installSettings({
+               env: { PUBLISHER_SYNC_SOURCES_DIR: elsewhere },
+               file: { sync: { command: ["uv"], workDir: root } },
+            }).restore;
+            await prepareWorkDir();
+            for (const subtree of ["sources", "staging", "host"]) {
+               expect(fs.readdirSync(path.join(root, subtree))).toEqual([]);
+            }
+         });
       });
 
       it("logs and leaves the server up when a subtree is unsafe, sweeping nothing", async () => {
@@ -843,6 +968,18 @@ describe("run directories", () => {
          fs.chmodSync(path.join(root, "staging"), 0o3770);
          await prepareWorkDir();
          expect(fs.existsSync(path.join(root, "sources", "keep"))).toBe(true);
+      });
+
+      it("stops every child when the directories cannot be prepared, though the fault is fixed afterwards", async () => {
+         const root = useWorkDir({ command: ["uv"] });
+         fs.mkdirSync(path.join(root, "sources"), { recursive: true });
+         fs.chmodSync(root, 0o755);
+         fs.chmodSync(path.join(root, "sources"), 0o2770);
+         await prepareWorkDir();
+         fs.chmodSync(path.join(root, "sources"), 0o2750);
+         await expect(
+            createRunDirs("run-1", ["stripe"]),
+         ).rejects.toBeInstanceOf(WorkDirUnsafeError);
       });
    });
 });
@@ -976,6 +1113,8 @@ describe("sync.sourcesDir", () => {
       options: {
          dir?: string;
          root?: string;
+         /** Where `sync.workDir` is; beside the server root's `work` by default. */
+         workDir?: string;
          /** Name the directory through a symbolic link, as an operator's mount might. */
          via?: boolean;
          adjust?: (
@@ -1002,7 +1141,7 @@ describe("sync.sourcesDir", () => {
          },
          file: {
             sync: {
-               workDir: path.join(server, "work"),
+               workDir: options.workDir ?? path.join(server, "work"),
                command: ["child"],
             },
          },
@@ -1058,14 +1197,17 @@ describe("sync.sourcesDir", () => {
       );
    });
 
-   it("refuses a file that is a link out of the directory", async () => {
+   it("refuses a file that is a link, out of the directory or to another file in it, as copySources does", async () => {
       const { base, sources } = install();
       const outside = path.join(base, "outside.py");
       fs.writeFileSync(outside, "evil");
       fs.symlinkSync(outside, path.join(sources, "linked.py"));
-      await expect(resolveSourceFile("linked.py:fn")).rejects.toMatchObject({
-         code: "ingest-source-unavailable",
-      });
+      fs.symlinkSync("stripe.py", path.join(sources, "alias.py"));
+      for (const source of ["linked.py:fn", "alias.py:fn"]) {
+         await expect(resolveSourceFile(source)).rejects.toBeInstanceOf(
+            WorkDirUnsafeError,
+         );
+      }
    });
 
    it("refuses a directory its group or others can write", async () => {
@@ -1178,6 +1320,29 @@ describe("sync.sourcesDir", () => {
       install({ dir: around, root: path.join(around, "server") });
       await expect(resolveSourceFile("stripe.py:fn")).rejects.toBeInstanceOf(
          WorkDirUnsafeError,
+      );
+   });
+
+   it("refuses a directory inside sync.workDir, and one that holds it, though the server root is elsewhere", async () => {
+      const inside = fs.mkdtempSync(path.join(scratch, "inwork-"));
+      install({ workDir: inside, dir: path.join(inside, "sources") });
+      await expect(resolveSourceFile("stripe.py:fn")).rejects.toThrow(
+         "overlaps sync.workDir",
+      );
+      restore();
+      unown?.();
+      const around = fs.mkdtempSync(path.join(scratch, "aroundwork-"));
+      install({ dir: around, workDir: path.join(around, "work") });
+      await expect(resolveSourceFile("stripe.py:fn")).rejects.toThrow(
+         "overlaps sync.workDir",
+      );
+      restore();
+      unown?.();
+      // A name that begins with two dots is a name, not a step out.
+      const dotted = fs.mkdtempSync(path.join(scratch, "dotted-"));
+      install({ workDir: dotted, dir: path.join(dotted, "..src") });
+      await expect(resolveSourceFile("stripe.py:fn")).rejects.toThrow(
+         "overlaps sync.workDir",
       );
    });
 
