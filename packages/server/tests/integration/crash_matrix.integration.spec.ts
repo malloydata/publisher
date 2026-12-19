@@ -1208,23 +1208,29 @@ describe("crash matrix: a run interrupted part way", () => {
       expect(s.valuesAfterRetry.a).toBe(s.valuesAfterRetry.b);
    });
 
-   it("run-sigterm: the shutdown interrupts the run, records it FAILED as interrupted and retryable, and exits with nothing left running", () => {
-      const s = seen["run-sigterm"];
-      expect(s.run).toMatchObject({
-         status: "FAILED",
-         // Recorded by the shutdown itself, not by the next boot's sweep.
-         error: "Interrupted: the server shut down",
-         metadata: { errorCode: "RUN_INTERRUPTED", errorRetryable: true },
-      });
-      expect(s.stop.log).toContain(
-         "Shutdown: interrupted the materialization runs in flight",
-      );
-      expect(s.stop.log).not.toContain("had not unwound");
-      expect(s.stop.log).toContain("Publisher's own database closed");
-      // It exited on its own, within shutdown.runCancelSeconds, never by
-      // the spec's SIGKILL backstop (15 s).
-      expect(s.stop.ms).toBeLessThan(12_000);
-   });
+   // On Windows a child process cannot be sent SIGTERM: kill() ends it at
+   // once, as SIGKILL does, so no shutdown runs and the next boot's sweep
+   // records the run (FAILED, RUN_INTERRUPTED, retryable) instead.
+   it.skipIf(process.platform === "win32")(
+      "run-sigterm: the shutdown interrupts the run, records it FAILED as interrupted and retryable, and exits with nothing left running",
+      () => {
+         const s = seen["run-sigterm"];
+         expect(s.run).toMatchObject({
+            status: "FAILED",
+            // Recorded by the shutdown itself, not by the next boot's sweep.
+            error: "Interrupted: the server shut down",
+            metadata: { errorCode: "RUN_INTERRUPTED", errorRetryable: true },
+         });
+         expect(s.stop.log).toContain(
+            "Shutdown: interrupted the materialization runs in flight",
+         );
+         expect(s.stop.log).not.toContain("had not unwound");
+         expect(s.stop.log).toContain("Publisher's own database closed");
+         // It exited on its own, within shutdown.runCancelSeconds, never by
+         // the spec's SIGKILL backstop (15 s).
+         expect(s.stop.ms).toBeLessThan(12_000);
+      },
+   );
 });
 
 describe("crash matrix: the root after every boundary", () => {
