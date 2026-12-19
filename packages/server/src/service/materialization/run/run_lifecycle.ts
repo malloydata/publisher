@@ -495,6 +495,11 @@ export class RunLifecycle {
       );
    }
 
+   /** Whether a shutdown has interrupted the runs: nothing new should start. */
+   get interrupting(): boolean {
+      return this.shuttingDown;
+   }
+
    /**
     * Runs this process is running now, each from the moment it is handed to
     * {@link runInBackground} until it settles: what the memory governor's
