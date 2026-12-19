@@ -252,6 +252,9 @@ export async function normalizePackageTree(
       source: string,
    ): Promise<ResolvedFile | { dir: string } | { drop: DroppedReason }> => {
       let real = await fs.promises.realpath(source).catch(() => undefined);
+      // Both arms, never only a failed resolve: a link resolved outside and
+      // one to nothing must be judged alike, or the outcome would say
+      // whether an outside path exists.
       if (WINDOWS && (real === undefined || !within(realRoot, real))) {
          real = await lexicalTarget(source)
             .then((target) => fs.promises.realpath(target))

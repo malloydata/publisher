@@ -1086,7 +1086,10 @@ describe("a .. after a symlinked directory, resolved as the kernel resolves it",
       fs.writeFileSync(path.join(dd, "pres.mdl"), SECRET);
    });
 
-   /** The kernel's reading of `link` in `dir` finds a file only for a `pres.*` name. */
+   /**
+    * The kernel's reading of `link` in `dir` finds a file only for a `pres.*`
+    * name. POSIX only: Windows resolves a `..` by its spelling.
+    */
    function expectKernelReading(dir: string, link: string, name: string) {
       expect(fs.existsSync(path.join(dir, link))).toBe(
          name.startsWith("pres."),
