@@ -67,6 +67,9 @@ import {
 import { type Variant, VARIANTS } from "./conformance/shapes";
 
 const RUN_GAPS = process.env.CONFORMANCE_GAPS === "run";
+
+/** The gap kinds whose answer is still live's: only the tier differs. */
+const ANSWER_STILL_LIVE = new Set(["live", "fallback", "not-live"]);
 const OUT =
    process.env.WAREHOUSE_CONFORMANCE_OUT ??
    path.join(os.tmpdir(), "warehouse-conformance");
@@ -217,7 +220,12 @@ for (const target of targets) {
                              answeredBy: "-",
                              tolerated: [],
                           }
-                        : judge(run!.live[i], run!.served[i], want);
+                        : judge(
+                             run!.live[i],
+                             run!.served[i],
+                             want,
+                             run!.build?.status,
+                          );
                      verdicts[i] = verdict;
                      const gap = warehouseGapFor(shape, q, variant, dialect);
                      results.push({
@@ -256,6 +264,16 @@ for (const target of targets) {
                         `${title} [gap ${gap.kind}${gap.issue ? ` ${gap.issue}` : ""}: ${gap.reason}]`,
                         test,
                      );
+                     // As on DuckDB ("every answer equals live, gaps
+                     // included"): a gap whose answer is meant to be live's
+                     // still must equal live's, so a gap cannot hide wrong
+                     // rows.
+                     if (ANSWER_STILL_LIVE.has(gap.kind)) {
+                        it(`${q.name}: equal to live, gap ${gap.kind} included`, () => {
+                           expect(setupError).toBeUndefined();
+                           expect(verdicts[i]?.answerFailure).toBeUndefined();
+                        });
+                     }
                   } else {
                      it(title, test);
                   }

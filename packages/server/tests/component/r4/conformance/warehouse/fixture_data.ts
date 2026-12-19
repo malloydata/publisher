@@ -358,8 +358,7 @@ export async function createFixtureTables(
 export function warehouseRawModel(scratch: Scratch): string {
    const t = (name: string) => `wh.table('${scratch.tablePath(name)}')`;
    // The store's tables through SQL, as the DuckDB fixture reads its CSVs
-   // (duckdb.sql(...)): v1 #@ persist builds an extension of a SQL source
-   // but refuses one of a bare table (persist-not-materializable).
+   // (duckdb.sql(...)).
    const q = (name: string) =>
       `wh.sql("""\n  SELECT * FROM ${sqlTable(scratch.dialect, scratch, name)}\n""")`;
    return `source: orders_raw is ${q("orders")} extend { primary_key: id }
