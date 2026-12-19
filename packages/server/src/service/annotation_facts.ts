@@ -15,7 +15,7 @@
 import type * as Malloy from "@malloydata/malloy-interfaces";
 import type { components } from "../api";
 import { indexPolicyOf } from "./index_note";
-import { parseSourceID } from "./source_identity";
+import { parseSourceID } from "./core/source_identity";
 import type {
    FreshnessFacts,
    IndexFreshnessFact,

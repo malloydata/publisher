@@ -24,8 +24,8 @@ import {
 } from "../controller/watch-mode.controller";
 import type { GivenValue } from "@malloydata/malloy";
 import type express from "express";
-import { readBypassAuthorize } from "../authorize_bypass_header";
-import type { AppServices } from "../app_services";
+import { readBypassAuthorize } from "./authorize_bypass_header";
+import type { AppServices } from "./app_services";
 import { accessIdentityOf } from "../service/access_record";
 import {
    loadFindingsAnswer,
@@ -36,7 +36,7 @@ import {
    BadRequestError,
    ServiceUnavailableError,
 } from "../errors";
-import { setFilterDeprecationHeaders } from "../filter_deprecation";
+import { setFilterDeprecationHeaders } from "../deprecations/filter_deprecation";
 import { logger, redactSensitive } from "../logger";
 import { normalizeQueryArray } from "../query_param_utils";
 import { timeReportRead } from "../report_metrics";
@@ -54,7 +54,7 @@ import {
    limitParam,
    offsetParam,
    versionRefOf,
-} from "../route_params";
+} from "./route_params";
 import { processStorageDestinationsOrThrow } from "../service/connection_config";
 import { refuseListedDestinationSchema } from "../service/destination_overlap";
 import {

@@ -87,7 +87,7 @@ import {
    isKillerMessage,
    markDuckDBKiller,
    type WatchedStep,
-} from "./duckdb_fatal";
+} from "../duckdb_fatal";
 import {
    duckDBInstanceId,
    firstDuckDBWord,

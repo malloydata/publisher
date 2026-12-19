@@ -31,7 +31,7 @@ import {
    BYPASS_AUTHORIZE_HEADER,
    BYPASS_AUTHORIZE_SECRET_ENV,
    readBypassAuthorize,
-} from "../../../src/authorize_bypass_header";
+} from "../../../src/routes/authorize_bypass_header";
 import { resetAuthorizeGuardTelemetryForTesting } from "../../../src/authorize_metrics";
 import {
    AccessDeniedError,

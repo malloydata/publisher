@@ -23,7 +23,7 @@ import {
    getExtensionFetchPolicy,
 } from "../config";
 import { logger } from "../logger";
-import { duckDBErrorLogFields } from "./duckdb_fatal";
+import { duckDBErrorLogFields } from "../duckdb_fatal";
 import { isStorageDestinationConnection } from "./duckdb_instance_sharing";
 import { recordDuckDBInstanceMemoryLimit } from "./duckdb_instance_caps";
 import {

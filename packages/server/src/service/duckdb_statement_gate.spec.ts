@@ -7,7 +7,7 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { logger } from "../logger";
-import { streamSqlWithBudget } from "../stream_helpers";
+import { streamSqlWithBudget } from "../controller/stream_helpers";
 import { handleOf, spyOnHandle } from "../test_helpers/duckdb_fatal_fake";
 import {
    installDuckDBStatementGate,

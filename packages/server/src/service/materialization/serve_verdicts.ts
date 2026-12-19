@@ -12,7 +12,7 @@
  * named reason (`not_rerooted`).
  */
 
-import { sourceIDNamed } from "../source_identity";
+import { sourceIDNamed } from "../core/source_identity";
 import { isRollupOrigin, originOf } from "./domain/table_plans";
 import { isSourceDef, type SourceDef } from "@malloydata/malloy";
 import { logger } from "../../logger";

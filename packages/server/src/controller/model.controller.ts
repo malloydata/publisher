@@ -9,7 +9,7 @@ import { withAnnotationFacts } from "../service/annotation_facts";
 import { lockedForCaller } from "../service/discovery_lock";
 import { isUnconditionalDenyAuthorize } from "../service/entities/access_gates";
 import { malloyIdentifiers } from "../service/query_text";
-import { parseSourceID } from "../service/source_identity";
+import { parseSourceID } from "../service/core/source_identity";
 import type { GivenValue } from "@malloydata/malloy";
 import type { VersionRef } from "../service/identity";
 import {

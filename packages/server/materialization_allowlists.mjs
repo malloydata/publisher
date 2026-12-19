@@ -29,9 +29,9 @@ export const MATERIALIZATION_IMPORT_ALLOWLIST = {
    // R10: outside the module, only index.ts and domain/.
    "controller/materialization.controller.ts -> service/materialization/run/materialization_service":
       "2n",
-   "main_server.ts -> service/materialization/run/materialization_scheduler":
+   "boot/main_server.ts -> service/materialization/run/materialization_scheduler":
       "2n",
-   "main_server.ts -> service/materialization/run/materialization_service":
+   "boot/main_server.ts -> service/materialization/run/materialization_service":
       "2n",
    "package_load/package_load_worker.ts -> service/materialization/plan/build_plan":
       "2n",

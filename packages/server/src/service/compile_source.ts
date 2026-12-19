@@ -47,7 +47,7 @@ import {
 import { logger } from "../logger";
 import { getPackageLoadPool } from "../package_load/package_load_pool";
 import { redactSecrets } from "../redaction";
-import { withheldFatalText } from "./duckdb_fatal";
+import { withheldFatalText } from "../duckdb_fatal";
 import { loadOutcomeOrThrow } from "./package_load_gates";
 import {
    assertSafePackageName,

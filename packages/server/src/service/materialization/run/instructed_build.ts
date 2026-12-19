@@ -16,7 +16,7 @@
 
 import { STORED_ADDRESS_SCHEME } from "../../address/stored_address";
 import { isGeneration } from "../domain/generation";
-import { parseSourceID } from "../../source_identity";
+import { parseSourceID } from "../../core/source_identity";
 import { rollupLabel } from "../domain/rollup_measures";
 import { tableNamesFoldCase } from "../domain/storage_table_path";
 import { errorCodeOf } from "../../../error_code";

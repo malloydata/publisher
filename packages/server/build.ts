@@ -21,8 +21,8 @@ const result = await build({
    // inlined into server.mjs (workers can't share module state with
    // the parent process — they get their own JS realm).
    entrypoints: [
-      "./src/server.ts",
-      "./src/instrumentation.ts",
+      "./src/boot/server.ts",
+      "./src/boot/instrumentation.ts",
       "./src/package_load/package_load_worker.ts",
    ],
    outdir: "./dist",

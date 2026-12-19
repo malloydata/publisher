@@ -34,7 +34,7 @@
  * are read: a hidden source is not a place a caller can enter.
  */
 
-import { parseSourceID } from "./source_identity";
+import { parseSourceID } from "./core/source_identity";
 import { isSourceDef, type ModelDef, type SourceDef } from "@malloydata/malloy";
 import { gateGivens } from "./governance/gate";
 import type { AnnotationsDef } from "./annotations";

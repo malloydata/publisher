@@ -21,7 +21,7 @@
  * persisted views'.
  */
 
-import { mkSourceID } from "../../source_identity";
+import { mkSourceID } from "../../core/source_identity";
 import { Annotations } from "@malloydata/malloy";
 import {
    byCodepoint,

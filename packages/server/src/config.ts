@@ -1,7 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import { noteDeprecated } from "./deprecation_notes";
+import { noteDeprecated } from "./deprecations/deprecation_notes";
 import fs from "fs";
 import os from "os";
 import path from "path";

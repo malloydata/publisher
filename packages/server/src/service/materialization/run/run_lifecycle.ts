@@ -31,7 +31,7 @@ import {
 } from "../../../storage/DatabaseInterface";
 import type { RunStore } from "../host";
 import { errMessage } from "../../../utils";
-import { withheldFatalMessage } from "../../duckdb_fatal";
+import { withheldFatalMessage } from "../../../duckdb_fatal";
 import { MaterializationStatus } from "../domain/types";
 import {
    interruptedByShutdown,

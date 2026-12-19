@@ -29,7 +29,7 @@ import {
    publisherRouteOf,
    type AnnotationFinding,
 } from "./annotation_reader";
-import { guardRefusal } from "../deprecation_notes";
+import { guardRefusal } from "../deprecations/deprecation_notes";
 
 /** The retired word, compared in lower case, and the route it is registered as. */
 const RETIRED = "preaggregate";

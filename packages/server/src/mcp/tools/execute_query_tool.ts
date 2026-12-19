@@ -35,7 +35,7 @@ import { jsonResource, jsonToolError } from "../tool_response";
 import { buildQueryEnvelope } from "../query_envelope";
 import { compactQueryPath, type QueryProvenance } from "../query_provenance";
 import { bigIntReplacer } from "../../json_utils";
-import { recordDeprecatedFilterUsage } from "../../filter_deprecation";
+import { recordDeprecatedFilterUsage } from "../../deprecations/filter_deprecation";
 import {
    MAX_REQUEST_TIMEOUT_MS,
    requestTimeoutMs,

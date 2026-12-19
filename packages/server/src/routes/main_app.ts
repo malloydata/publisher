@@ -14,19 +14,19 @@ import express from "express";
 import { createProxyMiddleware } from "http-proxy-middleware";
 import * as path from "path";
 import { MAX_OVERLAY_BYTES } from "../constants";
-import { frameAncestorsMiddleware } from "../frame_ancestors";
+import { frameAncestorsMiddleware } from "./frame_ancestors";
 import { drainingGuard, registerHealthEndpoints } from "../health";
-import { httpMetricsMiddleware } from "../instrumentation";
+import { httpMetricsMiddleware } from "../boot/instrumentation";
 import {
    legacyPackageNameBodyMiddleware,
    legacyPackageNameMiddleware,
-} from "../legacy_package_name";
+} from "./legacy_package_name";
 import { loggerMiddleware } from "../logger";
-import { rateLimitMiddleware } from "../rate_limit";
+import { rateLimitMiddleware } from "./rate_limit";
 import type { SettingValue } from "../settings";
-import { registerLegacyRoutes } from "../server-old";
+import { registerLegacyRoutes } from "./server-old";
 import { isOverlayRoute } from "../service/request_overlay";
-import type { AppServices } from "../app_services";
+import type { AppServices } from "./app_services";
 import { registerApiRoutes } from "./api";
 import {
    registerDataAppListRoute,

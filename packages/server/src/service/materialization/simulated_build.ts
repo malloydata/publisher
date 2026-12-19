@@ -32,7 +32,7 @@ import { withoutMetrics } from "../../telemetry";
 import { SERVER_VERSION } from "../../version";
 import { exploreOf, outputColumnsOf } from "../governance/ir/compiled_model";
 import { TablePath } from "../quoting";
-import { parseSourceID } from "../source_identity";
+import { parseSourceID } from "../core/source_identity";
 import {
    BINARY_COLLATION,
    type Collation,

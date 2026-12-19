@@ -37,7 +37,7 @@ import { packageLoadProblems } from "./environment_store";
 import { parsePackageName } from "./identity";
 import { QueryPrivileges } from "./model_query_request";
 import type { Package } from "./package";
-import { markDuckDBKiller } from "./duckdb_fatal";
+import { markDuckDBKiller } from "../duckdb_fatal";
 import { setTransientRetryPolicyForTesting } from "./transient_retry";
 import { ManifestFetchTimeoutError } from "./materialization/run/manifest_loader";
 

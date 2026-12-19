@@ -45,7 +45,7 @@ import {
    duckDBKillerOf,
    fatalLogFields,
    withheldFatalMessage,
-} from "./duckdb_fatal";
+} from "../duckdb_fatal";
 import { logger } from "../logger";
 import { type QueryCapSource } from "../query_cap_metrics";
 import { bigIntReplacer } from "../json_utils";

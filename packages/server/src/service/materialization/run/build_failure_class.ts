@@ -14,7 +14,10 @@
  * guess.
  */
 
-import { parseRelativeSourceID, parseSourceID } from "../../source_identity";
+import {
+   parseRelativeSourceID,
+   parseSourceID,
+} from "../../core/source_identity";
 import { MalloyError } from "@malloydata/malloy";
 import * as path from "path";
 import { packageRelativeSourceID } from "../text/read_text";

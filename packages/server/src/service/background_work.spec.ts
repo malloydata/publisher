@@ -73,7 +73,7 @@ describe("trackBackgroundWorkAfter", () => {
 
    it("is how main_server.ts spawns every reclaim that waits for initialization", () => {
       const source = fs.readFileSync(
-         path.join(import.meta.dir, "..", "main_server.ts"),
+         path.join(import.meta.dir, "../boot/main_server.ts"),
          "utf-8",
       );
       // A bare spawn after initialization is not counted for the memory

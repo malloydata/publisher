@@ -35,7 +35,7 @@ import { logger } from "../../../logger";
 import { reportSourceBuilt } from "./run_telemetry";
 import { resetMaterializationTelemetryForTesting } from "../../../materialization_metrics";
 import { startMetricsHarness } from "../../../test_helpers/metrics_harness";
-import { resetDeprecatedUsageMetricsForTest } from "../../../deprecated_usage_metrics";
+import { resetDeprecatedUsageMetricsForTest } from "../../../deprecations/deprecated_usage_metrics";
 
 /**
  * The run lifecycle of MaterializationService: create (auto-run and

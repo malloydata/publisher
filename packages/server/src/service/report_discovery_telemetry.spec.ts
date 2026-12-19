@@ -11,7 +11,7 @@ import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import fs from "fs/promises";
 import os from "os";
 import path from "path";
-import { resetDeprecatedUsageMetricsForTest } from "../deprecated_usage_metrics";
+import { resetDeprecatedUsageMetricsForTest } from "../deprecations/deprecated_usage_metrics";
 import { logger } from "../logger";
 import { resetReportMetricsForTest } from "../report_metrics";
 import {

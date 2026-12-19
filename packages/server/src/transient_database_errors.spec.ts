@@ -12,7 +12,7 @@ import {
    noFreeDatabaseSessionMessage,
    StoreUnrecoverableError,
 } from "./errors";
-import { markDuckDBKiller } from "./service/duckdb_fatal";
+import { markDuckDBKiller } from "./duckdb_fatal";
 import {
    INTERNAL_ERROR,
    INVALIDATED_ERROR,

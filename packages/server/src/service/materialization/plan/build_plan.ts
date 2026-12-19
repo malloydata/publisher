@@ -24,7 +24,7 @@
 
 import { STORED_ADDRESS_SCHEME } from "../../address/stored_address";
 import { buildTargetsOf } from "../../build_statement";
-import { parseSourceID } from "../../source_identity";
+import { parseSourceID } from "../../core/source_identity";
 import type { ExtractReaderStoredSource } from "../domain/plan_input";
 import { namesExtractAddress } from "../domain/extract_generation";
 import { refusalKey } from "./refusal";

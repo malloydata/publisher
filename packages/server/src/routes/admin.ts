@@ -16,14 +16,14 @@ import {
    registerHealthEndpoints,
    type UnrecoverableProblem,
 } from "../health";
-import { frameAncestorsMiddleware } from "../frame_ancestors";
+import { frameAncestorsMiddleware } from "./frame_ancestors";
 import {
    hostOriginGuard,
    isIpLiteralHost,
    isLoopbackHost,
    normalizeAllowedHost,
-} from "../host_origin_guard";
-import { httpMetricsMiddleware } from "../instrumentation";
+} from "./host_origin_guard";
+import { httpMetricsMiddleware } from "../boot/instrumentation";
 import { logger, loggerMiddleware } from "../logger";
 import type { WatchModeController } from "../controller/watch-mode.controller";
 import { type CatalogAdmin, CatalogAdminError } from "../service/catalog_admin";

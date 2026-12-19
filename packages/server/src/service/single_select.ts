@@ -4,7 +4,7 @@
 import { DuckDBInstance } from "@duckdb/node-api";
 import { BadRequestError } from "../errors";
 import { logger } from "../logger";
-import { DUCKDB_FATAL_ERROR, fatalErrorType } from "./duckdb_fatal";
+import { DUCKDB_FATAL_ERROR, fatalErrorType } from "../duckdb_fatal";
 import { registerHeldDuckDBInstance } from "./duckdb_instance_caps";
 import {
    introspectionCallInParse,

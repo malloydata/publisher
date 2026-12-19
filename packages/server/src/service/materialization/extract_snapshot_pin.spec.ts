@@ -9,7 +9,7 @@
  */
 
 import { describe, expect, it, spyOn } from "bun:test";
-import { resetDeprecatedUsageMetricsForTest } from "../../deprecated_usage_metrics";
+import { resetDeprecatedUsageMetricsForTest } from "../../deprecations/deprecated_usage_metrics";
 import { logger } from "../../logger";
 import { startMetricsHarness } from "../../test_helpers/metrics_harness";
 import { ExtractBinder } from "../extracts/extract_binding";

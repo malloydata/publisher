@@ -48,7 +48,11 @@
  * query that built an anonymous query-source base.
  */
 
-import { mkSourceID, parseSourceID, sourceNameIn } from "./source_identity";
+import {
+   mkSourceID,
+   parseSourceID,
+   sourceNameIn,
+} from "./core/source_identity";
 import {
    isJoined,
    isSourceDef,

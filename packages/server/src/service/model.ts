@@ -1,7 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import { noteDeprecated } from "../deprecation_notes";
+import { noteDeprecated } from "../deprecations/deprecation_notes";
 import { compileFacts } from "./compile_facts";
 import { surfaceOf, type SurfaceRule } from "./surface_view";
 import type { InputVerdict } from "./inputs/refusal";

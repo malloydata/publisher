@@ -5,7 +5,7 @@ import { noCredentialIn } from "../llm/credential_file";
 import type { EmbeddingModel } from "../llm/types";
 import lunr from "lunr";
 import { logger } from "../../logger";
-import { publicMessage } from "../../service/http_retry";
+import { publicMessage } from "../../http_retry";
 import {
    embeddingBatchTimeoutMs,
    EMBEDDING_QUERY_TIMEOUT_MS,

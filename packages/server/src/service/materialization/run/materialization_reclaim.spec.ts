@@ -2919,7 +2919,7 @@ describe("the archive hook and the startup sweep, as main_server.ts wires them",
             .replace(/,(?=[)}])/g, "");
       const server = squash(
          fs.readFileSync(
-            path.resolve(import.meta.dir, "../../../main_server.ts"),
+            path.resolve(import.meta.dir, "../../../boot/main_server.ts"),
             "utf8",
          ),
       );

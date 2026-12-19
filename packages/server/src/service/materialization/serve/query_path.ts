@@ -31,7 +31,7 @@
 
 import { verdictReasonFacts } from "./serve_verdict";
 import { fieldAt } from "../../governance/ir/fields";
-import { parseSourceID } from "../../source_identity";
+import { parseSourceID } from "../../core/source_identity";
 import { recordedTimezoneOf } from "../../governance/ir/compiled_model";
 import type { components } from "../../../api";
 import type { ConsideredVariant } from "../../query_router";

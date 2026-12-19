@@ -26,7 +26,7 @@
  */
 
 import { fieldNameOf, fieldNames, fieldsOf } from "../../governance/ir/fields";
-import { mkSourceID, parseSourceID } from "../../source_identity";
+import { mkSourceID, parseSourceID } from "../../core/source_identity";
 import { declarationSpans, declaredBaseName } from "./declaration_text";
 import { lexAll, statementStarts, type Token } from "../../malloy_lexer_core";
 import { doubleQuotedString, identifier } from "../../malloy_text";

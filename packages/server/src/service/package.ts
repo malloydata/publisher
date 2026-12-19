@@ -215,7 +215,7 @@ import {
    isDuckDBConnectionClosed,
    ownDuckDBConnection,
 } from "./duckdb_hard_close";
-import { fatalErrorType, watchDuckDBKillers } from "./duckdb_fatal";
+import { fatalErrorType, watchDuckDBKillers } from "../duckdb_fatal";
 import {
    logSetupCrash,
    mustEvictDuckDBConnection,

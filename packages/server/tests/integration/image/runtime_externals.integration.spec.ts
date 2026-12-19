@@ -225,7 +225,7 @@ describe("bundledPackages and cycloneDx", () => {
          "junction",
       );
       fs.mkdirSync(path.join(root, "src"));
-      fs.writeFileSync(path.join(root, "src/server.ts"), "");
+      fs.writeFileSync(path.join(root, "src/boot/server.ts"), "");
       return root;
    }
    const INPUTS = [
@@ -236,7 +236,7 @@ describe("bundledPackages and cycloneDx", () => {
       "node_modules/c/index.js",
       "node_modules/c-alias/index.js",
       "node_modules/@ws/pkg/i.js",
-      "src/server.ts",
+      "src/boot/server.ts",
    ];
    const EXPECTED = [
       { name: "@s/b", version: "2.0.0" },

@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import type { PackageFetched } from "./package_sources";
-import { recordDeprecatedFindings } from "../deprecation_notes";
+import { recordDeprecatedFindings } from "../deprecations/deprecation_notes";
 import type { InputVerdict } from "./inputs/refusal";
 import { coverVerdict, ownRefusalOf, refusesAnyNew } from "./inputs/verdict";
 import { type BindingRecord, recordVerdicts } from "./inputs/binding_record";
@@ -129,7 +129,7 @@ import {
 } from "./versions/version_owner";
 import { packageKeyOf, type PackageKey } from "./registry_keys";
 import { retireDuckDBFile } from "./duckdb_instance_sharing";
-import { withheldFatalText } from "./duckdb_fatal";
+import { withheldFatalText } from "../duckdb_fatal";
 import {
    assertSafeEnvironmentPath,
    assertSafePackageName,

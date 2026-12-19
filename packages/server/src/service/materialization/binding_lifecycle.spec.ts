@@ -32,7 +32,7 @@ import type { BuildPlan } from "./domain/types";
 import { pin } from "./domain/binding";
 import { unaddressedHandle } from "./binding_lifecycle";
 import type { SimulatedBuild } from "./simulated_build";
-import { resetDeprecatedUsageMetricsForTest } from "../../deprecated_usage_metrics";
+import { resetDeprecatedUsageMetricsForTest } from "../../deprecations/deprecated_usage_metrics";
 import {
    startMetricsHarness,
    type MetricsHarness,

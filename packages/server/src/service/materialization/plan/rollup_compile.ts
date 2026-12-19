@@ -36,7 +36,7 @@
 
 import type { SqlBuildSource } from "../../governance/governed_runnable";
 import { buildSQL, declaredBuild, buildTargetsOf } from "../../build_statement";
-import { mkSourceID } from "../../source_identity";
+import { mkSourceID } from "../../core/source_identity";
 import type {
    Model as MalloyModel,
    ModelMaterializer,

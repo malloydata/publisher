@@ -86,7 +86,7 @@ import {
    instanceOfHandle,
    isOnAbandonedDuckDBInstance,
 } from "./duckdb_hard_close";
-import { DUCKDB_FATAL_ERROR } from "./duckdb_fatal";
+import { DUCKDB_FATAL_ERROR } from "../duckdb_fatal";
 import { DUCKDB_STATEMENT_SEPARATOR } from "./single_select";
 import {
    type CancelRecord,

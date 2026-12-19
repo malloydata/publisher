@@ -29,12 +29,12 @@ import {
 } from "../package_state_metrics";
 import { components } from "../api";
 import { getVersionPromotionMode } from "../config";
-import { recordDeprecatedUsage } from "../deprecated_usage_metrics";
+import { recordDeprecatedUsage } from "../deprecations/deprecated_usage_metrics";
 import {
    noteDeprecated,
    setDeprecationHeaders,
    type HeaderSetter,
-} from "../deprecation_notes";
+} from "../deprecations/deprecation_notes";
 import {
    InputsRefusedError,
    BadRequestError,
@@ -66,7 +66,7 @@ import {
    isManifestLocation,
    type ManifestRequest,
    versionManifestRequest,
-} from "./manifest_location";
+} from "../service/versions/manifest_location";
 import { changedFields, sameLocation } from "./versioned_patch";
 import { admitPatch } from "../service/package_patch";
 import { plansAnyTable } from "../service/materialization";

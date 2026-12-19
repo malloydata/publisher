@@ -11,7 +11,7 @@
  */
 
 import { buildSQL, declaredBuild, buildTargetsOf } from "../../build_statement";
-import { mkSourceID, parseSourceID } from "../../source_identity";
+import { mkSourceID, parseSourceID } from "../../core/source_identity";
 import { storesOwnOutput } from "../domain/identity_build";
 import { errorCodeOf } from "../../../error_code";
 import type { RefusedReason } from "../domain/types";

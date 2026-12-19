@@ -72,7 +72,7 @@ import {
    METADATA_LOCK_TIMEOUT_MS,
 } from "./postgres_sessions";
 import { currentSessionScope, type Lane } from "./scope";
-import { MAX_STATEMENT_TIMEOUT_MS } from "./timeouts";
+import { MAX_STATEMENT_TIMEOUT_MS } from "../../settings/registry/timeouts";
 
 /** The tedious connection a session is: the members this module uses. */
 export interface TdsConnection {

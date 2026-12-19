@@ -189,7 +189,7 @@ import {
    duckDBErrorLogFields,
    fatalLogFields,
    watchDuckDBKillers,
-} from "./duckdb_fatal";
+} from "../duckdb_fatal";
 import {
    duckDBCallsInFlight,
    hardCloseOwnedDuckDBConnections,

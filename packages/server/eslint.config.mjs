@@ -277,7 +277,7 @@ const TEXT_MAY_IMPORT = (m) =>
    // The one Malloy lexer core, shared with the caller-text reader.
    m === "service/malloy_lexer_core" ||
    // The one sourceID reader, a leaf that imports nothing.
-   m === "service/source_identity" ||
+   m === "service/core/source_identity" ||
    // Inspection compiles (rule K-1): pure, they compile and read facts and
    // run nothing; never SQL text.
    m === "service/compile_facts";
@@ -314,14 +314,14 @@ const SD_ADAPTER =
    /^(controller|mcp|routes|runtime|usecases|logs-package|malloy_behaviour)\//;
 // The root files that are entry points, not leaves (the composition root).
 const SD_ROOT_ENTRY_POINTS = new Set([
-   "server",
-   "server-old",
-   "main_server",
-   "admin_server",
-   "app_services",
-   "check",
-   "load_and_exit",
-   "instrumentation",
+   "boot/server",
+   "routes/server-old",
+   "boot/main_server",
+   "boot/admin_server",
+   "routes/app_services",
+   "boot/check",
+   "boot/load_and_exit",
+   "boot/instrumentation",
 ]);
 const isRootLeaf = (m) => !m.includes("/") && !SD_ROOT_ENTRY_POINTS.has(m);
 const IMPORT_DIRECTION_RULES = [
@@ -366,7 +366,7 @@ const IMPORT_DIRECTION_RULES = [
       to: (m) =>
          !MZ_DOMAIN.test(m) &&
          m !== "api" &&
-         m !== "service/source_identity" &&
+         m !== "service/core/source_identity" &&
          m !== HASH_PRIMITIVES,
       allowTypeImports: false,
       message:
@@ -558,11 +558,11 @@ const IMPORT_DIRECTION_RULES = [
 const SERVER_DOMAIN_IMPORT_ALLOWLIST = {
    // R16 (SD-R14): the adapters that read the Environment class itself. They
    // move to EnvironmentView (environment_ports.ts) with the seams.
+   "boot/main_server.ts -> service/environment": "SD-P7",
    "controller/compile.controller.ts -> service/environment": "SD-P7",
    "controller/connection.controller.ts -> service/environment": "SD-P7",
    "controller/package.controller.ts -> service/environment": "SD-P7",
    "controller/watch-mode.controller.ts -> service/environment": "SD-P7",
-   "main_server.ts -> service/environment": "SD-P7",
    "mcp/handler_utils.ts -> service/environment": "SD-P7",
    "usecases/query.ts -> service/environment": "SD-P7",
 };
@@ -976,7 +976,7 @@ const HAND_BUILT_FILE_URL = [
 // comment that promises a removal names its entry (`deprecation:<id>`).
 // ---------------------------------------------------------------------------
 const DEPRECATION_THROUGH_REGISTER_MESSAGE =
-   "Signal a deprecation through the register (src/deprecation_notes.ts): markDeprecated, deprecatedResponse or setDeprecationHeaders for a response, noteDeprecated for a warning; add the entry to src/deprecations/registry.ts.";
+   "Signal a deprecation through the register (src/deprecations/deprecation_notes.ts): markDeprecated, deprecatedResponse or setDeprecationHeaders for a response, noteDeprecated for a warning; add the entry to src/deprecations/registry.ts.";
 // A warning or info line on the logger (`logger`, `log`, `this.logger`,
 // `this.log`) or the console.
 const LOG_CALL =

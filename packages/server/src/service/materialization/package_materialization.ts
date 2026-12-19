@@ -30,7 +30,7 @@
 
 import { connectionConfigNamed } from "../connection_type";
 import { UPSTREAM_CHECK_INCOMPLETE } from "./domain/omitted_sources";
-import { mkSourceID, parseSourceID } from "../source_identity";
+import { mkSourceID, parseSourceID } from "../core/source_identity";
 import type { SimulatedBuild } from "./simulated_build";
 import { packageRelativeSourceID } from "./text/read_text";
 import * as path from "path";
