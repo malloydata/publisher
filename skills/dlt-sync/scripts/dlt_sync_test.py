@@ -309,7 +309,8 @@ class LocalCommandTempFilesTests(unittest.TestCase):
         saved = dict(os.environ)
         self.addCleanup(lambda: (os.environ.clear(), os.environ.update(saved), setattr(tempfile, "tempdir", None)))
         args = dlt_sync.build_parser().parse_args(["check", "builtin:url"])
-        start = dlt_sync.start_command(args)
+        with unittest.mock.patch.object(dlt_sync, "versions", return_value=("1.33.0", "26.0.1")):
+            start = dlt_sync.start_command(args)
         self.addCleanup(shutil.rmtree, start.workdir, True)
         with tempfile.NamedTemporaryFile(prefix="url-") as handle:
             self.assertEqual(Path(handle.name).parent, start.workdir / "scratch" / "tmp")
