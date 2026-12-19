@@ -1,0 +1,475 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+// What an interrupted run left in its warehouse, repaired from its targets
+// before anything of it is reclaimed: a swap cut short is put back, never
+// rolled forward; a statement still running is cancelled before its staging
+// table is dropped, and an unconfirmed cancel keeps the staging name owed.
+
+import { describe, expect, it } from "bun:test";
+import type { Connection as MalloyConnection } from "@malloydata/malloy";
+import type {
+   Materialization,
+   MaterializationTarget,
+   MaterializationTargetWrite,
+} from "../../../storage/DatabaseInterface";
+import { backupNameOf, scratchNameOf } from "./build_table_names";
+import { cancelOrphanedStatements } from "./orphan_statements";
+import { repairInterruptedRun } from "./target_repair";
+
+const ADDRESS = "7e489f685eb7638f1e68b1dedb919b61";
+const PHYSICAL = "orders";
+const STAGING = "orders_7e489f68g002";
+const BACKUP = backupNameOf(PHYSICAL, ADDRESS);
+/** The stamp this run's build wrote on its staging table. */
+const OWN_STAGING = `malloy-publisher:table owner=e%2Fp build=${ADDRESS.slice(0, 12)}:2@run-1`;
+
+/** A warehouse of named tables, each holding a label, as database_swap.spec's. */
+function fakeWarehouse(
+   dialectName: string,
+   tables: Record<string, string>,
+   answer: (sql: string) => Record<string, unknown>[] | undefined = () =>
+      undefined,
+   stagingStamps: Record<string, string> = { [STAGING]: OWN_STAGING },
+) {
+   const statements: string[] = [];
+   const unquote = (name: string) => name.replace(/["`]/g, "");
+   const notFound = (name: string) =>
+      new Error(`Object '${name}' does not exist or not authorized.`);
+   const connection = {
+      dialectName,
+      runSQL: async (sql: string) => {
+         statements.push(sql);
+         const answered = answer(sql);
+         if (answered) return { rows: answered };
+         // The staging table's stamp, as this run's build wrote it, unless
+         // a case planted another (`stagingStamps`).
+         if (/INFORMATION_SCHEMA\.TABLES|to_regclass/.test(sql)) {
+            const named = Object.keys(tables).find(
+               (t) => sql.includes(`${t}'`) || sql.includes(`${t}"'`),
+            );
+            if (named === undefined) return { rows: [] };
+            const comment = stagingStamps[named];
+            return {
+               rows:
+                  comment === undefined
+                     ? [{ kind: "BASE TABLE", comment: null }]
+                     : [{ kind: "BASE TABLE", comment }],
+            };
+         }
+         let m = /^SELECT 1 FROM (\S+) WHERE 1 = 0$/.exec(sql);
+         if (m) {
+            if (!(unquote(m[1]) in tables)) throw notFound(m[1]);
+            return { rows: [] };
+         }
+         m = /^DROP TABLE IF EXISTS (\S+)$/.exec(sql);
+         if (m) {
+            delete tables[unquote(m[1])];
+            return { rows: [] };
+         }
+         m = /^ALTER TABLE (\S+) RENAME TO (\S+)$/.exec(sql);
+         if (m) {
+            const [from, to] = [unquote(m[1]), unquote(m[2])];
+            if (!(from in tables)) throw notFound(m[1]);
+            tables[to] = tables[from];
+            delete tables[from];
+            return { rows: [] };
+         }
+         return { rows: [] };
+      },
+   } as unknown as MalloyConnection;
+   return { connection, statements, tables };
+}
+
+function target(
+   phase: MaterializationTarget["phase"],
+   handles: Record<string, unknown> = {},
+): MaterializationTarget {
+   return {
+      materializationId: "run-1",
+      sourceEntityId: ADDRESS,
+      environmentId: "env",
+      kind: "stored",
+      address: ADDRESS,
+      generation: 2,
+      physicalTableName: PHYSICAL,
+      stagingTableName: STAGING,
+      phase,
+      statementHandles: {
+         connectionName: "wh",
+         publisherRun: "run-1",
+         ...handles,
+      },
+      entry: null,
+      deltaRange: null,
+      updatedAt: new Date(0),
+   };
+}
+
+async function repair(
+   t: MaterializationTarget,
+   connection: MalloyConnection | undefined,
+   options: {
+      committed?: boolean | "unknown";
+      inFlight?: string[];
+   } = {},
+) {
+   const writes: MaterializationTargetWrite[] = [];
+   const outcome = await repairInterruptedRun({
+      run: { id: "run-1" } as Materialization,
+      store: {
+         listMaterializationTargets: async () => [t],
+         writeMaterializationTarget: async (w) => {
+            writes.push(w);
+         },
+      },
+      connectionFor: async () => connection,
+      ...(options.committed !== undefined
+         ? { committed: async () => options.committed! }
+         : {}),
+      ...(options.inFlight ? { inFlight: new Set(options.inFlight) } : {}),
+      sleep: async () => {},
+   });
+   return { outcome, writes };
+}
+
+/** The ownership probe's answer for the served table: marked, stamped with `generation`'s build. */
+const stampedAs =
+   (generation: number) =>
+   (sql: string): Record<string, unknown>[] | undefined =>
+      sql.includes("INFORMATION_SCHEMA.TABLES") && sql.includes(`'${PHYSICAL}'`)
+         ? [
+              {
+                 kind: "BASE TABLE",
+                 comment: `malloy-publisher:table owner=e%2Fp build=${ADDRESS.slice(0, 12)}:${generation}`,
+              },
+           ]
+         : undefined;
+
+describe("a swap cut short where the swap is two renames", () => {
+   it("puts the previous table back from its backup, and drops the staging table", async () => {
+      const w = fakeWarehouse("snowflake", {
+         [BACKUP]: "previous",
+         [STAGING]: "new",
+      });
+      const { outcome, writes } = await repair(
+         target("swapping"),
+         w.connection,
+      );
+      expect(outcome).toBe("settled");
+      expect(w.tables).toEqual({ [PHYSICAL]: "previous" });
+      expect(writes.map((x) => x.phase)).toEqual(["failed"]);
+   });
+
+   it("drops the run's table renamed in before it puts the previous one back: never rolled forward", async () => {
+      const w = fakeWarehouse("snowflake", {
+         [PHYSICAL]: "new",
+         [BACKUP]: "previous",
+      });
+      expect((await repair(target("swapping"), w.connection)).outcome).toBe(
+         "settled",
+      );
+      expect(w.tables).toEqual({ [PHYSICAL]: "previous" });
+   });
+
+   it("keeps the run's table, dropping the backup, when a committed manifest names its build: the repair converges on a re-send another runner adopted", async () => {
+      const w = fakeWarehouse(
+         "snowflake",
+         { [PHYSICAL]: "new", [BACKUP]: "previous" },
+         stampedAs(2),
+      );
+      const { outcome } = await repair(target("swapping"), w.connection, {
+         committed: true,
+      });
+      expect(outcome).toBe("settled");
+      expect(w.tables).toEqual({ [PHYSICAL]: "new" });
+   });
+
+   it("puts the previous table back over the run's own build when no committed manifest names it", async () => {
+      const w = fakeWarehouse(
+         "snowflake",
+         { [PHYSICAL]: "new", [BACKUP]: "previous" },
+         stampedAs(2),
+      );
+      await repair(target("swapping"), w.connection, { committed: false });
+      expect(w.tables).toEqual({ [PHYSICAL]: "previous" });
+   });
+
+   it("touches nothing, and stays owed, when whether its build is committed cannot be read", async () => {
+      const w = fakeWarehouse(
+         "snowflake",
+         { [PHYSICAL]: "new", [BACKUP]: "previous" },
+         stampedAs(2),
+      );
+      const { outcome, writes } = await repair(
+         target("swapping"),
+         w.connection,
+         { committed: "unknown" },
+      );
+      expect(outcome).toBe("owed");
+      expect(writes).toEqual([]);
+      expect(w.tables).toEqual({ [PHYSICAL]: "new", [BACKUP]: "previous" });
+   });
+
+   it("restores over a table another build stamped, committed or not", async () => {
+      const w = fakeWarehouse(
+         "snowflake",
+         { [PHYSICAL]: "other", [BACKUP]: "previous" },
+         stampedAs(7),
+      );
+      await repair(target("swapping"), w.connection, { committed: true });
+      expect(w.tables).toEqual({ [PHYSICAL]: "previous" });
+   });
+
+   it("leaves a table a live run of the package is writing to that run", async () => {
+      const w = fakeWarehouse("snowflake", {
+         [BACKUP]: "previous",
+         [STAGING]: "new",
+      });
+      const { outcome } = await repair(target("swapping"), w.connection, {
+         inFlight: [PHYSICAL],
+      });
+      expect(outcome).toBe("owed");
+      expect(w.statements).toEqual([]);
+   });
+
+   it("never leaves the name empty: a restore that fails puts the run's table back, and stays owed", async () => {
+      const w = fakeWarehouse(
+         "snowflake",
+         { [PHYSICAL]: "new", [BACKUP]: "previous" },
+         (sql) => {
+            if (sql.startsWith(`ALTER TABLE "${BACKUP}"`)) {
+               throw new Error("permission denied");
+            }
+            return undefined;
+         },
+      );
+      const { outcome, writes } = await repair(
+         target("swapping"),
+         w.connection,
+      );
+      expect(outcome).toBe("owed");
+      expect(writes).toEqual([]);
+      expect(w.tables).toEqual({ [PHYSICAL]: "new", [BACKUP]: "previous" });
+   });
+
+   it("leaves a served table that was never moved, dropping a stale backup", async () => {
+      const w = fakeWarehouse("snowflake", {
+         [PHYSICAL]: "previous",
+         [BACKUP]: "older",
+         [STAGING]: "new",
+      });
+      await repair(target("swapping"), w.connection);
+      expect(w.tables).toEqual({ [PHYSICAL]: "previous" });
+   });
+
+   it("finds no backup where the swap is one transaction, and renames nothing", async () => {
+      const w = fakeWarehouse("postgres", {
+         [PHYSICAL]: "previous",
+         [STAGING]: "new",
+      });
+      await repair(target("swapping"), w.connection);
+      expect(w.tables).toEqual({ [PHYSICAL]: "previous" });
+      expect(w.statements.some((s) => s.includes("RENAME"))).toBe(false);
+   });
+});
+
+describe("a staging name another runner may be building under", () => {
+   it("leaves a staging table another run's build stamped, and stays owed", async () => {
+      const w = fakeWarehouse(
+         "postgres",
+         { [PHYSICAL]: "previous", [STAGING]: "theirs" },
+         undefined,
+         {
+            [STAGING]: `malloy-publisher:table owner=e%2Fp build=${ADDRESS.slice(0, 12)}:2@run-other`,
+         },
+      );
+      const { outcome, writes } = await repair(target("built"), w.connection);
+      expect(outcome).toBe("owed");
+      expect(writes).toEqual([]);
+      expect(w.tables).toEqual({ [PHYSICAL]: "previous", [STAGING]: "theirs" });
+   });
+
+   it("leaves a staging table no stamp proves is this run's", async () => {
+      const w = fakeWarehouse(
+         "postgres",
+         { [STAGING]: "someone's" },
+         undefined,
+         {},
+      );
+      expect((await repair(target("built"), w.connection)).outcome).toBe(
+         "owed",
+      );
+      expect(w.tables).toEqual({ [STAGING]: "someone's" });
+   });
+
+   it("parks the run's table under a scratch name of its own, never the staging name, and drops it once the backup is back", async () => {
+      const w = fakeWarehouse(
+         "snowflake",
+         { [PHYSICAL]: "new", [BACKUP]: "previous" },
+         undefined,
+         {},
+      );
+      await repair(target("swapping"), w.connection, { committed: false });
+      const scratch = scratchNameOf(PHYSICAL, "run-1");
+      expect(w.statements).toContain(
+         `ALTER TABLE "${PHYSICAL}" RENAME TO "${scratch}"`,
+      );
+      expect(
+         w.statements.some((sql) => sql.includes(`RENAME TO "${STAGING}"`)),
+      ).toBe(false);
+      expect(w.tables).toEqual({ [PHYSICAL]: "previous" });
+   });
+
+   it("drops a table an earlier attempt of its own repair parked and could not put back", async () => {
+      const scratch = scratchNameOf(PHYSICAL, "run-1");
+      const w = fakeWarehouse("postgres", {
+         [PHYSICAL]: "theirs",
+         [scratch]: "ours",
+      });
+      expect((await repair(target("swapping"), w.connection)).outcome).toBe(
+         "settled",
+      );
+      expect(w.tables).toEqual({ [PHYSICAL]: "theirs" });
+   });
+});
+
+describe("a build whose statement may still run", () => {
+   it("cancels it before dropping its staging table, once nothing is left running", async () => {
+      let running = 1;
+      const w = fakeWarehouse("postgres", { [STAGING]: "partial" }, (sql) => {
+         if (sql.includes("pg_cancel_backend")) {
+            running = 0;
+            return [{ cancelled: true }];
+         }
+         if (sql.includes("FROM pg_stat_activity")) {
+            return running ? [{ pid: 77, backend_start: "t0" }] : [];
+         }
+         return undefined;
+      });
+      const { outcome } = await repair(
+         target("building", { backend: { pid: 77, backendStart: "t0" } }),
+         w.connection,
+      );
+      expect(outcome).toBe("settled");
+      const cancel = w.statements.findIndex((s) =>
+         s.includes("pg_cancel_backend"),
+      );
+      const drop = w.statements.findIndex((s) => s.startsWith("DROP TABLE"));
+      expect(cancel).toBeGreaterThanOrEqual(0);
+      expect(cancel).toBeLessThan(drop);
+      expect(w.tables).toEqual({});
+   });
+
+   it("keeps the staging name owed when the cancel cannot be confirmed", async () => {
+      const w = fakeWarehouse("postgres", { [STAGING]: "partial" }, (sql) =>
+         sql.includes("FROM pg_stat_activity")
+            ? [{ pid: 77, backend_start: "t0" }]
+            : undefined,
+      );
+      const { outcome, writes } = await repair(
+         target("building"),
+         w.connection,
+      );
+      expect(outcome).toBe("owed");
+      expect(w.tables).toEqual({ [STAGING]: "partial" });
+      expect(writes).toEqual([]);
+   });
+
+   it("keeps it owed on a dialect whose statements cannot be found, and when the connection cannot be reached", async () => {
+      const w = fakeWarehouse("mysql", { [STAGING]: "partial" });
+      expect((await repair(target("building"), w.connection)).outcome).toBe(
+         "owed",
+      );
+      expect(w.tables).toEqual({ [STAGING]: "partial" });
+      expect((await repair(target("building"), undefined)).outcome).toBe(
+         "owed",
+      );
+   });
+});
+
+describe("cancelOrphanedStatements", () => {
+   it("finds a BigQuery run's jobs by their label, in the connection's region, and cancels each", async () => {
+      let listed = 0;
+      const sql: string[] = [];
+      const connection = {
+         dialectName: "standardsql",
+         location: "EU",
+         runSQL: async (s: string) => {
+            sql.push(s);
+            if (s.includes("JOBS_BY_PROJECT")) {
+               return { rows: listed++ === 0 ? [{ job_id: "job_1" }] : [] };
+            }
+            return { rows: [] };
+         },
+      } as unknown as MalloyConnection;
+      expect(
+         await cancelOrphanedStatements(
+            connection,
+            "Run-7",
+            {
+               connectionName: "bq",
+            },
+            async () => {},
+         ),
+      ).toBe(true);
+      expect(sql[0]).toContain(
+         "`region-eu`.INFORMATION_SCHEMA.JOBS_BY_PROJECT",
+      );
+      expect(sql[0]).toContain("l.value = 'run-7'");
+      expect(sql[1]).toBe("CALL BQ.JOBS.CANCEL('job_1')");
+   });
+
+   it("finds a Snowflake run's queries by their QUERY_TAG, and cancels each", async () => {
+      let listed = 0;
+      const sql: string[] = [];
+      const connection = {
+         dialectName: "snowflake",
+         runSQL: async (s: string) => {
+            sql.push(s);
+            if (s.includes("QUERY_HISTORY")) {
+               return { rows: listed++ === 0 ? [{ QUERY_ID: "q1" }] : [] };
+            }
+            return { rows: [] };
+         },
+      } as unknown as MalloyConnection;
+      expect(
+         await cancelOrphanedStatements(
+            connection,
+            "run-7",
+            {
+               connectionName: "sf",
+            },
+            async () => {},
+         ),
+      ).toBe(true);
+      expect(sql[0]).toContain("publisher_run::STRING = 'run-7'");
+      expect(sql[1]).toBe("SELECT SYSTEM$CANCEL_QUERY('q1')");
+   });
+
+   it("has nothing to cancel on DuckDB, whose statements went with the process", async () => {
+      const connection = {
+         dialectName: "duckdb",
+         runSQL: async () => {
+            throw new Error("never asked");
+         },
+      } as unknown as MalloyConnection;
+      expect(
+         await cancelOrphanedStatements(connection, "r", {
+            connectionName: "d",
+         }),
+      ).toBe(true);
+   });
+
+   it("cannot confirm a BigQuery cancel without the connection's region", async () => {
+      const connection = {
+         dialectName: "standardsql",
+         runSQL: async () => ({ rows: [] }),
+      } as unknown as MalloyConnection;
+      expect(
+         await cancelOrphanedStatements(connection, "r", {
+            connectionName: "bq",
+         }),
+      ).toBe(false);
+   });
+});

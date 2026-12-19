@@ -50,6 +50,12 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const SERVER_DIR = path.resolve(__dirname, "../..");
 const PRELOAD = path.join(__dirname, "crash_matrix", "hold_preload.ts");
 const ENV_NAME = "crash-env";
+/**
+ * A Postgres server the spec may create a database on, for the DuckLake
+ * catalog of `run-extract-before-manifest`; without one that boundary is not
+ * run.
+ */
+const LAKE_URL = process.env.PUBLISHER_TEST_POSTGRES_URL;
 const json = { "Content-Type": "application/json" };
 
 setDefaultTimeout(900_000);
@@ -107,6 +113,9 @@ class Server {
             PUBLISHER_MCP_CONFIG_FILE_ENABLED: "false",
             // A DuckDB connection with a file needs a `setupSQL` to be valid.
             PUBLISHER_ALLOW_DUCKDB_SETUP_SQL: "true",
+            // `run-swap-cut-resend`'s repair cannot put its backup back, on
+            // every boot, so another runner's re-send arrives first.
+            CRASH_FAIL_RESTORE_TABLE: "cutres_t",
             CRASH_SEED_UNVERSIONED: `${ENV_NAME}:${UNVERSIONED.map(([name]) => name).join(",")}`,
             ...(hold
                ? { CRASH_HOLD_AT: hold, CRASH_ARM_FILE: this.armFile }
@@ -205,6 +214,38 @@ const MODELS: Record<string, string[]> = {
       "source: a is base -> { select: r }",
       '#@ persist name="between_b"',
       "source: b is a -> { select: r }",
+   ],
+   // One target in the file-backed connection, its swap cut short as a
+   // two-rename swap is (crash_matrix/hold_preload.ts moves the served table
+   // aside and holds before the new one is renamed in).
+   "run-mid-swap-aside": [
+      "##! experimental.persistence",
+      'source: base is filedb.sql("SELECT random() AS r")',
+      '#@ persist name="aside_t"',
+      "source: aside is base -> { select: r }",
+   ],
+   // One target a host builds into `cutres_t`, its two-rename swap cut
+   // after its second rename (crash_matrix/hold_preload.ts), and its repair
+   // unable to restore its backup.
+   "run-swap-cut-resend": [
+      "##! experimental.persistence",
+      'source: base is filedb.sql("SELECT random() AS r")',
+      "#@ persist",
+      "source: cut is base -> { select: r }",
+   ],
+   // An incremental table whose source holds one row, its watermark the
+   // second the run read it, so each later run is a delta that merges it.
+   "run-delta-before-commit": [
+      "##! experimental.persistence",
+      'source: base is filedb.sql("SELECT 1 AS k, CAST(epoch(now()) AS BIGINT) AS id")',
+      '#(materialize) name="delta_t" refresh="incremental" watermark="id" merge_key="k"',
+      "source: delta is base -> { select: k, id }",
+   ],
+   // An extract generation into a DuckLake destination (on Postgres).
+   "run-extract-before-manifest": [
+      "##! experimental.persistence",
+      '#(extract) into="lake.gens"',
+      'query: gens is duckdb.sql("SELECT random() AS r") -> { select: r }',
    ],
    // A build statement that runs for minutes unless it is interrupted
    // (crash_matrix/hold_preload.ts finds it by its `range(…)`).
@@ -412,6 +453,22 @@ interface Observed {
    valuesAfterRetry: { a: unknown; b: unknown };
    /** How the SIGTERM of `run-sigterm` went: how long the exit took, and the log. */
    stop: { ms: number; log: string };
+   /** The interrupted run's targets, as `get-materialization` answers them. */
+   targets: Awaited<ReturnType<typeof runTargets>>;
+   /** `delta_t`'s rows after the restart, and after a retry. */
+   deltaBefore: Awaited<ReturnType<typeof deltaRows>>;
+   deltaAfter: Awaited<ReturnType<typeof deltaRows>>;
+   /** The generation the retry of `run-extract-before-manifest` committed. */
+   retriedGeneration: number | undefined;
+   /** What `run-mid-swap-aside`'s table served after the restart. */
+   servedValue: unknown;
+   /** `run-swap-cut-resend`'s two re-sends, as each left the run and the table. */
+   resends: {
+      status: string;
+      reused?: string;
+      value: unknown;
+      tables: string[];
+   }[];
 }
 
 /** A run's record, as the run routes answer it. */
@@ -420,6 +477,9 @@ interface RunRecord {
    status: string;
    error?: string | null;
    metadata?: Record<string, unknown> | null;
+   manifest?: {
+      entries?: Record<string, { generation?: number; reused?: string }>;
+   } | null;
 }
 
 interface Boundary {
@@ -696,8 +756,8 @@ const boundaries: Boundary[] = [
                await pollUntil(
                   async () =>
                      !(tables = (await fileDbTables()).filter(
-                        // `run-between-targets` builds in the same connection.
-                        (t) => !t.startsWith("between_"),
+                        // Other run boundaries build in the same connection.
+                        (t) => t.startsWith(FILE_DB_TABLE),
                      )).includes(FILE_DB_TABLE),
                   30_000,
                );
@@ -753,6 +813,158 @@ const boundaries: Boundary[] = [
       },
    },
    {
+      id: "run-mid-swap-aside",
+      between:
+         "the two renames of a swap where the swap is not one transaction: the served table moved aside, the new one not yet in",
+      trigger: (signal) =>
+         fetch(`${pkgApi("run-mid-swap-aside")}/materializations`, {
+            method: "POST",
+            headers: json,
+            body: JSON.stringify({ forceRefresh: true }),
+            signal,
+         }),
+      async observe() {
+         const id = "run-mid-swap-aside";
+         const [run] = await listRuns(id);
+         // The repair runs once the package has loaded after the boot.
+         let served: unknown;
+         await pollUntil(
+            async () =>
+               typeof (served = await fileDbValue("aside_t")) === "number",
+            60_000,
+         );
+         const targets = await runTargets(id, run.id);
+         const tables = (await fileDbTables()).filter((t) =>
+            t.startsWith("aside_t"),
+         );
+         const retry = await startBuild(id);
+         return {
+            run,
+            servedValue: served,
+            targets,
+            tables,
+            rebuildStatus: retry.status,
+            rebuilt: retry.id ? await settleBuild(id, retry.id) : "not started",
+         };
+      },
+   },
+   {
+      id: "run-swap-cut-resend",
+      between:
+         "the second rename of a two-rename swap and the backup's drop, its repair unable to restore, a host's re-send of the build on another runner first",
+      trigger: (signal) => hostBuildOfCut(2, signal),
+      async observe() {
+         const id = "run-swap-cut-resend";
+         const [run] = await listRuns(id);
+         const [cut] = await runTargets(id, run.id);
+         // The cut-short build holds the name, its stamp naming its own
+         // generation; the previous table sits under its backup name.
+         const cutValue = await fileDbValue("cutres_t");
+         const resend = async () => {
+            const res = await hostBuildOfCut(2);
+            const created = (await res.json()) as {
+               id?: string;
+               message?: string;
+            };
+            const status = created.id
+               ? await settleBuild(id, created.id)
+               : `HTTP ${res.status} ${created.message ?? ""}`;
+            const [settled] = await listRuns(id);
+            return {
+               status,
+               reused: Object.values(settled.manifest?.entries ?? {})[0]
+                  ?.reused,
+               value: await fileDbValue("cutres_t"),
+               tables: (await fileDbTables()).filter((t) =>
+                  t.startsWith("cutres_t"),
+               ),
+            };
+         };
+         const first = await resend();
+         // The same re-send again: the repair now settles (no backup left),
+         // and the committed build is adopted, not replaced.
+         const second = await resend();
+         return {
+            run,
+            targets: [cut],
+            servedValue: { before: asideBefore, cut: cutValue, cutBefore },
+            resends: [first, second],
+         };
+      },
+   },
+   {
+      id: "run-delta-before-commit",
+      between:
+         "a delta's range recorded on its target and the delta's statement",
+      trigger: async (signal) => {
+         // A second later than the build before, so the run is a delta.
+         await new Promise((resolve) => setTimeout(resolve, 1100));
+         return fetch(`${pkgApi("run-delta-before-commit")}/materializations`, {
+            method: "POST",
+            headers: json,
+            body: JSON.stringify({}),
+            signal,
+         });
+      },
+      async observe() {
+         const id = "run-delta-before-commit";
+         const [run] = await listRuns(id);
+         const targets = await runTargets(id, run.id);
+         const before = await deltaRows();
+         await new Promise((resolve) => setTimeout(resolve, 1100));
+         const retry = await startBuild(id);
+         const rebuilt = retry.id
+            ? await settleBuild(id, retry.id)
+            : "not started";
+         return {
+            run,
+            targets,
+            deltaBefore: before,
+            deltaAfter: await deltaRows(),
+            rebuildStatus: retry.status,
+            rebuilt,
+         };
+      },
+   },
+   ...(LAKE_URL
+      ? [
+           {
+              id: "run-extract-before-manifest",
+              between:
+                 "an extract generation written and recorded on its target, and the run's manifest",
+              trigger: (signal: AbortSignal) =>
+                 fetch(
+                    `${pkgApi("run-extract-before-manifest")}/materializations`,
+                    {
+                       method: "POST",
+                       headers: json,
+                       body: JSON.stringify({ forceRefresh: true }),
+                       signal,
+                    },
+                 ),
+              async observe() {
+                 const id = "run-extract-before-manifest";
+                 const [run] = await listRuns(id);
+                 const targets = await runTargets(id, run.id);
+                 const retry = await startBuild(id);
+                 const rebuilt = retry.id
+                    ? await settleBuild(id, retry.id)
+                    : "not started";
+                 const [after] = await listRuns(id);
+                 return {
+                    run,
+                    targets,
+                    rebuildStatus: retry.status,
+                    rebuilt,
+                    retriedGeneration: Object.values(
+                       after.manifest?.entries ?? {},
+                    )[0]?.generation,
+                 };
+              },
+           } satisfies Boundary,
+        ]
+      : []),
+   {
       id: "run-sigterm",
       between:
          "a run's build statement starting and its end, stopped by SIGTERM",
@@ -776,6 +988,98 @@ async function listRuns(name: string): Promise<RunRecord[]> {
    return (await (
       await fetch(`${pkgApi(name)}/materializations`)
    ).json()) as RunRecord[];
+}
+
+/** `run-swap-cut-resend`'s source, as the package's build plan names it. */
+let cutSource: { sourceID: string; sourceEntityId: string } | undefined;
+
+/** A host's build of `run-swap-cut-resend`'s source into `cutres_t`, at `generation`. */
+async function hostBuildOfCut(
+   generation: number,
+   signal?: AbortSignal,
+): Promise<Response> {
+   const name = "run-swap-cut-resend";
+   if (!cutSource) {
+      const plan = (await (
+         await fetch(`${pkgApi(name)}/build-plan`)
+      ).json()) as {
+         sources: Record<
+            string,
+            { name: string; sourceID: string; sourceEntityId: string }
+         >;
+      };
+      cutSource = Object.values(plan.sources).find((s) => s.name === "cut")!;
+   }
+   return fetch(`${pkgApi(name)}/materializations`, {
+      method: "POST",
+      headers: json,
+      body: JSON.stringify({
+         buildInstructions: {
+            sources: [
+               {
+                  sourceID: cutSource.sourceID,
+                  sourceEntityId: cutSource.sourceEntityId,
+                  materializedTableId: "mt-cut",
+                  generation,
+                  physicalTableName: "cutres_t",
+                  realization: "COPY",
+               },
+            ],
+         },
+      }),
+      ...(signal ? { signal } : {}),
+   });
+}
+
+/** A run's targets, as `get-materialization` answers them. */
+async function runTargets(
+   name: string,
+   runId: string,
+): Promise<
+   {
+      sourceEntityId: string;
+      phase: string;
+      kind: string;
+      generation?: number;
+      deltaRange?: unknown;
+      stagingTableName?: string;
+   }[]
+> {
+   const res = await fetch(`${pkgApi(name)}/materializations/${runId}`);
+   return ((await res.json()) as { targets?: [] }).targets ?? [];
+}
+
+/** The one `r` a file-backed table holds, or why it could not be read. */
+async function fileDbValue(table: string): Promise<unknown> {
+   const res = await fetch(
+      `${server.baseUrl}/api/v0/environments/${ENV_NAME}/connections/filedb/sqlQuery`,
+      {
+         method: "POST",
+         headers: json,
+         body: JSON.stringify({ sqlStatement: `select r from ${table}` }),
+      },
+   );
+   const body = (await res.json()) as { data?: string };
+   return body.data ? JSON.parse(body.data).rows[0]?.r : `HTTP ${res.status}`;
+}
+
+/** How many rows `delta_t` holds, how many distinct keys, and its newest watermark. */
+async function deltaRows(): Promise<
+   { n: number; keys: number; newest: number } | string
+> {
+   const res = await fetch(
+      `${server.baseUrl}/api/v0/environments/${ENV_NAME}/connections/filedb/sqlQuery`,
+      {
+         method: "POST",
+         headers: json,
+         body: JSON.stringify({
+            sqlStatement:
+               "select count(*)::INT as n, count(distinct k)::INT as keys, max(id)::DOUBLE as newest from delta_t",
+         }),
+      },
+   );
+   const body = (await res.json()) as { data?: string };
+   return body.data ? JSON.parse(body.data).rows[0] : `HTTP ${res.status}`;
 }
 
 /** The value each `run-between-targets` table holds now. */
@@ -828,6 +1132,74 @@ function layDownUnversionedTree(name: string, n: number): void {
    );
 }
 
+/** What `aside_t` served before the boundary that cuts its swap short. */
+let asideBefore: unknown;
+/** What `cutres_t` served before the boundary that cuts its swap short. */
+let cutBefore: unknown;
+
+/**
+ * A DuckLake connection and storage destination over a catalog database of
+ * its own on {@link LAKE_URL}, its data under `root`.
+ */
+async function lakeConfig(root: string): Promise<{
+   connection: Record<string, unknown>;
+   destination: Record<string, unknown>;
+}> {
+   const url = new URL(LAKE_URL!);
+   const databaseName = `crash_lake_${Date.now()}`;
+   const { Client } = await import("pg");
+   const admin = new Client({ connectionString: LAKE_URL });
+   await admin.connect();
+   try {
+      await admin.query(`CREATE DATABASE ${databaseName}`);
+   } finally {
+      await admin.end();
+   }
+   const catalog = {
+      postgresConnection: {
+         host: url.hostname,
+         port: Number(url.port || 5432),
+         userName: decodeURIComponent(url.username),
+         password: decodeURIComponent(url.password),
+         databaseName,
+      },
+   };
+   const bucketUrl = path.join(root, "lake-data") + "/";
+   fs.mkdirSync(bucketUrl, { recursive: true });
+   // The DuckLake exists before the server attaches it, with the schema its
+   // destination writes into, as a managed database's is.
+   const { DuckDBInstance } = await import("@duckdb/node-api");
+   const instance = await DuckDBInstance.create(":memory:");
+   const w = await instance.connect();
+   const pg = catalog.postgresConnection;
+   await w.run(
+      "INSTALL ducklake; LOAD ducklake; INSTALL postgres; LOAD postgres;",
+   );
+   await w.run(
+      `ATTACH 'ducklake:postgres:host=${pg.host} port=${pg.port} dbname=${databaseName} user=${pg.userName} password=${pg.password}' AS lake (DATA_PATH '${bucketUrl}')`,
+   );
+   await w.run("CREATE SCHEMA lake.materialized");
+   w.closeSync();
+   instance.closeSync();
+   return {
+      connection: {
+         name: "lake",
+         type: "ducklake",
+         managed: true,
+         ducklakeConnection: { catalog, storage: { bucketUrl } },
+      },
+      destination: {
+         name: "lake",
+         type: "ducklake",
+         ducklakeConnection: {
+            catalog,
+            storage: { bucketUrl },
+            destinationSchema: "materialized",
+         },
+      },
+   };
+}
+
 const reached: Record<string, boolean> = {};
 /** What a trigger answered, for a boundary whose hold it did not reach. */
 const answers: Record<string, string> = {};
@@ -859,6 +1231,7 @@ beforeAll(async () => {
       path.join(anchor, "anchor.malloy"),
       'source: anchor is duckdb.sql("SELECT 1 as n")\n',
    );
+   const lake = LAKE_URL ? await lakeConfig(root) : undefined;
    fs.writeFileSync(
       path.join(root, "publisher.config.json"),
       JSON.stringify({
@@ -873,7 +1246,9 @@ beforeAll(async () => {
                      type: "duckdb",
                      duckdbConnection: { setupSQL: "SELECT 1;" },
                   },
+                  ...(lake ? [lake.connection] : []),
                ],
+               ...(lake ? { storageDestinations: [lake.destination] } : {}),
             },
          ],
       }),
@@ -894,14 +1269,33 @@ beforeAll(async () => {
       "run-rows-ready-file-db",
       "run-between-targets",
       "run-sigterm",
+      "run-mid-swap-aside",
+      "run-swap-cut-resend",
+      "run-delta-before-commit",
+      ...(LAKE_URL ? ["run-extract-before-manifest"] : []),
    ]) {
       expect(await publish(id, "1.0.0", 60)).toBe(200);
    }
    // The previous good build, which the interrupted one partly replaces.
-   const first = await startBuild("run-between-targets");
-   expect(await settleBuild("run-between-targets", first.id!)).toBe(
-      "MANIFEST_FILE_READY",
-   );
+   {
+      // The previous good build of `cutres_t`, a host's: generation 1.
+      const res = await hostBuildOfCut(1);
+      const first = (await res.json()) as { id: string };
+      expect(await settleBuild("run-swap-cut-resend", first.id)).toBe(
+         "MANIFEST_FILE_READY",
+      );
+   }
+   for (const id of [
+      "run-between-targets",
+      "run-mid-swap-aside",
+      "run-delta-before-commit",
+      ...(LAKE_URL ? ["run-extract-before-manifest"] : []),
+   ]) {
+      const first = await startBuild(id);
+      expect(await settleBuild(id, first.id!)).toBe("MANIFEST_FILE_READY");
+   }
+   asideBefore = await fileDbValue("aside_t");
+   cutBefore = await fileDbValue("cutres_t");
    await server.stop();
    for (const [name, n] of UNVERSIONED) layDownUnversionedTree(name, n);
 
@@ -1225,6 +1619,97 @@ describe("crash matrix: a run interrupted part way", () => {
       // the spec's SIGKILL backstop (15 s).
       expect(s.stop.ms).toBeLessThan(12_000);
    });
+});
+
+describe("crash matrix: a run's recorded targets", () => {
+   it("run-mid-swap-aside: the previous table is put back under its name, never the cut-short build's, and the staging table is dropped", () => {
+      const s = seen["run-mid-swap-aside"];
+      expect(s.run).toMatchObject({
+         status: "FAILED",
+         metadata: { errorCode: "RUN_INTERRUPTED", errorRetryable: true },
+      });
+      expect(typeof asideBefore).toBe("number");
+      // docs/local-state.md: restored, not rolled forward.
+      expect(s.servedValue).toBe(asideBefore);
+      expect(s.targets.map((t) => [t.kind, t.phase])).toEqual([
+         ["stored", "failed"],
+      ]);
+      expect(s.tables).toEqual(["aside_t"]);
+      expect(s.rebuildStatus).toBe(201);
+      expect(s.rebuilt).toBe("MANIFEST_FILE_READY");
+   });
+
+   it("run-swap-cut-resend: a re-send on another runner, before the cut runner can repair, builds rather than adopts and drops the backup; the repair then converges, and the committed build stays", () => {
+      const s = seen["run-swap-cut-resend"];
+      expect(s.run).toMatchObject({
+         status: "FAILED",
+         metadata: { errorCode: "RUN_INTERRUPTED", errorRetryable: true },
+      });
+      const {
+         before,
+         cut,
+         cutBefore: previous,
+      } = s.servedValue as {
+         before: unknown;
+         cut: unknown;
+         cutBefore: unknown;
+      };
+      expect(before).toBeDefined();
+      // The restart left the cut-short build at the name (its repair could
+      // not put the backup back).
+      expect(typeof cut).toBe("number");
+      expect(cut).not.toBe(previous);
+      const [first, second] = s.resends;
+      expect(first.status).toBe("MANIFEST_FILE_READY");
+      expect(first.reused).toBeUndefined();
+      expect(first.value).not.toBe(cut);
+      expect(first.value).not.toBe(previous);
+      expect(first.tables).toEqual(["cutres_t"]);
+      // Converged: the committed build is the one served, never the backup.
+      expect(second.status).toBe("MANIFEST_FILE_READY");
+      expect(second.reused).toBe("already_built");
+      expect(second.value).toBe(first.value);
+      expect(second.tables).toEqual(["cutres_t"]);
+   });
+
+   it("run-delta-before-commit: the delta's range was recorded before its statement, the table is as before, and the retry's delta writes no key twice", () => {
+      const s = seen["run-delta-before-commit"];
+      expect(s.run).toMatchObject({
+         status: "FAILED",
+         metadata: { errorCode: "RUN_INTERRUPTED", errorRetryable: true },
+      });
+      expect(s.targets).toHaveLength(1);
+      expect(s.targets[0]).toMatchObject({ kind: "stored", phase: "failed" });
+      expect(s.targets[0].deltaRange).toBeDefined();
+      expect(s.targets[0].generation).toBeGreaterThan(1);
+      const before = s.deltaBefore as {
+         n: number;
+         keys: number;
+         newest: number;
+      };
+      const after = s.deltaAfter as { n: number; keys: number; newest: number };
+      expect([before.n, before.keys]).toEqual([1, 1]);
+      expect(s.rebuilt).toBe("MANIFEST_FILE_READY");
+      // The retry's delta advanced the table, and holds its key once.
+      expect([after.n, after.keys]).toEqual([1, 1]);
+      expect(after.newest).toBeGreaterThan(before.newest);
+   });
+
+   it.skipIf(!LAKE_URL)(
+      "run-extract-before-manifest: the written generation is recorded on the interrupted run, and the retry commits a later one",
+      () => {
+         const s = seen["run-extract-before-manifest"];
+         expect(s.run).toMatchObject({
+            status: "FAILED",
+            metadata: { errorCode: "RUN_INTERRUPTED", errorRetryable: true },
+         });
+         expect(s.targets.map((t) => [t.kind, t.phase])).toEqual([
+            ["extract", "swapped"],
+         ]);
+         expect(s.rebuilt).toBe("MANIFEST_FILE_READY");
+         expect(s.retriedGeneration).toBeGreaterThan(s.targets[0].generation!);
+      },
+   );
 });
 
 describe("crash matrix: the root after every boundary", () => {

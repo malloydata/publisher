@@ -70,13 +70,26 @@ export interface TargetCheckpoint {
    ): Promise<void>;
    /** Write `failed`, best-effort: never throws. */
    failed(): Promise<void>;
+   /**
+    * Add to where its build's statements run (a Postgres session's backend
+    * pid and start), its phase kept; throws when the store does not take it,
+    * so the statement does not start unrecorded.
+    */
+   handles(extra: Record<string, unknown>): Promise<void>;
 }
 
 /** The store a run's checkpoints are written to. */
 export type TargetStore = Pick<
    RunStore,
    "writeMaterializationTarget" | "writeMaterializationTargets"
->;
+> &
+   Partial<
+      Pick<
+         RunStore,
+         | "findSwappedMaterializationTarget"
+         | "writeMaterializationTargetHandles"
+      >
+   >;
 
 /** The checkpoints of one run's targets. */
 export class RunTargets {
@@ -113,6 +126,16 @@ export class RunTargets {
                   : {}),
             });
          },
+         handles: async (extra) => {
+            await this.store.writeMaterializationTargetHandles?.(
+               {
+                  materializationId: this.runId,
+                  sourceEntityId,
+                  physicalTableName: target.physicalTableName,
+               },
+               { ...row.statementHandles!, ...extra },
+            );
+         },
          failed: async () => {
             try {
                await this.store.writeMaterializationTarget({
@@ -130,6 +153,26 @@ export class RunTargets {
       };
    }
 
+   /**
+    * The entry another run of this environment recorded for `generation` of
+    * the build at `address` into `physicalTableName`, once swapped: what
+    * proves a re-sent instruction was already built. Undefined when none is.
+    */
+   async swappedEntry(
+      address: string,
+      generation: number,
+      physicalTableName: string,
+   ): Promise<Record<string, unknown> | undefined> {
+      const found = await this.store.findSwappedMaterializationTarget?.({
+         environmentId: this.environmentId,
+         address,
+         generation,
+         physicalTableName,
+         excludeRunId: this.runId,
+      });
+      return found?.entry ?? undefined;
+   }
+
    /** The identity every write of `target` names. */
    private rowOf(t: PlannedTarget): Omit<MaterializationTargetWrite, "phase"> {
       return {
@@ -142,6 +185,10 @@ export class RunTargets {
          ...(t.generation !== undefined ? { generation: t.generation } : {}),
          statementHandles: {
             connectionName: t.connectionName,
+            // The tag every build statement of the run carries (its BigQuery
+            // label, Snowflake QUERY_TAG, Postgres application_name), which
+            // finds a statement a dead process left running.
+            publisherRun: this.runId,
             ...(t.storageDestinationName !== undefined
                ? { storageDestinationName: t.storageDestinationName }
                : {}),

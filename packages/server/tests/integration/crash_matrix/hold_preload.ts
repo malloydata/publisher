@@ -33,6 +33,8 @@ import { MaterializationRepository } from "../../../src/storage/duckdb/Materiali
 import { VersionRepository } from "../../../src/storage/duckdb/VersionRepository";
 import { StorageManager } from "../../../src/storage/StorageManager";
 import { RunLifecycle } from "../../../src/service/materialization/run/run_lifecycle";
+import { MaterializationTargetRepository } from "../../../src/storage/duckdb/MaterializationTargetRepository";
+import { backupNameOf } from "../../../src/service/materialization/run/build_table_names";
 
 /**
  * Packages to leave unversioned: `<environment>:<name>,<name>`. A package row
@@ -77,6 +79,47 @@ if (seed) {
             ],
          );
       }
+   };
+}
+
+/** The server's own store, once open: what `run-mid-swap-aside` reads its target from. */
+let store: StorageManager | undefined;
+{
+   const initialize = StorageManager.prototype.initialize;
+   StorageManager.prototype.initialize = async function (
+      this: StorageManager,
+      ...args
+   ) {
+      await initialize.apply(this, args);
+      // The one store the server opens, kept for the hold below.
+      // eslint-disable-next-line @typescript-eslint/no-this-alias
+      store = this;
+   };
+}
+
+/**
+ * The table whose repair cannot put its backup back, on every boot: the
+ * runner that cut its swap short cannot repair it before another runner's
+ * re-send arrives (`run-swap-cut-resend`).
+ */
+const failRestoreOf = process.env.CRASH_FAIL_RESTORE_TABLE;
+if (failRestoreOf) {
+   const common = Object.getPrototypeOf(DuckDBConnection.prototype) as {
+      runSQL: (sql: string, options?: unknown) => Promise<unknown>;
+   };
+   const runSQL = common.runSQL;
+   const restore = new RegExp(
+      `^ALTER TABLE "${failRestoreOf}_o[0-9a-f]+" RENAME TO "${failRestoreOf}"$`,
+   );
+   common.runSQL = async function (
+      this: unknown,
+      sql: string,
+      options?: unknown,
+   ) {
+      if (restore.test(sql.trim())) {
+         throw new Error("the repair's restore is refused (crash matrix)");
+      }
+      return runSQL.call(this, sql, options);
    };
 }
 
@@ -191,12 +234,39 @@ if (boundary) {
       "run-file-ready",
       (a, r) => a[1] === "MANIFEST_FILE_READY" && r !== null,
    );
+   // A delta whose range and generation are recorded, held before its
+   // script runs.
+   after(
+      MaterializationTargetRepository.prototype,
+      "write",
+      "run-delta-before-commit",
+      (a) => {
+         const write = a[0] as { phase?: string; deltaRange?: unknown };
+         return write.phase === "building" && write.deltaRange !== undefined;
+      },
+   );
+   // An extract generation written, and recorded so, before the run's
+   // manifest commits.
+   after(
+      MaterializationTargetRepository.prototype,
+      "write",
+      "run-extract-before-manifest",
+      (a) => {
+         const write = a[0] as { phase?: string; kind?: string };
+         return write.phase === "swapped" && write.kind === "extract";
+      },
+   );
    // A run of two targets, held once the first has been swapped onto its
    // served name and before the second is built.
    // A run whose build statement has started, which the spec then stops
    // with SIGTERM: printed, never held, so the statement runs until the
    // shutdown interrupts it.
-   if (boundary === "run-between-targets" || boundary === "run-sigterm") {
+   if (
+      boundary === "run-between-targets" ||
+      boundary === "run-sigterm" ||
+      boundary === "run-mid-swap-aside" ||
+      boundary === "run-swap-cut-resend"
+   ) {
       const common = Object.getPrototypeOf(DuckDBConnection.prototype) as {
          runSQL: (sql: string, options?: unknown) => Promise<unknown>;
       };
@@ -216,6 +286,59 @@ if (boundary) {
          ) {
             held = true;
             process.stderr.write(`CRASH_HELD ${boundary}\n`);
+         }
+         // DuckDB's swap is one transaction. Off Postgres and DuckDB it is
+         // two renames; this is the state a kill between them leaves: the
+         // served table moved aside to its backup name, the new one still
+         // under its staging name, and nothing at the served name.
+         if (
+            boundary === "run-mid-swap-aside" &&
+            !held &&
+            armFile &&
+            fs.existsSync(armFile) &&
+            /RENAME TO\s+"?aside_t"?\s*;/i.test(sql)
+         ) {
+            const [row] = (await store!
+               .getDuckDbConnection()
+               .all(
+                  "SELECT source_entity_id FROM materialization_targets WHERE physical_name = 'aside_t' AND phase = 'swapping'",
+               )) as { source_entity_id: string }[];
+            await runSQL.call(
+               this,
+               `ALTER TABLE "aside_t" RENAME TO "${backupNameOf("aside_t", row.source_entity_id)}"`,
+               options,
+            );
+            await hold("run-mid-swap-aside");
+         }
+         // A two-rename swap cut after its second rename: the served table
+         // moved aside to its backup name, the new one renamed in, and the
+         // backup not yet dropped.
+         const cut = /ALTER TABLE ("[^"]+") RENAME TO "cutres_t"\s*;/i.exec(
+            sql,
+         );
+         if (
+            boundary === "run-swap-cut-resend" &&
+            !held &&
+            armFile &&
+            fs.existsSync(armFile) &&
+            cut
+         ) {
+            const [row] = (await store!
+               .getDuckDbConnection()
+               .all(
+                  "SELECT source_entity_id FROM materialization_targets WHERE physical_name = 'cutres_t' AND phase = 'swapping'",
+               )) as { source_entity_id: string }[];
+            await runSQL.call(
+               this,
+               `ALTER TABLE "cutres_t" RENAME TO "${backupNameOf("cutres_t", row.source_entity_id)}"`,
+               options,
+            );
+            await runSQL.call(
+               this,
+               `ALTER TABLE ${cut[1]} RENAME TO "cutres_t"`,
+               options,
+            );
+            await hold("run-swap-cut-resend");
          }
          const result = await runSQL.call(this, sql, options);
          if (/RENAME TO\s+"?between_a"?\s*;?/i.test(sql)) {

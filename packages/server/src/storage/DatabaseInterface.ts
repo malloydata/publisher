@@ -469,6 +469,30 @@ export interface ResourceRepository extends Partial<VersionContractStore> {
    writeMaterializationTargets(
       writes: readonly MaterializationTargetWrite[],
    ): Promise<void>;
+   /**
+    * The newest `swapped` target with an entry for `generation` of the build
+    * at `address` into `physicalTableName`, in environment `environmentId`,
+    * of any run but `excludeRunId`: what proves a re-sent instruction was
+    * already built. Null when there is none.
+    */
+   findSwappedMaterializationTarget(query: {
+      environmentId: string;
+      address: string;
+      generation: number;
+      physicalTableName: string;
+      excludeRunId: string;
+   }): Promise<MaterializationTarget | null>;
+   /**
+    * Replace the statement handles of one target's row, its phase kept:
+    * where a statement of its build runs, learned once the phase is written.
+    */
+   writeMaterializationTargetHandles(
+      key: Pick<
+         MaterializationTargetWrite,
+         "materializationId" | "sourceEntityId" | "physicalTableName"
+      >,
+      handles: StatementHandles,
+   ): Promise<void>;
    /** A run's targets, by source entity and table. */
    listMaterializationTargets(
       materializationId: string,
