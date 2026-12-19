@@ -449,12 +449,14 @@ export class MaterializationScheduler {
          // The run its last fire created: a retryable failure brings the
          // occurrence's retry forward.
          if (armed.watching) await this.watchRun(target, armed, nowMs);
-         if (this.stopped) return;
+         // Sweeps overlap: one that re-armed this schedule meanwhile (its
+         // cron was edited) owns it now, and this sweep's arming is stale.
+         if (this.stopped || this.state.get(key) !== armed) return;
          // Held behind a run: still due, and it waits for that run.
          if (armed.heldBy && !(await this.heldRunSettled(target, armed))) {
             return;
          }
-         if (this.stopped) return;
+         if (this.stopped || this.state.get(key) !== armed) return;
          if (nowMs < armed.nextFireAtMs) return; // not due yet
          // Due, and waiting out the backoff after a transient create error.
          if (armed.createRetry && nowMs < armed.createRetry.retryAtMs) return;

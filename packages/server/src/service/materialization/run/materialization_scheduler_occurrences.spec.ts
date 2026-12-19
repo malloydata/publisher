@@ -348,6 +348,25 @@ describe("MaterializationScheduler: overlapping first sweeps", () => {
       expect(h.started()).toEqual(["00:21"]);
    });
 
+   it("fires nothing from a sweep whose arming was replaced, after a cron edit, while it read a run", async () => {
+      const h = harness({ buildMs: 70 * MINUTE });
+      await h.minutes(T0, T0 + HOUR + 9 * MINUTE); // 01:00 held behind run-1
+      // Sweep A reads run-1 at 01:10, as the run its fire created and then
+      // as the run the occurrence is held behind, and stalls in the second.
+      h.stall.next = true;
+      h.stall.skip = 1;
+      const a = h.sweepAt(T0 + HOUR + 10 * MINUTE);
+      await Bun.sleep(1);
+      // The cron is edited to :30; sweep B re-arms it from now, for 01:30.
+      h.cron.value = "30 * * * *";
+      await h.tickAt(T0 + HOUR + 11 * MINUTE);
+      h.stall.release!();
+      await a;
+      await h.minutes(T0 + HOUR + 12 * MINUTE, T0 + HOUR + 40 * MINUTE);
+      // A's arming, for the old cron and due since 01:00, fired nothing.
+      expect(h.started()).toEqual(["00:00", "01:30"]);
+   });
+
    it("keeps the newer arming when the cron was edited while a sweep read the last fire", async () => {
       const h = harness({
          lastFireAt: new Date(T0 - HOUR),
