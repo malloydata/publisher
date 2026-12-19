@@ -9,7 +9,7 @@ export const STREAM_NAME = /^[a-z_][a-z0-9_]{0,62}$/;
 // Twin of MAX_COLUMNS in dlt_sync.py: the most columns a stream's declared type may name.
 export const MAX_INGEST_COLUMNS = 300;
 
-// A sync's `source`: one the dlt child ships, or a Python file in `sync.sourcesDir` named without a path.
+// A sync's `source`: one the dlt child ships, or a Python file named without a path (read from `sync.sourcesDir` at the run).
 export const SYNC_SOURCE_BUILTIN = /^builtin:[a-z][a-z0-9_]*$/;
 export const SYNC_SOURCE_FILE =
    /^[A-Za-z_][A-Za-z0-9_]*\.py:[A-Za-z_][A-Za-z0-9_]*$/;

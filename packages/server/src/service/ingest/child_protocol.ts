@@ -174,6 +174,13 @@ export const HOST_MESSAGES = {
       "A staged file lies outside the run's staging directory.",
 } as const;
 
+/** What a run says when a file source is unavailable and the cause is the server's setting or the file, rather than the directory's own rules; fixed, so it never carries a path or a value. */
+export const SOURCE_UNAVAILABLE_MESSAGES = {
+   unset: "The sync's source file is not available: this server has no sync.sourcesDir to read it from.",
+   missing:
+      "The sync's source file is not available: sync.sourcesDir holds no such file.",
+} as const;
+
 // A Map, so a code like `constructor` is not found on the prototype.
 const CODE_MAP = new Map<string, MappedChildCode>([
    ["config-rejected", "ingest-config-rejected"],

@@ -1199,16 +1199,12 @@ describe("syncs on an environment push", () => {
       const current = await openStore();
       await add(current, [twilio()]);
       const rotated = "ROTATED-1";
-      const echo = await current.syncs.plan(
-         ENV,
-         [{ name: "twilio", source: "builtin:twilio", package: "shop" }],
-         { request: true },
-      );
-      const rotation = await current.syncs.plan(
-         ENV,
-         [twilio({ account_sid: rotated })],
-         { request: true },
-      );
+      const echo = await current.syncs.plan(ENV, [
+         { name: "twilio", source: "builtin:twilio", package: "shop" },
+      ]);
+      const rotation = await current.syncs.plan(ENV, [
+         twilio({ account_sid: rotated }),
+      ]);
       await current.syncs.apply(ENV, rotation);
       await current.syncs.apply(ENV, echo);
       expect(await secretsOf(current)).toEqual({ account_sid: rotated });
@@ -1227,9 +1223,7 @@ describe("syncs on an environment push", () => {
 
    it("warns, and stores nothing, for syncs of an environment with no row", async () => {
       const current = await openStore();
-      const plan = await current.syncs.plan("ghost_env", [twilio()], {
-         request: true,
-      });
+      const plan = await current.syncs.plan("ghost_env", [twilio()]);
       const warn = spyOn(logger, "warn").mockImplementation(
          (() => logger) as never,
       );
@@ -1596,7 +1590,7 @@ describe("a sync's secrets and fields", () => {
    });
 });
 
-describe("a sync's source is a built-in or a file in sync.sourcesDir, never a path", () => {
+describe("a sync's source is a built-in or a file named without a path, checked for its shape alone", () => {
    const refused = [
       "/etc/cron.d/x.py:f",
       "../x.py:f",
@@ -1640,46 +1634,44 @@ describe("a sync's source is a built-in or a file in sync.sourcesDir, never a pa
       );
    });
 
-   it("refuses a file source with sync.sourcesDir unset, naming the setting", async () => {
-      const current = await openStore();
-      await expect(
-         add(current, [
-            { name: "orders", source: "orders.py:source", package: "shop" },
-         ]),
-      ).rejects.toThrow(/sync\.sourcesDir.*PUBLISHER_SYNC_SOURCES_DIR/);
-   });
+   for (const env of [{}, sourcesDir]) {
+      const label = Object.keys(env).length === 0 ? "unset" : "set";
+      it(`accepts a file source on a create, a push and a config load, with sync.sourcesDir ${label}, and warns of nothing`, async () => {
+         const current = await openStore(env);
+         const sync = {
+            name: "orders",
+            source: "orders.py:source",
+            package: "shop",
+         };
+         const warn = spyOn(logger, "warn").mockImplementation(
+            (() => logger) as never,
+         );
+         try {
+            await add(current, [sync]);
+            expect((await current.syncs.get(ENV, "orders"))?.source).toBe(
+               "orders.py:source",
+            );
+            await push(current, [{ ...sync, source: "other.py:source" }]);
+            expect((await current.syncs.get(ENV, "orders"))?.source).toBe(
+               "other.py:source",
+            );
+            await current.addEnvironment(
+               { name: "booted", connections: [lake()], syncs: [sync] },
+               true,
+            );
+            expect(
+               warn.mock.calls.filter((args) =>
+                  mentions(args, "sync.sourcesDir"),
+               ),
+            ).toEqual([]);
+         } finally {
+            warn.mockRestore();
+         }
+      });
+   }
 
-   it("loads a config's file source with sync.sourcesDir unset, with one warning, where the same write is refused", async () => {
+   it("refuses a path at boot too: the shape check runs on every path", async () => {
       const current = await openStore();
-      const sync = {
-         name: "orders",
-         source: "orders.py:source",
-         package: "shop",
-      };
-      const warn = spyOn(logger, "warn").mockImplementation(
-         (() => logger) as never,
-      );
-      try {
-         await current.addEnvironment(
-            { name: ENV, connections: [lake()], syncs: [sync] },
-            true,
-         );
-         const warned = warn.mock.calls.filter((args) =>
-            mentions(args, "sync.sourcesDir"),
-         );
-         expect(warned).toHaveLength(1);
-         expect(String(warned[0][0])).toContain(`Sync "orders"`);
-      } finally {
-         warn.mockRestore();
-      }
-      expect(
-         current.getLoadedEnvironments().map((e) => e.getEnvironmentName()),
-      ).toContain(ENV);
-      expect((await current.syncs.get(ENV, "orders"))?.source).toBe(
-         "orders.py:source",
-      );
-      await expect(push(current, [sync])).rejects.toThrow(/sync\.sourcesDir/);
-      // A path is refused at boot too: the grammar check runs on every path.
       await expect(
          current.addEnvironment(
             {
@@ -1692,16 +1684,6 @@ describe("a sync's source is a built-in or a file in sync.sourcesDir, never a pa
             true,
          ),
       ).rejects.toThrow(/must be `builtin:<name>`/);
-   });
-
-   it("accepts a file source only with sync.sourcesDir set", async () => {
-      const current = await openStore(sourcesDir);
-      await add(current, [
-         { name: "orders", source: "orders.py:source", package: "shop" },
-      ]);
-      expect((await current.syncs.get(ENV, "orders"))?.source).toBe(
-         "orders.py:source",
-      );
    });
 });
 
@@ -1921,11 +1903,6 @@ describe("a sync's 400 names the sync and the field", () => {
             { sync: "twilio", field: "source" },
          ],
          [
-            "a file source with no sync.sourcesDir",
-            [twilio(undefined, { source: "orders.py:source" })],
-            { sync: "twilio", field: "source" },
-         ],
-         [
             "settings that are not an object",
             [twilio(undefined, { settings: "x" })],
             { sync: "twilio", field: "settings" },
@@ -2006,7 +1983,7 @@ describe("a sync's 400 names the sync and the field", () => {
          Array.from({ length: 12 }, (_, i) => [`k${i}`, "x".repeat(100_000)]),
       );
       const error = await current.syncs
-         .plan(ENV, [twilio(secrets)], { request: true })
+         .plan(ENV, [twilio(secrets)])
          .catch((e: unknown) => e);
       expect(error).toBeInstanceOf(SyncInvalidError);
       expect((error as SyncInvalidError).at).toEqual({
@@ -2097,6 +2074,26 @@ describe("?dryRun=true on an environment write", () => {
          (await request(app).get("/api/v0/environments/fresh_env")).status,
       ).toBe(404);
       expect(await connectionRows(current)).toEqual([]);
+   });
+
+   it("accepts a file source on a dry run with no sync.sourcesDir, as the write does, and a path is still a 400", async () => {
+      const current = await openStore();
+      await add(current);
+      const send = (source: string) =>
+         request(routes(current))
+            .patch(`${url}?dryRun=true`)
+            .send({
+               name: ENV,
+               syncs: [{ name: "orders", source, package: "shop" }],
+            });
+      const ok = await send("orders.py:source");
+      expect(ok.status).toBe(200);
+      expect(ok.body.syncs[0].source).toBe("orders.py:source");
+      const bad = await send("sub/orders.py:source");
+      expect(bad.status).toBe(400);
+      expect(bad.body.reason).toBe("SYNC_INVALID");
+      expect(bad.body.details).toEqual({ sync: "orders", field: "source" });
+      expect(await current.syncs.get(ENV, "orders")).toBeNull();
    });
 
    it("answers a push with the syncs it would store, and a read afterwards shows the old state", async () => {

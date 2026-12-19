@@ -20,6 +20,7 @@ import path from "path";
 import { logger } from "../../logger";
 import { operatorOwned } from "../../test_helpers/operator_owned";
 import { installSettings } from "../../test_helpers/settings_env";
+import { SOURCE_UNAVAILABLE_MESSAGES } from "./child_protocol";
 import {
    chmodDirectory,
    claimStagedObject,
@@ -1031,16 +1032,27 @@ describe("sync.sourcesDir", () => {
       );
    });
 
-   it("fails a file source with ingest-source-unavailable when the setting is unset or the file is missing", async () => {
+   it("fails a file source with ingest-source-unavailable, each case in its own fixed words: no sync.sourcesDir, or no such file in it", async () => {
       restore = installSettings({}).restore;
       await expect(
          resolveSourceFile("stripe.py:charges"),
-      ).rejects.toMatchObject({ code: "ingest-source-unavailable" });
+      ).rejects.toMatchObject({
+         code: "ingest-source-unavailable",
+         message: SOURCE_UNAVAILABLE_MESSAGES.unset,
+      });
       restore();
       install();
       await expect(
          resolveSourceFile("absent.py:charges"),
-      ).rejects.toMatchObject({ code: "ingest-source-unavailable" });
+      ).rejects.toMatchObject({
+         code: "ingest-source-unavailable",
+         message: SOURCE_UNAVAILABLE_MESSAGES.missing,
+      });
+      expect(SOURCE_UNAVAILABLE_MESSAGES.unset).toContain("sync.sourcesDir");
+      expect(SOURCE_UNAVAILABLE_MESSAGES.missing).toContain("sync.sourcesDir");
+      expect(SOURCE_UNAVAILABLE_MESSAGES.unset).not.toBe(
+         SOURCE_UNAVAILABLE_MESSAGES.missing,
+      );
       await expect(resolveSourceFile("builtin:stripe")).rejects.toBeInstanceOf(
          SourceUnavailableError,
       );

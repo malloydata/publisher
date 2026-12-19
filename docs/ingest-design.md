@@ -260,7 +260,7 @@ flag, never config, REST or a push. Behind a host, a build runner is that Publis
 (`serve | build | admin`), the server-pieces PR's setting, shipped in 0.26.3 (#2583; D1).
 
 - **Whose code runs:** never a package's. A sync's `source` is `builtin:<name>`, in the `-dlt` image, or
-  `<name>.py:<fn>` inside `sync.sourcesDir`, a launch setting; a path outside it is refused when the sync is written.
+  `<name>.py:<fn>` inside `sync.sourcesDir`, a launch setting; a path is refused when the sync is written, and a missing file fails the run, never the write.
 - **Credentials:** the sync's write-only `secrets`, which reach the child as `DLT_SECRET_<n>` variables, named in
   the request.
 - **Behind a host,** the child's isolation is the build runner's
@@ -567,7 +567,7 @@ no run has a time limit.
 | a multi-range plan or a cursor stream with no key; sources over 50 MiB; a staged path outside staging | `ingest-plan-rejected`; `ingest-sources-too-large`; `ingest-path-outside-staging` | false |
 | the sync missing at run start | `ingest-sync-unknown` | false |
 | the run's version is not the package's latest | `ingest-version-not-latest` | false |
-| `sync.sourcesDir` unset, or no such source file in it | `ingest-source-unavailable` | false |
+| `sync.sourcesDir` unset, or no such source file in it (the message says which; a write checks neither) | `ingest-source-unavailable` | false |
 | another environment's mark on a table the builder would write | `ingest-table-owned-elsewhere` | false |
 | the sync's schema missing at build (defensive, since the load checks the landing) | `ingest-landing-missing`, cleared by a `syncs` change | false |
 | the sync's record could not be read | `ingest-sync-unreadable` | true |

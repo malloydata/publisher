@@ -11,6 +11,7 @@ import { errorCodeOf } from "../../error_code";
 import { logger } from "../../logger";
 import { settings } from "../../settings";
 import { SYNC_NAME, SYNC_SOURCE_FILE } from "../sync_names";
+import { SOURCE_UNAVAILABLE_MESSAGES } from "./child_protocol";
 
 const SOURCES_MODE = 0o2750;
 // Sticky, so a group member cannot rename or delete a run directory the host owns.
@@ -599,7 +600,7 @@ async function untrustedChain(start: string): Promise<string | undefined> {
 async function checkedSourcesDir(): Promise<string> {
    const configured = settings.get("sync.sourcesDir");
    if (!configured) {
-      throw new SourceUnavailableError("sync.sourcesDir is not set");
+      throw new SourceUnavailableError(SOURCE_UNAVAILABLE_MESSAGES.unset);
    }
    const named = path.resolve(configured);
    const dir = await fs.realpath(named).catch(() => {
@@ -646,7 +647,7 @@ export async function resolveSourceFile(source: string): Promise<string> {
    const file = await fs
       .realpath(path.join(dir, source.slice(0, source.indexOf(":"))))
       .catch(() => {
-         throw new SourceUnavailableError("the source file does not exist");
+         throw new SourceUnavailableError(SOURCE_UNAVAILABLE_MESSAGES.missing);
       });
    if (path.dirname(file) !== dir) {
       throw new SourceUnavailableError(

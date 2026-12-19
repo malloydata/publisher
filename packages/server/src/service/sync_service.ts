@@ -11,7 +11,6 @@ import {
    normalizeSettingKey,
    redactSecrets,
 } from "../redaction";
-import { settings } from "../settings";
 import type {
    ResourceRepository,
    SyncInput,
@@ -84,24 +83,14 @@ function assertSyncName(name: unknown): string {
    return name;
 }
 
-/** A built-in, or a file in `sync.sourcesDir` named without a path: refused on a live write without the setting, warned at boot or reload. */
-function assertSyncSource(source: string, name: string, request: boolean) {
-   if (SYNC_SOURCE_BUILTIN.test(source)) return;
-   if (!SYNC_SOURCE_FILE.test(source)) {
-      throw new SyncInvalidError(
-         `Sync "${name}": \`source\` ${JSON.stringify(source)} must be \`builtin:<name>\` or \`<name>.py:<function>\`, with no path (${SYNC_SOURCE_BUILTIN.source} or ${SYNC_SOURCE_FILE.source}).`,
-         { sync: name, field: "source" },
-      );
-   }
-   if (settings.get("sync.sourcesDir")) return;
-   const message = `Sync "${name}": \`source\` ${JSON.stringify(source)} names a file, and this server has no \`sync.sourcesDir\` (PUBLISHER_SYNC_SOURCES_DIR, --sync-sources-dir) to read one from.`;
-   if (request) {
-      throw new SyncInvalidError(`${message} Use \`builtin:<name>\`.`, {
-         sync: name,
-         field: "source",
-      });
-   }
-   logger.warn(`${message} A run of this sync will fail.`);
+/** A built-in, or a file named without a path: the shape alone, since whether the file exists is for the run to find, on the server that runs it. */
+function assertSyncSource(source: string, name: string) {
+   if (SYNC_SOURCE_BUILTIN.test(source) || SYNC_SOURCE_FILE.test(source))
+      return;
+   throw new SyncInvalidError(
+      `Sync "${name}": \`source\` ${JSON.stringify(source)} must be \`builtin:<name>\` or \`<name>.py:<function>\`, with no path (${SYNC_SOURCE_BUILTIN.source} or ${SYNC_SOURCE_FILE.source}).`,
+      { sync: name, field: "source" },
+   );
 }
 
 /** Refuses a connection or storage destination that carries `syncs`: they belong to the environment, and a list stored in an entry's config would keep its secrets there. */
@@ -313,7 +302,7 @@ const isCredentialShaped = (_key: string | undefined, inner: unknown) =>
    (redactSecrets(inner, "operator") !== inner || isAuthSchemeValue(inner));
 
 // Entries come back as sent, so a merge can tell an omitted `secrets` from an empty one; no message quotes a secret, its key or a settings value.
-export function parseSyncs(raw: unknown, request: boolean): ApiSync[] {
+export function parseSyncs(raw: unknown): ApiSync[] {
    if (!Array.isArray(raw)) {
       throw new SyncInvalidError(
          "The `syncs` of an environment must be a list.",
@@ -370,7 +359,7 @@ export function parseSyncs(raw: unknown, request: boolean): ApiSync[] {
                { sync: name, field: "source" },
             );
          }
-         assertSyncSource(source, name, request);
+         assertSyncSource(source, name);
       }
       // `null` unsets, as on a connection.
       if (
@@ -622,13 +611,8 @@ export class SyncService {
    }
 
    // Fails fast (400) before anything changes; apply() resolves again inside its transaction.
-   async plan(
-      environment: string,
-      raw: unknown,
-      // A live write (REST or push), not a boot, restore or reload from config.
-      { request }: { request: boolean },
-   ): Promise<SyncPlan> {
-      const incoming = parseSyncs(raw, request);
+   async plan(environment: string, raw: unknown): Promise<SyncPlan> {
+      const incoming = parseSyncs(raw);
       // Read whatever the path: an environment with no row has none, and a refusal must come before any change.
       const stored = await this.list(environment);
       // Before anything is written: what apply() would store must fit, so it is the same computation.
