@@ -41,6 +41,18 @@ export interface MaterializationScheduleReader {
       },
       cron: string,
    ): ApiPackageMaterializationSchedule;
+   /**
+    * What its last sweep recorded for one package's or version's schedule;
+    * undefined when no sweep has reached it.
+    */
+   recordedSchedule(
+      target: {
+         environmentName: string;
+         packageName: string;
+         versionId?: string;
+      },
+      cron: string,
+   ): ApiPackageMaterializationSchedule | undefined;
    /** Its bounds and its schedules by state, for `/status`. */
    schedulerStatus(): ApiMaterializationSchedulerStatus;
 }

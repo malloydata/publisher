@@ -961,6 +961,70 @@ describe("MaterializationScheduler: published versions", () => {
       }
    });
 
+   it("records a scope-package version that is not latest as not_latest, not counted disarmed, and arms it once latest moves to it", async () => {
+      const latest: Record<string, string> = { v: "1.0.0" };
+      const sched = new MaterializationScheduler(
+         fakeStore([
+            fakeEnv(
+               "env1",
+               [],
+               [
+                  fakeVersion("1.0.0", scheduled("package")),
+                  fakeVersion("2.0.0", scheduled("package")),
+               ],
+               latest,
+            ),
+         ]),
+         fakeService(),
+         CONFIG,
+         fakeCron(),
+      );
+      const v2 = {
+         environmentName: "env1",
+         packageName: "v",
+         versionId: "2.0.0",
+      };
+      await sched.tick(t0);
+      expect(sched.recordedSchedule(v2, "* * * * *")).toEqual({
+         cron: "* * * * *",
+         state: "disarmed",
+         reason: "not_latest",
+         failureStreak: 0,
+      });
+      // 1.0.0 is armed (due, by the status's own clock); 2.0.0 is not a
+      // schedule of its own.
+      const {
+         armed = 0,
+         due = 0,
+         disarmed,
+      } = sched.schedulerStatus().schedules ?? {};
+      expect({ scheduled: armed + due, disarmed }).toEqual({
+         scheduled: 1,
+         disarmed: 0,
+      });
+
+      latest.v = "2.0.0";
+      sched.latestMoved("env1", "v");
+      await sched.tick(t0 + 1);
+      expect(sched.recordedSchedule(v2, "* * * * *")?.state).not.toBe(
+         "disarmed",
+      );
+      expect(
+         sched.recordedSchedule({ ...v2, versionId: "1.0.0" }, "* * * * *")
+            ?.reason,
+      ).toBe("not_latest");
+   });
+
+   it("has no record of a schedule no sweep has reached", () => {
+      const sched = versionScheduler([], fakeService());
+      expect(
+         sched.recordedSchedule(
+            { environmentName: "env1", packageName: "v", versionId: "1.0.0" },
+            "* * * * *",
+         ),
+      ).toBeUndefined();
+   });
+
    it("leaves a package with no versions to the package sweep", async () => {
       const service = fakeService();
       const sched = new MaterializationScheduler(

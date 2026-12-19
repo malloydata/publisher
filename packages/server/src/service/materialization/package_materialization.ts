@@ -840,9 +840,9 @@ export class PackageMaterialization {
          return undefined;
       }
       try {
-         return this.scheduleDisarmedReason() === undefined
-            ? schedule
-            : undefined;
+         // Until the version rows are read, which version is `latest` is
+         // not known, so no package-scoped due time is claimed.
+         return this.disarmedReason() === undefined ? schedule : undefined;
       } catch {
          return undefined;
       }
@@ -857,14 +857,25 @@ export class PackageMaterialization {
     * `latest`, under a package-scoped schedule, which arms only for
     * `latest`; a version-scoped one arms on every version
     * (schedule_eligibility.ts, as the scheduler reads it). Until the
-    * version rows are read, which version is `latest` is not known, and a
-    * package-scoped version reads as `not_latest`. Throws when the package's
-    * metadata cannot be read.
+    * version rows are read, which version is `latest` is not known: no
+    * reason is given, and the scheduler's own sweep answers. Throws when
+    * the package's metadata cannot be read.
     */
    scheduleDisarmedReason():
       | "host_owned"
       | "invalid_policy"
       | "not_latest"
+      | undefined {
+      const reason = this.disarmedReason();
+      return reason === "latest_unknown" ? undefined : reason;
+   }
+
+   /** {@link scheduleDisarmedReason}, with an unread `latest` named. */
+   private disarmedReason():
+      | "host_owned"
+      | "invalid_policy"
+      | "not_latest"
+      | "latest_unknown"
       | undefined {
       if (this.hostOwned) return "host_owned";
       const metadata = this.owner.metadata();
@@ -877,12 +888,11 @@ export class PackageMaterialization {
       if (scope === "version") return undefined;
       const packageName = this.owner.packageName();
       const versions = this.deploymentFacts?.versionsOf?.(packageName);
-      const latest =
-         versions &&
-         scheduledVersions(
-            versions.filter((v) => !v.archived),
-            (name) => this.deploymentFacts?.latestOf?.(name),
-         ).get(packageName)?.versionId;
+      if (versions === undefined) return "latest_unknown";
+      const latest = scheduledVersions(
+         versions.filter((v) => !v.archived),
+         (name) => this.deploymentFacts?.latestOf?.(name),
+      ).get(packageName)?.versionId;
       return latest === versionId ? undefined : "not_latest";
    }
 

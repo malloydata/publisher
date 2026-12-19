@@ -67,13 +67,14 @@ export type SchedulerView =
 
 /**
  * Why a schedule a package declares is not armed, as the sweep finds it.
- * `scheduler_off` and `not_latest` are the package resource's own: with no
- * scheduler nothing sweeps, and a version that is not `latest` is not a
- * schedule of its own.
+ * `scheduler_off` is the package resource's own: with no scheduler nothing
+ * sweeps. `not_latest` (a version a package-scoped schedule does not fire
+ * for) is recorded so the version's resource reads what the sweep chose,
+ * but is not counted `disarmed`: it is not a schedule of its own.
  */
 type DisarmedReason = Exclude<
    NonNullable<ScheduleView["reason"]>,
-   "at_capacity" | "scheduler_off" | "not_latest"
+   "at_capacity" | "scheduler_off"
 >;
 
 /** A schedule a package declares that the sweep does not arm, and why. */
@@ -445,18 +446,8 @@ export class MaterializationScheduler {
       cron: string,
       nowMs: number = this.clock(),
    ): ScheduleView {
-      const key = scheduleKey(target);
-      const armed = this.state.get(key);
-      if (armed) return describeArmed(armed, nowMs);
-      const disarmed = this.disarmed.get(key);
-      if (disarmed) {
-         return {
-            cron: disarmed.cron ?? cron,
-            state: "disarmed",
-            reason: disarmed.reason,
-            failureStreak: 0,
-         };
-      }
+      const recorded = this.recordedSchedule(target, cron, nowMs);
+      if (recorded) return recorded;
       if (!this.cron.isValid(cron)) {
          return {
             cron,
@@ -468,6 +459,28 @@ export class MaterializationScheduler {
       return { cron, state: "armed", failureStreak: 0 };
    }
 
+   /**
+    * What the last sweep recorded for one package's or version's schedule,
+    * armed or disarmed; undefined when no sweep has reached it.
+    */
+   public recordedSchedule(
+      target: ScheduleTarget,
+      cron: string,
+      nowMs: number = this.clock(),
+   ): ScheduleView | undefined {
+      const key = scheduleKey(target);
+      const armed = this.state.get(key);
+      if (armed) return describeArmed(armed, nowMs);
+      const disarmed = this.disarmed.get(key);
+      if (!disarmed) return undefined;
+      return {
+         cron: disarmed.cron ?? cron,
+         state: "disarmed",
+         reason: disarmed.reason,
+         failureStreak: 0,
+      };
+   }
+
    /** The scheduler, for `/status`: its bounds, and its schedules by state. */
    public schedulerStatus(nowMs: number = this.clock()): SchedulerView {
       const schedules = {
@@ -475,9 +488,12 @@ export class MaterializationScheduler {
          due: 0,
          held: 0,
          stuck: 0,
-         disarmed: this.disarmed.size,
+         disarmed: 0,
          failing: 0,
       };
+      for (const { reason } of this.disarmed.values()) {
+         if (reason !== "not_latest") schedules.disarmed++;
+      }
       for (const armed of this.state.values()) {
          schedules[scheduleStateOf(armed, nowMs)]++;
          if ((armed.failureStreak?.count ?? 0) >= FAILURE_STREAK_WARN) {
@@ -989,14 +1005,10 @@ export class MaterializationScheduler {
 
    /**
     * Forget each run in flight that has settled or is gone. A failed read
-    * keeps it counted, to read again on the next sweep. Reads nothing when
-    * there is no cap.
+    * keeps it counted, to read again on the next sweep. Read with no cap
+    * too, so `/status` reports the runs in flight either way.
     */
    private async readInFlight(): Promise<void> {
-      if (!this.config.maxRuns) {
-         this.inFlight.clear();
-         return;
-      }
       for (const [runId, { environmentName, packageName }] of [
          ...this.inFlight,
       ]) {
@@ -1328,7 +1340,7 @@ export class MaterializationScheduler {
          if (scope === "version") return cron;
          choice.followsLatest = chosen;
          // Not `latest`: the package's schedule is armed for `latest`.
-         return chosen ? cron : null;
+         return chosen ? cron : { disarmed: "not_latest", cron };
       }
       const manifest = await env
          .getVersionService()
@@ -1369,7 +1381,9 @@ export class MaterializationScheduler {
       // them), never one per version.
       const scope = scopeOf(manifest?.scope, materialization);
       if (scope === null) return { disarmed: "invalid_policy", cron: schedule };
-      if (scope !== "version" && !chosen) return null;
+      if (scope !== "version" && !chosen) {
+         return { disarmed: "not_latest", cron: schedule };
+      }
       if (!this.cron.isValid(schedule)) {
          return { disarmed: "invalid_cron", cron: schedule };
       }

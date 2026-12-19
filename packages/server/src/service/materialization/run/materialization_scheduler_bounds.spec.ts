@@ -276,6 +276,12 @@ describe("MaterializationScheduler: the cap on scheduled runs in flight", () => 
       const h = harness({ packages: names(5), maxRuns: 0 });
       await h.tickAt(T0);
       expect(h.started()).toHaveLength(5);
+      // With no cap the runs in flight are still counted, and still
+      // forgotten as they settle.
+      await h.tickAt(T0 + MINUTE);
+      expect(h.scheduler.schedulerStatus(T0 + MINUTE).inFlight).toBe(5);
+      await h.tickAt(T0 + 11 * MINUTE);
+      expect(h.scheduler.schedulerStatus(T0 + 11 * MINUTE).inFlight).toBe(0);
    });
 
    it("logs the first hold of a capped schedule at info, a wait past one interval at warn once, and the rest at debug", async () => {

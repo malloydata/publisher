@@ -20,6 +20,7 @@ function controllerFor(opts: {
    schedule?: string | null;
    versionId?: string;
    disarmedReason?: string;
+   reasonThrows?: boolean;
    scheduler?: MaterializationScheduleReader;
 }) {
    const metadata = {
@@ -31,7 +32,10 @@ function controllerFor(opts: {
    const _package = {
       getPackageMetadata: () => metadata,
       materialization: () => ({
-         scheduleDisarmedReason: () => opts.disarmedReason,
+         scheduleDisarmedReason: () => {
+            if (opts.reasonThrows) throw new Error("metadata unread");
+            return opts.disarmedReason;
+         },
       }),
    };
    const environment = {
@@ -68,24 +72,80 @@ describe("PackageController.getPackage: materializationSchedule", () => {
       });
    });
 
-   it("is disarmed with the package's own reason before the scheduler's view", async () => {
+   it("is disarmed with the package's own binding or policy reason before the scheduler's view", async () => {
       const scheduleStatus = sinon.stub();
+      const recordedSchedule = sinon.stub().returns({
+         cron: HOURLY,
+         state: "armed",
+         failureStreak: 0,
+      });
       const pkg = await controllerFor({
          schedule: HOURLY,
          versionId: "1.0.0",
-         disarmedReason: "not_latest",
+         disarmedReason: "host_owned",
          scheduler: {
             scheduleStatus,
+            recordedSchedule,
             schedulerStatus: () => ({ enabled: true }),
          },
       }).getPackage("env", "pkg", false);
       expect(pkg.materializationSchedule).toEqual({
          cron: HOURLY,
          state: "disarmed",
+         reason: "host_owned",
+         failureStreak: 0,
+      });
+      expect(recordedSchedule.called).toBe(false);
+      expect(scheduleStatus.called).toBe(false);
+   });
+
+   it("is disarmed not_latest from the package only until a sweep records the version", async () => {
+      const view = {
+         cron: HOURLY,
+         state: "armed" as const,
+         nextFireAt: "2026-01-01T01:00:00.000Z",
+         failureStreak: 0,
+      };
+      const recordedSchedule = sinon.stub().returns(undefined);
+      const scheduler = {
+         scheduleStatus: sinon.stub(),
+         recordedSchedule,
+         schedulerStatus: () => ({ enabled: true as const }),
+      };
+      const read = () =>
+         controllerFor({
+            schedule: HOURLY,
+            versionId: "1.0.0",
+            disarmedReason: "not_latest",
+            scheduler,
+         }).getPackage("env", "pkg", false);
+      expect((await read()).materializationSchedule).toEqual({
+         cron: HOURLY,
+         state: "disarmed",
          reason: "not_latest",
          failureStreak: 0,
       });
-      expect(scheduleStatus.called).toBe(false);
+      // The sweep chose this version as `latest` after a move the status
+      // snapshot has not read yet: the sweep's record answers.
+      recordedSchedule.returns(view);
+      expect((await read()).materializationSchedule).toEqual(view);
+      expect(scheduler.scheduleStatus.called).toBe(false);
+   });
+
+   it("is the scheduler's view when the package's reason cannot be read", async () => {
+      const view = { cron: HOURLY, state: "armed" as const, failureStreak: 0 };
+      const scheduleStatus = sinon.stub().returns(view);
+      const pkg = await controllerFor({
+         schedule: HOURLY,
+         versionId: "1.0.0",
+         reasonThrows: true,
+         scheduler: {
+            scheduleStatus,
+            recordedSchedule: () => undefined,
+            schedulerStatus: () => ({ enabled: true }),
+         },
+      }).getPackage("env", "pkg", false);
+      expect(pkg.materializationSchedule).toEqual(view);
    });
 
    it("is the scheduler's view of the package or version otherwise", async () => {
@@ -101,6 +161,7 @@ describe("PackageController.getPackage: materializationSchedule", () => {
          versionId: "1.0.0",
          scheduler: {
             scheduleStatus,
+            recordedSchedule: () => undefined,
             schedulerStatus: () => ({ enabled: true }),
          },
       }).getPackage("env", "pkg", false);

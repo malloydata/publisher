@@ -392,16 +392,20 @@ export class PackageController {
          // Unread: the scheduler's own view answers.
          reason = undefined;
       }
+      const target = {
+         environmentName,
+         packageName,
+         ...(versionId ? { versionId } : {}),
+      };
+      // A host's binding or an invalid policy is read fresh from the
+      // package. Which version is `latest` is the sweep's: what it recorded
+      // answers before the status snapshot's read, which may lag a move.
+      if (reason && reason !== "not_latest") return disarmed(reason);
+      const recorded = scheduler.recordedSchedule(target, cron);
+      if (recorded) return { materializationSchedule: recorded };
       if (reason) return disarmed(reason);
       return {
-         materializationSchedule: scheduler.scheduleStatus(
-            {
-               environmentName,
-               packageName,
-               ...(versionId ? { versionId } : {}),
-            },
-            cron,
-         ),
+         materializationSchedule: scheduler.scheduleStatus(target, cron),
       };
    }
 

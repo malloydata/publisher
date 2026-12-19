@@ -10370,7 +10370,9 @@ components:
             the rest: the schedules whose last 3 fires or more failed in a
             row. A package that is not loaded, and a version that is not
             its package's `latest` under a package-scoped schedule, are not
-            counted.
+            counted; a version whose publisher.json cannot be read is counted
+            `disarmed` whichever version it is, since its scope cannot be
+            read either.
           required: [armed, due, held, stuck, disarmed, failing]
           properties:
             armed:
@@ -10457,8 +10459,8 @@ components:
           description: >-
             Its fires that failed in a row (a run that ended FAILED, one a
             shutdown or restart interrupted aside, or a create refused for a
-            reason that does not clear); a committed run resets it. From 3 the schedule is counted `failing`; it keeps
-            firing on its cron.
+            reason that does not clear); a committed run resets it. From 3
+            the schedule is counted `failing`; it keeps firing on its cron.
         heldBy:
           type: string
           description: The run that holds it, when `held` behind a run or `stuck`.
