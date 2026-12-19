@@ -396,9 +396,10 @@ together with the `spelledType` it calls.
 - Contracts keep extending `releaseSpelling` freely: it is the tolerance a live comparison of a
   recorded type with today's uses, never an input to a hash (§5).
 - The address copy changes only by a deliberate rebuild bump (§2).
-- `address_spelling.spec.ts` pins its output (`tests/goldens/address/address_spelling.json`), and an
-  agreement spec fails CI when `addressSpelling/1` and `releaseSpelling` with `spelledType` disagree
-  on any skew fixture type, so a divergence is a deliberate bump, never drift.
+- `address_spelling.spec.ts` pins its output
+  (`packages/server/tests/goldens/address/address_spelling.json`), and an agreement spec fails CI
+  when `addressSpelling/1` and `releaseSpelling` with `spelledType` disagree on any skew fixture
+  type, so a divergence is a deliberate bump, never drift.
 
 ### 1.3 Stored identity
 
@@ -819,7 +820,7 @@ and release-gated workers are not built:
 Also from their list:
 
 - Versions that failed, are in an error state, or are not served are not replanned.
-- Cells with replan-after-upgrade off serve stale until their next build.
+- Deployments with replan-after-upgrade off serve stale until their next build.
 - Watch anchors moving to new addresses, the replan backlog, held drops and spend.
 
 **Host: the general rules**, for any host:
