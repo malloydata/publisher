@@ -2,6 +2,8 @@ name: Label community PRs
 
 # Adds the `community` label to a pull request whose author is not a maintainer,
 # and requests a review from the maintainer who reviews community contributions.
+# That reviewer's GitHub login is the repository variable COMMUNITY_REVIEWER;
+# while it is unset, the review request is skipped and the PR is only labelled.
 #
 # SECURITY: pull_request_target runs in the base repository's context with a
 # token that can write. So this workflow never checks out, builds or runs code
@@ -33,9 +35,11 @@ jobs:
       # Best effort: labelling is the job's purpose, so a failed request (a
       # reviewer who cannot be requested) must not fail it.
       - name: Request a review
+        if: vars.COMMUNITY_REVIEWER != ''
         continue-on-error: true
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
-        run: gh api "repos/$GH_REPO/pulls/$PR_NUMBER/requested_reviewers" -f "reviewers[]=kylenesbit"
+          REVIEWER: ${{ vars.COMMUNITY_REVIEWER }}
+        run: gh api "repos/$GH_REPO/pulls/$PR_NUMBER/requested_reviewers" -f "reviewers[]=$REVIEWER"

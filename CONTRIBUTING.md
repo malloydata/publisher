@@ -54,12 +54,13 @@ explains both, and how a merged change reaches a release.
 
 Thank you for contributing. Here is what to expect.
 
-- **CI for fork PRs.** A maintainer approves the first CI run on a pull request from a fork. Secrets are never exposed to code from a fork.
-- **Triage.** A maintainer posts a short triage summary within two business days.
+- **Review.** Your pull request is labelled `community` and a maintainer reviews it and decides whether it goes in, and into which release.
+- **CI for fork PRs.** A maintainer approves the CI runs on a pull request from a fork, and secrets are never exposed to code from a fork. Lint, typecheck, unit tests and the full Linux suite run then. The real-warehouse tests and the Windows and macOS runs wait until the contribution is accepted and its code has been read.
+- **Triage.** Within two business days you get a thank-you, a check of the DCO sign-off, and a short summary: what the change does, whether it is breaking, and what it still needs (tests, changeset, upgrade-guide row, docs).
 - **A decision.** Within a week a reviewer decides: accept for a patch release, accept for the next minor, request changes, or decline with the reason.
 - **Start with an issue** for a change to behavior or design, so we agree on the approach before you write it.
 - **We may finish it for you.** Maintainers may add the changeset, the upgrade-guide row, tests and docs. We push to your branch only if you allow maintainer edits and agree to it; otherwise we do it in a follow-up pull request that credits you.
-- **Credit.** The release notes credit you.
+- **Credit.** The release notes credit you, and when the release ships we comment on your pull request with the version that carries your change.
 - **Sign-off.** Every commit needs a `Signed-off-by` line (`git commit -s`); see the Developer Certificate of Origin above.
 
 ## Code of Conduct
