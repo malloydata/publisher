@@ -4,12 +4,12 @@
 /**
  * What simulation states of a table it never builds, and its predicted key
  * checks: one aggregate per check, over the check's own input, that returns
- * only counts; a `storage=` table's own key predicted from its build SQL's
- * rows, `count()` against `count(distinct key)`, so a NULL key fails.
+ * only counts.
  */
 
-import { describe, expect, it, spyOn } from "bun:test";
+import { afterEach, describe, expect, it, spyOn } from "bun:test";
 import { testFilePath, testSourceID } from "../../test_helpers/test_file_url";
+import { recordConnectionType } from "../connection_type";
 import * as addressing from "./plan/addressing";
 import type { RunPlan } from "./run/run_plan";
 import * as metadata from "./run/table_metadata_read";
@@ -20,24 +20,22 @@ const TABLE = {
    address: "addr-1",
    sourceID: testSourceID("orders", "pkg", "model.malloy"),
    sourceName: "orders",
-   tier: "storage" as const,
    connectionName: "warehouse",
    dialect: "postgres",
    buildSQL: 'SELECT id, region FROM "pkg__orders_up"',
-   // Its reads are over the SQL with every stored upstream inlined.
    readSQL: "SELECT id, region FROM orders",
    columns: [
       {
          name: "id",
          type: "BIGINT",
-         nativeType: "BIGINT",
+         nativeType: "bigint",
          declaredType: "number",
          isString: false,
       },
       {
          name: "region",
          type: "VARCHAR",
-         nativeType: "VARCHAR",
+         nativeType: "character varying",
          declaredType: "string",
          isString: true,
       },
@@ -83,7 +81,7 @@ describe("a predicted key check", () => {
    it("counts the rows a rollup's check finds, never a key value", async () => {
       const c = connection(() => [{ found: 0 }]);
       const keys = await predictKeys(
-         { ...TABLE, tier: "database" },
+         TABLE,
          runPlan(c.connection, {
             rollup: {
                keyCheck: {
@@ -102,28 +100,8 @@ describe("a predicted key check", () => {
          },
       ]);
       expect(c.statements).toEqual([
-         'SELECT row_to_json(__p) AS "row" FROM (SELECT COUNT(*) AS found FROM (\nSELECT region FROM t GROUP BY 1 HAVING count(*) > 1 LIMIT 1\n) AS key_check) AS __p',
+         'SELECT row_to_json(__p.*) AS "row" FROM (SELECT COUNT(*) AS found FROM (\nSELECT region FROM t GROUP BY 1 HAVING count(*) > 1 LIMIT 1\n) AS key_check) AS __p',
       ]);
-   });
-
-   it("predicts a storage= table's own key from its build SQL's rows; a NULL or repeat fails", async () => {
-      const c = connection(() => [{ row_count: 3, distinct_count: 2 }]);
-      const keys = await predictKeys(
-         TABLE,
-         runPlan(c.connection, { storedKeyCheck: "id" }),
-         context(),
-      );
-      expect(keys).toEqual([
-         {
-            contractKey: "stored:orders@model.malloy.id",
-            check: { unique: false, level: "stored" },
-            counts: { rows: 3, distinct: 2 },
-         },
-      ]);
-      // Over the inlined SQL, never the name the build would write.
-      expect(c.statements[0]).toBe(
-         'SELECT row_to_json(__p) AS "row" FROM (SELECT COUNT(*) AS row_count, COUNT(DISTINCT "id") AS distinct_count FROM (\nSELECT id, region FROM orders\n) AS key_rows) AS __p',
-      );
    });
 
    it("is read once per table address until an explicit reload", async () => {
@@ -132,18 +110,18 @@ describe("a predicted key check", () => {
          rollup: { keyCheck: { keyColumn: "region", sql: "SELECT 1" } },
       });
       const cache = new SimulationCache();
-      await predictKeys({ ...TABLE, tier: "database" }, plan, context(cache));
-      await predictKeys({ ...TABLE, tier: "database" }, plan, context(cache));
+      await predictKeys(TABLE, plan, context(cache));
+      await predictKeys(TABLE, plan, context(cache));
       expect(c.statements.length).toBe(1);
       cache.clear();
-      await predictKeys({ ...TABLE, tier: "database" }, plan, context(cache));
+      await predictKeys(TABLE, plan, context(cache));
       expect(c.statements.length).toBe(2);
    });
 
    it("records nothing when the aggregate cannot run, so the key stays unknown", async () => {
       const notes: unknown[] = [];
       const keys = await predictKeys(
-         { ...TABLE, tier: "database" },
+         TABLE,
          runPlan(
             {
                dialectName: "postgres",
@@ -174,7 +152,7 @@ describe("a simulated table's facts", () => {
       const byFact = new Map(facts.map((f) => [f.fact, f]));
       expect(byFact.get("storedTypes")).toEqual({
          fact: "storedTypes",
-         value: "id BIGINT, region VARCHAR",
+         value: "id bigint, region character varying",
          basis: "predicted",
          method: "described",
       });
@@ -184,7 +162,7 @@ describe("a simulated table's facts", () => {
          basis: "exact",
          method: "build_sql",
       });
-      for (const fact of ["freshness", "limits", "sameCatalog", "managed"]) {
+      for (const fact of ["freshness", "limits", "managed"]) {
          expect(byFact.get(fact)?.basis).toBe("not_knowable_locally");
       }
       // No base table to read stats of: not knowable, with why.
@@ -219,7 +197,7 @@ describe("a simulation's reads", () => {
    it("run out of time, and their key stays not knowable, with a note", async () => {
       const notes: unknown[] = [];
       const keys = await predictKeys(
-         { ...TABLE, tier: "database" },
+         TABLE,
          runPlan(
             {
                dialectName: "postgres",
@@ -328,20 +306,12 @@ describe("a key count that did not run", () => {
          { rollup: { keyCheck: { keyColumn: "region", sql: "SELECT 1" } } },
       );
       const cache = new SimulationCache();
-      const first = await predictKeys(
-         { ...TABLE, tier: "database" },
-         plan,
-         context(cache),
-      );
+      const first = await predictKeys(TABLE, plan, context(cache));
       expect(first).toEqual([{ contractKey: "rollup:region", unread: true }]);
-      const second = await predictKeys(
-         { ...TABLE, tier: "database" },
-         plan,
-         context(cache),
-      );
+      const second = await predictKeys(TABLE, plan, context(cache));
       expect(second[0]?.check).toEqual({ unique: true, level: "rollup" });
       // Now kept.
-      await predictKeys({ ...TABLE, tier: "database" }, plan, context(cache));
+      await predictKeys(TABLE, plan, context(cache));
       expect(calls).toBe(2);
    });
 });
@@ -364,22 +334,14 @@ describe("a key count that ran out of time", () => {
          ...context(cache),
          budget: new ReadBudget(60_000, 20),
       });
-      const first = await predictKeys(
-         { ...TABLE, tier: "database" },
-         plan,
-         timed(),
-      );
+      const first = await predictKeys(TABLE, plan, timed());
       expect(first).toEqual([{ contractKey: "rollup:region", unread: true }]);
-      const second = await predictKeys(
-         { ...TABLE, tier: "database" },
-         plan,
-         timed(),
-      );
+      const second = await predictKeys(TABLE, plan, timed());
       expect(second).toEqual([{ contractKey: "rollup:region", unread: true }]);
       expect(calls).toBe(1);
       // An explicit reload (reload_package) clears it: counted again.
       cache.clear();
-      await predictKeys({ ...TABLE, tier: "database" }, plan, timed());
+      await predictKeys(TABLE, plan, timed());
       expect(calls).toBe(2);
    });
 
@@ -399,18 +361,14 @@ describe("a key count that ran out of time", () => {
          { rollup: { keyCheck: { keyColumn: "region", sql: "SELECT 1" } } },
       );
       const cache = new SimulationCache();
-      const short = await predictKeys({ ...TABLE, tier: "database" }, plan, {
+      const short = await predictKeys(TABLE, plan, {
          ...context(cache),
          // 20 ms of the budget left, against a 15-second per-read limit.
          budget: new ReadBudget(20, 15_000),
       });
       expect(short).toEqual([{ contractKey: "rollup:region", unread: true }]);
       expect(calls).toBe(1);
-      const next = await predictKeys(
-         { ...TABLE, tier: "database" },
-         plan,
-         context(cache),
-      );
+      const next = await predictKeys(TABLE, plan, context(cache));
       expect(next[0]?.check).toEqual({ unique: true, level: "rollup" });
       expect(calls).toBe(2);
    });
@@ -428,17 +386,13 @@ describe("a key count that ran out of time", () => {
          { rollup: { keyCheck: { keyColumn: "region", sql: "SELECT 1" } } },
       );
       const cache = new SimulationCache();
-      const spent = await predictKeys({ ...TABLE, tier: "database" }, plan, {
+      const spent = await predictKeys(TABLE, plan, {
          ...context(cache),
          budget: new ReadBudget(0, 15_000),
       });
       expect(spent).toEqual([{ contractKey: "rollup:region", unread: true }]);
       expect(calls).toBe(0);
-      const next = await predictKeys(
-         { ...TABLE, tier: "database" },
-         plan,
-         context(cache),
-      );
+      const next = await predictKeys(TABLE, plan, context(cache));
       expect(next[0]?.check).toEqual({ unique: true, level: "rollup" });
       expect(calls).toBe(1);
    });
@@ -546,5 +500,185 @@ describe("a base table's stats read", () => {
             expect(calls).toBe(2);
          },
       );
+   });
+});
+
+describe("a base table's stats over a publisher proxy", () => {
+   const realFetch = globalThis.fetch;
+   afterEach(() => {
+      globalThis.fetch = realFetch;
+   });
+
+   /** The URLs fetched, and TABLE's rowCount fact over `table` on a proxy to a `remoteType` host. */
+   async function rowCountOver(table: string, remoteType: string) {
+      const urls: string[] = [];
+      globalThis.fetch = (async (url: unknown) => {
+         urls.push(String(url));
+         return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+               status: "answered",
+               resource: table,
+               method: "catalog",
+               asOf: "2026-11-29T00:00:00.000Z",
+               rowCount: 7,
+            }),
+            text: async () => "",
+         } as Response;
+      }) as typeof fetch;
+      const proxy = recordConnectionType(
+         { dialectName: "duckdb", runSQL: async () => ({ rows: [] }) },
+         "publisher",
+         {
+            remoteType,
+            config: {
+               name: "warehouse",
+               type: "publisher",
+               publisherConnection: {
+                  connectionUri:
+                     "https://host.example.com/api/v0/environments/e/connections/warehouse",
+                  accessToken: "t",
+               },
+            },
+         },
+      );
+      const reads = spyOn(addressing, "upstreamTablesOf").mockReturnValue([
+         { connectionName: "warehouse", table },
+      ] as never);
+      const local = spyOn(metadata, "readTableStats").mockResolvedValue({
+         status: "answered",
+         resource: table,
+         asOf: "2026-11-29T00:00:00.000Z",
+         method: "catalog",
+         rowCount: 3,
+      } as unknown as metadata.TableStats);
+      try {
+         const facts = await simulationFacts(TABLE, {} as never, [], {
+            runPlan: runPlan(proxy),
+            cache: new SimulationCache(),
+            note: () => {},
+            budget: new ReadBudget(60_000, 15_000),
+         });
+         return {
+            urls,
+            localReads: local.mock.calls.length,
+            rowCount: facts.find((f) => f.fact === "rowCount"),
+         };
+      } finally {
+         reads.mockRestore();
+         local.mockRestore();
+      }
+   }
+
+   it("forwards a bare name to a DuckLake host, the name as its schema", async () => {
+      const out = await rowCountOver("orders", "ducklake");
+      expect(out.urls).toEqual([
+         "https://host.example.com/api/v0/environments/e/connections/warehouse/schemas/orders/tables/orders/stats",
+      ]);
+      expect(out.localReads).toBe(0);
+      expect(out.rowCount).toMatchObject({ value: "7" });
+   });
+
+   it("reads a bare name through the proxy on any other host, forwarding nothing", async () => {
+      const out = await rowCountOver("orders", "postgres");
+      expect(out.urls).toEqual([]);
+      expect(out.localReads).toBe(1);
+      expect(out.rowCount).toMatchObject({ value: "3" });
+   });
+
+   it("forwards a qualified name on any host, under its schema", async () => {
+      const out = await rowCountOver("sales.orders", "postgres");
+      expect(out.urls).toEqual([
+         "https://host.example.com/api/v0/environments/e/connections/warehouse/schemas/sales/tables/sales.orders/stats",
+      ]);
+      expect(out.localReads).toBe(0);
+   });
+});
+
+// A grain join check of a bigint key carries a key type probe, read before
+// the count as the build reads it (`runGrainJoinKeyCheck`): DuckDB compares a
+// HUGEINT with a UHUGEINT as DOUBLE, so that pair can repeat base rows the
+// count would call unique.
+describe("a predicted grain join key check with a key type probe", () => {
+   const grainPlan = (c: unknown) =>
+      runPlan(c, {
+         rollup: {
+            grainJoinKeyChecks: [
+               {
+                  join: "carriers",
+                  sourceID: "carriers@x",
+                  keyColumn: "code",
+                  // The rollup's own connection: a build runs a grain join
+                  // check on no other.
+                  connectionName: "warehouse",
+                  sql: "SELECT code FROM carriers GROUP BY 1 HAVING count(*) > 1",
+                  keyTypesSql: "SELECT j.code AS k0_joined, b.ck AS k0_joining",
+               },
+            ],
+         },
+      });
+   /** A connection whose DESCRIBE gives `types`, or fails when undefined. */
+   const duck = (types: [string, string] | undefined) => {
+      const statements: string[] = [];
+      return {
+         statements,
+         connection: {
+            dialectName: "duckdb",
+            runSQL: async (sql: string) => {
+               statements.push(sql);
+               if (sql.startsWith("DESCRIBE")) {
+                  if (!types) throw new Error("no describe");
+                  return {
+                     rows: [
+                        { column_name: "k0_joined", column_type: types[0] },
+                        { column_name: "k0_joining", column_type: types[1] },
+                     ],
+                     totalRows: 2,
+                  };
+               }
+               return { rows: [{ found: 0 }], totalRows: 1 };
+            },
+         },
+      };
+   };
+
+   it("predicts the key repeated for one HUGEINT and one UHUGEINT, without counting", async () => {
+      const c = duck(["HUGEINT", "UHUGEINT"]);
+      const keys = await predictKeys(TABLE, grainPlan(c.connection), context());
+      expect(keys).toEqual([
+         {
+            contractKey: "grain_join:carriers.code",
+            check: { unique: false, level: "grain_join" },
+            counts: {},
+         },
+      ]);
+      expect(c.statements).toEqual([
+         "DESCRIBE SELECT * FROM (SELECT j.code AS k0_joined, b.ck AS k0_joining)",
+      ]);
+   });
+
+   it("leaves the key unknown when the probe cannot be described", async () => {
+      const keys = await predictKeys(
+         TABLE,
+         grainPlan(duck(undefined).connection),
+         context(),
+      );
+      expect(keys).toEqual([
+         { contractKey: "grain_join:carriers.code", unread: true },
+      ]);
+   });
+
+   it("counts as before when both sides have one type", async () => {
+      const c = duck(["HUGEINT", "HUGEINT"]);
+      const keys = await predictKeys(TABLE, grainPlan(c.connection), context());
+      expect(keys).toEqual([
+         {
+            contractKey: "grain_join:carriers.code",
+            check: { unique: true, level: "grain_join" },
+            counts: { found: 0 },
+         },
+      ]);
+      expect(c.statements.length).toBe(2);
    });
 });

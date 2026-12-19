@@ -18,7 +18,11 @@
  * reads: the proxy's dialect is the remote's, and does not tell its type.
  */
 
-import { externalEnv } from "../settings/external";
+import { assertTestSeam } from "../test_seam";
+import {
+   CONNECTION_TYPE_DIALECTS,
+   type DialectedConnectionType,
+} from "./dialects/types";
 
 const recorded = new WeakMap<object, string>();
 /** The remote connection type of each `publisher` proxy ({@link remoteConnectionTypeOf}). */
@@ -67,6 +71,38 @@ export function managedSchemas(
    ]);
 }
 
+/**
+ * A connection config as an environment holds it: for a managed DuckLake
+ * connection, also the schemas its environment's storage destinations over
+ * the same catalog write extracts into (destination_overlap.ts,
+ * `withExtractSchemas`). Never part of the API.
+ */
+export interface HeldConnection {
+   ducklakeConnection?: { readableSchemas?: string[] };
+   extractSchemas?: string[];
+}
+
+/**
+ * The schemas, besides `main`, a managed connection reads, normalized: its
+ * `readableSchemas` and the extract schemas of the destinations over its
+ * catalog, which hold Publisher's own tables and are hidden from no reader.
+ */
+export function managedReadableSchemas(
+   connection: HeldConnection,
+): string[] | undefined {
+   return normalizeReadableSchemas([
+      ...(connection.ducklakeConnection?.readableSchemas ?? []),
+      ...(connection.extractSchemas ?? []),
+   ]);
+}
+
+/** The schemas SQL on a managed connection may name: `main` and {@link managedReadableSchemas}. */
+export function managedReadSchemas(
+   connection: HeldConnection,
+): ReadonlySet<string> {
+   return managedSchemas(managedReadableSchemas(connection));
+}
+
 /** Kept here, not in managed_catalog_scope.ts, which would load DuckDB into the package-load worker. */
 export const MAIN_ONLY: ReadonlySet<string> = managedSchemas();
 
@@ -88,11 +124,7 @@ export function recordConnectionsAsForTests(
 ): () => void {
    // Never in production: a recorded type decides whether a `storage=`
    // source is built, so only a test process may change it.
-   if (externalEnv("NODE_ENV") !== "test") {
-      throw new Error(
-         "recordConnectionsAsForTests is a test seam: it runs only under NODE_ENV=test",
-      );
-   }
+   assertTestSeam("recordConnectionsAsForTests");
    return pushOverrides(types);
 }
 
@@ -131,11 +163,7 @@ function pushOverrides(types: Record<string, string>): () => void {
 export function recordConnectionsManagedForTests(
    names: readonly string[],
 ): () => void {
-   if (externalEnv("NODE_ENV") !== "test") {
-      throw new Error(
-         "recordConnectionsManagedForTests is a test seam: it runs only under NODE_ENV=test",
-      );
-   }
+   assertTestSeam("recordConnectionsManagedForTests");
    const layer = new Set(names);
    managedOverrides.push(layer);
    return () => {
@@ -225,6 +253,62 @@ export function connectionConfigOf(
    return connection ? configs.get(connection) : undefined;
 }
 
+/** Each config's connection configurations, by name ({@link connectionConfigNamed}). */
+const configsByName = new WeakMap<
+   object,
+   (connectionName: string) => object | undefined
+>();
+
+/** Record the configuration of each of `malloyConfig`'s connections, by name. */
+export function recordConnectionConfigs(
+   malloyConfig: object,
+   configOf: (connectionName: string) => object | undefined,
+): void {
+   configsByName.set(malloyConfig, configOf);
+}
+
+/** `child` (a package's config) answers as `parent` (its environment's). */
+export function inheritConnectionConfigs(
+   child: object,
+   parent: () => object,
+): void {
+   configsByName.set(child, (name) => connectionConfigNamed(parent(), name));
+}
+
+/**
+ * The configuration connection `connectionName` of `malloyConfig` is
+ * resolved from, when one was recorded: what an error that named no
+ * connection object is redacted against (a connection that did not open).
+ */
+export function connectionConfigNamed(
+   malloyConfig: object | undefined,
+   connectionName: string,
+): object | undefined {
+   if (!malloyConfig) return undefined;
+   try {
+      return configsByName.get(malloyConfig)?.(connectionName);
+   } catch {
+      return undefined;
+   }
+}
+
+/**
+ * The schemas of `connection`, a managed connection, that storage
+ * destinations over its catalog write into (`HeldConnection.extractSchemas`),
+ * lower case: Publisher's own schemas, which model text reads only through
+ * its own package's extract targets. Empty for any other connection.
+ */
+export function publisherSchemasOf(
+   connection: object | null | undefined,
+): ReadonlySet<string> {
+   const config = connectionConfigOf(connection) as HeldConnection | undefined;
+   return new Set(
+      (config?.extractSchemas ?? [])
+         .filter((s): s is string => typeof s === "string")
+         .map((s) => s.toLowerCase()),
+   );
+}
+
 /** Whether `connection` was recorded as configured `managed`. */
 export function isManagedConnection(
    connection: object | null | undefined,
@@ -255,6 +339,99 @@ export function resolveManagedConnections(
       .sort();
 }
 
+/**
+ * What SQL on a package's extract-bound connection may name
+ * (extracts/extract_binding.ts): it runs on a storage destination's session,
+ * which reads the whole catalog, so its statements are held to the managed
+ * connection's own schemas there and to this package's own extract tables.
+ */
+export interface BoundCatalogScope {
+   /** The destination's catalog name on its session, lower case. */
+   catalog: string;
+   /** The schemas the managed connection may read, lower case; a table of the extract schema is read as one, whether or not this lists it. */
+   schemas: ReadonlySet<string>;
+   /** The destination schema extracts are built in, lower case. */
+   extractSchema: string;
+   /** The package's own extract tables in it, lower case. */
+   extracts: ReadonlySet<string>;
+   /**
+    * The snapshot each extract table may be read at, when its bound
+    * generation names one: a read of it must be `AT (VERSION => <that>)`,
+    * and no other table may be read at a version at all.
+    */
+   snapshots?: ReadonlyMap<string, number>;
+}
+
+/** Each extract-bound connection's scope ({@link extractScopeOf}). */
+const boundScopes = new WeakMap<object, () => BoundCatalogScope | undefined>();
+/** Each extract-bound connection's managed connection, whose identity it carries. */
+const identities = new WeakMap<object, object>();
+
+/**
+ * Record `bound`, a package's extract-bound view of the managed connection
+ * `of`, as carrying `of`'s identity: its recorded type, remote type,
+ * configuration and managed schemas answer for `bound` too, so every check
+ * keyed on a connection's identity (the managed `.table()` scope, the
+ * author-SQL refusal, the same-catalog checks) holds inside a package that
+ * declares extracts. `scope` is what its statements may name; returns `bound`.
+ */
+export function recordExtractBoundConnection<T extends object>(
+   bound: T,
+   of: object,
+   scope: () => BoundCatalogScope | undefined,
+): T {
+   const type = recorded.get(of);
+   if (type !== undefined) recorded.set(bound, type);
+   const remote = remoteTypes.get(of);
+   if (remote !== undefined) remoteTypes.set(bound, remote);
+   const config = configs.get(of);
+   if (config !== undefined) configs.set(bound, config);
+   const schemas = managed.get(of);
+   if (schemas !== undefined) managed.set(bound, schemas);
+   identities.set(bound, of);
+   boundScopes.set(bound, scope);
+   return bound;
+}
+
+/**
+ * What an extract-bound connection's statements may name; undefined for any
+ * other connection, and for one with no destination, which reads through its
+ * managed connection, held to that connection's own scope.
+ */
+export function extractScopeOf(
+   connection: object | null | undefined,
+): BoundCatalogScope | undefined {
+   return connection ? boundScopes.get(connection)?.() : undefined;
+}
+
+/** Whether `connection` is a package's extract-bound view of a managed connection. */
+export function isExtractBound(connection: object): boolean {
+   return identities.has(connection);
+}
+
+/**
+ * The connection whose identity `connection` carries: the managed connection
+ * of an extract-bound one ({@link recordExtractBoundConnection}), else itself.
+ */
+export function identityOf(connection: object): object {
+   return identities.get(connection) ?? connection;
+}
+
+/**
+ * The connection Publisher's own catalog reads of a bound table run on: the
+ * managed connection of a package's extract-bound one
+ * ({@link identityOf}), where a database-tier table on a managed connection
+ * is built and read, never the bound view, whose statements are the
+ * model's, held to the model's scope, which refuses Publisher's own
+ * `DESCRIBE` and collation reads (`catalog_query_failed`). Any other
+ * connection is itself.
+ */
+export async function catalogConnection<C extends object>(
+   connection: Promise<C>,
+): Promise<C> {
+   return identityOf(await connection) as C;
+}
+
 /** The type recorded for `connection`, or undefined when none was. */
 export function connectionTypeOf(
    connection: object | null | undefined,
@@ -276,4 +453,27 @@ export function resolveConnectionTypes(
       if (type !== undefined) types[name] = type;
    }
    return types;
+}
+
+/**
+ * The host connection type of each resolved `publisher` proxy, by name
+ * ({@link remoteConnectionTypeOf}); a proxy whose host named no type, and
+ * every other connection, is left out.
+ */
+export function resolveRemoteConnectionTypes(
+   connections: ReadonlyMap<string, object>,
+): Record<string, string> {
+   const types: Record<string, string> = {};
+   for (const [name, connection] of connections) {
+      const type = remoteConnectionTypeOf(connection);
+      if (type !== undefined) types[name] = type;
+   }
+   return types;
+}
+
+/** The Malloy dialect name of connection type `type`, or undefined for one with none. */
+export function dialectOfConnectionType(type: string): string | undefined {
+   return Object.hasOwn(CONNECTION_TYPE_DIALECTS, type)
+      ? CONNECTION_TYPE_DIALECTS[type as DialectedConnectionType]
+      : undefined;
 }

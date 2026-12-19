@@ -56,13 +56,12 @@ FROM __stage0 as base
 
 -- generated files
 
--- ==== <hammer>/cfl/cfl.malloy (text 1 of 2)
-##! experimental.persistence
+-- ==== <hammer>/cfl/cfl.malloy
 ##! experimental { persistence, access_modifiers }
 
 source: orders is orders_pg.table('public.cfl_orders')
 
-                                        
+                           
 source: daily is orders -> {
   group_by: order_date
   aggregate: total_amount is amount.sum()
@@ -75,29 +74,19 @@ source: daily_public is daily -> { select: * } include {
     total_amount
 }
 
-                                         
+                            
 source: rollup is daily_public -> {
   aggregate: grand_total is total_amount.sum()
 }
 
-#@ persist name="cfl_daily" storage=lake
-source: daily__persist is daily
-
-#@ persist name="cfl_rollup" storage=lake
-source: rollup__persist is rollup
-
--- ==== <hammer>/cfl/cfl.malloy (text 2 of 2)
-##! experimental.persistence
+-- ==== <hammer>/cfl/cfl.malloy.0.materialize-build.malloy
 ##! experimental { persistence, access_modifiers }
 
+import { daily__mat } from 'cfl.malloy.0.materialize-level.malloy'
 source: orders is orders_pg.table('public.cfl_orders')
 
-#@ persist name="cfl_daily" storage=lake
-source: daily is orders -> {
-  group_by: order_date
-  aggregate: total_amount is amount.sum()
-  aggregate: order_count is count()
-}
+                           
+source: daily is daily__mat
 
 source: daily_public is daily -> { select: * } include {
   public:
@@ -105,10 +94,26 @@ source: daily_public is daily -> { select: * } include {
     total_amount
 }
 
-                                         
+                            
 source: rollup is daily_public -> {
   aggregate: grand_total is total_amount.sum()
 }
 
-#@ persist name="cfl_rollup" storage=lake
-source: rollup__persist is rollup
+-- ==== <hammer>/cfl/cfl.malloy.0.materialize-level.malloy
+##! experimental.persistence
+import { daily__mat__base is daily } from 'cfl.malloy'
+
+#@ persist name="cfl_daily"
+source: daily__mat is daily__mat__base
+
+-- ==== <hammer>/cfl/cfl.malloy.1.materialize-level.malloy
+##! experimental.persistence
+import { rollup__mat__base is rollup } from 'cfl.malloy.0.materialize-build.malloy'
+
+#@ persist name="cfl_rollup"
+source: rollup__mat is rollup__mat__base
+
+-- ==== <hammer>/cfl/cfl.malloy.materialize.malloy
+##! experimental.persistence
+import { daily__mat } from 'cfl.malloy.0.materialize-level.malloy'
+import { rollup__mat } from 'cfl.malloy.1.materialize-level.malloy'

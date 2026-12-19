@@ -35,20 +35,31 @@
  * fail-closed deny.
  */
 
+import type { IndexFreshnessFact } from "../service/materialization/domain/freshness_facts";
+import type { CheckFile, VersionContract } from "../service/inputs/contract";
+import type { FindingDraft } from "../service/inputs/binding_check";
 import type { SerializedNotebookCell } from "./notebook_cell_wire";
-import type { PackageAnnotationFinding } from "../service/annotation_reader";
+import type { AuthorSqlInventory } from "../service/author_sql_inventory";
+import type { PhysicalTableRead } from "../service/physical_table_reads";
+import type {
+   AnnotationFinding,
+   PackageAnnotationFinding,
+} from "../service/annotation_reader";
 import type {
    EligibilityRefusals,
    PackagePlan,
 } from "../service/materialization/domain/package_plan";
+import type { PlanDiagnostic } from "../service/materialization/domain/plan_diagnostic";
 import type { SQLSourceDef, TableSourceDef } from "@malloydata/malloy";
 import type {
    PackageMaterializationConfig,
    PackageScope,
 } from "../service/package_manifest";
 import type { PackageRetrievalSettings } from "../service/package_retrieval_settings";
+import type { ApiPackageWarning } from "../service/classification";
 import type { DeprecatedManifestKey } from "../service/deprecated/manifest_keys";
 import type { ModelEntitiesPlan } from "../service/entities/plan";
+import type { WorkerIndexReach } from "../service/materialization/domain/index_upstreams";
 import type {
    UpstreamSchemaReadings,
    UpstreamTable,
@@ -57,6 +68,7 @@ import type {
    TargetContainer,
    TargetContainerReadings,
 } from "../service/materialization/domain/target_containers";
+import type { PackageWorkflowsWire } from "../service/skills/package_workflows";
 
 /**
  * Version of this wire protocol. The worker stamps it on every
@@ -90,8 +102,91 @@ import type {
  *
  * 10: a served-copy compile's `virtualMap`
  * ({@link CompileServedCopyRequest.virtualMap}).
+ *
+ * 11: a build plan's findings (`WorkerBuildPlan.diagnostics`), in place of
+ * its `digestSkipped`, and each model's sent as collected
+ * ({@link WorkerPlanFindingsMessage}).
+ *
+ * 12: the skills walk ({@link LoadPackageRequest.readWorkflows}, which carries
+ * the bundled skills' names): the walk of the manifest's `skillSets` and
+ * `workflows`, read as one declaration, as wire data, or why it could not
+ * finish (`unavailable`), the declaration's refusal (`declarationRefusal`) and
+ * each listed file's `binary` flag ({@link WorkflowsRead}, `workflowsRead`);
+ * and the serving identity's `sourceContentSha`, which the worker hashes and
+ * ships whole. They replace `packageMetadata.workflows`.
+ *
+ * 13: the reach of each indexed source (`LoadPackageResult.indexReach`),
+ * computed here so the main thread only matches and renders it.
+ *
+ * 14: `SerializedModel.annotationFindings`.
+ *
+ * 15: `SerializedModel.authorSql`.
+ *
+ * 16: `LoadPackageRequest.refuseInvalidAnnotations` and
+ * `LoadPackageResult.refused`.
+ *
+ * 17: `SerializedModel.physicalTableReads`.
+ *
+ * 18: `ConnectionMetadataRequest.defaulted`.
+ *
+ * 19: a version's input contracts: `LoadPackageRequest.inputs`,
+ * `LoadPackageResult.inputs` and `UpstreamSchemasRequest.current`
+ * (docs/inputs.md).
+ *
+ * 20: `LoadPackageResult.indexFreshness`.
+ *
+ * 21: `ConnectionMetadata.extractAddresses` and `ConnectionMetadata.movesTo`.
  */
-export const PACKAGE_LOAD_PROTOCOL_VERSION = 10;
+export const PACKAGE_LOAD_PROTOCOL_VERSION = 21;
+
+/**
+ * What a load does about a published version's input contracts
+ * (docs/inputs.md, §2).
+ */
+export interface LoadInputsRequest {
+   /**
+    * Capture the version's inferred contract from what this compile reads
+    * (a publish, its dry run, or a version's first load with no contract),
+    * and return it (`LoadPackageResult.inputs.contract`).
+    */
+   capture?: boolean;
+   /**
+    * The version's stored contract, in the machine form (docs/inputs.md,
+    * §8). Under `enforce` the compile answers every input it holds from it;
+    * under `observe` the compile reads live, exactly as before contracts,
+    * and the binding check compares what it read with the contract.
+    */
+   contract?: VersionContract;
+   /** The check file of the contract's declared inputs, written on the main thread. */
+   checkFile?: CheckFile;
+   /**
+    * The check mode (the `refuseOnDrift` setting): under `observe`, every input compiles live, as
+    * before contracts; under `enforce`, every input the contract holds
+    * compiles against it.
+    */
+   mode?: "observe" | "enforce";
+   /** The `contractLargeColumns` setting, read on the main thread. */
+   contractLargeColumns?: number;
+}
+
+/** What a load returns about a version's input contracts. */
+export interface LoadInputsResult {
+   /** The contract this load captured, in the machine form. */
+   contract?: VersionContract;
+   /** Why a capture that was asked for returned no contract; the load itself stands. */
+   captureError?: string;
+   /**
+    * The binding check's findings, for a load handed a contract
+    * (docs/inputs.md, §4); the main thread gives each its `id`. Reported
+    * only: nothing is refused.
+    */
+   findings?: FindingDraft[];
+   /**
+    * The inputs the check read, by connection and handle: one it did not
+    * read (no compiled model reads it) keeps the verdict it had.
+    */
+   checked?: { connectionName: string; handle: string }[];
+}
 
 // ──────────────────────────────────────────────────────────────────────
 // Direction: main ──▶ worker (load-package job)
@@ -119,6 +214,24 @@ export interface ConnectionMetadata {
    remoteConnectionType?: string;
    /** The schemas SQL on the connection may name; present only when it is configured `managed`. */
    managedSchemas?: string[];
+   /**
+    * The qualified addresses (`<destination>.<schema>.<address>`, lower
+    * case) the connection answers its package's extract targets at: present
+    * only on a connection bound to the package's extracts. A table answered
+    * at one of these is the extract binder's, which the binding check does
+    * not read; any other table answered at another path than the one asked
+    * (a DuckLake table read under its catalog, a table a managed connection
+    * moves) is an input like any other.
+    */
+   extractAddresses?: string[];
+   /**
+    * How the connection moves an ordinary table to its storage destination
+    * (`destinationTablePath`): present only on a connection bound to its
+    * package's extracts that has a destination. The worker derives from it
+    * the path a table is read at, so the version's contract answers that
+    * read under enforce.
+    */
+   movesTo?: { destination: string; schemas: string[] };
    digest: string;
    /**
     * Identifies the main thread's connection instance, so the worker's schema
@@ -155,6 +268,32 @@ export interface LoadPackageRequest {
     * overlay), read the same way as `replacement`.
     */
    overlay?: { modelPath: string; source: string }[];
+   /**
+    * The text each named file compiles as, in place of the text it is read
+    * as (the disk's, or the replacement's and overlay's): extract targets
+    * answered from their stored copies (extracts/extract_binding.ts,
+    * `rerootedFiles`). Below the text a load records, so a model's source
+    * text and its files' digests stay the file's own.
+    */
+   rewrites?: { modelPath: string; source: string }[];
+   /**
+    * Set when the package has an extract binding: the files its extract scan
+    * read, each with its text's digest (extracts/extract_scan.ts,
+    * `boundExtractFiles`). The compile refuses any other text it reads that
+    * holds an extract note.
+    */
+   extractBound?: { modelPath: string; sha256: string }[];
+   /**
+    * The stored sources over extract readers the package's extract scan
+    * found (reason `extract_reader_stored`): the worker's plan refuses each
+    * alone, under its own mechanism's `*-not-built` code.
+    */
+   extractReaderStored?: {
+      modelPath: string;
+      sourceName: string;
+      line: number;
+      message: string;
+   }[];
    /** Include non-fatal compiler diagnostics in SerializedModel results. */
    collectProblems?: boolean;
    /**
@@ -164,6 +303,19 @@ export interface LoadPackageRequest {
     * manifest has rewritten.
     */
    computeBuildPlan?: boolean;
+   /**
+    * Refuse the load here when the package's invalid annotations would fail
+    * it (`LoadPackageResult.refused`), so the main thread does not hydrate a
+    * package it then refuses. Needs `computeBuildPlan`.
+    */
+   refuseInvalidAnnotations?: boolean;
+   /**
+    * Walk the compiled models' `#(index)` dimensions for the freshness
+    * checks a package compile runs (`LoadPackageResult.indexFreshness`).
+    * Only a compile reads them, so a served load skips the walk. Needs
+    * `computeBuildPlan`.
+    */
+   withIndexFreshness?: boolean;
    /**
     * How long into the job the worker keeps doing optional work for the main
     * thread (render-tag results, entities, build plan). Checked before each
@@ -180,6 +332,13 @@ export interface LoadPackageRequest {
     */
    publishedVersion?: boolean;
    /**
+    * Plan each `publisher` proxy as the host connection it stands for
+    * (`CompiledBuildPlan.proxiedConnections`). Decided on the main thread
+    * by the package load pool for every job that plans (`plansProxiesAsHost`
+    * in service/simulation.ts). Absent: proxies plan as proxies.
+    */
+   planProxiesAsHost?: boolean;
+   /**
     * Plan each `.malloy` model's entities for the main thread to resolve (see
     * SerializedModel.entities). Set by the loads that compute the package's
     * entities: a load that serves it, and the package-scope compile.
@@ -192,6 +351,17 @@ export interface LoadPackageRequest {
     * thread connection's. Absent, the load reads cached schemas.
     */
    refreshTimestamp?: number;
+   /**
+    * Walk the package's skill sets and workflows, and hash the files its
+    * serving identity covers, in this job (`workflowsRead`,
+    * `sourceContentSha`): the main thread then only adopts them. Set by the
+    * loads that install a package; every other job skips the walk. Carries the
+    * names of the skills this server bundles, which the walk flags a package
+    * skill of the same name against.
+    */
+   readWorkflows?: { bundledSkillNames: readonly string[] };
+   /** See {@link LoadInputsRequest}; only for a published version. */
+   inputs?: LoadInputsRequest;
 }
 
 // ──────────────────────────────────────────────────────────────────────
@@ -224,6 +394,13 @@ export interface SerializedModel {
     * belong to the pre-edit text. `.malloy` models only.
     */
    modelSourceText?: string;
+   /**
+    * The text the compiler was handed for the model file, when the load
+    * re-rooted it (an extract's readers) and so it differs from
+    * {@link modelSourceText}: the IR's locations index this text, so
+    * discovery slices code out of it. Absent for a file compiled as it is.
+    */
+   modelCompiledText?: string;
    /** Accumulated dataStyles from sibling `.styles.json` files. */
    dataStyles?: unknown;
    /** Wall-clock ms spent compiling this single model in the worker. */
@@ -253,7 +430,7 @@ export interface SerializedModel {
     * SHA-256 of `renderTagResults` as JSON, set only when they cover every
     * render-tag target. The results are the whole input of the tag check, so
     * the main thread keys its findings cache on this digest and skips the
-    * check for a model it has already judged (ms2data/service#7795). It
+    * check for a model it has already judged. It
     * covers what model text alone would miss: a table whose schema changed
     * under the same text prepares different results.
     */
@@ -273,9 +450,36 @@ export interface SerializedModel {
     * `modelDef`. Absent when the model did not compile.
     */
    governsAccess?: boolean;
+   /**
+    * The model's annotation findings (`modelAnnotationFindings` in
+    * service/model_annotation_findings.ts), scanned here so the main thread never
+    * walks the IR for them. Positions are as compiled: a notebook's are
+    * placed at their cell's line by the main thread. Absent when the model
+    * did not compile.
+    */
+   annotationFindings?: AnnotationFinding[];
+   /**
+    * The model's author SQL (`authorSqlInventory` in
+    * service/author_sql_inventory.ts), read here so the main thread never
+    * walks the IR for it; it only parses what this lists. Absent when the
+    * model did not compile.
+    */
+   authorSql?: AuthorSqlInventory;
+   /**
+    * The model's reads of a table by a name Publisher may give one it writes
+    * (`physicalTableReads` in service/physical_table_reads.ts), found here so
+    * the main thread never walks the IR for them. Absent when the model did
+    * not compile.
+    */
+   physicalTableReads?: PhysicalTableRead[];
 }
 
 export type { SerializedNotebookCell } from "./notebook_cell_wire";
+
+/** The package's skill sets and workflows as the worker walked them: what the serving identity installs, with no file left for the main thread to read. */
+export interface WorkflowsRead {
+   walk: PackageWorkflowsWire;
+}
 
 export interface LoadPackageResult {
    type: "load-package-result";
@@ -297,8 +501,10 @@ export interface LoadPackageResult {
       deprecatedManifestKeys?: DeprecatedManifestKey[];
       /** The manifest's `retrieval` block, validated, with prompt files read. */
       retrieval?: PackageRetrievalSettings;
-      /** The manifest's `agents` value, unvalidated: the main thread validates it and warns instead of throwing. */
-      agents?: unknown;
+      /** Findings with a code the manifest raised (a key an earlier release read). */
+      manifestFindings?: ApiPackageWarning[];
+      /** The manifest's workflows, read; present only for a job with `readWorkflows`. */
+      workflowsRead?: WorkflowsRead;
    };
    models: SerializedModel[];
    /** Whether the replacement path exactly matched an enumerated package file. */
@@ -316,6 +522,20 @@ export interface LoadPackageResult {
     * author's edit is never mistaken for one that failed on a dropped table.
     */
    fileDigests?: Record<string, string>;
+   /**
+    * The sha256 of each `.malloynb` notebook this load compiled, by
+    * normalized URL. Apart from {@link fileDigests}, which keep a last good
+    * model serving: a reload installs its recompile only when both match what
+    * the load's gates passed.
+    */
+   notebookDigests?: Record<string, string>;
+   /**
+    * The sha256 over what the package serves: each model's text this load's
+    * compile read (`UNREADABLE_SHA` for one it could not read), each file the
+    * walk read, and the declaration. Present only for a job with
+    * `readWorkflows`.
+    */
+   sourceContentSha?: string;
    /** Wall-clock ms inside the worker for the full package load. */
    loadDurationMs: number;
    /**
@@ -336,7 +556,7 @@ export interface LoadPackageResult {
       schemaFetchCount: number;
       /** Schema requests answered from the worker's own cache. */
       schemaCacheHits?: number;
-      /** Translations the load stored for its models' imports (#1566). */
+      /** Translations the load stored for its models' imports. */
       translationsStored?: number;
       /** Imports answered from a translation the load had stored. */
       translationsReused?: number;
@@ -347,6 +567,42 @@ export interface LoadPackageResult {
     * main thread derives the plan.
     */
    buildPlan?: WorkerBuildPlan;
+   /**
+    * The reach of each source an `#(index)` dimension of the worker's
+    * entities plans is on (`BuildPlan.indexes`), walked here rather than on
+    * the main thread, with what it was computed against. Absent when the
+    * load planned no entities or found no indexed dimension; the main
+    * thread walks any source it lacks.
+    */
+   indexReach?: WorkerIndexReach;
+   /**
+    * Each `#(index)` dimension the compiled models declare, with its
+    * freshness keys and whether its source has a stored table, for the
+    * freshness checks a package compile runs (`indexFreshnessFactsOf`),
+    * walked here rather than on the main thread. Absent when the job did
+    * not ask for it (`withIndexFreshness`) or the worker derived no build
+    * plan.
+    */
+   indexFreshness?: IndexFreshnessFact[];
+   /**
+    * Set for a `refuseInvalidAnnotations` job the load gate refuses, with
+    * `models` empty: what the main thread fails the load with.
+    */
+   refused?: LoadRefusal;
+   /** See {@link LoadInputsResult}; present when the request asked about inputs. */
+   inputs?: LoadInputsResult;
+}
+
+/**
+ * A load its invalid annotations refuse (load_refusal.ts): the load gate's
+ * text, and each model's author SQL, which the main thread judges first, as
+ * the load gates do.
+ */
+export interface LoadRefusal {
+   /** `Package.formatLoadGateText` of the package; never empty. */
+   gateText: string;
+   /** Each model's `SerializedModel.authorSql`, in the package's model order. */
+   authorSql: [modelPath: string, sql: AuthorSqlInventory][];
 }
 
 /**
@@ -363,6 +619,18 @@ export interface WorkerLogMessage {
    message: string;
    /** The entry's other fields, an error's message and stack among them. */
    meta: Record<string, unknown>;
+}
+
+/**
+ * A load's build-plan findings, sent as each model's plan is collected, so
+ * a job that times out or fails, whose plan never comes back, keeps them
+ * (`unreturned_plan_findings.ts`). A plan that does come back carries them
+ * all again in `WorkerBuildPlan.diagnostics`, and these are dropped.
+ */
+export interface WorkerPlanFindingsMessage {
+   type: "plan-findings";
+   jobId: string;
+   diagnostics: PlanDiagnostic[];
 }
 
 /**
@@ -389,15 +657,15 @@ export type WorkerBuildPlan =
         /** Its eligibility refusals are counted on it (`eligibilityRefused`). */
         packagePlan: PackagePlan<PackageAnnotationFinding>;
         durationMs: number;
-        /** Connections whose digest could not be read (see resolveConnectionDigests). */
-        digestSkipped: string[];
+        /** What the derivation found, for the main thread to log and count. */
+        diagnostics: PlanDiagnostic[];
      }
    | {
         ok: false;
         error: string;
         durationMs: number;
-        /** Connections whose digest could not be read before it failed. */
-        digestSkipped: string[];
+        /** What the derivation found before it failed. */
+        diagnostics: PlanDiagnostic[];
         /** Refusals counted before the derivation failed. */
         eligibilityRefused: EligibilityRefusals;
      };
@@ -422,6 +690,8 @@ export interface SerializedError {
    isCompilationError?: boolean;
    /** Set when the error originated as `PackageManifestError`. */
    isManifestError?: boolean;
+   /** A `PackageManifestError`'s status when it is not the default 424. */
+   manifestStatus?: 400;
    /** Errno fields, so the receiver can recognize a refused filesystem access. */
    errno?: SerializedErrno;
 }
@@ -457,6 +727,8 @@ export interface CompileServedCopyRequest {
    defaultConnectionName: string | null;
    /** The re-rooted files, each keyed by its overlay key (`overlay_key.ts`). */
    files: [string, string][];
+   /** See {@link LoadPackageRequest.extractBound}. */
+   extractBound?: { modelPath: string; sha256: string }[];
    /**
     * The copy's `virtualMap` (connection -> handle -> table path), which a
     * `.sql()` source's `%{}` of a re-rooted source reads at compile time.
@@ -492,6 +764,12 @@ export interface ConnectionMetadataRequest {
    requestId: string;
    jobId: string;
    connectionName: string;
+   /**
+    * Set when the compile named no connection and `connectionName` is the
+    * job's default, so the main thread can tell what opened a package's
+    * sandbox (package_sandbox_use.ts). Telemetry only.
+    */
+   defaulted?: true;
 }
 
 export interface ConnectionMetadataResponse {
@@ -512,6 +790,11 @@ export interface SchemaForTablesRequest {
    jobId: string;
    connectionName: string;
    tables: Record<string, string>;
+   /**
+    * The binding check's read (docs/inputs.md, §4): a failure is reported as
+    * a finding, never taken as the load's refusal.
+    */
+   diagnostic?: true;
    options: {
       refreshTimestamp?: number;
    };
@@ -531,6 +814,8 @@ export interface SchemaForSqlRequest {
    jobId: string;
    connectionName: string;
    sentence: unknown;
+   /** See {@link SchemaForTablesRequest.diagnostic}. */
+   diagnostic?: true;
    options: {
       refreshTimestamp?: number;
    };
@@ -558,6 +843,17 @@ export interface UpstreamSchemasRequest {
    requestId: string;
    jobId: string;
    tables: UpstreamTable[];
+   /**
+    * The binding check's read: each table's catalog read again, and a read
+    * that fails is unknown, never the last reading (docs/inputs.md, §4).
+    */
+   fresh?: true;
+   /**
+    * The contract capture's read: a table whose read failed and stands on
+    * its last reading is omitted, so a capture never records an earlier
+    * reading as its baseline. The plan's reads keep the last reading.
+    */
+   current?: true;
 }
 
 export interface UpstreamSchemasResponse {
@@ -664,5 +960,6 @@ export type WorkerToMainMessage =
    | TargetContainersRequest
    | ReadUrlRequest
    | WorkerLogMessage
+   | WorkerPlanFindingsMessage
    | WorkerUnhandledRejectionMessage
    | ReadyMessage;

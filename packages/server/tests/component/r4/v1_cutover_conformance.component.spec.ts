@@ -33,9 +33,8 @@ describe("the dry run's verdicts", () => {
    async function preview(
       shapeName: string,
       variant: Variant,
-      on: "on" | "cutover",
    ): Promise<Record<string, [string | undefined, string | undefined]>> {
-      const restore = withSwitch(on);
+      const restore = withSwitch();
       await freshLoadPool();
       const shape = SHAPES.find((s) => s.name === shapeName)!;
       const loader = await loadFixture({
@@ -65,19 +64,18 @@ describe("the dry run's verdicts", () => {
    describe("v1 cutover: the dry run's serve path", () => {
       afterEach(freshLoadPool);
 
-      it("names the served copy for v1 storage= and database sources", async () => {
-         for (const variant of ["storage", "database"] as const) {
-            const paths = await preview("baseline", variant, "cutover");
+      it("names the served copy for #@ persist and #(materialize) sources", async () => {
+         for (const variant of ["database", "materialize_database"] as const) {
+            const paths = await preview("baseline", variant);
             expect(paths.daily).toEqual(["served_copy", undefined]);
          }
       }, 120_000);
 
-      it("names the served copy for a source with hidden columns, database or storage= (G2)", async () => {
-         for (const variant of ["database", "storage"] as const) {
+      it("names the served copy for a source with hidden columns (G2)", async () => {
+         for (const variant of ["database", "materialize_database"] as const) {
             const paths = await preview(
                "joined persisted source with hidden fields, from an index",
                variant,
-               "cutover",
             );
             expect(paths.customer_dim?.[0]).toBe("served_copy");
             expect(paths.order_facts?.[0]).toBe("served_copy");
@@ -87,7 +85,7 @@ describe("the dry run's verdicts", () => {
       it("says live, with the reason, for a source it leaves as written", async () => {
          // A row filter the source inherits is refused on every tier (G3
          // admits a source's own gate only), so it is left as written.
-         const restore = withSwitch("cutover");
+         const restore = withSwitch();
          await freshLoadPool();
          const loader = await loadFixture({
             ...DATA_FILES,
@@ -100,7 +98,7 @@ given: REGIONS :: string[]
 #(access_filter) region in $REGIONS
 source: rows_base is orders_raw extend {}
 
-#@ persist storage="lake"
+#@ persist
 source: inherited is rows_base -> { select: id, region, amount }
 `,
          });
@@ -121,11 +119,10 @@ source: inherited is rows_base -> { select: id, region, amount }
          }
       }, 120_000);
 
-      it("names the rollup leg for a v1 rollup", async () => {
+      it("names the rollup leg for a rollup", async () => {
          const paths = await preview(
-            "v1 rollup on annotated measures",
-            "storage",
-            "cutover",
+            "rollup on annotated measures",
+            "database",
          );
          expect(Object.values(paths).map((p) => p[0])).toContain("rollup");
       }, 120_000);
@@ -133,114 +130,14 @@ source: inherited is rows_base -> { select: id, region, amount }
 });
 
 /**
- * The v1 cutover's dry run (6e) against what actually serves under the
- * cutover. For every fixture shape (storage and database v1 variants), a
- * source reported `live` must never be answered by the served copy. The
- * preview bindings for v1 storage= sources must equal the bindings the bind
- * derives from the built table. And the dry run names the rollup leg for
- * every v1 `#@ preaggregate` rollup, but never for a storage= rollup over an
- * access-filtered source, which is never built or read under the cutover.
+ * The v1 cutover's dry run (6e) against what actually serves: a preview
+ * binding for a v1 source equals the binding the bind derives from the
+ * built table, and a gated rollup is never named the rollup leg unless it
+ * serves. That the dry run never says live for a source the
+ * served copy answers is checked over every conformance shape in
+ * r4/conformance, on the fixtures it has already loaded.
  */
 describe("the dry run against what serves", () => {
-   describe("dry-run cutover path vs what serves: every shape", () => {
-      it("matches for every shape", async () => {
-         const saidLiveServed: string[] = [];
-         const saidServedNeverServed: string[] = [];
-         const rollupNeverRollup: string[] = [];
-         for (const shape of SHAPES) {
-            for (const variant of ["storage", "database"] as Variant[]) {
-               if (shape.variants && !shape.variants.includes(variant))
-                  continue;
-               const restore = withSwitch("cutover");
-               await freshLoadPool();
-               let loader;
-               try {
-                  loader = await loadFixture({
-                     ...DATA_FILES,
-                     ...renderFiles(shape, variant),
-                  });
-               } catch {
-                  restore();
-                  continue;
-               }
-               try {
-                  const fixture = await loader.bind({ includeRollups: true });
-                  const verdicts = await fixture.pkg.previewServeVerdicts();
-                  const byName = new Map<string, string[]>();
-                  for (const v of verdicts) {
-                     byName.set(v.sourceName, [
-                        ...(byName.get(v.sourceName) ?? []),
-                        `${v.servePath}:${v.servePathReason ?? ""}:${v.origin ?? ""}`,
-                     ]);
-                  }
-                  const servedRoots = new Map<string, boolean>();
-                  const rolledRoots = new Map<string, boolean>();
-                  const entry = Object.keys(shape.files)[0];
-                  for (const q of shape.queries) {
-                     const root = /run:\s*([A-Za-z_][\w]*)/.exec(q.malloy)?.[1];
-                     if (!root) continue;
-                     const out = await fixture.run(
-                        q.model ?? entry,
-                        q.malloy,
-                        q.givens as never,
-                     );
-                     const served =
-                        !("error" in out) && out.answer.via === "served_copy";
-                     const rolled =
-                        !("error" in out) && out.answer.servedBy === "rollup";
-                     servedRoots.set(
-                        root,
-                        (servedRoots.get(root) ?? false) || served,
-                     );
-                     rolledRoots.set(
-                        root,
-                        (rolledRoots.get(root) ?? false) || rolled,
-                     );
-                     const said = byName.get(root);
-                     if (
-                        said &&
-                        served &&
-                        said.every((s) => s.startsWith("live"))
-                     ) {
-                        saidLiveServed.push(
-                           `${shape.name}/${variant}/${q.name}: ${root} said ${said.join(",")}`,
-                        );
-                     }
-                  }
-                  for (const [root, served] of servedRoots) {
-                     const said = byName.get(root);
-                     if (!said) continue;
-                     if (
-                        !served &&
-                        said.some((s) => s.startsWith("served_copy"))
-                     ) {
-                        saidServedNeverServed.push(
-                           `${shape.name}/${variant}: ${root} said ${said.join(",")}`,
-                        );
-                     }
-                  }
-                  for (const v of verdicts) {
-                     if (v.servePath === "rollup") {
-                        const anyRolled = [...rolledRoots.values()].some(
-                           Boolean,
-                        );
-                        if (!anyRolled) {
-                           rollupNeverRollup.push(
-                              `${shape.name}/${variant}: ${v.sourceName}`,
-                           );
-                        }
-                     }
-                  }
-               } finally {
-                  restore();
-                  await loader.dispose();
-               }
-            }
-         }
-         expect(saidLiveServed).toEqual([]);
-      }, 900_000);
-   });
-
    describe("dry-run cutover path vs what serves: preview bindings", () => {
       for (const [shapeName, source, query] of [
          [
@@ -256,12 +153,12 @@ describe("the dry run against what serves", () => {
          ],
       ] as const) {
          it(`${shapeName}: preview binding equals the bound one, and the verdict matches`, async () => {
-            const restore = withSwitch("cutover");
+            const restore = withSwitch();
             await freshLoadPool();
             const shape = SHAPES.find((s) => s.name === shapeName)!;
             const loader = await loadFixture({
                ...DATA_FILES,
-               ...renderFiles(shape, "storage"),
+               ...renderFiles(shape, "database"),
             });
             try {
                const fixture = await loader.bind();
@@ -291,14 +188,14 @@ given: REGIONS :: string[]
 
 #(access_filter) region in $REGIONS
 source: orders is orders_raw extend {
-  #@ preaggregate grain="region" storage="lake"
+  #(rollup) grain=["region"]
   measure: total is amount.sum()
 }
 `;
 
    describe("dry-run cutover path vs what serves: rollups", () => {
-      it("a gated storage= v1 rollup: the dry run's path matches what serves", async () => {
-         const restore = withSwitch("cutover");
+      it("a gated v1 rollup: the dry run's path matches what serves", async () => {
+         const restore = withSwitch();
          await freshLoadPool();
          const loader = await loadFixture({
             ...DATA_FILES,
@@ -368,10 +265,10 @@ describe("the runner as a library", () => {
 
       it("reports the path that answers, from the package's files", async () => {
          const shape = SHAPES.find(
-            (s) => s.name === "v1 rollup on annotated measures",
+            (s) => s.name === "rollup on annotated measures",
          )!;
          const rows = await runV1CutoverConformance({
-            package: { ...DATA_FILES, ...renderFiles(shape, "storage") },
+            package: { ...DATA_FILES, ...renderFiles(shape, "database") },
             queries: shape.queries.map((q) => ({
                name: q.name,
                model: "m.malloy",
@@ -447,8 +344,8 @@ source: authz is orders_raw -> { select: id, region, amount } extend {
 /**
  * The v1 cutover conformance runner as the standalone CLI it is documented
  * as (scripts/v1-cutover-conformance.ts, plan question 15): spawned with
- * `NODE_ENV` unset, as a CI job runs it, over a package with no `storage=`
- * source and one with. 0.14.0 exited 3 on every fixture here, because the
+ * `NODE_ENV` unset, as a CI job runs it, over a package of persisted sources
+ * and one with a rollup. 0.14.0 exited 3 on every fixture here, because the
  * harness reached a test seam that throws outside `NODE_ENV=test`.
  */
 describe("the runner as a CLI", () => {
@@ -551,7 +448,7 @@ describe("the runner as a CLI", () => {
       );
 
       it(
-         "answers a package with no storage= source",
+         "answers a package of persisted sources",
          async () => {
             const { code, stdout, stderr } = await runScript(
                "baseline",
@@ -569,11 +466,11 @@ describe("the runner as a CLI", () => {
       );
 
       it(
-         "answers a package with a storage= source, built from the sandbox",
+         "answers a package with a rollup, from the rollup leg",
          async () => {
             const { code, stdout, stderr } = await runScript(
-               "v1 rollup on annotated measures",
-               "storage",
+               "rollup on annotated measures",
+               "database",
             );
             expect({ code, stderr: code === 0 ? "" : stderr }).toEqual({
                code: 0,

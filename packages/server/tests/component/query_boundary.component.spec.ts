@@ -378,9 +378,11 @@ export { customers }`,
       }
    });
 
-   it("declared: `~` against a date literal on an exported source returns the compiler's message, and a hidden or missing source still gets the same 404", async () => {
-      // Malloy throws a plain Error for this (not a MalloyError with
-      // problems), so it used to fall through to the boundary's 404.
+   it("declared: a `~` type mismatch on an exported source returns the compiler's message, and a hidden or missing source still gets the same 404", async () => {
+      // Through Malloy 0.0.438 `d ~ @2025` threw a plain Error (not a
+      // MalloyError with problems), which used to fall through to the
+      // boundary's 404. 0.0.439 compiles it as a range test, so the exported
+      // source is checked with `d ~ 2025`, an ordinary type mismatch.
       writeManifest();
       writeLayeredModels();
       const index = path.join(tempDir, "index.malloy");
@@ -399,12 +401,12 @@ export { customers, dated }`,
          const pkg = await Package.create("env", "pkg", tempDir, malloyConfig);
          const model = pkg.getModel("index.malloy")!;
          const filter = (name: string, col: string) =>
-            `run: ${name} -> { where: ${col} ~ @2025 aggregate: n is count() }`;
+            `run: ${name} -> { where: ${col} ~ 2025 aggregate: n is count() }`;
 
          const exported = await problemsOrRefusal(model, filter("dated", "d"));
          expect(exported).toBeInstanceOf(QueryCompileError);
          expect(exported.message).toContain(
-            "mysterious error in range computation",
+            "'~' cannot compare date to number",
          );
          expect((exported as QueryCompileError).problems.length).toBe(1);
 
@@ -642,11 +644,19 @@ source: locked is duckdb.sql("select 1 as id") extend {
          expect(
             await answerFor("run: helper -> { aggregate: c }"),
          ).toBeInstanceOf(NotQueryableError);
-         expect(
-            await answerFor(
-               "source: a is helper extend {}\nrun: a -> { aggregate: c }",
-            ),
-         ).toBeInstanceOf(OffSurfaceError);
+         // An alias of a hidden source compiles against the published
+         // surface, where `helper` names nothing: the answer a missing name
+         // gets.
+         const aliased = await answerFor(
+            "source: a is helper extend {}\nrun: a -> { aggregate: c }",
+         );
+         const aliasedMissing = await answerFor(
+            "source: a is nx_xxx extend {}\nrun: a -> { aggregate: c }",
+         );
+         expect(aliased.constructor).toBe(aliasedMissing.constructor);
+         expect(aliased.message).toBe(
+            aliasedMissing.message.split("nx_xxx").join("helper"),
+         );
 
          // All-curated multi-statement passes the boundary, then is refused as
          // more than one `run:`. The two denials above stay 404s rather than
@@ -1293,7 +1303,7 @@ source: locked is duckdb.sql("select 1 as id") extend {
       );
       fs.writeFileSync(
          path.join(tempDir, "report.malloy"),
-         `## artifact { layout=linear tiles=[] }\nimport "index.malloy"\nimport "base.malloy"\n`,
+         `## artifact { layout="linear" tiles=[] }\nimport "index.malloy"\nimport "base.malloy"\n`,
       );
       const { malloyConfig, duckdb } = duckdbMalloyConfig();
       try {
@@ -1302,8 +1312,15 @@ source: locked is duckdb.sql("select 1 as id") extend {
             const model = pkg.getModel(modelPath)!;
             const hiddenRefusal = await refusal(model, `run: ${hidden} -> hv`);
             expect(hiddenRefusal).not.toBeInstanceOf(OffSurfaceError);
+            // Byte for byte the answer a name that does not exist gets, with
+            // only the caller's own word changed.
+            const missing = await refusal(model, "run: no_such_source -> hv");
             expect(hiddenRefusal.message).toBe(
-               (await refusal(model, "run: no_such_source -> hv")).message,
+               missing.message.replace("'no_such_source'", `'${hidden}'`),
+            );
+            expect(hiddenRefusal.message).toBe(
+               `No published source named '${hidden}' in ${modelPath}. ` +
+                  `Published sources: customers. Fix: query one of those.`,
             );
          }
 
@@ -1318,7 +1335,19 @@ source: locked is duckdb.sql("select 1 as id") extend {
             }),
          );
          expect(named).not.toBeInstanceOf(OffSurfaceError);
-         expect(named.message).toBe('No queryable source "helper".');
+         expect(named.message).toBe(
+            "No published source named 'helper' in index.malloy. " +
+               "Published sources: customers. Fix: query one of those.",
+         );
+         const namedMissing = await refusedBy(
+            model.runQuery(unrecordedAudit(), {
+               sourceName: "nope",
+               queryName: "hv",
+            }),
+         );
+         expect(named.message).toBe(
+            namedMissing.message.replace("'nope'", "'helper'"),
+         );
          const aliased = await refusal(
             model,
             "source: x is helper extend {}\nrun: x -> hv",
@@ -1347,6 +1376,63 @@ source: locked is duckdb.sql("select 1 as id") extend {
          // The generic sentence, the one `helper`'s alias gets: a sentence naming
          // base_locked would tell it apart from an ungated hidden source.
          expect(lockedAlias.message).toBe("Query target is not queryable.");
+         // The pre-compile lock scan's sentence is not reworded, and a source
+         // the caller declares over a missing base reads the same as one over
+         // a hidden locked base.
+         const missingAlias = await refusal(
+            model,
+            "source: y is no_such_base extend {\n  measure: c is count()\n  view: hv is { aggregate: c }\n}\nrun: y -> hv",
+         );
+         expect(missingAlias.message).toBe(lockedAlias.message);
+
+         // A comment, or a string, that spells a connection call after the
+         // name changes nothing: the name after `run:` is judged on the text
+         // with its comments and strings blanked, so a missing name still
+         // reads byte for byte like a hidden one.
+         for (const tail of [
+            " // NAME.table(",
+            " -- NAME.sql(",
+            "\n/* NAME.table( */",
+         ]) {
+            const hiddenTrick = await refusal(
+               model,
+               `run: helper -> hv${tail.replace("NAME", "helper")}`,
+            );
+            const missingTrick = await refusal(
+               model,
+               `run: no_such_source -> hv${tail.replace("NAME", "no_such_source")}`,
+            );
+            expect(hiddenTrick.message).toBe(
+               missingTrick.message.replace("'no_such_source'", "'helper'"),
+            );
+            expect(missingTrick.message).toBe(
+               "No published source named 'no_such_source' in index.malloy. " +
+                  "Published sources: customers. Fix: query one of those.",
+            );
+         }
+         const inString = await refusal(
+            model,
+            `run: no_such_source -> { where: 'x' = 'no_such_source.table(' }`,
+         );
+         expect(inString.message).toBe(
+            "No published source named 'no_such_source' in index.malloy. " +
+               "Published sources: customers. Fix: query one of those.",
+         );
+
+         // A real connection call is not a source name: it is left to the
+         // compiled check, quoted with backticks or not.
+         for (const connection of ["duckdb", "`duckdb`"]) {
+            for (const call of [
+               `${connection}.table('t')`,
+               `${connection} . sql("select 1 as id")`,
+            ]) {
+               const refused = await refusal(
+                  model,
+                  `run: ${call} -> { aggregate: c is count() }`,
+               );
+               expect(refused.message).toBe("Query target is not queryable.");
+            }
+         }
       } finally {
          await duckdb.close();
       }
@@ -1361,7 +1447,7 @@ source: locked is duckdb.sql("select 1 as id") extend {
       writeLayeredModels();
       fs.writeFileSync(
          path.join(tempDir, "report.malloy"),
-         `## artifact { layout=linear tiles=[] }\nimport "index.malloy"\nimport "base.malloy"\n`,
+         `## artifact { layout="linear" tiles=[] }\nimport "index.malloy"\nimport "base.malloy"\n`,
       );
       const { malloyConfig, duckdb } = duckdbMalloyConfig();
       try {
@@ -1377,7 +1463,10 @@ source: locked is duckdb.sql("select 1 as id") extend {
             // surface to point it at, and the advice would send a typo hunting.
             const missing = await refusal(model, "run: no_such_source -> hv");
             expect(missing).not.toBeInstanceOf(OffSurfaceError);
-            expect(missing.message).toBe("Query target is not queryable.");
+            expect(missing.message).toBe(
+               `No published source named 'no_such_source' in ${modelPath}. ` +
+                  `Published sources: customers. Fix: query one of those.`,
+            );
          }
 
          // helper is declared in index.malloy itself, so there is nothing to
@@ -1394,11 +1483,20 @@ source: locked is duckdb.sql("select 1 as id") extend {
             `No queryable source "helper". ${INDEX_SURFACE} ` +
                `Fix: name the source in the export { ... } of "index.malloy".`,
          );
+         // Text compiles against the published surface, where helper names
+         // nothing: an alias of it reads as one of a missing name.
          const aliased = await refusal(
             index,
             "source: x is helper extend {}\nrun: x -> hv",
          );
-         expect(aliased).toBeInstanceOf(OffSurfaceError);
+         const aliasedMissing = await refusal(
+            index,
+            "source: x is nx_xxx extend {}\nrun: x -> hv",
+         );
+         expect(aliased).not.toBeInstanceOf(OffSurfaceError);
+         expect(aliased.message).toBe(
+            aliasedMissing.message.split("nx_xxx").join("helper"),
+         );
          const unknown = await refusedBy(
             index.runQuery(unrecordedAudit(), {
                sourceName: "nope",
@@ -1406,7 +1504,10 @@ source: locked is duckdb.sql("select 1 as id") extend {
             }),
          );
          expect(unknown).not.toBeInstanceOf(OffSurfaceError);
-         expect(unknown.message).toBe('No queryable source "nope".');
+         expect(unknown.message).toBe(
+            "No published source named 'nope' in index.malloy. " +
+               "Published sources: customers. Fix: query one of those.",
+         );
 
          // A whole hidden file names the file, then the sources in it.
          const hiddenFile = await refusal(
@@ -1472,6 +1573,7 @@ import { customers } from "../index.malloy"`,
          expect(found).toEqual([
             {
                model: "dashboards/dash.malloy",
+               code: "report-tile-off-surface",
                subject: "dash",
                severity: "error",
                message:
@@ -1488,13 +1590,14 @@ import { customers } from "../index.malloy"`,
             query: "run: customers -> v",
          });
          expect(customers.result.data).toBeDefined();
-         // A caller join is held to the boundary too, so the hidden import is
-         // no more reachable through a join than through `run:`.
+         // A caller join is held to the surface too, so the hidden import is
+         // no more reachable through a join than through `run:`: it names
+         // nothing there.
          await expect(
             dash.runQuery(unrecordedAudit(), {
                query: "run: customers extend { join_one: s is raw_data on id = s.id } -> { group_by: s.id }",
             }),
-         ).rejects.toThrow(NotQueryableError);
+         ).rejects.toThrow("Reference to undefined object 'raw_data'");
 
          // The fix the warning names works.
          writeIndex("customers, raw_data");
@@ -1560,11 +1663,11 @@ ${body}`,
       const { malloyConfig, duckdb } = duckdbMalloyConfig();
       try {
          writeManifest({});
-         writeDash(`# label="Id" control=select suggest { source=raw_data dimension=id }
+         writeDash(`# label="Id" control="select" suggest { source="raw_data" dimension="id" }
 given: BY_SOURCE :: filter<number> is f''
-# label="Id" control=select suggest { query=raw_ids dimension=id }
+# label="Id" control="select" suggest { query="raw_ids" dimension="id" }
 given: BY_QUERY :: filter<number> is f''
-## artifact { layout=grid title="Dash" tiles=["dash"] }
+## artifact { layout="grid" title="Dash" tiles=["dash"] }
 query: dash is customers -> {
   where: id ~ $BY_SOURCE and id ~ $BY_QUERY
   group_by: id
@@ -1633,9 +1736,9 @@ export { customers }`,
          `##! experimental.givens
 import "../raw.malloy"
 import { customers } from "../index.malloy"
-# label="Id" control=select suggest { source="order-facts" dimension=id }
+# label="Id" control="select" suggest { source="order-facts" dimension="id" }
 given: BY_SOURCE :: filter<number> is f''
-## artifact { layout=grid title="Dash" tiles=["dash"] }
+## artifact { layout="grid" title="Dash" tiles=["dash"] }
 query: dash is customers -> {
   where: id ~ $BY_SOURCE
   group_by: id
@@ -1691,7 +1794,7 @@ export { flights }`,
          fs.mkdirSync(path.join(tempDir, "models"));
          fs.writeFileSync(
             path.join(tempDir, REPORT),
-            `## artifact { layout=grid title="Editable Charts" tiles=["r -> kpis_r", "r -> carrier_r"] }
+            `## artifact { layout="grid" title="Editable Charts" tiles=["r -> kpis_r", "r -> carrier_r"] }
 import { flights } from '../flights.malloy'
 import { flights_raw } from '../hidden.malloy'
 source: mid is flights extend {
@@ -1875,7 +1978,7 @@ source: orders is duckdb.sql("""
          fs.writeFileSync(
             path.join(tempDir, "models/orders_report.malloy"),
             `##! experimental.givens
-## artifact { layout=grid title="Orders" tiles=["mine -> by_org"] }
+## artifact { layout="grid" title="Orders" tiles=["mine -> by_org"] }
 import '../orders.malloy'
 source: mine is orders extend {
   where: org_id = 2 or org_id = 1
@@ -2015,7 +2118,7 @@ source: orders is duckdb.sql("""
          fs.writeFileSync(
             path.join(tempDir, "models/orders_report.malloy"),
             `##! experimental.givens
-## artifact { layout=grid title="Orders" tiles=["t"] }
+## artifact { layout="grid" title="Orders" tiles=["t"] }
 import '../orders.malloy'
 import { orders_raw } from '../hidden.malloy'
 query: t is ${TILE}
@@ -2107,7 +2210,7 @@ source: locked is duckdb.sql("select 1 as id union all select 2") extend {
          fs.writeFileSync(
             path.join(tempDir, "story.malloy"),
             `##! experimental.givens
-## artifact { layout=linear title="Story" tiles=["derived -> { aggregate: m }", "derived_locked -> { aggregate: m }", "from_hidden -> { aggregate: c }"] }
+## artifact { layout="linear" title="Story" tiles=["derived -> { aggregate: m }", "derived_locked -> { aggregate: m }", "from_hidden -> { aggregate: c }"] }
 import "secured.malloy"
 import "hidden.malloy"
 source: derived is gated extend { measure: m is count() }
@@ -2179,7 +2282,10 @@ source: from_hidden is hidden extend { measure: c is count() }`,
                }),
             );
             expect(missing).not.toBeInstanceOf(OffSurfaceError);
-            expect(missing.message).toBe('No queryable source "r".');
+            expect(missing.message).toBe(
+               "No published source named 'r' in index.malloy. " +
+                  "Published sources: flights. Fix: query one of those.",
+            );
             // An ordinary model's unexported extension of a served source
             // stays refused, with today's hint.
             const ext = await refusedBy(
@@ -2830,7 +2936,7 @@ export { customers }`,
          fs.mkdirSync(path.join(tempDir, "dashboards"));
          fs.writeFileSync(
             path.join(tempDir, "dashboards", "dash.malloy"),
-            `## artifact { layout=grid title="Dash" tiles=["raw_data -> v", "customers -> v"] }
+            `## artifact { layout="grid" title="Dash" tiles=["raw_data -> v", "customers -> v"] }
 import { raw_data } from "../raw.malloy"
 import { customers } from "../index.malloy"`,
          );

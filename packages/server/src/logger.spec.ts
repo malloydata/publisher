@@ -14,7 +14,6 @@ import type { AxiosError } from "axios";
 import { EventEmitter } from "events";
 import type { Request, Response } from "express";
 import {
-   SENSITIVE_KEY_NAMES,
    buildAxiosErrorLog,
    logger,
    loggerMiddleware,
@@ -22,19 +21,39 @@ import {
    redactSensitive,
 } from "./logger";
 import { linesMentioning } from "./test_helpers/log_lines";
+import { SECRET_FIELD_NAMES } from "./redaction";
 
 describe("redactSensitive", () => {
-   it("redacts every name in SENSITIVE_KEY_NAMES (reflective lock)", () => {
+   it("strips userinfo, query and fragment from a body's location and manifestLocation, at any depth", () => {
+      const signed = "https://h.test/x.zip?sig=s3cr3t#f";
+      expect(
+         redactSensitive({
+            location: signed,
+            manifestLocation: "https://u:p@h.test/m.json?sig=s3cr3t",
+            nested: [{ location: signed }],
+         }),
+      ).toEqual({
+         location: "https://h.test/x.zip",
+         manifestLocation: "https://h.test/m.json",
+         nested: [{ location: "https://h.test/x.zip" }],
+      });
+   });
+
+   it("redacts every name in SECRET_FIELD_NAMES, in each casing (reflective lock)", () => {
       // Iterates the list itself so a newly-added credential field cannot
-      // be introduced without redaction, and pins apiKey/api_key.
+      // be introduced without redaction.
+      const snake = (n: string) => n.replace(/([A-Z])/g, "_$1").toLowerCase();
+      const kebab = (n: string) => n.replace(/([A-Z])/g, "-$1").toLowerCase();
       const input: Record<string, string> = {};
-      for (const name of SENSITIVE_KEY_NAMES) input[name] = "leak-me";
-      const out = redactSensitive(input) as Record<string, unknown>;
-      for (const name of SENSITIVE_KEY_NAMES) {
-         expect(out[name]).toBe("[REDACTED]");
+      for (const name of SECRET_FIELD_NAMES) {
+         for (const k of [name, snake(name), kebab(name)]) input[k] = "leak-me";
       }
-      expect(SENSITIVE_KEY_NAMES).toContain("apiKey");
-      expect(SENSITIVE_KEY_NAMES).toContain("api_key");
+      const out = redactSensitive(input) as Record<string, unknown>;
+      for (const key of Object.keys(input)) {
+         expect(out[key]).toBe("[REDACTED]");
+      }
+      expect(input).toHaveProperty("api_key");
+      expect(input).toHaveProperty("x-peaka-key");
    });
 
    it("masks every known credential field at the top level", () => {
@@ -285,6 +304,45 @@ describe("loggerMiddleware", () => {
    }
 
    const body = { query: "run: x", password: "hunter2" };
+
+   it("names a location a request's query carries without its userinfo, query or fragment", () => {
+      const info = spyOn(logger, "info").mockImplementation(
+         (() => logger) as never,
+      );
+      try {
+         const location = encodeURIComponent(
+            "gs://u:SECRET1@bucket/c.json?key=SECRET2#SECRET3",
+         );
+         const url = `/api/v0/environments/e/packages/p?reload=true&contractLocation=${location}&manifestLocation=${location}&location=${location}`;
+         const res = Object.assign(new EventEmitter(), {
+            statusCode: 200,
+            locals: {},
+         });
+         loggerMiddleware(
+            {
+               method: "GET",
+               url,
+               path: url.split("?")[0],
+               headers: {},
+               params: {},
+               query: {},
+            } as unknown as Request,
+            res as unknown as Response,
+            () => {},
+         );
+         res.emit("finish");
+         const line = JSON.stringify(
+            info.mock.calls.filter(([message]) =>
+               String(message).includes("/packages/p"),
+            ),
+         );
+         expect(line).toContain("reload=true");
+         expect(line).toContain(encodeURIComponent("gs://bucket/c.json"));
+         expect(line).not.toMatch(/SECRET/);
+      } finally {
+         info.mockRestore();
+      }
+   });
 
    it("logs the status and the duration of a request", () => {
       const meta = atLevel("info", () => accessLog("/logger-spec/a", { body }));

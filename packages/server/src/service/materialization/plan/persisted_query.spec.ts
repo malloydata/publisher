@@ -17,7 +17,7 @@ import { installSettings } from "../../../test_helpers/settings_env";
 import { compilePackageBuildPlan } from "./build_plan_compile";
 import { derivePackagePlan } from "./build_plan";
 import { buildKindOf } from "../run/run_telemetry";
-import { PERSIST_QUERY_NOT_BUILT } from "./persisted_query";
+import { PERSIST_QUERY_NOT_BUILT } from "./refusal";
 
 const TABLE = `duckdb.sql("""
   select * from (values
@@ -76,7 +76,7 @@ describe("#@ persist on a named query", () => {
 
    it("plans one generated build source per query, named <query>__query, in the companion", async () => {
       const c = await compiled(
-         `${BASE}#@ persist name="nq_tbl"\nquery: q is base -> { group_by: carrier; aggregate: n; order_by: n desc; limit: 1 }\n`,
+         `${BASE}#(materialize) name="nq_tbl"\nquery: q is base -> { group_by: carrier; aggregate: n; order_by: n desc; limit: 1 }\n`,
       );
       const sources = Object.entries(sourcesIn(c));
       expect(sources.map(([, s]) => s.name)).toEqual(["q__query"]);
@@ -137,37 +137,37 @@ describe("#@ persist on a named query", () => {
          name: "a query over a source with its own access filter",
          refused: `${GATED}#@ persist\nquery: q is ops -> { group_by: tenant; aggregate: n }\n`,
          twin: `${UNGATED}#@ persist\nquery: q is ops -> { group_by: tenant; aggregate: n }\n`,
-         reason: "row-level gate",
+         reason: "an #(access_filter) gate",
       },
       {
          name: "a query whose source inherits an access filter",
          refused: `${GATED}source: ops2 is ops extend {}\n#@ persist\nquery: q is ops2 -> { group_by: tenant; aggregate: n }\n`,
          twin: `${UNGATED}source: ops2 is ops extend {}\n#@ persist\nquery: q is ops2 -> { group_by: tenant; aggregate: n }\n`,
-         reason: "row-level gate",
+         reason: "an #(access_filter) gate",
       },
       {
          name: "a query whose source derives from a gated source",
          refused: `${GATED}source: ops2 is ops -> { group_by: tenant, carrier; aggregate: n }\n#@ persist\nquery: q is ops2 -> { group_by: tenant; aggregate: total is n.sum() }\n`,
          twin: `${UNGATED}source: ops2 is ops -> { group_by: tenant, carrier; aggregate: n }\n#@ persist\nquery: q is ops2 -> { group_by: tenant; aggregate: total is n.sum() }\n`,
-         reason: "row-level gate",
+         reason: "an #(access_filter) gate",
       },
       {
          name: "a query that reaches a gate through a join",
          refused: `${GIVENS}#(access_filter) tenant = $TENANT\nsource: tenants is duckdb.sql("select 't1' as tenant") extend { primary_key: tenant }\nsource: base is ${TABLE} extend { join_one: t is tenants on tenant = t.tenant; measure: n is count() }\n#@ persist\nquery: q is base -> { group_by: carrier; aggregate: n }\n`,
          twin: `${GIVENS}source: tenants is duckdb.sql("select 't1' as tenant") extend { primary_key: tenant }\nsource: base is ${TABLE} extend { join_one: t is tenants on tenant = t.tenant; measure: n is count() }\n#@ persist\nquery: q is base -> { group_by: carrier; aggregate: n }\n`,
-         reason: "row-level gate",
+         reason: "an #(access_filter) gate",
       },
       {
          name: "an inline run target that reaches a gate",
          refused: `${GATED}#@ persist\nquery: q is ops extend { dimension: t2 is tenant } -> { group_by: t2; aggregate: n }\n`,
          twin: `${UNGATED}#@ persist\nquery: q is ops extend { dimension: t2 is tenant } -> { group_by: t2; aggregate: n }\n`,
-         reason: "row-level gate",
+         reason: "an #(access_filter) gate",
       },
       {
          name: "an inline run target that joins a gated source",
          refused: `${GIVENS}#(access_filter) tenant = $TENANT\nsource: tenants is duckdb.sql("select 't1' as tenant") extend { primary_key: tenant }\nsource: base is ${TABLE} extend { measure: n is count() }\n#@ persist\nquery: q is base extend { join_one: t is tenants on tenant = t.tenant } -> { group_by: carrier; aggregate: n }\n`,
          twin: `${GIVENS}source: tenants is duckdb.sql("select 't1' as tenant") extend { primary_key: tenant }\nsource: base is ${TABLE} extend { measure: n is count() }\n#@ persist\nquery: q is base extend { join_one: t is tenants on tenant = t.tenant } -> { group_by: carrier; aggregate: n }\n`,
-         reason: "row-level gate",
+         reason: "an #(access_filter) gate",
       },
       {
          name: "a query over a gated source declared in another file",
@@ -179,7 +179,7 @@ describe("#@ persist on a named query", () => {
             "a.malloy": UNGATED,
             "b.malloy": `import "a.malloy"\n#@ persist\nquery: q is ops -> { group_by: tenant; aggregate: n }\n`,
          },
-         reason: "row-level gate",
+         reason: "an #(access_filter) gate",
       },
       {
          name: "a query whose result nests",
@@ -252,21 +252,28 @@ describe("#@ persist on a named query", () => {
       ],
       [
          "an incremental key",
-         "#@ persist watermark=id",
+         "#(materialize) watermark=id",
          "incremental key",
-         "persist-query-invalid",
+         "materialize-query-invalid",
       ],
       [
          'a lone refresh="incremental"',
-         '#@ persist refresh="incremental"',
+         '#(materialize) refresh="incremental"',
          "incremental key",
-         "persist-query-invalid",
+         "materialize-query-invalid",
+      ],
+      [
+         // Retired on a named query, named or empty: never rewritten.
+         "a storage=",
+         "#@ persist storage=lake",
+         "`storage=` is not read on `#@ persist` on a named query",
+         "persist-retired-key",
       ],
       [
          "an empty storage=",
          '#@ persist storage=""',
-         "names no destination",
-         "persist-query-invalid",
+         "`storage=` is not read on `#@ persist` on a named query",
+         "persist-retired-key",
       ],
       [
          "a line that does not parse",
@@ -284,12 +291,30 @@ describe("#@ persist on a named query", () => {
          expect(built(c)).not.toContain("q__query");
          expect(notBuilt(c)).toEqual([]);
          const invalid = (c.annotationFindings ?? []).filter(
-            (f) => f.tier === "malformed",
+            (f) => f.outcome === "malformed",
          );
          expect(invalid.map((f) => f.code)).toEqual([code]);
          expect(invalid[0].message).toContain(reason);
       },
    );
+
+   it("reports every key problem beside storage=, on a view as on a named query", async () => {
+      enable();
+      const line = '#@ persist storage=lake nmae="t"';
+      const codes = async (model: string) =>
+         ((await compiled(`${BASE}${model}`)).annotationFindings ?? [])
+            .filter((f) => f.outcome === "malformed")
+            .map((f) => f.code)
+            .sort();
+      const query = await codes(
+         `${line}\nquery: q is base -> { group_by: carrier }\n`,
+      );
+      const view = await codes(
+         `source: s is base extend {\n  ${line}\n  view: v is { group_by: carrier }\n}\n`,
+      );
+      expect(query).toEqual(["persist-retired-key", "persist-unknown-key"]);
+      expect(view).toEqual(query);
+   });
 
    it("builds a query over an ungated source declared in another file", async () => {
       const c = await compiledFiles({

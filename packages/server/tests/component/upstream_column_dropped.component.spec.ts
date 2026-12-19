@@ -4,12 +4,15 @@
 /**
  * G2 (campaign P9-01): an upstream column dropped, so the explicit reload
  * that refetches it fails to compile and the previous model keeps serving.
- * Before, that model kept answering from the tables built over the dropped
- * column as fresh, while live answered 400. Now the failed reload reads the
- * tables again: `by_cat`, whose build reads the dropped `amt`, stops serving
- * its table and answers as live does (the same error); `by_n`, a count over
- * the same table that names no dropped column, keeps serving, equal to live
- * as text; the package's stale status says which sources answer live.
+ * Since 0.25.0 (docs/inputs.md, §5; inputs PR 2b, I8) a stored table keeps
+ * serving within its freshness bound when its upstream changes: `by_cat`,
+ * whose build reads the dropped `amt` and declares no window (so no bound),
+ * keeps answering from its table; past its bound, a table under
+ * `freshness.fallback="live"` answers as live does (the warehouse's error),
+ * and one under `"refuse"` is refused, `409 SOURCE_REFUSED` with
+ * `load-table-expired`. `by_n`, a count that names no dropped column, keeps
+ * serving, equal to live as text; the package's stale status is the failed
+ * reload's compile error alone.
  *
  * The R-13 note follows for the shared harness:
  * R-13: a column retyped upstream of a persisted source, whose SQL does not
@@ -52,6 +55,13 @@ source: by_cat is warehouse.table('t') -> { group_by: cat; aggregate: total is a
 #@ persist
 source: by_n is warehouse.table('t') -> { group_by: cat; aggregate: n is count() }
 
+#(materialize) freshness.window="1s" freshness.fallback="live"
+source: by_cat_w_live is warehouse.table('t') -> { group_by: cat; aggregate: total is amt.sum() }
+// Its own SQL, so its own table: a table two sources share refuses only
+// when every one of them does.
+#(materialize) freshness.window="1s" freshness.fallback="refuse"
+source: by_cat_w_refuse is warehouse.table('t') -> { group_by: cat; aggregate: total is amt.sum(), rows is count() }
+
 #@ -persist
 source: by_cat__live is by_cat extend {}
 #@ -persist
@@ -63,7 +73,9 @@ const CAT = (s: string) =>
 const N = (s: string) =>
    `run: ${s} -> { group_by: cat, n_text is n::string; order_by: cat }`;
 
-type Answer = { rows: unknown; kind?: string } | { error: string };
+type Answer =
+   | { rows: unknown; kind?: string }
+   | { error: string; code?: string };
 
 describe("G2: an upstream column dropped under a failed reload", () => {
    let restore: () => void;
@@ -95,7 +107,12 @@ describe("G2: an upstream column dropped under a failed reload", () => {
             kind: report?.servedBy?.kind,
          };
       } catch (e) {
-         return { error: (e as Error).message };
+         return {
+            error: (e as Error).message,
+            ...((e as { finding?: { code?: string } }).finding?.code
+               ? { code: (e as { finding: { code: string } }).finding.code }
+               : {}),
+         };
       }
    };
 
@@ -188,6 +205,10 @@ describe("G2: an upstream column dropped under a failed reload", () => {
       after.by_cat__live = await ask(CAT("by_cat__live"));
       after.by_n = await ask(N("by_n"));
       after.by_n__live = await ask(N("by_n__live"));
+      // Past the windowed tables' bound: twice their 1s window.
+      await new Promise((resolve) => setTimeout(resolve, 2_500));
+      after.by_cat_w_live = await ask(CAT("by_cat_w_live"));
+      after.by_cat_w_refuse = await ask(CAT("by_cat_w_refuse"));
    }, 300_000);
 
    afterAll(async () => {
@@ -208,9 +229,21 @@ describe("G2: an upstream column dropped under a failed reload", () => {
       expect(reloadError).toContain("amt");
    });
 
-   it("answers by_cat as live does, the same error, never from its old table", () => {
+   it("keeps answering by_cat from its table within its bound, though its upstream column is gone", () => {
       expect("error" in after.by_cat__live).toBe(true);
-      expect(after.by_cat).toEqual(after.by_cat__live);
+      expect(after.by_cat).toEqual(before.by_cat);
+      expect(after.by_cat).toMatchObject({ kind: "materialized" });
+   });
+
+   it("past its bound, answers a live-fallback table as live does: the warehouse's error", () => {
+      expect("error" in after.by_cat_w_live).toBe(true);
+      expect(after.by_cat_w_live).not.toHaveProperty("code");
+   });
+
+   it("past its bound, refuses a refuse-fallback table with load-table-expired, never live", () => {
+      expect(after.by_cat_w_refuse).toMatchObject({
+         code: "load-table-expired",
+      });
    });
 
    it("keeps serving by_n, whose build names no dropped column, equal to live as text", () => {
@@ -225,9 +258,10 @@ describe("G2: an upstream column dropped under a failed reload", () => {
       ]);
    });
 
-   it("says in the package's stale status which sources answer live, and why", () => {
+   it("reports the package stale with the reload's compile error alone", () => {
       const stale = env.getStaleCompileErrors().get(PKG);
-      expect(stale?.message).toContain("by_cat answer live");
-      expect(stale?.message).not.toContain("by_n");
+      expect(stale?.message).toBeString();
+      expect(stale?.message).not.toContain("Upstream table");
+      expect(stale?.message).not.toContain("answer live");
    });
 });

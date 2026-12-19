@@ -59,7 +59,7 @@ source: tenths_open is tenths -> { where: amount > -1; select: * }
 
 // A persisted view over it.
 source: tenths_v is tenths extend {
-  #@ persist name="tenths_view"
+  #(materialize) name="tenths_view"
   view: by_acct is { group_by: acct; aggregate: n is count() }
 }
 `;
@@ -107,7 +107,7 @@ describe("a database table whose build captured nothing, altered after its build
    const live = new Map<string, Outcome>();
 
    beforeAll(async () => {
-      restore = withSwitch("on");
+      restore = withSwitch();
       await freshLoadPool();
       const loader = await loadFixture({ "m.malloy": MODEL });
       for (const c of CASES) {

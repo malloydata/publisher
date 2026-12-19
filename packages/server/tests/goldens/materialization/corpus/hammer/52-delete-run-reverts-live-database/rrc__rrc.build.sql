@@ -5,29 +5,31 @@
 -- ==== source daily
 -- sourceID: daily@<hammer>/rrc/rrc.malloy
 -- connection: orders_pg
--- sourceEntityId: 15b55e6dc57f590c3eadf4c175108973723ce5e4771a5d3d8a725c7f9d23a7dd
--- compiler key: 15b55e6dc57f590c3eadf4c175108973723ce5e4771a5d3d8a725c7f9d23a7dd (the sourceEntityId)
+-- sourceEntityId: 1ed530eac275d65aeb4fe3bab92d6f8590596c7361a2f30c648368dfa5e38a0f
+-- compiler key: 1ed530eac275d65aeb4fe3bab92d6f8590596c7361a2f30c648368dfa5e38a0f (the sourceEntityId)
 -- build SQL:
+WITH __stage0 AS (
+  SELECT 
+     base."order_date" as "order_date",
+     COALESCE(SUM(base."amount"),0) as "total_amount"
+  FROM public.rrc_orders as base
+  GROUP BY 1
+  ORDER BY 1 desc NULLS LAST
+)
 SELECT 
    base."order_date" as "order_date",
-   COALESCE(SUM(base."amount"),0) as "total_amount"
-FROM public.rrc_orders as base
-GROUP BY 1
-ORDER BY 1 desc NULLS LAST
+   base."total_amount" as "total_amount"
+FROM __stage0 as base
 
 -- generated files
 
--- ==== <hammer>/rrc/rrc.malloy
+-- ==== <hammer>/rrc/rrc.malloy.materialize.malloy
 ##! experimental.persistence
-##! experimental.persistence
-
-source: orders is orders_pg.table('public.rrc_orders')
-
-                           
-source: daily is orders -> {
-  group_by: order_date
-  aggregate: total_amount is amount.sum()
-}
+import { daily__mat__base is daily } from 'rrc.malloy'
 
 #@ persist name="rrc_daily"
-source: daily__persist is daily
+source: daily__mat is daily__mat__base -> {
+  select:
+    order_date,
+    total_amount
+}

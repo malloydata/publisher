@@ -105,13 +105,13 @@ describe("diffPlans", () => {
          "E6_base_unrefused",
          "E7_persist_over_materialize_planned",
          "E8_sql_upstream_stored",
-         "E9_preaggregate_warning_text",
          "E10_declaring_file_layers",
-         "E11_preaggregate_judged_as_rollup",
          "E12_incremental_judged_on_refused",
          "E13_unbound_parameter_refused",
          "E14_unkeyable_refused_by_name",
          "E15_storage_over_pair_table_planned",
+         "F1_address_scheme_changed",
+         "F2_parent_edge_added",
          "unexpected",
       ]);
    });
@@ -665,7 +665,7 @@ describe("diffPlans", () => {
 
    it("E3: the shared-address advisory gone with the inherited-only sharer", () => {
       const advisory = {
-         code: "persist-incremental-shared-address",
+         code: "incremental-shared-address",
          subject: "base",
          message: "shares its table",
          tier: "warn",
@@ -825,7 +825,7 @@ describe("diffPlans", () => {
          expect(
             moved(
                { queryMetadata: { team: "x" } },
-               { queryMetadata: "## queryMetadata.team=y" },
+               { queryMetadata: "## query_metadata.team=y" },
             ),
          ).toEqual(["E10_declaring_file_layers"]);
       });
@@ -856,7 +856,10 @@ describe("diffPlans", () => {
                { window: "1h", fallback: "live" },
                { window: "1h", fallback: "stale_ok" },
             ],
-            [{ window: "1h", fallback: "fail" }, { window: "1h" }],
+            [
+               { window: "1h", fallback: "refuse" },
+               { window: "1h", fallback: "live" },
+            ],
             [{ window: "soon" }, { window: "1h" }],
          ]) {
             expect(
@@ -1033,344 +1036,6 @@ describe("diffPlans", () => {
       expect(classes(diffPlans(base, candidate))).toEqual([
          "E8_sql_upstream_stored",
       ]);
-   });
-
-   it("E9: the preaggregate deprecation warning reworded", () => {
-      const warning = (message: string) => ({
-         code: "deprecated-preaggregate-annotation",
-         subject: "orders",
-         message,
-         tier: "warn",
-      });
-      expect(
-         classes(
-            diffPlans(
-               snapshot({ findings: [warning("old text")] }),
-               snapshot({ findings: [warning("new text")] }),
-            ),
-         ),
-      ).toEqual(["E9_preaggregate_warning_text"]);
-   });
-
-   it("E9: one deprecation warning per line where the base had one per measure", () => {
-      const warning = (message: string) => ({
-         code: "deprecated-preaggregate-annotation",
-         subject: "orders",
-         message,
-         tier: "warn",
-      });
-      const rows = diffPlans(
-         snapshot({ findings: [warning("old text")] }),
-         snapshot({ findings: [warning("line one"), warning("line two")] }),
-      );
-      expect(classes(rows)).toEqual(["E9_preaggregate_warning_text"]);
-      expect(rows[0].detail).toContain("1 -> 2");
-   });
-
-   it("E9: a #@ preaggregate refusal reworded as #(rollup)'s, the load failing either way", () => {
-      const line = (message: string) => ({
-         code: "rollup-unknown-grain",
-         message,
-         tier: "malformed",
-      });
-      expect(
-         classes(
-            diffPlans(
-               snapshot({
-                  loadFailed: true,
-                  sources: {},
-                  preaggregateMeasures: ["orders.total"],
-                  findings: [
-                     line(
-                        "m.malloy: Measure `total` declares a grain of `nope`, which is not a dimension of `orders`.",
-                     ),
-                  ],
-               }),
-               snapshot({
-                  loadFailed: true,
-                  sources: {},
-                  findings: [
-                     line(
-                        'm.malloy: #(rollup) on measure "total" of source "orders": the grain names `nope`, which is not a dimension of the source.',
-                     ),
-                  ],
-               }),
-            ),
-         ),
-      ).toEqual(["E9_preaggregate_warning_text"]);
-   });
-
-   it("not E9: a changed subject, tier or code, or a load outcome that moved", () => {
-      const warning = (over: Partial<SnapshotFinding>) => ({
-         code: "rollup-not-built",
-         subject: "total",
-         message: "old text",
-         tier: "unservable",
-         ...over,
-      });
-      for (const changed of [
-         { subject: "orders.total", message: "new text" },
-         { tier: "warn", message: "new text" },
-         { code: "rollup-invalid", message: "new text" },
-      ]) {
-         expect(
-            classes(
-               diffPlans(
-                  snapshot({ findings: [warning({})] }),
-                  snapshot({ findings: [warning(changed)] }),
-               ),
-            ),
-         ).toEqual(["unexpected", "unexpected"]);
-      }
-      const malformed = (message: string) => ({
-         code: "rollup-invalid",
-         subject: "orders",
-         message,
-         tier: "malformed",
-      });
-      expect(
-         classes(
-            diffPlans(
-               snapshot({
-                  loadFailed: true,
-                  sources: {},
-                  findings: [malformed("old text")],
-               }),
-               snapshot({ findings: [malformed("new text")] }),
-            ),
-         ),
-      ).not.toContain("E9_preaggregate_warning_text");
-   });
-
-   it("not E9: a reworded rollup-* finding a #(rollup) line raised, not a #@ preaggregate one", () => {
-      const finding = (message: string) => ({
-         code: "rollup-not-built",
-         subject: "orders.total",
-         message,
-         tier: "unservable",
-      });
-      const pair = (measures: string[]) =>
-         classes(
-            diffPlans(
-               snapshot({
-                  preaggregateMeasures: measures,
-                  findings: [finding("old text")],
-               }),
-               snapshot({
-                  preaggregateMeasures: measures,
-                  findings: [finding("new text")],
-               }),
-            ),
-         );
-      expect(pair(["orders.total"])).toEqual(["E9_preaggregate_warning_text"]);
-      expect(pair([])).toEqual(["unexpected", "unexpected"]);
-      expect(pair(["orders.other"])).toEqual(["unexpected", "unexpected"]);
-   });
-
-   describe("E11: a #@ preaggregate line judged by #(rollup)'s rules alone", () => {
-      const rollup = (name: string, base = "orders", grain = ["region"]) =>
-         source({
-            name,
-            origin: "rollup",
-            kind: "rollup",
-            sourceEntityId: "r".repeat(64),
-            compilerKey: "r".repeat(64),
-            rollupOf: { base, grain },
-         });
-      // The grains the package's `#@ preaggregate` lines declare.
-      const preaggregateGrains = { orders: [["region"]] };
-      const advisory = (subject: string) => ({
-         code: "materialization-destination-missing",
-         subject,
-         message: `The rollup of \`orders\` declares storage="lake"`,
-         tier: "warn",
-      });
-
-      it("a fan-out source's rollups, refused by v1, now planned", () => {
-         const base = snapshot({
-            preaggregateMeasures: ["orders.total"],
-            preaggregateGrains,
-            refused: {
-               "orders@<pkg>/m.malloy.preaggregate.malloy": {
-                  name: "orders",
-                  reason: "join_not_in_grain",
-               },
-            },
-            findings: [
-               {
-                  code: "rollup-not-built",
-                  subject: "orders",
-                  message:
-                     "Source `orders` declares `#@ preaggregate` but joins `c` with a fan-out join. A rollup over a fan-out join can return a wrong total.",
-                  tier: "unservable",
-               },
-            ],
-         });
-         const candidate = snapshot({
-            preaggregateMeasures: ["orders.total"],
-            preaggregateGrains,
-            sources: {
-               "base@<pkg>/m.malloy": source({ name: "base" }),
-               "orders__rollup__region__1@<pkg>/m.malloy.preaggregate.malloy":
-                  rollup("orders__rollup__region__1"),
-            },
-            findings: [advisory("orders__rollup__region__1")],
-         });
-         const rows = diffPlans(base, candidate);
-         expect(classes(rows)).toEqual([
-            "E11_preaggregate_judged_as_rollup",
-            "E11_preaggregate_judged_as_rollup",
-            "E11_preaggregate_judged_as_rollup",
-            "E11_preaggregate_judged_as_rollup",
-         ]);
-         // A rollup of a source no finding names stays unexpected.
-         const other = snapshot({
-            ...candidate,
-            sources: {
-               ...candidate.sources,
-               "items__rollup__a__2@<pkg>/m.malloy.preaggregate.malloy": rollup(
-                  "items__rollup__a__2",
-                  "items",
-               ),
-            },
-         });
-         expect(classes(diffPlans(base, other))).toContain("unexpected");
-         // Nor does a rollup of the named source at a grain no
-         // `#@ preaggregate` line declares.
-         const extraGrain = snapshot({
-            ...candidate,
-            sources: {
-               ...candidate.sources,
-               "orders__rollup__category__3@<pkg>/m.malloy.preaggregate.malloy":
-                  rollup("orders__rollup__category__3", "orders", ["category"]),
-            },
-            findings: [
-               ...candidate.findings,
-               advisory("orders__rollup__category__3"),
-            ],
-         });
-         const extra = diffPlans(base, extraGrain).filter((r) =>
-            r.sourceID.startsWith("orders__rollup__category__3"),
-         );
-         expect(extra.map((r) => r.class)).toEqual([
-            "unexpected",
-            "unexpected",
-         ]);
-      });
-
-      it("a load v1 failed for a grain through a join, conflicting placements or a quoted storage=, now loading", () => {
-         for (const [code, message] of [
-            [
-               "rollup-unknown-grain",
-               "m.malloy: Measure `total` declares a grain of `cust.segment`, which reaches through the join `cust`. Pre-aggregating across a join is not supported.",
-            ],
-            [
-               "rollup-invalid",
-               "m.malloy: Measures on `orders` declare `#@ preaggregate` at the grain `region` with different storage destinations: `lake`, `other`.",
-            ],
-            [
-               "rollup-invalid",
-               "m.malloy: Measures on `orders` declare `#@ preaggregate` at the grain `region` with different containers (`name=` or `namespace=`): `a`, `b`.",
-            ],
-            [
-               "rollup-invalid",
-               "m.malloy: Measure `total` declares `#@ preaggregate storage=` naming a destination that contains a quote or backslash. Rename the destination.",
-            ],
-         ]) {
-            const base = snapshot({
-               loadFailed: true,
-               sources: {},
-               preaggregateMeasures: ["orders.total"],
-               preaggregateGrains,
-               findings: [{ code, message, tier: "malformed" }],
-            });
-            const candidate = snapshot({
-               preaggregateMeasures: ["orders.total"],
-               preaggregateGrains,
-               sources: {
-                  "base@<pkg>/m.malloy": source({ name: "base" }),
-                  "orders__rollup__region__1@<pkg>/m.malloy.preaggregate.malloy":
-                     rollup("orders__rollup__region__1"),
-               },
-               findings: [
-                  {
-                     code: "deprecated-preaggregate-annotation",
-                     subject: "orders",
-                     message: "Measure `total` uses `#@ preaggregate`",
-                     tier: "deprecated",
-                  },
-               ],
-            });
-            const rows = diffPlans(base, candidate);
-            expect(rows.length, message).toBeGreaterThan(2);
-            expect(onlyExpected(rows), message).toBe(true);
-            expect(new Set(classes(rows)), message).toEqual(
-               new Set(["E11_preaggregate_judged_as_rollup"]),
-            );
-            const extraGrain = diffPlans(base, {
-               ...candidate,
-               sources: {
-                  ...candidate.sources,
-                  "orders__rollup__category__3@<pkg>/m.malloy.preaggregate.malloy":
-                     rollup("orders__rollup__category__3", "orders", [
-                        "category",
-                     ]),
-               },
-            });
-            expect(
-               extraGrain
-                  .filter((r) =>
-                     r.sourceID.startsWith("orders__rollup__category"),
-                  )
-                  .map((r) => r.class),
-               message,
-            ).toEqual(["unexpected"]);
-         }
-      });
-
-      it("never when the base also failed for another reason, or for a #@ preaggregate finding of another rule", () => {
-         const grain = {
-            code: "rollup-unknown-grain",
-            message:
-               "m.malloy: Measure `total` declares a grain of `cust.segment`, which reaches through the join `cust`.",
-            tier: "malformed",
-         };
-         const candidate = snapshot({ preaggregateMeasures: ["orders.total"] });
-         const alsoBroken = snapshot({
-            loadFailed: true,
-            sources: {},
-            preaggregateMeasures: ["orders.total"],
-            preaggregateGrains,
-            findings: [
-               grain,
-               {
-                  code: "persist-invalid",
-                  message: '#@ persist source "q" is broken',
-                  tier: "malformed",
-               },
-            ],
-         });
-         expect(classes(diffPlans(alsoBroken, candidate))).toContain(
-            "unexpected",
-         );
-         const otherRule = snapshot({
-            loadFailed: true,
-            sources: {},
-            preaggregateMeasures: ["orders.total"],
-            preaggregateGrains,
-            findings: [
-               {
-                  code: "rollup-unknown-grain",
-                  message:
-                     "m.malloy: Measure `total` declares a grain of `nope`, which is not a dimension of `orders`.",
-                  tier: "malformed",
-               },
-            ],
-         });
-         expect(classes(diffPlans(otherRule, candidate))).not.toContain(
-            "E11_preaggregate_judged_as_rollup",
-         );
-      });
    });
 
    describe("E12: an incremental declaration judged on a source the plan refuses", () => {
@@ -1615,13 +1280,17 @@ describe("each expected class holds to its definition", () => {
       const base = snapshot({
          sources: {
             "base@<pkg>/m.malloy": at(
-               { window: "5s", fallback: "stale_ok" },
+               { window: "5s", fallback: "live" },
                "base",
             ),
-            "twin@<pkg>/m.malloy": at(null, "twin"),
+            "twin@<pkg>/m.malloy": at(
+               { window: "10s", fallback: "refuse" },
+               "twin",
+            ),
          },
       });
-      const folded = { window: "5s", fallback: "live" };
+      // The narrowest window and the strictest fallback.
+      const folded = { window: "5s", fallback: "refuse" };
       const candidate = snapshot({
          sources: {
             "base@<pkg>/m.malloy": at(folded, "base"),
@@ -1636,11 +1305,11 @@ describe("each expected class holds to its definition", () => {
       const other = snapshot({
          sources: {
             "base@<pkg>/m.malloy": at(
-               { window: "5s", fallback: "stale_ok" },
+               { window: "5s", fallback: "live" },
                "base",
             ),
             "twin@<pkg>/m.malloy": at(
-               { window: "5s", fallback: "stale_ok" },
+               { window: "5s", fallback: "live" },
                "twin",
             ),
          },
@@ -1805,7 +1474,7 @@ describe("each expected class holds to its definition", () => {
             },
             findings: [
                {
-                  code: "persist-incremental-shared-address",
+                  code: "incremental-shared-address",
                   subject: "z",
                   message: "unrelated",
                   tier: "warn",
@@ -2087,5 +1756,190 @@ describe("runPlanDiff", () => {
             packageDir: "/nonexistent-package",
          }),
       ).rejects.toBeInstanceOf(PlanDiffCannotRun);
+   });
+});
+
+describe("F1: across the address flip", () => {
+   const TEXT = "b".repeat(64);
+   const ID = "base@<pkg>/m.malloy";
+   const flip = (candidate: Partial<SnapshotSource>) =>
+      diffAny(
+         snapshot({ persistLeg: "v2" }),
+         snapshot({
+            persistLeg: "v2",
+            sources: { [ID]: source({ name: "base", ...candidate }) },
+         }),
+         { flip: true },
+      );
+
+   it("accepts the address moving to the text address, and nothing else", () => {
+      const rows = flip({ textAddress: TEXT });
+      expect(classes(rows)).toEqual(["F1_address_scheme_changed"]);
+      expect(onlyExpected(rows)).toBe(true);
+   });
+
+   it("takes no row when the text address equals the base's address", () => {
+      expect(flip({ textAddress: ADDR })).toEqual([]);
+   });
+
+   it("reads a flipped candidate's address from its sourceEntityId", () => {
+      expect(
+         classes(flip({ sourceEntityId: TEXT, addressScheme: "stored/1" })),
+      ).toEqual(["F1_address_scheme_changed"]);
+      expect(
+         classes(
+            flip({
+               sourceEntityId: TEXT,
+               textAddress: TEXT,
+               addressScheme: "stored/1",
+            }),
+         ),
+      ).toEqual(["F1_address_scheme_changed"]);
+   });
+
+   it("is unexpected for a flipped candidate whose wire address is not its text address", () => {
+      const rows = flip({
+         sourceEntityId: "c".repeat(64),
+         textAddress: TEXT,
+         addressScheme: "stored/1",
+      });
+      expect(classes(rows)).toEqual(["unexpected"]);
+      expect(rows[0].detail).toContain("is not its text address");
+   });
+
+   it("is unexpected for a source with no text address, saying why", () => {
+      expect(classes(flip({}))).toEqual(["unexpected"]);
+      const rows = flip({
+         textAddressMissing: "the plan that computes it failed: boom",
+      });
+      expect(classes(rows)).toEqual(["unexpected"]);
+      expect(rows[0].detail).toContain("boom");
+      // Its own sourceEntityId, equal to the base's, is no pass.
+      expect(classes(flip({ sourceEntityId: TEXT }))).toEqual(["unexpected"]);
+   });
+
+   it("leaves a diff without --flip unaffected by a missing text address", () => {
+      const rows = diffAny(
+         snapshot({ persistLeg: "v2" }),
+         snapshot({
+            persistLeg: "v2",
+            sources: {
+               [ID]: source({
+                  name: "base",
+                  textAddressMissing: "the plan that computes it failed",
+               }),
+            },
+         }),
+      );
+      expect(rows).toEqual([]);
+   });
+
+   it("requires every other fact byte-identical", () => {
+      for (const moved of [
+         { compilerKey: "c".repeat(64) },
+         { sql: "SELECT 2" },
+         { tableName: "t2" },
+         { refresh: "incremental" },
+         { incremental: { watermark: "at" } },
+      ] as Partial<SnapshotSource>[]) {
+         const rows = flip({ textAddress: TEXT, ...moved });
+         expect(classes(rows)).toContain("unexpected");
+         expect(classes(rows)).toContain("F1_address_scheme_changed");
+      }
+   });
+
+   /** The flip's diff of `base` gaining an edge to `edge`, with `extra` on the candidate. */
+   const added = (
+      edge: string,
+      extra: Partial<SnapshotSource>,
+      parent: Partial<SnapshotSource> = {},
+   ) => {
+      const other = "other@<pkg>/m.malloy";
+      return diffAny(
+         snapshot({
+            persistLeg: "v2",
+            sources: {
+               [ID]: source({ name: "base" }),
+               [other]: source({ name: "other", ...parent }),
+            },
+         }),
+         snapshot({
+            persistLeg: "v2",
+            sources: {
+               [ID]: source({
+                  name: "base",
+                  textAddress: TEXT,
+                  dependsOn: [edge],
+                  ...extra,
+               }),
+               [other]: source({ name: "other", textAddress: TEXT, ...parent }),
+            },
+         }),
+         { flip: true },
+      );
+   };
+
+   it("expects an edge the candidate adds to the parent its query reads", () => {
+      const rows = added("other@<pkg>/m.malloy", { inputName: "other" });
+      expect(classes(rows).sort()).toEqual([
+         "F1_address_scheme_changed",
+         "F1_address_scheme_changed",
+         "F2_parent_edge_added",
+      ]);
+      expect(onlyExpected(rows)).toBe(true);
+      // A persisted .sql() parent too, before the class it takes without the flip.
+      const sql = added(
+         "other@<pkg>/m.malloy",
+         { inputName: "other" },
+         { sqlSelect: true },
+      );
+      expect(classes(sql)).toContain("F2_parent_edge_added");
+      expect(onlyExpected(sql)).toBe(true);
+   });
+
+   it("refuses an added edge to a source its query does not read, or to itself", () => {
+      for (const rows of [
+         added("other@<pkg>/m.malloy", {}),
+         added("other@<pkg>/m.malloy", { inputName: "elsewhere" }),
+         added(ID, { inputName: "base" }),
+      ]) {
+         expect(classes(rows)).toContain("unexpected");
+         expect(classes(rows)).not.toContain("F2_parent_edge_added");
+      }
+   });
+
+   it("still refuses an edge the candidate loses", () => {
+      const other = "other@<pkg>/m.malloy";
+      const rows = diffAny(
+         snapshot({
+            persistLeg: "v2",
+            sources: {
+               [ID]: source({ name: "base", dependsOn: [other] }),
+               [other]: source({ name: "other" }),
+            },
+         }),
+         snapshot({
+            persistLeg: "v2",
+            sources: {
+               [ID]: source({ name: "base", textAddress: TEXT }),
+               [other]: source({ name: "other", textAddress: TEXT }),
+            },
+         }),
+         { flip: true },
+      );
+      expect(classes(rows)).toContain("unexpected");
+   });
+
+   it("is not claimed without the flip's comparison", () => {
+      const rows = diffAny(
+         snapshot({ persistLeg: "v2" }),
+         snapshot({
+            persistLeg: "v2",
+            sources: {
+               [ID]: source({ name: "base", sourceEntityId: TEXT }),
+            },
+         }),
+      );
+      expect(classes(rows)).toEqual(["unexpected"]);
    });
 });

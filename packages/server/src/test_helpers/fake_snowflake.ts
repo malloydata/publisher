@@ -21,12 +21,18 @@ const sdkRequire = createRequire(
       "snowflake-sdk",
    ),
 );
-const SdkColumn = sdkRequire("./lib/connection/result/column") as new (
-   options: Record<string, unknown>,
-   index: number,
-   statementParameters: Record<string, unknown>,
-   resultVersion: string,
-) => { getRowValue(row: unknown): unknown };
+// snowflake-sdk 3.x takes one options object and names the getter
+// `_getRowValue`; build it as the SDK's own result does (result.js).
+const SdkColumn = sdkRequire(
+   "./lib/connection/result/column",
+) as new (options: {
+   columnMetadata: Record<string, unknown>;
+   index: number;
+   statementParameters: Record<string, unknown>;
+   resultVersion: string;
+   onPrecisionLoss: () => void;
+   onNonJsonCompliantVariant: () => void;
+}) => { _getRowValue(row: unknown): unknown };
 
 /** A session as the connector leaves it: UTC, NTZ and LTZ pinned, TZ not. */
 const SESSION = {
@@ -40,13 +46,15 @@ const SESSION = {
 
 /** The value snowflake-sdk hands back for one raw wire value of a column. */
 export function driverValue(type: string, raw: string, scale = 0): unknown {
-   const column = new SdkColumn(
-      { name: "c", type, scale, precision: 38, nullable: true },
-      0,
-      SESSION,
-      "1",
-   );
-   return column.getRowValue({ values: [raw], _arrayProcessedColumns: [] });
+   const column = new SdkColumn({
+      columnMetadata: { name: "c", type, scale, precision: 38, nullable: true },
+      index: 0,
+      statementParameters: SESSION,
+      resultVersion: "1",
+      onPrecisionLoss: () => {},
+      onNonJsonCompliantVariant: () => {},
+   });
+   return column._getRowValue({ values: [raw], _arrayProcessedColumns: [] });
 }
 
 /**
@@ -80,6 +88,54 @@ export function fakeSnowflake(
          (async function* () {
             yield* rows();
          })(),
+      done: async () => {},
+   };
+   return connection;
+}
+
+const sdkErrors = sdkRequire("./lib/errors") as {
+   createOperationFailedError: (
+      code: string,
+      data: Record<string, unknown>,
+      message: string,
+      sqlState: string,
+   ) => Error;
+};
+
+/**
+ * The error snowflake-sdk raises when Snowflake's server rejects a statement,
+ * built by the SDK's own constructor from what the server sent: its `code`
+ * (a string, such as "002003"), SQLSTATE and message.
+ */
+export function snowflakeServerError(
+   code: string,
+   sqlState: string,
+   message: string,
+): Error {
+   return sdkErrors.createOperationFailedError(
+      code,
+      { sqlState },
+      message,
+      sqlState,
+   );
+}
+
+/**
+ * A Publisher Snowflake connection whose every statement fails with `error`,
+ * the way the real executor does: batch and stream reject, and tryBatch
+ * swallows the error and resolves undefined.
+ */
+export function failingSnowflake(
+   error: () => Error,
+): PublisherSnowflakeConnection {
+   const connection = fakeSnowflake(() => []);
+   const fail = async () => {
+      throw error();
+   };
+   (connection as unknown as { executor: unknown }).executor = {
+      batch: fail,
+      tryBatch: async () => undefined,
+      stream: fail,
       done: async () => {},
    };
    return connection;

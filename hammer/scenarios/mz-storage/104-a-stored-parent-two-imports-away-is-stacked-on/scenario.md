@@ -8,7 +8,7 @@ Copyright (c) Credible Data Inc.
 SPDX-License-Identifier: MIT
 -->
 
-# A stored parent two imports away is stacked on
+# A stored parent two imports away is read from its table
 
 Three files: `a.malloy` declares the stored `daily`; `b.malloy` imports it
 and declares the stored `weekly` over it; `c.malloy`, the model queries run
@@ -18,8 +18,8 @@ An import re-exports nothing, so `c.malloy`'s namespace holds `monthly` and
 `orders`. Each stored source is planned through the last model that compiles
 it — `weekly` through `c.malloy`, where its parent is two imports away.
 
-Both chained builds must stack on their parents: `monthly` on `weekly`'s
-table, and `weekly` on `daily`'s, which its planning model never names.
+Both chained builds must read their parents' tables: `monthly` `weekly`'s,
+and `weekly` `daily`'s, which its planning model never names.
 
 ## Publisher
 
@@ -38,7 +38,7 @@ table, and `weekly` on `daily`'s, which its planning model never names.
 
 import "b.malloy"
 
-#@ persist name="tim_monthly" storage=lake
+#@ persist name="tim_monthly"
 source: monthly is weekly -> {
   aggregate: grand_total is weekly_total.sum()
 }
@@ -51,7 +51,7 @@ source: monthly is weekly -> {
 
 import "a.malloy"
 
-#@ persist name="tim_weekly" storage=lake
+#@ persist name="tim_weekly"
 source: weekly is daily -> {
   group_by: order_date
   aggregate: weekly_total is total_amount.sum()
@@ -65,7 +65,7 @@ source: weekly is daily -> {
 
 source: orders is orders_pg.table('public.tim_orders')
 
-#@ persist name="tim_daily" storage=lake
+#@ persist name="tim_daily"
 source: daily is orders -> {
   group_by: order_date
   aggregate: total_amount is amount.sum()
@@ -74,9 +74,9 @@ source: daily is orders -> {
 
 ## Publish
 
-expect binding: daily -> lake
-expect binding: weekly -> lake
-expect binding: monthly -> lake
+expect binding: daily -> orders_pg
+expect binding: weekly -> orders_pg
+expect binding: monthly -> orders_pg
 expect upstreams: weekly -> reused
 expect upstreams: monthly -> reused
 
@@ -102,8 +102,8 @@ Expect:
 
 Strict: `weekly` and `monthly`, `daily` by reference. Both stack.
 
-- weekly -> tim_weekly__g2 @ lake (reused)
-- monthly -> tim_monthly__g2 @ lake (reused)
+- weekly -> tim_weekly__g2 (reused)
+- monthly -> tim_monthly__g2 (reused)
   reference: daily
 
 ## Bind tim

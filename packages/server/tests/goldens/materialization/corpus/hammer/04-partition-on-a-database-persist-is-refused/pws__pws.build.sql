@@ -18,12 +18,15 @@ FROM (SELECT order_id, org_id, amount FROM public.pws_orders) as base
 
 -- ==== <hammer>/pws/pws.malloy
 ##! experimental.persistence
-##! experimental.persistence
 
 source: raw is orders_pg.sql('SELECT order_id, org_id, amount FROM public.pws_orders')
 
                                                
 source: orders is raw -> { select: * }
 
-#@ persist name="pws_orders" partition="org_id"
-source: orders__persist is orders
+-- ==== <hammer>/pws/pws.malloy.materialize.malloy
+##! experimental.persistence
+import { orders__mat__base is orders } from 'pws.malloy'
+
+#@ persist name="pws_orders"
+source: orders__mat is orders__mat__base

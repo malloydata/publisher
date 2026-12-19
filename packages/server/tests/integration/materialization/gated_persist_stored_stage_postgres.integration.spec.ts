@@ -54,7 +54,7 @@ source: raw_ci is pg.table('public.orders_ci')
 
 // The regression: an own row filter over a column the stage computes.
 #(access_filter) tenant in $GROUPS
-#@ persist name="gated_orders"
+#@ persist
 source: gated_orders is raw_orders -> {
   group_by:
     category
@@ -73,7 +73,7 @@ source: live_orders is raw_orders -> {
 
 // The same shape over a case-insensitive column: the stored tenant keeps it.
 #(access_filter) tenant in $GROUPS
-#@ persist name="gated_ci"
+#@ persist
 source: gated_ci is raw_ci -> {
   group_by:
     category
@@ -90,7 +90,7 @@ source: live_ci is raw_ci -> {
 }
 
 // A stage computed when the table is read: over a stored base.
-#@ persist name="base_ci"
+#@ persist
 source: base_ci is raw_ci -> { group_by: category; aggregate: n is count() }
 
 #(access_filter) tenant in $GROUPS

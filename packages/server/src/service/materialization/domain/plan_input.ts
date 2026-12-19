@@ -12,14 +12,7 @@
  * Types only.
  */
 
-import type {
-   BoundStorageColumns,
-   BoundStorageContract,
-   BoundTableContract,
-   PlanChainBuildText,
-   PlanChainStringReads,
-   UpstreamStringCapabilityOf,
-} from "./chain_build";
+import type { ColumnContract } from "./column_contract";
 import type {
    Connection as MalloyConnection,
    MalloyConfig,
@@ -31,14 +24,91 @@ import type {
    TargetContainerReadings,
 } from "./target_containers";
 
+/**
+ * The column contract the package has bound for the table of `sourceID`, or
+ * undefined when none is bound (or it records none): what a plan judges an
+ * extension table's build over a pair-table parent by (the parent's leaf key
+ * checks, `ColumnContract.keys`) before any run.
+ */
+export type BoundTableContract = (
+   sourceID: string,
+) => ColumnContract | undefined;
+
 type WirePackageMaterialization =
    components["schemas"]["PackageMaterializationConfig"];
+
+/**
+ * A definition's text as a stored table's text address hashes it
+ * (service/address/stored_address.ts `StoredText`), as the package's scan
+ * read it.
+ */
+export interface StoredTextData {
+   kind: "source" | "query" | "view";
+   body: string;
+   ancestors: readonly (readonly [string, string])[];
+   aliases: readonly string[];
+   givens: readonly string[];
+   flags: readonly string[];
+}
+
+/** A package file a stored source reads, as the text address hashes it: by content in a published version, else by path. */
+export type PackageFileData =
+   | { path: string; size: number; sha256: string }
+   | { path: string; refused: true }
+   | { path: string };
+
+/**
+ * What a stored table's text address reads of its package, beside the plan:
+ * computed, not used yet (service/address/stored_address.ts).
+ */
+export interface StoredAddressPort {
+   environmentName: string;
+   packageName: string;
+   /** Each definition's text, by `storedTextKey(modelPath, name)`. */
+   texts: ReadonlyMap<string, StoredTextData>;
+   /**
+    * Connection `name`'s `storedIdentity/1`, read from `connection` as built:
+    * the digest it falls back to the driver's, never the fingerprint.
+    */
+   connectionIdentity(name: string, connection: MalloyConnection): string;
+   /**
+    * The package files `handle`, a table a source reads on connection
+    * `connectionName`, covers (a path, a glob, a directory or a list), each
+    * as the text address hashes it; none when it names no file of the
+    * package.
+    */
+   packageFiles(
+      connectionName: string,
+      handle: string,
+   ): Promise<readonly PackageFileData[]>;
+   /**
+    * A published version whose files exceed the caps, or were published
+    * before their hashes were kept: its id, folded in place of the hashes
+    * by every source that reads a package file.
+    */
+   foldVersionId?: string;
+}
 
 /**
  * Minimal surface a package must expose to compile its build plan; satisfied by
  * {@link Package} and the materialization service.
  */
+/**
+ * A stored source over an extract's reader (`extract_reader_stored`), as the
+ * package's extract scan found it: refused alone in the build plan.
+ */
+export interface ExtractReaderStoredSource {
+   modelPath: string;
+   /** The stored source's declared name. */
+   sourceName: string;
+   /** 0-based line of its definition. */
+   line: number;
+   message: string;
+}
+
 export interface BuildPlanPackage {
+   /** The stored sources over extract readers its scan found; none when absent. */
+   extractReaderStored?(): Promise<readonly ExtractReaderStoredSource[]>;
    getModelPaths(): string[];
    getPackagePath(): string;
    getMalloyConfig(): MalloyConfig;
@@ -62,6 +132,13 @@ export interface BuildPlanPackage {
     */
    getVersionId(): string | undefined;
    /**
+    * Whether this package's plan plans each `publisher` proxy as the host
+    * connection it stands for (`CompiledBuildPlan.proxiedConnections`):
+    * true under simulated materialization for an unversioned package.
+    * Absent (a spec's package): false.
+    */
+   plansProxiesAsHost?(): boolean;
+   /**
     * The native column types of `tables` (the tables its persist sources
     * read), for the plan's addresses to fold in. `load`: as this load reads
     * them (again, under an explicit reload or publish). `run`: as the plan
@@ -83,39 +160,15 @@ export interface BuildPlanPackage {
       containers: TargetContainer[],
    ): Promise<TargetContainerReadings>;
    /**
-    * The served copy's chain text, for a `storage=` view or query over
-    * upstreams in its own destination (plan/storage_over_stored.ts). Absent
-    * (a spec's package), such a view or query is refused at plan.
-    */
-   planChainBuildText?: PlanChainBuildText;
-   /**
-    * The stored columns bound for an upstream, which a plan stands in for
-    * its table in place of the ones its build would write by default.
-    * Absent (the load worker, a spec's package): the defaults.
-    */
-   boundStorageColumns?: BoundStorageColumns;
-   /**
-    * Reads the strings a `storage=` build over stored upstreams compares
-    * (serve/chain_string_reads.ts). Absent (a spec's package), every such
-    * build is refused at plan.
-    */
-   planChainStringReads?: PlanChainStringReads;
-   /**
-    * The contract bound for an upstream, which a plan judges those strings
-    * against. Absent (the load worker, a spec's package): judged at build.
-    */
-   boundStorageContract?: BoundStorageContract;
-   /**
-    * How an upstream's source compares its strings live, which a plan judges
-    * those strings against while the upstream's table is not bound. Absent
-    * (the load worker, a spec's package): not read yet, so such a build is
-    * refused until a read lands and the plan is derived again.
-    */
-   upstreamStringCapability?: UpstreamStringCapabilityOf;
-   /**
-    * The contract bound for a table at its tier, which a plan judges an
+    * The contract bound for a table, which a plan judges an
     * extension's build over a pair-table parent by. Absent (the load worker,
     * a spec's package): judged at build.
     */
    boundTableContract?: BoundTableContract;
+   /**
+    * What its stored tables' text addresses read of it, for a build's plan
+    * to compute them beside today's addresses. Absent (the load worker, a
+    * spec's package): none is computed.
+    */
+   storedAddressPort?(): Promise<StoredAddressPort | undefined>;
 }

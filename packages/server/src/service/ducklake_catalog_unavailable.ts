@@ -1,43 +1,22 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-/** The log and error code for {@link DuckLakeCatalogUnavailableError}. */
-export const DUCKLAKE_CATALOG_UNAVAILABLE = "ducklake_catalog_unavailable";
+import {
+   DUCKLAKE_CATALOG_UNAVAILABLE,
+   DUCKLAKE_CATALOG_UNAVAILABLE_MESSAGE,
+} from "../errors";
+
+// The class is in errors.ts, which the error table reads; its readers import it from here.
+export {
+   DUCKLAKE_CATALOG_UNAVAILABLE,
+   DuckLakeCatalogUnavailableError,
+} from "../errors";
 
 /**
  * The log code for a DuckLake attach that failed: the lookups sharing it fail
  * with it, and the next lookup attaches again.
  */
 export const DUCKLAKE_ATTACH_FAILED = "ducklake_attach_failed";
-
-/**
- * A DuckLake catalog is missing from the locked DuckDB instance that should
- * hold it. A locked instance cannot ATTACH again, so the lookup that finds it
- * missing closes that connection and the next lookup opens a fresh instance
- * (connection.ts). A query routed to a storage destination that hits this
- * answers live (materialization/serve/leg.ts).
- */
-export class DuckLakeCatalogUnavailableError extends Error {
-   readonly code = DUCKLAKE_CATALOG_UNAVAILABLE;
-
-   constructor(
-      readonly connectionName: string,
-      options?: { cause?: unknown },
-   ) {
-      super(
-         `DuckLake catalog "${connectionName}" is not attached on its DuckDB instance; ` +
-            `the connection is reopened on the next lookup`,
-         options,
-      );
-      this.name = "DuckLakeCatalogUnavailableError";
-   }
-}
-
-/** The typed error's message, as a compile's problem quotes it. */
-// Anchored: a problem quoting some other error that happens to contain this
-// text (a table named after it) must not match.
-const UNAVAILABLE_MESSAGE =
-   /^DuckLake catalog "[^"]+" is not attached on its DuckDB instance/;
 
 /** The problem code Malloy gives a table whose schema read failed. */
 const SCHEMA_FETCH_FAILED = "failed-to-fetch-table-schema";
@@ -64,7 +43,7 @@ export function isDuckLakeCatalogUnavailable(error: unknown): boolean {
             (p: { code?: unknown; message?: unknown }) =>
                p?.code === SCHEMA_FETCH_FAILED &&
                typeof p.message === "string" &&
-               UNAVAILABLE_MESSAGE.test(p.message),
+               DUCKLAKE_CATALOG_UNAVAILABLE_MESSAGE.test(p.message),
          )
       ) {
          return true;

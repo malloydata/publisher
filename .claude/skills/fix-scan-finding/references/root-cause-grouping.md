@@ -35,8 +35,9 @@ still fail the filesystem gate.
    versions across packages from the same upstream project are the signature of one parent.
 2. **Find who declares it.** In `bun.lock`, each package entry lists its own dependencies; search for
    the vulnerable name inside other entries to find the edge, then check whether that parent is a
-   workspace's direct dependency or itself transitive. Inside a built image, `bun why <pkg>` prints
-   the whole path. Whether the parent is a devDependency, a production dependency, or a peer of one
+   workspace's direct dependency or itself transitive. `bun why <pkg>` in the checkout prints the
+   whole path; inside a built image it reads a lockfile that no longer describes the image's
+   `node_modules`. Whether the parent is a devDependency, a production dependency, or a peer of one
    determines whether it can reach the image.
 3. **Check whether the manifest already allows the fix.** If `package.json` requests `^4.7.8` and
    the fix is 4.7.9, there is no version decision to make -- only a stale lockfile.
@@ -54,7 +55,7 @@ the image, and they reduced to eight causes:
 | Direct server dependencies behind their declared range | `bun update <dep> --lockfile-only` in `packages/server` |
 | Transitive packages behind their range (`basic-ftp`, `protobufjs`) | root `resolutions`, in range (`^5.3.1`, `^7.5.5`) |
 | `fast-xml-parser` on two majors (4.x via `snowflake-sdk`, exact 5.2.5 via `@aws-sdk/xml-builder`) | move `@google-cloud/storage` in range, test both remaining consumers against both versions, then one root resolution `^5.5.6` |
-| orval 7.x via `@grafana/openapi-to-k6` in `packages/server/k6-tests` | fixes are 8.21.0+ only and no parent release admits 8.x; accepted with `expired_at` |
+| orval 7.x via `@grafana/openapi-to-k6` in `packages/server/k6-tests` | fixes were 8.21.0+ only and no parent release admitted 8.x; accepted with `expired_at`, then removed when the generator was retired |
 | Debian packages frozen in the `oven/bun` base layer, Trivy `Status: fixed` (`bind9-dnsutils`, `libgnutls30t64`, `perl*`) | `apt-get upgrade` in the `base-deps` stage |
 | Unfixed Debian CVEs (`Status: affected`) in `liblmdb0` / `libxml2`, via `dnsutils` -> `bind9-libs` | `dnsutils` removed from the `Dockerfile`'s `apt-get install` (nothing calls `dig` or `nslookup`) |
 | npm's bundled `tar` 6.2.1, from NodeSource `nodejs` | npm removed from the image |
@@ -74,8 +75,9 @@ package's changelog. Whose API it is, theirs or ours, decides whether a major mo
 
 **Same package does not mean same fix.** `fast-xml-parser` appeared in both scans at two majors,
 reached through different parents. Group by cause to plan the change; then re-scan to prove each
-copy moved. Likewise, orval's findings share one package and one lockfile but split across version
-lines: a resolution to the newest 7.x cleared the one 7.x fixes, and the rest exist only on 8.x.
+copy moved. Likewise, orval's findings (since retired) shared one package and one lockfile but split
+across version lines: a resolution to the newest 7.x cleared the one 7.x fixed, and the rest existed
+only on 8.x.
 The re-scan after the change is what proves it -- not the grouping, and not the fix version the
 scanner prints.
 

@@ -1,14 +1,104 @@
 {
   "internal": {
-    "annotationFindings": [],
+    "annotationFindings": [
+      {
+        "at": {
+          "range": {
+            "end": {
+              "character": 30,
+              "line": 4
+            },
+            "start": {
+              "character": 0,
+              "line": 4
+            }
+          },
+          "url": "<hammer>/frp/frp.malloy"
+        },
+        "code": "deprecated-persist-keys",
+        "key": "name",
+        "message": "#@ persist source \"deals\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. 0.28.0 fails the load (`persist-retired`)",
+        "model": "frp.malloy",
+        "outcome": "deprecated",
+        "rewrite": "write `#(materialize) name=\"frp_deals_t\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "route": "@",
+        "subject": "deals"
+      },
+      {
+        "at": {
+          "range": {
+            "end": {
+              "character": 24,
+              "line": 12
+            },
+            "start": {
+              "character": 0,
+              "line": 12
+            }
+          },
+          "url": "<hammer>/frp/frp.malloy"
+        },
+        "code": "deprecated-persist-keys",
+        "key": "name",
+        "message": "#@ persist source \"x\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. 0.28.0 fails the load (`persist-retired`)",
+        "model": "frp.malloy",
+        "outcome": "deprecated",
+        "rewrite": "write `#(materialize) name=\"frp_x\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "route": "@",
+        "subject": "x"
+      },
+      {
+        "at": {
+          "range": {
+            "end": {
+              "character": 24,
+              "line": 15
+            },
+            "start": {
+              "character": 0,
+              "line": 15
+            }
+          },
+          "url": "<hammer>/frp/frp.malloy"
+        },
+        "code": "deprecated-persist-keys",
+        "key": "name",
+        "message": "#@ persist source \"y\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. 0.28.0 fails the load (`persist-retired`)",
+        "model": "frp.malloy",
+        "outcome": "deprecated",
+        "rewrite": "write `#(materialize) name=\"frp_y\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "route": "@",
+        "subject": "y"
+      },
+      {
+        "at": {
+          "range": {
+            "end": {
+              "character": 24,
+              "line": 18
+            },
+            "start": {
+              "character": 0,
+              "line": 18
+            }
+          },
+          "url": "<hammer>/frp/frp.malloy"
+        },
+        "code": "deprecated-persist-keys",
+        "key": "name",
+        "message": "#@ persist source \"z\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. 0.28.0 fails the load (`persist-retired`)",
+        "model": "frp.malloy",
+        "outcome": "deprecated",
+        "rewrite": "write `#(materialize) name=\"frp_z\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "route": "@",
+        "subject": "z"
+      }
+    ],
     "builds": [
       {
         "connectionName": "orders_pg",
         "dependsOn": {
           "deals@<hammer>/frp/frp.malloy": [],
-          "w@<hammer>/frp/frp.malloy": [
-            "deals@<hammer>/frp/frp.malloy"
-          ],
           "x@<hammer>/frp/frp.malloy": [
             "deals@<hammer>/frp/frp.malloy"
           ],
@@ -21,7 +111,6 @@
         },
         "order": [
           "deals@<hammer>/frp/frp.malloy",
-          "w@<hammer>/frp/frp.malloy",
           "x@<hammer>/frp/frp.malloy",
           "y@<hammer>/frp/frp.malloy",
           "z@<hammer>/frp/frp.malloy"
@@ -29,20 +118,201 @@
       }
     ],
     "kinds": {
-      "deals@<hammer>/frp/frp.malloy": "persist",
-      "w@<hammer>/frp/frp.malloy": "persist",
-      "x@<hammer>/frp/frp.malloy": "persist",
-      "y@<hammer>/frp/frp.malloy": "persist",
-      "z@<hammer>/frp/frp.malloy": "persist"
+      "deals@<hammer>/frp/frp.malloy": "materialize",
+      "x@<hammer>/frp/frp.malloy": "materialize",
+      "y@<hammer>/frp/frp.malloy": "materialize",
+      "z@<hammer>/frp/frp.malloy": "materialize"
     },
-    "materializePlans": {},
+    "materializePlans": {
+      "deals@<hammer>/frp/frp.malloy": {
+        "buildSourceName": "deals__mat",
+        "columns": [
+          {
+            "column": "amount",
+            "computed": false,
+            "dimension": "amount"
+          },
+          {
+            "column": "deal_id",
+            "computed": false,
+            "dimension": "deal_id"
+          },
+          {
+            "column": "is_deleted",
+            "computed": false,
+            "dimension": "is_deleted"
+          },
+          {
+            "column": "is_open",
+            "computed": false,
+            "dimension": "is_open"
+          }
+        ],
+        "persist": {
+          "name": "frp_deals_t"
+        },
+        "persistSynonym": true,
+        "sourceID": "deals@<hammer>/frp/frp.malloy",
+        "sourceName": "deals",
+        "storedColumns": [
+          {
+            "name": "amount",
+            "type": "DOUBLE"
+          },
+          {
+            "name": "deal_id",
+            "type": "DOUBLE"
+          },
+          {
+            "name": "is_deleted",
+            "type": "BOOLEAN"
+          },
+          {
+            "name": "is_open",
+            "type": "BOOLEAN"
+          }
+        ],
+        "zoneFreeRows": true
+      },
+      "x@<hammer>/frp/frp.malloy": {
+        "buildSourceName": "x__mat",
+        "buildsOver": {
+          "declaration": {
+            "range": {
+              "end": {
+                "character": 1,
+                "line": 7
+              },
+              "start": {
+                "character": 8,
+                "line": 5
+              }
+            },
+            "url": "<hammer>/frp/frp.malloy"
+          },
+          "mode": {},
+          "path": [],
+          "sourceID": "deals@<hammer>/frp/frp.malloy",
+          "sourceName": "deals"
+        },
+        "columns": [
+          {
+            "column": "total",
+            "computed": false,
+            "dimension": "total"
+          }
+        ],
+        "persist": {
+          "name": "frp_x"
+        },
+        "persistSynonym": true,
+        "sourceID": "x@<hammer>/frp/frp.malloy",
+        "sourceName": "x",
+        "storedColumns": [
+          {
+            "name": "total",
+            "type": "DOUBLE"
+          }
+        ],
+        "zoneFreeRows": true
+      },
+      "y@<hammer>/frp/frp.malloy": {
+        "buildSourceName": "y__mat",
+        "buildsOver": {
+          "declaration": {
+            "range": {
+              "end": {
+                "character": 1,
+                "line": 7
+              },
+              "start": {
+                "character": 8,
+                "line": 5
+              }
+            },
+            "url": "<hammer>/frp/frp.malloy"
+          },
+          "mode": {},
+          "path": [],
+          "sourceID": "deals@<hammer>/frp/frp.malloy",
+          "sourceName": "deals"
+        },
+        "columns": [
+          {
+            "column": "total",
+            "computed": false,
+            "dimension": "total"
+          }
+        ],
+        "persist": {
+          "name": "frp_y"
+        },
+        "persistSynonym": true,
+        "sourceID": "y@<hammer>/frp/frp.malloy",
+        "sourceName": "y",
+        "storedColumns": [
+          {
+            "name": "total",
+            "type": "DOUBLE"
+          }
+        ],
+        "zoneFreeRows": true
+      },
+      "z@<hammer>/frp/frp.malloy": {
+        "buildSourceName": "z__mat",
+        "buildsOver": {
+          "declaration": {
+            "range": {
+              "end": {
+                "character": 1,
+                "line": 7
+              },
+              "start": {
+                "character": 8,
+                "line": 5
+              }
+            },
+            "url": "<hammer>/frp/frp.malloy"
+          },
+          "mode": {},
+          "path": [],
+          "sourceID": "deals@<hammer>/frp/frp.malloy",
+          "sourceName": "deals"
+        },
+        "columns": [
+          {
+            "column": "total",
+            "computed": false,
+            "dimension": "total"
+          },
+          {
+            "column": "n",
+            "computed": false,
+            "dimension": "n"
+          }
+        ],
+        "persist": {
+          "name": "frp_z"
+        },
+        "persistSynonym": true,
+        "sourceID": "z@<hammer>/frp/frp.malloy",
+        "sourceName": "z",
+        "storedColumns": [
+          {
+            "name": "total",
+            "type": "DOUBLE"
+          },
+          {
+            "name": "n",
+            "type": "BIGINT"
+          }
+        ],
+        "zoneFreeRows": true
+      }
+    },
     "rollupPlans": {},
     "sourceGateOutcomes": {
       "deals@<hammer>/frp/frp.malloy": {
-        "attributed": true,
-        "classification": "row_level"
-      },
-      "w@<hammer>/frp/frp.malloy": {
         "attributed": true,
         "classification": "row_level"
       },
@@ -61,7 +331,6 @@
     },
     "sourceModelPaths": {
       "deals@<hammer>/frp/frp.malloy": "frp.malloy",
-      "w@<hammer>/frp/frp.malloy": "frp.malloy",
       "x@<hammer>/frp/frp.malloy": "frp.malloy",
       "y@<hammer>/frp/frp.malloy": "frp.malloy",
       "z@<hammer>/frp/frp.malloy": "frp.malloy"
@@ -77,12 +346,6 @@
             {
               "dependsOn": [],
               "sourceID": "deals@<hammer>/frp/frp.malloy"
-            },
-            {
-              "dependsOn": [
-                "deals@<hammer>/frp/frp.malloy"
-              ],
-              "sourceID": "w@<hammer>/frp/frp.malloy"
             },
             {
               "dependsOn": [
@@ -112,8 +375,7 @@
     "sources": {
       "deals@<hammer>/frp/frp.malloy": {
         "annotationFields": {
-          "name": "frp_deals",
-          "storage": "lake"
+          "name": "frp_deals_t"
         },
         "columns": [
           {
@@ -138,7 +400,7 @@
         "freshness": null,
         "modelPath": "frp.malloy",
         "name": "deals",
-        "origin": "persist",
+        "origin": "materialize",
         "preaggregate": null,
         "queryMetadata": null,
         "reads": [
@@ -152,40 +414,9 @@
         "sourceID": "deals@<hammer>/frp/frp.malloy",
         "sql": "sha256:74410f416dfdb875"
       },
-      "w@<hammer>/frp/frp.malloy": {
-        "annotationFields": {
-          "name": "frp_w",
-          "storage": "lake"
-        },
-        "columns": [
-          {
-            "name": "total",
-            "type": "number"
-          }
-        ],
-        "connectionName": "orders_pg",
-        "dialect": "duckdb",
-        "freshness": null,
-        "modelPath": "frp.malloy",
-        "name": "w",
-        "origin": "persist",
-        "preaggregate": null,
-        "queryMetadata": null,
-        "reads": [
-          {
-            "connectionName": "orders_pg",
-            "table": "public.frp_deals"
-          }
-        ],
-        "refresh": null,
-        "sourceEntityId": "cf4461896a5a940f45f0c599155081dacaa0ffd03f1f54e78e9b2c8d7548daa2",
-        "sourceID": "w@<hammer>/frp/frp.malloy",
-        "sql": "sha256:a5125726ba95fc51"
-      },
       "x@<hammer>/frp/frp.malloy": {
         "annotationFields": {
-          "name": "frp_x",
-          "storage": "lake"
+          "name": "frp_x"
         },
         "columns": [
           {
@@ -198,7 +429,7 @@
         "freshness": null,
         "modelPath": "frp.malloy",
         "name": "x",
-        "origin": "persist",
+        "origin": "materialize",
         "preaggregate": null,
         "queryMetadata": null,
         "reads": [
@@ -214,8 +445,7 @@
       },
       "y@<hammer>/frp/frp.malloy": {
         "annotationFields": {
-          "name": "frp_y",
-          "storage": "lake"
+          "name": "frp_y"
         },
         "columns": [
           {
@@ -228,7 +458,7 @@
         "freshness": null,
         "modelPath": "frp.malloy",
         "name": "y",
-        "origin": "persist",
+        "origin": "materialize",
         "preaggregate": null,
         "queryMetadata": null,
         "reads": [
@@ -244,8 +474,7 @@
       },
       "z@<hammer>/frp/frp.malloy": {
         "annotationFields": {
-          "name": "frp_z",
-          "storage": "lake"
+          "name": "frp_z"
         },
         "columns": [
           {
@@ -262,7 +491,7 @@
         "freshness": null,
         "modelPath": "frp.malloy",
         "name": "z",
-        "origin": "persist",
+        "origin": "materialize",
         "preaggregate": null,
         "queryMetadata": null,
         "reads": [

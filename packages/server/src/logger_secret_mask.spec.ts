@@ -17,7 +17,7 @@ import {
    maskedForLog,
    publisherLogFormat,
 } from "./logger";
-import { initFailedLine } from "./pg_helpers";
+import { initFailedLine } from "./redaction";
 
 const SECRET = "deadbeef1234";
 const SIGNED = `HTTP GET error on 'https://b.s3.amazonaws.com/org_1/t.parquet?X-Amz-Credential=AKIAX&X-Amz-Signature=${SECRET}' (HTTP 403)`;
@@ -60,6 +60,21 @@ for (const [mode, json] of [
          // The bucket and path stay, for the operator.
          expect(text()).toContain("b.s3.amazonaws.com/org_1/t.parquet");
          expect(meta.error.message).toBe(SIGNED);
+      });
+
+      it("names a location field without its userinfo, query or fragment, at the top or nested", () => {
+         const { log, text } = capture(json);
+         const location = `gs://u:${SECRET}@bucket/m.json?key=${SECRET}#f`;
+         log.warn("Failed to bind build manifest", {
+            manifestLocation: location,
+            pkg: {
+               location,
+               sourceLocation: location,
+               contractLocation: location,
+            },
+         });
+         expect(text()).not.toContain(SECRET);
+         expect(text()).toContain("gs://bucket/m.json");
       });
 
       it("through a cycle, never printing the original's strings", () => {

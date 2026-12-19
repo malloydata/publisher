@@ -9,6 +9,7 @@ import os from "os";
 import path from "path";
 import { DuckDBConnection } from "./DuckDBConnection";
 import { initializeSchema } from "./schema";
+import { forgetMigrationLedger } from "../../test_helpers/pre_ledger_store";
 
 /**
  * An earlier release's workload log store wrote access records (callers,
@@ -47,6 +48,7 @@ describe("the retired workload_log table", () => {
          `INSERT INTO workload_log VALUES (now(), 'alice', '{"caller":"alice"}')`,
       );
       expect(await tableExists(db)).toBe(true);
+      await forgetMigrationLedger(db);
 
       await initializeSchema(db);
       expect(await tableExists(db)).toBe(false);

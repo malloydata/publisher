@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { describe, expect, it } from "bun:test";
-import { storedColumnsWithAccess } from "./served_copy_serve";
+import { storedColumnsWithAccess } from "./served_copy_columns";
 
 describe("storedColumnsWithAccess (the v1 cutover's G2)", () => {
    it("keeps every stored column a field names, with its access modifier", () => {

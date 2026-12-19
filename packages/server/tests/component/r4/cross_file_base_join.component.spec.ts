@@ -15,8 +15,8 @@
  * and every query answered live.
  *
  * Also: where `activity.malloy` declares a `users` of its own, the block is
- * not carried (the join would read the wrong table), and a file that cannot
- * name an unstored declarer is not warned that its join crosses connections.
+ * not carried (the join would read the wrong table), so no answer reads that
+ * other source.
  *
  * Through a real package (plan, build, bind, each model's served copy, the
  * router), on DuckDB.
@@ -34,7 +34,7 @@ import {
 const ACTIVITY = "id,user_id,kind\n1,1,a\n2,1,b\n3,2,a\n";
 const USERS = "id,name\n1,x\n2,y\n";
 const EVIL = "id,name\n1,evil\n2,evil\n";
-const STORED_USERS = `#(materialize) name="users_t" storage=lake
+const STORED_USERS = `#(materialize) name="users_t"
 source: users is duckdb.table('users.csv')
 `;
 const BASE = `import "users.malloy"
@@ -45,7 +45,7 @@ source: activity_base is duckdb.table('activity.csv') extend {
 }
 `;
 const ACTIVITY_OVER = (head: string) => `${head}
-#(materialize) name="activity_t" storage=lake
+#(materialize) name="activity_t"
 source: activity is activity_base extend { dimension: k2 is kind }
 `;
 
@@ -165,15 +165,6 @@ describe("a stored extension of a base in another file that joins a source that 
             });
          }
       }
-
-      it("warns only the files that can name the unstored base", () => {
-         // `activity_base` is a name in activity.malloy (a whole import of
-         // base.malloy), and a query of it with the join answers live there.
-         expect(reasons(run, "activity.malloy")).toEqual([
-            "activity_base: cross_connection_join",
-         ]);
-         expect(reasons(run, "ext.malloy")).toEqual([]);
-      });
    });
 
    describe("the stored source's own file declares another source by the joined name", () => {
@@ -199,43 +190,8 @@ describe("a stored extension of a base in another file that joins a source that 
          for (const name of Object.keys(QUERIES)) {
             const before = answer(run?.live[`activity.malloy ${name}`]);
             expect(before.rows).not.toContain("evil");
-            expect(answer(run?.served[`activity.malloy ${name}`])).toEqual(
-               before,
-            );
-         }
-      });
-   });
-
-   describe("an unstored source the served compile leaves out whole, which the entry file names", () => {
-      // Its `where:` reads the join, so the join cannot be left out alone:
-      // the whole declaration is (gtme's org_domains, reached by index.malloy).
-      let run: Run | undefined;
-      beforeAll(async () => {
-         run = await runShape(
-            {
-               "users.malloy": STORED_USERS,
-               "activity.malloy": `import "users.malloy"
-
-source: activity is duckdb.table('activity.csv') extend {
-  join_one: users on user_id = users.id
-  measure: n is count()
-  where: users.name = 'x'
-}
-`,
-               "entry.malloy": `import "activity.malloy"\nimport "users.malloy"\n`,
-            },
-            ["entry.malloy"],
-         );
-      }, 600_000);
-      afterAll(async () => run?.dispose());
-
-      it("is still warned there, where a caller can name it", () => {
-         expect(reasons(run, "entry.malloy")).toEqual([
-            "activity: cross_connection_join",
-         ]);
-         for (const name of Object.keys(QUERIES)) {
-            expect(answer(run?.served[`entry.malloy ${name}`])).toEqual(
-               answer(run?.live[`entry.malloy ${name}`]),
+            expect(answer(run?.served[`activity.malloy ${name}`]).rows).toBe(
+               before.rows,
             );
          }
       });
@@ -283,52 +239,19 @@ source: activity is activity_base extend { dimension: k2 is kind }
       });
    }
 
-   describe("an unstored source reached only through a named query the served compile leaves out whole", () => {
-      let run: Run | undefined;
-      beforeAll(async () => {
-         run = await runShape(
-            {
-               "users.malloy": STORED_USERS,
-               "mid.malloy": `import "users.malloy"
-
-source: d is duckdb.table('activity.csv') extend {
-  join_one: users on user_id = users.id
-  measure: n is count()
-}
-`,
-               "q.malloy": `import "mid.malloy"
-
-query: by_name is d -> { group_by: users.name; aggregate: n; order_by: name }
-`,
-               "own.malloy": `import "q.malloy"\nimport "users.malloy"\n`,
-            },
-            [],
-         );
-      }, 600_000);
-      afterAll(async () => run?.dispose());
-
-      it("keeps the warning where a caller can run that query", () => {
-         expect(reasons(run, "own.malloy")).toEqual([
-            "d: cross_connection_join",
-         ]);
-      });
-   });
-
    describe("the unstored base declared beside the stored source", () => {
       const ACT = `${BASE}
-#(materialize) name="activity_t" storage=lake
+#(materialize) name="activity_t"
 source: activity is activity_base extend { dimension: k2 is kind }
 `;
-      for (const [label, ext, warned] of [
+      for (const [label, ext] of [
          [
             "a selective import of the stored source",
             `import { activity } from "activity.malloy"\n`,
-            false,
          ],
          [
             "a whole import, which names the base too",
             `import "activity.malloy"\n`,
-            true,
          ],
       ] as const) {
          describe(`through ${label}`, () => {
@@ -354,20 +277,6 @@ source: activity is activity_base extend { dimension: k2 is kind }
                   });
                }
             });
-
-            it(
-               warned
-                  ? "warns the importing file that the base's join crosses connections"
-                  : "does not warn the importing file of a base it cannot name",
-               () => {
-                  expect(reasons(run, "activity.malloy")).toEqual([
-                     "activity_base: cross_connection_join",
-                  ]);
-                  expect(reasons(run, "ext.malloy")).toEqual(
-                     warned ? ["activity_base: cross_connection_join"] : [],
-                  );
-               },
-            );
          });
       }
    });

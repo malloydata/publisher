@@ -66,13 +66,10 @@ async function call(
 
 /** The persisted source's id, which a manifest entry must be keyed by. */
 async function orderSummarySourceEntityId(): Promise<string> {
-   const { json } = await call("GET", `/${PKG}?versionId=1.0.0`);
+   const { json } = await call("GET", `/${PKG}/build-plan?versionId=1.0.0`);
    const sources =
-      (
-         json.buildPlan as {
-            sources?: Record<string, { sourceEntityId?: string }>;
-         }
-      )?.sources ?? {};
+      (json as { sources?: Record<string, { sourceEntityId?: string }> })
+         .sources ?? {};
    const id = Object.values(sources)[0]?.sourceEntityId;
    expect(typeof id).toBe("string");
    return id as string;
@@ -179,6 +176,21 @@ describe("a version bound to a manifest on this server's disk", () => {
          "1.0.0",
       ]);
       sourceEntityId = await orderSummarySourceEntityId();
+      // The first bind to a host's manifest naming no contract location loads
+      // the version again, setting aside the contract its publish captured,
+      // on a new sandbox. Bind once and clear first, so the temporary table
+      // below is made on the copy every later bind binds in place.
+      const empty = path.join(root, "set-capture-aside.json");
+      fs.writeFileSync(
+         empty,
+         JSON.stringify({ builtAt: new Date().toISOString(), entries: {} }),
+      );
+      for (const manifestLocation of [empty, null]) {
+         const bound = await call("PUT", `/${PKG}/versions/1.0.0/manifest`, {
+            manifestLocation,
+         });
+         expect(bound.status).toBe(200);
+      }
       // The table every manifest here binds, in the version's own DuckDB:
       // BOUND_ROWS rows, so an answer read from it is told from live's.
       const created_ = await fetch(

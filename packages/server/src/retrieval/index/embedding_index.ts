@@ -84,6 +84,15 @@ export interface EmbeddingIndexStatus {
     * - `error`: the index cannot serve now; `lastError` says why.
     */
    status: "lexical" | "indexing" | "ready" | "error";
+   /**
+    * `cooldown`: a provider failure is waited out until `lastError.retryAt`.
+    * With `lexical`, an index built before its key arrived answers lexically
+    * meanwhile.
+    * `credential-withheld`, with `lexical`: the embedding credential file
+    * says there is no key for now. Without a reason, `lexical` means no
+    * embedding provider is configured.
+    */
+   reason?: "cooldown" | "credential-withheld";
    lastError?: { message: string; retryAt?: string };
    totalRows: number;
    embeddedRows: number;

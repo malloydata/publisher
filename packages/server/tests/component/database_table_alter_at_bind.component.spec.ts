@@ -57,7 +57,7 @@ source: mat is raw extend {
   measure: top is amt.max()
 }
 
-#@ persist name="cv5_v1"
+#(materialize) name="cv5_v1"
 source: v1 is raw -> { select: cat, amt } extend {
   measure: top is amt.max()
 }
@@ -279,7 +279,7 @@ for (const tier of tiers) {
          }
          // The bind every run, manifest and restart takes.
          await f.pkg.reloadAllModels(
-            f.pkg.materialization().boundDatabaseEntries() ?? {},
+            f.pkg.materialization().boundTables().boundDatabaseEntries() ?? {},
          );
       }, 180_000);
       afterAll(async () => {

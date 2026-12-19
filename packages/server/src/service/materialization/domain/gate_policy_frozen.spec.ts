@@ -23,6 +23,8 @@ import { writeFileSync } from "node:fs";
 import { describe, expect, it } from "bun:test";
 import {
    answerKeepsGates,
+   EXTRACT_GATE_PLACES,
+   extractKeepsGate,
    GATE_KINDS,
    GATE_LEGS,
    GATE_TIERS,
@@ -88,12 +90,7 @@ const ANSWER_PARAMS: Exactly<
 // enumerate it.
 const READ_FIELDS: Exactly<
    keyof TableRead,
-   | "tier"
-   | "ownGateKept"
-   | "holdsOnlyUngatedRows"
-   | "gateColumnTypes"
-   | "gatesReadNoColumn"
-   | "gateColumnsExactRecorded"
+   "tier" | "gateColumnTypes" | "gateColumnsExactRecorded"
 > = true;
 void [
    TABLE_FIELDS,
@@ -191,13 +188,13 @@ describe("the gate policy, frozen until the security review (plan question 14)",
    it("keeps gates for exactly these tables", () => {
       if (DUMP) dumpAndFail(`${DUMP}.tables.json`, tableRows());
       expectFrozen(tableRows(), FROZEN_TABLE_ROWS);
-      expect(FROZEN_TABLE_ROWS).toHaveLength(128);
+      expect(FROZEN_TABLE_ROWS).toHaveLength(64);
    });
 
    it("lets exactly these legs past a gate, and keeps it for exactly these answers", () => {
       if (DUMP) dumpAndFail(`${DUMP}.legs.json`, legRows());
       expectFrozen(legRows(), FROZEN_LEG_ROWS);
-      expect(FROZEN_LEG_ROWS).toHaveLength(18);
+      expect(FROZEN_LEG_ROWS).toHaveLength(4);
    });
 
    it("never lets the view leg past a gate", () => {
@@ -206,16 +203,8 @@ describe("the gate policy, frozen until the security review (plan question 14)",
          expect(answerKeepsGates("view", tables)).toBe(false);
    });
 
-   // F-14 (P4-03): a rollup with no `storage=` that a host instructed into a
-   // destination is read from its storage binding (storageLookupOf), and the
-   // rollup leg reports that binding as the table it read, so the answer is
-   // judged as a `storage=` rollup's: under own-gate keeping it keeps no
-   // gate, and the gated query is answered live. Not a row of its own: the
-   // binding's tier puts it in the `read=storage` rows, which keep nothing.
-   it("F-14: refuses a rollup with no storage= read from a host's storage binding", () => {
-      const hostChosen = { tier: "storage" as const };
-      expect(answerKeepsGates("rollup", [hostChosen])).toBe(false);
-      // The same rollup read database keeps its gates.
-      expect(answerKeepsGates("rollup", [{ tier: "database" }])).toBe(true);
+   it("keeps an extract's gates on its target alone, never one its copied query part reads", () => {
+      const kept = EXTRACT_GATE_PLACES.filter((p) => extractKeepsGate(p));
+      expectFrozen([...kept], ["target"]);
    });
 });

@@ -8,17 +8,16 @@
  * - `GET …/entities`, `GET …/build-plan`, `GET …/classification` and
  *   `GET …/embedding-index` read the loaded package.
  * - `GET …/status` reads the package's serving state without loading it.
- * - With `PUBLISHER_PACKAGE_INLINE_FIELDS=off` a package response carries only
- *   the package's own fields, and its `GET /status` entry only what a reconcile
- *   reads. With it on (the default) the moved fields are still inline.
+ * - A package response carries only the package's own fields, and its
+ *   `GET /status` entry only what a reconcile reads. 0.27.0 removed
+ *   `PUBLISHER_PACKAGE_INLINE_FIELDS`, which kept the moved fields inline; set
+ *   to `on`, it changes nothing.
  * - A package whose `#(index)` or required `#(filter)` an index cannot honor
  *   loads, with a coded warning the compile dry run reports too.
  */
 
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "bun:test";
 import type { components } from "../../../src/api";
-import { resetPackageLoadMetricsForTesting } from "../../../src/package_load_metrics";
-import { startMetricsHarness } from "../../../src/test_helpers/metrics_harness";
 import { installVariables } from "../../../src/test_helpers/settings_env";
 import { type ResourcesEnv, startResourcesEnv } from "./resources_harness";
 
@@ -27,17 +26,21 @@ type ApiPackage = components["schemas"]["Package"];
 
 const ENV_NAME = "package-resources-env";
 const INLINE = "PUBLISHER_PACKAGE_INLINE_FIELDS";
+// The cases read hidden entities over REST, which the server refuses unless
+// rest.includeHiddenFilesAndSources is on.
+const HIDDEN = { PUBLISHER_REST_INCLUDE_HIDDEN_FILES_AND_SOURCES: "true" };
+let restoreHidden: (() => void) | undefined;
 
 let restoreInline: (() => void) | undefined;
 
 /**
- * PUBLISHER_PACKAGE_INLINE_FIELDS for the rest of the case, unset when
- * `mode` is undefined. The in-process server reads it through the settings,
- * so it is installed there rather than written to process.env.
+ * The retired PUBLISHER_PACKAGE_INLINE_FIELDS for the rest of the case, unset
+ * when `mode` is undefined. The in-process server reads it through the
+ * settings, so it is installed there rather than written to process.env.
  */
 function inline(mode: "on" | "off" | undefined): void {
    restoreInline?.();
-   restoreInline = installVariables({ [INLINE]: mode });
+   restoreInline = installVariables({ ...HIDDEN, [INLINE]: mode });
 }
 
 const ROWS = `duckdb.sql("select * from (values (1, 'web', 'us'), (2, 'store', 'eu')) as t(id, channel, region)")`;
@@ -62,32 +65,37 @@ const HELPER = `source: helper is ${ROWS}
 /** Fields that moved off Package to a route. */
 const MOVED = [
    "buildPlan",
-   "agents",
    "secureGivens",
    "embeddingIndex",
    "classification",
    "status",
    "loaded",
-   "archiveStatus",
+   "archived",
    "servedRevision",
    "sourceContentSha",
    "manifestBindingStatus",
    "manifestEntryCount",
    "boundManifestUri",
-   "storageServeBindings",
+   "boundManifestDigest",
 ] as const;
 
-/** What a slim `GET /status` entry may carry (PackageStatusEntry). */
+/**
+ * What a slim `GET /status` entry may carry (PackageStatusEntry): what a
+ * reconcile reads. `boundManifestDigest` is one of them: with `bound`, it is
+ * what confirms a bind whose response a host did not get, and what tells a
+ * manifest rewritten in place apart from the one bound.
+ */
 const STATUS_ENTRY_FIELDS = new Set([
    "resource",
    "name",
    "versionId",
    "latestVersion",
    "loaded",
-   "archiveStatus",
+   "archived",
    "status",
    "manifestBindingStatus",
    "boundManifestUri",
+   "boundManifestDigest",
 ]);
 
 describe("the package resource and its sub-resources", () => {
@@ -109,6 +117,7 @@ describe("the package resource and its sub-resources", () => {
    }
 
    beforeAll(async () => {
+      restoreHidden = installVariables(HIDDEN);
       r = await startResourcesEnv(ENV_NAME);
       const location = writePackage(
          "shop",
@@ -123,7 +132,10 @@ describe("the package resource and its sub-resources", () => {
       restoreInline = undefined;
    });
 
-   afterAll(() => r.stop());
+   afterAll(async () => {
+      await r.stop();
+      restoreHidden?.();
+   });
 
    it("GET …/entities reports the surface by default, and every model with includeHiddenFilesAndSources", async () => {
       const surface = await get(pkgUrl("shop", "/entities"));
@@ -243,13 +255,24 @@ source: shown is ${ROWS} extend {
    it("GET …/build-plan and GET …/embedding-index read the loaded package", async () => {
       const plan = await get(pkgUrl("shop", "/build-plan"));
       expect(plan.status).toBe(200);
-      // The package declares no persist source: an empty plan.
+      // The package declares no persist source: an empty plan, its one
+      // #(index) dimension listed as reading no planned table.
       expect(plan.json).toEqual({
          graphs: [],
          sources: {},
          refusedSources: {},
          omittedSources: [],
          omittedFiles: [],
+         indexes: [
+            {
+               modelPath: "orders.malloy",
+               sourceName: "orders",
+               fieldName: "region_label",
+               sqlHash: expect.stringMatching(/^[0-9a-f]{64}$/),
+               requiredFilterDimensions: ["channel"],
+               readsSourceEntityIds: [],
+            },
+         ],
       });
 
       const index = await get(pkgUrl("shop", "/embedding-index"));
@@ -283,73 +306,58 @@ source: shown is ${ROWS} extend {
       expect((await get(pkgUrl("nope", "/status"))).status).toBe(404);
    }, 60_000);
 
-   it("each response's field set, with inline fields off and on", async () => {
+   it("each response's field set, with the retired inline setting unset and on", async () => {
       const shapes: Record<string, string[]> = {};
-      for (const mode of ["off", "on"] as const) {
+      for (const mode of [undefined, "on"] as const) {
          inline(mode);
+         const label = mode ?? "unset";
          const pkg = (await get(pkgUrl("shop"))).json;
          const listed = (
             (await get(`/environments/${ENV_NAME}/packages`))
                .json as unknown as Record<string, unknown>[]
          ).find((p) => p.name === "shop")!;
-         shapes[`${mode}: package`] = Object.keys(pkg).sort();
-         shapes[`${mode}: listing`] = Object.keys(listed).sort();
-         shapes[`${mode}: /status entry`] = Object.keys(
+         shapes[`${label}: package`] = Object.keys(pkg).sort();
+         shapes[`${label}: listing`] = Object.keys(listed).sort();
+         shapes[`${label}: /status entry`] = Object.keys(
             await statusEntry("shop"),
          ).sort();
-         shapes[`${mode}: …/status`] = Object.keys(
+         shapes[`${label}: …/status`] = Object.keys(
             (await get(pkgUrl("shop", "/status"))).json,
          ).sort();
       }
       inline(undefined);
+      // The setting is retired: on answers exactly what unset does.
+      for (const key of ["package", "listing", "/status entry", "…/status"]) {
+         expect(shapes[`on: ${key}`]).toEqual(shapes[`unset: ${key}`]);
+      }
       expect(shapes).toMatchSnapshot();
    }, 60_000);
 
-   it("with inline fields off, the package carries only its own fields and the /status entry only what a reconcile reads", async () => {
-      inline("off");
-      const { status, json } = await get(pkgUrl("shop"));
-      expect(status).toBe(200);
-      const pkg = json as ApiPackage;
-      expect(pkg.name).toBe("shop");
-      for (const field of MOVED) expect(field in pkg).toBe(false);
-      expect("entities" in pkg).toBe(false);
+   for (const mode of [undefined, "on"] as const) {
+      it(`the package carries only its own fields and the /status entry only what a reconcile reads (inline setting ${mode ?? "unset"})`, async () => {
+         inline(mode);
+         const { status, json } = await get(pkgUrl("shop"));
+         expect(status).toBe(200);
+         const pkg = json as ApiPackage;
+         expect(pkg.name).toBe("shop");
+         for (const field of MOVED) expect(field in pkg).toBe(false);
+         expect("entities" in pkg).toBe(false);
 
-      const listed = (await get(`/environments/${ENV_NAME}/packages`))
-         .json as unknown as ApiPackage[];
-      const shop = listed.find((p) => p.name === "shop")!;
-      for (const field of MOVED) expect(field in shop).toBe(false);
+         const listed = (await get(`/environments/${ENV_NAME}/packages`))
+            .json as unknown as ApiPackage[];
+         const shop = listed.find((p) => p.name === "shop")!;
+         for (const field of MOVED) expect(field in shop).toBe(false);
 
-      const entry = await statusEntry("shop");
-      expect(entry.status).toMatchObject({ serving: true });
-      expect(entry.manifestBindingStatus).toBe("unbound");
-      for (const field of Object.keys(entry)) {
-         expect(STATUS_ENTRY_FIELDS.has(field)).toBe(true);
-      }
-   }, 60_000);
+         const entry = await statusEntry("shop");
+         expect(entry.status).toMatchObject({ serving: true });
+         expect(entry.manifestBindingStatus).toBe("unbound");
+         for (const field of Object.keys(entry)) {
+            expect(STATUS_ENTRY_FIELDS.has(field)).toBe(true);
+         }
+      }, 60_000);
+   }
 
-   it("with inline fields on (the default), the moved fields are still on the package and its /status entry", async () => {
-      inline(undefined);
-      const entry = await statusEntry("shop");
-      expect(entry.servedRevision).toBeString();
-      expect(entry.sourceContentSha).toBeString();
-      // The package's own fields too, as before: more than a slim entry.
-      expect(
-         Object.keys(entry).some((field) => !STATUS_ENTRY_FIELDS.has(field)),
-      ).toBe(true);
-      const pkg = (await get(pkgUrl("shop"))).json as ApiPackage;
-      expect(pkg.status).toMatchObject({ serving: true });
-      expect(pkg.servedRevision).toBeString();
-      expect(pkg.manifestBindingStatus).toBeString();
-      expect("buildPlan" in pkg).toBe(true);
-      expect(pkg.secureGivens?.map((g) => g.name)).toEqual(["ROLES"]);
-      expect(pkg.embeddingIndex?.status).toBeString();
-      // Never inline: entities has only its own route.
-      expect("entities" in pkg).toBe(false);
-      // Absent when nothing published is classified, as in 0.12.0.
-      expect("classification" in pkg).toBe(false);
-   }, 60_000);
-
-   it("a classified package's summary is at GET …/classification, and inline on the package read only while inline fields are on", async () => {
+   it("a classified package's summary is at GET …/classification, never inline on the package read", async () => {
       const location = writePackage("labeled", {
          "index.malloy": `source: people is ${ROWS} extend {
   #(classification) "pii"
@@ -363,66 +371,27 @@ source: shown is ${ROWS} extend {
       const summary = (await get(pkgUrl("labeled", "/classification"))).json;
       expect((summary.sources as unknown[]).length).toBeGreaterThan(0);
 
-      inline(undefined);
-      expect((await get(pkgUrl("labeled"))).json.classification).toEqual(
-         summary,
-      );
-      const listed = (
-         (await get(`/environments/${ENV_NAME}/packages`))
-            .json as unknown as Record<string, unknown>[]
-      ).find((p) => p.name === "labeled")!;
-      expect("classification" in listed).toBe(false);
-
-      inline("off");
+      inline("on");
       expect("classification" in (await get(pkgUrl("labeled"))).json).toBe(
          false,
       );
    }, 60_000);
 
-   it("a package with an #(index) on a measure loads, with a coded warning the compile dry run reports too", async () => {
-      const harness = await startMetricsHarness();
-      resetPackageLoadMetricsForTesting();
-      try {
-         const location = writePackage("measure_index", {
-            "bad.malloy": `source: bad is ${ROWS} extend {
+   it("a package with an #(index) on a measure fails to publish, naming the file and line", async () => {
+      const location = writePackage("measure_index", {
+         "bad.malloy": `source: bad is ${ROWS} extend {
   #(index)
   measure: n is count()
 }
 `,
-         });
-         expect((await publish("measure_index", location)).status).toBe(200);
-         const pkg = (await get(pkgUrl("measure_index"))).json as ApiPackage;
-         const warning = pkg.warnings?.find(
-            (w) => w.code === "entities-not-a-dimension",
-         );
-         expect(warning).toMatchObject({
-            model: "bad.malloy",
-            severity: "warn",
-         });
-         expect(warning?.message).toContain("is not a dimension");
-         expect(
-            await harness.collectCounter(
-               "publisher_package_entities_findings_total",
-               { reason: "not_a_dimension" },
-            ),
-         ).toBe(1);
-         const phases = (status: string) =>
-            harness.collectHistogram("malloy_package_load_compile_duration", {
-               status,
-            });
-         expect((await phases("success")).count).toBe(1);
-
-         const dryRun = await r.post(
-            pkgUrl("measure_index", "/models/bad.malloy/compile"),
-            { scope: "package" },
-         );
-         expect(JSON.stringify(dryRun.json)).toContain(
-            "entities-not-a-dimension",
-         );
-      } finally {
-         resetPackageLoadMetricsForTesting();
-         await harness.shutdown();
-      }
+      });
+      const published = await publish("measure_index", location);
+      expect(published.status).toBe(400);
+      const text = JSON.stringify(published.json);
+      expect(text).toContain(
+         "bad.malloy line 2: `#(index)` is misplaced: it is on a measure",
+      );
+      expect(text).toContain("[index-invalid]");
    }, 120_000);
 
    it("a package with two required filters on one dimension (a range) loads with no warning", async () => {

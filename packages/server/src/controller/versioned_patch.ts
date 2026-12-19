@@ -14,6 +14,7 @@
  * package_patch.ts's sameValue says why.
  */
 
+import { redactLocation } from "../redaction";
 import {
    PACKAGE_FIELD_DEFAULTS,
    isEmpty,
@@ -29,22 +30,30 @@ export const APPLIED_TO_A_VERSIONED_PACKAGE = new Set([
 
 /**
  * The Package fields the spec declares read-only: ignored when a request
- * sends them back.
+ * sends them back. They include a `?reload=true` response's receipt and the
+ * fields 0.27.0 removed from a package response, which a client of an older
+ * server may still echo, so a client that echoes either back changes nothing.
  */
 export const READ_ONLY_PACKAGE_FIELDS = new Set([
    "versionId",
    "latestVersion",
    "loaded",
-   "archiveStatus",
+   "archived",
    "exploresWarnings",
    "warnings",
    "manifestBindingStatus",
    "manifestEntryCount",
    "boundManifestUri",
    "status",
-   "storageServeBindings",
    "buildPlan",
    "embeddingIndex",
+   "boundManifestDigest",
+   "classification",
+   "secureGivens",
+   "servedRevision",
+   "sourceContentSha",
+   "materializationSummary",
+   "reloadMode",
 ]);
 
 /**
@@ -74,6 +83,27 @@ export function echoes(sent: unknown, current: unknown): boolean {
 }
 
 /**
+ * Whether a PATCH's `location` names `recorded`, the location stored without its
+ * userinfo, query and fragment. Compared redacted, so the echo of an answer is
+ * the same; but an https location that carries a query is never the same
+ * one: its signature cannot be told from a meaningful parameter (`?versionId=2`),
+ * so a PATCH naming it is a different location, not a no-op. A `gs://`, `s3://`
+ * or local location is recorded as written, a `?` in it included, so its exact
+ * echo is the same.
+ */
+export function sameLocation(
+   sent: string,
+   recorded: string | null | undefined,
+): boolean {
+   if (sent === recorded) return true;
+   const scope = { recorded: true };
+   // The parser drops tabs and newlines and trims the ends, so a `?` or a scheme behind one is still read.
+   const parsed = sent.replace(/[\t\n\r]/g, "").trim();
+   if (/^https:/i.test(parsed) && parsed.includes("?")) return false;
+   return redactLocation(sent, scope) === redactLocation(recorded ?? "", scope);
+}
+
+/**
  * The fields of a PATCH body that would change the package's `latest`
  * version, described now as `current`. Ignored: the fields the PATCH applies,
  * read-only fields, and a field left unset (see isUnset). `name` must be the
@@ -94,7 +124,11 @@ export function changedFields(
          if (READ_ONLY_PACKAGE_FIELDS.has(key)) return false;
          if (isUnset(value)) return false;
          if (key === "name") return value !== packageName;
-         if (key === "location") return value !== publishedFrom;
+         if (key === "location") {
+            return (
+               typeof value !== "string" || !sameLocation(value, publishedFrom)
+            );
+         }
          if (echoes(value, current[key])) return false;
          return !(
             isUnset(current[key]) && value === PACKAGE_FIELD_DEFAULTS[key]

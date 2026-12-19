@@ -33,15 +33,15 @@ import {
 interface ContainedParts {
    builds: unknown[];
    tables: Record<string, unknown>;
-   annotationFindings: { tier?: string }[];
+   annotationFindings: { outcome?: string }[];
    modelGateLines: {
       nearMiss: unknown[];
       nameProblems: unknown[];
    };
    persistedViews: Record<string, unknown>;
+   persistedQueries: Record<string, unknown>;
    omittedSources: Omission[];
    accessReads: string[];
-   stringCapabilityReads: Record<string, string>;
 }
 
 /**
@@ -96,7 +96,6 @@ function journaled<T>(record: Record<string, T>): {
    };
 }
 
-/** What {@link checkpointParts} returns. */
 interface Checkpoint {
    /**
     * Take back what the leg wrote, except what must outlive it: a malformed
@@ -105,7 +104,6 @@ interface Checkpoint {
     * with those findings, and the model's load-failure lines.
     */
    restore(): Record<string, unknown>;
-   /** Keep what the leg wrote. */
    release(): void;
 }
 
@@ -125,18 +123,18 @@ export function checkpointParts(parts: ContainedParts): Checkpoint {
    const raw = {
       tables: parts.tables,
       persistedViews: parts.persistedViews,
-      stringCapabilityReads: parts.stringCapabilityReads,
+      persistedQueries: parts.persistedQueries,
    };
    const tables = journaled(raw.tables);
    const persistedViews = journaled(raw.persistedViews);
-   const stringCapabilityReads = journaled(raw.stringCapabilityReads);
+   const persistedQueries = journaled(raw.persistedQueries);
    parts.tables = tables.proxy;
    parts.persistedViews = persistedViews.proxy;
-   parts.stringCapabilityReads = stringCapabilityReads.proxy;
+   parts.persistedQueries = persistedQueries.proxy;
    const release = () => {
       parts.tables = raw.tables;
       parts.persistedViews = raw.persistedViews;
-      parts.stringCapabilityReads = raw.stringCapabilityReads;
+      parts.persistedQueries = raw.persistedQueries;
    };
    return {
       release,
@@ -145,14 +143,14 @@ export function checkpointParts(parts: ContainedParts): Checkpoint {
          const planned = tables.written();
          tables.undo();
          persistedViews.undo();
-         stringCapabilityReads.undo();
+         persistedQueries.undo();
          parts.builds.length = lengths.builds;
          parts.omittedSources.length = lengths.omittedSources;
          const findings = parts.annotationFindings.splice(
             lengths.annotationFindings,
          );
          parts.annotationFindings.push(
-            ...findings.filter((f) => f.tier === "malformed"),
+            ...findings.filter((f) => f.outcome === "malformed"),
          );
          parts.accessReads = accessReads;
          return planned;
@@ -183,7 +181,6 @@ interface PlanLeg {
    caches?: Map<string, unknown>[];
 }
 
-/** How a contained leg came out. */
 export type LegOutcome<T> =
    | { ok: true; value: T }
    | {

@@ -21,8 +21,10 @@ import {
 } from "../../ducklake_version";
 import { BadRequestError, UnsupportedCatalogFormatError } from "../../errors";
 import { logger } from "../../logger";
-import { redactPgSecrets } from "../../pg_helpers";
+import { redactSecrets } from "../../redaction";
+import { errorCodeOf } from "../../error_code";
 import { errMessage } from "../../utils";
+import { duckDBErrorLogFields } from "../duckdb_fatal";
 import { attachCloudStorage } from "../cloud_storage_secret";
 import {
    allowForLockdown,
@@ -44,16 +46,37 @@ import {
 } from "../ducklake_catalog_unavailable";
 import {
    resolveCloudStorageCredentials,
+   type StorageAttachment,
+   validateAzureStorageShape,
    validateS3ProviderShape,
 } from "../gcs_s3_utils";
 import {
    buildPgConnectionString,
+   capPostgresAttachPool,
    createPgAttachSecret,
    validatePostgresSslmode,
 } from "../postgres_conninfo";
-import { managedSchemas, normalizeReadableSchemas } from "../connection_type";
+
+/**
+ * The sessions DuckDB may open to a DuckLake catalog kept in Postgres
+ * (docs/database-sessions.md §3): 2, not 1, since DuckLake holds a catalog
+ * session through a transaction while it reads the catalog again
+ * (`postgres_query` on its metadata catalog), which waits on itself at 1.
+ */
+export const DUCKLAKE_CATALOG_SESSIONS = 2;
+
+/** The Postgres catalog DuckLake attaches its metadata under, for `dbName`. */
+export function ducklakeMetadataCatalog(dbName: string): string {
+   return `__ducklake_metadata_${dbName}`;
+}
+import {
+   managedReadableSchemas,
+   managedReadSchemas,
+   type HeldConnection,
+} from "../connection_type";
 import { managedCatalogMessage } from "../managed_catalog_scope";
-import { quoteIdentifier } from "../quoting";
+import { quoteIdentifier, sqlString } from "../quoting";
+import { assertAttachableCatalogName } from "../reserved_catalog_names";
 import {
    METADATA_CATALOG_PREFIX,
    recordedCatalogSettings,
@@ -65,30 +88,30 @@ import {
 import { catalogKey, reconcileDataInlining } from "./ducklake_inlining";
 import type { Connection } from "@malloydata/malloy";
 import { standardizeRunSQLResult } from "../gcs_s3_utils";
-import { runIntrospectionSQL, sqlLiteral } from "../introspection_sql";
+import { runIntrospectionSQL, sqlLiteralForType } from "../introspection_sql";
 import {
    groupColumnRowsIntoTables,
    sqlInFilter,
    withIntrospectionFailure,
 } from "../introspection_helpers";
-import type {
-   ApiConnection,
-   ApiSchema,
-   ApiTable,
-   ConnectionDialect,
-   CoreConnectionEntry,
-   DestinationAttachMode,
-   NamedConnection,
+import {
+   attributesOf,
+   type ApiConnection,
+   type ApiSchema,
+   type ApiTable,
+   type ConnectionDialect,
+   type CoreConnectionEntry,
+   type DestinationAttachMode,
+   type NamedConnection,
 } from "./types";
+import { runSQLBounded } from "../bounded_sql";
 
-type AttachedDatabase = components["schemas"]["AttachedDatabase"];
+type AttachedDatabase = StorageAttachment;
 
-export const DUCKLAKE: ConnectionDialect = Object.freeze({
+export const DUCKLAKE: ConnectionDialect<"ducklake"> = Object.freeze({
    type: "ducklake",
-   attributes: Object.freeze({
-      dialectName: "duckdb",
+   attributes: attributesOf("ducklake", {
       isPool: false,
-      canPersist: true,
       canStream: true,
    }),
    validateShape: validateDuckLakeShape,
@@ -98,6 +121,9 @@ export const DUCKLAKE: ConnectionDialect = Object.freeze({
    introspector: Object.freeze({
       schemas: getSchemasForDuckLake,
       tables: listTablesForDuckLake,
+      // A bare schema is listed under the catalog, the connection's name.
+      listedPathHasCatalog: (_connection: ApiConnection, schemaName: string) =>
+         !schemaName.includes("."),
    }),
    destination: Object.freeze({
       attach: (
@@ -167,6 +193,13 @@ function validateDuckLakeShape(
    if (storage?.s3Connection) {
       validateS3ProviderShape(storage.s3Connection, connection.name, origin);
    }
+   if (storage?.azureConnection) {
+      validateAzureStorageShape(
+         storage.azureConnection,
+         connection.name,
+         origin,
+      );
+   }
    // The attach applies the catalog's own sslmode (buildPgConnectionString) and
    // throws on a value it cannot honor, at every query or build. An enum check,
    // like the guards above. A connectionString carries its own sslmode and the
@@ -196,7 +229,7 @@ function validateDuckLakeShape(
       }
    }
    // destinationSchema becomes part of every stored table's path, quoted as an
-   // identifier by quoteTablePath; a plain identifier keeps that one grammar.
+   // identifier by quoteManifestTablePath; a plain identifier keeps that one grammar.
    const destinationSchema = connection.ducklakeConnection.destinationSchema;
    if (destinationSchema !== undefined && destinationSchema !== null) {
       if (
@@ -278,8 +311,8 @@ function buildDuckLakeEntry(connection: NamedConnection): CoreConnectionEntry {
             ducklakeConnection: connection.ducklakeConnection
                ? {
                     ...connection.ducklakeConnection,
-                    readableSchemas: normalizeReadableSchemas(
-                       connection.ducklakeConnection.readableSchemas,
+                    readableSchemas: managedReadableSchemas(
+                       connection as HeldConnection,
                     ),
                  }
                : null,
@@ -320,8 +353,8 @@ export async function applyDuckLakeRowGroupBound(
       logger.info(`DuckLake row group bound applied to ${dbName}: ${bytes}`);
    } catch (error) {
       logger.warn(
-         `Could not set the DuckLake row group bound on ${dbName}; the lake keeps ` +
-            `its existing value: ${error instanceof Error ? error.message : String(error)}`,
+         `Could not set the DuckLake row group bound on ${dbName}; the lake keeps its existing value`,
+         duckDBErrorLogFields(error, (s) => redactSecrets(s, "operator")),
       );
    }
 }
@@ -353,8 +386,8 @@ export async function applyDuckLakeTargetFileSize(
       logger.info(`DuckLake target file size applied to ${dbName}: ${bytes}`);
    } catch (error) {
       logger.warn(
-         `Could not set the DuckLake target file size on ${dbName}; the lake keeps ` +
-            `its existing value: ${error instanceof Error ? error.message : String(error)}`,
+         `Could not set the DuckLake target file size on ${dbName}; the lake keeps its existing value`,
+         duckDBErrorLogFields(error, (s) => redactSecrets(s, "operator")),
       );
    }
 }
@@ -407,8 +440,21 @@ async function preflightDuckLakeCatalogFormat(
       await connection.runSQL(
          `ATTACH '${escapeSQL(catalog.path)}' AS ${tempDbRef} (TYPE postgres, READ_ONLY${catalog.secret ? `, SECRET ${catalog.secret}` : ""});`,
       );
+      // As on the real attach: a cap that cannot be set leaves DuckDB's own
+      // pool, and the preflight still reads the catalog.
+      await capPostgresAttachPool(
+         connection,
+         tempDb,
+         DUCKLAKE_CATALOG_SESSIONS,
+      ).catch((capError: unknown) =>
+         logger.warn("Could not cap a DuckLake catalog's Postgres sessions", {
+            dbName: tempDb,
+            code: errorCodeOf(capError),
+         }),
+      );
       if (metadataSchema !== undefined) {
-         const found = await connection.runSQL(
+         const found = await runSQLBounded(
+            connection,
             `SELECT count(*) AS n FROM duckdb_tables() ` +
                `WHERE database_name = '${escapeSQL(tempDb)}' ` +
                `AND schema_name = '${escapeSQL(metadataSchema)}' ` +
@@ -418,18 +464,19 @@ async function preflightDuckLakeCatalogFormat(
             return "absent";
          }
       }
-      const result = await connection.runSQL(
+      const result = await runSQLBounded(
+         connection,
          `SELECT value FROM ${metadataRef} WHERE key = 'version' LIMIT 1;`,
       );
       const value = runSQLRows(result)[0]?.value;
       catalogFormat = typeof value === "string" ? value : undefined;
    } catch (error) {
-      const message = redactPgSecrets(
-         error instanceof Error ? error.message : String(error),
-      );
       logger.warn(
          "DuckLake catalog-format preflight read failed; falling back to ATTACH",
-         { dbName, error: message },
+         {
+            dbName,
+            ...duckDBErrorLogFields(error, (s) => redactSecrets(s, "operator")),
+         },
       );
       return "unknown";
    } finally {
@@ -449,7 +496,10 @@ async function preflightDuckLakeCatalogFormat(
    // check guarantees the pinned engine is covered.
    let engineVersion = "";
    try {
-      const versionResult = await connection.runSQL("SELECT version() AS v;");
+      const versionResult = await runSQLBounded(
+         connection,
+         "SELECT version() AS v;",
+      );
       engineVersion = String(runSQLRows(versionResult)[0]?.v ?? "");
    } catch (error) {
       logger.warn(
@@ -588,6 +638,9 @@ async function attachDuckLakeWithMode(
    ducklakeConfig: components["schemas"]["DucklakeConnection"],
    options: DestinationAttachMode,
 ): Promise<boolean> {
+   // An attach under a DuckDB-reserved catalog name can damage a shared
+   // instance, so one is refused before anything runs.
+   assertAttachableCatalogName(dbName);
    // Never implicitly auto-install, whatever the policy: the DuckLake stack is
    // installed explicitly below.
    await applyExtensionSessionSettings(connection, {
@@ -597,6 +650,9 @@ async function attachDuckLakeWithMode(
    await installAndLoadExtension(connection, "postgres");
    await installAndLoadExtension(connection, "aws");
    await installAndLoadExtension(connection, "httpfs");
+   if (ducklakeConfig.storage?.azureConnection) {
+      await installAndLoadExtension(connection, "azure");
+   }
    if (!ducklakeConfig.catalog?.postgresConnection) {
       throw new Error(
          `PostgreSQL connection configuration is required for DuckLake catalog: ${dbName}`,
@@ -619,14 +675,14 @@ async function attachDuckLakeWithMode(
    // The catalog's user and password reach DuckDB as a secret, never in the
    // attach path.
    const catalog = await createPgAttachSecret(connection, dbName, pgConnString);
-   // These three attach diagnostics stay at debug: `redactPgSecrets` removes the
+   // These three attach diagnostics stay at debug: `redactSecrets` removes the
    // password and URI userinfo but not the catalog host or the DATA_PATH, which
    // would disclose the bucket and prefix to every log reader at info. The mode
    // and outcome are logged at info below.
-   logger.debug(`pgConnString: ${redactPgSecrets(catalog.path)}`);
+   logger.debug(`pgConnString: ${redactSecrets(catalog.path, "operator")}`);
    const escapedPgConnString = escapeSQL(catalog.path);
    logger.debug(
-      `Final escaped connection string: ${redactPgSecrets(escapedPgConnString)}`,
+      `Final escaped connection string: ${redactSecrets(escapedPgConnString, "operator")}`,
    );
    // The data path: given, every attach uses it (and a read-write attach may
    // create the catalog there); omitted, the catalog's recorded path is used and
@@ -678,7 +734,7 @@ async function attachDuckLakeWithMode(
    ).replace(/^, /, "");
    const attachCommand = `ATTACH OR REPLACE 'ducklake:postgres:${escapedPgConnString}' AS ${quoteIdentifier(dbName, "duckdb")} (${attachClauses});`;
    logger.debug(
-      `Attaching DuckLake database using command: ${redactPgSecrets(attachCommand)}`,
+      `Attaching DuckLake database using command: ${redactSecrets(attachCommand, "operator")}`,
    );
    // A create (the admin API's, the only caller with first-attach settings)
    // that lost is not tried again: the retry would open the other creator's
@@ -694,6 +750,19 @@ async function attachDuckLakeWithMode(
          dbName,
          attachCommand,
          creating ? 1 : DUCKLAKE_INIT_RACE_ATTEMPTS,
+      );
+      options.onAttached?.();
+      // A cap that cannot be set leaves DuckDB's own pool, as before it was
+      // capped: logged, never a failed attach.
+      await capPostgresAttachPool(
+         connection,
+         ducklakeMetadataCatalog(dbName),
+         DUCKLAKE_CATALOG_SESSIONS,
+      ).catch((capError: unknown) =>
+         logger.warn("Could not cap a DuckLake catalog's Postgres sessions", {
+            dbName,
+            code: errorCodeOf(capError),
+         }),
       );
       // Origin and instance tell apart two attaches logged in one
       // millisecond: a connection's and a destination's, or two on one
@@ -738,7 +807,10 @@ async function attachDuckLakeWithMode(
    await secureCatalogStorage(connection, dbName, storage, {
       dataPath,
       metadataSchema,
-      readableSchemas: normalizeReadableSchemas(ducklakeConfig.readableSchemas),
+      readableSchemas: managedReadableSchemas({
+         ducklakeConnection: ducklakeConfig,
+         extractSchemas: options.extractSchemas,
+      }),
       options,
    });
    return true;
@@ -758,6 +830,7 @@ async function storageAttachment(
 ): Promise<AttachedDatabase | undefined> {
    const hasS3 = !!ducklakeConfig.storage?.s3Connection;
    const hasGCS = !!ducklakeConfig.storage?.gcsConnection;
+   const hasAzure = !!ducklakeConfig.storage?.azureConnection;
    if (hasS3) {
       // DuckDB signs an S3 read that no secret matches with a legacy key seeded
       // from the AWS_* environment, which would bypass the scope on the secret
@@ -785,7 +858,13 @@ async function storageAttachment(
              type: "gcs",
              gcsConnection: ducklakeConfig.storage!.gcsConnection,
           }
-        : undefined;
+        : hasAzure
+          ? {
+               name: `${dbName}_storage`,
+               type: "azure_storage",
+               azureStorageConnection: ducklakeConfig.storage!.azureConnection,
+            }
+          : undefined;
    if (storage) {
       resolveCloudStorageCredentials(storage, origin ?? "connection");
    }
@@ -892,7 +971,9 @@ async function secureCatalogStorage(
                {
                   code: DUCKLAKE_CATALOG_UNAVAILABLE,
                   connection: dbName,
-                  error: redactPgSecrets(errMessage(error)),
+                  ...duckDBErrorLogFields(error, (s) =>
+                     redactSecrets(s, "operator"),
+                  ),
                },
             );
          } else {
@@ -903,7 +984,9 @@ async function secureCatalogStorage(
                   connection: dbName,
                   origin: options.origin ?? "connection",
                   instance: duckDBInstanceId(connection),
-                  error: redactPgSecrets(errMessage(error)),
+                  ...duckDBErrorLogFields(error, (s) =>
+                     redactSecrets(s, "operator"),
+                  ),
                },
             );
             await connection
@@ -1005,8 +1088,8 @@ export function firstAttachClauses(options: {
  * quoted as an identifier inside the string literal the setting takes.
  */
 export function managedSearchPathSql(dbName: string): string {
-   const alias = `"${dbName.replace(/"/g, '""')}"`;
-   return `SET search_path = '${`${alias}.main`.replace(/'/g, "''")}'`;
+   const alias = quoteIdentifier(dbName, "duckdb");
+   return `SET search_path = ${sqlString(`${alias}.main`, "duckdb")}`;
 }
 
 async function getSchemasForDuckLake(
@@ -1020,13 +1103,13 @@ async function getSchemasForDuckLake(
          const catalogName = connection.name ?? "";
          const result = await runIntrospectionSQL(
             malloyConnection,
-            `SELECT schema_name FROM information_schema.schemata WHERE catalog_name = '${sqlLiteral(catalogName, connection.type)}' ORDER BY schema_name`,
+            `SELECT schema_name FROM information_schema.schemata WHERE catalog_name = ${sqlLiteralForType(catalogName, connection.type)} ORDER BY schema_name`,
          );
          // A managed connection reads only its catalog's `main` and readable
          // schemas (managed_catalog_scope.ts): the others are not listed to it.
          const readable =
             connection.managed === true
-               ? managedSchemas(connection.ducklakeConnection?.readableSchemas)
+               ? managedReadSchemas(connection)
                : undefined;
          const rows = standardizeRunSQLResult(result).filter(
             (row) =>
@@ -1070,7 +1153,7 @@ async function listTablesForDuckLake(
    if (
       connection.managed === true &&
       (catalogName.toLowerCase() !== (connection.name ?? "").toLowerCase() ||
-         !managedSchemas(connection.ducklakeConnection?.readableSchemas).has(
+         !managedReadSchemas(connection).has(
             actualSchemaName?.toLowerCase() ?? "",
          ) ||
          schemaName.split(".").length !== 2)
@@ -1088,7 +1171,7 @@ async function listTablesForDuckLake(
       async () => {
          const result = await runIntrospectionSQL(
             malloyConnection,
-            `SELECT table_name, column_name, data_type FROM information_schema.columns WHERE table_schema = '${sqlLiteral(actualSchemaName, connection.type)}' AND table_catalog = '${sqlLiteral(catalogName, connection.type)}' ${sqlInFilter("table_name", tableNames, connection.type)} ORDER BY table_name, ordinal_position`,
+            `SELECT table_name, column_name, data_type FROM information_schema.columns WHERE table_schema = ${sqlLiteralForType(actualSchemaName, connection.type)} AND table_catalog = ${sqlLiteralForType(catalogName, connection.type)} ${sqlInFilter("table_name", tableNames, connection.type)} ORDER BY table_name, ordinal_position`,
          );
          const rows = standardizeRunSQLResult(result);
          return groupColumnRowsIntoTables(rows, (t) => `${schemaName}.${t}`);
@@ -1099,7 +1182,8 @@ async function listTablesForDuckLake(
 /**
  * Why a DuckLake `connection` reaches DuckLake `destination`'s tables
  * (destination_overlap.ts): it names the same catalog database and metadata
- * schema, or its data path overlaps the destination's.
+ * schema (an unset one is {@link DEFAULT_METADATA_SCHEMA}, where DuckLake
+ * keeps it), or its data path overlaps the destination's.
  */
 function ducklakeOverlap(
    connection: ApiConnection,
@@ -1112,7 +1196,8 @@ function ducklakeOverlap(
    if (
       cCatalog !== undefined &&
       cCatalog === catalogKey(d.catalog?.postgresConnection) &&
-      (c.catalog?.metadataSchema ?? "") === (d.catalog?.metadataSchema ?? "")
+      effectiveMetadataSchema(c.catalog?.metadataSchema) ===
+         effectiveMetadataSchema(d.catalog?.metadataSchema)
    ) {
       return {
          reason: "it names the same DuckLake catalog",
@@ -1128,6 +1213,21 @@ function ducklakeOverlap(
       };
    }
    return undefined;
+}
+
+/**
+ * The schema of the catalog database a DuckLake catalog keeps its metadata
+ * in when `metadataSchema` is unset: `public`, whatever the catalog role's
+ * `search_path` names (the attach's own default, not the role's; see
+ * implicit_metadata_schema_postgres.spec.ts).
+ */
+export const DEFAULT_METADATA_SCHEMA = "public";
+
+/** The metadata schema a DuckLake catalog uses: its `metadataSchema`, else {@link DEFAULT_METADATA_SCHEMA}. */
+export function effectiveMetadataSchema(
+   metadataSchema: string | null | undefined,
+): string {
+   return metadataSchema || DEFAULT_METADATA_SCHEMA;
 }
 
 /** A data path, normalized for a prefix comparison. */

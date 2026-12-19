@@ -1,11 +1,14 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import { noteDeprecated } from "../deprecation_notes";
+import { compileFacts } from "./compile_facts";
+import { surfaceOf, type SurfaceRule } from "./surface_view";
+import type { InputVerdict } from "./inputs/refusal";
 import {
    EMPTY_BUILD_MANIFEST,
    GivenValue,
    isSourceDef,
-   MalloyConfig,
    MalloyError,
    Annotations,
    type Connection,
@@ -14,12 +17,13 @@ import {
    QueryMaterializer,
 } from "@malloydata/malloy";
 import * as Malloy from "@malloydata/malloy-interfaces";
+import {
+   modelAnnotationFactsOf,
+   type ModelAnnotationFacts,
+} from "./annotation_facts";
 import { DataStyles } from "@malloydata/render";
 import { withSpan } from "../telemetry";
-import {
-   recordServedCopyOutcome,
-   recordStoredColumnTypeMismatch,
-} from "../materialization_metrics";
+import { recordServedCopyOutcome } from "../materialization_metrics";
 import type { QueryServingHost } from "./query_serving";
 import { makeLegs, PersistedQueryServe } from "./materialization/serve/leg";
 import { SourceMap } from "./materialization/text/source_map";
@@ -39,13 +43,17 @@ import {
    INDEX_MODEL_NAME,
    NOTEBOOK_FILE_SUFFIX,
 } from "../constants";
+import { isUnconditionalDenyAuthorize } from "./entities/access_gates";
 import {
    BadRequestError,
+   ExtractRefinementRefusedError,
    ModelCompilationError,
    ModelNotFoundError,
+   modelNotQueryableMessage,
    NotQueryableError,
    OffSurfaceError,
 } from "../errors";
+import { refusalForCaller, UnpublishedSourceError } from "./discovery_lock";
 import {
    renderTagFindingsCache,
    renderTagFindingsKey,
@@ -58,8 +66,10 @@ import { type QueryAudit } from "./access_record";
 import {
    type Binding,
    EMPTY_SNAPSHOT,
+   extractEntriesOf,
    makeSnapshot,
    pin,
+   pinDeclared,
    type Pinned,
    type Snapshot,
 } from "./materialization/domain/binding";
@@ -93,17 +103,19 @@ import { isReportEligiblePath } from "./report";
 import {
    docNotesAboveArtifact,
    isNotebookReaderError,
+   isOneTileQuery,
    parseNotebookText,
    readNotebookCells,
    type NotebookReaderError,
 } from "./notebook";
-import { FILTER_ANNOTATION_PREFIX, type FilterDefinition } from "./filter";
-import { assertFilterGivensParse, gateGivenSource } from "./given";
 import {
-   deprecatedPersistAnnotations,
-   type DeprecatedPersistAnnotation,
-} from "./deprecated/persist_annotations";
-import { preaggregateLines } from "./materialization/plan/preaggregate_synonym";
+   isFilterNote,
+   type FilterDefinition,
+   type InvalidFilterNote,
+   parseFilterNotes,
+} from "./filter";
+import { gateGivenSource } from "./given";
+import { GivenBinder } from "./governance/givens";
 import { filterPublisherOwnedRenderLogs } from "./report_manifest";
 import {
    docCommentTitleAndDescription,
@@ -130,6 +142,7 @@ import {
    buildDerivationBaseMap,
    buildJoinBaseMap,
    extractRunTargetSourceNames,
+   extractRunTargets,
    lastRunStatementText,
    malloyIdentifiers,
    stripMalloyCommentsAndLiterals,
@@ -166,13 +179,6 @@ import {
 } from "./model_notebook_cell";
 import { quotedIdentifier } from "./malloy_text";
 import { runReadsPublished, scrubHiddenIds } from "./model_projection";
-import { compileOnlyDestinationConfig } from "./connection";
-import {
-   modelStorageTables,
-   ownBindings,
-   type SourceTypeMismatches,
-   STORED_COLUMN_TYPE_MISMATCH_CODE,
-} from "./materialization/serve/storage_bindings";
 import type { MaterializePlan } from "./materialization/domain/table_plans";
 import { RollupVariantServe } from "./materialization/serve/rollup_variants";
 import type { CapabilityRound } from "./materialization/domain/collation";
@@ -185,22 +191,14 @@ import {
    planModelPersistedViews,
 } from "./materialization/plan/persisted_view";
 import {
-   chainBuildText,
    resultShapeOf,
    ServedCopyServe,
    type ServedCopyProblem,
 } from "./materialization/serve/served_copy_serve";
-import type {
-   ChainBuildRequest,
-   ChainBuildText,
-} from "./materialization/domain/chain_build";
 
 import { PersistedViewServe } from "./materialization/serve/view_variants";
 import { sourceChain } from "./materialization/text/source_map";
-import type {
-   PersistedResultOf,
-   ViewServeVerdict,
-} from "./materialization/serve/serve_verdict";
+import type { PersistedResultOf } from "./materialization/serve/serve_verdict";
 
 export type { ModelConnectionInput, ModelType } from "./model_runtime";
 export type { ModelQueryResults } from "./model_serving";
@@ -213,14 +211,42 @@ import {
    type QueryBoundaryPolicy,
 } from "./model_policy";
 import { QueryPrivileges, type QueryRequest } from "./model_query_request";
-import { annotationNearMisses, authoredNotes } from "./annotation_near_miss";
-import { managedTablePathRefusal } from "./managed_catalog_scope";
-import { sameCatalogTablesReadable } from "./same_catalog_tables";
+import { type QueryTarget, queryTargetOf } from "./query_target";
+import {
+   atFileLine,
+   modelAnnotationFindings,
+} from "./model_annotation_findings";
+import {
+   authorSqlInventory,
+   type AuthorSqlInventory,
+} from "./author_sql_inventory";
+import { extractBinderOf } from "./extracts/extract_binding";
+import { scrubPhysicalNames } from "./extracts/extract_name";
+import {
+   physicalTableReads,
+   type PhysicalTableRead,
+} from "./physical_table_reads";
+import {
+   GENERATED_PREFIX,
+   isGeneratedExtractName,
+} from "./extracts/extract_scan";
+import {
+   compiledLiveCall,
+   LiveCallCache,
+   type LiveCall,
+} from "./extracts/extract_result_metadata";
+import {
+   queryRefinementRefused,
+   refinedQueryCall,
+   refinementRefused,
+   rerootViewCall,
+} from "./extracts/extract_reroot_query";
 import {
    type ColumnContract,
    parseContract,
 } from "./materialization/domain/column_contract";
-import { type AnnotationFinding } from "./annotation_reader";
+import { type AnnotationFinding, routeGroup } from "./annotation_reader";
+import { isTooLargeToSerialize } from "./model_limits";
 export { QueryPrivileges } from "./model_query_request";
 export type { QueryRequest } from "./model_query_request";
 
@@ -302,6 +328,31 @@ export const RENDER_TAG_CODE = "render-tag";
  */
 export const RENDER_TAG_CHECK_FAILED_CODE = "render-tag-check-failed";
 
+/**
+ * The larger parts of a model read to build (model.controller.ts: a read's
+ * `include` names them; with no `include`, every part is built).
+ */
+export interface ModelReadParts {
+   /** The served `modelDef`: outside the spec, and most of a large model's read. */
+   modelDef: boolean;
+   modelInfo: boolean;
+   sourceInfos: boolean;
+}
+
+/** Every part, as a read that names none has always been served. */
+export const ALL_MODEL_READ_PARTS: ModelReadParts = Object.freeze({
+   modelDef: true,
+   modelInfo: true,
+   sourceInfos: true,
+});
+
+/** No larger part: a caller that only needs to know the file compiled. */
+export const NO_MODEL_READ_PARTS: ModelReadParts = Object.freeze({
+   modelDef: false,
+   modelInfo: false,
+   sourceInfos: false,
+});
+
 /** What a {@link Model} is built from; only the first four are always known. */
 export interface ModelState {
    packageName: string;
@@ -340,6 +391,46 @@ export interface ModelState {
    modelFile?: string;
 }
 
+/** A `#(filter)` note a file declares that the query path cannot apply as written. */
+export type FilterNoteFinding =
+   | { source: string; kind: "invalid"; note: InvalidFilterNote }
+   | { source: string; kind: "not-read"; annotation: string };
+
+/**
+ * `results` of a view target's call, re-rooted on `generated`, named as
+ * the caller named it: the result, its annotations included, and its
+ * serialized form say `view`, never the generated query a caller may not
+ * write.
+ */
+function withViewNamed(
+   results: ModelQueryResults,
+   generated: string,
+   view: string,
+): ModelQueryResults {
+   const rename = (text: string) => text.replaceAll(generated, view);
+   return {
+      ...results,
+      result: JSON.parse(
+         rename(JSON.stringify(results.result)),
+      ) as ModelQueryResults["result"],
+      serializedResult: rename(results.serializedResult),
+   };
+}
+
+/**
+ * `JSON.stringify(value)`, or undefined when the runtime cannot build the
+ * text (`RangeError`: longer than its string limit, or nested past its
+ * stack). Any other error is thrown as before.
+ */
+export function stringifyOrUndefined(value: unknown): string | undefined {
+   try {
+      return JSON.stringify(value);
+   } catch (error) {
+      if (isTooLargeToSerialize(error)) return undefined;
+      throw error;
+   }
+}
+
 export class Model {
    private packageName: string;
    private modelPath: string;
@@ -349,20 +440,7 @@ export class Model {
    private modelDef: ModelDef | undefined;
    /** See {@link ModelState.modelFile}. */
    private modelFile: string | undefined;
-   /** See {@link declaredDeprecatedPersistAnnotations}. */
-   private deprecatedPersistAnnotationsMemo:
-      | DeprecatedPersistAnnotation[]
-      | undefined;
    private modelInfo: Malloy.ModelInfo | undefined;
-   /**
-    * The connections a stored table resolves against: this environment's
-    * storage destinations, resolved on each use so a list change takes
-    * effect without a reload. Deliberately NOT the config this model itself
-    * compiles against, so a destination is never resolvable from the
-    * author's model, a notebook cell or a query. Absent: nothing serves from
-    * storage.
-    */
-   private serveDestinationConfig?: () => MalloyConfig;
    /**
     * Bindings this model serves in place of its package's (see
     * {@link setServeBindings}): a model driven outside a package.
@@ -408,8 +486,33 @@ export class Model {
               snapshot: Snapshot;
               lane?: ReturnType<ServedCopyServe["scopeLane"]>;
            },
-        ) => Promise<void>)
+        ) => Promise<{
+           readonly undecided?: readonly string[];
+           readonly failed?: readonly {
+              readonly source: string;
+              readonly code: string;
+           }[];
+        } | void>)
       | undefined;
+
+   /** The package copy's input verdicts (docs/inputs.md, §5), read as each query runs. */
+   private inputRefusals:
+      | (() => ReadonlyMap<string, InputVerdict> | undefined)
+      | undefined;
+
+   /** Read the package copy's input verdicts through `reader`. */
+   public setInputRefusals(
+      reader: () => ReadonlyMap<string, InputVerdict> | undefined,
+   ): void {
+      this.inputRefusals = reader;
+   }
+
+   /** What a query the warehouse rejects calls, to check the version's inputs again. */
+   private inputRecheck: (() => void) | undefined;
+
+   public setInputRecheck(recheck: () => void): void {
+      this.inputRecheck = recheck;
+   }
 
    /** Set what {@link recordScopeFactsOver} records through. */
    public setScopeFactsRecorder(
@@ -420,18 +523,6 @@ export class Model {
 
    /** The contracts of the tables set directly ({@link setServeBindings}). */
    private contractsOverride: ReadonlyMap<string, ColumnContract> | undefined;
-   /** {@link storageTables}, for the snapshot bindings it was read from. */
-   private storageTablesMemo:
-      | {
-           bindings: readonly Binding[];
-           modelDef: ModelDef | undefined;
-           tables: ReturnType<typeof modelStorageTables>;
-        }
-      | undefined;
-   /** Tables already reported for a stored column type mismatch. */
-   private readonly typeMismatchesLogged = new Set<string>();
-   /** Sources already reported as served live for a name clash. */
-   private readonly shadowedSourcesLogged = new Set<string>();
    /**
     * The `#@ persist` view leg: a router candidate only when a source this
     * model sees persists a view.
@@ -440,7 +531,6 @@ export class Model {
       modelPath: () => this.modelPath,
       modelDef: () => this.modelDef,
       modelMaterializer: () => this.modelMaterializer,
-      serveDestinationConfig: () => this.servingDestinationConfig(),
       catalog: () => this.policy.materializedTables(),
       planModelPersistedViews,
       planModelPersistedQueries,
@@ -454,7 +544,6 @@ export class Model {
          modelPath: () => this.modelPath,
          modelDef: () => this.modelDef,
          modelMaterializer: () => this.modelMaterializer,
-         serveDestinationConfig: () => this.servingDestinationConfig(),
          planModelPersistedViews,
          planModelPersistedQueries,
       },
@@ -470,20 +559,13 @@ export class Model {
       | Parameters<ServedCopyServe["setContext"]>
       | undefined;
    /**
-    * The rollup leg: a router candidate when this model sees a rollup,
-    * `#(rollup)` or its synonym `#@ preaggregate`.
+    * The rollup leg: a router candidate when this model sees a `#(rollup)`
+    * rollup.
     */
    private rollupVariants = new RollupVariantServe({
       modelPath: () => this.modelPath,
       modelDef: () => this.modelDef,
-      serveDestinationConfig: () => this.servingDestinationConfig(),
       catalog: () => this.policy.materializedTables(),
-      // A joined source's `storage=` rollup is read through a join only from
-      // a query source the served copy reads in the same destination.
-      joinRollupBasis: async (pinned) =>
-         this.servedCopyEnabled()
-            ? this.servedCopy.joinRollupBasis(pinned)
-            : undefined,
       planSourceRollups,
       rollupGateEnforcedAtRead,
    });
@@ -504,6 +586,8 @@ export class Model {
     * on disk is newer than the served IR.
     */
    private compiledSourceText: string | undefined;
+   /** The text the IR was built from, when a re-root made it differ from {@link compiledSourceText}. */
+   private rerootedSourceText: string | undefined;
    /**
     * The non-fatal gate findings this model's load made, which the package
     * carries as warnings (`row-level-gate-*`).
@@ -651,34 +735,47 @@ export class Model {
       this.modelFile = state.modelFile;
       this.modelMaterializer = state.modelMaterializer;
       this.sources = state.sources;
-      this.queries = state.queries;
-      this.sourceInfos = state.sourceInfos;
+      // A query the extracts compile generates is never discovered.
+      this.queries = state.queries?.filter(
+         (q) => !isGeneratedExtractName(q.name),
+      );
+      this.sourceInfos = state.sourceInfos?.filter(
+         (s) => !isGeneratedExtractName(s.name),
+      );
       this.runnableNotebookCells = state.runnableNotebookCells;
       this.compilationError = state.compilationError;
       this.filterMap = state.filterMap ?? new Map();
       this.givens = state.givens;
       this.policy = state.policy ?? ModelPolicy.standalone();
       this.governor = new QueryGovernor(this.governorHost(state.gateRuntime));
-      this.modelInfo =
+      this.modelInfo = withoutGeneratedEntries(
          state.modelInfo ??
-         (this.modelDef ? modelInfoOf(this.modelDef) : undefined);
+            (this.modelDef ? modelInfoOf(this.modelDef) : undefined),
+      );
 
       // One-time `#(filter)` deprecation notice per Model instance.
       if (this.filterMap.size > 0) {
-         logger.warn(
-            `Model "${this.packageName}/${this.modelPath}" uses deprecated #(filter) annotations. Migrate to given: — see ${GIVENS_DOCS_URL}`,
-            {
+         // Counted per package load (service/deprecated/lints.ts).
+         noteDeprecated("filter_annotation", {
+            count: 0,
+            fields: {
                packageName: this.packageName,
                modelPath: this.modelPath,
                filterSourceCount: this.filterMap.size,
             },
-         );
+            vars: {
+               packageName: this.packageName,
+               modelPath: this.modelPath,
+               docs: GIVENS_DOCS_URL,
+            },
+         });
       }
    }
 
    /**
     * The sources THIS file declares deprecated `#(filter)` annotations on: the
-    * annotation is written in this file, on the source's own statement. Unlike
+    * annotation is written in this file (a `.malloynb`'s cells included), on
+    * the source's own statement. Unlike
     * `filterMap`, which also holds every source that inherits a filter (an
     * `extend` of a filtered source) and every filtered source an import brings
     * in, this names each declaration exactly once, in the file to change.
@@ -691,13 +788,59 @@ export class Model {
          const own = entry.annotations?.blockNotes ?? [];
          const declares = own.some(
             (note) =>
-               note.text.trim().startsWith(FILTER_ANNOTATION_PREFIX) &&
+               isFilterNote(note.text) &&
                note.at !== undefined &&
-               this.declaredHere(note.at.url),
+               this.declaresNote(note.at.url),
          );
          if (declares) names.push(entry.as || entry.name);
       }
       return names.sort();
+   }
+
+   /**
+    * The `#(filter)` problems THIS file declares, each once, on the source it
+    * is written on: a note that does not parse (dropped alone, or refusing the
+    * source's queries when it is `required`), and a note Malloy files under
+    * the source's `notes`, which the filter walk never reads.
+    */
+   public declaredFilterNoteFindings(): FilterNoteFinding[] {
+      if (!this.modelDef) return [];
+      const findings: FilterNoteFinding[] = [];
+      const ownFilterNotes = (
+         notes: { text: string; at?: { url: string } }[],
+      ) =>
+         notes.filter(
+            (note) =>
+               isFilterNote(note.text) &&
+               note.at !== undefined &&
+               this.declaresNote(note.at.url),
+         );
+      for (const entry of Object.values(this.modelDef.contents)) {
+         if (!isSourceDef(entry)) continue;
+         const source = entry.as || entry.name;
+         const blockNotes = ownFilterNotes(entry.annotations?.blockNotes ?? []);
+         for (const note of parseFilterNotes(blockNotes.map((n) => n.text))
+            .invalid) {
+            findings.push({ source, kind: "invalid", note });
+         }
+         for (const note of ownFilterNotes(entry.annotations?.notes ?? [])) {
+            findings.push({
+               source,
+               kind: "not-read",
+               annotation: note.text.trim(),
+            });
+         }
+      }
+      return findings;
+   }
+
+   /**
+    * Whether a note at `url` is this file's own: written in the file, or in
+    * one of its `.malloynb` cells, each compiled as an `internal://`
+    * document, as the annotation scan reads it (`authoredNotes`).
+    */
+   private declaresNote(url: string): boolean {
+      return this.declaredHere(url) || url.startsWith("internal://");
    }
 
    /**
@@ -712,21 +855,6 @@ export class Model {
       } catch {
          return false;
       }
-   }
-
-   /**
-    * The deprecated v1 `#@ preaggregate` annotations THIS file declares, each
-    * once, at the measure it is written on.
-    */
-   public declaredDeprecatedPersistAnnotations(): DeprecatedPersistAnnotation[] {
-      if (!this.modelDef) return [];
-      // Read per package request, and the model never changes: walk it once.
-      return (this.deprecatedPersistAnnotationsMemo ??=
-         deprecatedPersistAnnotations(
-            this.modelDef,
-            (url) => this.declaredHere(url),
-            preaggregateLines,
-         ));
    }
 
    /** The parsed filter definitions for a source; empty when none. */
@@ -761,15 +889,6 @@ export class Model {
    }
 
    /**
-    * Whether the model declares any `#(authorize)` gate at all, on any
-    * source. Lets callers cheaply skip authorize work for ungated models
-    * without compiling a probe.
-    */
-   public hasAuthorize(): boolean {
-      return this.sources?.some((s) => (s.authorize?.length ?? 0) > 0) ?? false;
-   }
-
-   /**
     * This model's authorization: every gate a query passes after the query
     * boundary (see {@link QueryGovernor}). Built once in the constructor,
     * after the state it reads is set.
@@ -792,6 +911,10 @@ export class Model {
          packageName: this.packageName,
          modelPath: this.modelPath,
          gateRuntime,
+         isExtractTable: (entryPoint) =>
+            extractBinderOf(this.servedCopyContext?.[1])?.isTargetTable(
+               entryPoint,
+            ) ?? false,
          modelDef: () => this.modelDef,
          modelMaterializer: () => this.modelMaterializer,
          sources: () => this.sources,
@@ -840,17 +963,24 @@ export class Model {
       return this.governor.assertAuthorized(...args);
    }
 
+   /** See {@link QueryGovernor.lockOutcome}. */
+   public lockOutcome(
+      ...args: Parameters<QueryGovernor["lockOutcome"]>
+   ): ReturnType<QueryGovernor["lockOutcome"]> {
+      return this.governor.lockOutcome(...args);
+   }
+
    /** See {@link QueryGovernor.assertAuthorizedForAllSources}. */
    public assertAuthorizedForAllSources(
       ...args: Parameters<QueryGovernor["assertAuthorizedForAllSources"]>
-   ): Promise<void> {
+   ): ReturnType<QueryGovernor["assertAuthorizedForAllSources"]> {
       return this.governor.assertAuthorizedForAllSources(...args);
    }
 
    /** See {@link QueryGovernor.assertAuthorizedFromCompiledRunnable}. */
    public assertAuthorizedFromCompiledRunnable(
       ...args: Parameters<QueryGovernor["assertAuthorizedFromCompiledRunnable"]>
-   ): Promise<void> {
+   ): ReturnType<QueryGovernor["assertAuthorizedFromCompiledRunnable"]> {
       return this.governor.assertAuthorizedFromCompiledRunnable(...args);
    }
 
@@ -881,7 +1011,7 @@ export class Model {
    /** See {@link QueryGovernor.assertAuthorizedForRunnable}. */
    public assertAuthorizedForRunnable(
       ...args: Parameters<QueryGovernor["assertAuthorizedForRunnable"]>
-   ): Promise<void> {
+   ): ReturnType<QueryGovernor["assertAuthorizedForRunnable"]> {
       return this.governor.assertAuthorizedForRunnable(...args);
    }
 
@@ -915,6 +1045,7 @@ export class Model {
          dataStyles,
          modelType,
          compiledTextFor,
+         rerootedTextFor,
       } = await Model.getModelRuntime(
          packagePath,
          modelPath,
@@ -979,6 +1110,7 @@ export class Model {
             gateRuntime: runtime as HydrationRuntime,
          });
          model.compiledSourceText = compiledTextFor(modelURL);
+         model.rerootedSourceText = rerootedTextFor(modelURL);
          model.gateLoadWarningList = checked?.warnings ?? [];
          return model;
       } catch (thrown) {
@@ -1106,28 +1238,31 @@ export class Model {
          givens,
          modelInfo,
          policy: options.policy,
-         // `malloyConfig` is deliberately not captured for serve shapes: that
-         // would put a storage destination in reach of the author's namespace
-         // (see Package.setServeDestinationConfig). The gate runtime must be
-         // the SAME one that hydrated `modelMaterializer`, so grafts share this
+         // The gate runtime must be the SAME one that hydrated `modelMaterializer`, so grafts share this
          // model's given identities.
          gateRuntime: runtime,
       });
       // Paired with `modelDef` above: the coordinates in that IR index this
       // text and no other revision of the file.
       model.compiledSourceText = data.modelSourceText;
+      model.rerootedSourceText = data.modelCompiledText;
       model.preparedRenderTagResults = data.renderTagResults as
          | { label: string; result?: Malloy.Result }[]
          | undefined;
       model.preparedRenderTagResultsDigest = data.renderTagResultsDigest;
       model.gateLoadWarningList = gateWarnings;
+      model.workerAnnotationFindings = data.annotationFindings as
+         | AnnotationFinding[]
+         | undefined;
+      model.authorSql = data.authorSql as AuthorSqlInventory | undefined;
+      model.physicalReads = data.physicalTableReads;
       return model;
    }
 
    /**
     * Build a materializer's Malloy `QueryModel` once, on the base model it
     * holds, so every query compiled against it reuses it: this Model's own
-    * materializer, a row-level grafted one, or the storage serve shape.
+    * materializer or a row-level grafted one.
     *
     * Malloy reuses the base model's `QueryModel` for a query that does not
     * modify the model, but only if one already exists; otherwise every prepare
@@ -1212,7 +1347,7 @@ export class Model {
 
    /**
     * This file's own model-level `queryMetadata` declaration
-    * (`## materialization.queryMetadata.*` or `## queryMetadata.*`), or null.
+    * (`## query_metadata.*`), or null.
     * Exposed for the publish gate, which otherwise sees only persist sources'
     * declarations. Memoized: called per package inside `listPackages`, and a
     * reload replaces the `Model`, so no invalidation is needed.
@@ -1228,7 +1363,7 @@ export class Model {
    }
 
    /**
-    * Each top-level source's OWN `#@ queryMetadata.*`, for the sources that
+    * Each top-level source's OWN `#@ query_metadata.*`, for the sources that
     * declare one — including sources that persist nothing, which the publish
     * gate would otherwise never validate. Memoized like
     * {@link getDeclaredQueryMetadata}.
@@ -1350,6 +1485,9 @@ export class Model {
    /** Memo for {@link annotationNearMisses}; a model's IR never changes. */
    private nearMissFindings: AnnotationFinding[] | undefined;
 
+   /** `SerializedModel.annotationFindings`: the worker's scan of this IR. */
+   private workerAnnotationFindings: readonly AnnotationFinding[] | undefined;
+
    /**
     * The annotations this model file wrote that do nothing: near misses of a
     * route Publisher owns, and prefixes Malloy cannot route (see
@@ -1357,11 +1495,36 @@ export class Model {
     */
    public annotationNearMisses(): AnnotationFinding[] {
       if (this.nearMissFindings === undefined) {
-         this.nearMissFindings = this.modelDef
-            ? annotationNearMisses(authoredNotes(this.modelDef))
-            : [];
+         const findings =
+            this.workerAnnotationFindings ??
+            (this.modelDef
+               ? modelAnnotationFindings(this.modelDef, {
+                    notebook: this.isNotebook(),
+                 })
+               : []);
+         this.nearMissFindings = findings.map((finding) =>
+            atFileLine(finding, this.runnableNotebookCells),
+         );
       }
       return this.nearMissFindings;
+   }
+
+   /** {@link authorSqlInventory}'s memo, or `SerializedModel.authorSql`: the worker's read of this IR. */
+   private authorSql: AuthorSqlInventory | undefined;
+
+   /** The author SQL this model holds (author_sql_inventory.ts); none when it did not compile. */
+   public authorSqlInventory(): AuthorSqlInventory {
+      this.authorSql ??= authorSqlInventory(this.modelDef ?? {});
+      return this.authorSql;
+   }
+
+   /** {@link physicalTableReads}'s memo, or `SerializedModel.physicalTableReads`: the worker's read of this IR, which never changes. */
+   private physicalReads: PhysicalTableRead[] | undefined;
+
+   /** The reads this model makes of a Publisher-written table by its physical name; none when it did not compile. */
+   public physicalTableReads(): PhysicalTableRead[] {
+      this.physicalReads ??= physicalTableReads(this.modelDef ?? {});
+      return this.physicalReads;
    }
 
    /** The compiled query of each notebook cell that runs one, with the model state its query compiled in. */
@@ -1399,6 +1562,17 @@ export class Model {
     */
    public getCompiledSourceText(): string | undefined {
       return this.compiledSourceText;
+   }
+
+   /**
+    * The text the IR's locations index: {@link getCompiledSourceText}, or,
+    * for a file the load re-rooted (an extract's readers), the rewrite the
+    * compiler was handed, which keeps the file's lines but not every
+    * column. Discovery slices code out of this; the file's own text stays
+    * {@link getCompiledSourceText}.
+    */
+   public getIndexedSourceText(): string | undefined {
+      return this.rerootedSourceText ?? this.compiledSourceText;
    }
 
    /**
@@ -1451,11 +1625,11 @@ export class Model {
     * {@link getReportModelFacts} plus what each layout tile's compiled query
     * reads (`compiledTileGivens`), for the manifest discovery serves.
     *
-    * The static walk misses a given read through a joined source's `where:`, a
-    * dimension defined with `$X`, or a gate, and cannot resolve a refinement;
-    * Malloy's `givenUsage` has all of those. About a millisecond per tile, and
-    * cached for this Model's life. A tile that fails to compile keeps the
-    * static answer.
+    * What a view or a refinement reads is known only from its compile:
+    * Malloy's `PreparedQuery.givens` covers a given read through a joined
+    * source's `where:`, a dimension defined with `$X`, or a gate. About a
+    * millisecond per tile, and cached for this Model's life. A tile that fails
+    * to compile has no answer, so its report shows the whole control row.
     */
    public getCompiledReportModelFacts(): Promise<ReportModelFacts | undefined> {
       this.compiledReportFacts ??= this.compileReportModelFacts().then(
@@ -1479,11 +1653,8 @@ export class Model {
          // Discovery builds it again and reports the throw.
          return facts;
       }
-      const compiled = await compileTileGivens(
-         tiles,
-         materializer,
-         this.modelDef?.givens,
-         (source) => gateGivenSource(this.sources ?? [], source),
+      const compiled = await compileTileGivens(tiles, materializer, (source) =>
+         gateGivenSource(this.sources ?? [], source),
       );
       return { ...facts, compiledTileGivens: compiled };
    }
@@ -1518,7 +1689,7 @@ export class Model {
    public assertFileOnSurface(): void {
       if (!this.fileOnSurface()) {
          throw this.notQueryable(
-            `No queryable model "${this.modelPath}".`,
+            modelNotQueryableMessage(this.modelPath),
             true,
             "model",
          );
@@ -1533,6 +1704,10 @@ export class Model {
    }
 
    /** {@link assertFileOnSurface}'s test: no boundary, or this file is an entry point. */
+   public isFileOnSurface(): boolean {
+      return this.fileOnSurface();
+   }
+
    private fileOnSurface(): boolean {
       if (this.boundaryInert()) return true;
       return this.queryBoundary.isQueryEntryPoint || this.isNotebook();
@@ -1696,6 +1871,21 @@ export class Model {
    }
 
    /**
+    * What this compile's sources declare in their annotations, for
+    * `withAnnotationFacts`: computed on first read and kept with the
+    * compile, so a model read does not walk its sources again.
+    */
+   public annotationFacts(): ModelAnnotationFacts {
+      this.annotationFactsMemo ??= modelAnnotationFactsOf(
+         this.sourceInfos ?? [],
+         this.modelDef,
+      );
+      return this.annotationFactsMemo;
+   }
+
+   private annotationFactsMemo: ModelAnnotationFacts | undefined;
+
+   /**
     * Stable identity of the definition `name` resolves to IN THIS MODEL's
     * namespace: declaring file plus position. This makes the package-wide
     * union safe: keyed on bare names, model A's exported `customers` would
@@ -1781,6 +1971,47 @@ export class Model {
    }
 
    /**
+    * The rule caller text compiles under (surface_view.ts): a source or query
+    * is in the namespace caller text sees only when `run:` of it would pass
+    * the boundary. Undefined under an inert boundary, where every name is on
+    * the surface. One function per model, so its views are cached with it.
+    */
+   public surfaceRule(): SurfaceRule | undefined {
+      const boundary = this.queryBoundary;
+      const { mode, exploresDeclared } = boundary;
+      if (mode === "all" || !exploresDeclared) return undefined;
+      // A package metadata update can replace the boundary in place: a new
+      // boundary is a new rule, so the views cached under the old one go.
+      if (this.surfaceRuleBoundary !== boundary) {
+         this.surfaceRuleBoundary = boundary;
+         this.surfaceRuleMemo = undefined;
+         this.onSurfaceMemo.clear();
+      }
+      this.surfaceRuleMemo ??= (name) => {
+         let onSurface = this.onSurfaceMemo.get(name);
+         if (onSurface === undefined) {
+            try {
+               this.assertQueryBoundaryEarly(
+                  undefined,
+                  undefined,
+                  `run: ${quotedIdentifier(name)}`,
+               );
+               onSurface = true;
+            } catch (error) {
+               if (!(error instanceof NotQueryableError)) throw error;
+               onSurface = false;
+            }
+            this.onSurfaceMemo.set(name, onSurface);
+         }
+         return onSurface;
+      };
+      return this.surfaceRuleMemo;
+   }
+   private surfaceRuleMemo: SurfaceRule | undefined;
+   private surfaceRuleBoundary: unknown;
+   private readonly onSurfaceMemo = new Map<string, boolean>();
+
+   /**
     * Query boundary, step 1 of 2 — the PRE-compilation gate for "queryable ==
     * discoverable": a top-level target must be on the package's discovery
     * surface. This is the *what* axis; `#(authorize)` is the orthogonal *who*
@@ -1798,8 +2029,10 @@ export class Model {
       sourceName?: string,
       queryName?: string,
       query?: string,
-      /** More author text whose declarations count as derivation edges: the
-       *  notebook cells before this one. Never caller text. */
+      /** More text whose declarations count as derivation edges: the
+       *  notebook cells before this one, or a document's readable definition
+       *  cells on /compile. A name it declares only defers to the compiled
+       *  check; it never clears one. */
       derivationContext?: string,
    ): "cleared" | "deferred" {
       // No surface or "all": everything compiled stays queryable.
@@ -1832,14 +2065,7 @@ export class Model {
             return "deferred";
          }
          // The refusal names the caller's own words.
-         if (sourceName) {
-            throw this.notQueryable(
-               `No queryable source "${sourceName}".`,
-               this.declaresSource(sourceName),
-               "source",
-               sourceName,
-            );
-         }
+         if (sourceName) throw this.unpublishedSourceRefusal(sourceName);
          throw this.notQueryable(
             `No queryable query "${queryName}".`,
             (this.queries ?? []).some((q) => q.name === queryName),
@@ -1853,34 +2079,130 @@ export class Model {
          const admission = this.sourceAdmission(sourceName);
          if (admission === "curated") return "cleared";
          if (admission === "report") return "deferred";
-         throw this.notQueryable(
-            `No queryable source "${sourceName}".`,
-            this.declaresSource(sourceName),
-            "source",
-            sourceName,
-         );
+         throw this.unpublishedSourceRefusal(sourceName);
       }
 
-      // Ad-hoc text: deny a model-declared, non-curated target that does not
-      // derive from a curated one. Every `run:` is read, since Malloy compiles
-      // (and reports errors for) every statement. Anything else defers.
-      for (const target of query ? extractRunTargetSourceNames(query) : []) {
-         if (
-            !this.isCuratedSource(target) &&
-            !this.derivesFromCurated(target, query, derivationContext) &&
-            this.declaresSource(target)
-         ) {
-            // Not the name: in a gated model this must not reveal which hidden
-            // names are real.
-            throw this.notQueryable(
+      // Ad-hoc text: deny a run target that is off the surface, or that names
+      // nothing at all. Every `run:` is read, since Malloy compiles (and
+      // reports errors for) every statement. Anything else defers.
+      const refused = query
+         ? this.unpublishedRunTarget(query, derivationContext)
+         : undefined;
+      if (refused) {
+         if (refused.kind === "query") {
+            // Explained in an ungated model; otherwise worded as a missing name.
+            const explained = this.notQueryable(
                "Query target is not queryable.",
                true,
-               "source",
-               target,
+               "query",
+               refused.name,
             );
+            if (explained instanceof OffSurfaceError) throw explained;
          }
+         throw this.unpublishedSourceRefusal(
+            refused.name,
+            "Query target is not queryable.",
+         );
       }
       return "deferred";
+   }
+
+   /**
+    * The first `run:` target of ad-hoc `query` that the boundary refuses before
+    * compiling, or undefined when every target is admitted or left to the
+    * compiled check:
+    *
+    * - a source this model declares that is not curated and does not derive
+    *   from a curated one (`kind: "source"`);
+    * - a name this model declares as neither a source nor a query, and the
+    *   text does not declare either: it names nothing, so the compile would
+    *   fail and be refused with the same 404 (`kind: "missing"`);
+    * - a query this model declares, not exported, over a source the boundary
+    *   refuses: the compiled check would refuse it too (`kind: "query"`).
+    *
+    * Refusing a missing name here, with a hidden one, is what keeps the two
+    * answers identical: after this point the pre-compile lock scan can answer
+    * a text that mentions a locked name with its own sentence, which a hidden
+    * name would then get and a missing one would not.
+    */
+   private unpublishedRunTarget(
+      query: string,
+      derivationContext?: string,
+   ): { name: string; kind: "source" | "missing" | "query" } | undefined {
+      const callerDeclared = buildDerivationBaseMap(
+         derivationContext ? `${derivationContext}\n${query}` : query,
+      );
+      const admitted = (name: string) =>
+         this.isCuratedSource(name) ||
+         this.derivesFromCurated(name, query, derivationContext);
+      for (const { name: target, connectionCall } of extractRunTargets(query)) {
+         if (admitted(target)) continue;
+         if (this.declaresSource(target)) {
+            return { name: target, kind: "source" };
+         }
+         if (callerDeclared.has(target)) continue;
+         // `run: duckdb.table(…)` / `.sql(…)`: a connection, not a name; the
+         // compiled check refuses it. Read from the tokens after the target,
+         // so a comment spelling `name.table(` cannot skip this refusal for a
+         // missing name and tell it apart from a hidden one.
+         if (connectionCall) continue;
+         const modelQuery = this.queries?.find((q) => q.name === target);
+         if (modelQuery) {
+            const base = modelQuery.sourceName;
+            if (this.isCuratedQuery(target) || !base || admitted(base)) {
+               continue;
+            }
+            return { name: target, kind: "query" };
+         }
+         return { name: target, kind: "missing" };
+      }
+      return undefined;
+   }
+
+   /**
+    * The boundary's 404 for a source the caller named that is not published
+    * here: a hidden source and a name that does not exist read the same, and
+    * list only what the surface already shows. An ungated model explains a
+    * hidden source instead (see {@link notQueryable}), worded from `explained`.
+    * As thrown it lists nothing; {@link runQuery} writes in the list the
+    * caller's givens show ({@link refusalForCaller}).
+    */
+   private unpublishedSourceRefusal(
+      name: string,
+      explained = `No queryable source "${name}".`,
+   ): NotQueryableError {
+      const error = this.notQueryable(
+         explained,
+         this.declaresSource(name),
+         "source",
+         name,
+      );
+      if (error instanceof OffSurfaceError) return error;
+      return new UnpublishedSourceError(
+         name,
+         this.modelPath,
+         this.publishedSourceNames(),
+         this,
+      );
+   }
+
+   /**
+    * The sources any caller may query by name through this file, as the
+    * model read lists them with no givens: curated, and not locked outright
+    * with `#(authorize) false`, which discovery withholds.
+    */
+   private publishedSourceNames(): string[] {
+      // Every source this file sees, held to the package's surface by
+      // isCuratedSource: a report exports nothing of its own.
+      return (this.getSources(true) ?? [])
+         .filter(
+            (s): s is ApiSource & { name: string } =>
+               !!s.name &&
+               this.isCuratedSource(s.name) &&
+               !isUnconditionalDenyAuthorize(s),
+         )
+         .map((s) => s.name)
+         .sort((a, b) => a.localeCompare(b));
    }
 
    /**
@@ -1984,6 +2306,14 @@ export class Model {
          if (
             (query || derivationContext || this.fileDerivationBases) &&
             this.derivesFromCurated(compiledSource, query, derivationContext)
+         )
+            return;
+         // `run: q -> {…}` over an exported named query compiles to the
+         // query's own base, which may be hidden: running the query further is
+         // admitted as running it is (#1161). The base's gates still apply.
+         if (
+            query &&
+            this.governor.runsExportedQueryOver(compiledSource, query)
          )
             return;
       }
@@ -2114,8 +2444,9 @@ export class Model {
       }
       const prepared = beforeCompile?.();
       if (prepared !== undefined) return { stage: "prepare", value: prepared };
-      if (shareQueryModel) await this.ensureSharedQueryModel(materializer);
-      const runnable = materializer.loadRestrictedQuery("\n" + query);
+      const surface = await surfaceOf(materializer, this.surfaceRule());
+      if (shareQueryModel) await this.ensureSharedQueryModel(surface);
+      const runnable = surface.loadRestrictedQuery("\n" + query);
       try {
          await runnable.getPreparedQuery();
       } catch (error) {
@@ -2126,6 +2457,9 @@ export class Model {
          await this.governor.resolveAuthorizeSourceFromRunnable(runnable);
       try {
          this.assertQueryBoundaryCompiled(compiledSource, query);
+         await this.governor.assertHiddenBasesReadOnlyThroughAuthoredStages(
+            runnable,
+         );
       } catch (error) {
          if (error instanceof NotQueryableError) {
             return { stage: "boundary", error, compiledSource };
@@ -2160,17 +2494,24 @@ export class Model {
    }): Promise<{ source?: string } | undefined> {
       const { mode, exploresDeclared } = this.queryBoundary;
       if (mode === "all" || !exploresDeclared) return undefined;
-      const text =
-         request.query ??
-         (request.queryName
-            ? `run: ${quotedIdentifier(request.queryName)}`
-            : undefined);
-      if (!text || !this.modelMaterializer) return undefined;
-      let compiledSource: string | undefined;
+      let target: QueryTarget;
       try {
-         const runnable = this.modelMaterializer.loadRestrictedQuery(
-            "\n" + text,
-         );
+         target = queryTargetOf(request);
+      } catch {
+         // Malformed, not off the surface: the query route's 400 is another finding.
+         return undefined;
+      }
+      const text =
+         target.kind === "adhoc"
+            ? target.query
+            : `run: ${quotedIdentifier(target.queryName)}`;
+      if (!this.modelMaterializer) return undefined;
+      let compiledSource: string | undefined;
+      let runnable: QueryMaterializer | undefined;
+      try {
+         // The whole model, not the surface: this lint explains to the
+         // author which source a tile reads off the surface.
+         runnable = this.modelMaterializer.loadRestrictedQuery("\n" + text);
          await runnable.getPreparedQuery();
          compiledSource =
             await this.governor.resolveAuthorizeSourceFromRunnable(runnable);
@@ -2186,13 +2527,19 @@ export class Model {
          throw error;
       }
       try {
+         const query = target.kind === "adhoc" ? target.query : undefined;
          const early = this.assertQueryBoundaryEarly(
             undefined,
-            request.query ? undefined : request.queryName,
-            request.query,
+            target.kind === "named_query" ? target.queryName : undefined,
+            query,
          );
          if (early === "deferred") {
-            this.assertQueryBoundaryCompiled(compiledSource, request.query);
+            this.assertQueryBoundaryCompiled(compiledSource, query);
+            if (runnable) {
+               await this.governor.assertHiddenBasesReadOnlyThroughAuthoredStages(
+                  runnable,
+               );
+            }
          }
          return undefined;
       } catch (error) {
@@ -2464,7 +2811,7 @@ export class Model {
     *
     * Uses {@link buildDerivationBaseMap} over
     * {@link stripMalloyCommentsAndLiterals} text (as
-    * {@link requestChainProvesUngated} does): it follows `query:` hops (the
+    * {@link QueryGovernor.requestChainProvesUngated} does): it follows `query:` hops (the
     * pre-aggregate idiom `query: agg is <curated> -> {…}`, `source: blended is
     * agg extend {…}`), and stripping prevents edges forged in literals or
     * comments.
@@ -2545,9 +2892,14 @@ export class Model {
       const proven = new Map<string, Set<string>>();
       const inProgress = new Set<string>();
       const proves = (current: string): Set<string> | undefined => {
+         // An exported named query grounds a chain as a curated source does:
+         // exporting it publishes its result (the `queryName` fast path admits
+         // it on the same grounds), and the gates on the source behind it
+         // still apply to anything derived from it (#1161).
          if (
             own.has(current) ||
-            this.admittedByPackage(current, packageCurated)
+            this.admittedByPackage(current, packageCurated) ||
+            this.isCuratedQuery(current)
          )
             return new Set([current]);
          const known = proven.get(current);
@@ -2688,12 +3040,11 @@ export class Model {
       for (const target of targets) {
          await yielder.maybeYield();
          try {
-            const result = await mm
-               .loadQuery(target.queryString)
-               .getPreparedResult();
+            // Without its SQL, as the worker's: the tag check never reads it.
+            const facts = await compileFacts(mm.loadQuery(target.queryString));
             prepared.push({
                label: target.label,
-               result: result.toStableResult(),
+               result: facts.stableResult() as Malloy.Result,
             });
          } catch {
             continue;
@@ -2702,13 +3053,19 @@ export class Model {
       return prepared;
    }
 
-   public async getModel(): Promise<ApiCompiledModel> {
+   /**
+    * The compiled model a model read serves, with only the larger `parts` it
+    * names built; every part when none are named.
+    */
+   public async getModel(
+      parts: ModelReadParts = ALL_MODEL_READ_PARTS,
+   ): Promise<ApiCompiledModel> {
       if (this.compilationError) {
          throw this.compilationError;
       }
 
       if (this.modelType === "model") {
-         return this.getStandardModel();
+         return this.getStandardModel(parts);
       } else {
          throw new ModelNotFoundError(
             `${this.modelPath} is not a valid model name.  Model files must end in .malloy.`,
@@ -2766,7 +3123,8 @@ export class Model {
       description?: string;
    } {
       const notes = this.modelDef ? ownModelNoteObjects(this.modelDef) : [];
-      const artifact = motlyTag(notes.map((note) => note.text))?.tag(
+      const artifact = routeGroup(
+         motlyTag(notes.map((note) => note.text)),
          "artifact",
       );
       const doc = docCommentTitleAndDescription(
@@ -2812,6 +3170,21 @@ export class Model {
       const read = readNotebookCells(parse, modelDef, text);
       if (read.error) return refuse(read.error);
       const layout = this.readNotebookLayout();
+      // A tile is one query expression: anything more would compile, as part
+      // of the tile, outside what the report's model declares.
+      const extra = layout?.tiles?.find(
+         (tile) => tile.kind !== "text" && !isOneTileQuery(tile.query),
+      );
+      if (extra && extra.kind !== "text") {
+         const line =
+            text
+               .split("\n")
+               .findIndex((l) => /^\s*##\|?\s*artifact\b/.test(l)) + 1 || 1;
+         return refuse({
+            line,
+            message: `Line ${line}: the tile \`${extra.query.split("\n")[0].trim()}\` holds more than one query expression (an import, another statement or a definition), so the notebook is not shown. Fix: make the tile one \`source -> view\` expression or a query's name, and put anything else in the report file itself.`,
+         });
+      }
       // A linear report's prose and queries are its tiles, in tile order; the
       // file's own cells are only its definitions (`report.ts`).
       const cells: RunnableNotebookCell[] = read.cells
@@ -2917,40 +3290,39 @@ export class Model {
       return this.getNotebookModel();
    }
 
-   /** The served copy reading this model's state. */
-   private newServedCopy(): ServedCopyServe {
+   /** The served copy reading this model's state, over the tables `pinned` gives. */
+   private newServedCopy(
+      pinned: () => Pinned = () => this.pinNow(),
+   ): ServedCopyServe {
       return new ServedCopyServe({
-         managedTablePathRefusal,
-         sameCatalogTablesReadable,
          // The author's compile of a query, reading no table: what a query
          // over a table with a column left out is checked against.
          authorResultShape: async (queryString, givens) => {
-            const materializer = this.modelMaterializer;
-            if (!materializer) return undefined;
+            if (!this.modelMaterializer) return undefined;
+            const materializer = await surfaceOf(this.modelMaterializer);
             return resultShapeOf(
-               await materializer
-                  .loadRestrictedQuery(queryString)
-                  .getPreparedResult({
+               await compileFacts(
+                  materializer.loadRestrictedQuery(queryString),
+                  {
                      buildManifest: EMPTY_BUILD_MANIFEST,
                      givens: givens as never,
-                  }),
+                  },
+               ),
             );
          },
          // The author's compile of a query: which source it runs against,
          // for a decline that names that source's left-out columns.
          authorPreparedQuery: async (queryString) =>
-            this.modelMaterializer
-               ?.loadRestrictedQuery(queryString)
+            this.modelMaterializer &&
+            (await surfaceOf(this.modelMaterializer))
+               .loadRestrictedQuery(queryString)
                .getPreparedQuery(),
          ensureSharedQueryModel: (materializer) =>
             this.ensureSharedQueryModel(materializer),
          modelPath: () => this.modelPath,
          modelDef: () => this.modelDef,
          siblingModelDef: (url) => this.siblingModelDefResolver?.(url),
-         // Database tables (on the source's own connection) need no
-         // destination.
-         serveDestinationConfig: () => this.servingDestinationConfig(),
-         pinned: () => this.pinNow(),
+         pinned,
          // Off this thread when a load worker is free; inline otherwise.
          compileElsewhere: (args) =>
             compileServedCopyOnWorker(currentPackageLoadPool(), args),
@@ -2982,8 +3354,9 @@ export class Model {
             override.bindings,
             pkg.entries,
             undefined,
-            undefined,
             contracts,
+            undefined,
+            extractEntriesOf(pkg),
          );
       }
       return override.snapshot;
@@ -2992,30 +3365,6 @@ export class Model {
    /** This model's tables pinned now, for a caller outside a query. */
    private pinNow(): Pinned {
       return pin(this.servingSnapshot(), new Date());
-   }
-
-   /**
-    * The storage destinations a leg may read through: none until the owning
-    * package sets them. Every leg (served copy, rollup, persisted view,
-    * persisted query) reads it here.
-    */
-   private servingDestinationConfig(): (() => MalloyConfig) | undefined {
-      return this.serveDestinationConfig;
-   }
-
-   /** Set the storage destinations, pushed by the owning package. */
-   public setServeDestinationConfig(provider: () => MalloyConfig): void {
-      // The same provider again changes nothing: it is read live, and a
-      // destination list swap invalidates explicitly (invalidateCompiledLegs).
-      if (provider === this.serveDestinationConfig) return;
-      // Replaced, not first set (a reload's new model): what failed over the
-      // old destinations may compile over these.
-      if (this.serveDestinationConfig) this.servedCopy.forgetFailures();
-      this.serveDestinationConfig = provider;
-      this.servedCopy.invalidate();
-      this.rollupVariants.invalidate();
-      this.persistedViews.invalidate();
-      this.persistedQueries.invalidate();
    }
 
    /**
@@ -3059,7 +3408,7 @@ export class Model {
       return (
          this.modelType === "model" &&
          !this.isNotebook() &&
-         this.persistedViews.hasViews()
+         this.persistedViews.hasPlans()
       );
    }
 
@@ -3071,7 +3420,7 @@ export class Model {
       return (
          this.modelType === "model" &&
          !this.isNotebook() &&
-         this.persistedQueries.hasQueries()
+         this.persistedQueries.hasPlans()
       );
    }
 
@@ -3102,12 +3451,13 @@ export class Model {
 
    /**
     * Whether the router may try the served copy: a model file. It reads a
-    * database table on the source's own connection, and a storage table
-    * through the destinations its host sets. Warnings and the compile at bind follow the
-    * same rule, so a package never warns about a copy that is not routed.
+    * database table on the source's own connection. Warnings and the compile
+    * at bind follow the same rule, so a package never warns about a copy that is not routed.
     */
    private servedCopyEnabled(): boolean {
       // A notebook or report is not a model file the served copy can load.
+      // A model an extract target is re-rooted in is: the copy starts from
+      // each such file as the package's compile reads it.
       return this.modelType === "model" && !this.isNotebook();
    }
 
@@ -3119,7 +3469,6 @@ export class Model {
       return (
          this.modelType === "model" &&
          !this.isNotebook() &&
-         // v1 `#@ preaggregate` rollups are read here too.
          this.rollupVariants.hasRollups()
       );
    }
@@ -3216,11 +3565,32 @@ export class Model {
          return;
       }
       try {
-         await record(runtime, {
+         const out = await record(runtime, {
             modelDef,
             snapshot,
             ...(lane ? { lane } : {}),
          });
+         if (out?.failed?.length) {
+            logger.warn(
+               "Some sources' scope facts were not recorded: their IR could not be read",
+               {
+                  modelPath: this.modelPath,
+                  packageName: this.packageName,
+                  sources: out.failed.map((f) => f.source),
+                  codes: out.failed.map((f) => f.code),
+               },
+            );
+         }
+         if (out?.undecided?.length) {
+            logger.warn(
+               "Some sources' scope facts were not recorded: a walk was not decided by its answers",
+               {
+                  modelPath: this.modelPath,
+                  packageName: this.packageName,
+                  sources: out.undecided,
+               },
+            );
+         }
       } catch (err) {
          logger.warn("Could not record this model's scope facts", {
             modelPath: this.modelPath,
@@ -3236,15 +3606,13 @@ export class Model {
     */
    public async prepareServedCopyOver(snapshot: Snapshot): Promise<void> {
       const pinned = pin(snapshot, new Date());
-      this.storageTables(pinned.snapshot);
       if (!this.servedCopyEnabled()) return;
       await this.servedCopy.prepare(pinned);
       // Once per source per model per snapshot it compiles (a load or a
       // rebind): each source the copy does not serve whole, `declined`
       // beating `partial`, and `partial` only while it is still re-rooted.
       for (const { outcome, reason } of servedCopyOutcomes(
-         // A storage table dropped for its database twin serves the source.
-         this.servedCopy.problems().filter((p) => !p.servedFromDatabase),
+         this.servedCopy.problems(),
          this.servedCopy.rerootedSourceIDs() ?? new Set(),
       )) {
          recordServedCopyOutcome(outcome, reason);
@@ -3281,16 +3649,6 @@ export class Model {
    }
 
    /**
-    * The sources this model's served copy re-rooted on a database table and
-    * on no storage table, by author `sourceID`: undefined when the served
-    * copy is off for this model or has yet to compile.
-    */
-   public servedCopyDatabaseOnlyIDs(): ReadonlySet<string> | undefined {
-      if (!this.servedCopyEnabled()) return undefined;
-      return this.servedCopy.rerootedOnDatabaseOnly(Date.now());
-   }
-
-   /**
     * The sources this model's served copy leaves as written because they
     * extend a source it re-rooted, by author `sourceID` (empty when off or
     * not yet compiled).
@@ -3298,6 +3656,37 @@ export class Model {
    public servedCopyThroughBaseIDs(): ReadonlySet<string> {
       if (!this.servedCopyEnabled()) return new Set();
       return this.servedCopy.servedThroughBaseSourceIDs(Date.now());
+   }
+
+   /**
+    * The sources this model's served copy re-roots, or serves through a
+    * re-rooted base, whose row-level gate it cannot graft, so their queries
+    * are declined and answered live, by author `sourceID` (empty when off or
+    * not yet compiled).
+    */
+   public servedCopyGateDeclinedIDs(): ReadonlySet<string> {
+      if (!this.servedCopyEnabled()) return new Set();
+      return this.servedCopy.gateDeclinedSourceIDs();
+   }
+
+   /**
+    * The sources whose presence on a query's chain makes this model's served
+    * copy decline it (opted out of persist, or exposing an uncarried field),
+    * by author `sourceID` (empty when off or not yet compiled).
+    */
+   public servedCopyChainDeclinedIDs(): ReadonlySet<string> {
+      if (!this.servedCopyEnabled()) return new Set();
+      return this.servedCopy.chainDeclinedSourceIDs();
+   }
+
+   /**
+    * Whether this model's served copy would decline a query on the source of
+    * this name for a row-level gate it cannot graft (false when off or not
+    * yet compiled).
+    */
+   public servedCopyGateDeclinesSource(name: string): boolean {
+      if (!this.servedCopyEnabled()) return false;
+      return this.servedCopy.gateDeclinesSource(name);
    }
 
    /**
@@ -3309,13 +3698,14 @@ export class Model {
       return this.servedCopy.problems();
    }
 
-   /** Drop every compiled leg (the destinations or the model changed). */
-   public invalidateCompiledLegs(): void {
-      this.servedCopy.forgetFailures();
-      this.servedCopy.invalidate();
-      this.rollupVariants.invalidate();
-      this.persistedViews.invalidate();
-      this.persistedQueries.invalidate();
+   /**
+    * Whether this model's served copy judged before and must compile again
+    * to be the copy queries read now: an invalidation dropped it, or the
+    * tables moved since. Verdicts read its last judgment meanwhile, so the
+    * package's next commit compiles it again.
+    */
+   public servedCopyStale(): boolean {
+      return this.servedCopyEnabled() && this.servedCopy.isStale();
    }
 
    /**
@@ -3334,115 +3724,6 @@ export class Model {
    }
 
    /**
-    * This model's own `#@ persist` `storage=` tables in `snapshot`, read once
-    * per snapshot: a binding that stores a same-named source declared
-    * elsewhere is dropped (that source serves live here,
-    * malloydata/publisher#1001), and the stored columns whose type does not
-    * serve as declared are found, each logged once per table per model.
-    */
-   private storageTables(
-      snapshot: Snapshot = this.servingSnapshot(),
-   ): ReturnType<typeof modelStorageTables> {
-      const memo = this.storageTablesMemo;
-      if (
-         memo &&
-         memo.bindings === snapshot.bindings &&
-         memo.modelDef === this.modelDef
-      ) {
-         return memo.tables;
-      }
-      const tables = modelStorageTables(
-         snapshot.bindings,
-         this.modelDef,
-         this.servedCopyContext?.[0],
-      );
-      this.storageTablesMemo = {
-         bindings: snapshot.bindings,
-         modelDef: this.modelDef,
-         tables,
-      };
-      if (tables.checkFailed !== undefined) {
-         // Reporting only: the served copy decides each column on its own.
-         logger.debug("Could not check stored column types", {
-            modelPath: this.modelPath,
-            error: tables.checkFailed,
-         });
-      }
-      for (const source of tables.shadowed) {
-         if (this.shadowedSourcesLogged.has(source)) continue;
-         this.shadowedSourcesLogged.add(source);
-         logger.info(
-            "Serving a source live: its storage table materializes a same-named source declared elsewhere",
-            { modelPath: this.modelPath, source },
-         );
-      }
-      for (const finding of tables.findings) {
-         const key = `${finding.binding.sourceName}\u0000${finding.binding.virtualHandle}`;
-         if (this.typeMismatchesLogged.has(key)) continue;
-         this.typeMismatchesLogged.add(key);
-         for (const m of finding.mismatches) {
-            recordStoredColumnTypeMismatch("serve", m.declaredType);
-         }
-         logger.warn(
-            "Stored column types do not match the declared Malloy types; casting where faithful, serving the rest live",
-            {
-               code: STORED_COLUMN_TYPE_MISMATCH_CODE,
-               modelPath: this.modelPath,
-               source: finding.binding.sourceName,
-               cast: finding.casts,
-               live: finding.unservable,
-            },
-         );
-      }
-      return tables;
-   }
-
-   /** The stored columns of this model's tables that do not serve as declared. */
-   public storedColumnTypeMismatches(): readonly SourceTypeMismatches[] {
-      return this.storageTables().mismatches;
-   }
-
-   /**
-    * The source names this model serves a `storage=` table for: its own
-    * `#@ persist` sources' (see {@link storageTables}) and its persisted
-    * views'.
-    */
-   public servedStorageSourceNames(): string[] {
-      const pinned = this.pinNow();
-      return [
-         ...this.storageTables(pinned.snapshot).kept,
-         ...this.persistedViews.viewBindings(pinned, "bound"),
-         ...this.persistedQueries.queryBindings(pinned, "bound"),
-      ].map((b) => b.sourceName);
-   }
-
-   /**
-    * The text a chained `storage=` build of a downstream this model declares
-    * compiles from, with each stored upstream the request carries re-rooted
-    * as this model's served copy re-roots it (`chainBuildText` in
-    * serve/served_copy_serve.ts).
-    * Undefined when this model has no served copy or does not declare the
-    * downstream.
-    */
-   public chainBuildText(
-      request: ChainBuildRequest,
-   ): ChainBuildText | undefined {
-      if (
-         this.modelType !== "model" ||
-         this.isNotebook() ||
-         !this.modelDef ||
-         !this.servedCopyContext
-      ) {
-         return undefined;
-      }
-      return chainBuildText(request, {
-         modelPath: this.modelPath,
-         modelDef: this.modelDef,
-         context: this.servedCopyContext,
-      });
-   }
-
-   /**
     * The v1 cutover's preview (dry run): the sources this model's served copy
     * would re-root over `bindings` (declared from the plan's output columns,
     * so no table is read), and why it leaves the others as written. Compiled
@@ -3454,6 +3735,8 @@ export class Model {
            rerooted: ReadonlySet<string>;
            throughBase: ReadonlySet<string>;
            gateDeclined: ReadonlySet<string>;
+           gateDeclinesSource: (name: string) => boolean;
+           chainDeclined: ReadonlySet<string>;
            problems: readonly ServedCopyProblem[];
         }
       | undefined
@@ -3467,20 +3750,10 @@ export class Model {
       ) {
          return undefined;
       }
-      const destinations = this.serveDestinationConfig;
-      // Declared from the plan, never read, so no window applies.
-      const pinned = pin(makeSnapshot(bindings), new Date(0));
+      const pinned = pinDeclared(makeSnapshot(bindings));
       const copy = new ServedCopyServe({
-         managedTablePathRefusal,
-         sameCatalogTablesReadable,
          modelPath: () => this.modelPath,
          modelDef: () => this.modelDef,
-         // Compile-only, as the view preview: a destination's catalog need
-         // not exist before the first build.
-         serveDestinationConfig: () =>
-            destinations
-               ? () => compileOnlyDestinationConfig(destinations())
-               : undefined,
          pinned: () => pinned,
       });
       copy.setContext(...this.servedCopyContext);
@@ -3489,99 +3762,49 @@ export class Model {
          rerooted: copy.rerootedSourceIDs() ?? new Set<string>(),
          throughBase: copy.servedThroughBaseSourceIDs(),
          gateDeclined: copy.gateDeclinedSourceIDs(),
+         gateDeclinesSource: (name: string) => copy.gateDeclinesSource(name),
+         chainDeclined: copy.chainDeclinedSourceIDs(),
          problems: copy.problems(),
       };
    }
 
-   public async previewStorageViews(
-      bindings: Binding[],
-   ): Promise<Map<string, ViewServeVerdict[]>> {
-      const out = new Map<string, ViewServeVerdict[]>();
-      const destinations = this.serveDestinationConfig;
+   /**
+    * Author query text routed over `snapshot`'s tables and compiled, never
+    * run (ModelServing.compileStoredRoute): the SQL a build that reads
+    * stored tables in the query's place runs, or why no leg answers. Its
+    * served copy is compiled over that snapshot alone and discarded.
+    */
+   public async routeOverStoredTables(
+      queryString: string,
+      snapshot: Snapshot,
+   ): ReturnType<ModelServing["compileStoredRoute"]> {
       if (
-         !destinations ||
-         bindings.length === 0 ||
-         !this.modelDef ||
-         !this.servedCopyContext ||
-         !this.servedCopyEnabled()
+         this.modelType !== "model" ||
+         this.isNotebook() ||
+         !this.servedCopyContext
       ) {
-         return out;
+         return { notAnswered: `${this.modelPath} has no served model` };
       }
-      // The same identity filter the model's own bindings pass (#1001).
-      const stored = ownBindings(
-         bindings.filter((b) => b.kind !== "rollup"),
-         this.modelDef,
-         this.servedCopyContext[0],
-      ).kept;
-      if (stored.length === 0) return out;
-      const pinned = pin(makeSnapshot(stored), new Date(0));
-      // A throwaway served copy over these bindings, compile-only: before the
-      // first build a DuckLake destination's catalog does not exist yet, and
-      // the dialect must not depend on reaching it.
-      const copy = new ServedCopyServe({
-         managedTablePathRefusal,
-         sameCatalogTablesReadable,
-         modelPath: () => this.modelPath,
-         modelDef: () => this.modelDef,
-         quiet: true,
-         serveDestinationConfig: () => () =>
-            compileOnlyDestinationConfig(destinations()),
-         pinned: () => pinned,
-      });
+      const pinned = pin(snapshot, new Date());
+      const copy = this.newServedCopy(() => pinned);
       copy.setContext(...this.servedCopyContext);
       await copy.prepare();
-      const problems = copy.problems();
-      // A view reading a given with no default serves once the caller
-      // supplies it; the preview compiles with a placeholder in its place, so
-      // it judges the stored columns, not the request.
-      const placeholders = placeholderGivens(this.givens);
-      for (const binding of stored) {
-         const def = this.modelDef.contents?.[binding.sourceName] as
-            | {
-                 fields?: readonly {
-                    name?: string;
-                    as?: string;
-                    type?: string;
-                 }[];
-              }
-            | undefined;
-         const views = (def?.fields ?? [])
-            .filter((f) => f.type === "turtle")
-            .map((f) => f.as ?? f.name)
-            .filter((name): name is string => typeof name === "string");
-         // Why the copy left this source as written, when it did.
-         const left = problems.find(
-            (p) =>
-               p.sourceName === binding.sourceName &&
-               (p.sourceID === undefined ||
-                  (binding.sourceIDs ?? [p.sourceID]).includes(p.sourceID)),
-         );
-         const verdicts: ViewServeVerdict[] = [];
-         for (const view of views) {
-            try {
-               await copy.loadQuery(
-                  `run: ${quotedIdentifier(binding.sourceName)} -> ${quotedIdentifier(view)}`,
-                  placeholders,
-               );
-               verdicts.push({ view, verdict: "serves" });
-            } catch (error) {
-               verdicts.push({
-                  view,
-                  verdict: "live",
-                  detail: compileErrorLine(
-                     left?.detail ??
-                        (error instanceof Error
-                           ? error.message
-                           : String(error)),
-                  ),
-               });
-            }
-         }
-         // By the plan's sourceID: two models' same-named stored sources are
-         // different sources with different views.
-         out.set(binding.sourceIDs?.[0] ?? binding.sourceName, verdicts);
-      }
-      return out;
+      // Every leg, the served copy included even in a file that declares an
+      // extract: the text routed is the extract's own query, which reads
+      // stored tables and no extract target.
+      const legs = makeLegs(pinned, {
+         servedCopy: copy,
+         ...(this.rollupVariantsEnabled()
+            ? { rollupVariants: this.rollupVariants }
+            : {}),
+         ...(this.persistedViewsEnabled()
+            ? { persistedViews: this.persistedViews }
+            : {}),
+         ...(this.persistedQueriesEnabled()
+            ? { persistedQueries: this.persistedQueries }
+            : {}),
+      });
+      return this.serving.compileStoredRoute(queryString, pinned, legs);
    }
 
    /**
@@ -3594,7 +3817,7 @@ export class Model {
    public assertFilterGivens(
       givens: Record<string, GivenValue> | undefined,
    ): void {
-      assertFilterGivensParse(this.givens, givens);
+      GivenBinder.of(this.givens).assertBound(givens);
    }
 
    /**
@@ -3610,19 +3833,166 @@ export class Model {
       request: QueryRequest,
       privileges: QueryPrivileges = QueryPrivileges.none,
    ): Promise<ModelQueryResults> {
+      // A call of an extract's view target answers from its stored copy,
+      // never live (extracts/extract_reroot_query.ts). A refusal naming the
+      // target waits for the boundary and the gates, so a caller they deny
+      // learns nothing of it.
+      let rerooted: ReturnType<typeof rerootViewCall>;
+      let refused: ExtractRefinementRefusedError | undefined;
+      try {
+         rerooted = this.rerootExtractViewCall(request);
+      } catch (error) {
+         if (!(error instanceof ExtractRefinementRefusedError)) throw error;
+         if (!error.declaredBy) throw error;
+         refused = error;
+      }
+      // A refusal that lists the published sources lists only those the
+      // caller's givens let discovery show.
       return withSpan(
          "publisher.query",
          {
             "malloy.package": this.packageName,
             "malloy.model.path": this.modelPath,
          },
-         async (span) => {
-            const result = await this.serving.run(audit, request, privileges);
-            if (result.servedFrom)
-               span.setAttribute("publisher.served_from", result.servedFrom);
-            return result;
-         },
+         // How it was served is set on the span by the pipeline, under
+         // the query metrics' names (model_serving.ts querySpanAttributes).
+         () =>
+            rerooted
+               ? this.serving
+                    .run(
+                       audit,
+                       { ...request, ...rerooted.request },
+                       privileges,
+                       {
+                          // Read while the query runs, not before it.
+                          live: this.viewCallLive(request),
+                          source: rerooted.target.sourceName,
+                          view: rerooted.target.viewName,
+                       },
+                    )
+                    .then((results) =>
+                       withViewNamed(
+                          results,
+                          rerooted.target.generatedQuery,
+                          rerooted.target.viewName,
+                       ),
+                    )
+                    .catch((error: unknown) => {
+                       // A #(filter) value refines the call as a where: would.
+                       throw (rerooted.refined || request.filterParams) &&
+                          error instanceof MalloyError
+                          ? refinementRefused(rerooted.target, error)
+                          : error;
+                    })
+               : this.serving
+                    .run(
+                       audit,
+                       request,
+                       privileges,
+                       refused ? { refused } : undefined,
+                    )
+                    .catch(async (error: unknown) => {
+                       throw error instanceof MalloyError
+                          ? await this.refinedQueryRefusal(request, error)
+                          : error;
+                    }),
+      ).catch(async (error: unknown) => {
+         throw await refusalForCaller(error, request.givens);
+      });
+   }
+
+   /**
+    * The drill metadata of `request`, a call of a view target, as live
+    * gives it: the caller's call compiled in restricted mode, never run,
+    * over this model, where the view's source and the view are live
+    * ({@link compiledLiveCall}). Undefined when it does not compile live (a
+    * refinement only the copy can take). Kept per call text for as long as
+    * this model is served: a reload makes a new model.
+    */
+   private viewCallLive(request: QueryRequest): Promise<LiveCall | undefined> {
+      let target: QueryTarget;
+      try {
+         target = queryTargetOf(request);
+      } catch {
+         // Malformed: the pipeline refuses it once it is admitted.
+         return Promise.resolve(undefined);
+      }
+      const text =
+         target.kind === "adhoc"
+            ? target.query
+            : target.kind === "view"
+              ? `run: ${quotedIdentifier(target.sourceName)} -> ${quotedIdentifier(target.queryName)}`
+              : undefined;
+      const model = this.modelMaterializer;
+      if (text === undefined || !model) return Promise.resolve(undefined);
+      return this.viewCallsLive.get(text, () => compiledLiveCall(model, text));
+   }
+
+   /** {@link viewCallLive}'s answers, by call text. */
+   private readonly viewCallsLive = new LiveCallCache();
+
+   /**
+    * `error`, a compile failure of `request`, as the refusal of its refined
+    * call of a named query target when that call itself does not compile
+    * against the target's copy; else `error`, whose cause is elsewhere (a
+    * later stage, another statement).
+    */
+   private async refinedQueryRefusal(
+      request: QueryRequest,
+      error: MalloyError,
+   ): Promise<Error> {
+      const refined = this.modelDef
+         ? refinedQueryCall(
+              request.query,
+              this.modelDef.contents,
+              extractBinderOf(this.servedCopyContext?.[1])?.queryTargets() ??
+                 [],
+           )
+         : undefined;
+      const query =
+         refined && this.modelMaterializer
+            ? // malloy-text: the caller's own refined call, as written, restricted as the query route compiles it
+              (await surfaceOf(this.modelMaterializer)).loadRestrictedQuery(
+                 `run: ${refined.call}`,
+              )
+            : undefined;
+      if (!refined || !query) return error;
+      try {
+         await query.getPreparedQuery();
+         return error;
+      } catch (own) {
+         return own instanceof MalloyError
+            ? queryRefinementRefused(refined, own)
+            : error;
+      }
+   }
+
+   /**
+    * `request` re-rooted when it calls one of the package's view targets
+    * declared on the source this model compiles under that name, else
+    * undefined; throws the query route's refusal. compile_model at scope
+    * "append" asks it too, so it refuses in the same words.
+    */
+   public rerootExtractViewCall(
+      request: QueryRequest,
+   ): ReturnType<typeof rerootViewCall> {
+      const targets =
+         extractBinderOf(this.servedCopyContext?.[1])?.viewTargets() ?? [];
+      if (!this.modelDef) return undefined;
+      return rerootViewCall(
+         request,
+         this.modelDef.contents as Parameters<typeof rerootViewCall>[1],
+         targets,
       );
+   }
+
+   /**
+    * `text` (a `run:`, as a re-rooted view call is) compiled over this
+    * model as served, for compile_model to judge a call as the query route
+    * would; undefined when the model did not compile.
+    */
+   public loadServedQuery(text: string): QueryMaterializer | undefined {
+      return this.modelMaterializer?.loadQuery(text);
    }
 
    /** This model's query pipeline (model_serving.ts), made on first use. */
@@ -3635,10 +4005,16 @@ export class Model {
    /** What the query pipeline reads from this model; each read is live. */
    private servingPort(): ModelServingHost {
       return {
+         extractQueryTargets: () =>
+            extractBinderOf(this.servedCopyContext?.[1])?.queryTargets() ?? [],
+         inputVerdicts: () => this.inputRefusals?.(),
+         onWarehouseRejection: () => this.inputRecheck?.(),
+         sourceChainOf: (struct, modelDef) => sourceChain(struct, modelDef),
          packageName: this.packageName,
          modelPath: this.modelPath,
          governor: this.governor,
          compilationError: () => this.compilationError,
+         assertFileOnSurface: () => this.assertFileOnSurface(),
          modelMaterializer: () => this.modelMaterializer,
          modelDef: () => this.modelDef,
          modelInfo: () => this.modelInfo,
@@ -3675,6 +4051,7 @@ export class Model {
             this.assertQueryBoundaryEarly(sourceName, queryName, query),
          unqueryableTextRefusal: (query, compileError) =>
             this.unqueryableTextRefusal(query, compileError),
+         surfaceRule: () => this.surfaceRule(),
          resolveQueryMetadata: (input, connectionName, sourceName) =>
             this.resolveQueryMetadata(input, connectionName, sourceName),
       };
@@ -3713,8 +4090,7 @@ export class Model {
    }
 
    /**
-    * What serving (query_serving.ts) reads from this model: its own storage
-    * tables, its legs, its catalog and discovery surface. Built per call so
+    * What serving (query_serving.ts) reads from this model: its legs, its catalog and discovery surface. Built per call so
     * it always reads the current state.
     */
    private servingHost(
@@ -3722,7 +4098,6 @@ export class Model {
    ): QueryServingHost {
       return {
          modelPath: this.modelPath,
-         storageTables: (snapshot) => this.storageTables(snapshot).kept,
          servedCopy,
          rollupVariants: this.rollupVariants,
          persistedViews: this.persistedViews,
@@ -3860,7 +4235,44 @@ export class Model {
       }
    }
 
-   private getStandardModel(): ApiCompiledModel {
+   /**
+    * The served `modelDef`, as a read that builds it returns it: limited to
+    * the names the file publishes, this package's extracts named by their
+    * targets. For a read that did not build it but must filter by it (the
+    * lock's run filter, model.controller.ts), never to be returned there.
+    *
+    * Undefined when the runtime cannot write it. Written as JSON, every
+    * source repeats in full each source it joins or is built from, so a
+    * model of deeply layered sources (a few MB in memory) can come to more
+    * than a string may hold, which failed the whole route with a 500.
+    */
+   public servedModelDefText(
+      published: Set<string> | undefined = this.publishedNames(),
+   ): string | undefined {
+      // A model whose definition was too large once is too large every time:
+      // each try builds up to the runtime's string limit (hundreds of MB)
+      // before it fails, so a failure is remembered per published set.
+      const key = published ? [...published].sort().join("\u0000") : "";
+      if (this.unwritableModelDefs.has(key)) return undefined;
+      const text = stringifyOrUndefined(this.publishedModelDef(published));
+      if (text === undefined) {
+         this.unwritableModelDefs.add(key);
+         logger.warn(
+            "The model's definition is too large to write as JSON: the model GET leaves out modelDef",
+            { packageName: this.packageName, modelPath: this.modelPath },
+         );
+         return undefined;
+      }
+      return this.withoutExtractInternals(text);
+   }
+
+   /**
+    * The published sets whose `modelDef` was too large to write
+    * ({@link servedModelDefText}), by their sorted names.
+    */
+   private readonly unwritableModelDefs = new Set<string>();
+
+   private getStandardModel(parts: ModelReadParts): ApiCompiledModel {
       const published = this.publishedNames();
       const keep = <T extends { name?: string }>(items: T[] | undefined) =>
          published && items
@@ -3870,25 +4282,36 @@ export class Model {
          type: "source",
          packageName: this.packageName,
          path: this.modelPath,
-         // Deprecated alias of `path`, not in the spec.
-         modelPath: this.modelPath,
          malloyVersion: MALLOY_VERSION,
          dataStyles: JSON.stringify(this.dataStyles),
-         modelDef: JSON.stringify(this.publishedModelDef(published)),
+         // The served `modelDef` is most of a large model's read, in time and
+         // in memory, and outside the spec: built only for a read that does
+         // not say which parts it wants (`include`).
+         ...(parts.modelDef
+            ? { modelDef: this.servedModelDefText(published) }
+            : {}),
          // Precomputed and export-curated by Malloy; `keep` adds a dashboard's
          // surface rule.
-         modelInfo: JSON.stringify(
-            this.modelInfo
-               ? {
-                    ...this.modelInfo,
-                    entries: keep(this.modelInfo.entries),
-                    anonymous_queries: this.publishedRuns(published),
-                 }
-               : {},
-         ),
-         sourceInfos: keep(this.getSourceInfos())?.map((sourceInfo) =>
-            JSON.stringify(sourceInfo),
-         ),
+         ...(parts.modelInfo
+            ? {
+                 modelInfo: JSON.stringify(
+                    this.modelInfo
+                       ? {
+                            ...this.modelInfo,
+                            entries: keep(this.modelInfo.entries),
+                            anonymous_queries: this.publishedRuns(published),
+                         }
+                       : {},
+                 ),
+              }
+            : {}),
+         ...(parts.sourceInfos
+            ? {
+                 sourceInfos: keep(this.getSourceInfos())?.map((sourceInfo) =>
+                    JSON.stringify(sourceInfo),
+                 ),
+              }
+            : {}),
          sources: keep(this.getSources()),
          queries: keep(this.getQueries()),
          givens: this.givens,
@@ -3934,6 +4357,44 @@ export class Model {
    }
 
    /**
+    * `json` (a served modelDef) naming no physical extract table and no
+    * generated query: this package's extracts by their targets, any other
+    * package's by no name ({@link ExtractBinder.scrubbed}), each generated
+    * query as the view it re-roots, and no generated definition of its own.
+    */
+   private withoutExtractInternals<T extends string | undefined>(json: T): T {
+      if (
+         json === undefined ||
+         (!json.includes("__x") && !json.includes(GENERATED_PREFIX))
+      ) {
+         return json;
+      }
+      const parsed = JSON.parse(json) as {
+         contents?: Record<string, unknown>;
+         exports?: string[];
+      } | null;
+      if (parsed?.contents) {
+         for (const name of Object.keys(parsed.contents)) {
+            if (isGeneratedExtractName(name)) delete parsed.contents[name];
+         }
+      }
+      if (parsed?.exports) {
+         parsed.exports = parsed.exports.filter(
+            (name) => !isGeneratedExtractName(name),
+         );
+      }
+      const binder = extractBinderOf(this.servedCopyContext?.[1]);
+      let out = JSON.stringify(parsed);
+      for (const t of binder?.viewTargets() ?? []) {
+         out = out.replaceAll(
+            t.generatedQuery,
+            `${t.sourceName}.${t.viewName}`,
+         );
+      }
+      return (binder ? binder.scrubbed(out) : scrubPhysicalNames(out, [])) as T;
+   }
+
+   /**
     * `modelDef` with every top-level list of named definitions limited to
     * `published`: a whole-file import carries unexported sources in `contents`,
     * which the response must not name. Other keys are kept.
@@ -3948,19 +4409,28 @@ export class Model {
       // and `imports` are keyed by file, not by source, and are kept.
       const runsPublished = (query: unknown) =>
          runReadsPublished(query, published);
+      // Identities are `<declared name>@<file>`: an export renamed on import
+      // (`orders is internal_orders`) is published as the source it declares.
+      const publishedIds = new Set<string>();
+      for (const name of published) {
+         const id = (
+            this.modelDef.contents?.[name] as { sourceID?: unknown } | undefined
+         )?.sourceID;
+         if (typeof id === "string") publishedIds.add(id);
+      }
       return {
          ...this.modelDef,
          contents: Object.fromEntries(
             Object.entries(this.modelDef.contents ?? {})
                .filter(([name]) => published.has(name))
-               .map(([name, def]) => [name, scrubHiddenIds(def, published)]),
+               .map(([name, def]) => [name, scrubHiddenIds(def, publishedIds)]),
          ),
          exports: (this.modelDef.exports ?? []).filter((name) =>
             published.has(name),
          ),
          sourceRegistry: Object.fromEntries(
             Object.entries(this.modelDef.sourceRegistry ?? {}).filter(([key]) =>
-               published.has(key.split("@")[0]),
+               publishedIds.has(key),
             ),
          ),
          queryList: (this.modelDef.queryList ?? []).filter(runsPublished),
@@ -4292,24 +4762,6 @@ function firstLine(message: string): string {
 }
 
 /**
- * The line of a compile error that says what is wrong: past Malloy's
- * "Error(s) compiling model:" and "FILE:" header lines, without the `line N:`
- * prefix. The whole first line when there is no such line.
- */
-function compileErrorLine(message: string): string {
-   const said = message
-      .split("\n")
-      .map((l) => l.trim())
-      .find(
-         (l) =>
-            l !== "" &&
-            !l.startsWith("Error(s) compiling model") &&
-            !l.startsWith("FILE:"),
-      );
-   return said ? said.replace(/^line \d+: /, "") : firstLine(message);
-}
-
-/**
  * What a `.malloynb` code cell runs: the `runQuery` the reports read serves,
  * which the SDK sends as `query` on the notebook's path, and the text the
  * cell's `queryInfo` screen and the load-time cell check
@@ -4320,4 +4772,17 @@ function malloynbRunQuery(
    cell: Pick<RunnableNotebookCell, "type" | "text"> | undefined,
 ): string | undefined {
    return cell?.type === "code" ? lastRunStatementText(cell.text) : undefined;
+}
+
+/** `info` without the entries the extracts compile generates. */
+function withoutGeneratedEntries(
+   info: Malloy.ModelInfo | undefined,
+): Malloy.ModelInfo | undefined {
+   if (!info?.entries?.some((e) => isGeneratedExtractName(e.name))) {
+      return info;
+   }
+   return {
+      ...info,
+      entries: info.entries.filter((e) => !isGeneratedExtractName(e.name)),
+   };
 }

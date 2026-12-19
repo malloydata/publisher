@@ -1,6 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import { ModelPolicy } from "./model_policy";
 import { runInternalSQL } from "./duckdb_lockdown";
 import { unrecordedAudit } from "./access_record";
 import { DuckDBConnection } from "@malloydata/db-duckdb";
@@ -10,6 +11,7 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { Stats } from "fs";
 import fs from "fs/promises";
 import { join, resolve } from "path";
+import { pathToFileURL } from "url";
 import sinon from "sinon";
 import { PackageNotFoundError } from "../errors";
 import { installSettings } from "../test_helpers/settings_env";
@@ -102,6 +104,90 @@ describe("service/package", () => {
       expect(pkg).toBeInstanceOf(Package);
    });
 
+   describe("a data file's row count beside a gated source (K-1)", () => {
+      const listed = async (model: string) => {
+         await fs.writeFile(join(testPackageDirectory, "m.malloy"), model);
+         const pkg = await Package.create(
+            "testProject",
+            "testPackage",
+            testPackageDirectory,
+            new Map(),
+         );
+         try {
+            return pkg.listDatabases().find((d) => d.path === "database.csv")
+               ?.info;
+         } finally {
+            await pkg.releaseConnections();
+            await fs.rm(join(testPackageDirectory, "m.malloy"));
+         }
+      };
+
+      it(
+         "is withheld when any source carries a gate, which the count is read past",
+         async () => {
+            const info = await listed(
+               [
+                  "##! experimental { givens }",
+                  "given: NAMES :: string[]",
+                  "#(access_filter) Name in $NAMES",
+                  "source: s is duckdb.table('database.csv')",
+               ].join("\n"),
+            );
+            expect(info?.columns?.map((c) => c.name)).toEqual([
+               "Name",
+               "Value",
+            ]);
+            expect(info).not.toHaveProperty("rowCount");
+         },
+         { timeout: 30000 },
+      );
+
+      it("is withheld beside a model that did not compile, whose gates cannot be read", () => {
+         const counted = {
+            path: "database.csv",
+            type: "embedded" as const,
+            info: { name: "database.csv", columns: [], rowCount: 3 },
+         };
+         const placeholder = Model.fromCompilationError(
+            "testPackage",
+            "m.malloy",
+            "model",
+            new Error("does not compile"),
+            { policy: ModelPolicy.standalone() },
+         );
+         const pkg = new Package(
+            "testProject",
+            "testPackage",
+            testPackageDirectory,
+            { name: "testPackage" },
+            [counted],
+            new Map([["m.malloy", placeholder]]),
+         );
+         expect(pkg.listDatabases()[0].info).not.toHaveProperty("rowCount");
+         // The control: a package of no model lists its count.
+         const empty = new Package(
+            "testProject",
+            "testPackage",
+            testPackageDirectory,
+            { name: "testPackage" },
+            [counted],
+            new Map(),
+         );
+         expect(empty.listDatabases()[0].info?.rowCount).toBe(3);
+      });
+
+      it(
+         "is listed when no source carries one",
+         async () => {
+            const info = await listed(
+               "source: s is duckdb.table('database.csv')",
+            );
+            expect(info?.rowCount).toBe(3);
+         },
+         { timeout: 30000 },
+      );
+   });
+
    describe("per-package sandbox extension pinning", () => {
       let restoreSettings: (() => void) | undefined;
       afterEach(() => {
@@ -137,15 +223,87 @@ describe("service/package", () => {
                );
                expect(result.rows).toEqual([{ v: false }]);
             } finally {
-               await pkg.getMalloyConfig().releaseConnections();
+               await pkg.releaseConnections();
             }
          },
          { timeout: 30000 },
       );
    });
 
+   describe("importedModelPaths", () => {
+      const urlOf = (rel: string) =>
+         pathToFileURL(join(testPackageDirectory, rel)).toString();
+      const modelImporting = (imports: string[]) =>
+         ({
+            getModelDef: () => ({
+               imports: imports.map((importURL) => ({ importURL })),
+            }),
+         }) as unknown as Model;
+
+      it("names a model's direct imports by their paths under the package, once each, in order", () => {
+         const pkg = new Package(
+            "testProject",
+            "testPackage",
+            testPackageDirectory,
+            { name: "testPackage" },
+            [],
+            new Map([
+               [
+                  "index.malloy",
+                  modelImporting([
+                     urlOf("lib/airports.malloy"),
+                     urlOf("broken.malloy"),
+                     urlOf("lib/airports.malloy"),
+                  ]),
+               ],
+               ["lib/airports.malloy", modelImporting([])],
+            ]),
+         );
+         // broken.malloy is not among the package's models (it did not
+         // compile), and is still named by its path under the package.
+         expect(pkg.importedModelPaths("index.malloy")).toEqual([
+            "lib/airports.malloy",
+            "broken.malloy",
+         ]);
+         expect(pkg.importedModelPaths("lib/airports.malloy")).toEqual([]);
+         expect(pkg.importedModelPaths("missing.malloy")).toEqual([]);
+      });
+
+      it("never names a file outside the package, or a URL that is not a file", () => {
+         const pkg = new Package(
+            "testProject",
+            "testPackage",
+            testPackageDirectory,
+            { name: "testPackage" },
+            [],
+            new Map([
+               [
+                  "index.malloy",
+                  modelImporting([
+                     pathToFileURL(
+                        join(testPackageDirectory, "..", "x.malloy"),
+                     ).toString(),
+                     "https://example.com/y.malloy",
+                  ]),
+               ],
+            ]),
+         );
+         expect(pkg.importedModelPaths("index.malloy")).toEqual([]);
+      });
+   });
+
    describe("instance methods", () => {
       describe("create", () => {
+         it("should throw PackageNotFoundError, which a router re-places on, if the package's own folder is gone", async () => {
+            const error = await Package.create(
+               "testProject",
+               "testPackage",
+               join(testPackageDirectory, "no-such-folder"),
+               new Map(),
+            ).catch((e: unknown) => e as Error);
+            expect(error).toBeInstanceOf(PackageNotFoundError);
+            expect((error as Error).message).toMatch(/directory .* is gone/);
+         });
          it("should throw PackageNotFoundError if the package manifest does not exist", async () => {
             await fs.rm(join(testPackageDirectory, "publisher.json"));
             sinon.stub(fs, "stat").rejects(new Error("File not found"));
@@ -252,7 +410,7 @@ describe("service/package", () => {
                      (rootResults.compactResult as { c: number }[])[0]?.c,
                   ).toBe(2);
                } finally {
-                  await packageInstance.getMalloyConfig().releaseConnections();
+                  await packageInstance.releaseConnections();
                }
             },
             { timeout: 20000 },
@@ -610,249 +768,8 @@ describe("service/package", () => {
    });
 
    // A host is authoritative about WHICH TABLE backs a source, never about
-   // WHETHER the source may be served frozen — that is decided by compiling the
-   // model. These assert the gate that enforces it, because the failure is silent:
-   // an admitted binding for a `given`-filtered source serves one caller's rows to
-   // everyone, and no error is raised. Scenario
-   // `host-binding-honors-row-level-access` proves it end to end: its forged
-   // binding names a source absent from `plan.sources`. These keep the gate from
-   // being refactored away.
-   describe("bindStorageServeBindings eligibility gate", () => {
-      /** A structurally complete manifest entry — the shape a host sends. */
-      const entry = (sourceName: string, table: string) => ({
-         sourceEntityId: `eid-${sourceName}`,
-         sourceName,
-         physicalTableName: table,
-         storageDestinationName: "lake",
-         schema: [{ name: "region", type: "VARCHAR" }],
-      });
-
-      const packageWith = (
-         eligibility:
-            | { eligible: string[]; refused: Record<string, string> }
-            | undefined,
-      ) => {
-         const pkg = new Package(
-            "testProject",
-            "testPackage",
-            testPackageDirectory,
-            { name: "testPackage" },
-            [],
-            new Map(),
-         );
-         // Private by design: its only writer is the load path, which needs a
-         // compiled package. Set directly to isolate the filter. Eligibility is
-         // keyed by sourceID, and a binding names the plan sources it
-         // materializes, so the plan holds every source the case names.
-         const id = (name: string) => `${name}@m.malloy`;
-         (
-            pkg as unknown as { sourceEligibility: typeof eligibility }
-         ).sourceEligibility = eligibility && {
-            eligible: eligibility.eligible.map(id),
-            refused: Object.fromEntries(
-               Object.entries(eligibility.refused).map(([n, r]) => [id(n), r]),
-            ),
-         };
-         const planned = [
-            ...(eligibility?.eligible ?? []),
-            ...Object.keys(eligibility?.refused ?? {}),
-         ];
-         (pkg as unknown as { buildPlan: unknown }).buildPlan = {
-            graphs: [],
-            sources: Object.fromEntries(
-               planned.map((name) => [
-                  id(name),
-                  { name, sourceEntityId: `eid-${name}`, sourceID: id(name) },
-               ]),
-            ),
-         };
-         return pkg;
-      };
-
-      const boundSources = (pkg: Package) =>
-         (pkg.getPackageMetadata().storageServeBindings ?? []).map(
-            (b) => b.sourceName,
-         );
-
-      it("drops a refused source's binding and keeps its eligible neighbour", () => {
-         const pkg = packageWith({
-            eligible: ["all_rollup"],
-            refused: { scoped_rollup: "references a given" },
-         });
-
-         pkg.materialization().bind({
-            storage: {
-               a: entry("all_rollup", "t_all"),
-               b: entry("scoped_rollup", "t_all"),
-            },
-         });
-
-         expect(boundSources(pkg)).toEqual(["all_rollup"]);
-      });
-
-      it("keeps a binding only for its eligible source when two models' same-named sources share a table", () => {
-         // Two models declare `orders` with identical SQL (one address); one
-         // carries a gate the eligibility check refuses. The binding names both
-         // plan sources, and only the eligible one may keep it: admitting the
-         // binding whole would serve the refused model's source from the table.
-         const pkg = new Package(
-            "testProject",
-            "testPackage",
-            testPackageDirectory,
-            { name: "testPackage" },
-            [],
-            new Map(),
-         );
-         const open = "orders@file:///open.malloy";
-         const gated = "orders@file:///gated.malloy";
-         (
-            pkg as unknown as {
-               sourceEligibility: {
-                  eligible: string[];
-                  refused: Record<string, string>;
-               };
-            }
-         ).sourceEligibility = {
-            eligible: [open],
-            refused: { [gated]: "protected by a gate" },
-         };
-         (pkg as unknown as { buildPlan: unknown }).buildPlan = {
-            graphs: [],
-            sources: {
-               [open]: {
-                  name: "orders",
-                  sourceEntityId: "eid-orders",
-                  sourceID: open,
-               },
-               [gated]: {
-                  name: "orders",
-                  sourceEntityId: "eid-orders",
-                  sourceID: gated,
-               },
-            },
-         };
-
-         pkg.materialization().bind({
-            storage: { a: entry("orders", "t_orders") },
-         });
-
-         // The wire projection drops sourceIDs; read the bound set itself.
-         const bound = (
-            pkg.materialization() as unknown as {
-               storageBindings: {
-                  sourceName: string;
-                  sourceIDs?: string[];
-               }[];
-            }
-         ).storageBindings;
-         expect(bound.map((b) => b.sourceName)).toEqual(["orders"]);
-         expect(bound[0].sourceIDs).toEqual([open]);
-      });
-
-      it("refuses every binding when the build plan could not be computed", () => {
-         // The plan compute does live schema RPCs, so a warehouse blip during load
-         // is the ordinary way this happens — and the package still serves. An
-         // unexamined binding must not read as an eligible one.
-         const pkg = packageWith(undefined);
-
-         pkg.materialization().bind({
-            storage: { a: entry("all_rollup", "t_all") },
-         });
-
-         expect(boundSources(pkg)).toEqual([]);
-      });
-
-      it("refuses a source the plan never contained", () => {
-         // A source with no `#@ persist` annotation produces no plan entry —
-         // neither eligible nor refused. Absence is not eligibility.
-         const pkg = packageWith({ eligible: ["all_rows"], refused: {} });
-
-         pkg.materialization().bind({
-            storage: {
-               a: entry("all_rows", "t_all"),
-               b: entry("scoped", "t_all"),
-            },
-         });
-
-         expect(boundSources(pkg)).toEqual(["all_rows"]);
-      });
-
-      describe("a published version binds only what its own definition built", () => {
-         /** A package whose plan defines each source at the given address. */
-         const definedAs = (
-            versionId: string | undefined,
-            sources: Record<string, string>,
-         ) => {
-            const pkg = packageWith({
-               eligible: Object.keys(sources),
-               refused: {},
-            });
-            pkg.setPackageMetadata({ ...pkg.getPackageMetadata(), versionId });
-            (pkg as unknown as { buildPlan: unknown }).buildPlan = {
-               graphs: [],
-               sources: Object.fromEntries(
-                  Object.entries(sources).map(([name, sourceEntityId]) => [
-                     `${name}@m.malloy`,
-                     { name, sourceEntityId, sourceID: `${name}@m.malloy` },
-                  ]),
-               ),
-            };
-            return pkg;
-         };
-         // What a run stamps: the source's name and its definition's address.
-         const built = (sourceName: string, sourceEntityId: string) => ({
-            ...entry(sourceName, `t_${sourceName}`),
-            sourceEntityId,
-         });
-
-         it("serves live a source whose stored table another definition built", () => {
-            // Another version rebuilt `orders` from a changed definition, under
-            // the name every version of a `scope: package` package shares.
-            const pkg = definedAs("1.0.0", {
-               orders: "v1-orders",
-               items: "items",
-            });
-
-            pkg.materialization().bind({
-               storage: {
-                  a: built("orders", "v2-orders"),
-                  b: built("items", "items"),
-               },
-            });
-
-            expect(boundSources(pkg)).toEqual(["items"]);
-         });
-
-         it("binds a table its own definition built", () => {
-            const pkg = definedAs("2.0.0", { orders: "v2-orders" });
-            pkg.materialization().bind({
-               storage: { a: built("orders", "v2-orders") },
-            });
-            expect(boundSources(pkg)).toEqual(["orders"]);
-         });
-
-         it("serves live, in a package with no versions too, a table another definition built", () => {
-            // The author edited `orders` in place, and the store (or a host)
-            // still holds the table the old definition built under its name.
-            const pkg = definedAs(undefined, { orders: "v1-orders" });
-            pkg.materialization().bind({
-               storage: { a: built("orders", "v2-orders") },
-            });
-            expect(boundSources(pkg)).toEqual([]);
-         });
-
-         it("binds, in a package with no versions, a table its own definition built", () => {
-            const pkg = definedAs(undefined, { orders: "v1-orders" });
-            pkg.materialization().bind({
-               storage: { a: built("orders", "v1-orders") },
-            });
-            expect(boundSources(pkg)).toEqual(["orders"]);
-         });
-      });
-   });
-
-   // The database-tier analogue of the storage gate above — a positive
-   // eligibility check on `bindDatabaseServeManifest`, keyed by
+   // WHETHER the source may be served frozen: a positive eligibility check on
+   // `bindDatabaseServeManifest`, keyed by
    // sourceEntityId (what a database binding actually carries; see
    // `DatabaseSourceEligibility`'s doc in build_plan.ts).
    describe("bindDatabaseServeManifest eligibility gate", () => {
@@ -886,65 +803,83 @@ describe("service/package", () => {
             sources: Object.fromEntries(
                ["eid-eligible", "eid-refused", "eid-known"].map((id) => [
                   `${id}@m.malloy`,
-                  { sourceEntityId: id, dialect: "duckdb" },
+                  {
+                     sourceEntityId: id,
+                     dialect: "duckdb",
+                     connectionName: "duckdb",
+                  },
                ]),
             ),
          };
          return pkg;
       };
 
-      it("drops a refused source's entry and keeps its eligible neighbour", () => {
+      it("drops a refused source's entry and keeps its eligible neighbour", async () => {
          const pkg = packageWith({
             eligibleEntityIds: new Set(["eid-eligible"]),
             refused: { "eid-refused": "row_level but not attributed" },
          });
 
-         pkg.materialization().bind({
+         await pkg.materialization().bindCompiled({
             database: {
                "eid-eligible": { tableName: "t_eligible" },
                "eid-refused": { tableName: "t_refused" },
             },
          });
 
-         expect(pkg.materialization().getBuildManifestEntries()).toEqual({
+         expect(
+            pkg.materialization().binding.getBuildManifestEntries(),
+         ).toEqual({
             "eid-eligible": { tableName: '"t_eligible"' },
          });
       });
 
-      it("refuses every entry when the build plan could not be computed", () => {
+      it("refuses every entry when the build plan could not be computed", async () => {
          const pkg = packageWith(undefined);
 
-         pkg.materialization().bind({
+         await pkg.materialization().bindCompiled({
             database: {
                "eid-eligible": { tableName: "t_eligible" },
             },
          });
 
          expect(
-            pkg.materialization().getBuildManifestEntries(),
+            pkg.materialization().binding.getBuildManifestEntries(),
          ).toBeUndefined();
       });
 
-      it("refuses an entry naming a source never examined (absence is not eligibility)", () => {
+      it("refuses an entry naming a source never examined (absence is not eligibility)", async () => {
          const pkg = packageWith({
             eligibleEntityIds: new Set(["eid-known"]),
             refused: {},
          });
 
-         pkg.materialization().bind({
+         await pkg.materialization().bindCompiled({
             database: {
                "eid-known": { tableName: "t_known" },
                "eid-unknown": { tableName: "t_unknown" },
             },
          });
 
-         expect(pkg.materialization().getBuildManifestEntries()).toEqual({
+         expect(
+            pkg.materialization().binding.getBuildManifestEntries(),
+         ).toEqual({
             "eid-known": { tableName: '"t_known"' },
          });
       });
    });
 
-   describe("secureGivens", () => {
+   // The inline fields, removed in 0.27.0: the package's metadata carries
+   // none of them, even with the retired PUBLISHER_PACKAGE_INLINE_FIELDS on.
+   describe("the removed inline fields", () => {
+      let restoreInline: () => void = () => {};
+      beforeEach(() => {
+         restoreInline = installSettings({
+            env: { PUBLISHER_PACKAGE_INLINE_FIELDS: "on" },
+         }).restore;
+      });
+      afterEach(() => restoreInline());
+
       const stubModel = (
          modelPath: string,
          givens: { name: string; type: string; secure?: boolean }[],
@@ -960,10 +895,12 @@ describe("service/package", () => {
             getDeclaredQueryMetadata: () => [],
             getDeclaredSourceQueryMetadata: () => [],
             declaredFilterSourceNames: () => [],
+            declaredFilterNoteFindings: () => [],
             declaredDeprecatedPersistAnnotations: () => [],
             persistedViewBuilds: () => [],
             servedCopyProblems: () => [],
             gateLoadWarnings: () => [],
+            physicalTableReads: () => [],
             storedColumnTypeMismatches: () => [],
             getModelDef: () => undefined,
          }) as unknown as Model;
@@ -977,63 +914,36 @@ describe("service/package", () => {
             [],
             models,
          );
-      /** Stands in for any path that installs a new models map (reload, rebuild). */
-      const replaceModels = (pkg: Package, models: Map<string, Model>) => {
-         (pkg as unknown as { models: Map<string, Model> }).models = models;
-      };
-
-      it("is returned by reference, frozen, until the models are replaced", () => {
+      it("are absent from the package's metadata", () => {
          const pkg = pkgWith(
             new Map([["a.malloy", stubModel("a.malloy", [roles])]]),
-         );
-         const first = pkg.getPackageMetadata().secureGivens;
-         expect(first).toEqual([
-            { name: "ROLES", type: "string[]", modelPaths: ["a.malloy"] },
-         ]);
-         expect(Object.isFrozen(first)).toBe(true);
-         expect(pkg.getPackageMetadata().secureGivens).toBe(first!);
-
-         replaceModels(pkg, new Map([["a.malloy", stubModel("a.malloy", [])]]));
-         expect(pkg.getPackageMetadata().secureGivens).toEqual([]);
-      });
-
-      it("is absent when any model or notebook failed to compile", () => {
-         const pkg = pkgWith(
-            new Map([
-               ["a.malloy", stubModel("a.malloy", [roles])],
-               [
-                  "nb.malloynb",
-                  stubModel("nb.malloynb", [], new Error("does not compile")),
-               ],
-            ]),
          );
          const metadata = pkg.getPackageMetadata();
-         expect("secureGivens" in metadata).toBe(false);
+         for (const field of [
+            "secureGivens",
+            "buildPlan",
+            "manifestBindingStatus",
+            "manifestEntryCount",
+            "boundManifestUri",
+            "boundManifestDigest",
+            "servedRevision",
+            "sourceContentSha",
+         ]) {
+            expect(metadata).not.toHaveProperty(field);
+         }
       });
 
-      it("is never stored from a setPackageMetadata round trip", () => {
+      it("are never stored from a setPackageMetadata round trip", () => {
          const pkg = pkgWith(
             new Map([["a.malloy", stubModel("a.malloy", [roles])]]),
-         );
-         pkg.setPackageMetadata({
-            ...pkg.getPackageMetadata(),
-            description: "edited",
-         });
-         replaceModels(pkg, new Map([["b.malloy", stubModel("b.malloy", [])]]));
-         expect(pkg.getPackageMetadata().secureGivens).toEqual([]);
-
-         // A stale or forged value is dropped even when the models are unknown.
-         replaceModels(
-            pkg,
-            new Map([
-               ["b.malloy", stubModel("b.malloy", [], new Error("broken"))],
-            ]),
          );
          pkg.setPackageMetadata({
             name: "testPackage",
             secureGivens: [{ name: "X", type: "string", modelPaths: [] }],
-         });
-         expect("secureGivens" in pkg.getPackageMetadata()).toBe(false);
+            buildPlan: null,
+         } as never);
+         expect(pkg.getPackageMetadata()).not.toHaveProperty("secureGivens");
+         expect(pkg.getPackageMetadata()).not.toHaveProperty("buildPlan");
       });
    });
 

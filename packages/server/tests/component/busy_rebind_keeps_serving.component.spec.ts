@@ -5,10 +5,12 @@
  * A version that serves, rebound from the store while its database is busy,
  * through `Environment.rebindVersionFromStore` as a `scope: package` run's
  * rebind reaches it. The rebind's reload finds the database busy: the version
- * keeps serving, reported stale, and is not taken out of service (a busy
- * reload used to throw a 503, which the rebind retried and then evicted the
- * version on, so the next read loaded it again against the same busy
- * database).
+ * keeps serving and is not taken out of service (a busy reload used to throw
+ * a 503, which the rebind retried and then evicted the version on, so the
+ * next read loaded it again against the same busy database). It compiles
+ * from its contract, so the busy database fails no compile; its binding
+ * check, turned away, reports each input incomplete and refuses nothing
+ * (docs/inputs.md, §4).
  *
  * And a load the busy database stops is counted under its own status on
  * `malloy_package_load_duration`, `database_busy`, not as a pool outage.
@@ -52,7 +54,7 @@ const BUSY = "canceling statement due to statement timeout";
 const MODEL = `##! experimental.persistence
 source: base is duckdb.table('t.csv')
 
-#@ persist name="summary"
+#(materialize) name="summary"
 source: summary is base -> {
   group_by: a
   aggregate: n is count()
@@ -180,22 +182,8 @@ describe("a rebind that finds its database busy", () => {
          downloaderFor: (_packageName, location) => async (stagingPath) => {
             await fs.promises.cp(location, stagingPath, { recursive: true });
          },
-         ensurePackageRecord: async (packageName, description) => {
-            if (await repo.getPackageByName(ENV_ID, packageName)) return false;
-            await repo.createPackage({
-               environmentId: ENV_ID,
-               name: packageName,
-               description,
-               manifestPath: "",
-            });
-            return true;
-         },
-         removePackageRecord: async (packageName) => {
-            const row = await repo.getPackageByName(ENV_ID, packageName);
-            if (row) await repo.deletePackage(row.id);
-         },
       });
-      env.setStorageBindingResolver(async () => localStore);
+      env.setRunStoreBindingResolver(async () => localStore);
    }, 120_000);
 
    afterAll(async () => {
@@ -210,7 +198,7 @@ describe("a rebind that finds its database busy", () => {
       await freshLoadPool();
    });
 
-   it("keeps serving the version, reported stale, and does not take it out of service", async () => {
+   it("keeps serving the version, its check incomplete, and does not take it out of service", async () => {
       await publish("1.0.0");
       const pkg = await loadedVersion("1.0.0");
       const id = Object.values(pkg.getBuildPlan()?.sources ?? {})[0]
@@ -244,7 +232,9 @@ describe("a rebind that finds its database busy", () => {
       expect(failed).toBe(false);
       // Still the version in service, not one loaded again after an eviction.
       expect(await loadedVersion("1.0.0")).toBe(pkg);
-      expect(pkg.getKeptModelStaleness()?.message).toContain("m.malloy");
+      // A busy read is not a refused table: every input is incomplete.
+      const codes = new Set(pkg.getInputFindings().map((f) => f.code));
+      expect([...codes]).toEqual(["load-check-incomplete"]);
       expect(await total(pkg)).toBeGreaterThan(0);
    }, 120_000);
 

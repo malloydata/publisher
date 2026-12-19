@@ -238,7 +238,8 @@ describe("every materialization over a column retyped upstream after its build",
             rows: `ERR ${e.message}`,
          }));
       }
-      const bound = pkg.materialization().boundDatabaseEntries() ?? {};
+      const bound =
+         pkg.materialization().boundTables().boundDatabaseEntries() ?? {};
 
       // Upstream, out of band: the source's column changes type.
       await warehouse.runSQL("ALTER TABLE t ALTER n TYPE VARCHAR");

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { rerootedSourceIDsOf } from "./served_copy_serve";
+import { rerootedSourceIDsOf } from "./served_copy_compiler";
 
 describe("rerootedSourceIDsOf: the sources a compiled copy reads from a table", () => {
    const reroot = (name: string) => ({

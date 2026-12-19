@@ -1,16 +1,20 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import { requestContractLocation } from "../service/inputs/contract_location";
+import { parseBindingRecord } from "../service/inputs/binding_record";
+import { contractForms } from "../service/inputs/contract";
 import {
-   isManifestLocation,
+   type ManifestRequest,
+   versionManifestRequest,
    MANIFEST_LOCATION_FORMS,
 } from "./manifest_location";
 import { components } from "../api";
-import { API_PREFIX } from "../constants";
 import {
    BadRequestError,
-   FrozenConfigError,
+   ModelNotFoundError,
    PackageNotFoundError,
+   PackageVersionError,
 } from "../errors";
 import type {
    ConfigFreezeReader,
@@ -18,11 +22,29 @@ import type {
 } from "../service/environment_ports";
 import type { Package } from "../service/package";
 import type { VersionService } from "../service/versions/version_service";
-import type { Version } from "../storage/DatabaseInterface";
+import { toApiVersion } from "../storage/mappers/version";
 import { parseEnvironmentName } from "../service/identity";
+import { assertEnvironmentWritable } from "../service/logs/builtin_environment";
 
 type ApiPackageVersion = components["schemas"]["PackageVersion"];
 type ApiPackage = components["schemas"]["Package"];
+type ApiVersionContract = components["schemas"]["StoredVersionContract"];
+
+/** An environment and its version service. */
+interface EnvironmentVersions {
+   versions: VersionService<Package>;
+   environment: Awaited<ReturnType<PackageLookup["getEnvironment"]>>;
+}
+
+/**
+ * A version's inputs, with the generation of the binding record it has
+ * applied (null when none has been applied here): a refusal or heal this
+ * server reached itself is reported beside it, for its host to record.
+ */
+interface VersionInputs {
+   inputs: NonNullable<ApiPackage["inputs"]>;
+   appliedGeneration: number | null;
+}
 
 /**
  * A package's published versions and their lifecycle: list, get, archive and
@@ -38,18 +60,19 @@ export class VersionController {
       environmentName: string,
       packageName: string,
    ): Promise<ApiPackageVersion[]> {
-      const { versions, environment } = await this.service(environmentName);
+      const { versions, environment } = await this.service(
+         environmentName,
+         packageName,
+      );
       const listed = await versions.listVersions(packageName);
       // A package the server does not hold at all is a 404; one it holds with
       // no versions has none to list.
-      if (
-         listed.versions.length === 0 &&
-         environment.getPackageStatus(packageName) === undefined
-      ) {
-         throw new PackageNotFoundError(
-            `Package ${packageName} not found in environment ${environmentName}`,
-         );
-      }
+      assertPackageHeld(
+         environment,
+         environmentName,
+         packageName,
+         listed.versions.length,
+      );
       return listed.versions.map((v) =>
          toApiVersion(environmentName, v, listed.latest),
       );
@@ -60,8 +83,14 @@ export class VersionController {
       packageName: string,
       version: unknown,
    ): Promise<ApiPackageVersion> {
-      const { versions } = await this.service(environmentName);
-      const row = await versions.getVersion(packageName, version);
+      const service = await this.service(environmentName, packageName);
+      const { versions } = service;
+      const row = await this.refusingMissingPackage(
+         service,
+         environmentName,
+         packageName,
+         () => versions.getVersion(packageName, version),
+      );
       return toApiVersion(
          environmentName,
          row,
@@ -75,16 +104,24 @@ export class VersionController {
       version: unknown,
       body: unknown,
    ): Promise<ApiPackageVersion> {
-      this.assertWritable();
-      const status = (body as { archiveStatus?: unknown } | null)
-         ?.archiveStatus;
-      if (status !== "archive" && status !== "unarchive") {
+      await this.assertWritable(
+         environmentName,
+         "archiving or restoring a version",
+      );
+      const archived = (body as { archived?: unknown } | null)?.archived;
+      if (typeof archived !== "boolean") {
          throw new BadRequestError(
-            '`archiveStatus` must be "archive" or "unarchive".',
+            "`archived` must be true (archive the version) or false (put it back in service).",
          );
       }
-      const { versions } = await this.service(environmentName);
-      const row = await versions.setArchiveStatus(packageName, version, status);
+      const service = await this.service(environmentName, packageName);
+      const { versions } = service;
+      const row = await this.refusingMissingPackage(
+         service,
+         environmentName,
+         packageName,
+         () => versions.setArchived(packageName, version, archived),
+      );
       return toApiVersion(
          environmentName,
          row,
@@ -103,9 +140,15 @@ export class VersionController {
       packageName: string,
       version: unknown,
    ): Promise<ApiPackageVersion> {
-      this.assertWritable();
-      const { versions } = await this.service(environmentName);
-      const deleted = await versions.deleteVersion(packageName, version);
+      await this.assertWritable(environmentName, "deleting a version");
+      const service = await this.service(environmentName, packageName);
+      const { versions } = service;
+      const deleted = await this.refusingMissingPackage(
+         service,
+         environmentName,
+         packageName,
+         () => versions.deleteVersion(packageName, version),
+      );
       return toApiVersion(environmentName, deleted.version, null);
    }
 
@@ -121,15 +164,53 @@ export class VersionController {
          json?: boolean;
       } = {},
    ): Promise<ApiPackage> {
-      this.assertWritable();
-      const location = request.legacyPatch
+      await this.assertWritable(
+         environmentName,
+         "binding a version's manifest",
+      );
+      const manifest = request.legacyPatch
          ? legacyPatchLocation(body)
          : putLocation(body, request.json ?? true);
-      const { versions, environment } = await this.service(environmentName);
-      const loaded: Package = await versions.setManifest(
+      // Where the version's host keeps its input contract (docs/inputs.md,
+      // §2), read in place of a capture at the version's next load.
+      const named = (body as Record<string, unknown> | null | undefined)
+         ?.contractLocation;
+      // The bind body's `contractLocation` is a non-empty string when given
+      // (api-doc: a string, minLength 1, not nullable): an empty one or a
+      // null is refused before anything is bound, never read as absent.
+      if (!request.legacyPatch && (named === "" || named === null)) {
+         throw new BadRequestError(
+            "`contractLocation` must be a non-empty string; omit it to name none.",
+         );
+      }
+      const contractLocation = request.legacyPatch
+         ? undefined
+         : requestContractLocation(named);
+      // The version's binding record, with its generation (docs/inputs.md,
+      // §3, I16): applied with the bind. Absent leaves the record as it is.
+      const recorded = (body as Record<string, unknown> | null | undefined)
+         ?.bindingRecord;
+      const bindingRecord =
+         request.legacyPatch || recorded === undefined
+            ? undefined
+            : parseBindingRecord(recorded, "`bindingRecord`");
+      const service = await this.service(environmentName, packageName);
+      const { versions, environment } = service;
+      // Read and recorded under the version's write lock, before anything is
+      // bound, and put back if the bind fails (VersionService.setManifest).
+      const loaded: Package = await this.refusingMissingPackage(
+         service,
+         environmentName,
          packageName,
-         version,
-         location as string | null,
+         () =>
+            versions.setManifest(
+               packageName,
+               version,
+               manifest.location as string | null,
+               contractLocation,
+               bindingRecord,
+               manifest.preread,
+            ),
       );
       return environment.describePackage(loaded);
    }
@@ -139,27 +220,256 @@ export class VersionController {
       packageName: string,
       body: unknown,
    ): Promise<ApiPackageVersion> {
-      this.assertWritable();
+      await this.assertWritable(environmentName, "setting the latest version");
       const version = (body as { version?: unknown } | null)?.version;
-      const { versions } = await this.service(environmentName);
-      const row = await versions.setLatest(packageName, version);
+      const service = await this.service(environmentName, packageName);
+      const { versions } = service;
+      const row = await this.refusingMissingPackage(
+         service,
+         environmentName,
+         packageName,
+         () => versions.setLatest(packageName, version),
+      );
       return toApiVersion(environmentName, row, row.versionId);
    }
 
-   private assertWritable(): void {
-      if (this.environmentStore.publisherConfigIsFrozen) {
-         throw new FrozenConfigError();
+   private assertWritable(
+      environmentName: string,
+      action: string,
+   ): Promise<void> {
+      return assertEnvironmentWritable(
+         this.environmentStore,
+         environmentName,
+         action,
+      );
+   }
+
+   /**
+    * A published version's inputs (docs/inputs.md, §7): one row per
+    * `{connection, handle}` it reads, with what it resolved to, why, its
+    * contract's origin, its verdict and the binding check's findings.
+    */
+   async getInputs(
+      environmentName: string,
+      packageName: string,
+      version: unknown,
+   ): Promise<VersionInputs> {
+      const service = await this.service(environmentName, packageName);
+      const { versions, environment } = service;
+      return this.refusingMissingPackage(
+         service,
+         environmentName,
+         packageName,
+         async () => {
+            const row = await versions.getVersion(packageName, version);
+            const loaded = await versions.getLoaded(packageName, row.versionId);
+            if (!loaded) {
+               // Not PackageNotFoundError, which answers `PACKAGE_NOT_FOUND`: the package is held.
+               throw new ModelNotFoundError(
+                  `Version ${row.versionId} of package ${packageName} is not published here.`,
+               );
+            }
+            return {
+               inputs: loaded.loaded.inputsAnswer().inputs ?? [],
+               appliedGeneration: environment.appliedGenerationOf(
+                  packageName,
+                  row.versionId,
+               ),
+            };
+         },
+      );
+   }
+
+   /**
+    * The input contract this server holds for a published version (docs/
+    * inputs.md, §2), in both forms, with its `origin`: `host` (read from the
+    * location a host recorded) or `captured` (the version's own capture,
+    * stored here). 404 when it holds none. Loads, compiles and writes
+    * nothing: a version that is not loaded stays unloaded.
+    *
+    * Read holding the version's lock: a placement, a manifest bind and a
+    * reload record a location they name under it before their remaining
+    * checks, and put the previous one back under it when those fail, so a
+    * location they have not committed is never answered. The row is read
+    * again under it, so whether a host owns the version and the contract
+    * stored for it come from one version: one deleted and published again
+    * under its id while this waited is judged by its own row.
+    */
+   async getContract(
+      environmentName: string,
+      packageName: string,
+      version: unknown,
+   ): Promise<ApiVersionContract> {
+      const service = await this.service(environmentName, packageName);
+      const { versions, environment } = service;
+      const { versionId } = await this.refusingMissingPackage(
+         service,
+         environmentName,
+         packageName,
+         () => versions.getVersion(packageName, version),
+      );
+      const { row, held } = await versions.withVersionLock(
+         packageName,
+         versionId,
+         async () => {
+            const row = await versions.getVersion(packageName, versionId);
+            return {
+               row,
+               held: await environment.storedVersionContract(packageName, row),
+            };
+         },
+      );
+      if (!held) {
+         // Not PackageNotFoundError, which answers `PACKAGE_NOT_FOUND`: the package is held.
+         throw new ModelNotFoundError(
+            `Version ${row.versionId} of package ${packageName} has no stored contract: no contractLocation that reads is recorded for its content, and this server stored no capture of it. The capture load (reload=true&strict=true) captures one.`,
+         );
+      }
+      return { origin: held.origin, ...contractForms(held.contract) };
+   }
+
+   /**
+    * A host's push of a version's binding record (docs/inputs.md, §3, I13):
+    * `{generation, handles}`, each handle refused or bound again as a flag,
+    * with no reload. A push no newer than the applied generation answers 409
+    * `INPUTS_GENERATION_STALE` and applies nothing. Answers the version's
+    * inputs as they now stand, with the generation applied. Publisher
+    * authenticates no one: the gateway admits this route on the host's path
+    * only (§3, "Who may rebind").
+    */
+   async putInputs(
+      environmentName: string,
+      packageName: string,
+      version: unknown,
+      body: unknown,
+   ): Promise<VersionInputs> {
+      await this.assertWritable(
+         environmentName,
+         "applying a version's binding record",
+      );
+      const record = parseBindingRecord(body);
+      const service = await this.service(environmentName, packageName);
+      const { versions, environment } = service;
+      return this.refusingMissingPackage(
+         service,
+         environmentName,
+         packageName,
+         async () => {
+            const row = await versions.getVersion(packageName, version);
+            const loaded = await versions.getLoaded(packageName, row.versionId);
+            if (!loaded) {
+               // Not PackageNotFoundError, which answers `PACKAGE_NOT_FOUND`: the package is held.
+               throw new ModelNotFoundError(
+                  `Version ${row.versionId} of package ${packageName} is not published here.`,
+               );
+            }
+            const served = await environment.pushBindingRecord(
+               packageName,
+               row.versionId,
+               record,
+               loaded.loaded,
+               row,
+            );
+            return {
+               inputs: served.inputsAnswer().inputs ?? [],
+               appliedGeneration: environment.appliedGenerationOf(
+                  packageName,
+                  row.versionId,
+               ),
+            };
+         },
+      );
+   }
+
+   /**
+    * Check a published version's inputs again (docs/inputs.md, §4, "On a
+    * re-check"), with `mode: refused` (every input it reads, its refused
+    * ones healing when they pass). Answers its inputs as they now stand.
+    */
+   async checkInputs(
+      environmentName: string,
+      packageName: string,
+      version: unknown,
+      body: unknown,
+   ): Promise<VersionInputs> {
+      const mode = (body as { mode?: unknown } | null | undefined)?.mode;
+      if (mode !== "refused" && mode !== "gates") {
+         throw new BadRequestError(
+            "`mode` must be `refused` (check the version's inputs again) or `gates` (read the collations its gates compare).",
+         );
+      }
+      if (mode === "gates") {
+         throw new BadRequestError(
+            "`mode: gates` is not available in this release: gate collations are read on each load.",
+         );
+      }
+      const service = await this.service(environmentName, packageName);
+      const { versions, environment } = service;
+      return this.refusingMissingPackage(
+         service,
+         environmentName,
+         packageName,
+         async () => {
+            const row = await versions.getVersion(packageName, version);
+            const loaded = await environment.recheckVersion(
+               packageName,
+               row.versionId,
+               "route",
+            );
+            return {
+               inputs: loaded.inputsAnswer().inputs ?? [],
+               appliedGeneration: environment.appliedGenerationOf(
+                  packageName,
+                  row.versionId,
+               ),
+            };
+         },
+      );
+   }
+
+   /**
+    * Runs a version operation. The version service knows only that no such
+    * version exists, so a VERSION_NOT_FOUND for a package the server holds
+    * nowhere is raised as PACKAGE_NOT_FOUND.
+    */
+   private async refusingMissingPackage<T>(
+      { versions, environment }: EnvironmentVersions,
+      environmentName: string,
+      packageName: string,
+      run: () => Promise<T>,
+   ): Promise<T> {
+      try {
+         return await run();
+      } catch (error) {
+         if (
+            error instanceof PackageVersionError &&
+            error.reason === "VERSION_NOT_FOUND"
+         ) {
+            assertPackageHeld(
+               environment,
+               environmentName,
+               packageName,
+               (await versions.listVersions(packageName)).versions.length,
+            );
+         }
+         throw error;
       }
    }
 
-   private async service(environmentName: string): Promise<{
-      versions: VersionService<Package>;
-      environment: Awaited<ReturnType<PackageLookup["getEnvironment"]>>;
-   }> {
+   /**
+    * The environment's version rules, for a request naming `packageName`:
+    * a name in another case than the package's own answers 404 naming it
+    * (SD-A6).
+    */
+   private async service(
+      environmentName: string,
+      packageName: string,
+   ): Promise<EnvironmentVersions> {
       const environment = await this.environmentStore.getEnvironment(
          parseEnvironmentName(environmentName),
          false,
       );
+      await environment.assertPackageSpelling(packageName);
       const versions = environment.getVersionService();
       if (!versions) {
          throw new Error(
@@ -170,29 +480,21 @@ export class VersionController {
    }
 }
 
-function toApiVersion(
+/** Throws PackageNotFoundError for a package with no version and no registration here. */
+function assertPackageHeld(
+   environment: EnvironmentVersions["environment"],
    environmentName: string,
-   v: Version,
-   latest: string | null,
-): ApiPackageVersion {
-   return {
-      resource: `${API_PREFIX}/environments/${environmentName}/packages/${v.packageName}/versions/${encodeURIComponent(v.versionId)}`,
-      packageName: v.packageName,
-      id: v.versionId,
-      latest: v.versionId === latest,
-      archiveStatus: v.archiveStatus,
-      archivedAt: v.archivedAt?.toISOString() ?? null,
-      promotedAt: v.promotedAt?.toISOString() ?? null,
-      demotedAt: v.demotedAt?.toISOString() ?? null,
-      ...(v.description !== null ? { description: v.description } : {}),
-      ...(v.sourceLocation !== null ? { location: v.sourceLocation } : {}),
-      contentHash: v.contentHash,
-      manifestLocation: v.manifestPath,
-      gitCommitSha: v.gitCommitSha,
-      gitRef: v.gitRef,
-      createdAt: v.createdAt.toISOString(),
-      updatedAt: v.updatedAt.toISOString(),
-   };
+   packageName: string,
+   versionCount: number,
+): void {
+   if (
+      versionCount === 0 &&
+      environment.getPackageStatus(packageName) === undefined
+   ) {
+      throw new PackageNotFoundError(
+         `Package ${packageName} not found in environment ${environmentName}`,
+      );
+   }
 }
 
 /**
@@ -203,7 +505,7 @@ function toApiVersion(
  * `{}` is how they say null. A request not sent as JSON is refused, because
  * its body never reaches here and would otherwise read as `{}`.
  */
-function putLocation(body: unknown, json: boolean): string | null {
+function putLocation(body: unknown, json: boolean): ManifestRequest {
    if (!json) {
       throw new BadRequestError(
          'Send the body as `application/json`: `{"manifestLocation": "…"}` ' +
@@ -221,16 +523,22 @@ function putLocation(body: unknown, json: boolean): string | null {
    }
    const fields = (body ?? {}) as Record<string, unknown>;
    const unknownKeys = Object.keys(fields).filter(
-      (key) => key !== "manifestLocation",
+      (key) =>
+         key !== "manifestLocation" &&
+         key !== "contractLocation" &&
+         key !== "bindingRecord",
    );
    if (unknownKeys.length > 0) {
       throw new BadRequestError(
          `Unknown field${unknownKeys.length > 1 ? "s" : ""} ` +
             `${unknownKeys.map((k) => `\`${k}\``).join(", ")}: the body takes ` +
-            "only `manifestLocation`.",
+            "only `manifestLocation`, `contractLocation` and `bindingRecord`.",
       );
    }
-   return checkedLocation(fields.manifestLocation ?? null, "(or absent) ");
+   return versionManifestRequest(fields.manifestLocation ?? null, {
+      absentNote: "(or absent) ",
+      emptyClears: false,
+   });
 }
 
 /**
@@ -239,7 +547,7 @@ function putLocation(body: unknown, json: boolean): string | null {
  * fields (including the `versionId` the legacy middleware adds) are ignored,
  * as before; the field must be present, string or null, as it always had to.
  */
-function legacyPatchLocation(body: unknown): string | null {
+function legacyPatchLocation(body: unknown): ManifestRequest {
    const fields = (
       body && typeof body === "object" && !Array.isArray(body) ? body : {}
    ) as Record<string, unknown>;
@@ -248,15 +556,7 @@ function legacyPatchLocation(body: unknown): string | null {
          `\`manifestLocation\` must be ${MANIFEST_LOCATION_FORMS}, or null to serve live.`,
       );
    }
-   return checkedLocation(fields.manifestLocation, "");
-}
-
-function checkedLocation(location: unknown, absentNote: string): string | null {
-   if (location === null) return null;
-   if (typeof location !== "string" || !isManifestLocation(location)) {
-      throw new BadRequestError(
-         `\`manifestLocation\` must be ${MANIFEST_LOCATION_FORMS}, or null ${absentNote}to serve live.`,
-      );
-   }
-   return location;
+   return versionManifestRequest(fields.manifestLocation, {
+      emptyClears: false,
+   });
 }

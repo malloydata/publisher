@@ -60,7 +60,7 @@ describe("C1b: a rebind between pin and run does not split a served-copy query",
    beforeAll(async () => {
       fixture = await buildScenario({
          files: {
-            "m.malloy": `#(materialize) storage="lake"
+            "m.malloy": `#(materialize)
 source: orders is duckdb.table('orders_raw') extend {
   measure: total is amount.sum()
 }
@@ -83,7 +83,7 @@ source: orders is duckdb.table('orders_raw') extend {
 
    it("serves from the stored table with nothing swapped", async () => {
       const run = await fixture.run({ name: "unswapped", malloy });
-      expect(run.servedFrom).toBe("storage");
+      expect(run.servedFrom).toBe("database");
       expect(rowDifference(run.live, run.served)).toBeUndefined();
    });
 
@@ -97,7 +97,7 @@ source: orders is duckdb.table('orders_raw') extend {
          fixture.setBindings([]),
       );
       const served = await fixture.runAsIs(malloy);
-      expect(served.servedFrom).toBe("storage");
+      expect(served.servedFrom).toBe("database");
       expect(served.path?.servedBy?.kind).not.toBe("live");
       expect(rowDifference(live.rows, served.rows)).toBeUndefined();
    });

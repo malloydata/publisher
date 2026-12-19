@@ -71,26 +71,28 @@ FROM __stage0 as base
 
 -- ==== <hammer>/chsh/other.malloy
 ##! experimental.persistence
-##! experimental.persistence
 
 source: orders is orders_pg.table('public.chsh_orders')
 
-                                             
+                                
 source: mid is orders -> {
   group_by: order_date
   aggregate: v is amount.max()
 }
 
-#@ persist name="chsh_other_mid" storage=lake
-source: mid__persist is mid
-
--- ==== <hammer>/chsh/report.malloy (text 1 of 2)
+-- ==== <hammer>/chsh/other.malloy.materialize.malloy
 ##! experimental.persistence
+import { mid__mat__base is mid } from 'other.malloy'
+
+#@ persist name="chsh_other_mid"
+source: mid__mat is mid__mat__base
+
+-- ==== <hammer>/chsh/report.malloy
 ##! experimental.persistence
 
 source: orders is orders_pg.table('public.chsh_orders')
 
-                                         
+                            
 source: daily is orders -> {
   group_by: order_date
   aggregate: total_amount is amount.sum()
@@ -101,38 +103,45 @@ source: mid is daily -> {
   aggregate: v is total_amount.sum()
 }
 
-                                          
+                             
 source: rollup is mid -> {
   aggregate: grand_total is v.sum()
 }
 
-#@ persist name="chsh_daily" storage=lake
-source: daily__persist is daily
-
-#@ persist name="chsh_rollup" storage=lake
-source: rollup__persist is rollup
-
--- ==== <hammer>/chsh/report.malloy (text 2 of 2)
-##! experimental.persistence
+-- ==== <hammer>/chsh/report.malloy.0.materialize-build.malloy
 ##! experimental.persistence
 
+import { daily__mat } from 'report.malloy.0.materialize-level.malloy'
 source: orders is orders_pg.table('public.chsh_orders')
 
-#@ persist name="chsh_daily" storage=lake
-source: daily is orders -> {
-  group_by: order_date
-  aggregate: total_amount is amount.sum()
-}
+                            
+source: daily is daily__mat
 
 source: mid is daily -> {
   group_by: order_date
   aggregate: v is total_amount.sum()
 }
 
-                                          
+                             
 source: rollup is mid -> {
   aggregate: grand_total is v.sum()
 }
 
-#@ persist name="chsh_rollup" storage=lake
-source: rollup__persist is rollup
+-- ==== <hammer>/chsh/report.malloy.0.materialize-level.malloy
+##! experimental.persistence
+import { daily__mat__base is daily } from 'report.malloy'
+
+#@ persist name="chsh_daily"
+source: daily__mat is daily__mat__base
+
+-- ==== <hammer>/chsh/report.malloy.1.materialize-level.malloy
+##! experimental.persistence
+import { rollup__mat__base is rollup } from 'report.malloy.0.materialize-build.malloy'
+
+#@ persist name="chsh_rollup"
+source: rollup__mat is rollup__mat__base
+
+-- ==== <hammer>/chsh/report.malloy.materialize.malloy
+##! experimental.persistence
+import { daily__mat } from 'report.malloy.0.materialize-level.malloy'
+import { rollup__mat } from 'report.malloy.1.materialize-level.malloy'

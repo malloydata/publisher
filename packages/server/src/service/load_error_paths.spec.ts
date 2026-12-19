@@ -5,13 +5,13 @@ import { afterEach, describe, expect, it } from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
+import { backgroundWorkInFlight } from "./background_work";
 import { EnvironmentStore } from "./environment_store";
 import { installSettings } from "../test_helpers/settings_env";
 import { writePackageFiles } from "../test_helpers/temp_package";
 import { parseEnvironmentName, parsePackageName } from "./identity";
 import { startedStore } from "../test_helpers/started_store";
 import type { Environment } from "./environment";
-import { unrecordedAudit } from "./access_record";
 
 /**
  * A package whose model does not compile at boot is a /status `loadErrors`
@@ -244,28 +244,26 @@ describe("load error paths beyond boot", () => {
 });
 
 describe("load error paths: recompiles, outside paths and every load", () => {
-   it("names the file package-relative on a model a recompile could not compile, and in its query's 424", async () => {
+   it("names the file package-relative on a save a reload refused, and serves the model before it", async () => {
       const { server } = boot("watched", GOOD);
       const env = await environment();
       const pkg = await env.getPackage(parsePackageName("broken"), false);
+      const before = pkg.getModel("model.malloy");
       fs.writeFileSync(
          path.join(server, "publisher_data", ENV, "broken", "model.malloy"),
          BROKEN,
       );
-      // A recompile keeps a model that does not compile as a placeholder
-      // rather than throwing: its error is what every later reader sees.
-      await pkg.reloadAllModels({});
-      const model = pkg.getModel("model.malloy");
-      const compileError = model?.getCompilationError()?.message ?? "";
-      expect(compileError).toContain("model.malloy");
-      expectNoServerPaths(compileError);
-      const queryError = await messageOf(() =>
-         model!.runQuery(unrecordedAudit(), {
-            query: "run: numbers -> { select: answer }",
-         }),
+      const reloadError = await messageOf(() =>
+         env.getPackage(parsePackageName("broken"), true),
       );
-      expect(queryError).toContain("model.malloy");
-      expectNoServerPaths(queryError);
+      expect(reloadError).toContain("model.malloy");
+      expectNoServerPaths(reloadError);
+      const stale = env.getStaleCompileErrors().get("broken")?.message ?? "";
+      expect(stale).toContain("model.malloy");
+      expectNoServerPaths(stale);
+      // A bind does not install the refused save either.
+      expect(await pkg.reloadAllModels({})).toBe(false);
+      expect(pkg.getModel("model.malloy")).toBe(before);
    });
 
    for (const mode of ["versioned", "watched"] as const) {
@@ -322,14 +320,37 @@ describe("load error paths: recompiles, outside paths and every load", () => {
       expectNoServerPaths(message);
    });
 
+   it("counts a dry run as background work, for the memory governor, from its download through its load", async () => {
+      boot("versioned", GOOD);
+      const env = await environment();
+      const from = path.join(root, "sources", "counted");
+      writePackageFiles(
+         from,
+         { "model.malloy": GOOD },
+         { manifest: { name: "counted", version: "1.0.0" } },
+      );
+      const before = backgroundWorkInFlight();
+      let duringDownload = -1;
+      const duringLoad = await env.dryRunInstall(
+         "counted",
+         async (staging) => {
+            duringDownload = backgroundWorkInFlight();
+            await fs.promises.cp(from, staging, { recursive: true });
+         },
+         { readVersion: false, describe: () => backgroundWorkInFlight() },
+      );
+      expect(duringDownload).toBeGreaterThan(before);
+      expect(duringLoad).toBeGreaterThan(before);
+   });
+
    it("judges a dry run as the version it would publish: two equal name=s are two tables only under scope: version", async () => {
       boot("versioned", GOOD);
       const env = await environment();
       const twoNamed = `##! experimental.persistence
 source: raw is duckdb.sql("SELECT 1 AS x")
-#@ persist name="t"
+#(materialize) name="t"
 source: a is raw -> { group_by: x }
-#@ persist name="t"
+#(materialize) name="t"
 source: b is raw -> { select: x }
 `;
       const dryRun = (scope: string) => {

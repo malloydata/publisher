@@ -1,6 +1,53 @@
 {
   "internal": {
-    "annotationFindings": [],
+    "annotationFindings": [
+      {
+        "at": {
+          "range": {
+            "end": {
+              "character": 28,
+              "line": 17
+            },
+            "start": {
+              "character": 0,
+              "line": 17
+            }
+          },
+          "url": "<pkg>/m.malloy"
+        },
+        "code": "deprecated-persist-keys",
+        "key": "name",
+        "message": "#@ persist source \"cart_rows\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. 0.28.0 fails the load (`persist-retired`)",
+        "model": "m.malloy",
+        "outcome": "deprecated",
+        "rewrite": "write `#(materialize) name=\"cart_rows\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "route": "@",
+        "subject": "cart_rows"
+      },
+      {
+        "at": {
+          "range": {
+            "end": {
+              "character": 30,
+              "line": 10
+            },
+            "start": {
+              "character": 0,
+              "line": 10
+            }
+          },
+          "url": "<pkg>/m.malloy"
+        },
+        "code": "deprecated-persist-keys",
+        "key": "name",
+        "message": "#@ persist source \"cart_totals\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. 0.28.0 fails the load (`persist-retired`)",
+        "model": "m.malloy",
+        "outcome": "deprecated",
+        "rewrite": "write `#(materialize) name=\"cart_totals\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "route": "@",
+        "subject": "cart_totals"
+      }
+    ],
     "builds": [
       {
         "connectionName": "duckdb",
@@ -15,10 +62,93 @@
       }
     ],
     "kinds": {
-      "cart_rows@<pkg>/m.malloy": "persist",
-      "cart_totals@<pkg>/m.malloy": "persist"
+      "cart_rows@<pkg>/m.malloy": "materialize",
+      "cart_totals@<pkg>/m.malloy": "materialize"
     },
-    "materializePlans": {},
+    "materializePlans": {
+      "cart_rows@<pkg>/m.malloy": {
+        "buildSourceName": "cart_rows__mat",
+        "columns": [
+          {
+            "column": "id",
+            "computed": false,
+            "dimension": "id"
+          },
+          {
+            "column": "g",
+            "computed": false,
+            "dimension": "g"
+          },
+          {
+            "column": "items",
+            "computed": false,
+            "dimension": "items"
+          }
+        ],
+        "persist": {
+          "name": "cart_rows"
+        },
+        "persistSynonym": true,
+        "sourceID": "cart_rows@<pkg>/m.malloy",
+        "sourceName": "cart_rows",
+        "storedColumns": [
+          {
+            "name": "id",
+            "type": "BIGINT"
+          },
+          {
+            "name": "g",
+            "type": "VARCHAR"
+          },
+          {
+            "name": "items",
+            "type": "STRUCT(\"sku\" VARCHAR, \"price\" DOUBLE)[]"
+          }
+        ],
+        "zoneFreeRows": true
+      },
+      "cart_totals@<pkg>/m.malloy": {
+        "buildSourceName": "cart_totals__mat",
+        "columns": [
+          {
+            "column": "id",
+            "computed": false,
+            "dimension": "id"
+          },
+          {
+            "column": "g",
+            "computed": false,
+            "dimension": "g"
+          },
+          {
+            "column": "t",
+            "computed": false,
+            "dimension": "t"
+          }
+        ],
+        "persist": {
+          "name": "cart_totals"
+        },
+        "persistSynonym": true,
+        "sourceID": "cart_totals@<pkg>/m.malloy",
+        "sourceName": "cart_totals",
+        "storedColumns": [
+          {
+            "name": "id",
+            "type": "BIGINT"
+          },
+          {
+            "name": "g",
+            "type": "VARCHAR"
+          },
+          {
+            "name": "t",
+            "type": "DOUBLE"
+          }
+        ],
+        "zoneFreeRows": true
+      }
+    },
     "rollupPlans": {},
     "sourceGateOutcomes": {
       "cart_rows@<pkg>/m.malloy": {
@@ -35,7 +165,22 @@
       "cart_totals@<pkg>/m.malloy": "m.malloy"
     }
   },
-  "loadWarnings": [],
+  "loadWarnings": [
+    {
+      "code": "deprecated-persist-keys",
+      "message": "#@ persist source \"cart_rows\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. 0.28.0 fails the load (`persist-retired`); write `#(materialize) name=\"cart_rows\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+      "model": "m.malloy",
+      "severity": "warn",
+      "subject": "cart_rows"
+    },
+    {
+      "code": "deprecated-persist-keys",
+      "message": "#@ persist source \"cart_totals\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. 0.28.0 fails the load (`persist-retired`); write `#(materialize) name=\"cart_totals\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+      "model": "m.malloy",
+      "severity": "warn",
+      "subject": "cart_totals"
+    }
+  ],
   "wirePlan": {
     "graphs": [
       {
@@ -77,7 +222,7 @@
         "freshness": null,
         "modelPath": "m.malloy",
         "name": "cart_rows",
-        "origin": "persist",
+        "origin": "materialize",
         "preaggregate": null,
         "queryMetadata": null,
         "refresh": null,
@@ -108,13 +253,13 @@
         "freshness": null,
         "modelPath": "m.malloy",
         "name": "cart_totals",
-        "origin": "persist",
+        "origin": "materialize",
         "preaggregate": null,
         "queryMetadata": null,
         "refresh": null,
-        "sourceEntityId": "131306c8b9be0ddadfbb34a5dbe0b7554c1d3ebf27c2c572eac40b1caccd1031",
+        "sourceEntityId": "f734c3563b12fd25b86140398e9bcb346743a0084a7084114939be168e329271",
         "sourceID": "cart_totals@<pkg>/m.malloy",
-        "sql": "sha256:4ddc3dd945b05bda"
+        "sql": "sha256:b9865eadd5421a05"
       }
     }
   }

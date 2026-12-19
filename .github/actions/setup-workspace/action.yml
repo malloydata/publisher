@@ -1,7 +1,7 @@
 # Copyright (c) Credible Data Inc.
 # SPDX-License-Identifier: MIT
 
-# Bun, a frozen-lockfile install, the generated API types and a full build:
+# Node 24, Bun, a frozen-lockfile install, the generated API types and a full build:
 # what every test job in cross-platform-tests.yml does before its suite. One
 # copy, so the Linux shards and the macOS/Windows legs cannot drift apart.
 #
@@ -24,6 +24,14 @@ inputs:
 runs:
   using: composite
   steps:
+    # Node 24, the floor Publisher states (engines, the startup check). The
+    # runners' own Node is older, and some suites start the server or the
+    # scaffolder under `node` (the create-malloy-package e2e, npx paths).
+    - name: Setup Node
+      uses: actions/setup-node@v4
+      with:
+        node-version: "24"
+
     - name: Setup Bun
       uses: oven-sh/setup-bun@v2
       env:

@@ -61,7 +61,7 @@ today still answers, the old ones as deprecated aliases.
 | Propose the change to Malloyyo upstream first?            | No. Publisher diverges: a report outside `dashboards/`, a path drill target, or the new vocabulary does not carry over to Malloyyo. Recorded in `malloyyo-dashboards-design.md`'s drift section.                                                                                                                                    |
 | One reader for the tag?                                   | Yes. `readReportTag` over a file's model-level notes decides whether it is a report and its layout, for the compiled file, the same notes read off its text (a file that did not compile, the compile check, the write path, the `explores` advice), and the lint; `reportLayoutParity.json` holds every reader to one answer (§2). |
 | How is a report identified?                               | By its package path, only. The basename is a display label; `# drill` targets a path from the package root, and a bare name is a root file (§3).                                                                                                                                                                                    |
-| How does the tag name a report's layout?                  | `layout=grid` / `layout=linear`. `kind=` is not read: reports have no users yet, so the old spelling was removed rather than deprecated. A tag that sets it makes no report, reported as `report-kind-removed` (error) with the `layout=` to write (§2, §8).                                                                        |
+| How does the tag name a report's layout?                  | `layout="grid"` / `layout="linear"`. `kind=` is not read: reports have no users yet, so the old spelling was removed rather than deprecated. A tag that sets it makes no report, reported as `report-kind-removed` (error) with the `layout=` to write (§2, §8).                                                                        |
 | What happens to the query-level `# artifact` form?        | Removed: only a model-level `## artifact` makes a report. A `# artifact` on a `query:` is not read, and the file is an ordinary model; the rewrite is mechanical ([The query-level form](#the-query-level-artifact-form)).                                                                                                          |
 
 ## Vocabulary
@@ -71,13 +71,13 @@ today still answers, the old ones as deprecated aliases.
 | dashboard, notebook, document                  | **report**                                            |
 | a dashboard (2-D tiles)                        | a report with **grid** layout                         |
 | a notebook (tiles top to bottom)               | a report with **linear** layout                       |
-| `kind=dashboard` / `kind=notebook` in the tag  | `layout=grid` / `layout=linear` (`kind=` is not read) |
+| `kind=dashboard` / `kind=notebook` in the tag  | `layout="grid"` / `layout="linear"` (`kind=` is not read) |
 | `GET …/dashboards`, `…/notebooks`              | `GET …/reports`, `GET …/reports/{path}` (§4)          |
 | skills `malloy-dashboards`, `malloy-notebooks` | one skill, `malloy-reports` (§12)                     |
 
 User-facing text, docs, skills, API descriptions, and new code use "report". Existing code
 identifiers (`DashboardManifest`, `discoverDashboards`, lint codes such as
-`notebook-tile-layout-ignored`) are renamed only where this change touches them anyway; a
+`report-tile-layout-ignored`) are renamed only where this change touches them anyway; a
 repository-wide identifier rename is not part of it. Legacy `.malloynb` files and `run:`-cell
 notebooks are linear reports in this vocabulary, and stay read-only and deprecated as today.
 
@@ -141,7 +141,7 @@ report", not which kind.
 
 In order, first match wins:
 
-1. `layout=grid` or `layout=linear` in the tag.
+1. `layout="grid"` or `layout="linear"` in the tag.
 2. A model-level `## artifact` that lists `tiles` or a model-level `dashboard {…}` grid tag (on the
    artifact line or a line of its own) is **grid**.
 3. Anything else is **linear**.
@@ -160,7 +160,7 @@ folder (`api-doc.yaml`, the `compile` endpoint and `CompiledDocument`); this mak
 rule. A tempting alternative, "grid only when the file states a grid width or a tile span", was
 checked and rejected: seven kindless dashboards in the fixtures list tiles with no width or span at
 all (the grid's default width applies), and that rule would turn them linear. So a **linear report
-that lists tiles must say so**, with `layout=linear`. A hand-written one in
+that lists tiles must say so**, with `layout="linear"`. A hand-written one in
 `notebooks/` that lists tiles and names no kind took the folder's kind and was a notebook; it is
 now grid (§Compatibility).
 
@@ -170,7 +170,7 @@ report's layout in the builder is a one-property edit, not a conversion between 
 
 **What layout changes, and what it does not.** Layout decides how tiles are placed: linear renders
 them one column wide, top to bottom, and ignores `colspan` / `break` (today's
-`notebook-tile-layout-ignored` warning stays); grid places them by `columns`, `colspan`, and
+`report-tile-layout-ignored` warning stays); grid places them by `columns`, `colspan`, and
 `break`. Nothing else depends on layout. In particular, every feature one kind has today and the
 other lacks becomes available to both, as part of this change or as a listed follow-up:
 
@@ -193,7 +193,7 @@ different directories, and neither shadows the other. The basename survives on t
 
 **`# drill` targets a report by path, of either layout.** `to="sales/overview"` is the package path
 without `.malloy`, read from the package root, so a drill tag on a dimension means the same thing
-whichever report renders it. `to=self` is unchanged.
+whichever report renders it. `to="self"` is unchanged.
 
 **A bare name is a root file.** A target with no `/` (`to=overview`) is a path like any other:
 `overview.malloy` at the package root. It is never looked up as a basename elsewhere; that fallback
@@ -274,7 +274,7 @@ create, inside the package root only.
 The notebook lint and the dashboard lint become **one report lint**. Today they run separately and
 de-duplicate against each other (`relintDashboards` runs first so the notebook lint can drop its
 copy of a shared finding); with one report map there is one pass per report, plus the
-layout-specific checks (grid: `columns`, `colspan`; linear: `notebook-tile-layout-ignored`,
+layout-specific checks (grid: `columns`, `colspan`; linear: `report-tile-layout-ignored`,
 `run:`-cell readability).
 
 | Finding                        | Change                                                                                                                                                                  |
@@ -398,7 +398,7 @@ map, and the `compile_model` description's statement of the kind rule becomes th
     supplied `kind=notebook`, so it was a linear notebook. Folders mean nothing now, so §2 step 2
     makes it **grid**: it moves from `GET …/notebooks` to `GET …/dashboards`, a route since
     removed (and is `grid` in `GET …/reports`), and renders as a grid. Nothing warns about it; the author adds
-    `layout=linear` to keep it linear.
+    `layout="linear"` to keep it linear.
   - A kindless, tileless model-level tag in `dashboards/` (an unserved empty dashboard before) is
     now linear (`report-layout-implicit`).
 - **Every existing URL and REST route answers.** Path routes cover every file already in the two
@@ -475,7 +475,7 @@ query-level report has a mechanical rewrite:
 query: overview is orders -> { … }
 
 // after
-## artifact { layout=grid title="Overview" givens { REGION=f'US' } tiles=["overview"] } dashboard { columns=12 }
+## artifact { layout="grid" title="Overview" givens { REGION=f'US' } tiles=["overview"] } dashboard { columns=12 }
 query: overview is orders -> { … }
 ```
 

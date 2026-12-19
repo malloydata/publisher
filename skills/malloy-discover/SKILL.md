@@ -15,7 +15,7 @@ SPDX-License-Identifier: MIT
 
 > **PREREQUISITE:** Make sure the Malloy tools (`get_context`, `execute_query`, `search_malloy_docs`) are reachable. If they are missing and a user is present, stop and have them fix the connection (section 0 of `malloy-getting-started`, where your host has it). If you are running unattended against a local Publisher, with nobody to reconnect you, use its REST API instead: discovery, query, compile and reload all have REST equivalents, listed in the same section.
 
-**This step is silent.** The agent does not present findings to the user yet. That happens in the next step (PROPOSE SCOPE). Silent does not mean unrecorded: append findings to your modeling workflow's `modeling-notes.md` as you go (grain proofs, key collisions, coverage cliffs, metadata drift, problems) so the scope proposal argues from a durable record rather than a reconstruction.
+**This step is silent.** The agent does not present findings to the user yet. That happens in the next step (PROPOSE SCOPE). Silent does not mean unrecorded: append findings to the Findings section of your modeling workflow's `modeling-notes.md` as you go (grain proofs, key collisions, coverage cliffs, metadata drift, problems), and lift any that change a headline number into its Worth your eyes list so the scope proposal argues from a durable record rather than a reconstruction.
 
 **Profiling goes through Malloy.** Even when the underlying engine is available directly (a `duckdb` CLI, `psql`, `bq`), run discovery queries through `execute_query`. The semantic layer under construction is the product, and grounded discovery through it is the point; profiling around it is a category error, not a shortcut: every finding would have to be re-verified through Malloy anyway.
 
@@ -65,6 +65,10 @@ If you do not have `search_database_schema`, a connection may still exist; you j
 // minimal source for previewing data during discovery
 source: explore is my_conn.table('schema.table') extend {}
 ```
+
+**Publisher queries only sources a model declares.** An ad-hoc query straight on a table, `run: duckdb.table('data/x.parquet') -> { ... }`, is always refused. In a package with an `index.malloy` or an `explores` list it is a 404 `Query target is not queryable.`, and the message does not say why; in a package with neither it is a `restricted-construct-forbidden` error. Put the minimal source in a model file, publish it, and reload. Then profile it by name. Publishing depends on the package: with an `explores` list in `publisher.json`, that list decides and overrides `index.malloy`, so add the model file to it; with only an `index.malloy`, import the file there and add the source to its `export { }`; with neither, every model file is published as it is.
+
+**Raw SQL functions belong in the model.** A query you send with `execute_query` may not call a database function directly: `upper!string(x)` is refused with `restricted-construct-forbidden` ("direct SQL function calls (`!type(...)`) are not permitted"), even inside an `extend` in the query. The same call compiles in a model file. When profiling needs one, add it to the minimal source as a dimension and query the dimension.
 
 **In analysis-first mode:** There is no temp file. The analysis `.malloy` file IS your working file. It grows throughout the session and becomes the input for formalizing into a model. See `skill:malloy-model-as-you-go` for that workflow.
 

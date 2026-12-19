@@ -1,6 +1,10 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import {
+   inputCheckModeSetting,
+   strictPublishDefault,
+} from "../service/inputs/binding_check";
 import { reportAppOrigin } from "../mcp/tools/report_app_tools";
 import {
    BYPASS_AUTHORIZE_HEADER,
@@ -9,6 +13,10 @@ import {
 import {
    assertDuckDBResourceConfig,
    getDefaultQueryRowLimit,
+   getDuckDBBulkDeallocationFlushThreshold,
+   getDuckDBDestinationCacheValidation,
+   getDuckDBDestinationMemoryLimit,
+   getDuckDBDestinationThreads,
    getDuckDBMemoryLimit,
    getDuckDBThreads,
    getDuckDBTempDirectory,
@@ -25,13 +33,13 @@ import {
    getMcpCorsOrigins,
    getMemoryGovernorConfig,
    getModelPageMode,
-   getPersistAddressIncludesDestination,
-   getPostgresPoolMax,
    getSnowflakeApplicationName,
    getPublisherConfig,
    getQueryMetadataMode,
    getQueryTimeoutMs,
    getRetrievalConfig,
+   runShutdownWaits,
+   getAzureCredentialChainPolicy,
    getS3CredentialChainPolicy,
    getServerApiSettings,
    getUnresolvedPublisherConfigPath,
@@ -39,7 +47,7 @@ import {
    isDuckDBMemoryLimitDisabled,
    isDuckdbSetupSqlAllowed,
    isMcpIncludeHiddenFilesAndSources,
-   isPackageInlineFieldsEnabled,
+   isRestIncludeHiddenFilesAndSources,
    isPublisherConfigFrozen,
    schemaEmbeddingEnabled,
 } from "../config";
@@ -55,10 +63,14 @@ import {
    setRetrievalConfig,
    type RetrievalLlmConfig,
 } from "../retrieval/config";
+import { EMBEDDING_BATCH_TIMEOUT_MS } from "../retrieval/defaults";
 import { callerHeaderName } from "../service/access_record";
 import { catalogAdminConfig } from "../service/catalog_admin";
+import { sessionsPerDestination } from "../service/destination_sessions";
 import { formatReadinessLine } from "../service/environment_store";
 import { allowUnverifiedHostKey } from "../service/proxy";
+import { brokerLimitsFromSettings } from "../service/sessions/instance";
+import { laneSettingsSQL } from "../service/sessions/postgres_sessions";
 import { settings } from "../settings";
 import type { SettingsContext } from "./settings_env";
 
@@ -73,15 +85,20 @@ import type { SettingsContext } from "./settings_env";
  */
 export const PROBES: Record<string, (context: SettingsContext) => unknown> = {
    frozenConfig: () => isPublisherConfigFrozen(),
-   servingApiEnabled: () => getServerApiSettings().servingApiEnabled,
+   role: () => getServerApiSettings().role,
    adminApiEnabled: () => getServerApiSettings().adminApiEnabled,
    port: () => readiness().port,
    host: () => settings.get("host"),
    rateLimit: () => settings.get("rateLimit"),
+   contractLargeColumns: () => settings.get("contractLargeColumns"),
+   "inputs.recheckSweepSeconds": () =>
+      settings.get("inputs.recheckSweepSeconds"),
+   refuseOnDrift: () => inputCheckModeSetting() === "enforce",
+   strictPublish: () => strictPublishDefault(),
+   contractLocationRoots: () => settings.get("contractLocationRoots"),
    frameAncestors: () => parseFrameAncestors(settings.get("frameAncestors")),
    callerHeader: () => callerHeaderName(),
    versionPromotion: () => getVersionPromotionMode(),
-   packageInlineFields: () => isPackageInlineFieldsEnabled(),
    modelPage: () => getModelPageMode(),
    theme: ({ serverRoot }) => getInstanceTheme(serverRoot),
    environments: ({ serverRoot }) =>
@@ -102,18 +119,28 @@ export const PROBES: Record<string, (context: SettingsContext) => unknown> = {
    check: () => settings.get("check"),
    checkFailOnWarnings: () => settings.get("checkFailOnWarnings"),
 
+   "logs.enabled": () => settings.get("logs.enabled"),
+   "logs.retentionDays": () => settings.get("logs.retentionDays"),
+   "logs.package.enabled": () => settings.get("logs.package.enabled"),
+   "logs.toolArguments.enabled": () =>
+      settings.get("logs.toolArguments.enabled"),
+
    "mcp.port": () => readiness().mcpPort,
    "mcp.host": () => settings.get("mcp.host"),
    "mcp.corsOrigins": () => getMcpCorsOrigins(),
    "mcp.configFileEnabled": () => mcpConfigEnabled(),
    "mcp.includeHiddenFilesAndSources": () =>
       isMcpIncludeHiddenFilesAndSources(),
+   "rest.includeHiddenFilesAndSources": () =>
+      isRestIncludeHiddenFilesAndSources(),
    "mcp.trace": () => settings.get("mcp.trace") === "retrieval",
    "mcp.appOrigin": () => reportAppOrigin(),
 
    "admin.port": () => settings.get("admin.port") ?? null,
    "admin.host": () => settings.get("admin.host"),
+   "admin.allowedHosts": () => settings.get("admin.allowedHosts"),
    "admin.requestTimeoutMs": () => settings.get("admin.requestTimeoutMs"),
+   "admin.loadSlots": () => catalogAdminConfig()?.loadSlots ?? null,
    "admin.memoryLimit": () => {
       assertDuckDBResourceConfig();
       return settings.get("admin.memoryLimit");
@@ -128,14 +155,31 @@ export const PROBES: Record<string, (context: SettingsContext) => unknown> = {
    "admin.storage.secret": adminStorage,
    "admin.storage.region": adminStorage,
    "admin.storage.endpoint": adminStorage,
+   "admin.storage.accountName": adminStorage,
 
    "query.maxRows": () => getMaxQueryRows(),
    "query.maxResponseBytes": () => getMaxResponseBytes(),
    "query.defaultRowLimit": () => getDefaultQueryRowLimit(),
    "query.timeoutMs": () => getQueryTimeoutMs(),
+   "query.maxTimeoutMs": () => settings.get("query.maxTimeoutMs"),
    "query.maxConcurrent": () => getMaxConcurrentQueries(),
    "query.metadataEnabled": () => getQueryMetadataMode(),
-   "postgres.poolMax": () => getPostgresPoolMax(),
+   "sessions.queryPoolSize": () => brokerLimitsFromSettings().queryPoolSize,
+   "sessions.buildPoolSize": () => brokerLimitsFromSettings().buildPoolSize,
+   "sessions.total": () => brokerLimitsFromSettings().total,
+   "sessions.waitMs": () => brokerLimitsFromSettings().waitMs,
+   "sessions.queueMax": () => brokerLimitsFromSettings().queueMax,
+   "sessions.idleMs": () => brokerLimitsFromSettings().idleMs,
+   "sessions.maxLifetimeMs": () => brokerLimitsFromSettings().maxLifetimeMs,
+   "sessions.loginsPerSecond": () => brokerLimitsFromSettings().loginsPerSecond,
+   "sessions.loginBurst": () => brokerLimitsFromSettings().loginBurst,
+   "sessions.breaker": () => brokerLimitsFromSettings().breaker,
+   "sessions.queryStatementTimeoutMs": () =>
+      laneSettingsSQL("query", "probe", undefined),
+   "sessions.buildStatementTimeoutMs": () =>
+      settings.get("sessions.buildStatementTimeoutMs"),
+   "sessions.metadataStatementTimeoutMs": () =>
+      laneSettingsSQL("metadata", "probe", undefined),
    "snowflake.applicationName": () => getSnowflakeApplicationName(),
    "memory.maxBytes": () => getMemoryGovernorConfig()?.maxMemoryBytes ?? null,
    "memory.highWaterFraction": () =>
@@ -144,8 +188,12 @@ export const PROBES: Record<string, (context: SettingsContext) => unknown> = {
    "memory.checkIntervalMs": () => getMemoryGovernorConfig()?.checkIntervalMs,
    "memory.backpressureEnabled": () =>
       getMemoryGovernorConfig()?.backpressureEnabled,
+   "memory.stuckReadinessAfterMs": () =>
+      getMemoryGovernorConfig()?.stuckReadinessAfterMs,
+   "memory.stuckExitAfterMs": () => getMemoryGovernorConfig()?.stuckExitAfterMs,
    "packageLoad.workers": () => getPackageLoadWorkerCount(),
    "packageLoad.jobTimeoutMs": () => settings.get("packageLoad.jobTimeoutMs"),
+   "packageLoad.timeoutMs": () => settings.get("packageLoad.timeoutMs"),
    "packageLoad.schemaCacheBytes": () => getPackageLoadSchemaCacheBytes(),
 
    "duckdb.extensionFetchPolicy": () => getExtensionFetchPolicy(),
@@ -153,10 +201,27 @@ export const PROBES: Record<string, (context: SettingsContext) => unknown> = {
       assertDuckDBResourceConfig();
       return isDuckDBMemoryLimitDisabled() ? "off" : getDuckDBMemoryLimit();
    },
+   "duckdb.memoryBudgetInstances": () => getDuckDBMemoryLimit(),
    "duckdb.threads": () => {
       assertDuckDBResourceConfig();
       return getDuckDBThreads();
    },
+   "duckdb.sessionsPerDestination": () => sessionsPerDestination(),
+   "duckdb.destinationMemoryLimit": () => {
+      assertDuckDBResourceConfig();
+      return getDuckDBDestinationMemoryLimit();
+   },
+   "duckdb.destinationThreads": () => getDuckDBDestinationThreads(),
+   "duckdb.destinationCacheValidation": () =>
+      getDuckDBDestinationCacheValidation(),
+   "duckdb.bulkDeallocationFlushThreshold": () => {
+      assertDuckDBResourceConfig();
+      return getDuckDBBulkDeallocationFlushThreshold();
+   },
+   "store.onUnusable": () => settings.get("store.onUnusable"),
+   "store.backend": () => settings.get("store.backend"),
+   // As EnvironmentStore reads it: blank keeps the catalog in publisher.db.
+   "store.postgresUrl": () => settings.get("store.postgresUrl") || undefined,
    "duckdb.tempDirectory": () => {
       assertDuckDBResourceConfig();
       return getDuckDBTempDirectory();
@@ -169,8 +234,9 @@ export const PROBES: Record<string, (context: SettingsContext) => unknown> = {
       assertDuckDBResourceConfig();
       return getDuckLakeTargetFileSizeBytes();
    },
-   "persist.addressIncludesDestination": () =>
-      getPersistAddressIncludesDestination(),
+   "duckdb.storageReadStats": () => settings.get("duckdb.storageReadStats"),
+   "duckdb.streamStallTimeoutMs": () =>
+      settings.get("duckdb.streamStallTimeoutMs"),
    "materialize.simulate": () => settings.get("materialize.simulate"),
    "materialization.schedulerEnabled": () =>
       getMaterializationSchedulerConfig() !== null,
@@ -188,9 +254,14 @@ export const PROBES: Record<string, (context: SettingsContext) => unknown> = {
       ),
    }),
    "allow.s3CredentialChain": () => getS3CredentialChainPolicy(),
+   "allow.azureCredentialChain": () => getAzureCredentialChainPolicy(),
    "authorize.bypassSecret": () =>
       readBypassAuthorize({
          headers: { [BYPASS_AUTHORIZE_HEADER]: "s3cret" },
+      }) === true,
+   "authorize.bypassSecretPrevious": () =>
+      readBypassAuthorize({
+         headers: { [BYPASS_AUTHORIZE_HEADER]: "old" },
       }) === true,
    "logging.level": () => settings.get("logging.level"),
    "logging.responseBodiesEnabled": () =>
@@ -199,6 +270,8 @@ export const PROBES: Record<string, (context: SettingsContext) => unknown> = {
       settings.get("shutdown.drainDurationSeconds"),
    "shutdown.gracefulCloseTimeoutSeconds": () =>
       settings.get("shutdown.gracefulCloseTimeoutSeconds"),
+   "shutdown.runDrainSeconds": () => runShutdownWaits().drainMs,
+   "shutdown.runCancelSeconds": () => runShutdownWaits().cancelMs,
 
    "retrieval.embedding.apiKey": (context) =>
       embedding(context)?.apiKey ?? null,
@@ -232,10 +305,17 @@ export const PROBES: Record<string, (context: SettingsContext) => unknown> = {
       getRetrievalConfig(context.serverRoot)?.embedding?.projectId ?? null,
    "retrieval.embedding.location": (context) =>
       getRetrievalConfig(context.serverRoot)?.embedding?.location ?? null,
+   "retrieval.embedding.credentialFile": (context) =>
+      getRetrievalConfig(context.serverRoot)?.embedding?.credentialFile ?? null,
+   "retrieval.llm.credentialFile": (context) =>
+      llm(context)?.credentialFile ?? null,
    "retrieval.embedding.queryPrefix": (context) =>
       getRetrievalConfig(context.serverRoot)?.embedding?.queryPrefix ?? "",
    "retrieval.embedding.documentPrefix": (context) =>
       getRetrievalConfig(context.serverRoot)?.embedding?.documentPrefix ?? "",
+   "retrieval.embedding.timeoutMs": (context) =>
+      getRetrievalConfig(context.serverRoot)?.embedding?.timeoutMs ??
+      EMBEDDING_BATCH_TIMEOUT_MS,
    "retrieval.dimensionValues.enabled": (context) =>
       inForce(context, () => getDimensionValueSettings().enabled),
    "retrieval.dimensionValues.givens": (context) =>

@@ -31,7 +31,7 @@ source: raw is warehouse.sql("""
   SELECT * FROM (VALUES ('a', 1), ('a', 2), ('b', 3)) AS t(cat, n)
 """)
 
-#@ persist name="rf_a"
+#(materialize) name="rf_a"
 source: a is raw -> { group_by: cat; aggregate: total is n.sum() }
 `;
 const QUERY = "run: a -> { select: *; order_by: cat }";
@@ -84,9 +84,9 @@ describe("a failed stored read leaves its table unread, never incompatible", () 
    const readFailed = () =>
       (
          pkg.materialization() as unknown as {
-            onIncompatible(handles: readonly string[]): void;
+            binding: { onIncompatible(handles: readonly string[]): void };
          }
-      ).onIncompatible([address]);
+      ).binding.onIncompatible([address]);
 
    beforeAll(async () => {
       restore = installSettings({
@@ -171,11 +171,15 @@ describe("a failed stored read leaves its table unread, never incompatible", () 
    }, 120_000);
 
    it("keeps a table failed closed when a bind replaced the entries its rebind read, and reads it again", async () => {
-      const mz = pkg.materialization() as unknown as {
-         readDatabaseColumns: (...a: unknown[]) => Promise<unknown>;
-         databaseEntries: Record<string, unknown> | undefined;
-         readFailed: ReadonlySet<string>;
-      };
+      const mz = (
+         pkg.materialization() as unknown as {
+            binding: {
+               readDatabaseColumns: (...a: unknown[]) => Promise<unknown>;
+               databaseEntries: Record<string, unknown> | undefined;
+               readFailed: ReadonlySet<string>;
+            };
+         }
+      ).binding;
       const read = mz.readDatabaseColumns.bind(mz);
       let reads = 0;
       let failedAfterDiscard: boolean | undefined;
@@ -202,10 +206,14 @@ describe("a failed stored read leaves its table unread, never incompatible", () 
    }, 120_000);
 
    it("runs overlapping commits one at a time, so none clears the other's pending compile", async () => {
-      const mz = pkg.materialization() as unknown as {
-         commit(change: () => void, models?: "installed"): Promise<void>;
-         committing: unknown;
-      };
+      const mz = (
+         pkg.materialization() as unknown as {
+            binding: {
+               commit(change: () => void, models?: "installed"): Promise<void>;
+               committing: unknown;
+            };
+         }
+      ).binding;
       const model = pkg.getModel("m.malloy")! as unknown as {
          prepareServedCopyOver: (...a: unknown[]) => Promise<unknown>;
       };

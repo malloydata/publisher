@@ -1,6 +1,73 @@
 {
   "internal": {
-    "annotationFindings": [],
+    "annotationFindings": [
+      {
+        "at": {
+          "range": {
+            "end": {
+              "character": 13,
+              "line": 6
+            },
+            "start": {
+              "character": 2,
+              "line": 6
+            }
+          },
+          "url": "<pkg>/m.malloy"
+        },
+        "code": "deprecated-persist",
+        "message": "#@ persist view \"orders -> by_region\": `#@ persist` on a view is deprecated: write `#(materialize)`, which Publisher reads it as, and which plans, builds and serves it the same way. 0.28.0 fails the load (`persist-retired`)",
+        "model": "m.malloy",
+        "outcome": "deprecated",
+        "rewrite": "write `#(materialize)` in place of the `#@ persist` line (`#@ -persist` stays valid)",
+        "route": "@",
+        "subject": "orders -> by_region"
+      },
+      {
+        "at": {
+          "range": {
+            "end": {
+              "character": 13,
+              "line": 10
+            },
+            "start": {
+              "character": 2,
+              "line": 10
+            }
+          },
+          "url": "<pkg>/m.malloy"
+        },
+        "code": "deprecated-persist",
+        "message": "#@ persist view \"orders -> two_stage\": `#@ persist` on a view is deprecated: write `#(materialize)`, which Publisher reads it as, and which plans, builds and serves it the same way. 0.28.0 fails the load (`persist-retired`)",
+        "model": "m.malloy",
+        "outcome": "deprecated",
+        "rewrite": "write `#(materialize)` in place of the `#@ persist` line (`#@ -persist` stays valid)",
+        "route": "@",
+        "subject": "orders -> two_stage"
+      },
+      {
+        "at": {
+          "range": {
+            "end": {
+              "character": 13,
+              "line": 12
+            },
+            "start": {
+              "character": 2,
+              "line": 12
+            }
+          },
+          "url": "<pkg>/m.malloy"
+        },
+        "code": "deprecated-persist",
+        "message": "#@ persist view \"orders -> recent\": `#@ persist` on a view is deprecated: write `#(materialize)`, which Publisher reads it as, and which plans, builds and serves it the same way. 0.28.0 fails the load (`persist-retired`)",
+        "model": "m.malloy",
+        "outcome": "deprecated",
+        "rewrite": "write `#(materialize)` in place of the `#@ persist` line (`#@ -persist` stays valid)",
+        "route": "@",
+        "subject": "orders -> recent"
+      }
+    ],
     "builds": [
       {
         "connectionName": "duckdb",
@@ -53,6 +120,27 @@
   },
   "loadWarnings": [
     {
+      "code": "deprecated-persist",
+      "message": "#@ persist view \"orders -> by_region\": `#@ persist` on a view is deprecated: write `#(materialize)`, which Publisher reads it as, and which plans, builds and serves it the same way. 0.28.0 fails the load (`persist-retired`); write `#(materialize)` in place of the `#@ persist` line (`#@ -persist` stays valid)",
+      "model": "m.malloy",
+      "severity": "warn",
+      "subject": "orders -> by_region"
+    },
+    {
+      "code": "deprecated-persist",
+      "message": "#@ persist view \"orders -> two_stage\": `#@ persist` on a view is deprecated: write `#(materialize)`, which Publisher reads it as, and which plans, builds and serves it the same way. 0.28.0 fails the load (`persist-retired`); write `#(materialize)` in place of the `#@ persist` line (`#@ -persist` stays valid)",
+      "model": "m.malloy",
+      "severity": "warn",
+      "subject": "orders -> two_stage"
+    },
+    {
+      "code": "deprecated-persist",
+      "message": "#@ persist view \"orders -> recent\": `#@ persist` on a view is deprecated: write `#(materialize)`, which Publisher reads it as, and which plans, builds and serves it the same way. 0.28.0 fails the load (`persist-retired`); write `#(materialize)` in place of the `#@ persist` line (`#@ -persist` stays valid)",
+      "model": "m.malloy",
+      "severity": "warn",
+      "subject": "orders -> recent"
+    },
+    {
       "code": "persist-reads-current-time",
       "message": "#@ persist on view \"recent\" of source \"orders\" stores a relation that reads the current time (`where: created_at > now - 30 days`), so its answers are as of its last build rather than of each query, and it is rebuilt on every run. To answer as of each query instead, move the window into the persisted source's own extend block (a `where:`, dimension or measure there is applied at every read), read a given there, or persist a finer source that keeps the time column and filter it at query time.",
       "model": "m.malloy",
@@ -91,9 +179,8 @@
     "refusedSources": {},
     "sources": {
       "orders__by_region__view@<pkg>/m.malloy.persist-view.malloy": {
-        "annotationFields": {
-          "storage": "lake"
-        },
+        "annotationFields": {},
+        "authorName": "orders -> by_region",
         "columns": [
           {
             "name": "region",
@@ -125,6 +212,7 @@
         "annotationFields": {
           "name": "orders_by_status"
         },
+        "authorName": "orders -> by_status",
         "columns": [
           {
             "name": "status",
@@ -149,10 +237,9 @@
         "sql": "sha256:8b0c58a474b6c64b"
       },
       "orders__recent__view@<pkg>/m.malloy.persist-view.malloy": {
-        "annotationFields": {
-          "storage": "lake"
-        },
+        "annotationFields": {},
         "asOfBuild": true,
+        "authorName": "orders -> recent",
         "columns": [
           {
             "name": "region",
@@ -177,9 +264,8 @@
         "sql": "sha256:2ceda63912538b71"
       },
       "orders__two_stage__view@<pkg>/m.malloy.persist-view.malloy": {
-        "annotationFields": {
-          "storage": "lake"
-        },
+        "annotationFields": {},
+        "authorName": "orders -> two_stage",
         "columns": [
           {
             "name": "region",

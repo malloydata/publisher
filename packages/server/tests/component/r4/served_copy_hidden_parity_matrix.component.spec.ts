@@ -7,14 +7,14 @@
  * reach a hidden column is run live and served, per scenario, and the served
  * answer must be live's own: refused exactly where live refuses (carrying no
  * hidden value, and refused by the served copy's own compile too), and
- * otherwise live's rows, read from storage. A shape that live answers (Malloy
- * lets a caller's `extend` or `include` read an `internal` field) must not
- * answer more from storage.
+ * otherwise live's rows, read from its table. A shape that live answers
+ * (Malloy lets a caller's `extend` or `include` read an `internal` field)
+ * must not answer more from the table.
  *
  * The scenarios:
  *
  * - hidden fields on a source and its base in another file. Raw SQL and the
- *   storage connection itself are covered too: restricted mode refuses
+ *   table's connection itself are covered too: restricted mode refuses
  *   `sql_*`, `<conn>.table(…)` and `<conn>.sql(…)`, and a caller cannot write
  *   `<conn>.virtual(…)`, so the stored table is reachable only through the
  *   served copy's re-rooted source, which re-hides its hidden columns. A
@@ -23,8 +23,8 @@
  *   index": this harness plans `#(materialize)` in its entry file only.
  * - hidden fields on extension tables (P3 with P10). A parent declares or
  *   hides fields (`private`, `internal`, in an `include` and in its own
- *   `extend`); a `storage=` extension of it, built over the parent's stored
- *   table (chained), reads one of them, is gated on one, and declares a
+ *   `extend`); an extension of it, built over the parent's table (chained),
+ *   reads one of them, is gated on one, and declares a
  *   private field of its own; a second extension reaches the parent through
  *   an unmaterialized source that hides a field of its own. The chained build
  *   re-roots the parent on its build source, whose columns are plain (public)
@@ -68,7 +68,7 @@ source: base is duckdb.table('orders') include { private: id; internal: org_id; 
 const p3Model = `##! experimental { access_modifiers }
 import "base.malloy"
 
-#(materialize) storage="lake"
+#(materialize)
 source: orders is base extend {
   private dimension: secret is amount * 2
   private measure: secret_m is secret.sum()
@@ -76,12 +76,12 @@ source: orders is base extend {
   measure: total is amount.sum(), n is count()
 }
 
-#(materialize) storage="lake"
+#(materialize)
 source: wide is duckdb.table('orders') include { private: amount; public: * } extend {
   measure: amt is amount.sum()
 }
 
-#(materialize) storage="lake"
+#(materialize)
 source: joiner is duckdb.table('orders') extend {
   join_one: o is orders on region = o.region and amount = o.amount
 }
@@ -163,7 +163,7 @@ const p3Refused: [string, string][] = [
 /**
  * Live answers each (wildcards list public fields only; Malloy lets a
  * caller's own `extend` or `include` read an `internal` field); the served
- * copy must answer from storage with exactly live's rows, no more columns.
+ * copy must answer from its table with exactly live's rows, no more columns.
  */
 const p3Answered: [string, string][] = [
    ["select: *", "run: orders -> { select: * }"],
@@ -198,7 +198,7 @@ const p3Answered: [string, string][] = [
 // Hidden fields on extension tables (P3 with P10).
 const extensionModel = `##! experimental { access_modifiers }
 
-#(materialize) storage="lake"
+#(materialize)
 source: parent is duckdb.table('orders') include { private: id; internal: org_id; public: * } extend {
   internal dimension: region_code is upper(region)
   private dimension: secret is amount * 2
@@ -207,7 +207,7 @@ source: parent is duckdb.table('orders') include { private: id; internal: org_id
   measure: secret_total is secret.sum()
 }
 
-#(materialize) storage="lake"
+#(materialize)
 source: ext is parent extend {
   where: region_code = 'EAST'
   dimension: org_upper is upper(org_id)
@@ -220,12 +220,12 @@ source: mid is parent extend {
   internal dimension: tier is amount > 20
 }
 
-#(materialize) storage="lake"
+#(materialize)
 source: ext2 is mid extend {
   dimension: tier_label is pick 'big' when tier else 'small'
 }
 
-#(materialize) storage="lake"
+#(materialize)
 source: narrowed is parent include { private: region; public: * } extend {
   measure: region_count is count(region)
 }
@@ -321,7 +321,7 @@ const extensionRefused: [string, string][] = [
 /**
  * Live answers each (wildcards list public fields only; Malloy lets a
  * caller's own `extend` or `include` read an `internal` field); the served
- * copy must answer from storage with exactly live's rows, no more columns.
+ * copy must answer from its table with exactly live's rows, no more columns.
  */
 const extensionAnswered: [string, string][] = [
    ["select: * on the extension", "run: ext -> { select: * }"],
@@ -383,14 +383,14 @@ source: cbase is duckdb.table('orders') include { internal: org_id; public: * }
 const renameModel = `##! experimental { access_modifiers }
 import "base.malloy"
 
-#(materialize) storage="lake"
+#(materialize)
 source: renamed is tbase extend {
   rename: amt is amount
   measure: total is amt.sum()
   view: by_month is { group_by: order_month; aggregate: total }
 }
 
-#(materialize) storage="lake" inline=["r"]
+#(materialize) inline=["r"]
 source: renamed_join is duckdb.table('orders') extend {
   rename: amt is amount
   internal join_one: r is regions with region
@@ -398,12 +398,12 @@ source: renamed_join is duckdb.table('orders') extend {
   measure: total is amt.sum()
 }
 
-#(materialize) storage="lake"
+#(materialize)
 source: beside is duckdb.table('orders') extend {
   measure: total is amount.sum()
 }
 
-#(materialize) storage="lake"
+#(materialize)
 source: renamed_hidden is cbase extend {
   rename: amt is amount
   measure: total is amt.sum()
@@ -454,7 +454,7 @@ async function expectParity(
    expect(liveError).toBeUndefined();
    expect(live?.length ?? 0).toBeGreaterThan(0);
    expect(servedError).toBeUndefined();
-   expect(served?.servedFrom).toBe("storage");
+   expect(served?.servedFrom).toBe("database");
    expect(rowDifference(live ?? [], served?.rows ?? [])).toBeUndefined();
 }
 
@@ -478,7 +478,7 @@ interface HiddenScenario {
 
 const scenarios: HiddenScenario[] = [
    {
-      title: "R4 P3 adversarial: a caller reads no hidden column from storage that live refuses",
+      title: "R4 P3 adversarial: a caller reads no hidden column from a table that live refuses",
       files: { "m.malloy": p3Model, "base.malloy": base },
       refused: p3Refused,
       answered: p3Answered,
@@ -516,12 +516,13 @@ const scenarios: HiddenScenario[] = [
          });
       },
       after: (get) => {
-         it("never lets a caller name the storage connection or its virtual source", async () => {
+         it("never lets a caller read the table through its connection or a virtual source", async () => {
             const def = (await get().servedCopy().compiledModelDef()) as {
                contents: Record<string, { connection?: string; name?: string }>;
             };
             const { connection, name } = def.contents.orders;
-            expect(connection).toMatch(/^__publisher_storage_/);
+            // The source's own connection: the table is in its warehouse.
+            expect(connection).toBe("duckdb");
             for (const malloy of [
                `run: ${connection}.virtual('${name}')::orders__served -> { select: * }`,
                `run: ${connection}.virtual('${name}') -> { select: * }`,
@@ -542,7 +543,7 @@ const scenarios: HiddenScenario[] = [
       refused: extensionRefused,
       answered: extensionAnswered,
       before: (get) => {
-         it("builds each extension over its parent's stored table, in the destination", () => {
+         it("builds each extension over its parent's table", () => {
             expect(get().buildReads).toEqual({
                parent: [],
                ext: ["parent"],
@@ -551,10 +552,10 @@ const scenarios: HiddenScenario[] = [
                narrowed: [],
             });
             for (const name of ["ext", "ext2"]) {
-               expect(get().storedBuildSQL[name]).toContain(
+               expect(get().builtSQL[name]).toContain(
                   get().physicalTables.parent,
                );
-               expect(get().storedBuildSQL[name]).not.toMatch(/\borders\b/);
+               expect(get().builtSQL[name]).not.toMatch(/\borders\b/);
             }
          });
 
@@ -650,7 +651,7 @@ const scenarios: HiddenScenario[] = [
       // labelled renames in its first block, not an `include`, since Malloy
       // refuses a `rename:` in the block just after an include and the served
       // copy (every source in the model) would not compile. Each source
-      // answers from storage with live's rows, a source beside them too, and
+      // answers from its table with live's rows, a source beside them too, and
       // every refusal holds. A hidden column kept under its own name still
       // needs the include, so that source alone is left live (known
       // limitation 25).
@@ -660,7 +661,7 @@ const scenarios: HiddenScenario[] = [
       hiddenValues: /acme|globex|initech|2026-0[123]|East|West/,
       phrases: {
          refused: "from the served copy as from live",
-         answered: "from storage with live's rows",
+         answered: "from its table with live's rows",
       },
       refused: [
          [
@@ -719,7 +720,7 @@ const scenarios: HiddenScenario[] = [
                malloy:
                   "run: renamed_hidden -> { group_by: region; aggregate: total }",
             });
-            expect(run.servedFrom).not.toBe("storage");
+            expect(run.servedFrom).not.toBe("database");
             expect(rowDifference(run.live, run.served)).toBeUndefined();
          });
       },
@@ -772,7 +773,7 @@ for (const scenario of scenarios) {
  * and the served record keeps the join's own modifier, its stored columns
  * renamed `private`, so a caller reads `r.<field>` exactly where live lets it
  * (an internal join through its own `extend`, a private one never), while the
- * author's fields, measures and views over the join answer from storage.
+ * author's fields, measures and views over the join answer from its table.
  */
 describe("R4 P3 adversarial: an inlined join_one's hidden fields and access", () => {
    const regionsSeed = [
@@ -787,13 +788,13 @@ source: regions is duckdb.table('regions') include { internal: owner; public: * 
   primary_key: code
 }
 
-#(materialize) storage="lake" inline=["r"]
+#(materialize) inline=["r"]
 source: by_region is duckdb.table('orders') extend {
   join_one: r is regions with region
   measure: total is amount.sum()
 }
 
-#(materialize) storage="lake" inline=["r"]
+#(materialize) inline=["r"]
 source: hidden_join is duckdb.table('orders') extend {
   internal join_one: r is regions with region
   dimension: region_label is r.label
@@ -801,7 +802,7 @@ source: hidden_join is duckdb.table('orders') extend {
   view: by_label is { group_by: r.label; aggregate: total }
 }
 
-#(materialize) storage="lake" inline=["r"]
+#(materialize) inline=["r"]
 source: private_join is duckdb.table('orders') extend {
   private join_one: r is regions with region
   dimension: region_label is r.label
@@ -901,7 +902,7 @@ source: private_join is duckdb.table('orders') extend {
          "run: private_join -> by_label",
       ],
    ] as const) {
-      it(`answers ${name} from storage with live's rows`, async () => {
+      it(`answers ${name} from its table with live's rows`, async () => {
          await expectParity(fixture, malloy, true);
       });
    }
@@ -923,7 +924,7 @@ source: private_join is duckdb.table('orders') extend {
 
    // Live answers each; the served copy cannot (a join-grain aggregate a
    // caller's own `extend` declares, a joined field the table does not
-   // store), so each is answered live, with live's rows, never from storage.
+   // store), so each is answered live, with live's rows, never from a table.
    for (const [name, malloy] of [
       [
          "a caller's join-grain aggregate over an internal join",
@@ -938,7 +939,7 @@ source: private_join is duckdb.table('orders') extend {
          const run = await fixture.run({ name, malloy });
          expect(run.live.length).toBeGreaterThan(0);
          expect(run.servedVia).toBeUndefined();
-         expect(run.servedFrom).not.toBe("storage");
+         expect(run.servedFrom).not.toBe("database");
          expect(rowDifference(run.live, run.served)).toBeUndefined();
       });
    }

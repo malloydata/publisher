@@ -10,7 +10,7 @@
 import type { DuckDBConnection } from "@malloydata/db-duckdb";
 import { logger } from "../../logger";
 import { duckDBInstanceOf, runInternalSQL } from "../duckdb_lockdown";
-import { managedSchemas } from "../connection_type";
+import { identityOf, managedSchemas } from "../connection_type";
 import { escapeSQL, runSQLRows } from "../duckdb_session_setup";
 import { quoteIdentifier } from "../quoting";
 
@@ -232,7 +232,8 @@ export function managedScopeOf(
    dbName: string,
 ): readonly string[] | undefined {
    if (!connection || typeof connection !== "object") return undefined;
-   return managedScopes.get(scopeHolder(connection))?.get(dbName);
+   // An extract-bound connection answers with its managed connection's scope.
+   return managedScopes.get(scopeHolder(identityOf(connection)))?.get(dbName);
 }
 
 /** A listed schema's storage scope reaches an unlisted schema's files. */

@@ -3,7 +3,7 @@
 // Control tags live on the declaration: a report surfaces the givens it
 // imports, and reads their presentation off the declaration.
 
-# label="Brand" control=select suggest { source=orders dimension=brand }
+# label="Brand" control="select" suggest { source="orders" dimension="brand" }
 given: BRAND :: filter<string> is f'Nike'
 
 # label="Minimum amount" range_min=0 range_max=500

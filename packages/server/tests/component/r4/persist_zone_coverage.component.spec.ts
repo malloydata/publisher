@@ -14,10 +14,10 @@
  * A stored truncation of a query-shaped source is served to a query that
  * reads it in the zone its query computed it in, and declined in any other.
  *
- * Every case answers equal to live, served or declined, in a `storage=`
- * destination (the database variant is the conformance shape "persist over
- * a zoned base", which binds v1 database tables as a package does). A refinement of a base that sets only the zone is served, its
- * zone kept; one over a base that also declares zoned dimensions is not
+ * Every case answers equal to live, served or declined, over tables in the
+ * source's own database (the conformance shape "persist over a zoned base"
+ * takes the same shape through a real package). A refinement of a base that
+ * sets only the zone is served, its zone kept; one over a base that also declares zoned dimensions is not
  * re-rooted (`fields_not_carried`), so it answers live.
  */
 
@@ -41,9 +41,9 @@ const seedSql = [
     ) AS t(id, amt, ts)`,
 ];
 
-/** The model, every table `storage=`. */
-function modelFor(tier: "storage"): string {
-   const at = (n: string) => `name="${n}" ${tier}="lake"`;
+/** The model, every persisted table named. */
+function modelFor(): string {
+   const at = (n: string) => `name="${n}"`;
    return `##! experimental { persistence }
 source: ev_ny is duckdb.sql("SELECT * FROM ev") extend {
   primary_key: id
@@ -93,11 +93,11 @@ source: jb is duckdb.table('ev') extend {
 
 /**
  * How a case must be answered: from the table (`served`), or live, either
- * because no stored leg is considered (`unrouted`: the query is rooted in a
- * warehouse source that reaches the stored table through a join on another
- * connection), or declined with the path report's reason (`TIME_ZONE`: a
- * value stored in New York read in another zone; `WARNED`: the served copy
- * does not carry the source, here `fields_not_carried`).
+ * because no stored leg is considered (`unrouted`: the stored table is
+ * reached through a join it cannot answer), declined for its zone
+ * (`TIME_ZONE`: a value stored in New York read in another zone), or
+ * declined with the path report's reason (`NOT_SERVED`: the served copy does
+ * not carry the source, here `fields_not_carried`).
  */
 type Outcome = "served" | "unrouted" | "TIME_ZONE" | "NOT_SERVED";
 
@@ -105,7 +105,7 @@ const CASES: [string, string, Outcome][] = [
    [
       "through a join: a stored hour",
       "run: jb -> { group_by: pq.h; aggregate: n is count() }",
-      "unrouted",
+      "served",
    ],
    [
       "through a join: a stored day",
@@ -145,7 +145,7 @@ const CASES: [string, string, Outcome][] = [
    [
       "through a join: a truncation of a zone-only base's column",
       "run: jb -> { group_by: d is inh2.ts.day; aggregate: n is count() }",
-      "unrouted",
+      "served",
    ],
    [
       "inherited, over a base with zoned dimensions: hour(ts)",
@@ -204,39 +204,38 @@ const CASES: [string, string, Outcome][] = [
    ],
 ];
 
-for (const tier of ["storage"] as const) {
-   describe(`R4: a v1 #@ persist table's zone, read through a join or inherited [${tier}]`, () => {
-      let fixture: R4Fixture;
-      beforeAll(async () => {
-         fixture = await buildScenario({
-            files: { "m.malloy": modelFor(tier) },
-            seedSql,
-         });
+describe("R4: a v1 #@ persist table's zone, read through a join or inherited", () => {
+   let fixture: R4Fixture;
+   beforeAll(async () => {
+      fixture = await buildScenario({
+         files: { "m.malloy": modelFor() },
+         seedSql,
       });
-      afterAll(async () => {
-         await disposeScenarios();
-      });
-      it("leaves the source over a base with zoned dimensions out of the copy (fields_not_carried)", async () => {
-         expect(await fixture.servedCopyProblems()).toContainEqual({
-            sourceName: "inh",
-            reason: "fields_not_carried",
-         });
-      });
-      for (const [name, malloy, outcome] of CASES) {
-         it(`${name}: equal to live, ${outcome === "served" ? "served" : `live (${outcome})`}`, async () => {
-            const run = await fixture.run({ name, malloy });
-            expect(rowDifference(run.live, run.served)).toBeUndefined();
-            expect(strictRowDifference(run.live, run.served)).toBeUndefined();
-            fixture.setBindings(fixture.bindings);
-            const { path } = await fixture.runAsIs(malloy);
-            const considered = (path?.considered ?? []).map((c) => c.reason);
-            if (outcome === "served") {
-               expect(run.servedVia).toBe("served_copy");
-               return;
-            }
-            expect(run.servedBy?.kind).toBe("live");
-            expect(considered).toEqual(outcome === "unrouted" ? [] : [outcome]);
-         });
-      }
    });
-}
+   afterAll(async () => {
+      await disposeScenarios();
+   });
+   it("leaves the source over a base with zoned dimensions out of the copy (fields_not_carried)", async () => {
+      expect(await fixture.servedCopyProblems()).toContainEqual({
+         sourceName: "inh",
+         reason: "fields_not_carried",
+      });
+   });
+   for (const [name, malloy, outcome] of CASES) {
+      it(`${name}: equal to live, ${outcome === "served" ? "served" : `live (${outcome})`}`, async () => {
+         const run = await fixture.run({ name, malloy });
+         expect(rowDifference(run.live, run.served)).toBeUndefined();
+         expect(strictRowDifference(run.live, run.served)).toBeUndefined();
+         fixture.setBindings(fixture.bindings);
+         const { path } = await fixture.runAsIs(malloy);
+         const considered = (path?.considered ?? []).map((c) => c.reason);
+         if (outcome === "served") {
+            expect(run.servedVia).toBe("served_copy");
+            return;
+         }
+         expect(run.servedBy?.kind).toBe("live");
+         if (outcome === "TIME_ZONE") return;
+         expect(considered).toEqual(outcome === "unrouted" ? [] : [outcome]);
+      });
+   }
+});

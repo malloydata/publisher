@@ -22,14 +22,26 @@
 
 import { contractKeyName } from "../domain/column_contract";
 import { placedLeafKey } from "../domain/physical_table";
+import {
+   collationOf,
+   DUCKDB_COLLATE_DEFINITIONS,
+   type TableCollations,
+} from "../domain/collation";
+import { readTableCollations } from "./database_column_read";
+import { mixedKeyTypes } from "./key_type_probe";
+import { logger } from "../../../logger";
+import { runInternalSQL } from "../../duckdb_lockdown";
 import { createHash } from "node:crypto";
-import { recordKeyCheck } from "../../../materialization_metrics";
+import { recordKeyCheck } from "./run_telemetry";
 import { isActiveRun } from "./run_status";
 import type { Connection as MalloyConnection } from "@malloydata/malloy";
 import type { KeyCheckRecord } from "./tier";
-import type {
-   InlineUniquenessCheck,
-   MaterializePlan,
+import {
+   singleKeyColumn,
+   type GrainJoinKeyCheck,
+   type InlineUniquenessCheck,
+   type KeyTypeProbe,
+   type MaterializePlan,
 } from "../domain/table_plans";
 
 /**
@@ -46,7 +58,8 @@ export class InlinedJoinNotUniqueError extends Error {
    constructor(
       readonly sourceName: string,
       readonly join: string,
-      readonly keyColumn: string,
+      /** The key's columns: one, or several for a key of several columns. */
+      readonly keyColumns: readonly string[],
       /**
        * True when the plan carries no compiled check for the join (a plan from
        * a Publisher that did not compile one): refused rather than built
@@ -58,21 +71,219 @@ export class InlinedJoinNotUniqueError extends Error {
        * repeats or is null, 0 for the source's own (`join` is then empty).
        */
       readonly pairLevel?: number,
+      /**
+       * True when the check could not be compiled over the joined stored
+       * table the build reads: refused, never checked against the origin
+       * beside it.
+       */
+      readonly unproven = false,
    ) {
       super(
-         pairLevel !== undefined
-            ? pairKeyMessage(sourceName, join, keyColumn, unchecked)
-            : unchecked
-              ? `'${sourceName}' is not built: it inlines the join_one '${join}', ` +
-                `and its build plan carries no uniqueness check for it, so a ` +
-                `duplicate '${keyColumn}' could not be ruled out. Reload the ` +
-                `package to plan the check.`
-              : `'${sourceName}' is not built: it inlines the join_one '${join}', ` +
-                `but the joined source holds a '${keyColumn}' value more than once, ` +
-                `so a row would be stored once per match. Make '${keyColumn}' ` +
-                `unique in the joined source, or leave '${join}' out of inline=.`,
+         unproven
+            ? `'${sourceName}' is not built: it inlines the join_one '${join}', ` +
+                 `but its uniqueness check could not be decided or compiled over the joined ` +
+                 `source's stored table the build reads, so a duplicate ` +
+                 `${keyColumns.map((c) => `'${c}'`).join(", ")} could not be ruled ` +
+                 `out. The server log says why; fix that, then build it again.`
+            : pairLevel !== undefined
+              ? pairKeyMessage(
+                   sourceName,
+                   join,
+                   keyColumns.join(", "),
+                   unchecked,
+                )
+              : keyColumns.length > 1
+                ? tupleKeyMessage(sourceName, join, keyColumns, unchecked)
+                : unchecked
+                  ? `'${sourceName}' is not built: it inlines the join_one '${join}', ` +
+                    `and its build plan carries no uniqueness check for it, so a ` +
+                    `duplicate '${keyColumns[0]}' could not be ruled out. Reload the ` +
+                    `package to plan the check.`
+                  : `'${sourceName}' is not built: it inlines the join_one '${join}', ` +
+                    `but the joined source holds a '${keyColumns[0]}' value more than once, ` +
+                    `so a row would be stored once per match. Make '${keyColumns[0]}' ` +
+                    `unique in the joined source, or leave '${join}' out of inline=.`,
       );
       this.name = "InlinedJoinNotUniqueError";
+   }
+}
+
+/** {@link InlinedJoinNotUniqueError}'s message for a key of several columns. */
+function tupleKeyMessage(
+   sourceName: string,
+   join: string,
+   keyColumns: readonly string[],
+   unchecked: boolean,
+): string {
+   const tuple = `(${keyColumns.map((c) => `'${c}'`).join(", ")})`;
+   return unchecked
+      ? `'${sourceName}' is not built: it inlines the join_one '${join}', ` +
+           `and its build plan carries no uniqueness check for it, so a ` +
+           `duplicate ${tuple} combination could not be ruled out. Reload ` +
+           `the package to plan the check.`
+      : `'${sourceName}' is not built: it inlines the join_one '${join}', ` +
+           `but the joined source holds a ${tuple} combination more than ` +
+           `once (NULLs aside), so a row would be stored once per match. ` +
+           `Make ${tuple} unique in the joined source, or leave '${join}' ` +
+           `out of inline=.`;
+}
+
+/** Why {@link InlinedJoinCollationError}'s build could not prove one collation. */
+const COLLATION_WHY = {
+   differ: "the two columns' collations differ",
+   unread: "a column's collation could not be read",
+   instance:
+      "the DuckDB instance sets a default_collation or holds a definition " +
+      "naming a COLLATE, or could not be read",
+} as const;
+
+/**
+ * An inlined join_one's string key column whose two sides a build could not
+ * prove compare under one collation: the check grouped the joined column
+ * under its own, and the join's `=` compares under the one both sides
+ * resolve to, which can be coarser, so two rows the check told apart could
+ * match one source row. Fails the build before anything is written; the
+ * same kind as a repeated key, a property of the model.
+ */
+export class InlinedJoinCollationError extends InlinedJoinNotUniqueError {
+   constructor(
+      sourceName: string,
+      join: string,
+      readonly keyColumn: string,
+      readonly why: "differ" | "unread" | "instance",
+   ) {
+      super(sourceName, join, [keyColumn]);
+      this.message =
+         `'${sourceName}' is not built: it inlines the join_one '${join}', ` +
+         `whose key '${keyColumn}' is a string, and the build could not ` +
+         `prove '${sourceName}' and the joined source compare it under one ` +
+         `collation (${COLLATION_WHY[why]}), ` +
+         `so two rows of '${join}' could match one source row. Give both ` +
+         `columns one collation, or leave '${join}' out of inline=.`;
+      this.name = "InlinedJoinCollationError";
+   }
+}
+
+/**
+ * An inlined join's bigint key whose two sides a build found, or could not
+ * rule out, to be DuckDB's `HUGEINT` and `UHUGEINT`: its `=` converts both to
+ * a DOUBLE, which holds 53 bits, so two keys the uniqueness check (or a
+ * pair table's) tells apart can equal one value of the other side, and the
+ * table would store a source row once per match. Fails the build before
+ * anything is written; the same kind as a repeated key, a property of the
+ * model.
+ */
+export class InlinedJoinKeyTypeError extends InlinedJoinNotUniqueError {
+   constructor(
+      sourceName: string,
+      join: string,
+      readonly keyColumn: string,
+      /** The joined and the other side's native types; undefined when unread. */
+      readonly types: readonly [string, string] | undefined,
+   ) {
+      super(sourceName, join, [keyColumn]);
+      const key = `'${join}.${keyColumn}'`;
+      this.message = types
+         ? `'${sourceName}' is not built: it inlines '${join}', whose key ` +
+           `${key} is a ${types[0]} compared to a ${types[1]}, which DuckDB ` +
+           `compares as DOUBLE, so two rows of '${join}' the build tells apart ` +
+           `can match one source row. Compare ${key} to a field of exactly its ` +
+           `type, such as a dimension that casts the other side to ` +
+           `${types[0]}, or leave '${join}' out of inline=.`
+         : `'${sourceName}' is not built: it inlines '${join}', whose key ` +
+           `${key} is a bigint, and the build could not read the native ` +
+           `types its two sides compare in, so a HUGEINT compared to a ` +
+           `UHUGEINT (which DuckDB compares as DOUBLE) could not be ruled ` +
+           `out. Reload the package to plan the read, or leave '${join}' ` +
+           `out of inline=.`;
+      this.name = "InlinedJoinKeyTypeError";
+   }
+}
+
+/**
+ * Fail unless each bigint key of `probe` compares its two sides in an
+ * integer type ({@link mixedKeyTypes}): no key's sides one `HUGEINT` and
+ * one `UHUGEINT`. A probe that is not compiled, or not described, fails
+ * closed.
+ */
+async function assertKeyTypes(
+   sourceName: string,
+   probe: KeyTypeProbe | undefined,
+   connection: Pick<MalloyConnection, "runSQL">,
+): Promise<void> {
+   if (!probe) return;
+   const found = probe.sql
+      ? await mixedKeyTypes(connection, probe.sql, probe.keys.length)
+      : "unread";
+   if (found === undefined) return;
+   recordKeyCheck("inline_join", "not_run");
+   const key = probe.keys[found === "unread" ? 0 : found.index];
+   throw new InlinedJoinKeyTypeError(
+      sourceName,
+      key?.join ?? "",
+      key?.column ?? "",
+      found === "unread" ? undefined : found.types,
+   );
+}
+
+/**
+ * What a build reads to prove a string key's two sides compare under one
+ * collation, on the check's connection: tables' column collations, by the
+ * table path given (a table absent from the answer was not read), and
+ * whether every string in a DuckDB instance compares bytes (no
+ * `default_collation`, no definition naming a `COLLATE`).
+ */
+export interface CollationReader {
+   tables(
+      paths: readonly string[],
+   ): Promise<ReadonlyMap<string, TableCollations>>;
+   instanceCompareBytes(): Promise<boolean>;
+}
+
+/**
+ * Fail unless each string key column of `check` provably compares under one
+ * collation on both sides ({@link InlineUniquenessCheck.collationKeys}):
+ * the instance compares bytes, or both columns' collation identities read
+ * and equal. The joined side is the table the build reads (`joinedTable`,
+ * the joined source's stored table when the build reads that instead).
+ */
+async function assertKeyCollations(
+   sourceName: string,
+   check: InlineUniquenessCheck,
+   read: CollationReader | undefined,
+   joinedTable: string | undefined,
+): Promise<void> {
+   const keys = check.collationKeys ?? [];
+   if (keys.length === 0) return;
+   const fail = (column: string, why: "differ" | "unread" | "instance") => {
+      recordKeyCheck("inline_join", "not_run");
+      return new InlinedJoinCollationError(sourceName, check.join, column, why);
+   };
+   const instance = keys.filter((k) => k.scope === "instance");
+   if (instance.length > 0) {
+      const bytes = read
+         ? await read.instanceCompareBytes().catch(() => false)
+         : false;
+      if (!bytes) throw fail(instance[0].column, "instance");
+   }
+   const columns = keys.flatMap((k) => (k.scope === "column" ? [k] : []));
+   if (columns.length === 0) return;
+   const joinedOf = (k: (typeof columns)[number]) =>
+      joinedTable ?? k.joinedTable;
+   const collations: ReadonlyMap<string, TableCollations> = read
+      ? await read
+           .tables([
+              ...new Set(columns.flatMap((k) => [joinedOf(k), k.joiningTable])),
+           ])
+           .catch(() => new Map())
+      : new Map();
+   for (const k of columns) {
+      const joined = collations.get(joinedOf(k));
+      const joining = collations.get(k.joiningTable);
+      const a = joined ? collationOf(joined, k.joinedColumn) : null;
+      const b = joining ? collationOf(joining, k.joiningColumn) : null;
+      if (a === null || b === null) throw fail(k.column, "unread");
+      if (a !== b) throw fail(k.column, "differ");
    }
 }
 
@@ -139,6 +350,13 @@ export interface StoredJoin {
    address: string;
    /** The table's identity: its connection and physical name. */
    table: string;
+   /** The stored table's physical name, whose column collations the join reads. */
+   physicalTable?: string;
+   /**
+    * An incremental table, whose rows change under one name: checked every
+    * build, never skipped on a pass recorded against it.
+    */
+   changesInPlace?: true;
 }
 
 /**
@@ -298,12 +516,17 @@ export function withoutUniquenessPasses(
 /**
  * Run every uniqueness check `plan` carries on `connection`, throwing
  * {@link InlinedJoinNotUniqueError} for the first join whose key repeats. A
- * plan with no inlined join checks nothing.
+ * plan with no inlined join checks nothing. First, the native types of its
+ * bigint keys ({@link assertKeyTypes}), read on every build: a type is a
+ * property of a column, not of rows a pass describes.
  *
  * With `ledger` and `storedJoin` (a build run), a check whose joined source
  * the parent's build reads as a persisted table runs over that table, and is
  * skipped when the ledger holds a pass that still describes it. Every other
  * check runs as compiled.
+ *
+ * `findsRow` answers whether a check's SQL finds a row: a build reads one
+ * row; a simulated build counts them, so no key value comes back.
  */
 export async function assertInlinedJoinsUnique(
    plan: MaterializePlan | undefined,
@@ -312,7 +535,17 @@ export async function assertInlinedJoinsUnique(
    storedJoin?: (
       check: InlineUniquenessCheck,
    ) => Promise<StoredJoin | undefined>,
+   /**
+    * Reads tables' column collations on `connection`, for a check with
+    * string key columns ({@link InlineUniquenessCheck.collationKeys});
+    * without it such a check fails closed.
+    */
+   readCollations?: CollationReader,
+   findsRow: (sql: string) => Promise<boolean> = async (sql) =>
+      // One row answers: any row is a repeated key.
+      (await connection.runSQL(sql, { rowLimit: 1 })).rows.length > 0,
 ): Promise<void> {
+   await assertKeyTypes(plan?.sourceName ?? "", plan?.keyTypeProbe, connection);
    for (const check of plan?.uniquenessChecks ?? []) {
       // A pair table's leaf key check never fails the build: an auto-run
       // runs it once the table is written ({@link pairLeafKeyChecksOf}).
@@ -324,14 +557,27 @@ export async function assertInlinedJoinsUnique(
          throw new InlinedJoinNotUniqueError(
             plan?.sourceName ?? "",
             check.join,
-            check.keyColumn,
+            check.keyColumns,
             true,
             check.pairLevel,
          );
       }
-      const stored = ledger && storedJoin ? await storedJoin(check) : undefined;
+      // The relation the build reads, ledger or not: a check over the
+      // origin beside a build over the stored table would judge other rows.
+      const stored = storedJoin ? await storedJoin(check) : undefined;
+      // Read every build, never skipped with the check: a collation is a
+      // property of a column, not of rows a pass describes.
+      await assertKeyCollations(
+         plan?.sourceName ?? "",
+         check,
+         readCollations,
+         stored?.physicalTable,
+      );
       const sql = stored?.sql ?? check.sql;
-      const digest = stored ? checkDigest(stored.table, stored.sql) : undefined;
+      const digest =
+         stored && !stored.changesInPlace
+            ? checkDigest(stored.table, stored.sql)
+            : undefined;
       const held =
          ledger && stored && digest
             ? ledger.heldPass(digest, stored)
@@ -346,19 +592,19 @@ export async function assertInlinedJoinsUnique(
          });
          continue;
       }
-      let result;
+      let found: boolean;
       try {
-         result = await connection.runSQL(sql);
+         found = await findsRow(sql);
       } catch (err) {
          recordKeyCheck("inline_join", "not_run");
          throw err;
       }
-      if (result.rows.length > 0) {
+      if (found) {
          recordKeyCheck("inline_join", "not_unique");
          throw new InlinedJoinNotUniqueError(
             plan?.sourceName ?? "",
             check.join,
-            check.keyColumn,
+            check.keyColumns,
             false,
             check.pairLevel,
          );
@@ -396,12 +642,12 @@ export function pairLeafKeyChecksOf(
          ? [
               {
                  sourceID: check.joinedSourceID,
-                 keyColumn: check.keyColumn,
+                 keyColumn: singleKeyColumn(check),
                  sql: check.sql,
                  contractKey: contractKeyName(
                     "leaf",
                     check.join,
-                    check.keyColumn,
+                    singleKeyColumn(check),
                  ),
               },
            ]
@@ -420,11 +666,40 @@ export async function runKeyCheck(
    connection: Pick<MalloyConnection, "runSQL">,
 ): Promise<KeyCheckRecord | undefined> {
    try {
-      const result = await connection.runSQL(check.sql);
+      const result = await connection.runSQL(check.sql, { rowLimit: 1 });
       return { keyColumn: check.keyColumn, unique: result.rows.length === 0 };
    } catch {
       return undefined;
    }
+}
+
+/**
+ * Run a `#(rollup)` grain join key check ({@link runKeyCheck}), first its key
+ * type probe when it has one (`GrainJoinKeyCheck.keyTypesSql`): the key is
+ * recorded repeated when its two sides are one `HUGEINT` and one `UHUGEINT`,
+ * since DuckDB compares the pair as DOUBLE and two keys the check tells
+ * apart can meet one base row, and unknown when the types cannot be read.
+ */
+export async function runGrainJoinKeyCheck(
+   check: GrainJoinKeyCheck,
+   connection: Pick<MalloyConnection, "runSQL">,
+): Promise<KeyCheckRecord | undefined> {
+   if (check.keyTypesSql !== undefined) {
+      const found = await mixedKeyTypes(connection, check.keyTypesSql, 1);
+      if (found === "unread") return undefined;
+      if (found) {
+         logger.warn(
+            "A #(rollup) rollup's grain join compares a HUGEINT key with a UHUGEINT one, which DuckDB compares as DOUBLE, so its key is recorded as repeated",
+            {
+               join: check.join,
+               keyColumn: check.keyColumn,
+               types: found.types,
+            },
+         );
+         return { keyColumn: check.keyColumn, unique: false };
+      }
+   }
+   return runKeyCheck(check, connection);
 }
 
 /**
@@ -483,4 +758,42 @@ export function tableIdentityKey(
       place: { kind, name: where },
       name: physicalTableName,
    });
+}
+
+/**
+ * What an inlined join_one's string key check reads on the build's
+ * connection: tables' column collations from their catalogs
+ * (`readTableCollations`), and, for DuckDB, whether the instance compares
+ * every string by bytes (no `default_collation`, no definition naming a
+ * `COLLATE`), as the serve side's DuckDB collation reader judges it.
+ */
+export function keyCollationReader(
+   connectionName: string,
+   connection: MalloyConnection,
+): CollationReader {
+   return {
+      tables: (tables) =>
+         readTableCollations({
+            tables: tables.map((t) => ({
+               key: t,
+               connectionName,
+               tableName: t,
+            })),
+            connection: async () => connection,
+         }),
+      instanceCompareBytes: async () => {
+         // Catalog reads Publisher makes itself, past a locked-down
+         // instance's guard on user statements.
+         const first = async (sql: string) =>
+            (await runInternalSQL(connection, sql)).rows[0] as
+               | Record<string, unknown>
+               | undefined;
+         const c = (
+            await first("SELECT current_setting('default_collation') AS c")
+         )?.c;
+         if (String(c ?? "").trim() !== "") return false;
+         const n = (await first(DUCKDB_COLLATE_DEFINITIONS))?.n;
+         return Number(n ?? 1) === 0;
+      },
+   };
 }

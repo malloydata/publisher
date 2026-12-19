@@ -1,0 +1,44 @@
+# Copyright (c) Credible Data Inc.
+# SPDX-License-Identifier: MIT
+
+name: Merge queue DCO
+
+# `DCO` is a required check, and the DCO GitHub App that reports it reads a
+# pull request's commits: on the merge queue's own commit it reports nothing,
+# so every queue entry would wait on it until it timed out. This reports
+# `DCO` on the queue's commit, passing only when the DCO App passed on the
+# queued pull request's head. It runs only for the queue.
+on:
+  merge_group:
+
+permissions:
+  contents: read
+  checks: read
+  pull-requests: read
+
+jobs:
+  dco:
+    name: DCO
+    runs-on: ubuntu-latest
+    steps:
+      - name: The queued pull request passed DCO
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          # gh-readonly-queue/<base>/pr-<number>-<base sha>
+          QUEUE_REF: ${{ github.event.merge_group.head_ref }}
+        run: |
+          set -euo pipefail
+          pr=$(sed -n 's#.*/pr-\([0-9][0-9]*\)-[0-9a-f]*$#\1#p' <<<"$QUEUE_REF")
+          if [ -z "$pr" ]; then
+            echo "::error::Could not read the pull request number from $QUEUE_REF."
+            exit 1
+          fi
+          head=$(gh api "repos/$REPO/pulls/$pr" --jq .head.sha)
+          conclusion=$(gh api "repos/$REPO/commits/$head/check-runs?check_name=DCO" \
+            --jq '[.check_runs[] | select(.app.slug == "dco")] | first | .conclusion // ""')
+          if [ "$conclusion" != "success" ]; then
+            echo "::error::DCO on #$pr ($head) is '${conclusion:-missing}', not success."
+            exit 1
+          fi
+          echo "DCO passed on #$pr ($head)."

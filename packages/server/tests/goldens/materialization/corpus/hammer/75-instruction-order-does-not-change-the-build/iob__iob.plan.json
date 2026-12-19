@@ -1,6 +1,53 @@
 {
   "internal": {
-    "annotationFindings": [],
+    "annotationFindings": [
+      {
+        "at": {
+          "range": {
+            "end": {
+              "character": 28,
+              "line": 4
+            },
+            "start": {
+              "character": 0,
+              "line": 4
+            }
+          },
+          "url": "<hammer>/iob/iob.malloy"
+        },
+        "code": "deprecated-persist-keys",
+        "key": "name",
+        "message": "#@ persist source \"daily\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. 0.28.0 fails the load (`persist-retired`)",
+        "model": "iob.malloy",
+        "outcome": "deprecated",
+        "rewrite": "write `#(materialize) name=\"iob_daily\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "route": "@",
+        "subject": "daily"
+      },
+      {
+        "at": {
+          "range": {
+            "end": {
+              "character": 29,
+              "line": 10
+            },
+            "start": {
+              "character": 0,
+              "line": 10
+            }
+          },
+          "url": "<hammer>/iob/iob.malloy"
+        },
+        "code": "deprecated-persist-keys",
+        "key": "name",
+        "message": "#@ persist source \"rollup\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. 0.28.0 fails the load (`persist-retired`)",
+        "model": "iob.malloy",
+        "outcome": "deprecated",
+        "rewrite": "write `#(materialize) name=\"iob_rollup\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "route": "@",
+        "subject": "rollup"
+      }
+    ],
     "builds": [
       {
         "connectionName": "orders_pg",
@@ -17,10 +64,85 @@
       }
     ],
     "kinds": {
-      "daily@<hammer>/iob/iob.malloy": "persist",
-      "rollup@<hammer>/iob/iob.malloy": "persist"
+      "daily@<hammer>/iob/iob.malloy": "materialize",
+      "rollup@<hammer>/iob/iob.malloy": "materialize"
     },
-    "materializePlans": {},
+    "materializePlans": {
+      "daily@<hammer>/iob/iob.malloy": {
+        "buildSourceName": "daily__mat",
+        "columns": [
+          {
+            "column": "order_date",
+            "computed": false,
+            "dimension": "order_date"
+          },
+          {
+            "column": "total_amount",
+            "computed": false,
+            "dimension": "total_amount"
+          }
+        ],
+        "persist": {
+          "name": "iob_daily"
+        },
+        "persistSynonym": true,
+        "sourceID": "daily@<hammer>/iob/iob.malloy",
+        "sourceName": "daily",
+        "storedColumns": [
+          {
+            "name": "order_date",
+            "type": "DATE"
+          },
+          {
+            "name": "total_amount",
+            "type": "DOUBLE"
+          }
+        ],
+        "zoneFreeRows": true
+      },
+      "rollup@<hammer>/iob/iob.malloy": {
+        "buildSourceName": "rollup__mat",
+        "buildsOver": {
+          "declaration": {
+            "range": {
+              "end": {
+                "character": 1,
+                "line": 8
+              },
+              "start": {
+                "character": 8,
+                "line": 5
+              }
+            },
+            "url": "<hammer>/iob/iob.malloy"
+          },
+          "mode": {},
+          "path": [],
+          "sourceID": "daily@<hammer>/iob/iob.malloy",
+          "sourceName": "daily"
+        },
+        "columns": [
+          {
+            "column": "grand_total",
+            "computed": false,
+            "dimension": "grand_total"
+          }
+        ],
+        "persist": {
+          "name": "iob_rollup"
+        },
+        "persistSynonym": true,
+        "sourceID": "rollup@<hammer>/iob/iob.malloy",
+        "sourceName": "rollup",
+        "storedColumns": [
+          {
+            "name": "grand_total",
+            "type": "DOUBLE"
+          }
+        ],
+        "zoneFreeRows": true
+      }
+    },
     "rollupPlans": {},
     "sourceGateOutcomes": {
       "daily@<hammer>/iob/iob.malloy": {
@@ -64,8 +186,7 @@
     "sources": {
       "daily@<hammer>/iob/iob.malloy": {
         "annotationFields": {
-          "name": "iob_daily",
-          "storage": "lake"
+          "name": "iob_daily"
         },
         "columns": [
           {
@@ -82,7 +203,7 @@
         "freshness": null,
         "modelPath": "iob.malloy",
         "name": "daily",
-        "origin": "persist",
+        "origin": "materialize",
         "preaggregate": null,
         "queryMetadata": null,
         "reads": [
@@ -98,8 +219,7 @@
       },
       "rollup@<hammer>/iob/iob.malloy": {
         "annotationFields": {
-          "name": "iob_rollup",
-          "storage": "lake"
+          "name": "iob_rollup"
         },
         "columns": [
           {
@@ -112,7 +232,7 @@
         "freshness": null,
         "modelPath": "iob.malloy",
         "name": "rollup",
-        "origin": "persist",
+        "origin": "materialize",
         "preaggregate": null,
         "queryMetadata": null,
         "reads": [

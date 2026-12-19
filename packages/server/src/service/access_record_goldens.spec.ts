@@ -245,7 +245,12 @@ describe("access record goldens, one per decision path", () => {
       const { error, ...rest } = record;
       // A refused query compiled nothing for the caller: no source, gates,
       // decision or fieldsRead, only what the request named and the outcome.
-      expect(rest).toEqual({ ...RECORD, outcome: "denied_lock", status: 403 });
+      expect(rest).toEqual({
+         ...RECORD,
+         outcome: "denied_lock",
+         status: 403,
+         errorCode: "access_denied",
+      });
       expect(typeof error).toBe("string");
    });
 
@@ -256,6 +261,7 @@ describe("access record goldens, one per decision path", () => {
          ...RECORD,
          outcome: "denied_filter",
          status: 403,
+         errorCode: "access_denied",
       });
       expect(typeof error).toBe("string");
    });
@@ -307,5 +313,32 @@ describe("access record goldens, one per decision path", () => {
          { ROLES: ["viewer"] } as never,
       );
       expect(record).toMatchObject({ outcome: "denied_lock", status: 403 });
+   });
+});
+
+describe("access record: a classification spelled near", () => {
+   it("records the class of a field classified with a spaced or cased route", async () => {
+      const model = `source: near is duckdb.table('child') extend {
+   #( classification ) "phi.direct_identifier"
+   dimension: spaced is name
+   #(Classification) "phi.quasi_identifier"
+   dimension: cased is name
+}
+`;
+      const record = await withAuthorizeModel(
+         model,
+         async ({ model, error }) => {
+            expect(error).toBeUndefined();
+            return recordOf(
+               model,
+               "run: near -> { group_by: spaced, cased }",
+               {},
+            );
+         },
+      );
+      expect(record.fieldsRead).toEqual([
+         { path: "cased", classifications: ["phi.quasi_identifier"] },
+         { path: "spaced", classifications: ["phi.direct_identifier"] },
+      ]);
    });
 });

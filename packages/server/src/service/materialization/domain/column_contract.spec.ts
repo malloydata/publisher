@@ -4,16 +4,12 @@
 import { describe, expect, it } from "bun:test";
 import {
    compatible,
-   contractColumn,
-   contractDefect,
    contractDigest,
    declaredMoves,
    deriveContract,
    keyCheckPassed,
    parseContract,
-   weakestStringVerdict,
    contractKeyName,
-   type ColumnContract,
    keyUniquenessOfContract,
 } from "./column_contract";
 
@@ -81,31 +77,6 @@ describe("parseContract", () => {
    });
 });
 
-describe("contractColumn", () => {
-   it("finds a column exactly, then by a unique case-fold", () => {
-      const c = parseContract(one)!;
-      expect(contractColumn(c, "name")).toMatchObject({ compare: "exact" });
-      expect(contractColumn(c, "NAME")).toMatchObject({ compare: "exact" });
-   });
-
-   it("reads an unlisted or ambiguous column as unknown", () => {
-      const c = parseContract({
-         v: 1,
-         columns: [
-            { name: "a", nativeType: "T", compare: "exact", gateExact: true },
-            { name: "A", nativeType: "T", compare: "exact", gateExact: true },
-         ],
-      })!;
-      expect(contractColumn(c, "b")).toEqual({
-         name: "b",
-         compare: "none",
-         gateExact: false,
-      });
-      expect(contractColumn(c, "a")).toMatchObject({ name: "a" });
-      expect(contractColumn(c, "x").compare).toBe("none");
-   });
-});
-
 describe("contractDigest", () => {
    it("is stable under key order, case and spacing of the native type, and extra keys", () => {
       const a = parseContract(one)!;
@@ -168,58 +139,13 @@ describe("deriveContract", () => {
    const d = { name: "d", nativeType: "DOUBLE", isString: false };
 
    it("records every non-string column exact", () => {
-      const c = deriveContract({ tier: "storage", stored: stored([n, d]) });
+      const c = deriveContract({ stored: stored([n, d]) });
       expect(c.columns.map((x) => x.compare)).toEqual(["exact", "exact"]);
       expect(c.v).toBe(1);
    });
 
-   it("derives a storage= string's compare from its live collation", () => {
-      const at = (live: "binary" | "deterministic" | "unknown") =>
-         deriveContract({
-            tier: "storage",
-            stored: stored([name]),
-            live: new Map([["name", live]]),
-         }).columns[0].compare;
-      expect(at("binary")).toBe("exact");
-      expect(at("deterministic")).toBe("equality");
-      expect(at("unknown")).toBe("none");
-      expect(
-         deriveContract({ tier: "storage", stored: stored([name]) }).columns[0]
-            .compare,
-      ).toBe("none");
-   });
-
-   it("compares nothing on a storage= string whose stored collation is not binary or unread", () => {
-      const live = new Map([["name", "binary" as const]]);
-      expect(
-         deriveContract({
-            tier: "storage",
-            stored: stored([name], "duckdb:nocase"),
-            live,
-         }).columns[0].compare,
-      ).toBe("none");
-      expect(
-         deriveContract({
-            tier: "storage",
-            stored: { dialect: "duckdb", columns: [name] },
-            live,
-         }).columns[0],
-      ).toMatchObject({ compare: "none", collation: null });
-   });
-
-   it("takes a stacked storage= table's string compare from the tables it read", () => {
-      expect(
-         deriveContract({
-            tier: "storage",
-            stored: stored([name]),
-            stackedOn: { compare: "equality", from: "read" },
-         }).columns[0].compare,
-      ).toBe("equality");
-   });
-
    it("records a database string exact once its collation is read", () => {
       const c = deriveContract({
-         tier: "database",
          stored: {
             dialect: "postgres",
             columns: [name],
@@ -235,14 +161,8 @@ describe("deriveContract", () => {
       });
    });
 
-   it("records a gate exact by tier", () => {
-      const storage = deriveContract({
-         tier: "storage",
-         stored: stored([n, d]),
-      });
-      expect(storage.columns.map((x) => x.gateExact)).toEqual([true, false]);
+   it("records a column gate-exact unless it is stored as a double", () => {
       const database = deriveContract({
-         tier: "database",
          stored: {
             dialect: "duckdb",
             columns: [d, { ...n, storedAsDouble: true }],
@@ -251,115 +171,13 @@ describe("deriveContract", () => {
       expect(database.columns.map((x) => x.gateExact)).toEqual([true, false]);
    });
 
-   it("records a storage double gate-exact only as a copy of a binary64", () => {
-      const gateExactOver = (
-         nativeType: string,
-         upstream?: { dialect: string; nativeType: string },
-      ): boolean =>
-         deriveContract({
-            tier: "storage",
-            stored: stored([{ ...d, nativeType }]),
-            ...(upstream ? { upstreamTypes: new Map([["d", upstream]]) } : {}),
-         }).columns[0].gateExact;
-      // A copy of an 8-byte IEEE double, as each dialect's catalog names it.
-      expect(
-         gateExactOver("DOUBLE", {
-            dialect: "postgres",
-            nativeType: "double precision",
-         }),
-      ).toBe(true);
-      expect(
-         gateExactOver("DOUBLE", { dialect: "duckdb", nativeType: "DOUBLE" }),
-      ).toBe(true);
-      expect(
-         gateExactOver("DOUBLE", { dialect: "snowflake", nativeType: "FLOAT" }),
-      ).toBe(true);
-      // An exact number stored as a double, a narrower float, a 128-bit
-      // integer, and a column with no upstream type (computed, or unread).
-      expect(
-         gateExactOver("DOUBLE", {
-            dialect: "postgres",
-            nativeType: "numeric",
-         }),
-      ).toBe(false);
-      expect(
-         gateExactOver("DOUBLE", { dialect: "postgres", nativeType: "real" }),
-      ).toBe(false);
-      expect(
-         gateExactOver("HUGEINT", { dialect: "duckdb", nativeType: "HUGEINT" }),
-      ).toBe(false);
-      expect(gateExactOver("DOUBLE")).toBe(false);
-      // Matched by stored name, case-blind when only one matches.
-      expect(
-         deriveContract({
-            tier: "storage",
-            stored: stored([d]),
-            upstreamTypes: new Map([
-               ["D", { dialect: "duckdb", nativeType: "DOUBLE" }],
-            ]),
-         }).columns[0].gateExact,
-      ).toBe(true);
-   });
-
    it("round-trips through the reader", () => {
       const c = deriveContract({
-         tier: "storage",
          stored: stored([name, n]),
-         live: new Map([["name", "binary" as const]]),
          keys: { "items.id": { unique: true, level: "leaf" } },
          producer: "0.0.0",
       });
       expect(parseContract(JSON.parse(JSON.stringify(c)))).toEqual(c);
-   });
-});
-
-describe("contractDefect", () => {
-   it("names the check a contract failed, and nothing for one the reader reads", () => {
-      expect(contractDefect(undefined)).toBe("it is absent");
-      expect(contractDefect(null)).toBe("it is absent");
-      expect(contractDefect("{not json")).toBe(
-         "it is text that does not parse as JSON",
-      );
-      expect(contractDefect([one])).toBe("it is an array, not an object");
-      expect(contractDefect(3)).toBe("it is a number, not an object");
-      expect(contractDefect({ columns: [] })).toBe("it has no version (`v`)");
-      expect(contractDefect({ ...one, v: "1" })).toBe(
-         "its version (`v`) is a string, not a number",
-      );
-      expect(contractDefect({ ...one, v: null })).toBe(
-         "its version (`v`) is null, not a number",
-      );
-      expect(contractDefect({ ...one, v: {} })).toBe(
-         "its version (`v`) is an object, not a number",
-      );
-      expect(contractDefect({ ...one, v: [1] })).toBe(
-         "its version (`v`) is an array, not a number",
-      );
-      expect(contractDefect(one)).toBeUndefined();
-      expect(contractDefect(JSON.stringify(one))).toBeUndefined();
-      // Exactly when the reader reads none.
-      for (const raw of [undefined, "{x", [one], { columns: [] }, one]) {
-         expect(contractDefect(raw) === undefined).toBe(
-            parseContract(raw) !== undefined,
-         );
-      }
-   });
-});
-
-describe("weakestStringVerdict's compare", () => {
-   const weakest = (contracts: (ColumnContract | undefined)[]) =>
-      weakestStringVerdict(
-         contracts.map((contract) => ({ contract, sourceEntityId: "" })),
-      ).compare;
-   it("is the weakest string compare, none for a missing contract", () => {
-      const exact = parseContract(one)!;
-      const equality = parseContract({
-         ...one,
-         columns: [{ ...one.columns[0], compare: "equality" }],
-      })!;
-      expect(weakest([exact])).toBe("exact");
-      expect(weakest([exact, equality])).toBe("equality");
-      expect(weakest([exact, undefined])).toBe("none");
    });
 });
 
@@ -410,7 +228,7 @@ describe("compatible: the one comparator", () => {
       expect(
          compatible(contract, {
             columns: [
-               { name: "id", nativeType: "numeric" },
+               { name: "id", nativeType: "integer" },
                { name: "name", nativeType: "integer" },
             ],
             collations,
@@ -428,6 +246,80 @@ describe("compatible: the one comparator", () => {
             },
          }),
       ).toEqual({ ok: false, code: "collation_changed", columns: ["name"] });
+   });
+
+   it("passes a type spelled another way, and a lossless widening, naming the columns it widened", () => {
+      // A synonym of bigint, and text read as varchar: the same types.
+      expect(
+         compatible(contract, {
+            columns: [
+               { name: "id", nativeType: "INT8" },
+               { name: "name", nativeType: "character varying" },
+            ],
+            collations,
+         }),
+      ).toEqual({ ok: true });
+      // A widening holds as built, and is named (load-type-field-widened).
+      expect(
+         compatible(contract, {
+            columns: [
+               { name: "id", nativeType: "numeric(38,0)" },
+               { name: "name", nativeType: "text" },
+            ],
+            collations,
+         }),
+      ).toEqual({ ok: true, widened: ["id"] });
+   });
+
+   it("retypes an integer read now as a float: a served sum could differ from live's past 2^53", () => {
+      const ints = parseContract({
+         v: 1,
+         dialect: "duckdb",
+         columns: [{ name: "n", nativeType: "INTEGER", compare: "exact" }],
+      })!;
+      expect(
+         compatible(ints, { columns: [{ name: "n", nativeType: "DOUBLE" }] }),
+      ).toEqual({ ok: false, code: "column_retyped", columns: ["n"] });
+      // An integer widening still holds.
+      expect(
+         compatible(ints, { columns: [{ name: "n", nativeType: "BIGINT" }] }),
+      ).toEqual({ ok: true, widened: ["n"] });
+   });
+
+   it("compares a Postgres collation by case, and another dialect's without", () => {
+      expect(
+         compatible(contract, {
+            columns: [
+               { name: "id", nativeType: "bigint" },
+               { name: "name", nativeType: "text" },
+            ],
+            collations: {
+               byColumn: new Map([["name", "postgres:db|EN_US"]]),
+               otherwise: null,
+            },
+         }),
+      ).toEqual({ ok: false, code: "collation_changed", columns: ["name"] });
+      const duckdb = parseContract({
+         v: 1,
+         dialect: "duckdb",
+         columns: [
+            {
+               name: "name",
+               nativeType: "VARCHAR",
+               collation: "duckdb:nocase",
+               compare: "exact",
+            },
+         ],
+      })!;
+      expect(
+         compatible(duckdb, {
+            columns: [{ name: "name", nativeType: "VARCHAR" }],
+            collations: {
+               byColumn: new Map([["name", "duckdb:NOCASE"]]),
+               otherwise: null,
+            },
+         }),
+      ).toEqual({ ok: true });
    });
 
    it("does not judge collations its engine did not read", () => {
@@ -500,9 +392,9 @@ describe("the key checks a contract records", () => {
                   unique: true,
                   level: "parent",
                },
-               "stored:users@m/users.malloy.user_id": {
+               "parent:users@m/users.malloy.user_id": {
                   unique: false,
-                  level: "stored",
+                  level: "parent",
                },
                "leaf:items.item_id": { unique: true, level: "leaf" },
             }),
@@ -628,7 +520,7 @@ describe("the key checks a contract records", () => {
  * the transaction that wrote it, and DuckLake's catalog, which keeps no CRS,
  * reads `GEOMETRY` after the commit. The two are one committed type.
  */
-describe("a GEOMETRY's CRS, on the storage dialect", () => {
+describe("a GEOMETRY's CRS, on DuckDB", () => {
    const geometryContract = (nativeType: string, dialect = "duckdb") =>
       parseContract({
          v: 1,
@@ -679,7 +571,6 @@ describe("a GEOMETRY's CRS, on the storage dialect", () => {
 
    it("records the committed type at capture, and digests a legacy contract as a new one", () => {
       const captured = deriveContract({
-         tier: "storage",
          stored: {
             dialect: "duckdb",
             columns: [
@@ -752,5 +643,132 @@ describe("a recorded bigquery:NULL collation", () => {
             },
          }),
       ).toEqual({ ok: true });
+   });
+});
+
+describe("compatible: a type spelled another way by another release", () => {
+   // The synonyms an input's check folds (native_synonyms.ts releaseSpelling,
+   // C2): a stored table whose reader spells one of them another way still
+   // holds every value it was built with, so it is not retyped.
+   const cases: [string, string, string][] = [
+      ["duckdb", "TIMESTAMPTZ", "TIMESTAMP WITH TIME ZONE"],
+      ["duckdb", "BOOL", "BOOLEAN"],
+      ["postgres", "timestamptz", "timestamp with time zone"],
+      ["postgres", "bool", "boolean"],
+   ];
+   for (const [dialect, recorded, now] of cases) {
+      it(`${dialect}: ${recorded} read as ${now}, and back, is the same type`, () => {
+         for (const [a, b] of [
+            [recorded, now],
+            [now, recorded],
+         ]) {
+            const contract = parseContract({
+               v: 1,
+               dialect,
+               columns: [
+                  {
+                     name: "c",
+                     nativeType: a,
+                     collation: null,
+                     compare: "exact",
+                  },
+               ],
+            })!;
+            expect(
+               compatible(contract, {
+                  columns: [{ name: "c", nativeType: b }],
+               }),
+            ).toEqual({ ok: true });
+         }
+      });
+   }
+
+   it("reads a quoted member's name as a name: a renamed member is retyped, a quoted plain name is not", () => {
+      const holds = (recorded: string, now: string) =>
+         compatible(
+            parseContract({
+               v: 1,
+               dialect: "duckdb",
+               columns: [
+                  {
+                     name: "c",
+                     nativeType: recorded,
+                     collation: null,
+                     compare: "exact",
+                  },
+               ],
+            })!,
+            { columns: [{ name: "c", nativeType: now }] },
+         );
+      expect(
+         holds(
+            'STRUCT("DOUBLE PRECISION" INTEGER)',
+            'STRUCT("DOUBLE" INTEGER)',
+         ),
+      ).toEqual({ ok: false, code: "column_retyped", columns: ["c"] });
+      expect(
+         holds('STRUCT("DOUBLE" INTEGER)', "STRUCT(DOUBLE INTEGER)"),
+      ).toEqual({ ok: true });
+      // A word inside a multi-word quoted name is never folded either.
+      expect(
+         holds('STRUCT("a INT" INTEGER)', 'STRUCT("a INTEGER" INTEGER)'),
+      ).toEqual({ ok: false, code: "column_retyped", columns: ["c"] });
+   });
+
+   it("folds a type beside a multi-word quoted member name the same on both sides", () => {
+      // Each pair: the member types are synonyms, the quoted names are kept
+      // whole, so the stored table is not retyped in either direction.
+      const pairs: [string, string][] = [
+         ['STRUCT("first name" INTEGER)', 'STRUCT("first name" INT)'],
+         ['STRUCT("first name" INTEGER)', 'STRUCT("first name" INT4)'],
+         ['STRUCT("a b" STRUCT(x INTEGER))', 'STRUCT("a b" STRUCT(x INT4))'],
+         ['STRUCT(a INTEGER, "b c" INTEGER)', 'STRUCT("a" INT4, "b c" INT4)'],
+         [
+            'STRUCT(a INTEGER, "b c" INTEGER[])',
+            'STRUCT("a" INT4, "b c" INT4[])',
+         ],
+         ['STRUCT("b c" VARCHAR, d INTEGER)', 'STRUCT("b c" VARCHAR, d INT4)'],
+         ['STRUCT("x y" DOUBLE)', 'STRUCT("x y" FLOAT8)'],
+      ];
+      const holds = (recorded: string, now: string) =>
+         compatible(
+            parseContract({
+               v: 1,
+               dialect: "duckdb",
+               columns: [
+                  {
+                     name: "c",
+                     nativeType: recorded,
+                     collation: null,
+                     compare: "exact",
+                  },
+               ],
+            })!,
+            { columns: [{ name: "c", nativeType: now }] },
+         );
+      for (const [a, b] of pairs) {
+         expect(holds(a, b)).toEqual({ ok: true });
+         expect(holds(b, a)).toEqual({ ok: true });
+      }
+   });
+
+   it("still reports a change of type family as retyped", () => {
+      const contract = parseContract({
+         v: 1,
+         dialect: "duckdb",
+         columns: [
+            {
+               name: "c",
+               nativeType: "BOOL",
+               collation: null,
+               compare: "exact",
+            },
+         ],
+      })!;
+      expect(
+         compatible(contract, {
+            columns: [{ name: "c", nativeType: "TIMESTAMPTZ" }],
+         }),
+      ).toEqual({ ok: false, code: "column_retyped", columns: ["c"] });
    });
 });

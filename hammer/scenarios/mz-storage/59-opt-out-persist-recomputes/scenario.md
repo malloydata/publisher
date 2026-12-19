@@ -16,7 +16,7 @@ The persistence experiment documents an opt-out annotation:
 > table
 
 When this scenario was written, nothing in the publisher tested it on either tier,
-and the storage serve path looked unable to honor it: serve bindings were keyed by
+and the serve path looked unable to honor it: serve bindings were keyed by
 source NAME and re-declared the persisted base as a virtual source, so every reader
 of that base appeared to pick up the stored table whether or not it asked to opt out.
 The two available accounts of the annotation also disagreed — the documentation says
@@ -26,11 +26,11 @@ parent's table still being substituted underneath.
 
 The documentation's account is the one that holds, and the annotation is doing real
 work rather than being a no-op: a PLAIN extension of the same source reads the stored
-snapshot instead. That contrast is pinned by `extended-source-inherits-persist`, where a
-plain extension is served from its base's table (`servedFrom: storage`), and by
+snapshot instead. That contrast is pinned by `extended-source-inherits-persist-database`, where a
+plain extension is served from its base's table (`servedFrom: database`), and by
 `extend-routes-to-the-base-table`, which proves the same read by mutating the warehouse.
 
-`daily` is persisted into the lake; `daily_optout` extends it under `#@ -persist`.
+`daily` is persisted; `daily_optout` extends it under `#@ -persist`.
 After the build, the live source is mutated, so a STALE answer means the reader was
 served from the stored snapshot and a FRESH one means it was recomputed.
 
@@ -63,7 +63,7 @@ documentation's own example uses — but opts out of the pre-built table.
 
 source: orders is orders_pg.table('public.nop_orders')
 
-#@ persist name="nop_daily" storage=lake
+#@ persist name="nop_daily"
 source: daily is orders -> {
   group_by: order_date
   aggregate: total is amount.sum()
@@ -77,7 +77,7 @@ source: daily_optout is daily extend {
 
 ## Publish nop
 
-expect binding: daily -> lake
+expect binding: daily -> orders_pg
 
 ## Build targets
 
@@ -114,7 +114,7 @@ INSERT INTO nop_orders VALUES (4, '2026-01-01', 1000);
 
 ## Query base (again)
 
-The base still serves the stored snapshot — confirms storage routing is active
+The base still serves the stored snapshot — confirms stored-table routing is active
 for this package at the moment the opt-out is probed.
 
 Expect:

@@ -27,7 +27,6 @@ ORDER BY 2 desc NULLS LAST
 -- generated files
 
 -- ==== <pkg>/m.malloy
-##! experimental.persistence
 import "raw.malloy"
 
                           
@@ -38,5 +37,9 @@ source: daily_nf is orders_raw -> {
   measure: grand is total.sum()
 }
 
+-- ==== <pkg>/m.malloy.materialize.malloy
+##! experimental.persistence
+import { daily_nf__mat__base is daily_nf } from 'm.malloy'
+
 #@ persist name="daily_nf"
-source: daily_nf__persist is daily_nf
+source: daily_nf__mat is daily_nf__mat__base

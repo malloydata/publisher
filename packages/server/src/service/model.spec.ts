@@ -7,7 +7,9 @@ import {
    EMPTY_BUILD_MANIFEST,
    MalloyError,
    Runtime,
+   type ModelDef,
 } from "@malloydata/malloy";
+import type * as Malloy from "@malloydata/malloy-interfaces";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import fs from "fs/promises";
 import sinon from "sinon";
@@ -25,15 +27,10 @@ import {
    startMetricsHarness,
    type MetricsHarness,
 } from "../test_helpers/metrics_harness";
-import { Model, ModelType } from "./model";
+import { Model, ModelType, NO_MODEL_READ_PARTS } from "./model";
 import { ModelServing } from "./model_serving";
 import { logger } from "../logger";
 import { ServedCopyServe } from "./materialization/serve/served_copy_serve";
-import {
-   destinationOfAlias,
-   servedCopyAlias,
-} from "./materialization/serve/served_copy_config";
-import { meteringReaders } from "./query_metadata";
 import { installSettings } from "../test_helpers/settings_env";
 
 /**
@@ -79,6 +76,7 @@ describe("service/model", () => {
          dataStyles: {},
          modelType: "model",
          compiledTextFor: () => undefined,
+         rerootedTextFor: () => undefined,
       });
 
       sinon.stub(Model, "getModelMaterializer").resolves({
@@ -175,7 +173,47 @@ describe("service/model", () => {
             sinon.restore();
          });
 
-         it("names the model in `path`, the field the API declares", async () => {
+         it("builds only the larger parts a read names, and every part when it names none", async () => {
+            const model = new Model({
+               packageName,
+               modelPath: mockModelPath,
+               dataStyles: {},
+               modelType: "model",
+               modelDef: {
+                  name: mockModelPath,
+                  exports: ["orders"],
+                  contents: {},
+                  queryList: [],
+                  dependencies: {},
+               } as unknown as ModelDef,
+               sourceInfos: [
+                  { name: "orders" } as unknown as Malloy.SourceInfo,
+               ],
+            });
+
+            const every = await model.getModel();
+            expect(typeof (every as { modelDef?: string }).modelDef).toBe(
+               "string",
+            );
+            expect(typeof every.modelInfo).toBe("string");
+            expect(every.sourceInfos?.length).toBe(1);
+
+            const none = await model.getModel(NO_MODEL_READ_PARTS);
+            expect("modelDef" in none).toBe(false);
+            expect("modelInfo" in none).toBe(false);
+            expect("sourceInfos" in none).toBe(false);
+            expect(none.path).toBe(mockModelPath);
+
+            const some = await model.getModel({
+               modelDef: false,
+               modelInfo: false,
+               sourceInfos: true,
+            });
+            expect("modelDef" in some).toBe(false);
+            expect(some.sourceInfos?.length).toBe(1);
+         });
+
+         it("names the model in `path`, the field the API declares, and no longer in `modelPath` (removed in 0.27.0)", async () => {
             const model = new Model({
                packageName,
                modelPath: mockModelPath,
@@ -185,6 +223,7 @@ describe("service/model", () => {
 
             const compiled = await model.getModel();
             expect(compiled.path).toBe(mockModelPath);
+            expect("modelPath" in compiled).toBe(false);
 
             sinon.restore();
          });
@@ -863,7 +902,7 @@ describe("service/model", () => {
       const binding = (sourceName: string, freshnessFallback?: string) =>
          ({
             sourceName,
-            destinationName: "lake",
+            connectionName: "lake",
             virtualHandle: `eid-${sourceName}`,
             tablePath: `lake.t_${sourceName}`,
             schema: [{ name: "region", type: "string" }],
@@ -1112,10 +1151,6 @@ describe("service/model", () => {
             // eslint-disable-next-line @typescript-eslint/no-explicit-any
             (opts.packageBindings ?? opts.shapeBindings) as any,
          );
-         // Only presence matters here: the served copy is stubbed below, so
-         // the provider is never called.
-         // eslint-disable-next-line @typescript-eslint/no-explicit-any
-         model.setServeDestinationConfig((() => ({})) as any);
          sinon.stub(ServedCopyServe.prototype, "hasBindings").returns(true);
          sinon.stub(ServedCopyServe.prototype, "loadQuery").resolves({
             runnable: storageRunnable,
@@ -1214,121 +1249,6 @@ describe("service/model", () => {
          });
       });
 
-      describe("a read served from a storage destination (hosted shape)", () => {
-         // Hosted: a destination `credible` and a managed connection view
-         // `credible` share the name by design. The served read's statement
-         // carries the destination's served-copy alias; a live statement
-         // carries the connection's name.
-         const alias = servedCopyAlias("credible");
-         const ducklake = (metadataSchema: string) => ({
-            ducklakeConnection: { catalog: { metadataSchema } },
-         });
-         const metering = (connectionManaged: boolean) => ({
-            environment: "acme___prod",
-            ...meteringReaders({
-               getApiConnection: (name: string) => {
-                  if (name !== "credible") throw new Error("not a connection");
-                  return {
-                     managed: connectionManaged,
-                     ...ducklake("view_catalog"),
-                  };
-               },
-               getStorageDestination: (name: string) => {
-                  if (name !== "credible") throw new Error("not a destination");
-                  return ducklake("lake_catalog");
-               },
-               storageDestinationOfServedAlias: destinationOfAlias,
-            }),
-         });
-         const usageRecords = async (
-            model: Model,
-            queryMetadataInput: ReturnType<typeof metering>,
-         ) => {
-            const info = sinon.stub(logger, "info");
-            try {
-               await model.runQuery(unrecordedAudit(), {
-                  query: "run: daily -> x",
-                  queryMetadataInput,
-               });
-               return info
-                  .getCalls()
-                  .map(
-                     (c) =>
-                        c.args as unknown as [unknown, Record<string, unknown>],
-                  )
-                  .filter(([message]) => message === "statement_usage")
-                  .map(([, record]) => record);
-            } finally {
-               info.restore();
-            }
-         };
-
-         it("records a served read once, under the destination's name and catalog, never the alias", async () => {
-            const { model, liveRun } = routedModel({
-               shapeBindings: [binding("daily", "live")],
-               storageFailsAt: "never",
-               storageConnectionName: alias,
-               liveConnectionName: "credible",
-            });
-            const records = await usageRecords(model, metering(true));
-            expect(liveRun.called).toBe(false);
-            expect(records).toHaveLength(1);
-            expect(records[0]).toMatchObject({
-               connection: "credible",
-               catalog: "lake_catalog",
-               surface: "serve",
-               status: "ok",
-            });
-            expect(JSON.stringify(records)).not.toContain(
-               "__publisher_storage_",
-            );
-         });
-
-         it("records each statement of a stored-then-live answer once, under its own source", async () => {
-            // The stored statement fails and the live retry answers: the stored
-            // one under the destination, the live one under the managed
-            // connection of the same name, each with its own catalog.
-            const { model } = routedModel({
-               shapeBindings: [binding("daily", "live")],
-               storageFailsAt: "run",
-               storageConnectionName: alias,
-               liveConnectionName: "credible",
-            });
-            const records = await usageRecords(model, metering(true));
-            expect(records).toHaveLength(2);
-            expect(records[0]).toMatchObject({
-               connection: "credible",
-               catalog: "lake_catalog",
-               status: "error",
-            });
-            expect(records[1]).toMatchObject({
-               connection: "credible",
-               catalog: "view_catalog",
-               status: "ok",
-            });
-            expect(records[0].statement_id).not.toBe(records[1].statement_id);
-            expect(JSON.stringify(records)).not.toContain(
-               "__publisher_storage_",
-            );
-         });
-
-         it("records the live part of a stored-then-live answer only when its connection is managed", async () => {
-            const { model } = routedModel({
-               shapeBindings: [binding("daily", "live")],
-               storageFailsAt: "run",
-               storageConnectionName: alias,
-               liveConnectionName: "credible",
-            });
-            const records = await usageRecords(model, metering(false));
-            expect(records).toHaveLength(1);
-            expect(records[0]).toMatchObject({
-               connection: "credible",
-               catalog: "lake_catalog",
-               status: "error",
-            });
-         });
-      });
-
       it("meters a statement whose result a cap refuses, once, without bytes_out", async () => {
          // The answer is refused after the statement ran (report() throws, as a
          // row or byte cap does), so no response is serialized, and the
@@ -1382,8 +1302,8 @@ describe("service/model", () => {
             storageFailsAt: "run",
             compiledRunTarget: "expensive",
             sourceNotes: {
-               cheap: ['#@ queryMetadata.tier="bronze"'],
-               expensive: ['#@ queryMetadata.tier="platinum"'],
+               cheap: ['#@ query_metadata.tier="bronze"'],
+               expensive: ['#@ query_metadata.tier="platinum"'],
             },
          });
 
@@ -1405,8 +1325,8 @@ describe("service/model", () => {
          const { model, liveRun } = routedModel({
             shapeBindings: [binding("daily", "live")],
             storageFailsAt: "run",
-            importedModelNotes: ['## queryMetadata.team="platform"'],
-            modelNotes: ['## queryMetadata.surface="marts"'],
+            importedModelNotes: ['## query_metadata.team="platform"'],
+            modelNotes: ['## query_metadata.surface="marts"'],
          });
 
          await model.runQuery(unrecordedAudit(), { query: "run: daily -> x" });
@@ -1426,7 +1346,7 @@ describe("service/model", () => {
          const { model, liveRun } = routedModel({
             shapeBindings: [binding("daily", "live")],
             storageFailsAt: "run",
-            modelNotes: ['## queryMetadata.surface="marts"'],
+            modelNotes: ['## query_metadata.surface="marts"'],
          });
          const connectionMetadata = sinon.stub().returns({
             default: { team: "finance" },
@@ -1508,11 +1428,11 @@ describe("service/model", () => {
             shapeBindings: [binding("daily", "live")],
             storageFailsAt: "run",
             modelNotes: [
-               '## materialization.queryMetadata.tier="silver"\n',
-               '## materialization.queryMetadata.from_model="yes"\n',
+               '## query_metadata.tier="silver"\n',
+               '## query_metadata.from_model="yes"\n',
             ],
             sourceNotes: {
-               daily: ['#@ persist queryMetadata.tier="gold"\n'],
+               daily: ['#@ persist query_metadata.tier="gold"\n'],
             },
          });
 
@@ -1545,7 +1465,7 @@ describe("service/model", () => {
             storageFailsAt: "run",
             queries: [{ name: "daily_view", sourceName: "daily" }],
             sourceNotes: {
-               daily: ['#@ persist queryMetadata.tier="gold"\n'],
+               daily: ['#@ persist query_metadata.tier="gold"\n'],
             },
          });
 
@@ -1568,7 +1488,7 @@ describe("service/model", () => {
             shapeBindings: [binding("daily", "live")],
             storageFailsAt: "run",
             sourceNotes: {
-               daily: ['#@ persist queryMetadata.tier="gold"\n'],
+               daily: ['#@ persist query_metadata.tier="gold"\n'],
             },
          });
 
@@ -1596,7 +1516,7 @@ describe("service/model", () => {
             storageFailsAt: "run",
             sourceNotes: {
                daily: [
-                  '#@ persist queryMetadata.source="orders_daily" queryMetadata.run_id="forged" queryMetadata.tier="gold"\n',
+                  '#@ persist query_metadata.source="orders_daily" query_metadata.run_id="forged" query_metadata.tier="gold"\n',
                ],
             },
          });
@@ -1626,7 +1546,7 @@ describe("service/model", () => {
          const { model } = routedModel({
             shapeBindings: [binding("daily", "live")],
             storageFailsAt: "run",
-            modelNotes: ['## materialization.queryMetadata.tier="silver"\n'],
+            modelNotes: ['## query_metadata.tier="silver"\n'],
          });
 
          const first = model.getDeclaredQueryMetadata();
@@ -1643,8 +1563,8 @@ describe("service/model", () => {
          const { model } = routedModel({
             shapeBindings: [binding("daily", "live")],
             storageFailsAt: "run",
-            sourceNotes: { daily: ['#@ queryMetadata.tier="gold"'] },
-            namedQueryNotes: { daily: ['#@ queryMetadata.tier="forged"'] },
+            sourceNotes: { daily: ['#@ query_metadata.tier="gold"'] },
+            namedQueryNotes: { daily: ['#@ query_metadata.tier="forged"'] },
          });
 
          expect(model.getDeclaredSourceQueryMetadata()).toEqual([
@@ -1763,6 +1683,9 @@ describe("service/model", () => {
          for (const attrs of await recordedQueries()) {
             expect(attrs["malloy.model.query.query"]).toBeUndefined();
             expect(attrs["malloy.model.query.rows_total"]).toBeUndefined();
+            // Author-chosen names ride the query's span, not the metric.
+            expect(attrs).not.toHaveProperty("malloy.model.query.name");
+            expect(attrs).not.toHaveProperty("malloy.model.query.source");
          }
       });
 
@@ -1803,6 +1726,9 @@ describe("service/model", () => {
          expect(success?.["malloy.model.query.served_from"]).toBe(
             "live_fallback",
          );
+         // What it was measured on follows from served_from and mode, so it
+         // stays off the histogram (the span carries it).
+         expect(success).not.toHaveProperty("malloy.model.query.measured_on");
       });
 
       it("maps a failure of the live retry like any other query failure", async () => {

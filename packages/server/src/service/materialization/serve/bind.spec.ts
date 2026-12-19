@@ -7,14 +7,10 @@ import { storedColumnsOfOutput } from "../stored_column_types";
 import {
    applyObservedColumns,
    bindDatabaseEntries,
-   bindStorageEntries,
    deriveDatabaseServeBindings,
-   holdStorageToContracts,
-   kindFromPlan,
    persistStoredColumnsOf,
 } from "./bind";
-import type { BuildPlan, ManifestEntry } from "../domain/types";
-import { boundTablePath, buildVirtualMap } from "./bindings";
+import { buildVirtualMap } from "./bindings";
 import type { Binding } from "../domain/binding";
 
 const ID = "orders@file:///pkg/m.malloy";
@@ -74,7 +70,7 @@ describe("deriveDatabaseServeBindings", () => {
             tier: "database",
             sourceName: "orders",
             sourceIDs: [ID],
-            destinationName: "pg",
+            connectionName: "pg",
             virtualHandle: "addr1",
             // Canonical for Postgres, as Malloy's manifest pastes it.
             tablePath: '"analytics"."orders_all"',
@@ -87,21 +83,37 @@ describe("deriveDatabaseServeBindings", () => {
       ]);
    });
 
-   it("binds nothing for a storage= source, which the storage manifest binds", () => {
-      expect(
-         derive({ plan: { persist: { name: "x", storage: "lake" } } }),
-      ).toEqual([]);
-      expect(
-         derive({ source: { annotationFields: { storage: "lake" } } }),
-      ).toEqual([]);
-   });
-
    it("binds nothing the bind's eligibility refuses", () => {
       expect(derive({ eligible: false })).toEqual([]);
    });
 
    it("binds nothing for a table the manifest records on another connection", () => {
       expect(derive({ entry: { connectionName: "other" } })).toEqual([]);
+   });
+
+   it("binds a table whose entry names no connection only when one connection's sources are at its address", () => {
+      expect(derive({ entry: { connectionName: undefined } })).toHaveLength(1);
+      // A source on another connection at the same address: the entry may
+      // be either one's table, so it binds neither.
+      const twin = `${ID}-b`;
+      for (const connectionName of [undefined, "pg", "tenant_b"]) {
+         expect(
+            deriveDatabaseServeBindings({
+               entries: {
+                  addr1: { tableName: "analytics.orders_all", connectionName },
+               },
+               planSources: {
+                  [ID]: SOURCE,
+                  [twin]: { ...SOURCE, connectionName: "tenant_b" },
+               },
+               materializePlans: {
+                  [ID]: plan(),
+                  [twin]: plan({ sourceID: twin }),
+               },
+               eligible: () => true,
+            }),
+         ).toEqual([]);
+      }
    });
 
    it("declares the plan's columns as typed, and adds only a zoned timestamp the build captured", () => {
@@ -174,28 +186,14 @@ describe("deriveDatabaseServeBindings", () => {
       ).toEqual([]);
    });
 
-   it("puts a database table's path in the virtual map as bound, a storage table's quoted for DuckDB", () => {
+   it("puts a database table's path in the virtual map as bound", () => {
       const database = {
          ...derive()[0],
-         destinationName: "bq",
+         connectionName: "bq",
          tablePath: "proj.ds.orders_all",
       };
-      const storage: Binding = {
-         kind: "persist",
-         tier: "storage",
-         sourceName: "s",
-         destinationName: "lake",
-         virtualHandle: "addr2",
-         tablePath: "main.s",
-         schema: [],
-      };
-      expect(boundTablePath(database)).toBe("proj.ds.orders_all");
-      expect(boundTablePath(storage)).toBe('"main"."s"');
-      expect(buildVirtualMap([database, storage])).toEqual(
-         new Map([
-            ["bq", new Map([["addr1", "proj.ds.orders_all"]])],
-            ["lake", new Map([["addr2", '"main"."s"']])],
-         ]),
+      expect(buildVirtualMap([database])).toEqual(
+         new Map([["bq", new Map([["addr1", "proj.ds.orders_all"]])]]),
       );
    });
 });
@@ -243,7 +241,8 @@ describe("storedColumnsOfOutput", () => {
          { name: "arr", type: "BIGINT[]" },
          { name: "rows", type: 'STRUCT("x" DATE)[]' },
       ]);
-      // Off DuckDB a nest is stored as JSON: never declared as a record.
+      // Where a nest is stored as JSON (Postgres, Snowflake): never declared
+      // as a record.
       expect(
          storedColumnsOfOutput(fields, { nested: false }).map((c) => c.name),
       ).toEqual(["s", "i", "f", "b", "d", "t", "shown"]);
@@ -271,7 +270,6 @@ describe("deriveDatabaseServeBindings: v1 database #@ persist (the v1 cutover, G
    const derive = (args: {
       schema?: { name: string; type: string }[];
       v1?: boolean;
-      storage?: boolean;
       eligible?: boolean;
    }) =>
       deriveDatabaseServeBindings({
@@ -286,14 +284,7 @@ describe("deriveDatabaseServeBindings: v1 database #@ persist (the v1 cutover, G
                connectionName: "duckdb",
             },
          },
-         planSources: args.storage
-            ? {
-                 [V1]: {
-                    ...sources[V1],
-                    annotationFields: { storage: "lake" },
-                 },
-              }
-            : sources,
+         planSources: sources,
          materializePlans: {},
          eligible: () => args.eligible ?? true,
          ...(args.v1 === false
@@ -319,7 +310,7 @@ describe("deriveDatabaseServeBindings: v1 database #@ persist (the v1 cutover, G
             tier: "database",
             sourceName: "daily",
             sourceIDs: [V1],
-            destinationName: "duckdb",
+            connectionName: "duckdb",
             virtualHandle: "addr-v1",
             // Canonical for DuckDB, as Malloy's manifest pastes it.
             tablePath: '"daily"',
@@ -332,9 +323,8 @@ describe("deriveDatabaseServeBindings: v1 database #@ persist (the v1 cutover, G
       expect(derive({}).map((b) => b.schema)).toEqual([derived]);
    });
 
-   it("never binds a persisted view's build source, a storage= source, or one the bind does not admit", () => {
+   it("never binds a persisted view's build source, or one the bind does not admit", () => {
       expect(derive({}).map((b) => b.sourceName)).toEqual(["daily"]);
-      expect(derive({ storage: true })).toEqual([]);
       expect(derive({ eligible: false })).toEqual([]);
    });
 });
@@ -366,394 +356,118 @@ describe("persistStoredColumnsOf", () => {
          { name: "total", type: "DOUBLE" },
          { name: "by_status", type: 'STRUCT("status" VARCHAR)[]' },
       ]);
-      // Off DuckDB a nest is stored as JSON, which no type: declares.
+      // On Postgres a nest is stored as JSON, which no type: declares.
       expect(
          persistStoredColumnsOf({ ...def, dialect: "postgres" })?.map(
             (c) => c.name,
          ),
       ).toEqual(["region", "total"]);
+      // BigQuery stores it as an ARRAY of STRUCTs, which reads back as built.
+      expect(
+         persistStoredColumnsOf({ ...def, dialect: "standardsql" }),
+      ).toEqual(persistStoredColumnsOf(def));
       expect(persistStoredColumnsOf(undefined)).toBeUndefined();
    });
 });
 
-describe("bindStorageEntries", () => {
-   const plan = {
-      sources: {
-         "orders@m": {
-            name: "orders",
-            sourceEntityId: "addr_orders",
-            connectionName: "duckdb",
-         },
-         "gated@m": {
-            name: "gated",
-            sourceEntityId: "addr_gated",
-            connectionName: "duckdb",
-         },
-      },
-   } as unknown as BuildPlan;
-   const entry = (sourceName: string, sourceEntityId: string): ManifestEntry =>
-      ({
-         sourceName,
-         sourceEntityId,
-         storageDestinationName: "lake",
-         physicalTableName: `${sourceName}_t`,
-         schema: [{ name: "x", type: "INTEGER" }],
-      }) as ManifestEntry;
-   const entries = {
-      addr_orders: entry("orders", "addr_orders"),
-      addr_gated: entry("gated", "addr_gated"),
-      // Built from another definition of `orders`: another address.
-      addr_old: entry("orders", "addr_old"),
-   };
-   const bind = (
-      eligibility: Parameters<typeof bindStorageEntries>[0]["eligibility"],
-   ) =>
-      bindStorageEntries({
-         entries,
-         plan,
-         eligibility,
-         kindOf: (b) => b.kind,
-      });
-
-   it("binds the eligible sources' tables, at their plan addresses, as storage tables", () => {
-      const bound = bind({
-         eligible: ["orders@m"],
-         refused: { "gated@m": "it reads a given" },
-      });
-      expect(
-         bound.bindings.map((b) => [b.sourceName, b.sourceIDs, b.kind, b.tier]),
-      ).toEqual([["orders", ["orders@m"], "persist", "storage"]]);
-      expect(bound.otherDefinition).toEqual(["orders"]);
-      expect(bound.declined).toEqual([
-         {
-            reason: "refused",
-            sourceName: "gated",
-            rollup: false,
-            detail: "it reads a given",
-         },
-      ]);
-      // Every entry names a source the plan carries: none is renamed.
-      expect(bound.renamed).toBe(0);
-   });
-
-   it("declines everything when the plan's eligibility is unknown", () => {
-      const bound = bind(undefined);
-      expect(bound.bindings).toEqual([]);
-      expect(bound.declined.map((d) => [d.sourceName, d.reason])).toEqual([
-         ["orders", "build_plan_unavailable"],
-         ["gated", "build_plan_unavailable"],
-      ]);
-   });
-
-   it("reads each binding's kind through kindOf", () => {
-      const bound = bindStorageEntries({
-         entries,
-         plan,
-         eligibility: { eligible: ["orders@m"], refused: {} },
-         kindOf: () => "materialize",
-      });
-      expect(bound.bindings.map((b) => b.kind)).toEqual(["materialize"]);
-   });
-
-   it("marks a source's or a rollup's table kept past its own gate only as plan decided (G3), and never a view's", () => {
-      const eligibility = {
-         eligible: ["orders@m", "gated@m"],
-         refused: {},
-         gateKept: ["gated@m"],
-      };
-      const kept = (kind: Binding["kind"]) =>
-         bindStorageEntries({
-            entries,
-            plan,
-            eligibility,
-            kindOf: () => kind,
-         }).bindings.map((b) => [b.sourceName, b.ownGateKept === true]);
-      for (const kind of ["persist", "materialize", "rollup"] as const) {
-         expect(kept(kind)).toEqual([
-            ["orders", false],
-            ["gated", true],
-         ]);
-      }
-      for (const kind of ["view"] as const) {
-         expect(kept(kind)).toEqual([
-            ["orders", false],
-            ["gated", false],
-         ]);
-      }
-      // An extension sharing the gated source's table (one address, two
-      // names): the table is a G3 table under both names, since the served
-      // copy reads it re-rooting the base.
-      const shared = bindStorageEntries({
-         entries: { addr_gated: entry("gated", "addr_gated") },
-         plan: {
-            sources: {
-               "gated@m": {
-                  name: "gated",
-                  sourceEntityId: "addr_gated",
-                  connectionName: "duckdb",
-               },
-               "gated_ext@m": {
-                  name: "gated_ext",
-                  sourceEntityId: "addr_gated",
-                  connectionName: "duckdb",
-               },
-            },
-         } as unknown as BuildPlan,
-         eligibility: {
-            eligible: ["gated@m", "gated_ext@m"],
-            refused: {},
-            gateKept: ["gated_ext@m"],
-         },
-         kindOf: (b) => b.kind,
-      });
-      expect(
-         shared.bindings.map((b) => [b.sourceName, b.ownGateKept === true]),
-      ).toEqual([
-         ["gated", true],
-         ["gated_ext", true],
-      ]);
-      // No record of it (an older plan's): none is kept, failing closed.
-      expect(
-         bind({ eligible: ["orders@m", "gated@m"], refused: {} }).bindings.map(
-            (b) => b.ownGateKept === true,
-         ),
-      ).toEqual([false, false]);
-   });
-
-   it("marks a table as holding only ungated rows only when every source on its address is proven ungated (g-mixed)", () => {
-      const ungated = (
-         kind: Binding["kind"],
-         eligibility: Parameters<typeof bindStorageEntries>[0]["eligibility"],
-      ) =>
-         bindStorageEntries({
-            entries,
-            plan,
-            eligibility,
-            kindOf: () => kind,
-         }).bindings.map((b) => [
-            b.sourceName,
-            b.holdsOnlyUngatedRows === true,
-         ]);
-      const proven = {
-         eligible: ["orders@m", "gated@m"],
-         refused: {},
-         ungated: ["orders@m"],
-      };
-      for (const kind of ["persist", "materialize", "rollup"] as const) {
-         expect(ungated(kind, proven)).toEqual([
-            ["orders", true],
-            ["gated", false],
-         ]);
-      }
-      // A persisted view or query decides a gate on its own leg.
-      for (const kind of ["view", "query"] as const) {
-         expect(ungated(kind, proven)).toEqual([
-            ["orders", false],
-            ["gated", false],
-         ]);
-      }
-      // No record of it (an older plan's): none, failing closed.
-      expect(
-         ungated("persist", { eligible: ["orders@m", "gated@m"], refused: {} }),
-      ).toEqual([
-         ["orders", false],
-         ["gated", false],
-      ]);
-      // A gated source on the same address, whether the plan admitted it
-      // past its own gate or refused it: the table holds its rows, so no
-      // name of it is marked.
-      const sharing = (eligibility: {
-         eligible: string[];
-         refused: Record<string, string>;
-         gateKept?: string[];
-         ungated?: string[];
-      }) =>
-         bindStorageEntries({
-            entries: { addr_orders: entry("orders", "addr_orders") },
-            plan: {
-               sources: {
-                  "orders@m": {
-                     name: "orders",
-                     sourceEntityId: "addr_orders",
-                     connectionName: "duckdb",
-                  },
-                  "orders_gated@m": {
-                     name: "orders_gated",
-                     sourceEntityId: "addr_orders",
-                     connectionName: "duckdb",
-                  },
-               },
-            } as unknown as BuildPlan,
-            eligibility,
-            kindOf: () => "persist",
-         }).bindings.map((b) => b.holdsOnlyUngatedRows === true);
-      expect(
-         sharing({
-            eligible: ["orders@m", "orders_gated@m"],
-            refused: {},
-            gateKept: ["orders_gated@m"],
-            ungated: ["orders@m"],
-         }),
-      ).toEqual([false, false]);
-      expect(
-         sharing({
-            eligible: ["orders@m"],
-            refused: { "orders_gated@m": "an inherited row filter" },
-            ungated: ["orders@m"],
-         }),
-      ).toEqual([false]);
-      // Both proven ungated: the one table is marked under both names.
-      expect(
-         sharing({
-            eligible: ["orders@m", "orders_gated@m"],
-            refused: {},
-            ungated: ["orders@m", "orders_gated@m"],
-         }),
-      ).toEqual([true, true]);
-   });
-});
-
-describe("bindStorageEntries: an entry named after a source that left the plan", () => {
-   // `deals` only extended `deals_base` and was planned at its address; a
-   // manifest written then names it. It is no longer in the plan.
-   const plan = {
-      sources: {
-         "deals_base@m": {
-            name: "deals_base",
-            sourceEntityId: "addr",
-            connectionName: "duckdb",
-            origin: "persist",
-         },
-         "rolled@m": {
-            name: "rolled",
-            sourceEntityId: "addr_rolled",
-            connectionName: "duckdb",
-            origin: "rollup",
-         },
-      },
-   } as unknown as BuildPlan;
-   const entry = (sourceName: string, sourceEntityId: string): ManifestEntry =>
-      ({
-         sourceName,
-         sourceEntityId,
-         storageDestinationName: "lake",
-         physicalTableName: `${sourceName}_t`,
-         schema: [{ name: "x", type: "INTEGER" }],
-      }) as ManifestEntry;
-   const bind = (
-      entries: Record<string, ManifestEntry>,
-      eligible: string[],
-      refused: Record<string, string> = {},
-   ) =>
-      bindStorageEntries({
-         entries,
-         plan,
-         eligibility: { eligible, refused },
-         kindOf: (b) => b.kind,
-      });
-
-   it("binds it under the #@ persist source that holds its address", () => {
-      const bound = bind({ addr: entry("deals", "addr") }, ["deals_base@m"]);
-      expect(
-         bound.bindings.map((b) => [b.sourceName, b.sourceIDs, b.tablePath]),
-      ).toEqual([["deals_base", ["deals_base@m"], expect.any(String)]]);
-      expect(bound.bindings[0].tablePath).toContain("deals_t");
-      expect(bound.otherDefinition).toEqual([]);
-      // Counted, so the rule's retirement can be read off the metric.
-      expect(bound.renamed).toBe(1);
-   });
-
-   it("still needs that source to be eligible", () => {
-      const bound = bind({ addr: entry("deals", "addr") }, [], {
-         "deals_base@m": "it reads a given",
-      });
-      expect(bound.bindings).toEqual([]);
-      expect(bound.declined.map((d) => [d.sourceName, d.reason])).toEqual([
-         ["deals_base", "refused"],
-      ]);
-      // Renamed, then refused: the rule still fired.
-      expect(bound.renamed).toBe(1);
-   });
-
-   it("binds it under every #@ persist source at its address the plan admits, declining only when none is", () => {
-      // `deals_alpha` also names a source at another address (another
-      // model's), so no alias carries one name's binding to the other.
-      const shared = {
-         sources: {
-            ...plan.sources,
-            "deals_alpha@m": {
-               name: "deals_alpha",
-               sourceEntityId: "addr",
-               connectionName: "duckdb",
-               origin: "persist",
-            },
-            "deals_alpha@m2": {
-               name: "deals_alpha",
-               sourceEntityId: "addr_other",
-               connectionName: "duckdb",
-               origin: "persist",
-            },
-         },
-      } as unknown as BuildPlan;
-      const bindShared = (
-         eligible: string[],
-         refused: Record<string, string>,
-      ) =>
-         bindStorageEntries({
-            entries: { addr: entry("deals", "addr") },
-            plan: shared,
-            eligibility: { eligible, refused },
-            kindOf: (b) => b.kind,
-         });
-      // The smallest holder is refused; the other, eligible, takes it.
-      const past = bindShared(["deals_base@m", "deals_alpha@m2"], {
-         "deals_alpha@m": "it reads a given",
-      });
-      expect(past.bindings.map((b) => [b.sourceName, b.sourceIDs])).toEqual([
-         ["deals_base", ["deals_base@m"]],
-      ]);
-      expect(past.declined).toEqual([]);
-      // Both eligible: bound under both, so neither serves live.
-      const both = bindShared(["deals_alpha@m", "deals_base@m"], {});
-      expect(
-         both.bindings.map((b) => [b.sourceName, b.sourceIDs, b.tablePath]),
-      ).toEqual([
-         ["deals_alpha", ["deals_alpha@m"], expect.stringContaining("deals_t")],
-         ["deals_base", ["deals_base@m"], expect.stringContaining("deals_t")],
-      ]);
-      // One entry, renamed once, however many holders it binds under.
-      expect(both.renamed).toBe(1);
-      // Neither: declined, under the smallest.
-      const neither = bindShared([], {
-         "deals_alpha@m": "it reads a given",
-         "deals_base@m": "it reads a given",
-      });
-      expect(neither.bindings).toEqual([]);
-      expect(neither.declined.map((d) => [d.sourceName, d.reason])).toEqual([
-         ["deals_alpha", "refused"],
-      ]);
-   });
-
-   it("declines an entry at an address no #@ persist source holds, and never renames a name the plan carries", () => {
-      const bound = bind(
-         {
-            addr_rolled: entry("gone", "addr_rolled"),
-            addr_old: entry("deals_base", "addr_old"),
-            addr_none: entry("gone", "addr_none"),
-         },
-         ["deals_base@m", "rolled@m"],
-      );
-      expect(bound.bindings).toEqual([]);
-      expect(bound.otherDefinition.sort()).toEqual([
-         "deals_base",
-         "gone",
-         "gone",
-      ]);
-      expect(bound.renamed).toBe(0);
-   });
-});
+/** Each address planned on the one connection `pg`. */
+function oneConnection(...addresses: string[]): Map<string, Set<string>> {
+   return new Map(addresses.map((a) => [a, new Set(["pg"])]));
+}
 
 describe("bindDatabaseEntries", () => {
+   it("declines an entry whose builtAddress is not its key, and binds one with none or its own", () => {
+      // `moved`: a source's filter edit moved its address to `moved`, and a
+      // host filed the table built at `before` (the pre-edit definition's)
+      // under it. `legacy` predates the field; `own` was built at its key.
+      const addresses = ["moved", "legacy", "own"];
+      const bound = bindDatabaseEntries({
+         entries: {
+            moved: {
+               tableName: "t_old",
+               connectionName: "pg",
+               builtAddress: "before",
+            },
+            legacy: { tableName: "t_legacy", connectionName: "pg" },
+            own: {
+               tableName: "t_own",
+               connectionName: "pg",
+               builtAddress: "own",
+            },
+         },
+         eligibility: {
+            eligibleEntityIds: new Set(addresses),
+            refused: {},
+         },
+         dialects: new Map(addresses.map((a) => [a, "postgres"])),
+         connections: oneConnection(...addresses),
+      });
+      expect(Object.keys(bound.entries).sort()).toEqual(["legacy", "own"]);
+      expect(bound.entries.own?.builtAddress).toBe("own");
+      expect(
+         bound.declined.map((d) => [d.sourceEntityId, d.reason, d.detail]),
+      ).toEqual([
+         [
+            "moved",
+            "address_moved",
+            "its table was built at another content address than the one it is filed under, so it holds another definition's rows",
+         ],
+      ]);
+   });
+
+   it("binds an entry only on the connection its address's sources are on", () => {
+      const bound = bindDatabaseEntries({
+         entries: {
+            own: { tableName: "t1", connectionName: "pg" },
+            unnamed: { tableName: "t2" },
+            other: { tableName: "t3", connectionName: "tenant_b" },
+            shared: { tableName: "t4", connectionName: "pg" },
+            unplanned: { tableName: "t5", connectionName: "pg" },
+         },
+         eligibility: {
+            eligibleEntityIds: new Set([
+               "own",
+               "unnamed",
+               "other",
+               "shared",
+               "unplanned",
+            ]),
+            refused: {},
+         },
+         dialects: new Map(
+            ["own", "unnamed", "other", "shared", "unplanned"].map((a) => [
+               a,
+               "postgres",
+            ]),
+         ),
+         connections: new Map([
+            ...oneConnection("own", "unnamed", "other"),
+            ["shared", new Set(["pg", "tenant_b"])],
+         ]),
+      });
+      // An entry that names no connection is its address's one connection's.
+      expect(Object.keys(bound.entries).sort()).toEqual(["own", "unnamed"]);
+      expect(
+         bound.declined.map((d) => [d.sourceEntityId, d.reason, d.detail]),
+      ).toEqual([
+         [
+            "other",
+            "connection_mismatch",
+            "it was built on another connection than its source reads",
+         ],
+         [
+            "shared",
+            "connection_mismatch",
+            "sources on more than one connection share its content address",
+         ],
+         [
+            "unplanned",
+            "connection_mismatch",
+            "no planned source names the connection its table was built on",
+         ],
+      ]);
+   });
+
    it("keeps the eligible entries, quoted for their dialect, and declines the rest", () => {
       const bound = bindDatabaseEntries({
          entries: {
@@ -766,6 +480,7 @@ describe("bindDatabaseEntries", () => {
             refused: { c: "a gate the table cannot keep" },
          },
          dialects: new Map([["a", "postgres"]]),
+         connections: oneConnection("a", "b", "c"),
       });
       expect(bound.entries).toEqual({
          a: { tableName: '"order"' },
@@ -802,6 +517,7 @@ describe("bindDatabaseEntries", () => {
             ["good", "standardsql"],
             ["plain", "standardsql"],
          ]),
+         connections: oneConnection("bad", "good", "plain"),
       });
       expect(bound.entries).toEqual({
          good: { tableName: "`ds`.`a\\`b`" },
@@ -819,6 +535,7 @@ describe("bindDatabaseEntries", () => {
          entries: { a: { tableName: "t" } },
          eligibility: undefined,
          dialects: new Map(),
+         connections: oneConnection("a"),
       });
       expect(bound.entries).toEqual({});
       expect(bound.declined.map((d) => d.reason)).toEqual([
@@ -827,109 +544,7 @@ describe("bindDatabaseEntries", () => {
    });
 });
 
-describe("kindFromPlan", () => {
-   const plan = {
-      materializeSourceIDs: new Set(["m@x"]),
-      viewBuildSourceIDs: new Set(["v@x"]),
-   };
-   it("reads a binding's kind off the plan, never its name", () => {
-      expect(kindFromPlan({ kind: "rollup", sourceIDs: ["m@x"] }, plan)).toBe(
-         "rollup",
-      );
-      expect(kindFromPlan({ kind: "persist", sourceIDs: ["v@x"] }, plan)).toBe(
-         "view",
-      );
-      expect(kindFromPlan({ kind: "persist", sourceIDs: ["m@x"] }, plan)).toBe(
-         "materialize",
-      );
-      expect(kindFromPlan({ kind: "persist", sourceIDs: ["p@x"] }, plan)).toBe(
-         "persist",
-      );
-      expect(kindFromPlan({ kind: "persist" }, plan)).toBe("persist");
-   });
-});
-
 describe("the bind functions at their edges", () => {
-   const entry = (sourceName: string, sourceEntityId: string): ManifestEntry =>
-      ({
-         sourceName,
-         sourceEntityId,
-         storageDestinationName: "lake",
-         physicalTableName: `${sourceName}_t`,
-         schema: [{ name: "x", type: "INTEGER" }],
-      }) as ManifestEntry;
-   /** Two models declaring `orders` with one SQL: one table, two sourceIDs. */
-   const twoModels = {
-      sources: {
-         "orders@a": {
-            name: "orders",
-            sourceEntityId: "addr_orders",
-            connectionName: "duckdb",
-         },
-         "orders@b": {
-            name: "orders",
-            sourceEntityId: "addr_orders",
-            connectionName: "duckdb",
-         },
-      },
-   } as unknown as BuildPlan;
-
-   it("narrows a shared table's binding to its eligible sourceIDs", () => {
-      const bound = bindStorageEntries({
-         entries: { addr_orders: entry("orders", "addr_orders") },
-         plan: twoModels,
-         eligibility: {
-            eligible: ["orders@a"],
-            refused: { "orders@b": "gated" },
-         },
-         kindOf: (b) => b.kind,
-      });
-      expect(bound.bindings.map((b) => b.sourceIDs)).toEqual([["orders@a"]]);
-      expect(bound.declined).toEqual([]);
-   });
-
-   it("keeps a binding whole when every sourceID is eligible", () => {
-      const bound = bindStorageEntries({
-         entries: { addr_orders: entry("orders", "addr_orders") },
-         plan: twoModels,
-         eligibility: { eligible: ["orders@a", "orders@b"], refused: {} },
-         kindOf: (b) => b.kind,
-      });
-      expect(bound.bindings.map((b) => b.sourceIDs)).toEqual([
-         ["orders@a", "orders@b"],
-      ]);
-   });
-
-   it("says a source never examined is not in the plan, and marks a declined rollup", () => {
-      const bound = bindStorageEntries({
-         entries: { addr_orders: entry("orders", "addr_orders") },
-         plan: twoModels,
-         eligibility: { eligible: [], refused: {} },
-         kindOf: () => "rollup",
-      });
-      expect(bound.bindings).toEqual([]);
-      expect(bound.declined).toHaveLength(1);
-      expect(bound.declined[0].reason).toBe("refused");
-      expect(bound.declined[0].rollup).toBe(true);
-      expect(bound.declined[0].detail).toContain(
-         "not in the package build plan",
-      );
-   });
-
-   it("with no plan, calls no entry another definition's and binds none", () => {
-      const bound = bindStorageEntries({
-         entries: { addr_orders: entry("orders", "addr_orders") },
-         plan: null,
-         eligibility: undefined,
-         kindOf: (b) => b.kind,
-      });
-      expect(bound.otherDefinition).toEqual([]);
-      expect(bound.bindings).toEqual([]);
-      expect(bound.declined.map((d) => d.reason)).toEqual([
-         "build_plan_unavailable",
-      ]);
-   });
-
    it("passes a database name already quoted, and says why an unrefused miss declines", () => {
       const bound = bindDatabaseEntries({
          entries: {
@@ -938,6 +553,7 @@ describe("the bind functions at their edges", () => {
          },
          eligibility: { eligibleEntityIds: new Set(["a"]), refused: {} },
          dialects: new Map([["a", "postgres"]]),
+         connections: oneConnection("a", "b"),
       });
       expect(bound.entries).toEqual({ a: { tableName: '"order"' } });
       expect(bound.declined).toHaveLength(1);
@@ -945,18 +561,6 @@ describe("the bind functions at their edges", () => {
       expect(bound.declined[0].detail).toContain(
          "not in the package build plan",
       );
-   });
-
-   it("reads a view's build source as a view before a #(materialize) table", () => {
-      expect(
-         kindFromPlan(
-            { kind: "persist", sourceIDs: ["m@x", "v@x"] },
-            {
-               materializeSourceIDs: new Set(["m@x"]),
-               viewBuildSourceIDs: new Set(["v@x"]),
-            },
-         ),
-      ).toBe("view");
    });
 });
 
@@ -990,7 +594,7 @@ describe("applyObservedColumns: each table held to its column contract", () => {
       tier: "database",
       sourceName: "orders",
       sourceIDs: [ID],
-      destinationName: "pg",
+      connectionName: "pg",
       virtualHandle: "addr1",
       tablePath: "orders_t",
       schema: built,
@@ -1033,6 +637,36 @@ describe("applyObservedColumns: each table held to its column contract", () => {
       expect(out.contractMissing).toEqual([]);
    });
 
+   it("binds a table at the path its observation serves it at, and keeps its entry's name", () => {
+      // A managed connection's table, read through a package's extract-bound
+      // view at the storage destination's name for it.
+      const out = apply({ ...asBuilt, servedAt: "store.main.orders_t" });
+      expect(out.bindings).toEqual([
+         { ...binding, tablePath: "store.main.orders_t" },
+      ]);
+      expect(out.entries).toEqual(entries);
+   });
+
+   it("keeps a table whose column was losslessly widened, and names it", () => {
+      const out = apply({
+         ...asBuilt,
+         columns: [
+            { name: "id", nativeType: "numeric(22,2)" },
+            { name: "name", nativeType: "text" },
+         ],
+      });
+      expect(out.bindings).toEqual([binding]);
+      expect(out.incompatible).toEqual([]);
+      expect(out.widened).toEqual([
+         {
+            sourceEntityId: "addr1",
+            tableName: "orders_t",
+            sourceName: "orders",
+            columns: ["id"],
+         },
+      ]);
+   });
+
    it("tolerates a column the table gained, and case and spacing in a type", () => {
       const out = apply({
          ...asBuilt,
@@ -1051,7 +685,8 @@ describe("applyObservedColumns: each table held to its column contract", () => {
             {
                ...asBuilt,
                columns: [
-                  { name: "id", nativeType: "numeric(22,2)" },
+                  // A narrowing: a widening (numeric(22,2)) holds as built.
+                  { name: "id", nativeType: "integer" },
                   { name: "name", nativeType: "text" },
                ],
             },
@@ -1097,6 +732,149 @@ describe("applyObservedColumns: each table held to its column contract", () => {
          { sourceEntityId: "addr1", reason: "timed_out" },
       ]);
       expect(out.incompatible).toEqual([]);
+   });
+
+   it("keeps a table whose read the session broker turned away bound on its contract, read again", () => {
+      // A full metadata lane refused the bind's catalog read: it says
+      // nothing of the table, so the table keeps serving, never live.
+      for (const unread of ["catalog_query_failed", "timed_out"] as const) {
+         const out = apply({ unread, transient: true, brokerRefused: true });
+         expect(out.bindings).toEqual([binding]);
+         expect(Object.keys(out.entries)).toEqual(["addr1"]);
+         expect(out.unread).toEqual([
+            { sourceEntityId: "addr1", reason: unread, kept: true },
+         ]);
+         expect(out.incompatible).toEqual([]);
+      }
+   });
+
+   it("still leaves out a broker-refused table whose source now declares another type: declared_moved, not kept", () => {
+      const rollup = {
+         r1: {
+            tableName: "orders_by_d",
+            schema: [{ name: "total__partial", type: "DOUBLE" }],
+            contract: {
+               v: 1,
+               dialect: "postgres",
+               columns: [
+                  {
+                     name: "total__partial",
+                     nativeType: "double precision",
+                     collation: null,
+                     compare: "exact",
+                     gateExact: false,
+                     declaredType: "number",
+                  },
+               ],
+            },
+         },
+      };
+      const out = applyObservedColumns({
+         entries: rollup as never,
+         bindings: [],
+         observed: new Map([
+            [
+               "r1",
+               {
+                  unread: "catalog_query_failed",
+                  transient: true,
+                  brokerRefused: true,
+               },
+            ],
+         ]),
+         declared: () => ({
+            columns: [{ name: "total__partial", type: "date" }],
+         }),
+      });
+      expect(out.entries).toEqual({});
+      expect(out.unread).toEqual([]);
+      expect(out.incompatible).toMatchObject([
+         { sourceEntityId: "r1", code: "declared_moved" },
+      ]);
+   });
+
+   it("leaves a DuckLake 128-bit column out of a broker-refused table it keeps, as a read would", () => {
+      const lake = {
+         l1: {
+            tableName: "lake_t",
+            connectionName: "lake",
+            schema: [
+               { name: "id", type: "BIGINT" },
+               { name: "big", type: "NUMBER" },
+            ],
+            contract: {
+               v: 1,
+               dialect: "duckdb",
+               columns: [
+                  {
+                     name: "id",
+                     nativeType: "BIGINT",
+                     collation: null,
+                     compare: "exact",
+                     gateExact: true,
+                  },
+                  {
+                     // A DuckLake 128-bit integer, recorded as the DOUBLE
+                     // its files hold (deriveContract).
+                     name: "big",
+                     nativeType: "DOUBLE",
+                     collation: null,
+                     compare: "exact",
+                     gateExact: false,
+                  },
+               ],
+            },
+         },
+      };
+      const out = applyObservedColumns({
+         entries: lake as never,
+         bindings: [],
+         observed: new Map([
+            [
+               "l1",
+               { unread: "timed_out", transient: true, brokerRefused: true },
+            ],
+         ]),
+      });
+      expect(out.entries.l1?.leftOutColumns).toEqual(["big"]);
+      expect(out.unread).toEqual([
+         { sourceEntityId: "l1", reason: "timed_out", kept: true },
+      ]);
+   });
+
+   it("keeps a DOUBLE column of an older contract that recorded no gateExact in a broker-refused table it keeps", () => {
+      const older = {
+         d1: {
+            tableName: "older_t",
+            connectionName: "duck",
+            schema: [{ name: "x", type: "DOUBLE" }],
+            contract: {
+               v: 1,
+               dialect: "duckdb",
+               // Recorded before gateExact was: unknown, never a DuckLake double.
+               columns: [
+                  {
+                     name: "x",
+                     nativeType: "DOUBLE",
+                     collation: null,
+                     compare: "exact",
+                  },
+               ],
+            },
+         },
+      };
+      const out = applyObservedColumns({
+         entries: older as never,
+         bindings: [],
+         observed: new Map([
+            [
+               "d1",
+               { unread: "timed_out", transient: true, brokerRefused: true },
+            ],
+         ]),
+      });
+      expect(Object.keys(out.entries)).toEqual(["d1"]);
+      expect(out.entries.d1?.leftOutColumns).toBeUndefined();
    });
 
    it("leaves out a table whose entry carries no contract, with or without an observation", () => {
@@ -1167,103 +945,77 @@ describe("applyObservedColumns: each table held to its column contract", () => {
    });
 });
 
-describe("holdStorageToContracts", () => {
-   const storageBinding: Binding = {
-      kind: "persist",
-      tier: "storage",
-      sourceName: "daily",
-      sourceIDs: [ID],
-      destinationName: "lake",
-      virtualHandle: "s1",
-      tablePath: "lake.daily_t",
-      schema: [{ name: "cat", type: "VARCHAR" }],
-   };
-   const entry = {
-      sourceEntityId: "s1",
-      physicalTableName: "daily_t",
-      storageDestinationName: "lake",
-      builtAt: "2026-11-20T00:00:00.000Z",
-      contract: {
-         v: 1,
-         dialect: "duckdb",
-         columns: [
-            {
-               name: "cat",
-               nativeType: "VARCHAR",
-               collation: "binary",
-               compare: "exact",
-               gateExact: true,
-            },
-         ],
-      },
-   };
-   const read = (collation: string) => ({
-      dialect: "duckdb",
-      columns: [{ name: "cat", nativeType: "VARCHAR" }],
-      collations: { byColumn: new Map(), otherwise: collation },
-   });
+describe("the bind's connection guard", () => {
+   const withheld = new Set(["held"]);
+   const digestShared = new Set(["pg"]);
 
-   it("keeps a stored table as its contract recorded, and leaves out one recollated or missing a contract", () => {
-      expect(
-         holdStorageToContracts({
-            bindings: [storageBinding],
-            entries: { s1: entry as never },
-            observed: new Map([["s1", read("binary") as never]]),
-         }).bindings,
-      ).toEqual([storageBinding]);
-      const recollated = holdStorageToContracts({
-         bindings: [storageBinding],
-         entries: { s1: entry as never },
-         observed: new Map([["s1", read("duckdb:nocase") as never]]),
+   it("declines an entry at a withheld address whatever connection it names", () => {
+      const bound = bindDatabaseEntries({
+         entries: {
+            held: { tableName: "t", connectionName: "pg" },
+            unheld: { tableName: "u", connectionName: "pg" },
+         },
+         // Even were the plan to call it eligible.
+         eligibility: {
+            eligibleEntityIds: new Set(["held", "unheld"]),
+            refused: {},
+         },
+         dialects: new Map([
+            ["held", "postgres"],
+            ["unheld", "postgres"],
+         ]),
+         connections: oneConnection("held", "unheld"),
+         guard: { withheld },
       });
-      expect(recollated.bindings).toEqual([]);
-      expect(recollated.incompatible).toEqual([
+      expect(Object.keys(bound.entries)).toEqual(["unheld"]);
+      expect(bound.declined).toEqual([
          {
-            sourceEntityId: "s1",
-            tableName: "daily_t",
-            builtAt: "2026-11-20T00:00:00.000Z",
-            code: "collation_changed",
-            columns: ["cat"],
+            reason: "connection_mismatch",
+            sourceEntityId: "held",
+            detail:
+               "sources on more than one connection share its content address",
          },
       ]);
-      const { contract: _none, ...bare } = entry;
-      const missing = holdStorageToContracts({
-         bindings: [storageBinding],
-         entries: { s1: bare as never },
-         observed: undefined,
-      });
-      expect(missing.bindings).toEqual([]);
-      expect(missing.contractMissing).toEqual(["s1"]);
    });
 
-   it("leaves out a stored table whose contract lists no column as contract_missing, with or without an observation", () => {
-      const empty = { ...entry, contract: { v: 1, columns: [] } };
-      for (const observed of [
-         undefined,
-         new Map([["s1", read("binary") as never]]),
-      ]) {
-         const out = holdStorageToContracts({
-            bindings: [storageBinding],
-            entries: { s1: empty as never },
-            observed,
+   it("declines an entry that names no connection on a connection whose digest another may share", () => {
+      const bind = (guard: { digestShared?: ReadonlySet<string> }) =>
+         bindDatabaseEntries({
+            entries: {
+               named: { tableName: "t", connectionName: "pg" },
+               unnamed: { tableName: "u" },
+            },
+            eligibility: {
+               eligibleEntityIds: new Set(["named", "unnamed"]),
+               refused: {},
+            },
+            dialects: new Map([
+               ["named", "postgres"],
+               ["unnamed", "postgres"],
+            ]),
+            connections: oneConnection("named", "unnamed"),
+            guard,
          });
-         expect(out.bindings).toEqual([]);
-         expect(out.contractMissing).toEqual(["s1"]);
-         expect(out.incompatible).toEqual([]);
-         expect(out.unread).toEqual([]);
-      }
+      expect(Object.keys(bind({}).entries).sort()).toEqual([
+         "named",
+         "unnamed",
+      ]);
+      const shared = bind({ digestShared });
+      expect(Object.keys(shared.entries)).toEqual(["named"]);
+      expect(shared.declined.map((d) => [d.sourceEntityId, d.reason])).toEqual([
+         ["unnamed", "connection_mismatch"],
+      ]);
    });
 
-   it("leaves out a stored table whose read failed as unread, never incompatible", () => {
-      const out = holdStorageToContracts({
-         bindings: [storageBinding],
-         entries: { s1: entry as never },
-         observed: new Map([["s1", { unread: "connection_failed" } as never]]),
-      });
-      expect(out.bindings).toEqual([]);
-      expect(out.unread).toEqual([
-         { sourceEntityId: "s1", reason: "connection_failed" },
-      ]);
-      expect(out.incompatible).toEqual([]);
+   it("holds served-copy bindings to the same guard", () => {
+      expect(
+         deriveDatabaseServeBindings({
+            entries: { addr1: { tableName: "analytics.orders_all" } },
+            planSources: { [ID]: SOURCE },
+            materializePlans: { [ID]: plan() },
+            eligible: () => true,
+            guard: { digestShared },
+         }),
+      ).toEqual([]);
    });
 });

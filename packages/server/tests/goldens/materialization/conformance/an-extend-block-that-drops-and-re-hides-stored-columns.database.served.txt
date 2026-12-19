@@ -11,8 +11,7 @@ type: rehidden__served is {
 type: dropped__served is {
    id::number,
    region::string,
-   amount::number,
-   status::string
+   amount::number
 }
 
 import "raw.malloy"
@@ -23,7 +22,7 @@ source: dropped is duckdb.virtual('8c98767eac2f2caa728cf31081e45f40c637955c2a62d
     id__stored is id
   dimension:
     id is id__stored::"BIGINT"
-  except: status
+  
   measure: total is amount.sum()
 }
 

@@ -15,12 +15,14 @@ import { ContainerClient } from "@azure/storage-blob";
 import type { Connection } from "@malloydata/malloy";
 import type { components } from "../api";
 import { logger } from "../logger";
+import { redactLocation } from "../redaction";
+import { azureQualifiedPath } from "./azure_paths";
 import {
    getFileType,
    isDataFile,
    standardizeRunSQLResult,
 } from "./gcs_s3_utils";
-import { runIntrospectionSQL, sqlLiteral } from "./introspection_sql";
+import { runIntrospectionSQL, sqlLiteralForType } from "./introspection_sql";
 
 type ApiTable = components["schemas"]["Table"];
 
@@ -171,20 +173,23 @@ async function describeRemoteFile(
    let describeQuery: string;
    switch (fileType) {
       case "csv":
-         describeQuery = `DESCRIBE SELECT * FROM read_csv('${sqlLiteral(fileUri, DUCKDB_DIALECT)}', auto_detect=true) LIMIT 1`;
+         describeQuery = `DESCRIBE SELECT * FROM read_csv(${sqlLiteralForType(fileUri, DUCKDB_DIALECT)}, auto_detect=true) LIMIT 1`;
          break;
       case "parquet":
-         describeQuery = `DESCRIBE SELECT * FROM read_parquet('${sqlLiteral(fileUri, DUCKDB_DIALECT)}') LIMIT 1`;
+         describeQuery = `DESCRIBE SELECT * FROM read_parquet(${sqlLiteralForType(fileUri, DUCKDB_DIALECT)}) LIMIT 1`;
          break;
       case "json":
-         describeQuery = `DESCRIBE SELECT * FROM read_json('${sqlLiteral(fileUri, DUCKDB_DIALECT)}', auto_detect=true) LIMIT 1`;
+         describeQuery = `DESCRIBE SELECT * FROM read_json(${sqlLiteralForType(fileUri, DUCKDB_DIALECT)}, auto_detect=true) LIMIT 1`;
          break;
       case "jsonl":
-         describeQuery = `DESCRIBE SELECT * FROM read_json('${sqlLiteral(fileUri, DUCKDB_DIALECT)}', format='newline_delimited', auto_detect=true) LIMIT 1`;
+         describeQuery = `DESCRIBE SELECT * FROM read_json(${sqlLiteralForType(fileUri, DUCKDB_DIALECT)}, format='newline_delimited', auto_detect=true) LIMIT 1`;
          break;
       default:
-         logger.warn(`Unsupported file type for file: ${fileUri}`);
-         return { resource: fileUri, columns: [] };
+         logger.warn(
+            `Unsupported file type for file: ${redactLocation(fileUri)}`,
+         );
+         // A SAS URL's token is the server's credential: the answer names the URL without it.
+         return { resource: redactLocation(fileUri), columns: [] };
    }
 
    const result = await runIntrospectionSQL(malloyConnection, describeQuery);
@@ -197,7 +202,8 @@ async function describeRemoteFile(
       };
    });
 
-   const fileName = pathWithoutQuery.split("/").pop() || fileUri;
+   const fileName =
+      pathWithoutQuery.split("/").pop() || redactLocation(fileUri);
    return { resource: fileName, columns };
 }
 
@@ -280,32 +286,48 @@ export async function describeAzureFile(
    fileUri: string,
    azureConnection?: ApiAzureConnection,
 ): Promise<ApiTable[]> {
+   // A service principal's secret is scoped to its account-qualified `az://`
+   // directory, so its blobs are read by that path.
+   const readable = (url: string) =>
+      azureConnection?.authType === "service_principal"
+         ? (azureQualifiedPath(url, azureConnection.accountName) ?? url)
+         : url;
    try {
       if (isAzureSingleFileUrl(fileUri)) {
          // Single file — describe directly via DuckDB
-         return [await describeRemoteFile(malloyConnection, fileUri)];
+         return [await describeRemoteFile(malloyConnection, readable(fileUri))];
       }
 
       // Glob pattern or container/directory URL — list blobs via Azure SDK
       const blobs = await listAzureBlobs(fileUri, azureConnection);
       if (blobs.length === 0) {
-         return [{ resource: fileUri, columns: [] }];
+         // The configured sasUrl, or the caller's URL with the attachment's token appended.
+         return [{ resource: redactLocation(fileUri), columns: [] }];
       }
 
       const results = await Promise.all(
          blobs.map(async ({ url, blobName }) => {
             try {
-               const table = await describeRemoteFile(malloyConnection, url);
+               const table = await describeRemoteFile(
+                  malloyConnection,
+                  readable(url),
+               );
                return { ...table, resource: blobName };
             } catch (error) {
-               logger.warn(`Failed to describe Azure blob: ${url}`, { error });
+               logger.warn(
+                  `Failed to describe Azure blob: ${redactLocation(url)}`,
+                  { error },
+               );
                return { resource: blobName, columns: [] } as ApiTable;
             }
          }),
       );
       return results;
    } catch (error) {
-      logger.error(`Failed to describe Azure file: ${fileUri}`, { error });
+      logger.error(
+         `Failed to describe Azure file: ${redactLocation(fileUri)}`,
+         { error },
+      );
       throw new Error(
          `Failed to describe Azure file: ${error instanceof Error ? error.message : String(error)}`,
       );

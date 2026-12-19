@@ -2,68 +2,30 @@
   "internal": {
     "annotationFindings": [
       {
-        "code": "persist-invalid",
-        "message": "#@ persist source \"by_region\" is invalid: one of its lines reads the server's environment (`@env.`), which a materialization annotation may not: Publisher never reads it, so the line's directives are lost. Write the value into the model",
+        "code": "materialize-invalid",
+        "message": "#(materialize) on source \"by_region\" is invalid: one of its lines reads the server's environment (`@env.`), which a materialization annotation may not: Publisher never reads it, so the line's directives are lost. Write the value into the model.",
         "model": "per.malloy",
-        "route": "@",
-        "subject": "by_region",
-        "tier": "malformed"
-      }
-    ],
-    "builds": [
+        "outcome": "malformed",
+        "route": "materialize",
+        "subject": "by_region"
+      },
       {
-        "connectionName": "orders_pg",
-        "dependsOn": {
-          "by_region@<hammer>/per/per.malloy": []
-        },
-        "order": [
-          "by_region@<hammer>/per/per.malloy"
-        ]
+        "code": "deprecated-persist",
+        "message": "#@ persist source \"by_region\": `#@ persist` on a source is deprecated: write `#(materialize)`, which Publisher reads it as, and which plans, builds and serves it the same way. 0.28.0 fails the load (`persist-retired`)",
+        "model": "per.malloy",
+        "outcome": "deprecated",
+        "rewrite": "write `#(materialize)` in place of the `#@ persist` line (`#@ -persist` stays valid). A query-shaped source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "route": "@",
+        "subject": "by_region"
       }
     ],
-    "kinds": {
-      "by_region@<hammer>/per/per.malloy": "persist"
-    },
+    "builds": [],
+    "kinds": {},
     "materializePlans": {},
     "rollupPlans": {},
-    "sourceGateOutcomes": {
-      "by_region@<hammer>/per/per.malloy": {
-        "attributed": true,
-        "classification": "row_level"
-      }
-    },
-    "sourceModelPaths": {
-      "by_region@<hammer>/per/per.malloy": "per.malloy"
-    }
+    "sourceGateOutcomes": {},
+    "sourceModelPaths": {}
   },
   "rollupsKeepingGates": [],
-  "wirePlan": {
-    "graphs": [
-      {
-        "connectionName": "orders_pg",
-        "nodes": [
-          [
-            {
-              "dependsOn": [],
-              "sourceID": "by_region@<hammer>/per/per.malloy"
-            }
-          ]
-        ]
-      }
-    ],
-    "omittedFiles": [],
-    "omittedSources": [],
-    "refusedSources": {
-      "by_region@<hammer>/per/per.malloy": {
-        "message": "'by_region' cannot be materialized: one of its '#@' lines reads the server's environment (@env.), so Publisher ignores all of its '#@' directives (name=, storage=, queryMetadata) and serves it live rather than build a table where its author did not say. Move the value out of the model.",
-        "modelPath": "per.malloy",
-        "name": "by_region",
-        "origin": "persist",
-        "reason": "env_reference",
-        "sourceID": "by_region@<hammer>/per/per.malloy",
-        "tier": "database"
-      }
-    },
-    "sources": {}
-  }
+  "wirePlan": null
 }

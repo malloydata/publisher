@@ -136,7 +136,7 @@ test.describe("embedded host", () => {
       expect(held.saves).toHaveLength(1);
       expect(held.saves[0]!.path).toBe(record);
       expect(held.saves[0]!.content).toContain("Edited in the host.");
-      expect(held.saves[0]!.content).toContain("layout=linear");
+      expect(held.saves[0]!.content).toContain('layout="linear"');
       expect(writes).toEqual([]);
    });
 
@@ -182,7 +182,7 @@ test.describe("embedded host", () => {
       const held = await hostOf(page);
       const stored = `${storefront.env}/${storefront.pkg}/${slug}.malloy`;
       expect(Object.keys(held.documents)).toContain(stored);
-      expect(held.documents[stored]).toContain("layout=linear");
+      expect(held.documents[stored]).toContain('layout="linear"');
       expect(held.documents[stored]).toContain(
          "view: sales_by_month_tile is sales_by_month",
       );
@@ -231,7 +231,7 @@ test.describe("embedded host", () => {
       const held = await hostOf(page);
       const stored = `${storefront.env}/${storefront.pkg}/${slug}.malloy`;
       expect(held.documents[stored]).toContain("tiles=");
-      expect(held.documents[stored]).toContain("layout=grid");
+      expect(held.documents[stored]).toContain('layout="grid"');
       expect(writes).toEqual([]);
       // The dashboard editor opens a file the package serves, so a dashboard
       // that exists only in the host's store waits for its deploy.

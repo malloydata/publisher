@@ -17,7 +17,7 @@ import { Environment } from "../../environment";
 import { parsePackageName, VersionRef } from "../../identity";
 import { QueryPrivileges } from "../../model_query_request";
 import type { Package } from "../../package";
-import { storageBindingResolverFor } from "../../versions/materialization_scope";
+import { runStoreBindingResolverFor } from "./run_history";
 import { MaterializationService } from "./materialization_service";
 import {
    openTempStorage,
@@ -248,24 +248,9 @@ for (const flag of [true, false])
                      recursive: true,
                   });
                },
-               ensurePackageRecord: async (packageName, description) => {
-                  if (await repo.getPackageByName(ENV_ID, packageName))
-                     return false;
-                  await repo.createPackage({
-                     environmentId: ENV_ID,
-                     name: packageName,
-                     description,
-                     manifestPath: "",
-                  });
-                  return true;
-               },
-               removePackageRecord: async (packageName) => {
-                  const row = await repo.getPackageByName(ENV_ID, packageName);
-                  if (row) await repo.deletePackage(row.id);
-               },
             });
-            env.setStorageBindingResolver(
-               storageBindingResolverFor(repo, ENV_ID),
+            env.setRunStoreBindingResolver(
+               runStoreBindingResolverFor(repo, ENV_ID),
             );
             service = serviceOverEnvironment(
                () => repo,

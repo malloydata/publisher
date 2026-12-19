@@ -10,10 +10,10 @@
 // "wrote the version" from "the version was already that" without diffing. Both
 // are success; only a file it could not set is a failure.
 //
-// `release.yml`'s `prepare` calls it on the release branch, which later merges
-// back into `main`. It is a script rather than a shell function in that job so
-// it can be tested. It was lifted verbatim from `prepare`, and the reason it is
-// hand-rolled comes with it:
+// `release.yml` calls it to write each package's version into a canary or a
+// release build (the repository's manifests read `0.0.0-dev`), and the
+// Dockerfile calls it for the image's manifests. It is a script rather than
+// a shell function so it can be tested, and the reason it is hand-rolled is:
 //
 //   We can't use `npm version --workspaces` here: this repo uses Bun's
 //   `workspace:*` dependency protocol, which npm rejects with
@@ -38,10 +38,8 @@
 
 import { readFileSync, writeFileSync } from "node:fs";
 
-// Deliberately looser than release.yml's `^(\d+)\.(\d+)\.(\d+)$`, which guards
-// arithmetic and so must refuse a prerelease. Nothing is computed from the
-// version here, and prereleases are a supported release shape (`npm-sdk.yml`
-// routes a hyphenated version to the `next` dist-tag), so `0.2.0-rc.1` has to
+// Deliberately loose: nothing is computed from the version here, and every
+// canary is a prerelease (`0.19.5-canary.<time>.<hash>`), so prereleases have to
 // pass. What this rejects is anything that could not be a version at all — most
 // importantly a `"` or a newline, which would corrupt the JSON rather than
 // merely being wrong.

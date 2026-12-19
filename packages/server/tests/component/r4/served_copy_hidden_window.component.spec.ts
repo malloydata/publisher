@@ -56,28 +56,28 @@ const model = `##! experimental { access_modifiers }
 
 source: events is duckdb.table('events')
 
-#(materialize) storage="lake"
+#(materialize)
 source: w_internal is events extend {
   internal dimension: t2 is ts
   where: t2 >= now - 60 days
   measure: n is count(), total is amount.sum()
 }
 
-#(materialize) storage="lake"
+#(materialize)
 source: w_private is events extend {
   private dimension: t2 is ts
   where: t2 >= now - 60 days
   measure: n is count(), total is amount.sum()
 }
 
-#(materialize) storage="lake"
+#(materialize)
 source: w_upper is events extend {
   internal dimension: t2 is ts
   where: t2 < now - 30 days
   measure: n is count(), total is amount.sum()
 }
 
-#(materialize) storage="lake"
+#(materialize)
 source: w_between is events extend {
   private dimension: t2 is ts
   where: t2 >= now - 60 days and t2 < now - 30 days
@@ -89,22 +89,22 @@ source: hidden_base is events extend {
   where: t2 >= now - 60 days
 }
 
-#(materialize) storage="lake"
+#(materialize)
 source: w_inherited is hidden_base extend {
   measure: n is count(), total is amount.sum()
 }
 
-#(materialize) storage="lake"
+#(materialize)
 source: w_extension is w_internal extend {
   measure: top is amount.max()
 }
 
-#(materialize) storage="lake"
+#(materialize)
 source: plain is events extend {
   measure: n is count(), total is amount.sum()
 }
 
-#(materialize) storage="lake"
+#(materialize)
 source: broken is events extend {
   measure: n is count(), total is amount.sum()
 }
@@ -135,7 +135,7 @@ async function failure(run: () => Promise<unknown>): Promise<unknown> {
 
 /**
  * Live and the served copy alike: both refuse, the served copy's own
- * compile included, or both answer with the same rows, served from storage.
+ * compile included, or both answer with the same rows, served from its table.
  */
 async function expectParity(
    fixture: R4Fixture,
@@ -166,7 +166,7 @@ async function expectParity(
    }
    expect(liveError).toBeUndefined();
    expect(servedError).toBeUndefined();
-   expect(served?.servedFrom).toBe("storage");
+   expect(served?.servedFrom).toBe("database");
    expect(rowDifference(live ?? [], served?.rows ?? [])).toBeUndefined();
 }
 
@@ -201,11 +201,8 @@ describe("R4: a rolling window over a hidden dimension, served at a pinned clock
 
    it("compiles the served copy with every source but the broken one re-rooted", async () => {
       const problems = await fixture.servedCopyProblems();
-      // `joiner` joins `w_private` from the origin connection, which a
-      // stored `w_private` takes across connections: left out, as always.
       expect(problems.map((p) => [p.sourceName, p.reason])).toEqual([
          ["broken", "column_types"],
-         ["joiner", "cross_connection_join"],
       ]);
    });
 
@@ -226,7 +223,7 @@ describe("R4: a rolling window over a hidden dimension, served at a pinned clock
          malloy: "run: plain -> { group_by: org; aggregate: n, total }",
       });
       expect(run.servedVia).toBe("served_copy");
-      expect(run.servedFrom).toBe("storage");
+      expect(run.servedFrom).toBe("database");
       expect(rowDifference(run.live, run.served)).toBeUndefined();
    });
 
@@ -243,7 +240,7 @@ describe("R4: a rolling window over a hidden dimension, served at a pinned clock
                fixture.setClock(at);
                const run = await fixture.run({ name: source, malloy });
                expect(run.servedVia).toBe("served_copy");
-               expect(run.servedFrom).toBe("storage");
+               expect(run.servedFrom).toBe("database");
                expect(run.live.length).toBeGreaterThan(0);
                expect(rowDifference(run.live, run.served)).toBeUndefined();
             });
@@ -355,8 +352,7 @@ describe("R4: a rolling window over a hidden dimension, served at a pinned clock
  * join as written, and reports it (`inline_join_kept`) once the copy
  * compiles. A later pass that keeps every other source's inlined joins as
  * written (a failure outside every re-root) must not drop that report: the
- * source still reads its join as written, and the cross-connection warning
- * on that join sends the reader to it.
+ * source still reads its join as written.
  */
 describe("R4: containment's kept inlined join is reported beside a model-wide one", () => {
    let fixture: R4Fixture;
@@ -371,14 +367,14 @@ source: carriers is duckdb.table('carriers') extend {
 
 // Its own text reads the joined source's measure, which the record does not
 // carry: traced to this re-root, which keeps its join as written.
-#(materialize) storage="lake" inline=["carriers"]
+#(materialize) inline=["carriers"]
 source: xsrc is duckdb.table('flights') extend {
   primary_key: id
   join_one: carriers with carrier
   measure: n is count(), cm is carriers.cc
 }
 
-#(materialize) storage="lake" inline=["carriers"]
+#(materialize) inline=["carriers"]
 source: ysrc is duckdb.table('flights') extend {
   primary_key: id
   join_one: carriers with carrier
@@ -415,19 +411,14 @@ source: yext is ysrc extend { measure: q is carriers.cc }
       ]);
    });
 
-   it("never names the served copy's storage alias in a package warning", async () => {
+   it("words each kept join's package warning with the compiler's reason", async () => {
       await fixture.servedCopyProblems();
       const warnings = new PackageMaterialization({
          models: () => new Map([["m.malloy", fixture.model]]),
       } as unknown as PackageMaterializationOwner).servedCopyWarnings();
-      // The kept joins' warnings quote the compiler's reasons; the one that
-      // refused a join across connections names the alias it is reached by.
       expect(
          warnings.filter((w) => w.message?.includes("inlines its join")),
       ).toHaveLength(2);
-      for (const w of warnings) {
-         expect(w.message ?? "").not.toMatch(/__publisher_storage_/);
-      }
    });
 
    it("answers both, equal to live", async () => {

@@ -6,29 +6,44 @@ import { describe, expect, it } from "bun:test";
 import type { ManifestEntry } from "../domain/types";
 import {
    builtFromOf,
-   ChainedPackageStaleError,
-   chainedPlanFacts,
-   currentUpstreamEntries,
-   entryTier,
    manifestExcludingStorage,
-   manifestForCompiler,
-   normalizedTier,
-   PACKAGE_STALE_MARKER,
    strictMissSourceId,
-   upstreamEntryIsCurrent,
    upstreamReuseFromManifest,
-   withChainBuildText,
-   WRONG_TIER_MARKER,
-   wrongTierDetail,
 } from "./build_upstreams";
+import {
+   fileForCompiler,
+   resolveUpstream,
+   unusableEntryDetail,
+   type UpstreamFacts,
+} from "../domain/build_resolution";
+
+/** Whether a build's pin binds the entry (`resolveUpstream`). */
+function upstreamEntryIsCurrent(
+   address: string,
+   entry: Parameters<typeof resolveUpstream>[1],
+   facts: UpstreamFacts,
+): boolean {
+   return resolveUpstream(address, entry, facts).state === "bind";
+}
+
+/** Why a build does not use the entry, as its pin resolves it. */
+function wrongTierDetail(
+   name: string,
+   address: string,
+   entry: Parameters<typeof resolveUpstream>[1],
+   facts: UpstreamFacts,
+): string {
+   return unusableEntryDetail(
+      name,
+      address,
+      entry,
+      resolveUpstream(address, entry, facts),
+      facts,
+   );
+}
 import { redactConnectionSecrets } from "./connection_redaction";
 import { stagingSuffix } from "./build_table_names";
 import { tallySources } from "./run_telemetry";
-import {
-   fakeSource,
-   persistTables,
-} from "../../../test_helpers/materialization_test_fixtures";
-import { errorCodeOf } from "../../../error_code";
 
 /**
  * The pure helpers behind a materialization run (build_upstreams.ts),
@@ -112,7 +127,7 @@ describe("stagingSuffix", () => {
    });
 });
 
-describe("manifestExcludingStorage (chained-storage inline)", () => {
+describe("manifestExcludingStorage (an entry in a storage destination)", () => {
    it("drops storage entries, keeps database entries with the manifest's quoting, preserves strict", () => {
       // The source manifest is already dialect-quoted by the seed loop (#904);
       // manifestExcludingStorage reuses that quoting for the kept entries.
@@ -144,73 +159,74 @@ describe("manifestExcludingStorage (chained-storage inline)", () => {
    });
 });
 
-// ms2data/service#7087: an entry is an upstream only at the tier its source is
-// declared in now; the content address does not include the destination.
+// An entry that names a storage destination keeps its source's content
+// address but is no table a warehouse build reads.
 describe("upstreamEntryIsCurrent", () => {
    const facts = {
-      declaredTiersByAddress: {
-         stored: ["lake"],
-         database: [null],
-         split: [null, "lake"],
-      },
+      namesByAddress: { up: ["up"], co: ["co"] },
+      connectionsByAddress: { up: ["duckdb"], co: ["duckdb"] },
    };
-   it("keeps an entry at its source's declared tier", () => {
+   it("keeps a warehouse entry for an address the plan knows", () => {
+      expect(upstreamEntryIsCurrent("co", {}, facts)).toBe(true);
       expect(
-         upstreamEntryIsCurrent(
-            "stored",
-            { storageDestinationName: "lake" },
-            facts,
-         ),
+         upstreamEntryIsCurrent("co", { connectionName: "duckdb" }, facts),
       ).toBe(true);
-      expect(upstreamEntryIsCurrent("database", {}, facts)).toBe(true);
    });
-   it("rejects an entry from before its source moved tier", () => {
-      // A warehouse table, or an unlabeled reference, for a source now stored.
-      expect(upstreamEntryIsCurrent("stored", {}, facts)).toBe(false);
-      // A stored table for a source now database, or now in another destination.
+   it("rejects an entry in a storage destination", () => {
       expect(
          upstreamEntryIsCurrent(
-            "database",
+            "up",
             { storageDestinationName: "lake" },
             facts,
          ),
       ).toBe(false);
+   });
+   it("rejects an extract's entry, which names its destination", () => {
+      expect(upstreamEntryIsCurrent("up", { destination: "lake" }, facts)).toBe(
+         false,
+      );
+   });
+   it("rejects an entry built on a connection none of the address's sources is on", () => {
       expect(
-         upstreamEntryIsCurrent(
-            "stored",
-            { storageDestinationName: "lake2" },
-            facts,
-         ),
+         upstreamEntryIsCurrent("co", { connectionName: "other" }, facts),
       ).toBe(false);
    });
-   it("keeps either tier on an address its sources split, and every entry the plan does not know", () => {
-      expect(upstreamEntryIsCurrent("split", {}, facts)).toBe(true);
-      expect(
-         upstreamEntryIsCurrent(
-            "split",
-            { storageDestinationName: "lake" },
-            facts,
-         ),
-      ).toBe(true);
+   it("keeps every warehouse entry the plan does not know, never a destination's", () => {
       expect(upstreamEntryIsCurrent("unknown", {}, facts)).toBe(true);
-      expect(upstreamEntryIsCurrent("stored", {}, {})).toBe(true);
+      expect(
+         upstreamEntryIsCurrent("up", { connectionName: "other" }, {}),
+      ).toBe(true);
+      // A destination's table is no warehouse build's, known or not: the
+      // build manifest has always left it out.
+      expect(
+         upstreamEntryIsCurrent(
+            "unknown",
+            { storageDestinationName: "lake" },
+            facts,
+         ),
+      ).toBe(false);
    });
-   it("drops a stale warehouse entry from the warehouse manifest", () => {
+   it("drops an entry on another connection from the warehouse manifest", () => {
       const manifest = new Manifest();
-      manifest.update("stored", { tableName: '"up__g004"' });
-      manifest.update("database", { tableName: '"co_v1"' });
+      manifest.update("up", { tableName: '"up__g004"' });
+      manifest.update("co", { tableName: '"co_v1"' });
       const built: Record<string, ManifestEntry> = {
-         stored: { sourceEntityId: "stored", physicalTableName: "up__g004" },
-         database: { sourceEntityId: "database", physicalTableName: "co_v1" },
+         up: {
+            sourceEntityId: "up",
+            physicalTableName: "up__g004",
+            connectionName: "other",
+         },
+         co: {
+            sourceEntityId: "co",
+            physicalTableName: "co_v1",
+            connectionName: "duckdb",
+         },
       };
       const reduced = manifestExcludingStorage(manifest, built, facts);
-      expect(Object.keys(reduced.entries)).toEqual(["database"]);
-      // Without plan facts, every warehouse entry is kept, as before.
+      expect(Object.keys(reduced.entries)).toEqual(["co"]);
+      // Without plan facts, every warehouse entry is kept.
       const legacy = manifestExcludingStorage(manifest, built);
-      expect(Object.keys(legacy.entries).sort()).toEqual([
-         "database",
-         "stored",
-      ]);
+      expect(Object.keys(legacy.entries).sort()).toEqual(["co", "up"]);
    });
 });
 
@@ -236,6 +252,7 @@ describe("tallySources", () => {
             },
          },
          {},
+         0,
       );
 
       expect(tally.sourcesFailed).toBe(1);
@@ -263,9 +280,37 @@ describe("tallySources", () => {
          },
          {},
          carried,
+         0,
       );
 
       expect(tally.sourcesBuilt).toBe(1);
+      expect(tally.sourcesReused).toBe(1);
+      expect(tally.sourcesFailed).toBe(0);
+   });
+});
+
+describe("tallySources and an entry the run only carried forward", () => {
+   const entry = (id: string, builtAt: string) => ({
+      sourceEntityId: id,
+      sourceName: id,
+      physicalTableName: `${id}_v1`,
+      builtAt,
+   });
+
+   it("counts an entry built before the run started as untouched, not built", () => {
+      // An extract a --source run did not touch rides the manifest with its old builtAt.
+      const startedAt = Date.parse("2026-12-12T10:00:00.000Z");
+      const tally = tallySources(
+         {
+            untouched: entry("untouched", "2026-12-11T10:00:00.000Z"),
+            fresh: entry("fresh", "2026-12-12T10:00:05.000Z"),
+         },
+         {},
+         {},
+         startedAt,
+      );
+      expect(tally.sourcesBuilt).toBe(1);
+      // Reused, so built, failed and reused account for every entry.
       expect(tally.sourcesReused).toBe(1);
       expect(tally.sourcesFailed).toBe(0);
    });
@@ -292,16 +337,13 @@ describe("upstreamReuseFromManifest", () => {
          reached: [daily, sites],
          addressBySourceId,
          sqlInlinesStored: false,
-         compilerMissing: [],
          substituted: { "addr-daily": {}, "addr-sites": {} },
          full: { "addr-daily": {}, "addr-sites": {} },
          builtEntries: {},
-         tier: "database",
       });
       expect(out).toEqual({
          fields: { upstreamReuse: "reused" },
          inManifestOnly: [],
-         missing: [],
          inlined: [],
       });
    });
@@ -312,7 +354,6 @@ describe("upstreamReuseFromManifest", () => {
          reached: [daily],
          addressBySourceId,
          sqlInlinesStored: false,
-         compilerMissing: [],
          substituted: { "addr-daily": { tableName: "daily__g1" } },
          full: { "addr-daily": { tableName: "daily__g1" } },
          builtEntries: {
@@ -321,21 +362,18 @@ describe("upstreamReuseFromManifest", () => {
                physicalTableName: "daily__g1",
             },
          },
-         tier: "database",
       });
       expect(out.fields).toEqual({ upstreamReuse: "reused" });
    });
 
-   it("a database build that inlines a storage-tier upstream says which destination holds it", () => {
+   it("a build that inlines an upstream whose entry is in a storage destination says which destination holds it", () => {
       const out = upstreamReuseFromManifest({
          reached: [daily],
          addressBySourceId,
          sqlInlinesStored: true,
-         compilerMissing: [],
          substituted: {},
          full: { "addr-daily": {} },
          builtEntries,
-         tier: "database",
       });
       expect(out.inManifestOnly).toEqual(["daily"]);
       expect(out.fields.upstreamReuse).toBe("reused");
@@ -344,75 +382,35 @@ describe("upstreamReuseFromManifest", () => {
       );
    });
 
-   it("a storage build treats a storage-tier upstream as a parent to stack on, not a reason", () => {
-      const out = upstreamReuseFromManifest({
-         reached: [daily],
-         addressBySourceId,
-         sqlInlinesStored: true,
-         compilerMissing: [],
-         substituted: {},
-         full: { "addr-daily": {} },
-         builtEntries,
-         tier: "storage",
-      });
-      expect(out.inManifestOnly).toEqual(["daily"]);
-      expect(out.missing).toEqual([]);
-      expect(out.fields).toEqual({ upstreamReuse: "reused" });
-   });
-
-   it("an upstream the compiler misses is missing, refused as such, not inlined", () => {
-      const out = upstreamReuseFromManifest({
-         reached: [daily],
-         addressBySourceId,
-         sqlInlinesStored: false,
-         compilerMissing: [daily],
-         substituted: {},
-         full: {},
-         builtEntries: {},
-         tier: "storage",
-      });
-      expect(out.missing).toEqual(["daily"]);
-      expect(out.inlined).toEqual([]);
-   });
-
    it("a source with no stored upstream reports nothing", () => {
       expect(
          upstreamReuseFromManifest({
             reached: [],
             addressBySourceId,
             sqlInlinesStored: false,
-            compilerMissing: [],
             substituted: {},
             full: {},
             builtEntries: {},
-            tier: "database",
          }).fields,
       ).toEqual({});
    });
 
-   it("the compiler's reach is the floor: a stored table inlined past the walk is inlined for a database build, with a reason", () => {
+   it("the compiler's reach is the floor: a stored table inlined past the walk is inlined, with a reason", () => {
       // Every upstream the walk named was read from its table, but the build
       // SQL differs from the SQL rendered with every stored entry available:
-      // a join declared on a stored stop reached a storage-tier table.
-      const of = (tier: "database" | "storage") =>
-         upstreamReuseFromManifest({
-            reached: [daily],
-            addressBySourceId,
-            substituted: { "addr-daily": {} },
-            full: { "addr-daily": {} },
-            builtEntries: {},
-            tier,
-            sqlInlinesStored: true,
-            compilerMissing: [],
-         });
-      const out = of("database");
+      // a join declared on a stored stop reached a stored table.
+      const out = upstreamReuseFromManifest({
+         reached: [daily],
+         addressBySourceId,
+         substituted: { "addr-daily": {} },
+         full: { "addr-daily": {} },
+         builtEntries: {},
+         sqlInlinesStored: true,
+      });
       expect(out.inManifestOnly).toEqual([]);
-      expect(out.missing).toEqual([]);
       expect(out.inlined.join("; ")).toMatch(
          /^the build SQL inlines a stored table reached through a refinement declared on a stored upstream/,
       );
-      // A `storage=` build reads it by stacking on its stored parents.
-      expect(of("storage").inlined).toEqual([]);
    });
 
    it("the floor reports even when the walk named nothing", () => {
@@ -422,14 +420,12 @@ describe("upstreamReuseFromManifest", () => {
          substituted: {},
          full: {},
          builtEntries: {},
-         tier: "storage",
          sqlInlinesStored: true,
-         compilerMissing: [],
       });
       expect(out.fields.upstreamReuse).toBe("reused");
    });
 
-   it("an upstream with no content address is reached but unread: not missing, not a reason, not reported", () => {
+   it("an upstream with no content address is reached but unread: not a reason, not reported", () => {
       // Its SQL could not be rendered, so a build that read it would have
       // failed on its own render; the compiler's strict render is the oracle
       // for what the SQL reads, and it says nothing about this one.
@@ -439,19 +435,18 @@ describe("upstreamReuseFromManifest", () => {
          substituted: {},
          full: {},
          builtEntries: {},
-         tier: "storage",
          sqlInlinesStored: false,
-         compilerMissing: [],
       });
       expect(out).toEqual({
          fields: {},
          inManifestOnly: [],
-         missing: [],
          inlined: [],
       });
    });
 
    it("two models' same-named sources resolve by id, not by name", () => {
+      // `daily@a` was substituted; `daily@b`, at another address, is in the
+      // full manifest only and the SQL inlined a stored table.
       const out = upstreamReuseFromManifest({
          reached: [
             { name: "daily", sourceID: "daily@a" },
@@ -459,32 +454,28 @@ describe("upstreamReuseFromManifest", () => {
          ],
          addressBySourceId: { "daily@a": "addr-a", "daily@b": "addr-b" },
          substituted: { "addr-a": {} },
-         full: { "addr-a": {} },
+         full: { "addr-a": {}, "addr-b": {} },
          builtEntries: {},
-         tier: "storage",
-         sqlInlinesStored: false,
-         compilerMissing: [{ name: "daily", sourceID: "daily@b" }],
+         sqlInlinesStored: true,
       });
-      expect(out.missing).toEqual(["daily"]);
+      expect(out.inManifestOnly).toEqual(["daily"]);
       expect(out.fields.upstreamReuse).toBe("reused");
    });
 
-   it("a walk stop in no manifest that the compiler did not miss is a join the SQL never reads: not missing, not a reason", () => {
+   it("a walk stop in no manifest is a join the SQL never reads: not a reason", () => {
       const out = upstreamReuseFromManifest({
          reached: [daily, sites],
          addressBySourceId,
          substituted: { "addr-daily": {} },
          full: { "addr-daily": {} },
          builtEntries: {},
-         tier: "storage",
          sqlInlinesStored: false,
-         compilerMissing: [],
       });
-      expect(out.missing).toEqual([]);
+      expect(out.inlined).toEqual([]);
       expect(out.fields).toEqual({ upstreamReuse: "reused" });
    });
 
-   it("a storage-tier stop the SQL never read is neither a parent nor a reason", () => {
+   it("a stop in a storage destination that the SQL never read is not a reason", () => {
       // In the full manifest, excluded from the warehouse manifest — and the
       // compare says nothing stored was inlined: a declared join the query
       // does not use. The build is the passthrough it always was.
@@ -494,27 +485,10 @@ describe("upstreamReuseFromManifest", () => {
          substituted: {},
          full: { "addr-daily": {} },
          builtEntries,
-         tier: "storage",
          sqlInlinesStored: false,
-         compilerMissing: [],
       });
       expect(out.inManifestOnly).toEqual([]);
       expect(out.fields).toEqual({ upstreamReuse: "reused" });
-   });
-
-   it("a dependency only the compiler reaches is missing even though the walk never named it", () => {
-      const out = upstreamReuseFromManifest({
-         reached: [daily],
-         addressBySourceId,
-         substituted: { "addr-daily": {} },
-         full: { "addr-daily": {} },
-         builtEntries: {},
-         tier: "storage",
-         sqlInlinesStored: false,
-         compilerMissing: [{ name: "counts", sourceID: "counts@m" }],
-      });
-      expect(out.missing).toEqual(["counts"]);
-      expect(out.inlined).toEqual([]);
    });
 
    it("a stop sharing the root's address is the table being built, not an upstream", () => {
@@ -524,21 +498,18 @@ describe("upstreamReuseFromManifest", () => {
          substituted: {},
          full: {},
          builtEntries: {},
-         tier: "storage",
          sqlInlinesStored: false,
-         compilerMissing: [],
          rootAddress: "addr-daily",
       });
       expect(out).toEqual({
          fields: {},
          inManifestOnly: [],
-         missing: [],
          inlined: [],
       });
    });
 });
 
-describe("manifestForCompiler", () => {
+describe("fileForCompiler", () => {
    const facts = {
       addressBySourceId: {
          "p@m": "addr-p-with-destination",
@@ -559,7 +530,7 @@ describe("manifestForCompiler", () => {
          },
          strict: true,
       } as never;
-      const out = manifestForCompiler(full, facts) as unknown as {
+      const out = fileForCompiler(full, facts) as unknown as {
          entries: Record<string, unknown>;
          strict: boolean;
       };
@@ -576,7 +547,7 @@ describe("manifestForCompiler", () => {
    });
    it("returns the same manifest when nothing needs aliasing", () => {
       const full = { entries: { "addr-u": {} } } as never;
-      expect(manifestForCompiler(full, facts)).toBe(full);
+      expect(fileForCompiler(full, facts)).toBe(full);
    });
 });
 
@@ -614,195 +585,38 @@ describe("strictMissSourceId", () => {
    });
 });
 
-// The #7087 review: a host can imply a destination the annotation does not
-// declare, and a destination that is the source's own connection is the same
-// database, not a move.
-describe("current tiers (implied destinations, the source's own connection)", () => {
-   it("reads a destination that is the source's own connection as the warehouse", () => {
-      expect(normalizedTier("pg", "pg")).toBeNull();
-      expect(normalizedTier("lake", "pg")).toBe("lake");
-      expect(normalizedTier(undefined, "pg")).toBeNull();
-      expect(
-         entryTier({ storageDestinationName: "pg", connectionName: "pg" }),
-      ).toBeNull();
-   });
-
-   it("keeps a table built into the source's own database for a source that declares no storage=", () => {
-      const facts = { declaredTiersByAddress: { a: [null] } };
-      expect(
-         upstreamEntryIsCurrent(
-            "a",
-            { storageDestinationName: "pg", connectionName: "pg" },
-            facts,
-         ),
-      ).toBe(true);
-   });
-
-   it("takes a source's tier from its instruction over its annotation", () => {
-      const up = fakeSource({ name: "tier_up", sourceEntityId: "tierup" });
-      const stored = fakeSource({
-         name: "tier_stored",
-         sourceEntityId: "tierstored",
-         annotationFields: { storage: "lake" },
-      });
-      const facts = chainedPlanFacts(
-         persistTables({ tier_up: up, tier_stored: stored }),
-         { duckdb: "dig" },
-         undefined,
-         undefined,
-         (sourceID) =>
-            sourceID === "tier_up" ? { destination: "lake2" } : undefined,
-      );
-      // Instructed into lake2 though it declares nothing.
-      expect(facts.declaredTiersByAddress?.tierup).toEqual(["lake2"]);
-      // Uninstructed: its annotation.
-      expect(facts.declaredTiersByAddress?.tierstored).toEqual(["lake"]);
-   });
-
-   it("reads an instructed destination that is the source's own connection as the warehouse", () => {
-      const up = fakeSource({ name: "tier_own", sourceEntityId: "tierown" });
-      const facts = chainedPlanFacts(
-         persistTables({ tier_own: up }),
-         { duckdb: "dig" },
-         undefined,
-         undefined,
-         () => ({
-            destination: "duckdb",
-         }),
-      );
-      expect(facts.declaredTiersByAddress?.tierown).toEqual([null]);
-   });
-
-   it("records both tiers for an address whose sources split them", () => {
-      const base = fakeSource({
-         name: "split_base",
-         sourceEntityId: "splitab",
-      });
-      const ext = fakeSource({
-         name: "split_ext",
-         sourceEntityId: "splitab",
-         annotationFields: { storage: "lake" },
-      });
-      const facts = chainedPlanFacts(
-         persistTables({ split_base: base, split_ext: ext }),
-         { duckdb: "dig" },
-         undefined,
-         undefined,
-      );
-      expect([...(facts.declaredTiersByAddress?.splitab ?? [])].sort()).toEqual(
-         ["lake", null].sort(),
-      );
-   });
-});
-
 describe("wrongTierDetail", () => {
-   const facts = { declaredTiersByAddress: { up: ["lake"], co: [null] } };
-   it("says an unlabeled entry is a warehouse table or an unlabeled reference, and where the source is declared", () => {
-      const detail = wrongTierDetail("up", "up", {}, facts);
-      expect(detail).toContain(
-         "'up' is declared in storage destination 'lake'",
-      );
-      expect(detail).toContain(
-         "a warehouse table, or a reference that does not say where it lives",
-      );
-      expect(detail).toContain(WRONG_TIER_MARKER);
-      expect(detail).not.toContain("before its destination changed");
-   });
-   it("names the destination a labeled entry is in", () => {
-      expect(
-         wrongTierDetail("co", "co", { storageDestinationName: "lake" }, facts),
-      ).toContain(
-         "'co' is declared in its warehouse, but its manifest entry is a table in storage destination 'lake'",
-      );
-   });
-});
-
-describe("the stacking filter (currentUpstreamEntries)", () => {
    const facts = {
-      declaredTiersByAddress: {
-         implied: [null],
-         stored: ["lake"],
-         moved: ["lake"],
-      },
+      connectionsByAddress: { co: ["duckdb"] },
+      withheldKeys: new Set(["shared"]),
    };
-   const built: Record<string, ManifestEntry> = {
-      // A parent on a database connection the host built into that database.
-      implied: {
-         sourceEntityId: "implied",
-         physicalTableName: "p_v1",
-         storageDestinationName: "duckdb",
-         connectionName: "duckdb",
-      },
-      stored: {
-         sourceEntityId: "stored",
-         physicalTableName: "s_v1",
-         storageDestinationName: "lake",
-         connectionName: "duckdb",
-      },
-      // The warehouse table from before the parent moved to storage=.
-      moved: {
-         sourceEntityId: "moved",
-         physicalTableName: "m_v1",
-         connectionName: "duckdb",
-      },
-   };
-   it("keeps a parent built into its own database and a parent in its declared destination, and drops one at the wrong tier", () => {
-      expect(Object.keys(currentUpstreamEntries(built, facts)).sort()).toEqual([
-         "implied",
-         "stored",
-      ]);
+   it("names the storage destination an entry is in", () => {
+      expect(
+         wrongTierDetail("up", "up", { storageDestinationName: "lake" }, facts),
+      ).toBe(
+         "'up''s manifest entry is a table in storage destination 'lake', which a warehouse build cannot read, so this build does not use it",
+      );
    });
-   it("keeps every entry without plan facts", () => {
-      expect(Object.keys(currentUpstreamEntries(built, {})).sort()).toEqual([
-         "implied",
-         "moved",
-         "stored",
-      ]);
+   it("names an extract entry's destination", () => {
+      expect(
+         wrongTierDetail("up", "up", { destination: "lake" }, facts),
+      ).toContain("in storage destination 'lake'");
    });
-});
-
-describe("withChainBuildText", () => {
-   const request = {
-      downstream: { sourceID: "d@m", name: "d" },
-      destination: { name: "lake", schema: "main" },
-      upstreams: [],
-   };
-   const text = { declined: "the package's own answer" } as const;
-
-   it("asks the package for the text while it is current", () => {
-      const scoped = withChainBuildText({} as never, {
-         chainBuildText: () => text,
-         getPackagePath: () => "/pkg",
-      }) as { chainBuildText(r: unknown): unknown };
-      expect(scoped.chainBuildText(request)).toBe(text);
+   it("says an address shared across connections names neither's table", () => {
+      expect(wrongTierDetail("s", "shared", {}, facts)).toContain(
+         "'s' shares its content address with a source on another connection",
+      );
    });
-
-   it("declines with package_stale, asking nothing of the package, while it serves an older model", () => {
-      let stale = true;
-      let asked = 0;
-      const scoped = withChainBuildText(
-         {} as never,
-         {
-            getPackagePath: () => "/pkg",
-            chainBuildText: () => {
-               asked++;
-               return text;
-            },
-         },
-         () => stale,
-      ) as { chainBuildText(r: unknown): { declined: string; code?: string } };
-      const out = scoped.chainBuildText(request);
-      expect(out.code).toBe("package_stale");
-      expect(out.declined).toContain(PACKAGE_STALE_MARKER);
-      expect(asked).toBe(0);
-      // Asked at each build, not once: a later save that loads clears it.
-      stale = false;
-      expect(scoped.chainBuildText(request)).toBe(text);
+   it("names the connection an entry was built on", () => {
+      expect(
+         wrongTierDetail("co", "co", { connectionName: "other" }, facts),
+      ).toBe(
+         "'co' is read on 'duckdb', but its manifest entry was built on 'other', so this build does not use it",
+      );
    });
-
-   it("gives a stale package's refusal its own code", () => {
-      expect(errorCodeOf(new ChainedPackageStaleError("x"))).toBe(
-         "package_stale",
+   it("says an entry names no connection", () => {
+      expect(wrongTierDetail("co", "co", {}, facts)).toContain(
+         "'co''s manifest entry names no connection",
       );
    });
 });

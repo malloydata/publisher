@@ -7,7 +7,7 @@
  * carried or advanced by a delta), and when the run is derived again (one
  * moved, or an advanced one went unread). Pure over its callbacks apart from
  * one log line: the reads, and the drift handler a moved table goes to, are
- * `hold`'s (PackageMaterialization.holdCarriedToContracts).
+ * `hold`'s (BindingLifecycle.holdCarriedToContracts).
  */
 
 import { logger } from "../../../logger";
@@ -61,7 +61,7 @@ export async function deriveHoldingCarried<
    for (const sourceEntityId of unverified) {
       logger.warn(
          "An incremental table a delta would advance was not read before the run, so the run reseeds it rather than write into a table it could not check",
-         { packageName, sourceEntityId, reasonCode: "contract_unverified" },
+         { packageName, sourceEntityId, reason: "contract_unverified" },
       );
    }
    if (moved.size === 0 && unverified.length === 0) return derived;

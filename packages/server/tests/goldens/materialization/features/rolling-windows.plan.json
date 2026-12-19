@@ -76,8 +76,7 @@
         ],
         "nameDefaulted": true,
         "persist": {
-          "name": "between",
-          "storage": "lake"
+          "name": "between"
         },
         "readTimeTerms": [
           {
@@ -261,8 +260,7 @@
         ],
         "nameDefaulted": true,
         "persist": {
-          "name": "older",
-          "storage": "lake"
+          "name": "older"
         },
         "readTimeTerms": [
           {
@@ -389,8 +387,7 @@
         ],
         "nameDefaulted": true,
         "persist": {
-          "name": "older_inherited",
-          "storage": "lake"
+          "name": "older_inherited"
         },
         "readTimeTerms": [
           {
@@ -517,8 +514,7 @@
         ],
         "nameDefaulted": true,
         "persist": {
-          "name": "recent",
-          "storage": "lake"
+          "name": "recent"
         },
         "readTimeTerms": [
           {
@@ -639,8 +635,7 @@
     "sources": {
       "between@<pkg>/m.malloy": {
         "annotationFields": {
-          "name": "between",
-          "storage": "lake"
+          "name": "between"
         },
         "columns": [
           {
@@ -695,8 +690,7 @@
       },
       "older@<pkg>/m.malloy": {
         "annotationFields": {
-          "name": "older",
-          "storage": "lake"
+          "name": "older"
         },
         "columns": [
           {
@@ -751,8 +745,7 @@
       },
       "older_inherited@<pkg>/m.malloy": {
         "annotationFields": {
-          "name": "older_inherited",
-          "storage": "lake"
+          "name": "older_inherited"
         },
         "columns": [
           {
@@ -807,8 +800,7 @@
       },
       "recent@<pkg>/m.malloy": {
         "annotationFields": {
-          "name": "recent",
-          "storage": "lake"
+          "name": "recent"
         },
         "columns": [
           {

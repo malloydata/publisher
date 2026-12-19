@@ -104,17 +104,20 @@ function connection(name: string, workingDirectory?: string): DuckDBConnection {
    return c;
 }
 
+/**
+ * A model the v1 corpus records: a `#@ persist`, or a rollup, under the
+ * persistence flag.
+ */
 const persists = (text: string): boolean =>
    /^\s*##!\s*experimental[^\n]*persistence/m.test(text) &&
-   /#@\s*(persist|preaggregate)/.test(text);
+   /#@\s*persist|#\(rollup\)/.test(text);
 
 /**
- * A model that materializes anything: a v1 `#@ persist` or `#@ preaggregate`
- * under the persistence flag ({@link persists}), or a v2 `#(materialize)` or
- * `#(rollup)`, which needs no flag.
+ * A model that materializes anything: one {@link persists} selects, or a
+ * `#(materialize)` or `#(rollup)`, which needs no flag.
  */
 export const materializes = (text: string): boolean =>
-   persists(text) || /#\((materialize|rollup|preaggregate)\)/.test(text);
+   persists(text) || /#\((materialize|rollup)\)/.test(text);
 
 /** The persist fixtures, each compiled as its own package. */
 export function fixtureModels(): CorpusModel[] {
@@ -226,8 +229,8 @@ const sqlString = (v: string) => `'${v.replace(/'/g, "''")}'`;
 
 /**
  * Each scenario's persisting models, over DuckDB stand-ins for its data.
- * `select` picks the models (default: a v1 `#@ persist` or `#@ preaggregate`
- * under the persistence flag; {@link materializes} adds the v2 annotations).
+ * `select` picks the models (default: a `#@ persist` or a rollup under the
+ * persistence flag; {@link materializes} adds the v2 annotations).
  */
 export async function hammerModels(
    select: (text: string) => boolean = persists,

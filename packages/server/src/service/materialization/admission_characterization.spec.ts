@@ -7,14 +7,11 @@
  * leg x table read x gate shape. It drives the router's own
  * candidates (`variantsOf` and `routeQuery`) over a real author compile, so
  * every rule an answer passes today is in it at once: the gate policy
- * (`domain/gate_policy.ts`, through `domain/admission.ts`), the bind's
- * marks (`ownGateKept`, `holdsOnlyUngatedRows`), and query_serving's
- * exactness, zone, collation, composite and row-scope checks.
+ * (`domain/gate_policy.ts`, through `domain/admission.ts`), and
+ * query_serving's exactness, zone, collation, composite and row-scope checks.
  *
  * This table is what a single pure `admitRead` must reproduce exactly. The
- * bind's marks are pinned at their own rule below it
- * (`keptTableAddresses`, OR over sharers; `ungatedTableAddresses`, AND over
- * every source at an address). The serve verdict's narrower question is
+ * serve verdict's narrower question is
  * asked of the same rows in the last block, so where it and the router
  * disagree today is visible.
  *
@@ -44,9 +41,9 @@ import {
    keepsGatesWhenReadExact,
    type ReadFacts,
 } from "./domain/admission";
+import { declineOfCode } from "./domain/leg_decline";
 import { gateColumnTypeExact, type TableRead } from "./domain/gate_policy";
-import { keptTableAddresses, ungatedTableAddresses } from "./serve/bind";
-import * as gateReads from "./serve/gate_reads";
+import * as gateReads from "./reads/gate_reads";
 import { type LegContext, makeLegs } from "./serve/leg";
 import {
    type CollationLookup,
@@ -170,25 +167,19 @@ const SCHEMA = [
    { name: "at", type: "TIMESTAMP WITH TIME ZONE" },
 ];
 
-const table = (tier: "database" | "storage", extra: Partial<Binding> = {}) =>
+const table = (extra: Partial<Binding> = {}) =>
    ({
       kind: "persist",
-      tier,
+      tier: "database",
       sourceName: "base",
-      destinationName: tier === "storage" ? "lake" : "duckdb",
-      virtualHandle: `addr-${tier}`,
-      tablePath: `t_${tier}`,
+      virtualHandle: "addr-database",
+      tablePath: "t_database",
       schema: SCHEMA,
       ...extra,
    }) as unknown as Binding;
 
 const READS: Record<string, Binding[]> = {
-   database: [table("database")],
-   storage: [table("storage")],
-   "storage, kept past its own gate": [table("storage", { ownGateKept: true })],
-   "storage, holding only ungated rows": [
-      table("storage", { holdsOnlyUngatedRows: true }),
-   ],
+   database: [table()],
 };
 
 /** An answer's runtime whose every stored table compares as `collation`. */
@@ -225,18 +216,13 @@ function contractsOf(args: {
                nativeType: c.type,
                collation: c.type === "VARCHAR" ? collation : null,
                compare: "exact" as const,
-               // As a build records it (`deriveContract`): a `storage=`
-               // column is exact by its type and the warehouse column it
-               // copies (none here); a database column unless held as a
-               // double.
-               gateExact:
-                  t.tier === "storage"
-                     ? gateColumnTypeExact(c.type, undefined)
-                     : !(t.retypedColumns ?? []).some(
-                          (r) =>
-                             r.name === c.name &&
-                             !gateColumnTypeExact(r.type, undefined),
-                       ),
+               // As a build records it (`deriveContract`): exact unless
+               // held as a double.
+               gateExact: !(t.retypedColumns ?? []).some(
+                  (r) =>
+                     r.name === c.name &&
+                     !gateColumnTypeExact(r.type, undefined),
+               ),
             })),
          },
       ]),
@@ -261,6 +247,12 @@ function legHost(
       graftScope: {},
       ...(tables[0] ? { binding: tables[0] } : {}),
    };
+   // A persisted view's or query's database table, as its leg reports it.
+   const result = {
+      runnable,
+      graftScope: {},
+      ...(tables[0] ? { databaseTableRead: tables[0] } : {}),
+   };
    switch (leg) {
       case "served":
          return {
@@ -281,9 +273,6 @@ function legHost(
                   ...answer,
                   rollupSourceName: "r",
                   bindings: tables,
-                  ...(tables.some((t) => t.tier === "storage")
-                     ? { virtualMap: new Map() }
-                     : {}),
                }),
             },
          } as unknown as LegContext;
@@ -291,14 +280,14 @@ function legHost(
          return {
             persistedViews: {
                calledView: () => "v",
-               attempt: async () => ({ ...answer, table: { sourceName: "v" } }),
+               attempt: async () => ({ ...result, table: { sourceName: "v" } }),
             },
          } as unknown as LegContext;
       case "query":
          return {
             persistedQueries: {
                calledQuery: () => "q",
-               attempt: async () => ({ ...answer, table: { sourceName: "q" } }),
+               attempt: async () => ({ ...result, table: { sourceName: "q" } }),
             },
          } as unknown as LegContext;
    }
@@ -328,7 +317,6 @@ async function routed(args: {
       makeSnapshot(
          [],
          {},
-         undefined,
          undefined,
          contractsOf({
             ...args,
@@ -414,8 +402,7 @@ async function withDefaults<T>(fn: () => Promise<T>): Promise<T> {
 // ---------------------------------------------------------------------------
 
 // "gated sources off" is the gate policy's G3 row (gate_policy.ts): past a
-// gate, only a database table, or a `storage=` table kept past its own gate
-// or holding only ungated rows, keeps the gates. It is the one position the
+// gate, only a database table keeps the gates. It is the one position the
 // policy has, since its switches were removed; the label is kept so the
 // recorded rows stay byte-identical.
 const SWITCHES = [["gated sources off"]] as const;
@@ -425,224 +412,89 @@ const ADMISSION: Record<string, Record<string, Record<string, string>>> = {
    "no gate": {
       "gated sources off": {
          "served, database": "used",
-         "served, storage": "used",
-         "served, storage, kept past its own gate": "used",
-         "served, storage, holding only ungated rows": "used",
          "rollup, database": "used",
-         "rollup, storage": "used",
-         "rollup, storage, kept past its own gate": "used",
-         "rollup, storage, holding only ungated rows": "used",
          "view, database": "used",
-         "view, storage": "used",
-         "view, storage, kept past its own gate": "used",
-         "view, storage, holding only ungated rows": "used",
          "query, database": "used",
-         "query, storage": "used",
-         "query, storage, kept past its own gate": "used",
-         "query, storage, holding only ungated rows": "used",
       },
    },
    "no gate, a where: on a float column": {
       "gated sources off": {
          "served, database": "used",
-         "served, storage":
-            "skipped does_not_answer (served_copy_row_scope_inexact)",
-         "served, storage, kept past its own gate":
-            "skipped does_not_answer (served_copy_row_scope_inexact)",
-         "served, storage, holding only ungated rows":
-            "skipped does_not_answer (served_copy_row_scope_inexact)",
          "rollup, database": "used",
-         "rollup, storage": "used",
-         "rollup, storage, kept past its own gate": "used",
-         "rollup, storage, holding only ungated rows": "used",
          "view, database": "used",
-         "view, storage": "used",
-         "view, storage, kept past its own gate": "used",
-         "view, storage, holding only ungated rows": "used",
          "query, database": "used",
-         "query, storage": "used",
-         "query, storage, kept past its own gate": "used",
-         "query, storage, holding only ungated rows": "used",
       },
    },
    "no gate, a where: ordering a string": {
       "gated sources off": {
          "served, database": "used",
-         "served, storage": "used",
-         "served, storage, kept past its own gate": "used",
-         "served, storage, holding only ungated rows": "used",
          "rollup, database": "used",
-         "rollup, storage": "used",
-         "rollup, storage, kept past its own gate": "used",
-         "rollup, storage, holding only ungated rows": "used",
          "view, database": "used",
-         "view, storage": "used",
-         "view, storage, kept past its own gate": "used",
-         "view, storage, holding only ungated rows": "used",
          "query, database": "used",
-         "query, storage": "used",
-         "query, storage, kept past its own gate": "used",
-         "query, storage, holding only ungated rows": "used",
       },
    },
    "row filter, number": {
       "gated sources off": {
          "served, database": "used, past the gate",
-         "served, storage": "skipped row_level_gate",
-         "served, storage, kept past its own gate": "used, past the gate",
-         "served, storage, holding only ungated rows": "used, past the gate",
          "rollup, database": "used, past the gate",
-         "rollup, storage": "skipped row_level_gate",
-         "rollup, storage, kept past its own gate": "used, past the gate",
-         "rollup, storage, holding only ungated rows": "used, past the gate",
          "view, database": "skipped row_level_gate",
-         "view, storage": "skipped row_level_gate",
-         "view, storage, kept past its own gate": "skipped row_level_gate",
-         "view, storage, holding only ungated rows": "skipped row_level_gate",
          "query, database": "skipped row_level_gate",
-         "query, storage": "skipped row_level_gate",
-         "query, storage, kept past its own gate": "skipped row_level_gate",
-         "query, storage, holding only ungated rows": "skipped row_level_gate",
       },
    },
    "row filter, string equality": {
       "gated sources off": {
          "served, database": "used, past the gate",
-         "served, storage": "skipped row_level_gate",
-         "served, storage, kept past its own gate": "used, past the gate",
-         "served, storage, holding only ungated rows": "used, past the gate",
          "rollup, database": "used, past the gate",
-         "rollup, storage": "skipped row_level_gate",
-         "rollup, storage, kept past its own gate": "used, past the gate",
-         "rollup, storage, holding only ungated rows": "used, past the gate",
          "view, database": "skipped row_level_gate",
-         "view, storage": "skipped row_level_gate",
-         "view, storage, kept past its own gate": "skipped row_level_gate",
-         "view, storage, holding only ungated rows": "skipped row_level_gate",
          "query, database": "skipped row_level_gate",
-         "query, storage": "skipped row_level_gate",
-         "query, storage, kept past its own gate": "skipped row_level_gate",
-         "query, storage, holding only ungated rows": "skipped row_level_gate",
       },
    },
    "row filter, string ordering": {
       "gated sources off": {
          "served, database": "used, past the gate",
-         "served, storage": "skipped row_level_gate",
-         "served, storage, kept past its own gate": "used, past the gate",
-         "served, storage, holding only ungated rows": "used, past the gate",
          "rollup, database": "used, past the gate",
-         "rollup, storage": "skipped row_level_gate",
-         "rollup, storage, kept past its own gate": "used, past the gate",
-         "rollup, storage, holding only ungated rows": "used, past the gate",
          "view, database": "skipped row_level_gate",
-         "view, storage": "skipped row_level_gate",
-         "view, storage, kept past its own gate": "skipped row_level_gate",
-         "view, storage, holding only ungated rows": "skipped row_level_gate",
          "query, database": "skipped row_level_gate",
-         "query, storage": "skipped row_level_gate",
-         "query, storage, kept past its own gate": "skipped row_level_gate",
-         "query, storage, holding only ungated rows": "skipped row_level_gate",
       },
    },
    "row filter, boolean over a string": {
       "gated sources off": {
          "served, database": "used, past the gate",
-         "served, storage": "skipped row_level_gate",
-         "served, storage, kept past its own gate": "used, past the gate",
-         "served, storage, holding only ungated rows": "used, past the gate",
          "rollup, database": "used, past the gate",
-         "rollup, storage": "skipped row_level_gate",
-         "rollup, storage, kept past its own gate": "used, past the gate",
-         "rollup, storage, holding only ungated rows": "used, past the gate",
          "view, database": "skipped row_level_gate",
-         "view, storage": "skipped row_level_gate",
-         "view, storage, kept past its own gate": "skipped row_level_gate",
-         "view, storage, holding only ungated rows": "skipped row_level_gate",
          "query, database": "skipped row_level_gate",
-         "query, storage": "skipped row_level_gate",
-         "query, storage, kept past its own gate": "skipped row_level_gate",
-         "query, storage, holding only ungated rows": "skipped row_level_gate",
       },
    },
    "lock only": {
       "gated sources off": {
          "served, database": "used, past the gate",
-         "served, storage": "skipped row_level_gate",
-         "served, storage, kept past its own gate": "used, past the gate",
-         "served, storage, holding only ungated rows": "used, past the gate",
          "rollup, database": "used, past the gate",
-         "rollup, storage": "used, past the gate",
-         "rollup, storage, kept past its own gate": "used, past the gate",
-         "rollup, storage, holding only ungated rows": "used, past the gate",
          "view, database": "skipped row_level_gate",
-         "view, storage": "skipped row_level_gate",
-         "view, storage, kept past its own gate": "skipped row_level_gate",
-         "view, storage, holding only ungated rows": "skipped row_level_gate",
          "query, database": "skipped row_level_gate",
-         "query, storage": "skipped row_level_gate",
-         "query, storage, kept past its own gate": "skipped row_level_gate",
-         "query, storage, holding only ungated rows": "skipped row_level_gate",
       },
    },
    "row filter, float column": {
       "gated sources off": {
          "served, database": "used, past the gate",
-         "served, storage": "skipped row_level_gate",
-         "served, storage, kept past its own gate": "skipped row_level_gate",
-         "served, storage, holding only ungated rows": "skipped row_level_gate",
          "rollup, database": "used, past the gate",
-         "rollup, storage": "skipped row_level_gate",
-         "rollup, storage, kept past its own gate": "skipped row_level_gate",
-         "rollup, storage, holding only ungated rows": "skipped row_level_gate",
          "view, database": "skipped row_level_gate",
-         "view, storage": "skipped row_level_gate",
-         "view, storage, kept past its own gate": "skipped row_level_gate",
-         "view, storage, holding only ungated rows": "skipped row_level_gate",
          "query, database": "skipped row_level_gate",
-         "query, storage": "skipped row_level_gate",
-         "query, storage, kept past its own gate": "skipped row_level_gate",
-         "query, storage, holding only ungated rows": "skipped row_level_gate",
       },
    },
    "row filter, zoned timestamp column": {
       "gated sources off": {
          "served, database": "used, past the gate",
-         "served, storage": "skipped row_level_gate",
-         "served, storage, kept past its own gate": "skipped row_level_gate",
-         "served, storage, holding only ungated rows": "skipped row_level_gate",
          "rollup, database": "used, past the gate",
-         "rollup, storage": "skipped row_level_gate",
-         "rollup, storage, kept past its own gate": "skipped row_level_gate",
-         "rollup, storage, holding only ungated rows": "skipped row_level_gate",
          "view, database": "skipped row_level_gate",
-         "view, storage": "skipped row_level_gate",
-         "view, storage, kept past its own gate": "skipped row_level_gate",
-         "view, storage, holding only ungated rows": "skipped row_level_gate",
          "query, database": "skipped row_level_gate",
-         "query, storage": "skipped row_level_gate",
-         "query, storage, kept past its own gate": "skipped row_level_gate",
-         "query, storage, holding only ungated rows": "skipped row_level_gate",
       },
    },
    "row filter on a composite": {
       "gated sources off": {
          "served, database": "skipped row_level_gate",
-         "served, storage": "skipped row_level_gate",
-         "served, storage, kept past its own gate": "skipped row_level_gate",
-         "served, storage, holding only ungated rows": "skipped row_level_gate",
          "rollup, database": "skipped row_level_gate",
-         "rollup, storage": "skipped row_level_gate",
-         "rollup, storage, kept past its own gate": "skipped row_level_gate",
-         "rollup, storage, holding only ungated rows": "skipped row_level_gate",
          "view, database": "skipped row_level_gate",
-         "view, storage": "skipped row_level_gate",
-         "view, storage, kept past its own gate": "skipped row_level_gate",
-         "view, storage, holding only ungated rows": "skipped row_level_gate",
          "query, database": "skipped row_level_gate",
-         "query, storage": "skipped row_level_gate",
-         "query, storage, kept past its own gate": "skipped row_level_gate",
-         "query, storage, holding only ungated rows": "skipped row_level_gate",
       },
    },
 };
@@ -679,56 +531,32 @@ describe("read admission at the router, per leg, table read and gate shape", () 
 const COLLATION: Record<string, Record<string, string>> = {
    "row filter, number": {
       "author instance nocase, database": "used, past the gate",
-      "author instance nocase, storage, kept past its own gate":
-         "used, past the gate",
       "stored table nocase, database": "used, past the gate",
-      "stored table nocase, storage, kept past its own gate":
-         "used, past the gate",
    },
    "row filter, string equality": {
       "author instance nocase, database": "skipped row_level_gate",
-      "author instance nocase, storage, kept past its own gate":
-         "skipped row_level_gate",
       "stored table nocase, database": "skipped row_level_gate",
-      "stored table nocase, storage, kept past its own gate":
-         "skipped row_level_gate",
    },
    "row filter, string ordering": {
       "author instance nocase, database": "skipped row_level_gate",
-      "author instance nocase, storage, kept past its own gate":
-         "skipped row_level_gate",
       "stored table nocase, database": "skipped row_level_gate",
-      "stored table nocase, storage, kept past its own gate":
-         "skipped row_level_gate",
    },
    // A gate on a boolean computed by ordering a string is judged as the
    // string gates above are: both collation probes run.
    "row filter, boolean over a string": {
       "author instance nocase, database": "skipped row_level_gate",
-      "author instance nocase, storage, kept past its own gate":
-         "skipped row_level_gate",
       "stored table nocase, database": "skipped row_level_gate",
-      "stored table nocase, storage, kept past its own gate":
-         "skipped row_level_gate",
    },
    "no gate, a where: on a float column": {
       "author instance nocase, database": "used",
-      "author instance nocase, storage, kept past its own gate":
-         "skipped does_not_answer (served_copy_row_scope_inexact)",
       "stored table nocase, database": "used",
-      "stored table nocase, storage, kept past its own gate":
-         "skipped does_not_answer (served_copy_row_scope_inexact)",
    },
    // An ungated scope on a database table is judged by the stored side's
    // collation too, whatever its columns' types.
    "no gate, a where: ordering a string": {
       "author instance nocase, database":
          "skipped does_not_answer (served_copy_row_scope_comparison)",
-      "author instance nocase, storage, kept past its own gate":
-         "skipped does_not_answer (served_copy_row_scope_comparison)",
       "stored table nocase, database":
-         "skipped does_not_answer (served_copy_row_scope_comparison)",
-      "stored table nocase, storage, kept past its own gate":
          "skipped does_not_answer (served_copy_row_scope_comparison)",
    },
 };
@@ -750,10 +578,7 @@ describe("read admission under a collation that is not binary (served leg, gated
                ["author instance nocase", { authorCollation: "nocase" }],
                ["stored table nocase", { storedCollation: "nocase" }],
             ] as const) {
-               for (const read of [
-                  "database",
-                  "storage, kept past its own gate",
-               ]) {
+               for (const read of ["database"]) {
                   rows[`${where}, ${read}`] = await routed({
                      leg: "served",
                      shape,
@@ -782,16 +607,13 @@ describe("read admission under a collation that is not binary (served leg, gated
  * `reads === undefined`).
  */
 const MOVED_READS: Record<string, Binding[]> = {
-   database: [table("database")],
+   database: [table()],
    "database, amount moved to a float": [
-      table("database", {
-         retypedColumns: [{ name: "amount", type: "DOUBLE" }],
-      }),
+      table({ retypedColumns: [{ name: "amount", type: "DOUBLE" }] }),
    ],
    "database, id moved to a float": [
-      table("database", { retypedColumns: [{ name: "id", type: "DOUBLE" }] }),
+      table({ retypedColumns: [{ name: "id", type: "DOUBLE" }] }),
    ],
-   storage: [table("storage")],
 };
 
 /** The columns each shape's gates and row scope read, by name. */
@@ -807,47 +629,34 @@ const ROW_SCOPE: Record<string, Record<string, string>> = {
       "readable, served, database": "used",
       "readable, served, database, amount moved to a float": "used",
       "readable, served, database, id moved to a float": "used",
-      "readable, served, storage": "used",
       "readable, rollup, database": "used",
       "readable, rollup, database, amount moved to a float": "used",
       "readable, rollup, database, id moved to a float": "used",
-      "readable, rollup, storage": "used",
       "unreadable, served, database": "used",
       "unreadable, served, database, amount moved to a float":
          "skipped does_not_answer (served_copy_row_scope_inexact)",
       "unreadable, served, database, id moved to a float":
          "skipped does_not_answer (served_copy_row_scope_inexact)",
-      "unreadable, served, storage":
-         "skipped does_not_answer (served_copy_row_scope_inexact)",
       "unreadable, rollup, database": "used",
       "unreadable, rollup, database, amount moved to a float": "used",
       "unreadable, rollup, database, id moved to a float": "used",
-      "unreadable, rollup, storage":
-         "skipped does_not_answer (rollup_row_scope_comparison)",
    },
    "no gate, a where: on a float column": {
       "readable, served, database": "used",
       "readable, served, database, amount moved to a float":
          "skipped does_not_answer (served_copy_row_scope_inexact)",
       "readable, served, database, id moved to a float": "used",
-      "readable, served, storage":
-         "skipped does_not_answer (served_copy_row_scope_inexact)",
       "readable, rollup, database": "used",
       "readable, rollup, database, amount moved to a float": "used",
       "readable, rollup, database, id moved to a float": "used",
-      "readable, rollup, storage": "used",
       "unreadable, served, database": "used",
       "unreadable, served, database, amount moved to a float":
          "skipped does_not_answer (served_copy_row_scope_inexact)",
       "unreadable, served, database, id moved to a float":
          "skipped does_not_answer (served_copy_row_scope_inexact)",
-      "unreadable, served, storage":
-         "skipped does_not_answer (served_copy_row_scope_inexact)",
       "unreadable, rollup, database": "used",
       "unreadable, rollup, database, amount moved to a float": "used",
       "unreadable, rollup, database, id moved to a float": "used",
-      "unreadable, rollup, storage":
-         "skipped does_not_answer (rollup_row_scope_comparison)",
    },
    "row filter, number": {
       "readable, served, database": "used, past the gate",
@@ -855,27 +664,21 @@ const ROW_SCOPE: Record<string, Record<string, string>> = {
          "used, past the gate",
       "readable, served, database, id moved to a float":
          "skipped row_level_gate",
-      "readable, served, storage": "skipped row_level_gate",
       "readable, rollup, database": "used, past the gate",
       "readable, rollup, database, amount moved to a float":
          "used, past the gate",
       "readable, rollup, database, id moved to a float":
          "skipped row_level_gate",
-      "readable, rollup, storage": "skipped row_level_gate",
       "unreadable, served, database": "used, past the gate",
       "unreadable, served, database, amount moved to a float":
          "skipped does_not_answer (served_copy_row_scope_inexact)",
       "unreadable, served, database, id moved to a float":
-         "skipped does_not_answer (served_copy_row_scope_inexact)",
-      "unreadable, served, storage":
          "skipped does_not_answer (served_copy_row_scope_inexact)",
       "unreadable, rollup, database": "used, past the gate",
       "unreadable, rollup, database, amount moved to a float":
          "skipped row_level_gate",
       "unreadable, rollup, database, id moved to a float":
          "skipped row_level_gate",
-      "unreadable, rollup, storage":
-         "skipped does_not_answer (rollup_row_scope_comparison)",
    },
 };
 
@@ -912,112 +715,60 @@ describe("read admission over moved columns and unreadable reads, gated sources 
 const QUERY_FILTERS: Record<string, Record<string, string>> = {
    "a number filter": {
       "binary, served, database": "used",
-      "binary, served, storage": "used",
       "binary, rollup, database": "used",
-      "binary, rollup, storage": "used",
       "binary, view, database": "used",
-      "binary, view, storage": "used",
       "binary, query, database": "used",
-      "binary, query, storage": "used",
       "author instance nocase, served, database": "used",
-      "author instance nocase, served, storage": "used",
       "author instance nocase, rollup, database": "used",
-      "author instance nocase, rollup, storage": "used",
       "author instance nocase, view, database": "used",
-      "author instance nocase, view, storage": "used",
       "author instance nocase, query, database": "used",
-      "author instance nocase, query, storage": "used",
       "stored table nocase, served, database": "used",
-      "stored table nocase, served, storage": "used",
       "stored table nocase, rollup, database": "used",
-      "stored table nocase, rollup, storage": "used",
       "stored table nocase, view, database": "used",
-      "stored table nocase, view, storage": "used",
       "stored table nocase, query, database": "used",
-      "stored table nocase, query, storage": "used",
    },
    "a string equality filter": {
       "binary, served, database": "used",
-      "binary, served, storage": "used",
       "binary, rollup, database": "used",
-      "binary, rollup, storage": "used",
       "binary, view, database": "used",
-      "binary, view, storage": "used",
       "binary, query, database": "used",
-      "binary, query, storage": "used",
       "author instance nocase, served, database":
          "skipped does_not_answer (served_copy_filter_comparison): the query filters on a column a stored table does not compare as its source does: a stored table compares strings under a unknown collation",
-      "author instance nocase, served, storage":
-         "skipped does_not_answer (served_copy_filter_comparison): the query filters on a column a stored table does not compare as its source does: an instance that compares strings under a collation",
       "author instance nocase, rollup, database":
          "skipped does_not_answer (rollup_filter_comparison): the query filters on a column a stored table does not compare as its source does: a stored table compares strings under a unknown collation",
-      "author instance nocase, rollup, storage":
-         "skipped does_not_answer (rollup_filter_comparison): the query filters on a column a stored table does not compare as its source does: an instance that compares strings under a collation",
       "author instance nocase, view, database":
          "skipped does_not_answer (view_filter_comparison): the query filters on a column a stored table does not compare as its source does: a stored table compares strings under a unknown collation",
-      "author instance nocase, view, storage":
-         "skipped does_not_answer (view_filter_comparison): the query filters on a column a stored table does not compare as its source does: an instance that compares strings under a collation",
       "author instance nocase, query, database":
          "skipped does_not_answer (query_filter_comparison): the query filters on a column a stored table does not compare as its source does: a stored table compares strings under a unknown collation",
-      "author instance nocase, query, storage":
-         "skipped does_not_answer (query_filter_comparison): the query filters on a column a stored table does not compare as its source does: an instance that compares strings under a collation",
       "stored table nocase, served, database":
-         "skipped does_not_answer (served_copy_filter_comparison): the query filters on a column a stored table does not compare as its source does: a stored table compares strings under a unknown collation",
-      "stored table nocase, served, storage":
          "skipped does_not_answer (served_copy_filter_comparison): the query filters on a column a stored table does not compare as its source does: a stored table compares strings under a unknown collation",
       "stored table nocase, rollup, database":
          "skipped does_not_answer (rollup_filter_comparison): the query filters on a column a stored table does not compare as its source does: a stored table compares strings under a unknown collation",
-      "stored table nocase, rollup, storage":
-         "skipped does_not_answer (rollup_filter_comparison): the query filters on a column a stored table does not compare as its source does: a stored table compares strings under a unknown collation",
       "stored table nocase, view, database":
          "skipped does_not_answer (view_filter_comparison): the query filters on a column a stored table does not compare as its source does: a stored table compares strings under a unknown collation",
-      "stored table nocase, view, storage":
-         "skipped does_not_answer (view_filter_comparison): the query filters on a column a stored table does not compare as its source does: a stored table compares strings under a unknown collation",
       "stored table nocase, query, database":
-         "skipped does_not_answer (query_filter_comparison): the query filters on a column a stored table does not compare as its source does: a stored table compares strings under a unknown collation",
-      "stored table nocase, query, storage":
          "skipped does_not_answer (query_filter_comparison): the query filters on a column a stored table does not compare as its source does: a stored table compares strings under a unknown collation",
    },
    "a string ordering filter": {
       "binary, served, database": "used",
-      "binary, served, storage": "used",
       "binary, rollup, database": "used",
-      "binary, rollup, storage": "used",
       "binary, view, database": "used",
-      "binary, view, storage": "used",
       "binary, query, database": "used",
-      "binary, query, storage": "used",
       "author instance nocase, served, database":
          "skipped does_not_answer (served_copy_filter_comparison): the query filters on a column a stored table does not compare as its source does: a stored table compares strings under a unknown collation",
-      "author instance nocase, served, storage":
-         "skipped does_not_answer (served_copy_filter_comparison): the query filters on a column a stored table does not compare as its source does: an instance that compares strings under a collation",
       "author instance nocase, rollup, database":
          "skipped does_not_answer (rollup_filter_comparison): the query filters on a column a stored table does not compare as its source does: a stored table compares strings under a unknown collation",
-      "author instance nocase, rollup, storage":
-         "skipped does_not_answer (rollup_filter_comparison): the query filters on a column a stored table does not compare as its source does: an instance that compares strings under a collation",
       "author instance nocase, view, database":
          "skipped does_not_answer (view_filter_comparison): the query filters on a column a stored table does not compare as its source does: a stored table compares strings under a unknown collation",
-      "author instance nocase, view, storage":
-         "skipped does_not_answer (view_filter_comparison): the query filters on a column a stored table does not compare as its source does: an instance that compares strings under a collation",
       "author instance nocase, query, database":
          "skipped does_not_answer (query_filter_comparison): the query filters on a column a stored table does not compare as its source does: a stored table compares strings under a unknown collation",
-      "author instance nocase, query, storage":
-         "skipped does_not_answer (query_filter_comparison): the query filters on a column a stored table does not compare as its source does: an instance that compares strings under a collation",
       "stored table nocase, served, database":
-         "skipped does_not_answer (served_copy_filter_comparison): the query filters on a column a stored table does not compare as its source does: a stored table compares strings under a unknown collation",
-      "stored table nocase, served, storage":
          "skipped does_not_answer (served_copy_filter_comparison): the query filters on a column a stored table does not compare as its source does: a stored table compares strings under a unknown collation",
       "stored table nocase, rollup, database":
          "skipped does_not_answer (rollup_filter_comparison): the query filters on a column a stored table does not compare as its source does: a stored table compares strings under a unknown collation",
-      "stored table nocase, rollup, storage":
-         "skipped does_not_answer (rollup_filter_comparison): the query filters on a column a stored table does not compare as its source does: a stored table compares strings under a unknown collation",
       "stored table nocase, view, database":
          "skipped does_not_answer (view_filter_comparison): the query filters on a column a stored table does not compare as its source does: a stored table compares strings under a unknown collation",
-      "stored table nocase, view, storage":
-         "skipped does_not_answer (view_filter_comparison): the query filters on a column a stored table does not compare as its source does: a stored table compares strings under a unknown collation",
       "stored table nocase, query, database":
-         "skipped does_not_answer (query_filter_comparison): the query filters on a column a stored table does not compare as its source does: a stored table compares strings under a unknown collation",
-      "stored table nocase, query, storage":
          "skipped does_not_answer (query_filter_comparison): the query filters on a column a stored table does not compare as its source does: a stored table compares strings under a unknown collation",
    },
 };
@@ -1039,7 +790,7 @@ describe("the caller's query filters, per leg, table read and collation", () => 
                ["stored table nocase", { storedCollation: "nocase" }],
             ] as const) {
                for (const leg of LEGS) {
-                  for (const read of ["database", "storage"]) {
+                  for (const read of ["database"]) {
                      rows[`${where}, ${leg}, ${read}`] = await routed({
                         leg,
                         shape: "no gate",
@@ -1064,10 +815,25 @@ describe("the caller's query filters, per leg, table read and collation", () => 
 
 /**
  * What the caller is told of an admission decline (the path report's
- * `detail`): fixed text per reason, in the caller's terms, never a column,
- * connection, table or field name, whatever the probes' own detail quotes.
+ * `detail`): fixed text per reason, in the caller's terms. A comparison
+ * decline may name the field path of the queried source it compared, as
+ * the query names it (here `region`), and why, from a closed list; never a
+ * column, connection, destination, table, address or collation name,
+ * whatever the probes' own detail quotes.
  */
 describe("an admission decline's caller detail names nothing of the fixture", () => {
+   /** The closed `why` texts a comparison decline ends with. */
+   const WHYS = [
+      "how its source compares the string could not be read",
+      "its source compares the string under a collation the stored table does not keep",
+      "the query's own SQL sets a collation",
+   ];
+   /** Where a comparison decline names its field, `${f}` standing for it. */
+   const NAMED = [
+      "the query's source scopes its rows by ${f}, which a stored table does not compare as its source does",
+      "the query filters on ${f}, which a stored table does not compare as its source does",
+      "the result orders or groups by ${f}, which a stored table does not compare as its source does",
+   ];
    const FIXED = new Set([
       "the query carries a gate or reads a given, and reads a table stored as of its build",
       "the query's source scopes its rows by a column a stored table does not hold exactly",
@@ -1077,7 +843,7 @@ describe("an admission decline's caller detail names nothing of the fixture", ()
    ]);
    // Columns, sources, connections, destinations, table paths, addresses.
    const NAMES =
-      /\b(id|region|amount|at|base|open|duckdb|lake|t_database|t_storage|addr-database|addr-storage|nocase)\b/;
+      /\b(id|region|amount|at|base|open|duckdb|lake|t_database|addr-database|nocase)\b/;
    const ADMISSION_CODE =
       /_(as_of_build_access|row_scope_inexact|row_scope_comparison|filter_comparison|result_order_comparison)$/;
 
@@ -1090,7 +856,8 @@ describe("an admission decline's caller detail names nothing of the fixture", ()
             { storedCollation: "nocase" },
          ] as const) {
             for (const leg of LEGS) {
-               for (const read of Object.keys(READS)) {
+               // The moved reads: a scope column held inexactly.
+               for (const read of Object.keys(MOVED_READS)) {
                   for (const query of [
                      FILTERS["a string equality filter"],
                      FILTERS["a string ordering filter"],
@@ -1099,7 +866,7 @@ describe("an admission decline's caller detail names nothing of the fixture", ()
                      await routed({
                         leg,
                         shape: "no gate",
-                        tables: READS[read],
+                        tables: MOVED_READS[read],
                         query,
                         onSkipped,
                         ...collations,
@@ -1112,7 +879,7 @@ describe("an admission decline's caller detail names nothing of the fixture", ()
                      await routed({
                         leg,
                         shape,
-                        tables: READS[read],
+                        tables: MOVED_READS[read],
                         onSkipped,
                         ...collations,
                      });
@@ -1133,11 +900,70 @@ describe("an admission decline's caller detail names nothing of the fixture", ()
             "result_order_comparison",
          ]),
       );
+      // Each decline's detail is a fixed sentence, or, for a comparison
+      // its probe accounted for, a fixed sentence naming the compared
+      // field (`region`, the queried source's own path) and a closed why.
+      const allowed = new Set([
+         ...FIXED,
+         ...[...FIXED, ...NAMED].flatMap((t) =>
+            WHYS.map((why) => `${t}: ${why}`),
+         ),
+      ]);
       for (const c of declined) {
-         expect(FIXED.has(c.callerDetail ?? "")).toBe(true);
-         expect(c.callerDetail).not.toMatch(NAMES);
+         const field = c.comparison?.field;
+         const detail = c.callerDetail ?? "";
+         const template =
+            field === undefined
+               ? detail
+               : detail.replace(`\`${field}\``, "${f}");
+         expect(allowed.has(template)).toBe(true);
+         // The field is the query's own path, never a stored column.
+         if (field !== undefined) expect(field).toBe("region");
+         expect(template).not.toMatch(NAMES);
       }
    });
+});
+
+/**
+ * The as-of-build reason is reached by a table stored as of its build, which
+ * the fixture's other reads are not: its caller detail is the one fixed
+ * sentence on every leg, with no fixture name, and the public reason is the
+ * leg's (`NOT_SERVED` for the served copy, `ROW_LEVEL_GATE` for the others).
+ */
+describe("an as-of-build access decline's caller detail names nothing of the fixture", () => {
+   const SENTENCE =
+      "the query carries a gate or reads a given, and reads a table stored as of its build";
+   const NAMES =
+      /\b(id|region|amount|at|base|open|duckdb|lake|t_database|addr-database|nocase)\b/;
+   const PUBLIC = {
+      served: { reason: "NOT_SERVED", code: "served_copy" },
+      rollup: { reason: "ROW_LEVEL_GATE" },
+      view: { reason: "ROW_LEVEL_GATE" },
+      query: { reason: "ROW_LEVEL_GATE" },
+   } as const;
+
+   for (const leg of LEGS) {
+      for (const read of ["database"] as const) {
+         it(`on the ${leg} leg, reading a ${read} table`, async () => {
+            const skipped: ConsideredVariant[] = [];
+            await withDefaults(() =>
+               routed({
+                  leg,
+                  shape: "no gate",
+                  query: "{ where: id = $N; select: id }",
+                  tables: [table({ asOfBuild: true } as Partial<Binding>)],
+                  onSkipped: (c) => skipped.push(c),
+               }),
+            );
+            expect(skipped).toHaveLength(1);
+            const c = skipped[0];
+            expect(c.code).toMatch(/_as_of_build_access$/);
+            expect(c.callerDetail).toBe(SENTENCE);
+            expect(c.callerDetail).not.toMatch(NAMES);
+            expect(declineOfCode(c.code)).toEqual(PUBLIC[leg]);
+         });
+      }
+   }
 });
 
 /**
@@ -1259,46 +1085,11 @@ describe("what the router reads of each gate shape", () => {
    });
 });
 
-describe("the bind's admission marks", () => {
-   it("marks a table kept past its own gate when ANY source stored at its address is (OR over sharers)", () => {
-      const address = { a: "x", b: "x", c: "y" } as Record<string, string>;
-      expect([...keptTableAddresses(["a"], (id) => address[id])]).toEqual([
-         "x",
-      ]);
-      expect(
-         [...keptTableAddresses(["a", "c"], (id) => address[id])].sort(),
-      ).toEqual(["x", "y"]);
-      expect([...keptTableAddresses(undefined, (id) => address[id])]).toEqual(
-         [],
-      );
-      // A source with no address marks nothing.
-      expect([...keptTableAddresses(["z"], (id) => address[id])]).toEqual([]);
-   });
-
-   it("marks a table as holding only ungated rows when EVERY source the plan stores at its address is (AND over sources)", () => {
-      const sources = {
-         a: { sourceEntityId: "x" },
-         b: { sourceEntityId: "x" },
-         c: { sourceEntityId: "y" },
-         d: {},
-      };
-      expect(
-         [...ungatedTableAddresses(["a", "b", "c"], sources)].sort(),
-      ).toEqual(["x", "y"]);
-      // One gated (or unread) sharer keeps the address out.
-      expect([...ungatedTableAddresses(["a", "c"], sources)]).toEqual(["y"]);
-      expect([...ungatedTableAddresses(undefined, sources)]).toEqual([]);
-   });
-});
-
 /**
  * The serve verdict's question (`serve_verdicts.ts` `keepsGate`, through
  * admission's `keepsGatesWhenReadExact`), asked of one source's own table
- * as it asks it: the gate policy and the zone rule over the table's tier,
- * marks and gate column types, with none of the router's per-query
- * collation, composite or row-scope checks. A `storage=` table whose gate
- * column is stored zoned is reported as not keeping the gate, as the router
- * declines the same read (`row filter, zoned timestamp column`).
+ * as it asks it: the gate policy over the table's tier, with none of the
+ * router's per-query collation, composite or row-scope checks.
  */
 const VERDICT: Record<string, Record<string, boolean>> = {
    "gated sources off": {
@@ -1306,18 +1097,6 @@ const VERDICT: Record<string, Record<string, boolean>> = {
       "database, float gate column": true,
       "database, zoned gate column": true,
       "database, string gate column": true,
-      "storage, number gate column": false,
-      "storage, float gate column": false,
-      "storage, zoned gate column": false,
-      "storage, string gate column": false,
-      "storage, kept past its own gate, number gate column": true,
-      "storage, kept past its own gate, float gate column": false,
-      "storage, kept past its own gate, zoned gate column": false,
-      "storage, kept past its own gate, string gate column": true,
-      "storage, holding only ungated rows, number gate column": true,
-      "storage, holding only ungated rows, float gate column": false,
-      "storage, holding only ungated rows, zoned gate column": false,
-      "storage, holding only ungated rows, string gate column": true,
    },
 };
 
@@ -1326,23 +1105,16 @@ describe("the serve verdict's narrower question, for the same tables", () => {
       it(switchLabel, () => {
          const rows: Record<string, boolean> = {};
          for (const [read, [t]] of Object.entries(READS)) {
-            for (const [columns, types] of [
-               ["number gate column", ["BIGINT"]],
-               ["float gate column", ["DOUBLE"]],
-               ["zoned gate column", ["TIMESTAMP WITH TIME ZONE"]],
-               ["string gate column", ["VARCHAR"]],
-            ] as const) {
+            // A database table's gate columns are exact by its contract,
+            // whatever their stored type.
+            for (const columns of [
+               "number gate column",
+               "float gate column",
+               "zoned gate column",
+               "string gate column",
+            ]) {
                rows[`${read}, ${columns}`] = keepsGatesWhenReadExact("served", [
-                  {
-                     tier: t.tier,
-                     ownGateKept:
-                        t.tier === "storage" && t.ownGateKept === true,
-                     holdsOnlyUngatedRows:
-                        t.tier === "storage" && t.holdsOnlyUngatedRows === true,
-                     ...(t.tier === "storage"
-                        ? { gateColumnTypes: [...types] }
-                        : {}),
-                  },
+                  { tier: t.tier },
                ]);
             }
          }
@@ -1405,23 +1177,18 @@ const SHAPE_FACTS: Record<
  */
 function handFacts(args: {
    shape: Shape;
+   /** A persisted view's or query's table is its result's, not a read past a gate. */
+   leg?: Leg;
    tables: Binding[];
    authorCollation?: "binary" | "nocase";
    storedCollation?: "binary" | "nocase";
 }): { tables: TableRead[]; facts: ReadFacts } {
    const f = SHAPE_FACTS[args.shape];
    const gated = GATED(args.shape);
-   const tables: TableRead[] = args.tables.map((t) => ({
-      tier: t.tier,
-      ...(t.ownGateKept ? { ownGateKept: true } : {}),
-      ...(t.holdsOnlyUngatedRows ? { holdsOnlyUngatedRows: true } : {}),
-      ...(t.tier === "storage"
-         ? {
-              gateColumnTypes: f.types,
-              ...(f.readsNoColumn ? { gatesReadNoColumn: true } : {}),
-           }
-         : {}),
-   }));
+   const tables: TableRead[] =
+      args.leg === "view" || args.leg === "query"
+         ? []
+         : args.tables.map((t) => ({ tier: t.tier }));
    const refusal = (collation: "binary" | "nocase" | undefined) =>
       collation === "nocase" && f.comparesString
          ? "compares under a collation that is not binary"
@@ -1430,19 +1197,14 @@ function handFacts(args: {
       pastEntryPointGate: gated,
       compositeRowFilter: f.composite === true,
       reads: { scoped: f.scoped === true, gated },
-      columnsListed: tables.some((t) => t.tier === "storage"),
+      columnsListed: false,
       probes: {
+         // A database table is on the author's instance (see routed).
          scope: {
-            source: { refusal: refusal(args.authorCollation) },
-            // A database table is on the author's instance (see routed).
-            stored: {
-               refusal: refusal(
-                  args.storedCollation ??
-                     (args.tables.some((t) => t.tier === "database")
-                        ? args.authorCollation
-                        : undefined),
-               ),
-            },
+            refusal: refusal(
+               args.storedCollation ??
+                  (args.tables.length > 0 ? args.authorCollation : undefined),
+            ),
          },
       },
    };
@@ -1479,9 +1241,7 @@ function admitted(args: {
  * admitRead's verdict for one row of {@link ROW_SCOPE}, from what the router
  * gathers there: a moved database column is judged by the type it holds now
  * (only a scoped one while the reads can be listed, every one when they
- * cannot), and so is listed (`columnsListed`); unreadable reads leave a
- * `storage=` table's scope columns unproven, and the source side's collation
- * probe, which cannot tell what is compared, refuses.
+ * cannot), and so is listed (`columnsListed`).
  */
 function admittedOverMoves(args: {
    leg: "served" | "rollup";
@@ -1491,18 +1251,7 @@ function admittedOverMoves(args: {
 }): string {
    const read = READ_COLUMNS[args.shape] ?? [];
    const gated = GATED(args.shape);
-   const typeOf = (name: string) =>
-      SCHEMA.find((c) => c.name === name)?.type ?? "";
    const tables: TableRead[] = args.tables.map((t) => {
-      if (t.tier === "storage") {
-         return args.unreadable
-            ? { tier: "storage" }
-            : {
-                 tier: "storage",
-                 gateColumnTypes: read.map(typeOf),
-                 ...(read.length === 0 ? { gatesReadNoColumn: true } : {}),
-              };
-      }
       const moved = t.retypedColumns ?? [];
       if (moved.length === 0) return { tier: "database" };
       return {
@@ -1518,19 +1267,8 @@ function admittedOverMoves(args: {
       reads: args.unreadable
          ? undefined
          : { scoped: !gated && read.length > 0, gated },
-      columnsListed: tables.some(
-         (t) => t.tier === "storage" || t.gateColumnTypes !== undefined,
-      ),
-      probes: {
-         scope: {
-            source: {
-               refusal: args.unreadable
-                  ? "what the scope compares cannot be read"
-                  : undefined,
-            },
-            stored: { refusal: undefined },
-         },
-      },
+      columnsListed: tables.some((t) => t.gateColumnTypes !== undefined),
+      probes: { scope: { refusal: undefined } },
    };
    const verdict = admitRead(args.leg, tables, facts);
    if (verdict.admit === "needs_probe") return "needs a probe";
@@ -1571,10 +1309,7 @@ describe("admitRead reproduces the router's admission", () => {
             ["author instance nocase", { authorCollation: "nocase" }],
             ["stored table nocase", { storedCollation: "nocase" }],
          ] as const) {
-            for (const read of [
-               "database",
-               "storage, kept past its own gate",
-            ]) {
+            for (const read of ["database"]) {
                rows[`${where}, ${read}`] = admitted({
                   leg: "served",
                   shape: shape as Shape,
@@ -1618,7 +1353,6 @@ describe("admitRead reproduces the router's admission", () => {
  */
 describe("the admission shell gathers the facts admitRead is held to", () => {
    const probeAll: CollationLookup = {
-      sourceRefusal: async () => undefined,
       storedRefusal: async () => undefined,
    };
    for (const [switchLabel] of SWITCHES) {
@@ -1632,7 +1366,6 @@ describe("the admission shell gathers the facts admitRead is held to", () => {
                         makeSnapshot(
                            [],
                            {},
-                           undefined,
                            undefined,
                            contractsOf({ tables: bindings }),
                         ),
@@ -1654,7 +1387,7 @@ describe("the admission shell gathers the facts admitRead is held to", () => {
                         pinned.snapshot,
                         probeAll,
                      ).decide(leg, answer, GATED(shape));
-                     const hand = handFacts({ shape, tables: bindings });
+                     const hand = handFacts({ shape, leg, tables: bindings });
                      const row = `${shape} | ${leg}, ${read}`;
                      // The row scope's facts are read for the legs that
                      // re-apply one.
@@ -1702,14 +1435,7 @@ describe("the admission shell gathers the facts admitRead is held to", () => {
 function judgedOf(tables: readonly TableRead[], composite = false): unknown[] {
    return tables.map((t) => ({
       tier: t.tier,
-      ownGateKept: t.ownGateKept === true,
-      holdsOnlyUngatedRows: t.holdsOnlyUngatedRows === true,
-      ...(composite
-         ? {}
-         : {
-              gateColumnTypes: t.gateColumnTypes,
-              gatesReadNoColumn: t.gatesReadNoColumn === true,
-           }),
+      ...(composite ? {} : { gateColumnTypes: t.gateColumnTypes }),
    }));
 }
 
@@ -1756,10 +1482,6 @@ describe("the collation probes run at most once per answer", () => {
                            seen.add(k);
                         };
                         const probe: CollationLookup = {
-                           sourceRefusal: (a) => {
-                              count("source", a);
-                              return collationLookup.sourceRefusal(a);
-                           },
                            storedRefusal: (a) => {
                               count("stored", a);
                               return collationLookup.storedRefusal(a);

@@ -17,10 +17,10 @@ export interface Resolving {
 }
 
 /**
- * How today's names are read where that differs from the setting's type. Step 1
- * of the configuration design keeps these, so no value changes meaning: where
- * a boolean's reading here and the common reader disagree, today's wins, with a
- * warning. Each is removed, from here, by the step that ends it.
+ * How a setting's deprecated names are read where that differs from the
+ * setting's type. A value this reading and the common reader disagree on fails
+ * startup, so it cannot change meaning when the deprecated name goes; a value
+ * both read the same way still works.
  */
 export interface TodayReading {
    /**
@@ -38,13 +38,11 @@ export interface TodayReading {
     * - `json-boolean`: a JSON boolean only.
     */
    file?: "truthy" | "boolean-or-reference" | "json-boolean";
-   /** A value that does not parse is the default today, with a warning. */
-   invalid?: "warn";
 }
 
 /**
- * Today's names for a setting, read with a deprecation warning where the
- * design renamed them, and removed in step 3.
+ * A setting's deprecated names, ones that shipped before its derived names,
+ * each read with a deprecation warning.
  */
 export interface Aliases {
    env?: readonly string[];
@@ -90,8 +88,8 @@ export interface Setting<K extends string = string, T = unknown> {
     * `noFlag`). `materialize.simulate`, so a config file that travels
     * between servers cannot carry it; `snowflake.applicationName`, because a
     * C library in the process reads the variable too. Unlike a launch
-    * setting, it does not decide which file is read. Startup ignores one
-    * found in the file, and says so.
+    * setting, it does not decide which file is read. One found in the file
+    * fails startup.
     */
    readonly fileForbidden?: true;
    /**
@@ -158,7 +156,7 @@ export function setting<K extends string, T>(
    };
 }
 
-/** `mcp.port` -> `PUBLISHER_MCP_PORT`: the variable step 2 reads. */
+/** `mcp.port` -> `PUBLISHER_MCP_PORT`: the derived variable. */
 export function derivedEnvName(key: string): string {
    return `PUBLISHER_${key
       .replace(/\./g, "_")
@@ -166,7 +164,7 @@ export function derivedEnvName(key: string): string {
       .toUpperCase()}`;
 }
 
-/** `mcp.port` -> `--mcp-port`: the flag step 2 reads. */
+/** `mcp.port` -> `--mcp-port`: the derived flag. */
 export function derivedFlagName(key: string): string {
    return `--${key
       .replace(/\./g, "-")

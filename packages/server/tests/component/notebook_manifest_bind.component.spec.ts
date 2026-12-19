@@ -10,7 +10,7 @@
  *   has a model definition, and reading the primary keys a bound entry's
  *   contract names once dereferenced it, so the whole bind failed and every
  *   query answered live (0.17.3).
- * - A bind that fails answers 500 `MANIFEST_BIND_FAILED` and applies
+ * - A bind that fails answers 500 `MANIFEST_UNAVAILABLE` and applies
  *   nothing: the version keeps its `manifestLocation`, its status and the
  *   tables it served before, even when the failure comes after the models
  *   were recompiled over the new manifest.
@@ -46,7 +46,7 @@ const PKG = "pkg";
 const MODEL = `##! experimental.persistence
 source: base is duckdb.sql("SELECT 1 AS a")
 
-#@ persist name="summary"
+#(materialize) name="summary"
 source: summary is base -> {
   group_by: a
   aggregate: n is count()
@@ -84,22 +84,8 @@ beforeEach(async () => {
       downloaderFor: (_packageName, location) => async (stagingPath) => {
          await fs.promises.cp(location, stagingPath, { recursive: true });
       },
-      ensurePackageRecord: async (packageName, description) => {
-         if (await repo.getPackageByName(ENV_ID, packageName)) return false;
-         await repo.createPackage({
-            environmentId: ENV_ID,
-            name: packageName,
-            description,
-            manifestPath: "",
-         });
-         return true;
-      },
-      removePackageRecord: async (packageName) => {
-         const row = await repo.getPackageByName(ENV_ID, packageName);
-         if (row) await repo.deletePackage(row.id);
-      },
    });
-   env.setStorageBindingResolver(async () => ({}));
+   env.setRunStoreBindingResolver(async () => ({}));
 });
 
 afterEach(async () => {
@@ -206,7 +192,7 @@ const REFUSALS: {
       what: "nothing at the location",
       location: () => path.join(root, "missing.json"),
       status: 400,
-      reason: "MANIFEST_NOT_FOUND",
+      reason: "MANIFEST_UNAVAILABLE",
    },
    {
       what: "a file that does not parse",
@@ -216,7 +202,7 @@ const REFUSALS: {
          return file;
       },
       status: 422,
-      reason: "MANIFEST_INVALID",
+      reason: "MANIFEST_UNAVAILABLE",
    },
    {
       what: "JSON that is not a manifest",
@@ -226,13 +212,13 @@ const REFUSALS: {
          return file;
       },
       status: 422,
-      reason: "MANIFEST_INVALID",
+      reason: "MANIFEST_UNAVAILABLE",
    },
    {
       what: "a location the server cannot read",
       location: () => path.join(root, "unreadable.json"),
       status: 500,
-      reason: "MANIFEST_BIND_FAILED",
+      reason: "MANIFEST_UNAVAILABLE",
    },
 ];
 
@@ -259,13 +245,15 @@ async function withUnreadable<T>(fn: () => Promise<T>): Promise<T> {
 
 describe("a manifest bound to a version holding empty and markdown-only notebooks", () => {
    it("binds, and its contract-bearing entry serves materialized", async () => {
-      const { pkg, id } = await publishLive();
-      await makeTable(pkg, "summary_host", 42);
+      const { pkg: published, id } = await publishLive();
+      await makeTable(published, "summary_host", 42);
       const host = writeManifest("host.json", id, "summary_host");
 
-      const bound = await versions().setManifest(PKG, "1.0.0", host);
-      expect(bound).toBe(pkg);
-      expect(pkg.materialization().bindingState()).toMatchObject({
+      // A bind naming no contract location loads the version again, setting
+      // the contract its publish captured aside, and serves that copy.
+      const pkg = await versions().setManifest(PKG, "1.0.0", host);
+      expect(pkg).not.toBe(published);
+      expect(pkg.materialization().binding.bindingState()).toMatchObject({
          manifestBindingStatus: "bound",
          boundManifestUri: host,
       });
@@ -277,12 +265,13 @@ describe("a manifest bound to a version holding empty and markdown-only notebook
 });
 
 describe("a manifest whose bind fails", () => {
-   it("answers 500 MANIFEST_BIND_FAILED, and the version serves the manifest it had bound", async () => {
-      const { pkg, id } = await publishLive();
-      await makeTable(pkg, "summary_host", 42);
-      await makeTable(pkg, "summary_next", 9);
+   it("answers 500 MANIFEST_UNAVAILABLE, and the version serves the manifest it had bound", async () => {
+      const { pkg: published, id } = await publishLive();
+      await makeTable(published, "summary_host", 42);
+      await makeTable(published, "summary_next", 9);
       const host = writeManifest("host.json", id, "summary_host");
-      await versions().setManifest(PKG, "1.0.0", host);
+      // The copy the bind serves: it loaded again, without the captured contract.
+      const pkg = await versions().setManifest(PKG, "1.0.0", host);
       expect((await total(pkg)).n).toBe(42);
 
       // The new manifest fetches, the models recompile over it, and then its
@@ -305,7 +294,7 @@ describe("a manifest whose bind fails", () => {
       expect(answer.status).toBe(500);
       expect(answer.json).toMatchObject({
          code: 500,
-         reason: "MANIFEST_BIND_FAILED",
+         reason: "MANIFEST_UNAVAILABLE",
       });
       expect(answer.json.message).toContain("bind exploded");
 
@@ -315,7 +304,7 @@ describe("a manifest whose bind fails", () => {
          host,
       );
       expect(pkg.getManifestLocation()).toBe(host);
-      expect(mz.bindingState()).toMatchObject({
+      expect(mz.binding.bindingState()).toMatchObject({
          manifestBindingStatus: "bound",
          boundManifestUri: host,
       });
@@ -333,11 +322,11 @@ describe("a manifest whose bind fails", () => {
       expect((refused as ManifestBindFailedError).applied).toBe(false);
       expect(
          internalErrorToHttpError(refused as Error, { log: false }).json,
-      ).toMatchObject({ code: 400, reason: "MANIFEST_NOT_FOUND" });
+      ).toMatchObject({ code: 400, reason: "MANIFEST_UNAVAILABLE" });
       expect((await versions().getVersion(PKG, "1.0.0")).manifestPath).toBe(
          null,
       );
-      expect(pkg.materialization().bindingState()).toMatchObject({
+      expect(pkg.materialization().binding.bindingState()).toMatchObject({
          manifestBindingStatus: "unbound",
          boundManifestUri: null,
       });
@@ -387,7 +376,7 @@ describe("an unversioned package's manifest PATCH", () => {
             name: "plain",
             manifestLocation: host,
          });
-         expect(pkg.materialization().bindingState()).toMatchObject({
+         expect(pkg.materialization().binding.bindingState()).toMatchObject({
             manifestBindingStatus: "bound",
             boundManifestUri: host,
          });
@@ -403,7 +392,7 @@ describe("an unversioned package's manifest PATCH", () => {
             manifestLocation: gone,
          });
          expect(patched.manifestLocation).toBe(gone);
-         expect(pkg.materialization().bindingState()).toMatchObject({
+         expect(pkg.materialization().binding.bindingState()).toMatchObject({
             manifestBindingStatus: "bound",
             boundManifestUri: gone,
          });
@@ -413,7 +402,7 @@ describe("an unversioned package's manifest PATCH", () => {
       }
    });
 
-   it("answers 500 MANIFEST_BIND_FAILED for a bind that fails, and undoes the PATCH", async () => {
+   it("answers 500 MANIFEST_UNAVAILABLE for a bind that fails, and undoes the PATCH", async () => {
       const { plainEnv, pkg, id, publisherJson } = await plainPackage();
       try {
          await makeTable(pkg, "summary_host", 42);
@@ -447,7 +436,7 @@ describe("an unversioned package's manifest PATCH", () => {
          expect((refused as ManifestBindFailedError).applied).toBe(true);
          expect(
             internalErrorToHttpError(refused as Error, { log: false }).json,
-         ).toMatchObject({ code: 500, reason: "MANIFEST_BIND_FAILED" });
+         ).toMatchObject({ code: 500, reason: "MANIFEST_UNAVAILABLE" });
 
          // Nothing of the PATCH applied: the file, the metadata, the status
          // and the tables served are all as they were.
@@ -458,7 +447,7 @@ describe("an unversioned package's manifest PATCH", () => {
          expect(pkg.getPackageMetadata().description).not.toBe(
             "changed with it",
          );
-         expect(mz.bindingState()).toMatchObject({
+         expect(mz.binding.bindingState()).toMatchObject({
             manifestBindingStatus: "bound",
             boundManifestUri: host,
          });
@@ -498,7 +487,7 @@ describe("an unversioned package's manifest PATCH", () => {
             expect(pkg.getPackageMetadata()).toMatchObject({
                manifestLocation: host,
             });
-            expect(pkg.materialization().bindingState()).toMatchObject({
+            expect(pkg.materialization().binding.bindingState()).toMatchObject({
                manifestBindingStatus: "bound",
                boundManifestUri: host,
             });
@@ -560,9 +549,9 @@ describe("a manifest that cannot be fetched", () => {
          fetches.mockRestore();
       }
       // A publish reports the failure and serves live.
-      expect(pkg.materialization().bindingState().manifestBindingStatus).toBe(
-         "bind_failed",
-      );
+      expect(
+         pkg.materialization().binding.bindingState().manifestBindingStatus,
+      ).toBe("bind_failed");
    });
 
    it("is fetched again by the next request", async () => {
@@ -582,7 +571,7 @@ describe("a manifest that cannot be fetched", () => {
 });
 
 describe("a refused PUT to a version that was not loaded", () => {
-   it("leaves the copy it loaded serving a request that joined the load", async () => {
+   it("leaves serving the copy a request loaded beside it, and releases its own", async () => {
       await publishLive();
       versions().cache.evict(PKG, "1.0.0");
       const retired = (
@@ -602,8 +591,10 @@ describe("a refused PUT to a version that was not loaded", () => {
          const put = versions()
             .setManifest(PKG, "1.0.0", "gs://unreachable/manifest.json")
             .catch((error: unknown) => error);
-         // The PUT's load is reading the manifest: a query arrives and
-         // joins that load.
+         // The PUT's load, ahead of the version's lock, is reading the
+         // manifest: a query arrives and loads the version itself, under the
+         // row the PUT has not written yet (docs/design/server-domain.md
+         // §2.3, rule 3).
          while (fetches.mock.calls.length === 0) await Bun.sleep(5);
          const joined = env.getPackage(parsePackageName(PKG), false, {
             versionId: VersionRef.parse("1.0.0"),
@@ -612,12 +603,13 @@ describe("a refused PUT to a version that was not loaded", () => {
          expect(await put).toBeInstanceOf(ManifestBindFailedError);
          const pkg = await joined;
 
-         // Still the copy served, never released, and on the row put back:
-         // nothing bound, live.
-         expect(retired.size).toBe(retiredBefore);
+         // The query's copy serves, never released, on the row put back:
+         // nothing bound, live. The PUT's own copy, which never served, is
+         // released.
+         expect(retired.size).toBe(retiredBefore + 1);
          expect(versions().cache.peek(PKG, "1.0.0")).toBe(pkg);
          expect(pkg.getManifestLocation() ?? null).toBeNull();
-         expect(pkg.materialization().bindingState()).toMatchObject({
+         expect(pkg.materialization().binding.bindingState()).toMatchObject({
             manifestBindingStatus: "unbound",
             boundManifestUri: null,
          });
@@ -631,10 +623,13 @@ describe("a refused PUT to a version that was not loaded", () => {
 describe("a manifest PUT naming a location that holds no usable manifest", () => {
    for (const refusal of REFUSALS) {
       it(`answers ${refusal.status} ${refusal.reason} for ${refusal.what}, and keeps the manifest bound before`, async () => {
-         const { pkg, id } = await publishLive();
-         await makeTable(pkg, "summary_host", 42);
+         const published = await publishLive();
+         const { id } = published;
+         await makeTable(published.pkg, "summary_host", 42);
          const host = writeManifest("host.json", id, "summary_host");
-         await versions().setManifest(PKG, "1.0.0", host);
+         // The copy the bind serves: one loaded again, which sets the
+         // contract the publish captured aside, in place of the published one.
+         const pkg = await versions().setManifest(PKG, "1.0.0", host);
 
          const refused = await withUnreadable(() =>
             versions()
@@ -655,7 +650,7 @@ describe("a manifest PUT naming a location that holds no usable manifest", () =>
             host,
          );
          expect(pkg.getManifestLocation()).toBe(host);
-         expect(pkg.materialization().bindingState()).toMatchObject({
+         expect(pkg.materialization().binding.bindingState()).toMatchObject({
             manifestBindingStatus: "bound",
             boundManifestUri: host,
          });

@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: MIT
 
 // Generates the publisher.config.json the spawned server boots from: one
-// environment, its connections (a Postgres source warehouse + a DuckLake
-// destination, both on the harness Postgres), and the package locations.
+// environment, its connections (a Postgres source warehouse on the harness
+// Postgres), and the package locations.
 
 import path from "path";
 import type { PostgresHandle } from "./postgres";
@@ -19,22 +19,6 @@ export type ConnectionConfig =
            databaseName: string;
            userName: string;
            password: string;
-        };
-     }
-   | {
-        name: string;
-        type: "ducklake";
-        ducklakeConnection: {
-           catalog: {
-              postgresConnection: {
-                 host: string;
-                 port: number;
-                 databaseName: string;
-                 userName: string;
-                 password: string;
-              };
-           };
-           storage?: { bucketUrl: string };
         };
      }
    | {
@@ -85,35 +69,6 @@ export function postgresSource(
    };
 }
 
-/** The DuckLake destination connection (`lake`): Postgres catalog + local storage dir. */
-export function ducklakeDest(
-   name: string,
-   pg: PostgresHandle,
-   catalogDb: string,
-   storageDir: string,
-   metadataSchema?: string,
-   /** Omit `storage.bucketUrl`, so the catalog's recorded data path is used and no attach creates it. */
-   recordedDataPath?: boolean,
-): ConnectionConfig {
-   return {
-      name,
-      type: "ducklake",
-      ducklakeConnection: {
-         catalog: {
-            postgresConnection: {
-               host: pg.host,
-               port: pg.hostPort,
-               databaseName: catalogDb,
-               userName: pg.user,
-               password: pg.password,
-            },
-            ...(metadataSchema ? { metadataSchema } : {}),
-         },
-         ...(recordedDataPath ? {} : { storage: { bucketUrl: storageDir } }),
-      },
-   };
-}
-
 /**
  * A DuckDB source connection. An env-level DuckDB connection must declare at
  * least one attached database, so we attach the run's Postgres source (a valid
@@ -146,20 +101,10 @@ export function duckdbConn(
    };
 }
 
-/**
- * One environment in the generated config: its own connections + packages, and
- * its storage destinations.
- *
- * The two lists are disjoint, as the server keeps them: `storage=<name>` resolves
- * only through `storageDestinations`, and a destination is not reachable
- * by name from a model, a notebook cell, or the connection endpoints. So a lake a
- * scenario wants to *inspect* needs a connection of its own pointing at the same
- * catalog — see the `_probe` connections in run.ts.
- */
+/** One environment in the generated config: its own connections + packages. */
 export interface EnvSpec {
    name: string;
    connections: ConnectionConfig[];
-   storageDestinations: ConnectionConfig[];
    packages: PackageRef[];
 }
 
@@ -176,7 +121,6 @@ export async function writeConfig(opts: {
             location: path.resolve(p.location),
          })),
          connections: e.connections,
-         storageDestinations: e.storageDestinations,
       })),
    };
    await Bun.write(opts.configPath, JSON.stringify(config, null, 2));

@@ -1,0 +1,1227 @@
+"""golden_routes.py: the golden agent's routes, checked on the served model and
+kept per model version (GO6), re-run after a model change (GO7), and a
+disagreement settled with a reason (GO2). The server is faked; what it
+returns is the path report a real Publisher sends (`path.query`)."""
+import json
+import os
+import pathlib
+import sys
+import tempfile
+import unittest
+from unittest import mock
+
+HERE = pathlib.Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+sys.path.insert(0, str(HERE.parent.parent / "eval-answer" / "scripts"))
+
+import golden_routes as gr  # noqa: E402
+import ledger  # noqa: E402
+from boxes import pin, store, values  # noqa: E402
+
+CASES = [
+    {"qid": "count", "question": "How many customers?", "split": "dev",
+     "golden": {"authority": "business_definition", "kind": "scalar", "value": {"n": 943}, "status": "verified",
+                "definitions": [{"term": "customer", "source": "attested", "convention": "customer"}]}},
+    {"qid": "rev", "question": "Revenue?", "split": "dev",
+     "golden": {"authority": "model_definition", "kind": "scalar", "value": {"revenue": 10.0}, "status": "verified"}},
+    {"qid": "held", "question": "Orders?", "split": "holdout",
+     "golden": {"authority": "data", "kind": "scalar", "value": {"orders": 5}, "status": "verified"}},
+    # The data starts in 2020: the golden holds no value, and a right answer says what the data holds.
+    {"qid": "since", "question": "How many orders since 1990?", "split": "dev",
+     "golden": {"authority": "data", "kind": "unanswerable", "status": "verified",
+                "mustState": "the data does not include years before 2020"}},
+]
+ENTITIES = {"order_items": {"dimension:status", "dimension:customers.customer_id", "measure:total_sales",
+                            "measure:order_count"}}
+
+
+def answer(rows, source="order_items", grouped=(), filtered=(), measures=()):
+    return {"rows": rows, "error": None, "path": {"query": {
+        "sourceName": source, "groupedBy": list(grouped), "filteredBy": list(filtered), "measures": list(measures)}}}
+
+
+
+def searched(item, ids):
+    """The search measure over one ranked call that returned `ids` (score_rules.search_outcome)."""
+    from boxes import score_rules
+    return score_rules.search_outcome([{"mode": "ranked", "ids": list(ids)}], item)
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        t = tempfile.TemporaryDirectory()
+        self.addCleanup(t.cleanup)
+        self.root = pathlib.Path(t.name)
+        self.set = self.root / "set"
+        repo = self.root / "model"
+        repo.mkdir()
+        (repo / "m.malloy").write_text("source: order_items is duckdb.table('x') extend {}\n")
+        self.set.mkdir()
+        (self.set / "set.json").write_text(json.dumps({"name": "s", "datasetVersion": 1,
+                                                       "targetModelPath": "m.malloy"}))
+        (self.set / "eval.toml").write_text('[model]\nenvironment = "e"\npackage = "p"\nrepo = "../model"\n')
+        (self.set / "cases.jsonl").write_text("".join(json.dumps(c) + "\n" for c in CASES))
+        ledger.seal_set(self.set)
+        self.hash = "hash-1"
+        self.answers: dict[str, dict] = {}
+        for patch in (mock.patch.object(gr, "SEND", side_effect=lambda *a: self.answers[a[-1]]),
+                      mock.patch.object(gr, "ENTITIES", lambda *a: ENTITIES),
+                      mock.patch.object(gr.publisher_rest, "package_identity",
+                                        side_effect=lambda *a: {"sourceContentSha": self.hash})):
+            patch.start()
+            self.addCleanup(patch.stop)
+        self.server = gr.Server(self.set, "http://model")
+
+    def reply(self, **routes):
+        return {"questions": [{"qid": q, "routes": [{"query": x} for x in r] if isinstance(r, list) else [],
+                               **({"missing": r["missing"]} if isinstance(r, dict) else {})}
+                              for q, r in routes.items()]}
+
+
+class Check(Base):
+    def test_a_route_that_reproduces_is_kept_with_what_it_reads(self):
+        q = "run: order_items -> { where: status = 'Complete'; aggregate: n is count(customers.customer_id) }"
+        self.answers[q] = answer([{"n": 943}], filtered=["status"], measures=["customers.customer_id"])
+        res = gr.check(self.set, self.reply(count=[q]), self.server)
+        self.assertEqual(res["flagged"], [])
+        [line] = ledger.read_jsonl(self.set / "routes.jsonl")
+        self.assertEqual((line["qid"], line["model"], line["state"]), ("count", "hash-1", "reproduces"))
+        r = line["routes"][0]
+        self.assertEqual((r["source"], r["fields"], r["joins"]), ("order_items", ["status", "customers.customer_id"],
+                                                                 ["customers"]))
+        self.assertEqual(r["needs"], ["dimension:order_items:status", "dimension:order_items:customers.customer_id"])
+        self.assertEqual(line["goldenSha"], values.sha(gr.golden_rules.fixed_part(CASES[0])))
+
+    def test_a_missing_definition_is_nothing_to_find(self):
+        gr.check(self.set, self.reply(count={"missing": [{"term": "customer", "why": "no delivered field"}]}),
+                 self.server)
+        [line] = ledger.read_jsonl(self.set / "routes.jsonl")
+        self.assertEqual((line["state"], line["routes"]), ("nothing_to_find", []))
+
+    HAND_BUILT = "run: order_items -> { where: status = 'Complete'; aggregate: n is count(customers.customer_id) }"
+    LACKS = [{"term": "customer", "why": "no delivered field"}]
+
+    def no_route(self, **more):
+        return {"questions": [{"qid": "count", "routes": [], "missing": self.LACKS, **more}]}
+
+    def test_a_route_beside_a_missing_definition_is_refused_and_nothing_is_kept(self):
+        # Paid run 7: the base lines of summer sales and customer count held a hand-built route beside
+        # `missing`, so a wrong answer over the same fields read "route expected". One or the other.
+        self.answers[self.HAND_BUILT] = answer([{"n": 943}], filtered=["status"], measures=["customers.customer_id"])
+        res = gr.check(self.set, {"questions": [{"qid": "count", "routes": [{"query": self.HAND_BUILT}],
+                                                 "missing": self.LACKS}]}, self.server)
+        self.assertFalse((self.set / "routes.jsonl").exists())
+        [q] = res["questions"]
+        self.assertEqual((q["state"], q["kept"]), ("refused", False))
+        self.assertEqual(res["flagged"], [
+            "count: Invalid reply: 1 route(s) beside `missing` (customer). A question the model cannot answer as "
+            "its authority asks has no route. Fix: move the query that gives the golden's value to `derivation` "
+            "and leave `routes` empty; or, when the model does define the term, drop `missing`"])
+        import contextlib
+        import io
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(gr.print_result(res), 1)
+
+    def test_the_query_that_gives_the_value_is_kept_as_its_derivation_and_is_no_route(self):
+        self.answers[self.HAND_BUILT] = answer([{"n": 943}], filtered=["status"], measures=["customers.customer_id"])
+        res = gr.check(self.set, self.no_route(derivation=[{"query": self.HAND_BUILT, "why": "a status filter"}]),
+                       self.server)
+        self.assertEqual(res["flagged"], [])
+        [line] = ledger.read_jsonl(self.set / "routes.jsonl")
+        self.assertEqual((line["state"], line["routes"]), ("nothing_to_find", []))
+        # Run and checked like a route; kept without a source, fields or needs, so nothing reads it as one.
+        self.assertEqual(line["derivation"], [{"query": self.HAND_BUILT, "reading": 0, "why": "a status filter",
+                                               "state": "reproduces", "note": ""}])
+        w = pin.workload(self.set)
+        s = values.Subject(content_hash="hash-1", environment="e", package="p", model_path="m.malloy",
+                           mcp_url="", publisher="", search_mode="lexical")
+        [item] = pin.routes(self.set, w, s).items
+        self.assertEqual((item["routes"], [m["term"] for m in item["missing"]]), ([], ["customer"]))
+        self.assertNotIn("derivation", item)
+        # A wrong answer over the very fields of the derivation: no route to check, and nothing to find.
+        from boxes import score_rules
+        final = {"source": "order_items", "fields": ["status", "customers.customer_id"]}
+        self.assertEqual(score_rules.route_check(final, item),
+                         ("no_route", None, "no route to check: the model lacks customer"))
+        got = searched(item, ["dimension:order_items:status"])
+        self.assertEqual((got["search_outcome"], got["needs"]), ("no_route", []))
+
+    def test_a_derivation_that_gives_another_value_is_reported_and_no_golden_is_marked(self):
+        self.answers[self.HAND_BUILT] = answer([{"n": 974}], measures=["customers.customer_id"])
+        before = (self.set / "cases.jsonl").read_text()
+        res = gr.check(self.set, self.no_route(derivation=[{"query": self.HAND_BUILT}]), self.server)
+        self.assertEqual(len(res["flagged"]), 1)
+        self.assertEqual(res["flagged"], ["count: its derivation over the model's fields gives another value than "
+                                          "the golden's on this model version (n differ): check the query, or "
+                                          "the fields it reads"])
+        self.assertEqual((self.set / "cases.jsonl").read_text(), before)
+        self.assertEqual(ledger.read_jsonl(self.set / "routes.jsonl")[0]["state"], "nothing_to_find")
+
+    def test_a_derivation_beside_routes_is_not_kept(self):
+        q = "run: order_items -> { aggregate: revenue is total_sales }"
+        self.answers[q] = answer([{"revenue": 10.0}], measures=["total_sales"])
+        res = gr.check(self.set, {"questions": [{"qid": "rev", "routes": [{"query": q}],
+                                                 "derivation": [{"query": q}]}]}, self.server)
+        self.assertIn("`derivation` is only for a question with no route", res["flagged"][0])
+        self.assertNotIn("derivation", ledger.read_jsonl(self.set / "routes.jsonl")[0])
+
+    def test_a_route_that_differs_puts_the_golden_up_for_review_with_both_values(self):
+        q = "run: order_items -> { aggregate: revenue is total_sales }"
+        self.answers[q] = answer([{"revenue": 12.0}], measures=["total_sales"])
+        res = gr.check(self.set, self.reply(rev=[q]), self.server)
+        self.assertIn("needs review", res["flagged"][-1])
+        g = {c["qid"]: c for c in ledger.read_cases(self.set)}["rev"]["golden"]
+        self.assertEqual((g["status"], g["needsReviewBecause"]), ("needs_review", "disagreed"))
+        self.assertEqual((g["disagreement"]["rawValue"], g["disagreement"]["modelValue"]),
+                         ({"revenue": 10.0}, [{"revenue": 12.0}]))
+
+    def test_a_held_out_questions_routes_are_sealed_and_its_golden_stays_sealed(self):
+        q = "run: order_items -> { aggregate: orders is order_count }"
+        self.answers[q] = answer([{"orders": 5}], measures=["order_count"])
+        gr.check(self.set, self.reply(held=[q]), self.server)
+        self.assertFalse((self.set / "routes.jsonl").exists())
+        self.assertEqual(ledger.read_jsonl(self.set / "held-out" / "routes.jsonl")[0]["state"], "reproduces")
+        self.assertNotIn('"orders": 5', (self.set / "cases.jsonl").read_text())
+
+    def test_a_route_around_the_model_fails_without_running(self):
+        res = gr.check(self.set, self.reply(rev=["run: duckdb.table('x') -> { aggregate: revenue is sum(p) }"]),
+                       self.server)
+        self.assertIn("no route runs on this model", res["flagged"][0])
+        self.assertIn(".table(", ledger.read_jsonl(self.set / "routes.jsonl")[0]["routes"][0]["note"])
+
+    def test_a_join_built_inside_the_query_runs_and_is_noted(self):
+        q = "run: order_items extend { join_one: c2 is customers on customer_id = c2.id } -> { aggregate: revenue is total_sales }"
+        self.answers[q] = answer([{"revenue": 10.0}], measures=["total_sales"])
+        gr.check(self.set, self.reply(rev=[q]), self.server)
+        r = ledger.read_jsonl(self.set / "routes.jsonl")[0]["routes"][0]
+        self.assertEqual(r["state"], "reproduces")
+        self.assertIn("which the model does not publish", r["note"])
+
+    def test_an_authority_the_agent_reads_otherwise_is_reported_never_written(self):
+        reply = {"questions": [{"qid": "rev", "authority": "data", "missing": [{"term": "x", "why": "y"}]}]}
+        res = gr.check(self.set, reply, self.server)
+        self.assertIn("reads the authority as 'data'", res["flagged"][0])
+        g = {c["qid"]: c for c in ledger.read_cases(self.set)}["rev"]["golden"]
+        self.assertEqual(g["authority"], "model_definition")
+
+
+class NotAnsweredInFull(Base):
+    """The three cases a question the model cannot answer in full is one of (golden_rules.NOT_ANSWERED_IN_FULL):
+    each has its own place on the routes line, and search has nothing to find only for two of them."""
+    Q = "run: order_items -> { group_by: status; aggregate: orders is order_count }"
+
+    def since(self, **more):
+        return {"questions": [{"qid": "since", **more}]}
+
+    def test_a_missing_entry_that_names_a_period_is_refused_and_nothing_is_kept(self):
+        """What the shipped FeederWatch lines did: "seasons before 2020-21" as a definition the model lacks."""
+        res = gr.check(self.set, self.since(missing=[{"term": "years before 2020", "why": "the data does not hold it"}]),
+                       self.server)
+        self.assertEqual(res["questions"][0]["state"], "refused")
+        self.assertIn("`missing` names a period (years before 2020)", res["flagged"][0])
+        self.assertIn("dataHolds", res["flagged"][0])
+        self.assertFalse((self.set / "routes.jsonl").exists())
+
+    def test_a_question_the_data_does_not_cover_in_full_has_a_route_that_runs_and_search_is_judged_on_it(self):
+        from boxes import score_rules
+        self.answers[self.Q] = answer([{"status": "Complete", "orders": 4}], grouped=["status"], measures=["order_count"])
+        res = gr.check(self.set, self.since(routes=[{"query": self.Q}], dataHolds="the years 2020 to 2024"), self.server)
+        self.assertEqual(res["flagged"], [])
+        [line] = ledger.read_jsonl(self.set / "routes.jsonl")
+        self.assertEqual((line["state"], line["dataHolds"], line["missing"]), ("runs", "the years 2020 to 2024", []))
+        [route] = line["routes"]
+        self.assertEqual(route["state"], "runs")
+        self.assertIn("the data holds: the years 2020 to 2024", route["note"])
+        self.assertEqual(route["needs"], ["dimension:order_items:status", "measure:order_items:order_count"])
+        # Search is judged on the route's fields like any other question: found, or missed.
+        item = {"routes": line["routes"], "missing": []}
+        self.assertEqual(searched(item, route["needs"])["search_outcome"], "first_search")
+        got = searched(item, ["dimension:order_items:status"])
+        self.assertEqual((got["search_outcome"], got["missing"]), ("never", ["measure:order_items:order_count"]))
+
+    def test_data_holds_needs_a_route_and_a_golden_with_no_value(self):
+        res = gr.check(self.set, self.since(dataHolds="the years 2020 to 2024"), self.server)
+        self.assertIn("`dataHolds` with no route", res["flagged"][0])
+        self.answers[self.Q] = answer([{"n": 943}])
+        res = gr.check(self.set, {"questions": [{"qid": "count", "routes": [{"query": self.Q}], "dataHolds": "x"}]},
+                       self.server)
+        self.assertIn("on a golden that holds a value", res["flagged"][0])
+        self.assertFalse((self.set / "routes.jsonl").exists())
+
+    def test_a_route_that_runs_carries_over_a_model_change(self):
+        self.answers[self.Q] = answer([{"status": "Complete", "orders": 4}], grouped=["status"], measures=["order_count"])
+        gr.check(self.set, self.since(routes=[{"query": self.Q}], dataHolds="the years 2020 to 2024"), self.server)
+        self.hash = "hash-2"
+        res = gr.rerun(self.set, self.server)
+        self.assertEqual((res["carried"], res["ask"]), (["since"], []))
+        line = gr.routes_for(self.set, "hash-2")["since"]
+        self.assertEqual((line["state"], line["dataHolds"]), ("runs", "the years 2020 to 2024"))
+
+    def test_the_data_has_no_such_thing_is_told_apart_from_a_definition_the_model_lacks(self):
+        from boxes import golden_rules, score_rules
+        res = gr.check(self.set, self.since(missing=[{"term": "sales regions", "lacks": "data",
+                                                      "why": "no table holds a region"}]), self.server)
+        self.assertEqual(res["flagged"], [])
+        [line] = ledger.read_jsonl(self.set / "routes.jsonl")
+        self.assertEqual((line["state"], line["missing"][0]["lacks"]), ("nothing_to_find", "data"))
+        data = searched({"routes": [], "missing": line["missing"]}, [])
+        lacked = searched({"routes": [], "missing": [{"term": "customer", "why": "w"}]}, [])
+        self.assertEqual((data["search_outcome"], lacked["search_outcome"], data["lacks"], lacked["lacks"]),
+                         ("no_route", "no_route", "data", "definition"))
+        self.assertEqual(data["note"], "the data has no such thing: sales regions")
+        self.assertEqual(lacked["note"], "the model lacks a definition the question rests on: customer")
+        self.assertEqual(golden_rules.lacks_of({"term": "customer"}), "definition")
+        # A right try makes a finding only where a definition is lacking: where the data has no such thing, a
+        # right answer says so, and needs no route.
+        self.assertTrue(score_rules.right_with_no_route({"missing": [{"term": "customer"}]}, "right"))
+        self.assertFalse(score_rules.right_with_no_route({"missing": line["missing"]}, "right"))
+        self.assertFalse(score_rules.right_with_no_route({"missing": [{"term": "customer"}]}, "wrong"))
+        self.assertFalse(score_rules.right_with_no_route({"routes": [{"state": "reproduces"}], "missing": []}, "right"))
+
+    def test_a_value_beside_the_data_has_no_such_thing_is_flagged(self):
+        res = gr.check(self.set, {"questions": [{"qid": "count", "missing": [{"term": "customer", "lacks": "data",
+                                                                                "why": "w"}]}]}, self.server)
+        self.assertTrue(any("the golden holds a value: the data does hold it" in f for f in res["flagged"]), res["flagged"])
+
+
+class RightWithNoRoute(unittest.TestCase):
+    """Diagnose makes a Finding of a try that was right although its routes say the model lacks a definition."""
+
+    def test_a_right_try_whose_routes_lack_a_definition_is_a_finding_against_the_set(self):
+        from boxes import diagnose_answer
+        sc = values.Scorecard(instrument="answer", measurement_id="m-1", golden_id="ky-1", workload_id="w-1",
+                              workload_version="v1", subject_id="sb-1", search_mode="lexical",
+                              statuses=["pass", "unsure", "fail"], totals={"items": 3}, at="2026-12-14T00:00:00+00:00",
+                              items=[{"qid": "lacks", "status": "pass", "try_outcome": "right"},
+                                     {"qid": "nodata", "status": "pass", "try_outcome": "followed_policy"},
+                                     {"qid": "wrong", "status": "fail", "try_outcome": "wrong"}])
+        m = values.Measurement(instrument="answer", workload_id="w-1", subject_id="sb-1", search_mode="lexical",
+                               started_at="2026-12-14T00:00:00+00:00", ended_at="2026-12-14T00:01:00+00:00",
+                               finished=True, items=[{"qid": "lacks", "event": {"final_query": "run: s -> { aggregate: n }"}}])
+        routes = values.Routes(workload_id="w-1", subject_id="sb-1", content_hash="h", items=[
+            {"qid": "lacks", "routes": [], "missing": [{"term": "woodpecker", "why": "no family"}]},
+            {"qid": "nodata", "routes": [], "missing": [{"term": "bird families", "lacks": "data", "why": "w"}]},
+            {"qid": "wrong", "routes": [], "missing": [{"term": "full species name", "why": "w"}]}])
+        self.assertEqual(diagnose_answer.diagnose(sc, m), [])
+        [f] = diagnose_answer.diagnose(sc, m, routes=routes)
+        self.assertEqual((f.cause, f.code, f.owner, f.failure_group), ("right with no route", "STALE-ROUTES", "dataset", "X13"))
+        [item] = f.items
+        self.assertEqual(item["qid"], "lacks")
+        self.assertIn("its routes say the model lacks a definition (woodpecker)", item["why"])
+        self.assertIn("Its query: run: s -> { aggregate: n }", item["why"])
+        self.assertIn("have the golden agent write a route from what the answers read", item["fix"])
+
+    def test_a_held_out_question_s_finding_item_holds_no_route_and_no_query(self):
+        """Paid run 10: the run's page in the history app printed held-out questions' text beside the queries
+        of their right answers, from these items. What Diagnose stores of a held-out question says that it is
+        in the finding, and nothing of its routes or of an answer's query: every reader of the record then
+        holds to it (the app, R show, box.py, a query of the model)."""
+        from boxes import diagnose_answer
+        why = "route 1 (run: a -> { aggregate: secret_measure }) no longer gives the golden's value"
+        verdict = lambda q, split, **more: {"qid": q, "status": "pass", "try_outcome": "right", "split": split,  # noqa: E731
+                                            **more}
+        sc = values.Scorecard(instrument="answer", measurement_id="m-1", golden_id="ky-1", workload_id="w-1",
+                              workload_version="v1", subject_id="sb-1", search_mode="lexical",
+                              statuses=["pass", "unsure", "fail"], totals={"items": 4}, at="2026-12-15T00:00:00+00:00",
+                              items=[verdict("dev-lacks", "dev"), verdict("held-lacks", "holdout"),
+                                     verdict("dev-stale", "dev", search={"stale_routes": True, "stale_why": why}),
+                                     verdict("held-stale", "test", search={"stale_routes": True, "stale_why": why})])
+        m = values.Measurement(instrument="answer", workload_id="w-1", subject_id="sb-1", search_mode="lexical",
+                               started_at="2026-12-15T00:00:00+00:00", ended_at="2026-12-15T00:01:00+00:00",
+                               finished=True, items=[{"qid": q, "event": {"final_query": f"run: s -> {{ aggregate: {q} }}"}}
+                                                     for q in ("dev-lacks", "held-lacks")])
+        routes = values.Routes(workload_id="w-1", subject_id="sb-1", content_hash="h", items=[
+            {"qid": q, "routes": [], "missing": [{"term": "woodpecker", "why": "no family"}]}
+            for q in ("dev-lacks", "held-lacks")])
+        stale, right = diagnose_answer.diagnose(sc, m, routes=routes)
+        for f in (stale, right):
+            by = {i["qid"]: i for i in f.items}
+            (held,) = [i for q, i in by.items() if q.startswith("held-")]
+            (dev,) = [i for q, i in by.items() if q.startswith("dev-")]
+            # The working question keeps its reason; the held-out one is in the finding, flagged, with none.
+            self.assertTrue(dev["why"])
+            self.assertNotIn("held_out", dev)
+            self.assertEqual((held["why"], held["held_out"]), ("", True))
+            text = json.dumps(held)
+            for leak in ("run:", "secret_measure", "woodpecker", "aggregate"):
+                self.assertNotIn(leak, text)
+
+
+class Checked(Base):
+    """Two questions whose routes were checked on the first model version; the server now serves the second."""
+
+    def setUp(self):
+        super().setUp()
+        self.q_count = "run: order_items -> { where: status = 'Complete'; aggregate: n is count(customers.customer_id) }"
+        self.q_rev = "run: order_items -> { aggregate: revenue is total_sales }"
+        self.answers[self.q_count] = answer([{"n": 943}], filtered=["status"], measures=["customers.customer_id"])
+        self.answers[self.q_rev] = answer([{"revenue": 10.0}], measures=["total_sales"])
+        gr.check(self.set, self.reply(count=[self.q_count], rev=[self.q_rev]), self.server)
+        self.hash = "hash-2"
+
+
+
+class Rerun(Checked):
+    def test_routes_that_still_give_their_value_carry_over(self):
+        res = gr.rerun(self.set, self.server)
+        self.assertEqual((sorted(res["carried"]), res["ask"], res["flagged"]), (["count", "rev"], [], []))
+        self.assertEqual({x["model"] for x in gr.read_routes(self.set)}, {"hash-1", "hash-2"})
+
+    def test_a_rename_asks_the_golden_agent_again_and_nobody_waits(self):
+        self.answers[self.q_rev] = {"rows": [], "error": "HTTP 400: 'total_sales' is not defined", "path": None}
+        res = gr.rerun(self.set, self.server)
+        self.assertEqual((res["ask"], res["actions"]["rev"]), (["rev"], "rewrite"))
+
+    def test_a_change_of_value_goes_by_authority(self):
+        self.answers[self.q_rev] = answer([{"revenue": 11.0}], measures=["total_sales"])
+        self.answers[self.q_count] = answer([{"n": 974}], measures=["customers.customer_id"])
+        res = gr.rerun(self.set, self.server, changed_by="loop")
+        self.assertEqual(res["actions"], {"count": "wait_for_person", "rev": "needs_source"})
+        res = gr.rerun(self.set, self.server, changed_by="person", from_model="hash-1")
+        self.assertEqual(res["actions"]["rev"], "rederive_and_report")
+
+    def test_an_aimed_question_with_no_route_that_carries_is_asked_again(self):
+        res = gr.rerun(self.set, self.server, aims=["held"])
+        self.assertEqual(res["ask"], ["held"])
+
+    def test_an_aimed_question_is_asked_again_though_its_old_routes_still_give_the_value(self):
+        # Paid run 6: the old routes of the two fixed questions still reproduced on the edit, so they were
+        # "carried over" and went on saying the model lacks the term the edit had just defined.
+        res = gr.rerun(self.set, self.server, aims=["count"])
+        self.assertEqual((res["carried"], res["ask"], res["actions"]["count"]), (["rev"], ["count"], "rewrite"))
+        # Until the agent writes them, the question has no routes on the new version: nothing stale is read.
+        w = pin.workload(self.set)
+        edit = values.Subject(content_hash="hash-2", environment="e", package="p", model_path="m.malloy",
+                              mcp_url="", publisher="", search_mode="lexical")
+        self.assertEqual([i["qid"] for i in pin.routes(self.set, w, edit).items], ["rev"])
+        # Run again, nothing settled is run twice, and the waiting question is asked again.
+        res = gr.rerun(self.set, self.server, aims=["count"], from_model="hash-1")
+        self.assertEqual((res["carried"], res["settled"], res["ask"]), ([], ["rev"], ["count"]))
+
+    def lacking(self, derivation=True):
+        """`count` as the model lacks its definition on hash-1, with or without a derivation; then hash-2."""
+        self.hash = "hash-1"
+        gr.check(self.set, {"questions": [{"qid": "count", "routes": [],
+                                           "missing": [{"term": "customer", "why": "no delivered field"}],
+                                           **({"derivation": [{"query": self.q_count}]} if derivation else {})}]},
+                 self.server)
+        self.hash = "hash-2"
+
+    def edit_items(self):
+        edit = values.Subject(content_hash="hash-2", environment="e", package="p", model_path="m.malloy",
+                              mcp_url="", publisher="", search_mode="lexical")
+        return {i["qid"]: i for i in pin.routes(self.set, pin.workload(self.set), edit).items}
+
+    def test_a_question_with_no_route_carries_over_and_is_read_on_the_new_version(self):
+        # With no route there is nothing to run. Before, such a line waited for the golden agent on every
+        # new version and nobody asked, so the question read "not checked" on every edit.
+        for derivation in (False, True):
+            with self.subTest(derivation=derivation):
+                self.lacking(derivation)
+                res = gr.rerun(self.set, self.server, from_model="hash-1")
+                self.assertEqual((sorted(res["carried"]), res["ask"], res["flagged"]), (["count", "rev"], [], []))
+                line = gr.routes_for(self.set, "hash-2")["count"]
+                self.assertEqual((line["state"], line["routes"], line["action"]), ("nothing_to_find", [], "carry"))
+                self.assertEqual([d["state"] for d in line.get("derivation") or []],
+                                 ["reproduces"] if derivation else [])
+                self.assertEqual([m["term"] for m in self.edit_items()["count"]["missing"]], ["customer"])
+                (self.set / "routes.jsonl").write_text("".join(
+                    json.dumps(x) + "\n" for x in gr.read_routes(self.set) if x["model"] == "hash-1"))
+
+    def test_an_aimed_question_with_no_route_is_asked_whether_the_model_now_defines_the_term(self):
+        self.lacking()
+        res = gr.rerun(self.set, self.server, aims=["count"], from_model="hash-1")
+        self.assertEqual((res["ask"], res["actions"]["count"]), (["count"], "rewrite"))
+        self.assertNotIn("count", self.edit_items())
+
+    def test_a_derivation_that_moved_goes_by_authority_and_one_that_stopped_running_is_reported(self):
+        self.lacking()
+        self.answers[self.q_count] = answer([{"n": 974}], measures=["customers.customer_id"])
+        res = gr.rerun(self.set, self.server, from_model="hash-1")
+        self.assertEqual(res["actions"]["count"], "wait_for_person")
+        self.assertIn("count: its derivation over the model's fields gives another value on this model version. "
+                      "The authority is a person or a document", res["flagged"][0])
+        (self.set / "routes.jsonl").write_text("".join(
+            json.dumps(x) + "\n" for x in gr.read_routes(self.set) if x["model"] == "hash-1"))
+        self.answers[self.q_count] = {"rows": [], "error": "HTTP 400: 'status' is not defined", "path": None}
+        res = gr.rerun(self.set, self.server, from_model="hash-1")
+        # The question still has no route, so nothing waits: the line is read, and the derivation is reported.
+        self.assertEqual((res["actions"]["count"], res["ask"]), ("carry", []))
+        self.assertIn("count: its derivation over the model's fields does not run on this model version "
+                      "(HTTP 400: 'status' is not defined)", res["flagged"][0])
+        self.assertIn("count", self.edit_items())
+
+    def test_routes_start_from_the_nearest_version_that_holds_them(self):
+        # An edit kept earlier in the run had `rev` written again; the next edit stands on it, not on the base.
+        newer = "run: order_items -> { aggregate: revenue is net_sales }"
+        self.answers[newer] = answer([{"revenue": 10.0}], measures=["net_sales"])
+        gr.check(self.set, self.reply(rev=[newer]), self.server)  # on hash-2
+        self.hash = "hash-3"
+        res = gr.rerun(self.set, self.server, from_model=["hash-2", "hash-1"])
+        self.assertEqual(sorted(res["carried"]), ["count", "rev"])
+        lines = gr.routes_for(self.set, "hash-3")
+        self.assertEqual((lines["rev"]["routes"][0]["query"], lines["rev"]["by"]), (newer, "rerun from hash-2"))
+        self.assertEqual(lines["count"]["by"], "rerun from hash-1")
+
+
+class Rewrite(Checked):
+    """After an edit that changed the model's fields, the golden agent writes the routes of the questions
+    it aims at again, and the script keeps them only when they give the golden's value (GO7). The agent
+    is faked: its reply is written by hand."""
+    NEW = "run: order_items -> { aggregate: n is delivered_customer_count }"
+
+    def setUp(self):
+        super().setUp()
+        gr.rerun(self.set, self.server, aims=["count"])
+        self.asked = []
+
+        def agent(text, **kw):
+            self.asked.append((text, kw))
+            kw["save_transcript"].write_text("{}\n")
+            return mock.Mock(text=json.dumps(self.said), cost_usd=0.83, error=None)
+        p = mock.patch.object(gr, "SPAWN", agent)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def edit_routes(self):
+        w = pin.workload(self.set)
+        edit = values.Subject(content_hash="hash-2", environment="e", package="p", model_path="m.malloy",
+                              mcp_url="", publisher="", search_mode="lexical")
+        return {i["qid"]: i for i in pin.routes(self.set, w, edit).items}
+
+    def test_a_rewritten_route_is_kept_because_it_gives_the_goldens_value(self):
+        self.said = self.reply(count=[self.NEW])
+        self.answers[self.NEW] = answer([{"n": 943}], measures=["delivered_customer_count"])
+        got = gr.rewrite(self.set, self.server, ["count"], self.root / "work", by="golden agent, after c2")
+        self.assertEqual((got["written"], got["not_written"], got["cost_usd"]), ({"count": "reproduces"}, [], 0.83))
+        self.assertTrue(pathlib.Path(got["transcript"]).is_file())
+        self.assertEqual(json.loads((self.root / "work" / "reply.json").read_text()), self.said)
+        line = gr.routes_for(self.set, "hash-2")["count"]
+        self.assertEqual((line["by"], line.get("action"), line["missing"]), ("golden agent, after c2", None, []))
+        self.assertEqual(self.edit_routes()["count"]["routes"][0]["fields"], ["delivered_customer_count"])
+        # Only the aimed question was sent to the agent.
+        self.assertEqual([q["qid"] for q in json.loads((self.root / "work" / "questions.json").read_text())
+                          ["questions"]], ["count"])
+
+    def test_a_rewrite_adds_a_way_to_answer_and_takes_none_away(self):
+        """Paid run 10: the routes written again for an edit read a field no stored search had asked for, in
+        place of the one the question's route read before. The earlier route still gave the golden's value
+        on the edit, and the aimed questions read "needed a listing" all the same: the target had moved.
+        The route written before still stands while it gives the value on this version."""
+        self.said = self.reply(count=[self.NEW])
+        self.answers[self.NEW] = answer([{"n": 943}], measures=["delivered_customer_count"])
+        gr.rewrite(self.set, self.server, ["count"], self.root / "work")
+        line = gr.routes_for(self.set, "hash-2")["count"]
+        self.assertEqual([(r["query"], r["origin"], r["state"], r.get("from") or "") for r in line["routes"]],
+                         [(self.NEW, "golden_agent", "reproduces", ""),
+                          (self.q_count, "golden_agent", "reproduces", "written before this change (hash-1)")])
+        item = self.edit_routes()["count"]
+        # A search that returns what the earlier route reads is still a search that found a way to answer.
+        was = searched(item, ["source:order_items:order_items", "dimension:order_items:status",
+                              "dimension:order_items:customers.customer_id"])
+        self.assertEqual((was["search_outcome"], was["route"]), ("first_search", 1))
+        new = searched(item, ["source:order_items:order_items", "measure:order_items:delivered_customer_count"])
+        self.assertEqual((new["search_outcome"], new["route"]), ("first_search", 0))
+
+    def test_a_rewrite_does_not_keep_an_earlier_route_that_no_longer_gives_the_value(self):
+        self.answers[self.q_count] = answer([{"n": 974}], filtered=["status"], measures=["customers.customer_id"])
+        gr.rerun(self.set, self.server, aims=["count"])
+        self.hash = "hash-3"
+        gr.rerun(self.set, self.server, aims=["count"], from_model="hash-1")
+        self.said = self.reply(count=[self.NEW])
+        self.answers[self.NEW] = answer([{"n": 943}], measures=["delivered_customer_count"])
+        gr.rewrite(self.set, self.server, ["count"], self.root / "work")
+        self.assertEqual([r["query"] for r in gr.routes_for(self.set, "hash-3")["count"]["routes"]], [self.NEW])
+
+    def test_a_rewrite_that_repeats_the_earlier_route_keeps_it_once(self):
+        self.said = self.reply(count=[self.q_count])
+        gr.rewrite(self.set, self.server, ["count"], self.root / "work")
+        self.assertEqual([(r["query"], r.get("from") or "") for r in gr.routes_for(self.set, "hash-2")["count"]["routes"]],
+                         [(self.q_count, "")])
+
+    def test_a_rewritten_route_that_gives_another_value_is_not_kept_and_no_golden_changes(self):
+        self.said = self.reply(count=[self.NEW])
+        self.answers[self.NEW] = answer([{"n": 974}], measures=["delivered_customer_count"])
+        before = (self.set / "cases.jsonl").read_text()
+        got = gr.rewrite(self.set, self.server, ["count"], self.root / "work")
+        self.assertEqual((got["written"], got["not_written"]), ({}, ["count"]))
+        self.assertTrue(any("no route gives the golden's value" in f for f in got["flagged"]))
+        self.assertTrue(any('its route check reads "not checked"' in f for f in got["flagged"]))
+        # The question still waits: no routes on the edit, and the golden is as it was (not sent to review).
+        self.assertNotIn("count", self.edit_routes())
+        self.assertEqual(gr.routes_for(self.set, "hash-2")["count"]["action"], "rewrite")
+        self.assertEqual((self.set / "cases.jsonl").read_text(), before)
+
+    def test_an_agent_that_says_the_model_still_lacks_the_term_is_kept_as_nothing_to_find(self):
+        self.said = self.reply(count={"missing": [{"term": "customer", "why": "still no delivered count"}]})
+        got = gr.rewrite(self.set, self.server, ["count"], self.root / "work")
+        self.assertEqual(got["written"], {"count": "nothing_to_find"})
+
+    def test_an_agent_that_gives_a_route_beside_a_missing_definition_is_not_written(self):
+        self.said = {"questions": [{"qid": "count", "routes": [{"query": self.NEW}],
+                                    "missing": [{"term": "customer", "why": "still no delivered count"}]}]}
+        got = gr.rewrite(self.set, self.server, ["count"], self.root / "work")
+        self.assertEqual((got["written"], got["not_written"]), ({}, ["count"]))
+        self.assertTrue(any("route(s) beside `missing`" in f for f in got["flagged"]))
+        self.assertEqual(gr.routes_for(self.set, "hash-2")["count"]["action"], "rewrite")
+
+    def test_a_question_the_agent_left_out_is_not_written(self):
+        self.said = {"questions": []}
+        got = gr.rewrite(self.set, self.server, ["count"], self.root / "work")
+        self.assertEqual((got["written"], got["not_written"]), ({}, ["count"]))
+
+
+class AfterAnEditInTheLoop(Checked):
+    """R measure on a candidate runs the stored routes on the edit, has the golden agent write again the
+    routes of the questions an edit that changed the model's fields aims at, and keeps the edit's Routes
+    value (record.golden_routes_after_edit)."""
+    NEW = "run: order_items -> { aggregate: n is delivered_customer_count }"
+    F = {"model_path": "m.malloy", "source": "order_items", "name": "total_sales", "kind": "measure",
+         "described": True, "indexed": False}
+
+    def setUp(self):
+        super().setUp()
+        self.calls = []
+
+        def agent(text, **kw):
+            self.calls.append(kw)
+            return mock.Mock(text=json.dumps(self.reply(count=[self.NEW])), cost_usd=0.83, error=None)
+        p = mock.patch.object(gr, "SPAWN", agent)
+        p.start()
+        self.addCleanup(p.stop)
+        self.answers[self.NEW] = answer([{"n": 943}], measures=["delivered_customer_count"])
+
+    def run_after(self, base_fields, fields, aims, budget=None, kind="define"):
+        import argparse
+        import contextlib
+        import io
+        import record
+        out = self.root / "record"
+        st = store.Store(out, "p")
+        mk = lambda h: values.Subject(content_hash=h, environment="e", package="p", model_path="m.malloy",  # noqa: E731
+                                      mcp_url="", publisher="http://model", search_mode="lexical")
+        base, edit = mk("hash-1"), mk("hash-2")
+        st.write_subject(base)
+        st.write_subject_fields(base.id, base_fields)
+        state = record.State.load(out)
+        state.update(workflow="w1", target="p", budget_usd=budget,
+                     candidates={"1": {"id": "c1", "kind": "quality", "last": "open", "targets": aims,
+                                       "edit_kind": kind}})
+        self.state, self.edit = state, edit
+        a = argparse.Namespace(set_dir=self.set, out=out, workdir=self.root / "work")
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            res = record.golden_routes_after_edit(a, state, st, base, edit, fields, state["candidates"]["1"])
+        return res, st, edit, err.getvalue()
+
+    def test_an_edit_that_changes_no_field_asks_nobody_and_keeps_the_routes(self):
+        res, st, edit, err = self.run_after([self.F], [self.F], ["count"])
+        self.assertEqual((sorted(res["carried"]), res["ask"], self.calls), (["count", "rev"], [], []))
+        rid = st.rows("routes", subject_id=edit.id)[0]["routes_id"]
+        self.assertEqual([i["qid"] for i in st.routes(rid).items], ["count", "rev"])
+        self.assertIn("golden routes on the edit: 2 carried over", err)
+        self.assertNotIn("routes", self.state["candidates"]["1"])
+
+    def test_an_edit_that_changes_fields_has_the_aimed_routes_written_again_before_it_is_scored(self):
+        new = {**self.F, "name": "delivered_customer_count"}
+        res, st, edit, err = self.run_after([self.F], [self.F, new], ["count"])
+        self.assertEqual((res["carried"], res["ask"], len(self.calls)), (["rev"], ["count"], 1))
+        self.assertIn("1 carried over; the edit changed the model's fields", err)
+        self.assertIn("the golden agent wrote the routes of 1 of 1 aimed question(s) again ($0.83), each "
+                      "checked to give its golden's value: count (reproduces)", err)
+        # The record's Routes for the edit read the new route, and the agent's cost is in the run's spend.
+        routes = {i["qid"]: i for i in st.routes_of(None, edit.id).items}
+        self.assertEqual(routes["count"]["routes"][0]["fields"], ["delivered_customer_count"])
+        self.assertEqual(self.state["extra_usd"], 0.83)
+        c = self.state["candidates"]["1"]
+        self.assertEqual((c["routes"]["written"], c["routes"]["not_written"], c["model"], c["subject"]),
+                         ({"count": "reproduces"}, [], "hash-2", edit.id))
+        self.assertEqual(st.subject_fields(edit.id)[1]["name"], "delivered_customer_count")
+        # The same model version again (the second answer run, a rerun): nobody is asked twice.
+        import argparse
+        import contextlib
+        import io
+        import record
+        a = argparse.Namespace(set_dir=self.set, out=self.root / "record", workdir=self.root / "work")
+        with contextlib.redirect_stderr(io.StringIO()):
+            record.golden_routes_after_edit(a, self.state, st, st.subject(st.rows("subject")[0]["subject_id"])
+                                            if False else values.Subject(
+                                                content_hash="hash-1", environment="e", package="p",
+                                                model_path="m.malloy", mcp_url="", publisher="http://model",
+                                                search_mode="lexical"), edit, [self.F, new], c)
+        self.assertEqual(len(self.calls), 1)
+
+    def test_a_route_the_agent_gets_wrong_leaves_the_question_unchecked_and_says_so(self):
+        self.answers[self.NEW] = answer([{"n": 974}], measures=["delivered_customer_count"])
+        res, st, edit, err = self.run_after([self.F], [self.F, {**self.F, "name": "delivered_customer_count"}],
+                                            ["count"])
+        self.assertIn("NOT written again: count", err)
+        self.assertIn("golden_routes.py rewrite --set", err)
+        self.assertEqual([i["qid"] for i in st.routes_of(None, edit.id).items], ["rev"])
+        self.assertEqual(self.state["candidates"]["1"]["routes"]["not_written"], ["count"])
+        import argparse
+        import record
+        said = record.routes_words(argparse.Namespace(set_dir=self.set), self.state["candidates"]["1"]["routes"])
+        self.assertIn("wrote the routes of 0 aimed question(s) again, and NOT those of count (route check "
+                      "\"not checked\"", said)
+
+    def test_the_agent_call_is_inside_the_budget(self):
+        import record
+        with self.assertRaises(record.Refused) as e:
+            self.run_after([self.F], [self.F, {**self.F, "name": "delivered_customer_count"}], ["count"],
+                           budget=0.1)
+        # Paid run 7 measured the call at $0.22, where the estimate was $1.
+        self.assertIn("the golden agent's rewrite of the routes of 1 question(s) on the edit would cost about "
+                      "$0.25", str(e.exception))
+        self.assertEqual(self.calls, [])
+
+    def test_with_no_stored_fields_of_the_base_the_kind_of_edit_says_whether_fields_changed(self):
+        res, _, _, _ = self.run_after([], [self.F], ["count"], kind="describe")
+        self.assertEqual((res["changed"], res["ask"]), (False, []))
+
+
+class Resolve(Base):
+    def setUp(self):
+        super().setUp()
+        q = "run: order_items -> { aggregate: revenue is total_sales }"
+        self.answers[q] = answer([{"revenue": 12.0}], measures=["total_sales"])
+        gr.check(self.set, self.reply(rev=[q]), self.server)
+
+    def test_a_person_settles_it_with_a_reason(self):
+        g = gr.resolve(self.set, "rev", "model", "Ana", "the raw derivation summed only shipped lines")
+        self.assertEqual((g["status"], g["value"]), ("verified", [{"revenue": 12.0}]))
+        self.assertEqual(g["disagreement"]["resolved"]["why"], "the raw derivation summed only shipped lines")
+
+    def test_the_review_agent_settles_nothing_the_set_did_not_turn_it_on_for(self):
+        with self.assertRaises(SystemExit) as e:
+            gr.resolve(self.set, "rev", "raw", "review_agent", "the model sums a column the data lacks")
+        self.assertIn("does not turn the review agent on", str(e.exception))
+        with open(self.set / "eval.toml", "a") as f:
+            f.write('\n[signoff]\nby = "review_agent"\nturned_on_by = "Ana"\n')
+        g = gr.resolve(self.set, "rev", "raw", "review_agent", "the model sums a column the data lacks")
+        self.assertEqual(g["value"], {"revenue": 10.0})
+
+    def test_the_review_agent_turned_on_during_a_run_settles_nothing_until_the_run_ends(self):
+        """Who signs is what the open run began with (R keeps it), not what the set says now."""
+        out = self.root / "opt"
+        out.mkdir()
+        with open(self.set / "eval.toml", "a") as f:
+            f.write('\n[signoff]\nby = "review_agent"\nturned_on_by = "Ana"\n')
+        state = {"workflow": "w1", "step": {"seq": 1, "task": "improve-quality"},
+                 "signoff": {"by": "person", "turnedOnBy": ""}}
+        (out / "state.json").write_text(json.dumps(state))
+        why = "the model sums a column the data lacks"
+        for kw, env in (({"out": out}, {}), ({}, {"R_OUT": str(out)})):  # named, or R's own out folder
+            with mock.patch.dict(os.environ, env), self.assertRaises(SystemExit) as e:
+                gr.resolve(self.set, "rev", "raw", "review_agent", why, **kw)
+            self.assertIn("does not turn the review agent on", str(e.exception))
+            self.assertIn("the run that is open began with a person signing", str(e.exception))
+        # A run that pinned nothing reads the strictest too; a person still settles it.
+        (out / "state.json").write_text(json.dumps({**state, "signoff": None}))
+        with self.assertRaises(SystemExit):
+            gr.resolve(self.set, "rev", "raw", "review_agent", why, out=out)
+        # Once the run has ended, the set's setting is the one in force.
+        (out / "state.json").write_text(json.dumps({**state, "step": None}))
+        self.assertEqual(gr.resolve(self.set, "rev", "raw", "review_agent", why, out=out)["value"], {"revenue": 10.0})
+
+    def test_a_run_that_began_with_the_review_agent_on_lets_it_settle(self):
+        out = self.root / "opt"
+        out.mkdir()
+        on = {"by": "review_agent", "turnedOnBy": "Ana"}
+        with open(self.set / "eval.toml", "a") as f:
+            f.write('\n[signoff]\nby = "review_agent"\nturned_on_by = "Ana"\n')
+        (out / "state.json").write_text(json.dumps({"workflow": "w1", "step": {"seq": 1, "task": "t"}, "signoff": on}))
+        from boxes import pin
+        self.assertEqual(pin.run_signoff({"by": "review_agent", "turned_on_by": "Ana"}, out)[0], on)
+        # Turned off during the run: off at once, since only turning it on waits for the next run.
+        self.assertEqual(pin.run_signoff({}, out)[0], {"by": "person", "turnedOnBy": ""})
+        g = gr.resolve(self.set, "rev", "raw", "review_agent", "the model sums a column the data lacks", out=out)
+        self.assertEqual(g["value"], {"revenue": 10.0})
+
+
+class Request(Base):
+    def test_the_agent_gets_the_whole_model_and_each_goldens_fixed_part(self):
+        out = self.root / "work"
+        text = gr.request(self.set, self.server, ["count"], out)
+        self.assertIn("model/m.malloy", text)
+        self.assertIn("data, model_definition, business_definition, attested_value, nobody", text)
+        q = json.loads((out / "questions.json").read_text())
+        self.assertEqual(q["questions"][0]["golden"]["authority"], "business_definition")
+        self.assertNotIn("status", q["questions"][0]["golden"])
+
+
+class PinKeepsTheRoutes(Base):
+    def test_pin_builds_the_routes_of_its_model_version_and_the_record_keeps_them(self):
+        q = "run: order_items -> { aggregate: revenue is total_sales }"
+        self.answers[q] = answer([{"revenue": 10.0}], measures=["total_sales"])
+        gr.check(self.set, self.reply(rev=[q], count={"missing": [{"term": "customer", "why": "w"}]}), self.server)
+        w = pin.workload(self.set)
+        s = values.Subject(content_hash="hash-1", environment="e", package="p", model_path="m.malloy",
+                           mcp_url="", publisher="", search_mode="lexical")
+        r = pin.routes(self.set, w, s)
+        self.assertEqual([i["qid"] for i in r.items], ["count", "rev"])
+        self.assertEqual(r.parents(), [w.id, s.id])
+        st = store.Store(self.root / "record", "p")
+        st.write_routes(r)
+        self.assertEqual(st.routes(r.id), r)
+        self.assertEqual(pin.routes(self.set, w, values.Subject(**{**s.__dict__, "content_hash": "other"})).items, [])
+
+
+class TheFileARouteIsSentTo(Base):
+    """A package with an index.malloy answers a query only through that file."""
+    Q = "run: order_items -> { aggregate: revenue is total_sales }"
+
+    def sent_to(self, listed):
+        sent = []
+
+        def send(*a):
+            sent.append(a[3])
+            return answer([{"revenue": 10.0}], measures=["total_sales"])
+        with mock.patch.object(gr, "SEND", side_effect=send), mock.patch.object(gr, "MODEL_PATHS", listed):
+            gr.check(self.set, self.reply(rev=[self.Q]), gr.Server(self.set, "http://model"))
+        return sent
+
+    def test_the_set_s_model_file_while_the_package_serves_it(self):
+        self.assertEqual(self.sent_to(lambda *a: ["m.malloy", "report.malloy"]), ["m.malloy"])
+
+    def test_the_surface_file_once_a_curate_edit_hides_the_set_s_model_file(self):
+        self.assertEqual(self.sent_to(lambda *a: ["index.malloy", "report.malloy"]), ["index.malloy"])
+
+    def test_a_list_that_cannot_be_read_leaves_the_set_s_path(self):
+        def down(*a):
+            raise OSError("connection refused")
+        self.assertEqual(self.sent_to(down), ["m.malloy"])
+        self.assertEqual(self.sent_to(lambda *a: ["other.malloy"]), ["m.malloy"])
+
+
+class Copies(Base):
+    """A route keeps what its own query gives on each published source built on its source."""
+    Q = "run: order_items -> { aggregate: revenue is total_sales }"
+    DEFS = {"order_items": {"parent": None, "file": "m.malloy", "where": False},
+            "overview": {"parent": "order_items", "file": "overview.malloy", "where": False},
+            "scoped": {"parent": "order_items", "file": "app.malloy", "where": True},
+            "hidden": {"parent": "order_items", "file": "internal.malloy", "where": False}}
+
+    def setUp(self):
+        super().setUp()
+        self.sent: list[tuple] = []
+        published = {**ENTITIES, "overview": {"measure:total_sales"}, "scoped": {"measure:total_sales"}}
+
+        def send(*a):
+            self.sent.append(a)
+            return self.answers[a[-1]]
+        for patch in (mock.patch.object(gr, "SEND", side_effect=send),
+                      mock.patch.object(gr, "ENTITIES", lambda *a: published),
+                      mock.patch.object(gr, "SOURCES", lambda repo: self.DEFS)):
+            patch.start()
+            self.addCleanup(patch.stop)
+        self.answers[self.Q] = answer([{"revenue": 10.0}], measures=["total_sales"])
+        self.answers[self.Q.replace("order_items", "overview")] = answer([{"revenue": 10.0}], source="overview")
+        # The data app's source filters, so the same query gives another value there.
+        self.answers[self.Q.replace("order_items", "scoped")] = answer([{"revenue": 7.5}], source="scoped")
+
+    def copies(self, line=None):
+        """The copy routes of the one stored line (or of `line`)."""
+        line = line or ledger.read_jsonl(self.set / "routes.jsonl")[0]
+        return gr.copies_of(line["routes"])
+
+    def test_check_runs_a_reproducing_route_on_each_published_copy_in_the_file_that_declares_it(self):
+        gr.check(self.set, self.reply(rev=[self.Q]), self.server)
+        [line] = ledger.read_jsonl(self.set / "routes.jsonl")
+        # A copy is a route of its own, after the golden agent's, and says where it came from.
+        self.assertEqual([(r["source"], r["origin"]) for r in line["routes"]],
+                         [("order_items", "golden_agent"), ("overview", "copy"), ("scoped", "copy")])
+        copies = self.copies(line)
+        # `hidden` is built on order_items too, and the served model does not publish it: not a copy.
+        self.assertEqual([(c["source"], c["model_path"], c["state"], c["from"]) for c in copies],
+                         [("overview", "overview.malloy", "reproduces", "order_items"),
+                          ("scoped", "app.malloy", "differs", "order_items")])
+        self.assertEqual(copies[0]["query"], "run: overview -> { aggregate: revenue is total_sales }")
+        self.assertEqual((copies[0]["fields"], copies[0]["needs"]), (["total_sales"], ["measure:overview:total_sales"]))
+        self.assertEqual([a[3] for a in self.sent], ["m.malloy", "overview.malloy", "app.malloy"])
+        # The question's state is the golden agent's route's: a copy that gives another value says nothing of it.
+        self.assertEqual(line["state"], "reproduces")
+
+    def test_a_package_that_publishes_no_copy_keeps_one_route_and_runs_nothing_more(self):
+        with mock.patch.object(gr, "SOURCES", lambda repo: {"order_items": self.DEFS["order_items"]}):
+            gr.check(self.set, self.reply(rev=[self.Q]), self.server)
+        [line] = ledger.read_jsonl(self.set / "routes.jsonl")
+        self.assertEqual([r["origin"] for r in line["routes"]], ["golden_agent"])
+        self.assertEqual(len(self.sent), 1)
+
+    def test_routes_stored_before_copies_were_kept_are_filled_in_once_and_free(self):
+        with mock.patch.object(gr, "SOURCES", lambda repo: {}):
+            gr.check(self.set, self.reply(rev=[self.Q], count={"missing": [{"term": "customer", "why": "w"}]}),
+                     self.server)
+        self.sent.clear()
+        res = gr.fill_copies(self.set, self.server)
+        self.assertEqual((res["checked"], res["sources"]), (["rev"], {"order_items": ["overview", "scoped"]}))
+        self.assertEqual(res["differs"], ["rev: on scoped (revenue differ)"])
+        self.assertEqual((res["reproduces"], res["unchecked"], res["fails"]), (["rev: on overview"], [], []))
+        line = gr.routes_for(self.set, "hash-1")["rev"]
+        self.assertEqual([c["state"] for c in self.copies(line)], ["reproduces", "differs"])
+        self.assertEqual(len(self.sent), 2)
+        # Asked again, it runs nothing: the copies are on the line.
+        self.sent.clear()
+        self.assertEqual(gr.fill_copies(self.set, self.server)["checked"], [])
+        self.assertEqual(self.sent, [])
+
+    def test_two_routes_that_read_the_same_fields_have_one_copy_and_it_is_not_run_again(self):
+        """Two of the golden agent's routes read the same source and fields and both give the value (the
+        second is the first written out again with another layout, as a rewrite after a model change keeps
+        an earlier route beside the new one). Their copies are the same route, so one is kept (assemble).
+        The stale check counted two, so every later check ran the copies' queries again and wrote the
+        unchanged line again."""
+        again = self.Q.replace("{ aggregate", "{\n  aggregate")
+        for source, rows in (("order_items", 10.0), ("overview", 10.0), ("scoped", 7.5)):
+            self.answers[again.replace("order_items", source)] = self.answers[self.Q.replace("order_items", source)]
+        gr.check(self.set, self.reply(rev=[self.Q, again]), self.server)
+        [line] = ledger.read_jsonl(self.set / "routes.jsonl")
+        self.assertEqual([(r["source"], r["origin"], r["state"]) for r in line["routes"]],
+                         [("order_items", "golden_agent", "reproduces"), ("order_items", "golden_agent", "reproduces"),
+                          ("overview", "copy", "reproduces"), ("scoped", "copy", "differs")])
+        wrote = (self.set / "routes.jsonl").read_text()
+        self.sent.clear()
+        self.assertEqual(gr.fill_copies(self.set, self.server)["checked"], [])
+        self.assertEqual(self.sent, [])
+        self.assertEqual((self.set / "routes.jsonl").read_text(), wrote)
+        # A route on another field still gets its own copies: nothing is merged that reads something else.
+        other = "run: order_items -> { aggregate: revenue is total_sales; where: status = 'Complete' }"
+        self.answers[other] = answer([{"revenue": 10.0}], measures=["total_sales"], filtered=["status"])
+        self.answers[other.replace("order_items", "overview")] = answer([{"revenue": 10.0}], source="overview")
+        self.answers[other.replace("order_items", "scoped")] = answer([{"revenue": 7.5}], source="scoped")
+        gr.check(self.set, self.reply(rev=[self.Q, other]), self.server)
+        [line] = ledger.read_jsonl(self.set / "routes.jsonl")
+        self.assertEqual(len(self.copies(line)), 4)
+        self.sent.clear()
+        self.assertEqual(gr.fill_copies(self.set, self.server)["checked"], [])
+        self.assertEqual(self.sent, [])
+
+    # ---- paid run 9: on a package with an index.malloy the copy's query went to the file that declares
+    # the copy, which answers 404, and the 404 was kept as "the route fails" and read as another answer.
+
+    def curated(self):
+        """The package publishes through index.malloy: order_items and, a query over it, overview."""
+        defs = {"order_items": self.DEFS["order_items"],
+                "overview": {"parent": "order_items", "file": "m.malloy", "where": False, "by": "query"}}
+        for patch in (mock.patch.object(gr, "MODEL_PATHS", lambda *a: ["index.malloy"]),
+                      mock.patch.object(gr, "SOURCES", lambda repo: defs)):
+            patch.start()
+            self.addCleanup(patch.stop)
+        return gr.Server(self.set, "http://model")
+
+    def test_on_a_package_with_an_index_file_a_copy_s_query_goes_through_that_file(self):
+        server = self.curated()
+        gr.check(self.set, self.reply(rev=[self.Q]), server)
+        [line] = ledger.read_jsonl(self.set / "routes.jsonl")
+        [c] = self.copies(line)
+        self.assertEqual((c["source"], c["model_path"], c["state"], c["built"]),
+                         ("overview", "index.malloy", "reproduces", "query"))
+        # The route and its copy were both sent to the file the package publishes, never to m.malloy.
+        self.assertEqual([a[3] for a in self.sent], ["index.malloy", "index.malloy"])
+
+    def test_an_http_error_is_could_not_be_checked_never_another_answer(self):
+        server = self.curated()
+        self.answers[self.Q.replace("order_items", "overview")] = {
+            "rows": [], "error": 'HTTP 404: {"code":404,"message":"No queryable model"}', "httpStatus": 404}
+        gr.check(self.set, self.reply(rev=[self.Q]), server)
+        [c] = self.copies()
+        self.assertEqual(c["state"], "unchecked")
+        self.assertIn("HTTP 404", c["note"])
+        for err in ({"error": "timed out"}, {"error": "HTTP 503: down", "httpStatus": 503}):
+            self.assertEqual(gr.golden_rules.copy_state({"revenue": 10.0}, [], err["error"], err.get("httpStatus"))[0],
+                             "unchecked")
+
+    def test_a_query_the_server_refused_is_a_source_the_route_does_not_run_on(self):
+        server = self.curated()
+        self.answers[self.Q.replace("order_items", "overview")] = {
+            "rows": [], "error": "HTTP 400: 'total_sales' is not defined", "httpStatus": 400}
+        gr.check(self.set, self.reply(rev=[self.Q]), server)
+        [c] = self.copies()
+        self.assertEqual(c["state"], "fails")
+
+    def test_copies_the_404_bug_wrote_are_run_again_and_one_not_checked_is_asked_again(self):
+        server = self.curated()
+        gr.check(self.set, self.reply(rev=[self.Q]), server)
+        lines = ledger.read_jsonl(self.set / "routes.jsonl")
+        good = dict(lines[0]["routes"][1])
+        # As the bug wrote it: sent to the declaring file, the 404 kept as "fails".
+        lines[0]["routes"][1] = {**good, "model_path": "m.malloy", "state": "fails",
+                                 "note": "HTTP 404: No queryable model"}
+        (self.set / "routes.jsonl").write_text("".join(json.dumps(x) + "\n" for x in lines))
+        self.sent.clear()
+        res = gr.fill_copies(self.set, server)
+        self.assertEqual((res["checked"], res["surface"], res["built"]), (["rev"], "index.malloy", {"overview": "query"}))
+        self.assertEqual(self.copies(), [good])
+        self.assertEqual([a[3] for a in self.sent], ["index.malloy"])
+        said = " ".join(gr.copies_words(res))
+        self.assertIn("overview is built on it (it is a query over the source", said)
+        self.assertIn("The package publishes both through index.malloy", said)
+        self.assertIn("1 give the golden's value there", said)
+        self.assertIn("0 could not be checked", said)
+        # Checked and current: nothing runs again. One not checked is asked again next time.
+        self.sent.clear()
+        self.assertEqual(gr.fill_copies(self.set, server)["checked"], [])
+        lines = ledger.read_jsonl(self.set / "routes.jsonl")
+        lines[0]["routes"][1].update(state="unchecked", note="timed out")
+        (self.set / "routes.jsonl").write_text("".join(json.dumps(x) + "\n" for x in lines))
+        self.assertEqual(gr.fill_copies(self.set, server)["checked"], ["rev"])
+
+    def test_working_only_leaves_the_held_out_routes_file_alone(self):
+        q = "run: order_items -> { aggregate: orders is order_count }"
+        self.answers[q] = answer([{"orders": 5}], measures=["order_count"])
+        with mock.patch.object(gr, "SOURCES", lambda repo: {}):
+            gr.check(self.set, self.reply(rev=[self.Q], held=[q]), self.server)
+        sealed = self.set / "held-out" / "routes.jsonl"
+        before = sealed.read_bytes()
+        self.answers[q.replace("order_items", "overview")] = answer([{"orders": 5}], source="overview")
+        self.answers[q.replace("order_items", "scoped")] = answer([{"orders": 5}], source="scoped")
+        res = gr.fill_copies(self.set, self.server, working_only=True)
+        self.assertEqual(res["checked"], ["rev"])
+        self.assertEqual(sealed.read_bytes(), before)
+        self.assertEqual(gr.fill_copies(self.set, self.server)["checked"], ["held"])
+
+    def test_pin_and_the_record_keep_a_copy_as_a_route_with_where_it_came_from(self):
+        gr.check(self.set, self.reply(rev=[self.Q]), self.server)
+        w = pin.workload(self.set)
+        s = values.Subject(content_hash="hash-1", environment="e", package="p", model_path="m.malloy",
+                           mcp_url="", publisher="", search_mode="lexical")
+        r = pin.routes(self.set, w, s)
+        self.assertEqual([(x["source"], x["origin"], x.get("from")) for x in r.items[0]["routes"]],
+                         [("order_items", "golden_agent", None), ("overview", "copy", "order_items"),
+                          ("scoped", "copy", "order_items")])
+        st = store.Store(self.root / "record", "p")
+        st.write_routes(r)
+        self.assertEqual(st.routes(r.id), r)
+        rows = st.rows("route", routes_id=r.id)
+        self.assertEqual([(x["origin"], x["origin_from"], x["sent_to"], x["state"]) for x in rows],
+                         [("golden_agent", "", "", "reproduces"), ("copy", "order_items", "overview.malloy", "reproduces"),
+                          ("copy", "order_items", "app.malloy", "differs")])
+
+    def test_after_a_model_change_the_copies_are_made_again_from_the_golden_agent_s_routes(self):
+        gr.check(self.set, self.reply(rev=[self.Q]), self.server)
+        self.hash = "hash-2"
+        # On the new version the data app's source gives the golden's value too.
+        self.answers[self.Q.replace("order_items", "scoped")] = answer([{"revenue": 10.0}], source="scoped")
+        res = gr.rerun(self.set, self.server)
+        self.assertEqual(res["carried"], ["rev"])
+        line = gr.routes_for(self.set, "hash-2")["rev"]
+        self.assertEqual([(r["source"], r["origin"], r["state"]) for r in line["routes"]],
+                         [("order_items", "golden_agent", "reproduces"), ("overview", "copy", "reproduces"),
+                          ("scoped", "copy", "reproduces")])
+
+
+class RoutesFromRightAnswers(Base):
+    """A right answer's final query read a source and fields: kept as a route when its rows hold the value."""
+    GOLDEN = "run: order_items -> { aggregate: revenue is total_sales }"
+    # The answerer names its column its own way and groups by a field the golden agent did not.
+    ANSWER = "run: order_items -> { group_by: status; aggregate: total_sales }"
+
+    def setUp(self):
+        super().setUp()
+        self.answers[self.GOLDEN] = answer([{"revenue": 10.0}], measures=["total_sales"])
+        self.answers[self.ANSWER] = answer([{"status": "Complete", "total_sales": 10.0}, {"status": "Open", "total_sales": 2}],
+                                           grouped=["status"], measures=["total_sales"])
+        gr.check(self.set, self.reply(rev=[self.GOLDEN]), self.server)
+
+    def add(self, *answers):
+        return gr.add_answer_routes(self.set, self.server, [{"qid": q, "query": x, "from": "run-a"} for q, x in answers])
+
+    def test_a_new_source_and_fields_whose_query_gives_the_value_is_added_with_where_it_came_from(self):
+        res = self.add(("rev", self.ANSWER))
+        self.assertEqual((res["added"], res["known"], res["not_proven"]), ({"rev": ["order_items"]}, 0, []))
+        line = gr.routes_for(self.set, "hash-1")["rev"]
+        self.assertEqual([(r["origin"], r.get("from"), r["fields"], r["state"]) for r in line["routes"]],
+                         [("golden_agent", None, ["total_sales"], "reproduces"),
+                          ("answer", "run-a", ["status", "total_sales"], "reproduces")])
+        # The fields are kept as the query read them: nothing proves the value does not depend on `status`.
+        self.assertEqual(line["routes"][1]["needs"], ["dimension:order_items:status", "measure:order_items:total_sales"])
+        # Asked again, the pair is a route already.
+        again = self.add(("rev", self.ANSWER))
+        self.assertEqual((again["added"], again["known"]), ({}, 1))
+        self.assertIn("1 question(s) gained a route from a right answer", gr.answers_words(res)[0])
+
+    def test_the_golden_agent_s_own_pair_is_not_added_twice(self):
+        mine = "run: order_items -> { aggregate: r is total_sales }"
+        self.answers[mine] = answer([{"r": 10.0}], measures=["total_sales"])
+        res = self.add(("rev", mine))
+        self.assertEqual((res["added"], res["known"]), ({}, 1))
+
+    def test_a_right_answer_whose_value_a_script_cannot_find_is_kept_as_resting_on_the_judges(self):
+        """The judges called it right, so what it read is enough to answer. The script flags it, and does
+        not refuse it: the route is kept in state `runs`, marked as attested by the judges, for a person."""
+        other = "run: order_items -> { group_by: status; aggregate: order_count }"
+        self.answers[other] = answer([{"status": "Complete", "order_count": 3}], grouped=["status"], measures=["order_count"])
+        res = self.add(("rev", other))
+        self.assertEqual((res["added"], res["attested"], res["not_proven"]), ({}, {"rev": ["order_items"]}, []))
+        kept = gr.routes_for(self.set, "hash-1")["rev"]["routes"][1]
+        self.assertEqual((kept["origin"], kept["state"], kept["attested_by"], kept["fields"]),
+                         ("answer", "runs", "judges", ["status", "order_count"]))
+        self.assertNotIn("rows", kept)
+        self.assertIn("taken from a right answer, value not checked by a script: rev", gr.answers_words(res)[0])
+        # Search reads it like any other route.
+        got = searched(gr.routes_for(self.set, "hash-1")["rev"], ["source:order_items:order_items",
+                                                                   "dimension:order_items:status",
+                                                                   "measure:order_items:order_count"])
+        self.assertEqual((got["search_outcome"], got["route"]), ("first_search", 1))
+        # Asked again it is a route already. It carries to the next model version while its query runs.
+        self.assertEqual(self.add(("rev", other))["known"], 1)
+        self.hash = "hash-2"
+        gr.rerun(self.set, self.server)
+        self.assertEqual([(r["origin"], r["state"], r.get("attested_by")) for r in gr.routes_for(self.set, "hash-2")["rev"]["routes"]],
+                         [("golden_agent", "reproduces", None), ("answer", "runs", "judges")])
+        # A query that does not run is no route at all.
+        broken = "run: order_items -> { aggregate: nope }"
+        self.answers[broken] = {"rows": None, "error": "'nope' is not defined", "path": None}
+        res = self.add(("rev", broken))
+        self.assertEqual((res["added"], res["attested"], len(res["not_proven"])), ({}, {}, 1))
+
+    def test_a_script_that_later_finds_the_value_takes_the_judges_mark_off(self):
+        other = "run: order_items -> { group_by: status; aggregate: order_count }"
+        self.answers[other] = answer([{"status": "Complete", "order_count": 3}], grouped=["status"], measures=["order_count"])
+        self.add(("rev", other))
+        self.answers[other] = answer([{"status": "Complete", "order_count": 10.0}], grouped=["status"], measures=["order_count"])
+        res = self.add(("rev", other))
+        self.assertEqual(res["added"], {"rev": ["order_items"]})
+        routes = gr.routes_for(self.set, "hash-1")["rev"]["routes"]
+        self.assertEqual([(r["origin"], r["state"], r.get("attested_by")) for r in routes],
+                         [("golden_agent", "reproduces", None), ("answer", "reproduces", None)])
+
+    def test_an_answer_that_builds_its_own_join_has_no_one_source(self):
+        q = "run: order_items extend { join_one: c is customers on customer_id = c.id } -> { aggregate: total_sales }"
+        res = self.add(("rev", q))
+        self.assertEqual(res["not_proven"], ["rev: it builds its own join, so no one source holds what it reads"])
+
+    def test_a_right_answer_gives_a_route_to_a_question_whose_routes_say_the_model_lacks_a_definition(self):
+        """The owner's ruling: a question is not "no field to search for" when the model's fields answer
+        it. The `missing` entry stays on the line, as a finding about the model."""
+        from boxes import score_rules
+        gr.check(self.set, self.reply(count={"missing": [{"term": "customer", "why": "w"}]}), self.server)
+        self.assertEqual(score_rules.no_route(gr.routes_for(self.set, "hash-1")["count"]), "definition")
+        q = "run: order_items -> { aggregate: n is count(customers.customer_id) }"
+        self.answers[q] = answer([{"n": 4}], measures=["customer_count"])
+        res = self.add(("count", q))
+        self.assertEqual((res["added"], res["attested"], res["no_route"]), ({}, {"count": ["order_items"]}, []))
+        line = gr.routes_for(self.set, "hash-1")["count"]
+        self.assertEqual(([m["term"] for m in line["missing"]], [r["origin"] for r in line["routes"]]),
+                         (["customer"], ["answer"]))
+        self.assertEqual(score_rules.no_route(line), "")
+        # It stays through a check of the golden agent's reply, and on the next model version.
+        gr.check(self.set, self.reply(count={"missing": [{"term": "customer", "why": "w"}]}), self.server)
+        self.assertEqual([r["origin"] for r in gr.routes_for(self.set, "hash-1")["count"]["routes"]], ["answer"])
+        self.hash = "hash-2"
+        gr.rerun(self.set, self.server)
+        self.assertEqual([r["origin"] for r in gr.routes_for(self.set, "hash-2")["count"]["routes"]], ["answer"])
+
+    def test_a_question_the_data_has_nothing_for_gets_no_route(self):
+        gr.check(self.set, self.reply(count={"missing": [{"term": "family", "why": "w", "lacks": "data"}]}), self.server)
+        q = "run: order_items -> { aggregate: n is count(customers.customer_id) }"
+        self.answers[q] = answer([{"n": 4}], measures=["customer_count"])
+        res = self.add(("count", q))
+        self.assertEqual((res["added"], res["attested"], res["no_route"]), ({}, {}, ["count"]))
+        self.assertIn("the data has no such thing", gr.answers_words(res)[0])
+
+    def test_a_question_with_no_routes_on_this_version_waits_for_the_golden_agent(self):
+        self.assertEqual(self.add(("held", "run: order_items -> { aggregate: order_count }"))["no_line"], ["held"])
+
+    def test_the_route_check_reads_the_golden_agent_s_routes_alone(self):
+        from boxes import score_rules
+        self.add(("rev", self.ANSWER))
+        routes = gr.routes_for(self.set, "hash-1")["rev"]
+        final = {"source": "order_items", "fields": ["status", "total_sales"]}
+        # It reads the golden agent's field too, so it took the expected route.
+        self.assertEqual(score_rules.route_check(final, routes)[0], "expected")
+        other = {"source": "order_items", "fields": ["status", "order_count"]}
+        self.assertEqual(score_rules.route_check(other, routes)[0], "other")
+
+    def test_after_a_model_change_it_carries_over_only_while_its_query_still_gives_the_value(self):
+        self.add(("rev", self.ANSWER))
+        self.hash = "hash-2"
+        res = gr.rerun(self.set, self.server)
+        self.assertEqual(res["carried"], ["rev"])
+        self.assertEqual([r["origin"] for r in gr.routes_for(self.set, "hash-2")["rev"]["routes"]],
+                         ["golden_agent", "answer"])
+        self.hash = "hash-3"
+        self.answers[self.ANSWER] = answer([{"status": "Complete", "total_sales": 4.0}], grouped=["status"],
+                                           measures=["total_sales"])
+        gr.rerun(self.set, self.server)
+        line = gr.routes_for(self.set, "hash-3")["rev"]
+        # Dropped, and never stale: nobody wrote it as the way to answer the question.
+        self.assertEqual([r["origin"] for r in line["routes"]], ["golden_agent"])
+        self.assertEqual(score_rules_stale(line), [])
+
+    def test_the_right_answers_of_a_run_are_read_from_its_events(self):
+        run = self.root / "run-a"
+        run.mkdir()
+        ev = [{"kind": "attempt", "qid": "rev", "final_query": self.ANSWER},
+              {"kind": "score", "qid": "rev", "verdict": "match"},
+              {"kind": "attempt", "qid": "count", "final_query": "run: x -> { aggregate: n }"},
+              {"kind": "score", "qid": "count", "verdict": "no_match"}]
+        (run / "events.jsonl").write_text("".join(json.dumps(e) + "\n" for e in ev))
+        self.assertEqual(gr.right_answers(run), [{"qid": "rev", "query": self.ANSWER, "from": "run-a"}])
+
+    def test_verify_runs_every_stored_route_again_and_writes_nothing(self):
+        self.add(("rev", self.ANSWER))
+        before = (self.set / "routes.jsonl").read_bytes()
+        self.assertEqual(gr.verify(self.set, self.server)["changed"], [])
+        self.answers[self.ANSWER] = answer([{"status": "Complete", "total_sales": 4.0}], grouped=["status"],
+                                           measures=["total_sales"])
+        res = gr.verify(self.set, self.server)
+        self.assertEqual((res["routes"], res["changed"]),
+                         (2, ["rev: route 2 on order_items (answer) was reproduces, is differs"]))
+        self.assertEqual((self.set / "routes.jsonl").read_bytes(), before)
+
+
+def score_rules_stale(line):
+    from boxes import score_rules
+    return score_rules.stale_routes(line)
+
+
+class TheValueWhateverTheColumnsAreNamed(unittest.TestCase):
+    held = staticmethod(gr.golden_rules.value_held)
+
+    def test_one_row(self):
+        self.assertTrue(self.held({"sites": 5819}, [{"has_cats": True, "site_count": 5819}, {"has_cats": False, "site_count": 9}]))
+        self.assertFalse(self.held({"sites": 5819}, [{"has_cats": True, "site_count": 6899}]))
+        # To the places the golden states.
+        self.assertTrue(self.held({"share": 0.3502}, [{"share_of_all": 0.35022275}]))
+        self.assertFalse(self.held({"share": 0.3502}, [{"share_of_all": 0.3512}]))
+        self.assertFalse(self.held({"sites": 5819}, []))
+
+    def test_several_rows_each_with_a_row_of_its_own(self):
+        want = [{"season": "2020-21", "n": 10}, {"season": "2021-22", "n": 12}]
+        # The answerer wrote the season its own way: the figures pin each row.
+        self.assertTrue(self.held(want, [{"s": 2021, "c": 12}, {"s": 2020, "c": 10}, {"s": 2022, "c": 9}]))
+        self.assertFalse(self.held(want, [{"s": 2021, "c": 12}, {"s": 2020, "c": 11}]))
+        self.assertFalse(self.held([{"n": 10}, {"n": 10}], [{"c": 10}]))
+
+    def test_a_row_with_no_figure_is_its_text(self):
+        self.assertTrue(self.held({"top": "Dark-eyed Junco"}, [{"name": "Dark-eyed Junco", "n": 4}]))
+        self.assertFalse(self.held({"top": "Dark-eyed Junco"}, [{"name": "Junco", "n": 4}]))
+        self.assertTrue(self.held({"first": "2020-11-14", "last": "2024-04-30"},
+                                  [{"a": "2020-11-14T00:00:00.000Z", "b": "2024-04-30T00:00:00.000Z"}]))
+
+    def test_labels_with_no_figure_are_compared_as_a_set(self):
+        """A golden whose rows are labels and no figure (the seasons a dataset covers). The answerer wrote
+        each season by its first year. A label is held by a cell that is its leading part, when the query
+        returns exactly as many rows: a script check, not a judgement."""
+        want = [{"name": "2020-21"}, {"name": "2021-22"}, {"name": "2022-23"}, {"name": "2023-24"}]
+        self.assertTrue(self.held(want, [{"season": 2020}, {"season": 2021}, {"season": 2022}, {"season": 2023}]))
+        self.assertTrue(self.held(want, [{"season": 2021, "rows": 9}, {"season": 2020, "rows": 7},
+                                         {"season": 2023, "rows": 1}, {"season": 2022, "rows": 3}]))
+        # Another set, a row too many, or a cell that is only the start of a longer word: not held.
+        self.assertFalse(self.held(want, [{"season": 2019}, {"season": 2020}, {"season": 2021}, {"season": 2022}]))
+        self.assertFalse(self.held(want, [{"season": y} for y in (2019, 2020, 2021, 2022, 2023)]))
+        self.assertFalse(self.held([{"name": "Northern Cardinal"}, {"name": "Blue Jay"}], [{"n": "North"}, {"n": "Blue"}]))
+        self.assertTrue(self.held([{"name": "Blue Jay"}, {"name": "Mallard"}], [{"n": "Mallard"}, {"n": "Blue Jay"}]))
+
+    def test_one_whole_number_is_held_by_that_many_rows(self):
+        # The answer listed the provinces and counted them.
+        self.assertTrue(self.held({"value": 3}, [{"p": "ON"}, {"p": "QC"}, {"p": "BC"}]))
+        self.assertFalse(self.held({"value": 3}, [{"p": "ON"}, {"p": "QC"}]))
+        self.assertFalse(self.held({"value": 1}, [{"p": "ON"}]))
+        self.assertFalse(self.held({"value": 2.5}, [{"p": "ON"}, {"p": "QC"}]))
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,5 +1,5 @@
 ##! experimental.givens
-## artifact { layout=linear title="Revenue review" }
+## artifact { layout="linear" title="Revenue review" }
 import "../models/orders.malloy"
 
 ##|(markdown)
@@ -7,7 +7,7 @@ import "../models/orders.malloy"
 Prose in **markdown**, any length.
 |##
 
-# label="Region" control=select suggest { source=orders dimension=region }
+# label="Region" control="select" suggest { source="orders" dimension="region" }
 given: REGION :: filter<string> is f''
 
 ##(markdown) A single line of prose is a cell too.

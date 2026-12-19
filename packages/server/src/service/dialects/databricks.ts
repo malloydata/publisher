@@ -6,28 +6,27 @@
 import type { Connection } from "@malloydata/malloy";
 import { logger } from "../../logger";
 import { standardizeRunSQLResult } from "../gcs_s3_utils";
-import { runIntrospectionSQL, sqlLiteral } from "../introspection_sql";
+import { runIntrospectionSQL, sqlLiteralForType } from "../introspection_sql";
 import {
    assertSafeSqlIdentifier,
    groupColumnRowsIntoTables,
    sqlInFilter,
    withIntrospectionFailure,
 } from "../introspection_helpers";
-import type {
-   ApiConnection,
-   ApiSchema,
-   ApiTable,
-   ConnectionDialect,
-   CoreConnectionEntry,
-   NamedConnection,
+import {
+   attributesOf,
+   type ApiConnection,
+   type ApiSchema,
+   type ApiTable,
+   type ConnectionDialect,
+   type CoreConnectionEntry,
+   type NamedConnection,
 } from "./types";
 
-export const DATABRICKS: ConnectionDialect = Object.freeze({
+export const DATABRICKS: ConnectionDialect<"databricks"> = Object.freeze({
    type: "databricks",
-   attributes: Object.freeze({
-      dialectName: "databricks",
+   attributes: attributesOf("databricks", {
       isPool: false,
-      canPersist: true,
       canStream: false,
    }),
    validateShape: validateDatabricksShape,
@@ -35,6 +34,8 @@ export const DATABRICKS: ConnectionDialect = Object.freeze({
    introspector: Object.freeze({
       schemas: getSchemasForDatabricks,
       tables: listTablesForDatabricks,
+      listedPathHasCatalog: (connection: ApiConnection) =>
+         !!connection.databricksConnection?.defaultCatalog,
    }),
 });
 
@@ -210,7 +211,7 @@ async function listTablesForDatabricks(
          // keeps its data_type.
          const result = await runIntrospectionSQL(
             malloyConnection,
-            `SELECT table_name, column_name, CASE WHEN upper(data_type) IN ('STRUCT', 'ARRAY') THEN coalesce(full_data_type, data_type) ELSE data_type END AS data_type FROM ${catalogPrefix}information_schema.columns WHERE table_schema = '${sqlLiteral(schemaOnly, connection.type)}' ${sqlInFilter("table_name", tableNames, connection.type)} ORDER BY table_name, ordinal_position`,
+            `SELECT table_name, column_name, CASE WHEN upper(data_type) IN ('STRUCT', 'ARRAY') THEN coalesce(full_data_type, data_type) ELSE data_type END AS data_type FROM ${catalogPrefix}information_schema.columns WHERE table_schema = ${sqlLiteralForType(schemaOnly, connection.type)} ${sqlInFilter("table_name", tableNames, connection.type)} ORDER BY table_name, ordinal_position`,
          );
          const rows = standardizeRunSQLResult(result);
          return groupColumnRowsIntoTables(

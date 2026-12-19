@@ -3,11 +3,32 @@
 
 import { type ChildProcess, spawn } from "child_process";
 import fs from "fs";
+import http from "http";
 import net from "net";
 import os from "os";
 import path from "path";
 import { fileURLToPath } from "url";
 import { pollUntil as poll } from "../../src/test_helpers/poll";
+
+/** The status of a GET to `127.0.0.1:port` that names `host` in its Host header, which `fetch` will not send. */
+export function statusWithHost(port: number, host: string): Promise<number> {
+   return new Promise((resolve, reject) => {
+      http
+         .get(
+            {
+               host: "127.0.0.1",
+               port,
+               path: "/api/v0/catalogs",
+               headers: { Host: host },
+            },
+            (res) => {
+               res.resume();
+               resolve(res.statusCode ?? 0);
+            },
+         )
+         .on("error", reject);
+   });
+}
 
 /** `src/test_helpers/poll`'s pollUntil, at an interval suited to HTTP and process polls. */
 export const pollUntil = (
@@ -259,7 +280,7 @@ export async function spawnServer(
                  options.restPort === undefined &&
                     portInUseLine(restPort, "--port"),
                  options.mcpPort === undefined &&
-                    portInUseLine(mcpPort, "--mcp_port"),
+                    portInUseLine(mcpPort, "--mcp-port"),
               ].filter((line): line is string => line !== false)
             : [];
       try {
@@ -313,11 +334,11 @@ function launch(
    const env: Record<string, string> = {};
    for (const [key, value] of Object.entries({
       ...process.env,
-      SERVER_ROOT: serverRoot,
+      PUBLISHER_ROOT: serverRoot,
       PUBLISHER_HOST: "127.0.0.1",
       PUBLISHER_PORT: String(restPort),
-      MCP_PORT: String(mcpPort),
-      PUBLISHER_NO_MCP_CONFIG: "true",
+      PUBLISHER_MCP_PORT: String(mcpPort),
+      PUBLISHER_MCP_CONFIG_FILE_ENABLED: "false",
       ...options.env,
    })) {
       if (value !== undefined) env[key] = value;

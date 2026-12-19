@@ -8,18 +8,7 @@
       }
     ],
     "verdicts": [],
-    "warnings": [
-      {
-        "code": "deprecated-preaggregate-annotation",
-        "message": "Measure `summe` on source `bestellungen` uses `#@ preaggregate`, a deprecated synonym of `#(rollup)`: it is read and built exactly as `#(rollup) grain=[\"地域\"]`. Write `#(rollup)` instead (see https://github.com/malloydata/publisher/blob/main/docs/materialization-migration.md#preaggregate).",
-        "subject": "bestellungen"
-      },
-      {
-        "code": "deprecated-preaggregate-annotation",
-        "message": "Measure `件数` on source `bestellungen` uses `#@ preaggregate`, a deprecated synonym of `#(rollup)`: it is read and built exactly as `#(rollup) grain=[\"地域\"]`. Write `#(rollup)` instead (see https://github.com/malloydata/publisher/blob/main/docs/materialization-migration.md#preaggregate).",
-        "subject": "bestellungen"
-      }
-    ]
+    "warnings": []
   },
   "queries": [
     {
@@ -69,9 +58,13 @@
       "path": {
         "considered": [
           {
+            "grain": [
+              "地域"
+            ],
             "kind": "rollup",
             "origin": "rollup",
             "outcome": "used",
+            "sourceName": "bestellungen",
             "tableId": "d670287e216cd08c509b60bdc2522c5aca3f578822c264f6556c51d147200323"
           }
         ],
@@ -88,6 +81,7 @@
           "sourceName": "bestellungen"
         },
         "servedBy": {
+          "dataAsOf": "<timestamp>",
           "kind": "rollup",
           "measuredOn": "table",
           "mode": "local",

@@ -73,6 +73,7 @@
           "sourceName": "ov"
         },
         "servedBy": {
+          "dataAsOf": "<timestamp>",
           "kind": "view",
           "measuredOn": "table",
           "mode": "local",
@@ -148,6 +149,7 @@
           "sourceName": "ov"
         },
         "servedBy": {
+          "dataAsOf": "<timestamp>",
           "kind": "view",
           "measuredOn": "table",
           "mode": "local",
@@ -205,6 +207,7 @@
       "path": {
         "considered": [
           {
+            "declineCode": "view_shape_mismatch",
             "detail": "the query refines `by_region` (`+ { … }`), and the stored result holds only the view as written",
             "kind": "view",
             "origin": "view",

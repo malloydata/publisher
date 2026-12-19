@@ -23,7 +23,7 @@ export const access = [
       type: boolean(),
       default: false,
       description: "Allow setupSQL on environment-authored DuckDB connections.",
-      notes: "Set to `true` to let environment-level `duckdb` connections carry `setupSQL`. Unset, a connection with `setupSQL` is refused at config load, on create and update, and by the connection test. `setupSQL` runs arbitrary DuckDB statements on the server, including writing host files and loading extensions, so enable it only where the people who author connections are trusted with the host. Refused under `EXTENSION_FETCH_POLICY=local-only` either way. Same boolean spellings as `PUBLISHER_ALLOW_UNVERIFIED_SSH_HOST_KEY`; any other value fails config load.",
+      notes: "Set to `true` to let environment-level `duckdb` connections carry `setupSQL`. Unset, a connection with `setupSQL` is refused at config load, on create and update, and by the connection test. `setupSQL` runs arbitrary DuckDB statements on the server, including writing host files and loading extensions, so enable it only where the people who author connections are trusted with the host. Refused under `PUBLISHER_DUCKDB_EXTENSION_FETCH_POLICY=local-only` either way. Same boolean spellings as `PUBLISHER_ALLOW_UNVERIFIED_SSH_HOST_KEY`; any other value fails config load.",
       aliases: { env: ["PUBLISHER_ALLOW_DUCKDB_SETUP_SQL"] },
    }),
    setting({
@@ -46,6 +46,16 @@ export const access = [
       aliases: { env: ["S3_CREDENTIAL_CHAIN_POLICY"] },
    }),
    setting({
+      key: "allow.azureCredentialChain",
+      type: oneOf(["any", "destinations-only", "off"]),
+      // As allow.s3CredentialChain: a cell that reads Azure storage through
+      // the pod's workload identity depends on it.
+      default: "any",
+      description:
+         "Where an Azure DuckLake storage connection may use the host's identity: any, destinations-only or off.",
+      notes: "Where a DuckLake catalog's Azure storage (`storage.azureConnection`) may use `provider: credential_chain`, which makes DuckDB sign as the **host's own** Azure identity (an AKS pod's workload identity, a managed identity, an `AZURE_*` service principal in the environment) instead of a configured service principal. The same three values as `allow.s3CredentialChain`: `any`, allowed everywhere; `destinations-only`, allowed on a [storage destination](connections.md#storage-destinations) and on an admin-API catalog, and refused on an environment connection, which an author may supply; `off`, refused everywhere. A refused config fails at load, on create and update, and by the connection test, with an error naming the policy. Any other value fails startup.",
+   }),
+   setting({
       key: "authorize.bypassSecret",
       type: string(),
       secret: true,
@@ -55,12 +65,20 @@ export const access = [
       aliases: { env: ["PUBLISHER_BYPASS_AUTHORIZE_SECRET"] },
    }),
    setting({
+      key: "authorize.bypassSecretPrevious",
+      type: string(),
+      secret: true,
+      description:
+         "A second secret the bypass header is also accepted with, while the bypass secret rotates.",
+      notes: "Accepted in the `x-publisher-bypass-authorize` header as well as `authorize.bypassSecret`, so the secret can rotate without a window where callers and servers disagree. Set it to the old secret, set `authorize.bypassSecret` to the new one, move callers to the new one, then unset it. Ignored while `authorize.bypassSecret` is unset. Each request it admits counts in `publisher_authorize_bypass_previous_secret_total`. See [authorize-bypass-deployment.md](authorize-bypass-deployment.md#rotating-the-secret).",
+   }),
+   setting({
       key: "logging.level",
       type: oneOf(["error", "warn", "info", "verbose", "debug", "silly"]),
       default: "debug",
       description: "Least severe level logged.",
       notes: "One of `error`, `warn`, `info`, `verbose`, `debug`, `silly`.",
-      aliases: { env: ["LOG_LEVEL"], today: { invalid: "warn" } },
+      aliases: { env: ["LOG_LEVEL"] },
    }),
    setting({
       key: "logging.responseBodiesEnabled",
@@ -85,6 +103,22 @@ export const access = [
          env: ["SHUTDOWN_DRAIN_DURATION_SECONDS"],
          flags: ["--shutdown_drain_duration_seconds"],
       },
+   }),
+   setting({
+      key: "shutdown.runDrainSeconds",
+      type: integer({ min: 0 }),
+      default: 0,
+      description:
+         "Seconds a shutdown waits for materialization runs to finish before interrupting them.",
+      notes: "On SIGTERM (or any graceful shutdown), how long to wait for the materialization runs in flight in this process to finish on their own before interrupting them (see {shutdown.runCancelSeconds}). The wait starts as the shutdown begins and ends early once no run is left. `0`, the default, interrupts them at once. A run that finishes in time commits as usual. Size `terminationGracePeriodSeconds` (Kubernetes) or `--stop-timeout` (Docker) above the longer of {shutdown.drainDurationSeconds} and this plus {shutdown.runCancelSeconds}, plus {shutdown.gracefulCloseTimeoutSeconds}: the runs' waits begin with the shutdown and run beside the listeners' drain, and the graceful-close wait follows both, or the process is killed first.runCancelSeconds} and {shutdown.gracefulCloseTimeoutSeconds}, or the process is killed first. See [local-state.md](local-state.md#a-run-and-a-shutdown).",
+   }),
+   setting({
+      key: "shutdown.runCancelSeconds",
+      type: integer({ min: 0 }),
+      default: 10,
+      description:
+         "Seconds a shutdown waits for interrupted materialization runs to unwind before closing the store.",
+      notes: "On SIGTERM (or any graceful shutdown), once {shutdown.runDrainSeconds} has passed, every materialization run still in flight in this process is aborted as a stop is, so its warehouse statement is cancelled where the driver can (a BigQuery job's cancel, a Postgres cancel, a DuckDB interrupt), and the shutdown waits up to this long for the runs to unwind before it closes Publisher's store. Each run that unwinds records `FAILED` with `Interrupted: the server shut down`, `metadata.errorCode` `RUN_INTERRUPTED` and `metadata.errorRetryable` `true`. A run still unwinding when the wait ends (a statement that ignores its cancel) is left active, and the next boot fails it the same way. `0` aborts the runs and does not wait. See [local-state.md](local-state.md#a-run-and-a-shutdown).",
    }),
    setting({
       key: "shutdown.gracefulCloseTimeoutSeconds",

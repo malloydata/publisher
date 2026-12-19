@@ -9,7 +9,7 @@ import path from "node:path";
 
 import { BigQuery, type Job } from "@google-cloud/bigquery";
 import { storageDestinationRoot } from "../../src/service/connection_config";
-import { buildSourceIntoStorage } from "../../src/service/materialization/run/materialization_build_session";
+import { buildGeneration } from "../../src/service/materialization/run/materialization_build_session";
 
 /**
  * F-22, against a REAL BigQuery project: cancelling a `storage=` build stops
@@ -20,15 +20,17 @@ import { buildSourceIntoStorage } from "../../src/service/materialization/run/ma
  * no `maximumBytesBilled`, and needs none here. A unique predicate keeps
  * BigQuery from answering it from cache.
  *
- * Uses the `BQ_PRESTO_TRINO_KEY` service account, as CI sets it up:
- * `GOOGLE_APPLICATION_CREDENTIALS` names the key file and
- * `BIGQUERY_TEST_PROJECT_ID` its project. Absent those this SKIPS. Never point
- * it at a production project.
+ * Uses the public-data service account, as CI sets it up (the same one
+ * storage_build_bigquery.component.spec.ts uses):
+ * `BIGQUERY_PUBLIC_DATA_CREDENTIALS` names the key file and
+ * `BIGQUERY_PUBLIC_DATA_PROJECT_ID` its project, where the job runs. That SA
+ * needs to list and cancel its own jobs there. Absent those this SKIPS. Never
+ * point it at a production project.
  */
 const hasCredentials = () =>
    !!(
-      process.env.GOOGLE_APPLICATION_CREDENTIALS &&
-      process.env.BIGQUERY_TEST_PROJECT_ID
+      process.env.BIGQUERY_PUBLIC_DATA_CREDENTIALS &&
+      process.env.BIGQUERY_PUBLIC_DATA_PROJECT_ID
    );
 
 /** How long a cancelled job may take to reach DONE with reason `stopped`. */
@@ -53,10 +55,10 @@ describe.skipIf(!hasCredentials())(
    () => {
       it("cancels the build's BigQuery job", async () => {
          const serviceAccountKeyJson = await fs.readFile(
-            process.env.GOOGLE_APPLICATION_CREDENTIALS!,
+            process.env.BIGQUERY_PUBLIC_DATA_CREDENTIALS!,
             "utf-8",
          );
-         const projectId = process.env.BIGQUERY_TEST_PROJECT_ID!;
+         const projectId = process.env.BIGQUERY_PUBLIC_DATA_PROJECT_ID!;
          const client = new BigQuery({
             projectId,
             credentials: JSON.parse(serviceAccountKeyJson),
@@ -76,7 +78,7 @@ describe.skipIf(!hasCredentials())(
          const run = new AbortController();
          let job: Job | undefined;
          try {
-            const build = buildSourceIntoStorage({
+            const build = buildGeneration({
                destinationName: "lake",
                destinationConnection: { name: "lake", type: "duckdb" } as never,
                sourceConnection: {

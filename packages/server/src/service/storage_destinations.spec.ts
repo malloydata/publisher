@@ -30,7 +30,6 @@ import {
    storageDestinationsEqual,
 } from "./connection_config";
 import { Environment } from "./environment";
-import { servedCopyAlias } from "./materialization/serve/served_copy_config";
 import { meteringReaders } from "./query_metadata";
 import { fakeOf } from "../test_helpers/store_fakes";
 import type { ConnectionAdmin } from "./environment_ports";
@@ -399,12 +398,57 @@ describe("Environment: connections and storage destinations are disjoint", () =>
          expect(has(messages, REACHES)).toBe(false);
       });
 
-      it("still warns for a destination that builds into main", () => {
-         const messages = warnings(
-            onCatalog("models", asModels, {}, { managed: true }),
+      it("refuses at boot a destination that builds into main on a managed connection's catalog (0.26.0)", () => {
+         for (const destination of [
             onCatalog("managed", asTier),
+            onCatalog("managed", asTier, { destinationSchema: "main" }),
+         ]) {
+            expect(() =>
+               makeEnvironment(
+                  [onCatalog("models", asModels, {}, { managed: true })],
+                  [destination],
+               ),
+            ).toThrow(
+               /its tables in main \(extracts and stored tables\) would not be protected[^]*sets ducklakeConnection\.destinationSchema/,
+            );
+         }
+      });
+
+      it("refuses a connection or destination update that makes that pair, and keeps the stored one (0.26.0)", async () => {
+         const managedModels = onCatalog(
+            "models",
+            asModels,
+            {},
+            { managed: true },
          );
-         expect(has(messages, REACHES)).toBe(true);
+         const intoMain = onCatalog("managed", asTier);
+         const own = onCatalog("managed", asTier, {
+            destinationSchema: "materialized",
+         });
+         const byConnection = makeEnvironment(
+            [tenantPostgresConnection("warehouse")],
+            [intoMain],
+         );
+         await expect(
+            byConnection.update({
+               name: "test-env",
+               connections: [managedModels],
+            }),
+         ).rejects.toThrow(BadRequestError);
+         expect(byConnection.listApiConnections().map((c) => c.name)).toEqual([
+            "warehouse",
+         ]);
+         const byDestination = makeEnvironment([managedModels], [own]);
+         await expect(
+            byDestination.update({
+               name: "test-env",
+               storageDestinations: [intoMain],
+            }),
+         ).rejects.toThrow(BadRequestError);
+         expect(
+            byDestination.listStorageDestinations()[0].ducklakeConnection
+               ?.destinationSchema,
+         ).toBe("materialized");
       });
 
       describe("a readableSchemas entry the destination builds into", () => {
@@ -594,7 +638,7 @@ describe("Environment: connections and storage destinations are disjoint", () =>
       ).toBe("catalog.internal");
    });
 
-   describe("a read served from a destination, as statement metering names it", () => {
+   describe("a statement on a destination, as statement metering names it", () => {
       /** `name`, on its own catalog in the shared catalog database. */
       const onCatalog = (
          destination: ApiConnection,
@@ -610,28 +654,6 @@ describe("Environment: connections and storage destinations are disjoint", () =>
          },
       });
 
-      it("resolves a served-copy alias to the destination it stands for, and nothing else", () => {
-         const environment = makeEnvironment(
-            [tenantPostgresConnection("credible")],
-            [ducklakeDestination("credible", "org_a")],
-         );
-         expect(
-            environment.storageDestinationOfServedAlias(
-               servedCopyAlias("credible"),
-            ),
-         ).toBe("credible");
-         // The connection's own name is a connection, never a served read.
-         expect(environment.storageDestinationOfServedAlias("credible")).toBe(
-            undefined,
-         );
-         // An alias of a destination another environment holds.
-         expect(
-            environment.storageDestinationOfServedAlias(
-               servedCopyAlias("elsewhere"),
-            ),
-         ).toBe(undefined);
-      });
-
       it("meters it under the destination's name with the catalog its attach is built from, across a cutover", () => {
          // Before cutover the destination still points at a legacy catalog;
          // the record must name the catalog the read ran on, not a guess.
@@ -640,8 +662,7 @@ describe("Environment: connections and storage destinations are disjoint", () =>
             [onCatalog(ducklakeDestination("credible", "org_a"), "legacy")],
          );
          const { meteredSource } = meteringReaders(environment);
-         const alias = servedCopyAlias("credible");
-         expect(meteredSource!(alias)).toEqual({
+         expect(meteredSource!("credible")).toEqual({
             connection: "credible",
             catalog: "legacy",
          });
@@ -654,7 +675,7 @@ describe("Environment: connections and storage destinations are disjoint", () =>
          expect(environment.getStorageDestinationMalloyConfig()).not.toBe(
             before,
          );
-         expect(meteredSource!(alias)).toEqual({
+         expect(meteredSource!("credible")).toEqual({
             connection: "credible",
             catalog: "cutover",
          });

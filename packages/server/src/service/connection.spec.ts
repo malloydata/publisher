@@ -27,6 +27,7 @@ import {
    createEnvironmentConnections,
    EnvironmentPooledPostgresConnection,
    isExpiredCredentialError,
+   redactLookupFailure,
    redactTestFailure,
    resolveProxiedTls,
    testConnectionConfig,
@@ -38,6 +39,7 @@ import { snowflakeAttachSQL } from "./dialects/snowflake";
 import { buildPgConnectionString } from "./postgres_conninfo";
 import { countStatements } from "./single_select";
 import {
+   DEFAULT_AZURE_CREDENTIAL_CHAIN,
    DEFAULT_S3_CREDENTIAL_CHAIN,
    resolveCloudStorageCredentials,
 } from "./gcs_s3_utils";
@@ -69,6 +71,32 @@ import { installSettings } from "../test_helpers/settings_env";
 import { EnvironmentStore } from "./environment_store";
 import { parseEnvironmentName, parsePackageName } from "./identity";
 import { startedStore } from "../test_helpers/started_store";
+import { sessionBroker } from "./sessions/instance";
+
+/**
+ * {@link createEnvironmentConnections}, released after each case: a DuckDB
+ * connection's Postgres attach holds a session of its database in the
+ * session broker until its connection closes, so a case that leaves one open
+ * would take the next cases' sessions.
+ */
+const unreleased: (() => Promise<void>)[] = [];
+async function createTrackedConnections(
+   ...args: Parameters<typeof createEnvironmentConnections>
+): ReturnType<typeof createEnvironmentConnections> {
+   const created = await createEnvironmentConnections(...args);
+   unreleased.push(created.releaseConnections);
+   return created;
+}
+afterEach(async () => {
+   // Every set is released, then a release that failed is reported.
+   const failures: unknown[] = [];
+   for (const release of unreleased.splice(0)) {
+      await release().catch((error: unknown) => failures.push(error));
+   }
+   if (failures.length > 0) {
+      throw new AggregateError(failures, "connections were not released");
+   }
+});
 
 type ApiConnection = components["schemas"]["Connection"];
 type AttachedDatabase = components["schemas"]["AttachedDatabase"];
@@ -78,12 +106,6 @@ const hasPostgresCredentials = () =>
       process.env.POSTGRES_TEST_HOST &&
       process.env.POSTGRES_TEST_USER &&
       process.env.POSTGRES_TEST_PASSWORD
-   );
-
-const hasBigQueryCredentials = () =>
-   !!(
-      process.env.GOOGLE_APPLICATION_CREDENTIALS &&
-      process.env.BIGQUERY_TEST_PROJECT_ID
    );
 
 const hasSnowflakeCredentials = () =>
@@ -102,15 +124,13 @@ const hasS3Credentials = () =>
 const hasGCSCredentials = () =>
    !!(process.env.GCS_TEST_KEY_ID && process.env.GCS_TEST_SECRET);
 
-const readBigQueryServiceAccountJson = async (): Promise<string> =>
-   fs.readFile(process.env.GOOGLE_APPLICATION_CREDENTIALS!, "utf-8");
-
-// `BIGQUERY_PUBLIC_DATA_*` env vars are populated by the
+// `BIGQUERY_PUBLIC_DATA_CREDENTIALS` (a service-account key file) and
+// `BIGQUERY_PUBLIC_DATA_PROJECT_ID` (its project) are populated by the
 // `Setup BigQuery public-data credentials` step in
-// `.github/workflows/connection-integration-tests.yml`. Kept separate
-// from the existing `BIGQUERY_TEST_*` vars (which point at the
-// org-scoped BQ_PRESTO_TRINO_KEY service account) so the two SAs can
-// coexist without one overwriting the other.
+// `.github/workflows/connection-integration-tests.yml`, and every BigQuery
+// case in this file reads them. The attached-dataset cases also need
+// `BIGQUERY_TEST_DATASET` / `BIGQUERY_TEST_TABLE`, naming a dataset and table
+// in that project, and skip without them.
 const hasPublicDataBigQueryCredentials = () =>
    !!(
       process.env.BIGQUERY_PUBLIC_DATA_CREDENTIALS &&
@@ -199,7 +219,7 @@ describe("connection integration tests", () => {
                };
 
                const { malloyConnections, apiConnections } =
-                  await createEnvironmentConnections(
+                  await createTrackedConnections(
                      [duckdbConnection],
                      testEnvironmentPath,
                   );
@@ -259,7 +279,7 @@ describe("connection integration tests", () => {
                   },
                };
 
-               const { malloyConnections } = await createEnvironmentConnections(
+               const { malloyConnections } = await createTrackedConnections(
                   [duckdbConnection],
                   testEnvironmentPath,
                );
@@ -314,7 +334,7 @@ describe("connection integration tests", () => {
                   },
                };
 
-               const { malloyConnections } = await createEnvironmentConnections(
+               const { malloyConnections } = await createTrackedConnections(
                   [duckdbConnection],
                   testEnvironmentPath,
                );
@@ -369,7 +389,7 @@ describe("connection integration tests", () => {
                   },
                };
 
-               const { malloyConnections } = await createEnvironmentConnections(
+               const { malloyConnections } = await createTrackedConnections(
                   [duckdbConnection],
                   testEnvironmentPath,
                );
@@ -419,7 +439,7 @@ describe("connection integration tests", () => {
                   },
                };
 
-               const { malloyConnections } = await createEnvironmentConnections(
+               const { malloyConnections } = await createTrackedConnections(
                   [duckdbConnection],
                   testEnvironmentPath,
                );
@@ -443,13 +463,15 @@ describe("connection integration tests", () => {
          it(
             "should create DuckDB connection with attached BigQuery database",
             async () => {
-               if (!hasBigQueryCredentials()) {
-                  console.log("Skipping: BigQuery credentials not configured");
+               if (!hasPublicDataBigQueryCredentials()) {
+                  console.log(
+                     "Skipping: BIGQUERY_PUBLIC_DATA_CREDENTIALS or BIGQUERY_PUBLIC_DATA_PROJECT_ID not configured",
+                  );
                   return;
                }
 
                const serviceAccountJson =
-                  await readBigQueryServiceAccountJson();
+                  await readPublicDataBigQueryServiceAccountJson();
 
                const duckdbConnection: ApiConnection = {
                   name: "duckdb_with_bigquery",
@@ -461,7 +483,7 @@ describe("connection integration tests", () => {
                            type: "bigquery",
                            bigqueryConnection: {
                               defaultProjectId:
-                                 process.env.BIGQUERY_TEST_PROJECT_ID!,
+                                 process.env.BIGQUERY_PUBLIC_DATA_PROJECT_ID!,
                               serviceAccountKeyJson: serviceAccountJson,
                            },
                         },
@@ -469,7 +491,7 @@ describe("connection integration tests", () => {
                   },
                };
 
-               const { malloyConnections } = await createEnvironmentConnections(
+               const { malloyConnections } = await createTrackedConnections(
                   [duckdbConnection],
                   testEnvironmentPath,
                );
@@ -493,17 +515,17 @@ describe("connection integration tests", () => {
             "should list datasets (schemas) from attached BigQuery database",
             async () => {
                if (
-                  !hasBigQueryCredentials() ||
+                  !hasPublicDataBigQueryCredentials() ||
                   !process.env.BIGQUERY_TEST_DATASET
                ) {
                   console.log(
-                     "Skipping: GOOGLE_APPLICATION_CREDENTIALS, BIGQUERY_TEST_PROJECT_ID, or BIGQUERY_TEST_DATASET not configured",
+                     "Skipping: BIGQUERY_PUBLIC_DATA_CREDENTIALS, BIGQUERY_PUBLIC_DATA_PROJECT_ID, or BIGQUERY_TEST_DATASET not configured",
                   );
                   return;
                }
 
                const serviceAccountJson =
-                  await readBigQueryServiceAccountJson();
+                  await readPublicDataBigQueryServiceAccountJson();
 
                const duckdbConnection: ApiConnection = {
                   name: "duckdb_bq_schemas",
@@ -515,7 +537,7 @@ describe("connection integration tests", () => {
                            type: "bigquery",
                            bigqueryConnection: {
                               defaultProjectId:
-                                 process.env.BIGQUERY_TEST_PROJECT_ID!,
+                                 process.env.BIGQUERY_PUBLIC_DATA_PROJECT_ID!,
                               serviceAccountKeyJson: serviceAccountJson,
                            },
                         },
@@ -523,7 +545,7 @@ describe("connection integration tests", () => {
                   },
                };
 
-               const { malloyConnections } = await createEnvironmentConnections(
+               const { malloyConnections } = await createTrackedConnections(
                   [duckdbConnection],
                   testEnvironmentPath,
                );
@@ -551,17 +573,17 @@ describe("connection integration tests", () => {
             "should list tables from attached BigQuery dataset",
             async () => {
                if (
-                  !hasBigQueryCredentials() ||
+                  !hasPublicDataBigQueryCredentials() ||
                   !process.env.BIGQUERY_TEST_DATASET
                ) {
                   console.log(
-                     "Skipping: GOOGLE_APPLICATION_CREDENTIALS, BIGQUERY_TEST_PROJECT_ID, or BIGQUERY_TEST_DATASET not configured",
+                     "Skipping: BIGQUERY_PUBLIC_DATA_CREDENTIALS, BIGQUERY_PUBLIC_DATA_PROJECT_ID, or BIGQUERY_TEST_DATASET not configured",
                   );
                   return;
                }
 
                const serviceAccountJson =
-                  await readBigQueryServiceAccountJson();
+                  await readPublicDataBigQueryServiceAccountJson();
 
                const duckdbConnection: ApiConnection = {
                   name: "duckdb_bq_tables",
@@ -573,7 +595,7 @@ describe("connection integration tests", () => {
                            type: "bigquery",
                            bigqueryConnection: {
                               defaultProjectId:
-                                 process.env.BIGQUERY_TEST_PROJECT_ID!,
+                                 process.env.BIGQUERY_PUBLIC_DATA_PROJECT_ID!,
                               serviceAccountKeyJson: serviceAccountJson,
                            },
                         },
@@ -581,7 +603,7 @@ describe("connection integration tests", () => {
                   },
                };
 
-               const { malloyConnections } = await createEnvironmentConnections(
+               const { malloyConnections } = await createTrackedConnections(
                   [duckdbConnection],
                   testEnvironmentPath,
                );
@@ -605,17 +627,17 @@ describe("connection integration tests", () => {
             "should get table columns from attached BigQuery table",
             async () => {
                if (
-                  !hasBigQueryCredentials() ||
+                  !hasPublicDataBigQueryCredentials() ||
                   !process.env.BIGQUERY_TEST_TABLE
                ) {
                   console.log(
-                     "Skipping: GOOGLE_APPLICATION_CREDENTIALS, BIGQUERY_TEST_PROJECT_ID, or BIGQUERY_TEST_TABLE not configured",
+                     "Skipping: BIGQUERY_PUBLIC_DATA_CREDENTIALS, BIGQUERY_PUBLIC_DATA_PROJECT_ID, or BIGQUERY_TEST_TABLE not configured",
                   );
                   return;
                }
 
                const serviceAccountJson =
-                  await readBigQueryServiceAccountJson();
+                  await readPublicDataBigQueryServiceAccountJson();
                const [dataset, table] =
                   process.env.BIGQUERY_TEST_TABLE!.split(".");
 
@@ -629,7 +651,7 @@ describe("connection integration tests", () => {
                            type: "bigquery",
                            bigqueryConnection: {
                               defaultProjectId:
-                                 process.env.BIGQUERY_TEST_PROJECT_ID!,
+                                 process.env.BIGQUERY_PUBLIC_DATA_PROJECT_ID!,
                               serviceAccountKeyJson: serviceAccountJson,
                            },
                         },
@@ -637,7 +659,7 @@ describe("connection integration tests", () => {
                   },
                };
 
-               const { malloyConnections } = await createEnvironmentConnections(
+               const { malloyConnections } = await createTrackedConnections(
                   [duckdbConnection],
                   testEnvironmentPath,
                );
@@ -663,17 +685,17 @@ describe("connection integration tests", () => {
             "should query data from attached BigQuery table",
             async () => {
                if (
-                  !hasBigQueryCredentials() ||
+                  !hasPublicDataBigQueryCredentials() ||
                   !process.env.BIGQUERY_TEST_TABLE
                ) {
                   console.log(
-                     "Skipping: GOOGLE_APPLICATION_CREDENTIALS, BIGQUERY_TEST_PROJECT_ID, or BIGQUERY_TEST_TABLE not configured",
+                     "Skipping: BIGQUERY_PUBLIC_DATA_CREDENTIALS, BIGQUERY_PUBLIC_DATA_PROJECT_ID, or BIGQUERY_TEST_TABLE not configured",
                   );
                   return;
                }
 
                const serviceAccountJson =
-                  await readBigQueryServiceAccountJson();
+                  await readPublicDataBigQueryServiceAccountJson();
 
                const duckdbConnection: ApiConnection = {
                   name: "duckdb_bq_query",
@@ -685,7 +707,7 @@ describe("connection integration tests", () => {
                            type: "bigquery",
                            bigqueryConnection: {
                               defaultProjectId:
-                                 process.env.BIGQUERY_TEST_PROJECT_ID!,
+                                 process.env.BIGQUERY_PUBLIC_DATA_PROJECT_ID!,
                               serviceAccountKeyJson: serviceAccountJson,
                            },
                         },
@@ -693,7 +715,7 @@ describe("connection integration tests", () => {
                   },
                };
 
-               const { malloyConnections } = await createEnvironmentConnections(
+               const { malloyConnections } = await createTrackedConnections(
                   [duckdbConnection],
                   testEnvironmentPath,
                );
@@ -716,7 +738,7 @@ describe("connection integration tests", () => {
             "should validate BigQuery service account key format",
             async () => {
                await expect(
-                  createEnvironmentConnections(
+                  createTrackedConnections(
                      [
                         {
                            name: "duckdb_bq_invalid",
@@ -784,7 +806,7 @@ describe("connection integration tests", () => {
                   },
                };
 
-               const { malloyConnections } = await createEnvironmentConnections(
+               const { malloyConnections } = await createTrackedConnections(
                   [bqConnection],
                   testEnvironmentPath,
                );
@@ -1008,7 +1030,7 @@ describe("connection integration tests", () => {
                   },
                };
 
-               const { malloyConnections } = await createEnvironmentConnections(
+               const { malloyConnections } = await createTrackedConnections(
                   [duckdbConnection],
                   testEnvironmentPath,
                );
@@ -1035,7 +1057,7 @@ describe("connection integration tests", () => {
 
          it("should validate required Snowflake fields", async () => {
             await expect(
-               createEnvironmentConnections(
+               createTrackedConnections(
                   [
                      {
                         name: "duckdb_sf_incomplete",
@@ -1088,7 +1110,7 @@ describe("connection integration tests", () => {
                   },
                };
 
-               const { malloyConnections } = await createEnvironmentConnections(
+               const { malloyConnections } = await createTrackedConnections(
                   [duckdbConnection],
                   testEnvironmentPath,
                );
@@ -1141,7 +1163,7 @@ describe("connection integration tests", () => {
                   },
                };
 
-               const { malloyConnections } = await createEnvironmentConnections(
+               const { malloyConnections } = await createTrackedConnections(
                   [duckdbConnection],
                   testEnvironmentPath,
                );
@@ -1182,7 +1204,7 @@ describe("connection integration tests", () => {
                   },
                };
 
-               const { malloyConnections } = await createEnvironmentConnections(
+               const { malloyConnections } = await createTrackedConnections(
                   [duckdbConnection],
                   testEnvironmentPath,
                );
@@ -1230,14 +1252,15 @@ describe("connection integration tests", () => {
                   });
                }
 
-               if (hasBigQueryCredentials()) {
+               if (hasPublicDataBigQueryCredentials()) {
                   const serviceAccountJson =
-                     await readBigQueryServiceAccountJson();
+                     await readPublicDataBigQueryServiceAccountJson();
                   attachments.push({
                      name: "bq_multi",
                      type: "bigquery",
                      bigqueryConnection: {
-                        defaultProjectId: process.env.BIGQUERY_TEST_PROJECT_ID!,
+                        defaultProjectId:
+                           process.env.BIGQUERY_PUBLIC_DATA_PROJECT_ID!,
                         serviceAccountKeyJson: serviceAccountJson,
                      },
                   });
@@ -1260,7 +1283,7 @@ describe("connection integration tests", () => {
                   return;
                }
 
-               const { malloyConnections } = await createEnvironmentConnections(
+               const { malloyConnections } = await createTrackedConnections(
                   [
                      {
                         name: "duckdb_multi",
@@ -1301,45 +1324,41 @@ describe("connection integration tests", () => {
                      return;
                   }
 
-                  const { malloyConnections } =
-                     await createEnvironmentConnections(
-                        [
-                           {
-                              name: "ducklake_test",
-                              type: "ducklake",
-                              ducklakeConnection: {
-                                 catalog: {
-                                    postgresConnection: {
-                                       host: process.env.POSTGRES_TEST_HOST,
-                                       port: parseInt(
-                                          process.env.POSTGRES_TEST_PORT ||
-                                             "5432",
-                                       ),
-                                       userName:
-                                          process.env.POSTGRES_TEST_USER!,
-                                       password:
-                                          process.env.POSTGRES_TEST_PASSWORD!,
-                                       databaseName:
-                                          process.env.POSTGRES_TEST_DATABASE,
-                                    },
+                  const { malloyConnections } = await createTrackedConnections(
+                     [
+                        {
+                           name: "ducklake_test",
+                           type: "ducklake",
+                           ducklakeConnection: {
+                              catalog: {
+                                 postgresConnection: {
+                                    host: process.env.POSTGRES_TEST_HOST,
+                                    port: parseInt(
+                                       process.env.POSTGRES_TEST_PORT || "5432",
+                                    ),
+                                    userName: process.env.POSTGRES_TEST_USER!,
+                                    password:
+                                       process.env.POSTGRES_TEST_PASSWORD!,
+                                    databaseName:
+                                       process.env.POSTGRES_TEST_DATABASE,
                                  },
-                                 storage: {
-                                    bucketUrl:
-                                       process.env.S3_TEST_BUCKET_URL ||
-                                       "s3://test-bucket",
-                                    s3Connection: {
-                                       accessKeyId:
-                                          process.env.S3_TEST_ACCESS_KEY_ID!,
-                                       secretAccessKey:
-                                          process.env
-                                             .S3_TEST_SECRET_ACCESS_KEY!,
-                                    },
+                              },
+                              storage: {
+                                 bucketUrl:
+                                    process.env.S3_TEST_BUCKET_URL ||
+                                    "s3://test-bucket",
+                                 s3Connection: {
+                                    accessKeyId:
+                                       process.env.S3_TEST_ACCESS_KEY_ID!,
+                                    secretAccessKey:
+                                       process.env.S3_TEST_SECRET_ACCESS_KEY!,
                                  },
                               },
                            },
-                        ],
-                        testEnvironmentPath,
-                     );
+                        },
+                     ],
+                     testEnvironmentPath,
+                  );
 
                   const connection = malloyConnections.get(
                      "ducklake_test",
@@ -1359,7 +1378,7 @@ describe("connection integration tests", () => {
 
             it("should throw error if DuckLake catalog connection is missing", async () => {
                await expect(
-                  createEnvironmentConnections(
+                  createTrackedConnections(
                      [
                         {
                            name: "ducklake_no_catalog",
@@ -1384,7 +1403,7 @@ describe("connection integration tests", () => {
 
             it("should throw error if DuckLake connection config is missing", async () => {
                await expect(
-                  createEnvironmentConnections(
+                  createTrackedConnections(
                      [
                         {
                            name: "ducklake_missing_config",
@@ -1523,11 +1542,10 @@ describe("connection integration tests", () => {
                };
 
                const connect = async (defs: ApiConnection[]) => {
-                  const { malloyConnections } =
-                     await createEnvironmentConnections(
-                        defs,
-                        testEnvironmentPath,
-                     );
+                  const { malloyConnections } = await createTrackedConnections(
+                     defs,
+                     testEnvironmentPath,
+                  );
                   const out = new Map<string, DuckDBConnection>();
                   for (const def of defs) {
                      const c = malloyConnections.get(
@@ -1875,7 +1893,7 @@ describe("connection integration tests", () => {
 
          it("should throw error if DuckDB connection name conflicts with attached database", async () => {
             await expect(
-               createEnvironmentConnections(
+               createTrackedConnections(
                   [
                      {
                         name: "conflict_db",
@@ -1901,7 +1919,7 @@ describe("connection integration tests", () => {
 
          it("should throw error if connection name is 'duckdb'", async () => {
             await expect(
-               createEnvironmentConnections(
+               createTrackedConnections(
                   [
                      {
                         name: "duckdb",
@@ -1920,7 +1938,7 @@ describe("connection integration tests", () => {
             // confusion (the per-package "duckdb" sandbox already covers
             // the plain-in-memory use case).
             await expect(
-               createEnvironmentConnections(
+               createTrackedConnections(
                   [
                      {
                         name: "empty_duckdb",
@@ -1937,7 +1955,7 @@ describe("connection integration tests", () => {
 
          it("should reject unsupported DuckDB connector fields", async () => {
             await expect(
-               createEnvironmentConnections(
+               createTrackedConnections(
                   [
                      {
                         name: "duckdb_with_unsupported_field",
@@ -1955,7 +1973,7 @@ describe("connection integration tests", () => {
 
          it("should reject environment-authored DuckDB policy fields", async () => {
             await expect(
-               createEnvironmentConnections(
+               createTrackedConnections(
                   [
                      {
                         name: "duckdb_with_policy",
@@ -1973,7 +1991,7 @@ describe("connection integration tests", () => {
 
          it("should preserve Snowflake private-key auth options", async () => {
             const { malloyConnections, releaseConnections } =
-               await createEnvironmentConnections(
+               await createTrackedConnections(
                   [
                      {
                         name: "sf_private_key",
@@ -2019,7 +2037,7 @@ describe("connection integration tests", () => {
             // The fixture above omits these fields, making them `undefined`,
             // which never reproduced the bug. They must be explicitly null here.
             const { malloyConnections, releaseConnections } =
-               await createEnvironmentConnections(
+               await createTrackedConnections(
                   [
                      {
                         name: "sf_private_key_nulls",
@@ -2186,12 +2204,8 @@ describe("connection integration tests", () => {
                   // isPool() narrows to a type without getPool().
                   const pooled =
                      connection as unknown as PooledPostgresConnection;
-                  const pool = await pooled.getPool();
-                  expect(pool.options.max).toBe(5);
-                  expect(pool.options.maxUses).toBe(1);
-                  expect(pool.options.application_name).toBe(
-                     "malloy-publisher",
-                  );
+                  // Its pool is the session broker's, over the database's cap.
+                  await pooled.getPool();
 
                   // runSQL de-JSONs each row via row.row.
                   const result = await connection.runSQL(
@@ -2206,7 +2220,7 @@ describe("connection integration tests", () => {
          );
 
          it(
-            "should size a plain Postgres connection's pool from PUBLISHER_POSTGRES_POOL_MAX",
+            "should size a plain Postgres connection's pools from PUBLISHER_SESSIONS_QUERY_POOL_SIZE and PUBLISHER_SESSIONS_BUILD_POOL_SIZE",
             async () => {
                if (!hasPostgresCredentials()) {
                   console.log(
@@ -2215,7 +2229,10 @@ describe("connection integration tests", () => {
                   return;
                }
                const { restore } = installSettings({
-                  env: { PUBLISHER_POSTGRES_POOL_MAX: "3" },
+                  env: {
+                     PUBLISHER_SESSIONS_QUERY_POOL_SIZE: "3",
+                     PUBLISHER_SESSIONS_BUILD_POOL_SIZE: "1",
+                  },
                });
                const config = buildPlainPostgresConfig();
                try {
@@ -2223,10 +2240,15 @@ describe("connection integration tests", () => {
                      await config.malloyConfig.connections.lookupConnection(
                         "pg_pooled",
                      );
-                  const pool = await (
-                     connection as unknown as PooledPostgresConnection
-                  ).getPool();
-                  expect(pool.options.max).toBe(3);
+                  await connection.runSQL("SELECT 1");
+                  const status = sessionBroker()
+                     .connectionStatus()
+                     .find((c) => c.connection === "pg_pooled");
+                  expect(status?.sessions).toMatchObject({
+                     query: { size: 3 },
+                     build: { size: 1 },
+                     catalog: { query: { size: 3 } },
+                  });
                } finally {
                   await config.releaseConnections();
                   restore();
@@ -2270,10 +2292,16 @@ describe("connection integration tests", () => {
                         ),
                      ).rejects.toBeInstanceOf(PayloadTooLargeError);
                   }
-                  const pool = await (
-                     connection as unknown as PooledPostgresConnection
-                  ).getPool();
-                  expect(pool.totalCount - pool.idleCount).toBe(0);
+                  // Every early stop gave its session back: none is lent.
+                  expect(
+                     sessionBroker()
+                        .status()
+                        .find((d) =>
+                           d.connections.some(
+                              (c) => c.connection === "pg_pooled",
+                           ),
+                        )?.inUse ?? 0,
+                  ).toBe(0);
                   const result = await connection.runSQL(
                      "SELECT row_to_json(t) AS row FROM (SELECT 42 AS answer) t",
                   );
@@ -2330,12 +2358,13 @@ describe("connection integration tests", () => {
                   return;
                }
 
-               class OneSessionShortWait extends EnvironmentPooledPostgresConnection {
-                  protected poolLimits() {
-                     return { max: 1, connectionTimeoutMillis: 200 };
-                  }
-               }
-               const connection = new OneSessionShortWait({
+               const { restore } = installSettings({
+                  env: {
+                     PUBLISHER_SESSIONS_QUERY_POOL_SIZE: "1",
+                     PUBLISHER_SESSIONS_WAIT_MS: "200",
+                  },
+               });
+               const connection = new EnvironmentPooledPostgresConnection({
                   name: "pg_wait",
                   host: process.env.POSTGRES_TEST_HOST,
                   port: parseInt(process.env.POSTGRES_TEST_PORT || "5432"),
@@ -2343,12 +2372,21 @@ describe("connection integration tests", () => {
                   password: process.env.POSTGRES_TEST_PASSWORD,
                   databaseName: process.env.POSTGRES_TEST_DATABASE,
                });
-               const waitedOut =
-                  "Connection 'pg_wait' has no free database session: this server opens at most 1 at a time for it, and none came free within 0.2 s. Retry once fewer queries are running on this connection.";
                const expectExhausted = async (run: Promise<unknown>) => {
                   const thrown = await run.catch((e: unknown) => e);
                   expect(thrown).toBeInstanceOf(ConnectionPoolExhaustedError);
-                  expect((thrown as Error).message).toBe(waitedOut);
+                  expect((thrown as Error).message).toContain(
+                     "Connection 'pg_wait' has no free database session for its query pool: this server holds at most 1 in that pool of the connection",
+                  );
+                  expect(
+                     (thrown as ConnectionPoolExhaustedError).pool,
+                  ).toMatchObject({
+                     connection: "pg_wait",
+                     lane: "query",
+                     cap: 1,
+                     inUse: 1,
+                     cause: "cap",
+                  });
                };
                const one =
                   "SELECT row_to_json(t) AS row FROM (SELECT 1 AS v) t";
@@ -2368,13 +2406,14 @@ describe("connection integration tests", () => {
                   await holding;
                } finally {
                   await connection.close();
+                  restore();
                }
             },
             { timeout: 30000 },
          );
 
          it(
-            "should read a .sql() source's schema with a session from the pool, under its cap",
+            "should read a .sql() source's schema on the catalog connection, while the query pool is full (e)",
             async () => {
                if (!hasPostgresCredentials()) {
                   console.log(
@@ -2383,10 +2422,13 @@ describe("connection integration tests", () => {
                   return;
                }
 
+               const { restore } = installSettings({
+                  env: {
+                     PUBLISHER_SESSIONS_QUERY_POOL_SIZE: "1",
+                     PUBLISHER_SESSIONS_WAIT_MS: "200",
+                  },
+               });
                class OneSessionShortWait extends EnvironmentPooledPostgresConnection {
-                  protected poolLimits() {
-                     return { max: 1, connectionTimeoutMillis: 200 };
-                  }
                   schemaReadClient() {
                      return this.getClient();
                   }
@@ -2407,9 +2449,16 @@ describe("connection integration tests", () => {
                      EnvironmentPooledPostgresConnection["fetchSchemaForSQLStruct"]
                   >[0];
                try {
-                  const pool = await connection.getPool();
-                  // A free pool: the read takes one of its sessions and
-                  // destroys it after.
+                  const inUse = () =>
+                     sessionBroker()
+                        .status()
+                        .find((d) =>
+                           d.connections.some(
+                              (c) => c.connection === "pg_sql_schema",
+                           ),
+                        )?.inUse ?? 0;
+                  // A free pool: the read takes one of its sessions and gives
+                  // it back after.
                   const read = await connection.fetchSchemaForSQLStruct(
                      sqlRef("SELECT 1 AS a, 'x'::text AS b"),
                      {},
@@ -2420,7 +2469,7 @@ describe("connection integration tests", () => {
                         read.structDef as { fields: { name: string }[] }
                      ).fields.map((f) => f.name),
                   ).toEqual(["a", "b"]);
-                  expect(pool.totalCount).toBe(0);
+                  expect(inUse()).toBe(0);
                   // Any other member of the read's client is the pooled
                   // session's own, not a stub.
                   const client = await connection.schemaReadClient();
@@ -2434,23 +2483,24 @@ describe("connection integration tests", () => {
                      { one: 1 },
                   ]);
                   await client.end();
-                  expect(pool.totalCount).toBe(0);
-                  // Its one session taken: the read waits for it, and gives up
-                  // as any pooled query does, rather than opening one more.
+                  expect(inUse()).toBe(0);
+                  // The query pool's one session taken: the read runs on the
+                  // catalog connection, never waiting behind the query.
                   const holding = connection.runSQL(
                      "SELECT row_to_json(t) AS row FROM (SELECT pg_sleep(2)::text AS s) t",
                   );
                   await new Promise((resolve) => setTimeout(resolve, 100));
-                  const waited = await connection.fetchSchemaForSQLStruct(
+                  const started = performance.now();
+                  const during = await connection.fetchSchemaForSQLStruct(
                      sqlRef("SELECT 2 AS c"),
                      {},
                   );
-                  expect(waited.error).toContain(
-                     "has no free database session",
-                  );
+                  expect(during.error).toBeUndefined();
+                  expect(performance.now() - started).toBeLessThan(1_500);
                   await holding;
                } finally {
                   await connection.close();
+                  restore();
                }
             },
             { timeout: 30000 },
@@ -2575,7 +2625,7 @@ describe("connection integration tests", () => {
                   );
                   return;
                }
-               const { malloyConnections } = await createEnvironmentConnections(
+               const { malloyConnections } = await createTrackedConnections(
                   [
                      {
                         name: "duckdb_pg_stmt_timeout",
@@ -2626,7 +2676,7 @@ describe("connection integration tests", () => {
                      ? `postgresql://${encodeURIComponent(f.userName)}:${encodeURIComponent(f.password)}@${f.host}:${f.port}/${f.databaseName}?options=${encodeURIComponent("-c search_path=pg_catalog -c statement_timeout=100")}`
                      : `host=${f.host} port=${f.port} dbname=${f.databaseName} user=${f.userName} password=${f.password} options='-c search_path=pg_catalog -c statement_timeout=100'`;
                const name = `pg_opts_${form}`;
-               const { malloyConnections } = await createEnvironmentConnections(
+               const { malloyConnections } = await createTrackedConnections(
                   [
                      {
                         name: `duckdb_${name}`,
@@ -2679,7 +2729,7 @@ describe("connection integration tests", () => {
                },
             };
 
-            const { malloyConnections } = await createEnvironmentConnections(
+            const { malloyConnections } = await createTrackedConnections(
                [
                   {
                      name: "environment_scoped_duckdb",
@@ -2794,7 +2844,7 @@ describe("connection integration tests", () => {
                },
             };
 
-            const { malloyConnections } = await createEnvironmentConnections(
+            const { malloyConnections } = await createTrackedConnections(
                [
                   {
                      name: "duckdb_duplicate_test",
@@ -3212,6 +3262,45 @@ describe("connection integration tests", () => {
             expect(attach).not.toContain(leakedPassword);
          });
 
+         // A config that predates the API's refusal still loads; the attach
+         // loop skips a database type's entry under a reserved catalog name
+         // rather than ATTACH it, and keeps attaching the others.
+         it("never ATTACHes an attached database under a catalog name DuckDB reserves", async () => {
+            const sql: string[] = [];
+            sinon
+               .stub(DuckDBConnection.prototype, "runSQL")
+               .callsFake(async (query: string) => {
+                  sql.push(query);
+                  return { rows: [], totalRows: 0, runStats: {} } as never;
+               });
+            const postgres = (name: string) => ({
+               name,
+               type: "postgres" as const,
+               postgresConnection: {
+                  connectionString: "postgres://u@127.0.0.1:1/db",
+               },
+            });
+
+            await testConnectionConfig({
+               name: "probe_duckdb",
+               type: "duckdb",
+               duckdbConnection: {
+                  attachedDatabases: [
+                     postgres("System"),
+                     postgres("temp"),
+                     postgres("warehouse"),
+                  ],
+               },
+            });
+            const attaches = sql.filter((q) => q.startsWith("ATTACH"));
+            expect(attaches.some((q) => /AS "(System|temp)"/.test(q))).toBe(
+               false,
+            );
+            expect(attaches.some((q) => q.includes('AS "warehouse"'))).toBe(
+               true,
+            );
+         });
+
          it("hands libpq require, not no-verify, in an attached database's raw connectionString", async () => {
             const sql: string[] = [];
             sinon
@@ -3381,7 +3470,7 @@ describe("connection integration tests", () => {
             return;
          }
 
-         const { malloyConnections } = await createEnvironmentConnections(
+         const { malloyConnections } = await createTrackedConnections(
             [
                {
                   name: "duckdb_special_chars",
@@ -3425,7 +3514,7 @@ describe("connection integration tests", () => {
                return;
             }
 
-            const { apiConnections } = await createEnvironmentConnections(
+            const { apiConnections } = await createTrackedConnections(
                [
                   {
                      name: "duckdb_attrs",
@@ -3586,7 +3675,7 @@ describe("resolveProxiedTls", () => {
          "verify-full",
       );
       const { default: ConnectionParameters } = await import(
-         "pg/lib/connection-parameters.js"
+         "pg/lib/connection-parameters"
       );
       const params = new (ConnectionParameters as unknown as new (
          c: unknown,
@@ -4038,14 +4127,65 @@ describe("redactTestFailure", () => {
       expect(out).not.toContain("token-sentinel-1va1w7");
    });
 
+   it("removes a SQL Server service principal's client secret", () => {
+      // A clientSecret has no recognizable shape, so only the value pass,
+      // keyed on `secret` in the field name, can remove it.
+      const CLIENT_SECRET = "Xq8~entra-client-secret-sentinel-4hb4";
+      const out = redactTestFailure(
+         `AADSTS7000215: Invalid client secret provided: ${CLIENT_SECRET} for app client-1`,
+         {
+            name: "fabric",
+            type: "sqlserver",
+            sqlserverConnection: {
+               server: "ws.datawarehouse.fabric.microsoft.com",
+               authentication: "azure-service-principal",
+               tenantId: "tenant-1",
+               clientId: "client-1",
+               clientSecret: CLIENT_SECRET,
+            },
+         },
+      );
+      expect(out).not.toContain(CLIENT_SECRET);
+      expect(out).toContain("client-1");
+   });
+
    it("leaves a failure carrying no credential untouched", () => {
       const msg = "getaddrinfo ENOTFOUND db.internal";
       expect(redactTestFailure(msg, config)).toBe(msg);
    });
 });
 
+describe("redactLookupFailure", () => {
+   it("masks the credential values the connection is configured with, as the connection test does, and keeps the error", () => {
+      const config: ApiConnection = {
+         name: "pg",
+         type: "postgres",
+         postgresConnection: {
+            host: "db.internal",
+            userName: "u",
+            password: "hunter2-not-a-shape",
+         },
+      };
+      const error = new TypeError(
+         "could not connect to db.internal: auth hunter2-not-a-shape refused",
+      );
+      const redacted = redactLookupFailure(error, config);
+      expect(redacted).toBe(error);
+      expect((redacted as Error).message).toBe(
+         "could not connect to db.internal: auth *** refused",
+      );
+   });
+
+   it("leaves an error with no configured connection as it is", () => {
+      const error = new Error("hunter2-not-a-shape");
+      expect((redactLookupFailure(error, undefined) as Error).message).toBe(
+         "hunter2-not-a-shape",
+      );
+   });
+});
+
 describe("environment connection lookup for a connection the environment does not have", () => {
-   it("raises UnconfiguredConnectionError with Malloy's message, and still resolves a configured one", async () => {
+   it("raises UnconfiguredConnectionError naming the connections it does have, and still resolves a configured one", async () => {
       // The staging case: a model loaded while `bq_demo` existed, then the
       // connection was deleted. Malloy's own lookup throws a plain Error.
       const config = buildEnvironmentMalloyConfig(
@@ -4067,13 +4207,49 @@ describe("environment connection lookup for a connection the environment does no
             );
          expect(missing).toBeInstanceOf(UnconfiguredConnectionError);
          expect((missing as Error).message).toBe(
-            'No connection named "bq_demo" found in config',
+            `No connection named "bq_demo" found in config; the connections configured here are "present", and each package's own "duckdb"`,
          );
          expect(
             await config.malloyConfig.connections.lookupConnection("present"),
          ).toBeDefined();
       } finally {
          await config.releaseConnections();
+      }
+   });
+});
+
+describe("environment lookup of a plain DuckDB connection", () => {
+   it("answers every lookup, named or not, with one wrapper that the release closes", async () => {
+      const { restore } = installSettings({
+         env: { PUBLISHER_ALLOW_DUCKDB_SETUP_SQL: "true" },
+      });
+      const envPath = await fs.mkdtemp(path.join(os.tmpdir(), "plain-duck-"));
+      const config = buildEnvironmentMalloyConfig(
+         [
+            {
+               name: "plain",
+               type: "duckdb",
+               duckdbConnection: { setupSQL: "SELECT 1" },
+            },
+         ],
+         envPath,
+      );
+      try {
+         const named =
+            await config.malloyConfig.connections.lookupConnection("plain");
+         expect(
+            await config.malloyConfig.connections.lookupConnection("plain"),
+         ).toBe(named);
+         expect(await config.malloyConfig.connections.lookupConnection()).toBe(
+            named,
+         );
+         expect(named).toBeInstanceOf(DuckDBConnection);
+         await config.releaseConnections();
+         await expect(named.runSQL("SELECT 1")).rejects.toThrow(/closed/);
+      } finally {
+         await config.releaseConnections().catch(() => {});
+         restore();
+         await fs.rm(envPath, { recursive: true, force: true });
       }
    });
 });
@@ -4139,21 +4315,33 @@ describe("environment connection lookup for a proxied Postgres connection", () =
    const lookup = (config: ReturnType<typeof build>) =>
       config.malloyConfig.connections.lookupConnection("pg_tunneled");
 
-   it("sizes the pool like a direct connection, without running a query", async () => {
-      const { open } = tunnels();
+   it("puts a tunnelled connection and its catalog connection under the broker through its one tunnel, without running a query (f)", async () => {
+      const { opened, open } = tunnels();
       const config = build(open);
       try {
          const connection = (await lookup(
             config,
          )) as unknown as PooledPostgresConnection;
-         const { options } = await connection.getPool();
-         expect(options.max).toBe(5);
-         expect(options.maxUses).toBe(1);
-         expect(options.connectionTimeoutMillis).toBe(30_000);
-         expect(options.application_name).toBe("malloy-publisher");
+         await connection.getPool();
+         const entry = sessionBroker()
+            .connectionStatus()
+            .find((c) => c.connection === "pg_tunneled");
+         expect(entry?.sessions).toMatchObject({
+            query: { size: 4, open: 0 },
+            catalog: { query: { size: 4, open: 0 } },
+         });
+         // The catalog connection logs in through the same endpoint: no
+         // second tunnel.
+         expect(opened).toHaveLength(1);
       } finally {
          await config.releaseConnections();
       }
+      // It closes inside the connection's drain.
+      expect(
+         sessionBroker()
+            .connectionStatus()
+            .some((c) => c.connection === "pg_tunneled"),
+      ).toBe(false);
    });
 
    it("rebuilds the tunnel on the next lookup after it dies", async () => {
@@ -5222,5 +5410,263 @@ describe("buildCloudStorageSecretSQL — region", () => {
             region: "eu-west-2",
          }),
       ).toContain("REGION 'eu-west-2'");
+   });
+});
+
+describe("a Postgres connection looked up with no name", () => {
+   it("is the brokered connection a named lookup gets, never the registry's unpooled one", async () => {
+      const config = buildEnvironmentMalloyConfig(
+         [
+            {
+               name: "pg_default",
+               type: "postgres",
+               postgresConnection: { host: "db.example", databaseName: "d" },
+            },
+         ],
+         "/tmp",
+      );
+      try {
+         const unnamed =
+            await config.malloyConfig.connections.lookupConnection();
+         const named =
+            await config.malloyConfig.connections.lookupConnection(
+               "pg_default",
+            );
+         expect(unnamed).toBeInstanceOf(EnvironmentPooledPostgresConnection);
+         expect(unnamed).toBe(named);
+      } finally {
+         await config.releaseConnections();
+      }
+   });
+});
+
+describe("a connection test", () => {
+   it("opens its own fresh login, and leaves the live connection's pools as they were", async () => {
+      // Accepts the socket and never answers: the test's login waits on it.
+      const sockets: import("net").Socket[] = [];
+      const silent = (await import("net")).createServer((socket) => {
+         sockets.push(socket);
+      });
+      await new Promise<void>((r) => silent.listen(0, "127.0.0.1", r));
+      const port = (silent.address() as import("net").AddressInfo).port;
+      const pg = { host: "127.0.0.1", port, databaseName: "d", userName: "u" };
+      const live = buildEnvironmentMalloyConfig(
+         [{ name: "pg_live", type: "postgres", postgresConnection: pg }],
+         "/tmp",
+      );
+      try {
+         const connection =
+            (await live.malloyConfig.connections.lookupConnection(
+               "pg_live",
+            )) as unknown as PooledPostgresConnection;
+         await connection.getPool();
+         const capNow = () =>
+            sessionBroker()
+               .status()
+               .find((d) =>
+                  d.connections.some((c) => c.connection === "pg_live"),
+               )?.cap;
+         const before = capNow();
+         const testing = testConnectionConfig({
+            name: "pg_probe",
+            type: "postgres",
+            postgresConnection: pg,
+            sessionLimit: 1,
+         });
+         // Wait until the probe's login reached the database.
+         const until = Date.now() + 5_000;
+         while (sockets.length === 0 && Date.now() < until) {
+            await new Promise((r) => setTimeout(r, 20));
+         }
+         expect(sockets.length).toBeGreaterThan(0);
+         // The probe logs in on its own, and the live connection's pools are
+         // what they were.
+         expect(capNow()).toBe(before);
+         for (const socket of sockets) socket.destroy();
+         expect((await testing).status).toBe("failed");
+      } finally {
+         for (const socket of sockets) socket.destroy();
+         silent.close();
+         await live.releaseConnections();
+      }
+   });
+});
+
+describe("a closed Postgres connection", () => {
+   it("refuses a later statement rather than opening a member with its retired configuration", async () => {
+      const connection = new EnvironmentPooledPostgresConnection({
+         name: "pg_closed",
+         host: "127.0.0.1",
+         port: 1,
+         databaseName: "d",
+         username: "u",
+      });
+      await connection.getPool();
+      await connection.close();
+      const members = () =>
+         sessionBroker()
+            .status()
+            .filter((d) =>
+               d.connections.some((c) => c.connection === "pg_closed"),
+            ).length;
+      expect(members()).toBe(0);
+      await expect(connection.getPool()).rejects.toThrow(
+         "Connection 'pg_closed' was closed",
+      );
+      expect(members()).toBe(0);
+   });
+});
+
+describe("a connection's own pool sizes (phase 4)", () => {
+   it("size its own pools and its catalog connection's, the settings' defaults applying where it sets none", async () => {
+      const pg = { host: "127.0.0.1", port: 1, databaseName: "sized_db" };
+      const mssql = {
+         server: "sized.example.com",
+         database: "d",
+         user: "u",
+         password: "p",
+      };
+      const config = buildEnvironmentMalloyConfig(
+         [
+            {
+               name: "pg_sized",
+               type: "postgres",
+               postgresConnection: pg,
+               queryPoolSize: 7,
+               buildPoolSize: 3,
+            },
+            { name: "pg_default", type: "postgres", postgresConnection: pg },
+            {
+               name: "mssql_sized",
+               type: "sqlserver",
+               sqlserverConnection: mssql,
+               queryPoolSize: 6,
+            } as never,
+         ],
+         "/tmp",
+         false,
+         { environmentName: "env_sized" },
+      );
+      try {
+         // Registration is lazy only as far as the client config is read.
+         await new Promise((r) => setTimeout(r, 20));
+         const entry = (name: string) =>
+            sessionBroker()
+               .connectionStatus()
+               .find((c) => c.connection === name)?.sessions;
+         expect(entry("pg_sized")).toMatchObject({
+            query: { size: 7 },
+            build: { size: 3 },
+            catalog: { query: { size: 7 } },
+         });
+         expect(entry("pg_default")).toMatchObject({
+            query: { size: 4 },
+            build: { size: 2 },
+            catalog: { query: { size: 4 } },
+         });
+         expect(entry("mssql_sized")).toMatchObject({
+            query: { size: 6 },
+            build: { size: 2 },
+            catalog: { query: { size: 6 } },
+         });
+      } finally {
+         await config.releaseConnections();
+      }
+   });
+});
+
+describe("a configured Postgres connection before its first use", () => {
+   it("lists each connection in /status, its retired sessionLimit sizing nothing, with no session opened (j)", async () => {
+      const pg = { host: "127.0.0.1", port: 1, databaseName: "declared_db" };
+      const config = buildEnvironmentMalloyConfig(
+         [
+            { name: "pg_a", type: "postgres", postgresConnection: pg },
+            {
+               name: "pg_b",
+               type: "postgres",
+               postgresConnection: pg,
+               sessionLimit: 2,
+            },
+         ],
+         "/tmp",
+         false,
+         { environmentName: "env_declared" },
+      );
+      try {
+         // Registration is lazy only as far as the client config is read.
+         await new Promise((r) => setTimeout(r, 20));
+         const entry = (name: string) =>
+            sessionBroker()
+               .connectionStatus()
+               .find((c) => c.connection === name);
+         // One entry each, nothing shared per database; pg_b's sessionLimit
+         // of 2 sizes nothing: the default pools, 4 and 2.
+         for (const name of ["pg_a", "pg_b"]) {
+            expect(entry(name)).toMatchObject({
+               environment: "env_declared",
+               connection: name,
+               sessions: {
+                  query: { size: 4, open: 0 },
+                  build: { size: 2 },
+               },
+            });
+         }
+      } finally {
+         await config.releaseConnections();
+      }
+      expect(
+         sessionBroker()
+            .status()
+            .some((d) => d.connections.some((c) => c.connection === "pg_a")),
+      ).toBe(false);
+   });
+});
+
+describe("buildCloudStorageSecretSQL for a DuckLake catalog's Azure storage", () => {
+   const azureSQL = (azureStorageConnection: Record<string, unknown>) =>
+      buildCloudStorageSecretSQL("azure_storage_lake", {
+         ...resolveCloudStorageCredentials({
+            name: "lake",
+            type: "azure_storage",
+            azureStorageConnection: azureStorageConnection as never,
+         }),
+         scope: ["abfss://ducklake@acct.dfs.core.windows.net/org_a/"],
+      });
+
+   it("signs as the host's identity through the chain it names, scoped, with no key", () => {
+      const sql = azureSQL({
+         provider: "credential_chain",
+         accountName: "acct",
+         chain: "workload_identity",
+      });
+      expect(sql).toContain("TYPE azure");
+      expect(sql).toContain("PROVIDER credential_chain");
+      expect(sql).toContain("CHAIN 'workload_identity'");
+      expect(sql).toContain("ACCOUNT_NAME 'acct'");
+      expect(sql).toContain(
+         "SCOPE ['abfss://ducklake@acct.dfs.core.windows.net/org_a/']",
+      );
+      expect(sql).not.toMatch(/CONNECTION_STRING|ACCOUNT_KEY|CLIENT_SECRET/);
+   });
+
+   it("names Publisher's default chain when the connection names none", () => {
+      expect(
+         azureSQL({ provider: "credential_chain", accountName: "acct" }),
+      ).toContain(`CHAIN '${DEFAULT_AZURE_CREDENTIAL_CHAIN}'`);
+   });
+
+   it("signs as a service principal, its values escaped", () => {
+      const sql = azureSQL({
+         provider: "service_principal",
+         accountName: "acct",
+         tenantId: "tenant",
+         clientId: "client",
+         clientSecret: "it's",
+      });
+      expect(sql).toContain("PROVIDER service_principal");
+      expect(sql).toContain("TENANT_ID 'tenant'");
+      expect(sql).toContain("CLIENT_ID 'client'");
+      expect(sql).toContain("CLIENT_SECRET 'it''s'");
+      expect(sql).not.toContain("CHAIN");
    });
 });

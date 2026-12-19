@@ -1,0 +1,61 @@
+<!-- The states a question and its golden move through, and which command writes each move. The one home of the golden statuses and which are scored. Read it when a set changes: a review, a repair, a new or retired question. -->
+
+# Set states
+
+Each move from one state to another has one writer. Every change is a new row
+with a higher revision, never an edit, and you never number one by hand.
+
+## Revisions
+
+- Every writer of a `case` or `golden` row (`R set-rows`, `R repair`,
+  `R review`, and each run storing the set it measured) numbers it one above
+  every stored revision of that question and above the set file's own number
+  (`next_revision` in `record.py`). A row the same as its latest stored row is
+  not written again.
+- `R` reads the rows in `<out>` and, with local storage, in the store. With a
+  loader command it cannot read the host's storage back, so the set file's
+  number is the floor: pull the set (`pull_set.py`) before you edit it.
+- Each row carries `content_sha`, part of its `key`, so two contents at one
+  revision are both kept and the one written later (`at`) is read. A review
+  records the `golden_sha` it decided and settles that content only. An
+  answer records the `golden_revision` and `golden_sha` it was scored against.
+- A batch is loaded once, by its name. A batch written again after it was
+  loaded goes under the next name (`<batch>_w2`). Never edit a batch file.
+
+## A question (`case.state`)
+
+- `selected`: measured. `R sample-logs keys` and `R set-rows` store a new
+  question as `selected`.
+- `retired`: kept, not measured, and not sampled from the logs again.
+  `R review --retire` moves a question there and `R review --select` brings it
+  back. A person decides both; you run the verb. A person may let an agent
+  decide a held question instead: the repair agent then retires it, or
+  rewords it when it is wrong, with `R repair --decide` (`repair-agent.md`,
+  step 5).
+
+A question's group (`case.split`) is given once, when it enters the set, and
+moves only from holdout or test to working (`sizing-a-set.md`, "Splitting").
+Storage ignores any other move.
+
+## A golden (`golden.status`)
+
+The statuses are `STATUSES` in `scripts/boxes/golden_rules.py`. A run scores
+only `verified` and `repaired` (`golden_rules.scorable`). A golden with no
+status reads as `provisional`.
+
+| Status | Scored | Written by |
+|---|---|---|
+| `verified` | yes | `R sample-logs keys`, when its two derivations returned the same rows on the truth model, or it is a refusal two different queries confirmed; `verify_goldens.py --promote`; `R review --accept` |
+| `repaired` | yes, and reported both with and without it until a person reviews it | `R repair` during a workflow run, when it repairs the golden or the rubric, or rewords the question (`repair-agent.md`) |
+| `needs_review` | no | `R sample-logs keys` for every other golden, and `R repair --hold`. `needsReviewBecause` says why: `disagreed` (its two derivations, or its route on the model and its raw derivation, give different values; both are kept, and `golden_routes.py resolve` settles it with a reason), `unchecked` (no truth model checked it) or `held` (the repair agent held it). A held question ends the workflow run "Incomplete: needs a person" |
+| `provisional` | no | an imported or derived golden before `verify_goldens.py --promote`, or one stored with `R set-rows` as it was |
+| `invalid`, `ambiguous`, `verified_wrong` | no | `R review --reject` (as `invalid`); otherwise a person settles these through `golden-side-door.md` |
+
+A person leaves `needs_review` or `repaired` with `R review`: `--accept` reads
+as verified, `--reject` as `invalid`. A later review of the same revision wins,
+so a rejection can be reversed.
+
+What a golden needs to become `verified` is in `skill:eval-import`,
+`reference/deriving-a-golden.md`. A provisional or invalid golden becomes
+scored only by a new revision. No verb writes one for a question already in
+the set: say so when a person asks for a golden to be derived again.

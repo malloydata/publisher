@@ -6,6 +6,7 @@ import { DuckDBConnection } from "@malloydata/db-duckdb";
 import { PostgresConnection } from "@malloydata/db-postgres";
 import { TableNotFoundError } from "../../../errors";
 import { readColumnCollations, readTableStats } from "./table_metadata_read";
+import { TOO_MANY_FIELD_PATHS } from "../../dialects/types";
 import { bigqueryTableGetColumns } from "../domain/collation";
 import { defaultCollationRead, tableStatsRead } from "./warehouse_sql";
 
@@ -76,6 +77,7 @@ describe("DuckDB", () => {
       expect(answer).toEqual({
          method: "catalog",
          asOf: "2026-11-28T12:00:00.000Z",
+         relationKind: "table",
          columns: [
             { name: "id", nativeType: "INTEGER", collation: null },
             { name: "email", nativeType: "VARCHAR", collation: "binary" },
@@ -111,6 +113,83 @@ describe("DuckDB", () => {
       await expect(
          readColumnCollations({ connection: duckdb, tablePath: `${S}.nope` }),
       ).rejects.toBeInstanceOf(TableNotFoundError);
+   });
+
+   it("declined a count, answers DuckDB's row-group estimate with a band from 0", async () => {
+      const answer = await readTableStats({
+         connection: duckdb,
+         tablePath: `${S}.orders`,
+         countRows: false,
+         now: NOW,
+      });
+      expect(answer).toEqual({
+         status: "answered",
+         resource: `${S}.orders`,
+         method: "catalog",
+         asOf: "2026-11-28T12:00:00.000Z",
+         rowCount: 3,
+         rowCountBand: { low: 0, high: 3 },
+         bytes: null,
+         lastModified: null,
+      });
+      expect(JSON.stringify(answer)).not.toContain(ROW_VALUE);
+   });
+
+   it("keeps the estimate at or above the live rows after a delete, where the count is exact", async () => {
+      await duckdb.runSQL(
+         `CREATE TABLE ${S}.shrinking AS SELECT i AS id FROM range(1000) t(i)`,
+      );
+      await duckdb.runSQL(`DELETE FROM ${S}.shrinking WHERE id % 2 = 0`);
+      const estimated = await readTableStats({
+         connection: duckdb,
+         tablePath: `${S}.shrinking`,
+         countRows: false,
+      });
+      const counted = await readTableStats({
+         connection: duckdb,
+         tablePath: `${S}.shrinking`,
+      });
+      expect(counted).toMatchObject({ method: "counted", rowCount: 500 });
+      expect(estimated).toMatchObject({
+         method: "catalog",
+         rowCount: 1000,
+         rowCountBand: { low: 0, high: 1000 },
+      });
+   });
+
+   it("declined a count, answers a view unsupported, as the count does", async () => {
+      await duckdb.runSQL(
+         `CREATE VIEW ${S}.orders_v AS SELECT id FROM ${S}.orders`,
+      );
+      const answer = await readTableStats({
+         connection: duckdb,
+         tablePath: `${S}.orders_v`,
+         countRows: false,
+      });
+      expect(answer).toMatchObject({
+         status: "unsupported",
+         reason: "Stats are not read for a view",
+      });
+   });
+
+   it("declined a count, answers unsupported for a table DuckDB does not store itself", async () => {
+      // An attached catalog of another type stands in as a row the estimate
+      // read does not admit: the stub answers no row, as DuckDB does for it.
+      const { connection, sent } = stubConnection("duckdb", [
+         [/duckdb_views\(\)/, [{ tables: 1, views: 0 }]],
+         [/estimated_size/, []],
+      ]);
+      const answer = await readTableStats({
+         connection,
+         tablePath: "lite.main.t",
+         countRows: false,
+      });
+      expect(answer).toMatchObject({ status: "unsupported" });
+      expect(answer.reason).toContain("DuckDB's own storage");
+      expect(sent.some((s) => /count\(\*\) AS n FROM/.test(s))).toBe(false);
+      expect(sent.find((s) => s.includes("estimated_size"))).toContain(
+         "type IN ('duckdb', 'motherduck')",
+      );
    });
 });
 
@@ -234,6 +313,10 @@ describe("BigQuery", () => {
       expect(metadata).toEqual({
          method: "catalog",
          asOf: "2026-11-28T12:00:00.000Z",
+         relationKind: "table",
+         // Not the catalog a build reads, so a proxy's simulation does not
+         // trust it.
+         collationRead: "table_metadata",
          columns: [
             { name: "id", nativeType: "INT64", collation: null },
             {
@@ -242,7 +325,8 @@ describe("BigQuery", () => {
                collation: "bigquery:und:ci",
             },
             { name: "code", nativeType: "STRING(4)", collation: "binary" },
-            { name: "tags", nativeType: "ARRAY<STRING>", collation: null },
+            // An ARRAY<STRING> carries its elements' collation.
+            { name: "tags", nativeType: "ARRAY<STRING>", collation: "binary" },
          ],
          defaultCollation: "bigquery:und:ci",
       });
@@ -260,6 +344,428 @@ describe("BigQuery", () => {
          rowCount: 42,
          bytes: 1024,
          lastModified: "2025-11-28T12:00:00.000Z",
+      });
+   });
+
+   it("does not fall back to tables.get when the catalog read failed for a passing reason", async () => {
+      const reset = Object.assign(new Error("socket hang up"), {
+         code: "ECONNRESET",
+      });
+      let gets = 0;
+      const bigQuery = {
+         dataset: () => ({
+            table: () => ({
+               async getMetadata() {
+                  gets++;
+                  return [
+                     {
+                        type: "TABLE",
+                        schema: { fields: [{ name: "email", type: "STRING" }] },
+                     },
+                  ];
+               },
+            }),
+         }),
+      };
+      const { connection } = stubConnection("standardsql", [[/./, reset]], {
+         bigQuery,
+      });
+      const metadata = await readColumnCollations({
+         connection,
+         tablePath: "proj.sales.orders",
+         now: NOW,
+      });
+      // Its kind still reads, so a proxy reads the failure as one to ask
+      // again (`host_read_failed`), not as an answer that proves nothing.
+      expect(gets).toBe(1);
+      expect(metadata.relationKind).toBe("table");
+      expect(metadata.collationRead).toBeUndefined();
+      expect(metadata.collationUnsupported).toBe(
+         "The catalog's column read failed",
+      );
+   });
+   it("says what the relation is, and reports a view's columns typed with no collation", async () => {
+      const kindOf = (type: string) => ({
+         dataset: () => ({
+            table: () => ({ getMetadata: async () => [{ type }] }),
+         }),
+      });
+      const read = (type: string) => {
+         const { connection, sent } = stubConnection(
+            "standardsql",
+            [
+               [/data_type FROM/, columns],
+               [/collation_name FROM/, collations],
+            ],
+            { bigQuery: kindOf(type) },
+         );
+         return readColumnCollations({
+            connection,
+            tablePath: "proj.sales.orders",
+            now: NOW,
+         }).then((answer) => ({ answer, sent }));
+      };
+      for (const type of ["TABLE", "SNAPSHOT", "CLONE"]) {
+         const { answer } = await read(type);
+         expect(answer.relationKind).toBe("table");
+         expect(answer.collationUnsupported).toBeUndefined();
+      }
+      for (const [type, kind, words] of [
+         ["VIEW", "view", "a view"],
+         ["MATERIALIZED_VIEW", "materialized_view", "a materialized view"],
+         ["EXTERNAL", "foreign_table", "an external table"],
+      ] as const) {
+         const { answer, sent } = await read(type);
+         expect(answer).toEqual({
+            method: "catalog",
+            asOf: "2026-11-28T12:00:00.000Z",
+            relationKind: kind,
+            columns: [
+               { name: "id", nativeType: "INT64" },
+               { name: "email", nativeType: "STRING" },
+            ],
+            collationUnsupported: `Collations are not read for ${words}`,
+         });
+         expect(sent.some((s) => s.includes("COLUMN_FIELD_PATHS"))).toBe(false);
+      }
+   });
+
+   it("lists each field below a STRUCT by dotted path, with its own collation", async () => {
+      const nested: Rows = [
+         { table_name: "orders", column_name: "id", data_type: "INT64" },
+         {
+            table_name: "orders",
+            column_name: "req",
+            data_type: "STRUCT<url STRING, q STRUCT<term STRING>>",
+         },
+      ];
+      const fieldPaths: Rows = [
+         { field_path: "id", data_type: "INT64", collation_name: "NULL" },
+         {
+            field_path: "req",
+            data_type: "STRUCT<url STRING, q STRUCT<term STRING>>",
+            collation_name: "NULL",
+         },
+         { field_path: "req.url", data_type: "STRING", collation_name: "NULL" },
+         {
+            field_path: "req.q",
+            data_type: "STRUCT<term STRING>",
+            collation_name: "NULL",
+         },
+         {
+            field_path: "req.q.term",
+            data_type: "STRING",
+            collation_name: "und:ci",
+         },
+      ];
+      const { connection, sent } = stubConnection("standardsql", [
+         [/COLUMN_FIELD_PATHS/, fieldPaths],
+         [/data_type FROM/, nested],
+         [
+            /collation_name FROM/,
+            nested.map((c) => ({ ...c, collation_name: "NULL" })),
+         ],
+      ]);
+      const answer = await readColumnCollations({
+         connection,
+         tablePath: "proj.sales.orders",
+         now: NOW,
+      });
+      expect(answer.collationRead).toBe("information_schema");
+      expect(answer.columns).toEqual([
+         { name: "id", nativeType: "INT64", collation: null },
+         {
+            name: "req",
+            nativeType: "STRUCT<url STRING, q STRUCT<term STRING>>",
+            collation: null,
+         },
+         { name: "req.url", nativeType: "STRING", collation: "binary" },
+         { name: "req.q", nativeType: "STRUCT<term STRING>", collation: null },
+         {
+            name: "req.q.term",
+            nativeType: "STRING",
+            collation: "bigquery:und:ci",
+         },
+      ]);
+      expect(sent.filter((q) => q.includes("COLUMN_FIELD_PATHS"))).toEqual([
+         "SELECT field_path, data_type, collation_name FROM `proj`.`sales`.INFORMATION_SCHEMA.COLUMN_FIELD_PATHS WHERE table_name = 'orders'",
+      ]);
+   });
+
+   it("reports no collations for a table with a STRUCT whose fields did not read", async () => {
+      const { connection } = stubConnection("standardsql", [
+         [/COLUMN_FIELD_PATHS/, new Error("Access Denied")],
+         [
+            /data_type FROM/,
+            [
+               {
+                  table_name: "orders",
+                  column_name: "req",
+                  data_type: "STRUCT<url STRING>",
+               },
+            ],
+         ],
+         [
+            /collation_name FROM/,
+            [
+               {
+                  table_name: "orders",
+                  column_name: "req",
+                  collation_name: "NULL",
+               },
+            ],
+         ],
+      ]);
+      const answer = await readColumnCollations({
+         connection,
+         tablePath: "proj.sales.orders",
+         now: NOW,
+      });
+      expect(answer.collationUnsupported).toBe(
+         "The catalog's field path read failed",
+      );
+      expect(answer.collationRead).toBeUndefined();
+   });
+
+   it("says a table has too many fields to read, apart from a read that failed", async () => {
+      const paths = Array.from({ length: 100_000 }, (_, i) => ({
+         field_path: `req.f${i}`,
+         data_type: "STRING",
+         collation_name: "NULL",
+      }));
+      const { connection } = stubConnection("standardsql", [
+         [/COLUMN_FIELD_PATHS/, paths],
+         [
+            /data_type FROM/,
+            [
+               {
+                  table_name: "orders",
+                  column_name: "req",
+                  data_type: "STRUCT<url STRING>",
+               },
+            ],
+         ],
+         [
+            /collation_name FROM/,
+            [
+               {
+                  table_name: "orders",
+                  column_name: "req",
+                  collation_name: "NULL",
+               },
+            ],
+         ],
+      ]);
+      const answer = await readColumnCollations({
+         connection,
+         tablePath: "proj.sales.orders",
+         now: NOW,
+      });
+      // Reading it again gives the same answer, so a proxy labels it so.
+      expect(answer.collationUnsupported).toBe(TOO_MANY_FIELD_PATHS);
+      expect(answer.collationRead).toBeUndefined();
+   });
+
+   it("lists a STRUCT's fields from tables.get when the catalog is refused", async () => {
+      const refused = Object.assign(new Error("Access Denied"), { code: 403 });
+      const bigQuery = {
+         dataset: () => ({
+            table: () => ({
+               getMetadata: async () => [
+                  {
+                     type: "TABLE",
+                     schema: {
+                        fields: [
+                           {
+                              name: "hits",
+                              type: "RECORD",
+                              mode: "REPEATED",
+                              fields: [
+                                 {
+                                    name: "page",
+                                    type: "STRING",
+                                    collation: "und:ci",
+                                 },
+                              ],
+                           },
+                        ],
+                     },
+                  },
+               ],
+            }),
+         }),
+      };
+      const { connection } = stubConnection("standardsql", [[/./, refused]], {
+         bigQuery,
+      });
+      const answer = await readColumnCollations({
+         connection,
+         tablePath: "proj.sales.orders",
+         now: NOW,
+      });
+      expect(answer.collationRead).toBe("table_metadata");
+      expect(answer.columns).toEqual([
+         {
+            name: "hits",
+            nativeType: "ARRAY<STRUCT<page STRING>>",
+            collation: null,
+         },
+         {
+            name: "hits.page",
+            nativeType: "STRING",
+            collation: "bigquery:und:ci",
+         },
+      ]);
+   });
+
+   /** A BigQuery client whose `tables.get` answers `resource`, counting calls. */
+   function countingTableGet(resource: Record<string, unknown>) {
+      const calls = { count: 0 };
+      return {
+         calls,
+         bigQuery: {
+            dataset: () => ({
+               table: () => ({
+                  async getMetadata() {
+                     calls.count++;
+                     return [resource];
+                  },
+               }),
+            }),
+         },
+      };
+   }
+
+   it("types a view's columns from tables.get when the catalog is refused, reading it once", async () => {
+      const refused = Object.assign(new Error("Access Denied"), { code: 403 });
+      const { calls, bigQuery } = countingTableGet({
+         type: "VIEW",
+         schema: {
+            fields: [
+               { name: "id", type: "INTEGER" },
+               { name: "email", type: "STRING", collation: "und:ci" },
+            ],
+         },
+      });
+      const { connection } = stubConnection("standardsql", [[/./, refused]], {
+         bigQuery,
+      });
+      const answer = await readColumnCollations({
+         connection,
+         tablePath: "proj.sales.orders",
+         now: NOW,
+      });
+      expect(answer).toEqual({
+         method: "catalog",
+         asOf: "2026-11-28T12:00:00.000Z",
+         relationKind: "view",
+         columns: [
+            { name: "id", nativeType: "INT64" },
+            { name: "email", nativeType: "STRING" },
+         ],
+         collationUnsupported: "Collations are not read for a view",
+      });
+      expect(calls.count).toBe(1);
+   });
+
+   it("reads tables.get once for a table whose catalog is refused", async () => {
+      const refused = Object.assign(new Error("Access Denied"), { code: 403 });
+      const { calls, bigQuery } = countingTableGet({
+         type: "TABLE",
+         schema: { fields: [{ name: "email", type: "STRING" }] },
+      });
+      const { connection } = stubConnection("standardsql", [[/./, refused]], {
+         bigQuery,
+      });
+      const answer = await readColumnCollations({
+         connection,
+         tablePath: "proj.sales.orders",
+         now: NOW,
+      });
+      expect(answer.collationRead).toBe("table_metadata");
+      expect(answer.relationKind).toBe("table");
+      expect(calls.count).toBe(1);
+   });
+
+   it("reads no field paths for a table with no STRUCT column", async () => {
+      const { bigQuery } = countingTableGet({ type: "TABLE" });
+      for (const extra of [
+         [],
+         [
+            {
+               table_name: "orders",
+               column_name: "ids",
+               data_type: "ARRAY<INT64>",
+            },
+            {
+               table_name: "orders",
+               column_name: "tags",
+               data_type: "ARRAY<STRING>",
+            },
+         ],
+      ]) {
+         const { connection, sent } = stubConnection(
+            "standardsql",
+            [
+               [/data_type FROM/, [...columns, ...extra]],
+               [
+                  /collation_name FROM/,
+                  [
+                     ...collations,
+                     ...extra.map((c) => ({ ...c, collation_name: "NULL" })),
+                  ],
+               ],
+            ],
+            { bigQuery },
+         );
+         const answer = await readColumnCollations({
+            connection,
+            tablePath: "proj.sales.orders",
+            now: NOW,
+         });
+         expect(answer.collationRead).toBe("information_schema");
+         expect(answer.collationUnsupported).toBeUndefined();
+         expect(sent.filter((q) => q.includes("COLUMN_FIELD_PATHS"))).toEqual(
+            [],
+         );
+      }
+   });
+
+   it("names an external table the same way in its collations and its stats", async () => {
+      const refused = Object.assign(new Error("Access Denied"), { code: 403 });
+      const { bigQuery } = countingTableGet({ type: "EXTERNAL" });
+      const { connection } = stubConnection("standardsql", [[/./, refused]], {
+         bigQuery,
+      });
+      const request = { connection, tablePath: "proj.sales.orders", now: NOW };
+      const collations = await readColumnCollations(request);
+      const stats = await readTableStats(request);
+      expect(collations.relationKind).toBe("foreign_table");
+      expect(collations.collationUnsupported).toBe(
+         "Collations are not read for an external table",
+      );
+      expect(stats).toMatchObject({
+         status: "unsupported",
+         reason: "Stats are not read for an external table",
+      });
+   });
+
+   it("reads a tables.get with no type as a table for stats, and as unread for collations", async () => {
+      const refused = Object.assign(new Error("Access Denied"), { code: 403 });
+      const { bigQuery } = countingTableGet({
+         numRows: "5",
+         schema: { fields: [{ name: "email", type: "STRING" }] },
+      });
+      const { connection } = stubConnection("standardsql", [[/./, refused]], {
+         bigQuery,
+      });
+      const request = { connection, tablePath: "proj.sales.orders", now: NOW };
+      const collations = await readColumnCollations(request);
+      expect(collations.relationKind).toBeUndefined();
+      expect(collations.collationRead).toBe("table_metadata");
+      expect(await readTableStats(request)).toMatchObject({
+         status: "answered",
+         rowCount: 5,
       });
    });
 
@@ -427,6 +933,9 @@ describe("the statements", () => {
       expect(read.read([{ kind: "i" }])).toEqual({ notATable: "index" });
       expect(read.read([{ kind: "S" }])).toEqual({ notATable: "sequence" });
       expect(read.read([{ kind: "v" }])).toEqual({ notATable: "view" });
+      expect(read.read([{ kind: "f" }])).toEqual({
+         notATable: "foreign table",
+      });
       expect(read.read([])).toBe("not_found");
    });
 
@@ -436,6 +945,12 @@ describe("the statements", () => {
             { row_count: 0, type: 2 },
          ]),
       ).toEqual({ notATable: "view" });
+      // BigQuery's own name for it, not Postgres's.
+      expect(
+         tableStatsRead("standardsql", ["d", "e"])!.read([
+            { row_count: 0, type: 3 },
+         ]),
+      ).toEqual({ notATable: "external table" });
       expect(
          tableStatsRead("snowflake", ["S", "V"])!.read([
             { table_type: "VIEW" },

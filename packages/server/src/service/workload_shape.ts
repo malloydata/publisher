@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * The workload shape of one query (materialization v2, T1): what it asked of
+ * The workload shape of one query: what it asked of
  * its source, with every literal replaced, so a hundred runs of one dashboard
  * tile with different filter values are one shape. The workload log keys on
  * it, and what reads the log later (table stats, what-if, compare) groups by

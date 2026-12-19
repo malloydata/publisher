@@ -11,9 +11,8 @@
  * the gate's name, so none may serve it.
  *
  * Every kind that stores the extension is a row: a `#(materialize)` table
- * and a `#(rollup)` rollup, each in the database and in a storage
- * destination, plus a source whose own row filter reads a field it redefines
- * itself. Rollups are keyed by their generated name, which is
+ * and a `#(rollup)` rollup, plus a source whose own row filter reads a field
+ * it redefines itself. Rollups are keyed by their generated name, which is
  * content-addressed. The plan's own defence (`rowFilterFieldsRedefined`) and
  * the route's (`graftedGateRebindByModel`) are held directly in
  * plan/rollup_redefined_gate_field.spec.ts; this table pins what reaches the
@@ -31,16 +30,7 @@ import {
 } from "../../../package_load/package_load_pool";
 import { installSettings } from "../../../test_helpers/settings_env";
 import { writeTempPackage } from "../../../test_helpers/temp_package";
-import { recordConnectionsAsForTests } from "../../connection_type";
 import { Package } from "../../package";
-
-// The package sandbox stands in for a warehouse: a `storage=` build cannot
-// read the sandbox, and the plan refuses a `storage=` source on it.
-let restoreConnectionTypes: () => void;
-beforeAll(() => {
-   restoreConnectionTypes = recordConnectionsAsForTests({ duckdb: "postgres" });
-});
-afterAll(() => restoreConnectionTypes());
 
 const DUMP = process.env.REDEFINED_GATE_FIELD_DUMP;
 
@@ -66,17 +56,10 @@ source: mat_${label} is gated extend {
   ${ext}
   measure: total is amount.sum()
 }`,
-         `#(materialize) storage="lake"
-source: mat_sto_${label} is gated extend {
-  ${ext}
-  measure: total is amount.sum()
-}`,
          `source: roll_${label} is gated extend {
   ${ext}
   #(rollup) grain=["category", "region"]
   measure: total_col is amount.sum()
-  #(rollup) grain=["category", "region"] storage="lake"
-  measure: total_sto is amount.sum()
 }`,
       );
    }
@@ -95,19 +78,13 @@ source: own_roll is raw extend {
   dimension: region is tenant
   #(rollup) grain=["category", "region"]
   measure: total_col is amount.sum()
-  #(rollup) grain=["category", "region"] storage="lake"
-  measure: total_sto is amount.sum()
 }`,
    );
    return out.join("\n\n");
 }
 
 const EXPORTED = [
-   ...Object.keys(EXTENSIONS).flatMap((l) => [
-      `mat_${l}`,
-      `mat_sto_${l}`,
-      `roll_${l}`,
-   ]),
+   ...Object.keys(EXTENSIONS).flatMap((l) => [`mat_${l}`, `roll_${l}`]),
    "own_mat",
    "own_roll",
 ];
@@ -196,20 +173,12 @@ const ROWS: Record<string, string> = {
    mat_except: "refused access_filter | database | live refused",
    mat_keeps: "refused access_filter | database | live refused",
    mat_rename: "refused access_filter | database | live refused",
-   mat_sto_except: "refused access_filter | storage | live refused",
-   mat_sto_keeps: "refused access_filter | storage | live refused",
-   mat_sto_rename: "refused access_filter | storage | live refused",
    own_mat: "planned | database | awaiting_build",
    own_roll__rollup__category_region__7553debb:
       "planned | database | awaiting_build",
-   own_roll__rollup__category_region__b9bc963c:
-      "planned | storage | awaiting_build",
    "roll_except.total_col": "refused access_filter | database | live refused",
-   "roll_except.total_sto": "refused access_filter | storage | live refused",
    "roll_keeps.total_col": "refused access_filter | database | live refused",
-   "roll_keeps.total_sto": "refused access_filter | storage | live refused",
    "roll_rename.total_col": "refused access_filter | database | live refused",
-   "roll_rename.total_sto": "refused access_filter | storage | live refused",
 };
 
 describe("a stored table over a redefined gate field, at plan and at the serve verdict", () => {

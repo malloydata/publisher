@@ -173,7 +173,7 @@ describe("--help", () => {
          }
       }
       // The API switches were missing before the text was generated.
-      expect(help).toContain("--serving-api-enabled, --no-serving-api-enabled");
+      expect(help).toContain("--role <value>");
       expect(help).toContain("--admin-api-enabled, --no-admin-api-enabled");
       expect(help).toMatch(
          /--port <n> +Port of the REST API and the web app\. \(default: 4000\)/,
@@ -227,6 +227,24 @@ describe("the startup settings line", () => {
          "Settings given: frozenConfig=true from <file>, port=4100 from PUBLISHER_PORT, environments from <file>, mcp.port=4141 from --mcp_port, admin.catalogDatabase=(set) from PUBLISHER_ADMIN_CATALOG_DATABASE",
       );
       expect(line).not.toContain("pw");
+   });
+
+   it("shows the store's Postgres URL as (set), never its password", () => {
+      const line = withSettings(
+         {
+            env: {
+               PUBLISHER_STORE_BACKEND: "postgres",
+               PUBLISHER_STORE_POSTGRES_URL:
+                  "postgres://publisher:S3cr3tPw0rd@db.internal:5432/store",
+            },
+         },
+         () => settingsLine(Settings.current()),
+      );
+      expect(line).toContain(
+         "store.postgresUrl=(set) from PUBLISHER_STORE_POSTGRES_URL",
+      );
+      expect(line).not.toContain("S3cr3tPw0rd");
+      expect(line).not.toContain("db.internal");
    });
 
    it("names a setting given its default value too", () => {

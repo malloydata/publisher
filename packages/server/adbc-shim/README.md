@@ -106,9 +106,9 @@ Checklist:
 6. **Deployments** — remove `ADBC_RESULT_QUEUE_SIZE` / `ADBC_PREFETCH_CONCURRENCY`
    from any deployment that set them; with the shim gone they are inert, not
    harmful, so this can trail.
-7. **`RELEASE_NOTES.md`** — do not edit the stamped section; write a new
-   `[Unreleased]` entry saying the bound is now provided by the extension or the
-   driver and the variables are retired.
+7. **A changeset** (`.changeset/`) saying the bound is now provided by the
+   extension or the driver and the variables are retired; RELEASING.md says
+   how.
 
 `grep -rn 'ADBC-SHIM'` returning nothing is the definition of done.
 

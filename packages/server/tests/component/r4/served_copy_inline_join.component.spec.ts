@@ -5,9 +5,7 @@
  * R4 for an inlined join_one answered from its stored columns: the served
  * copy replaces `inline=["carriers"]`'s join with a record of the stored
  * `carriers__<field>` columns under the join's name, so `carriers.<field>`
- * reads the table with no join. `carriers` is not materialized, so on the
- * storage tier the join would cross connections (question 11): before this,
- * every query through it was answered live. What the record cannot answer (a
+ * reads the table with no join. What the record cannot answer (a
  * measure, view or join of the joined source; an aggregate at the join's
  * grain) is declined and answered live. Every answer equals live.
  */
@@ -22,7 +20,9 @@ import {
 } from "../../../src/service/materialization/package_materialization";
 import {
    buildScenario,
+   columnsNamed,
    disposeScenarios,
+   expectLiveColumn,
    rowDifference,
    type R4Fixture,
 } from "./harness";
@@ -51,8 +51,8 @@ const seedSql = [
     ) AS t(id, carrier, distance)`,
 ];
 
-// `carriers` is not materialized: it stays on the origin connection while
-// `flights_wide` is stored in the destination.
+// `carriers` is not materialized: it stays a join to the warehouse's table
+// beside `flights_wide`'s.
 const model = `source: alliances is duckdb.table('alliances') extend {
   primary_key: id
 }
@@ -69,7 +69,7 @@ source: carriers is duckdb.table('carriers') extend {
   view: by_region is { group_by: region; aggregate: carrier_count }
 }
 
-#(materialize) storage="lake" inline=["carriers"]
+#(materialize) inline=["carriers"]
 source: flights_wide is duckdb.table('flights') extend {
   primary_key: id
   join_one: carriers with carrier
@@ -167,7 +167,7 @@ describe("R4: an inlined join_one served from its stored columns", () => {
       });
    }
 
-   it("leaves no join to cross connections, so warns of none", async () => {
+   it("leaves no problem on the served copy", async () => {
       const problems = await fixture.servedCopyProblems();
       expect(problems).toEqual([]);
    });
@@ -265,8 +265,8 @@ describe("R4: an inlined join_one served from its stored columns", () => {
 
 // The source's own text reads the joined source past what the table stores
 // (a join of the joined source), so the record cannot stand in for the join:
-// the served copy keeps the join as written, which here crosses connections,
-// so the queries through it are answered live and the rest read the table.
+// the served copy keeps the join as written, to the joined source on the
+// table's own connection, so the queries through it still read the table.
 const keptModel = model.replace(
    "    fee_of_carriers is carriers.fee.sum()",
    "    fee_of_carriers is carriers.fee.sum()\n" +
@@ -286,13 +286,13 @@ describe("R4: an inlined join the record cannot stand in for is kept as written"
       await disposeScenarios();
    });
 
-   it("answers a query through the join live, and the rest from the table", async () => {
+   it("answers a query through the join and the rest from the table", async () => {
       const through = await fixture.run({
          name: "through",
          malloy:
             "run: flights_wide -> { group_by: carriers.nickname; aggregate: flight_count }",
       });
-      expect(through.servedVia).toBeUndefined();
+      expect(through.servedVia).toBe("served_copy");
       expect(rowDifference(through.live, through.served)).toBeUndefined();
       const not = await fixture.run({
          name: "not through",
@@ -304,35 +304,21 @@ describe("R4: an inlined join the record cannot stand in for is kept as written"
       const problems = await fixture.servedCopyProblems();
       expect(problems.map((p) => [p.reason, p.join])).toEqual([
          ["inline_join_kept", "carriers"],
-         ["cross_connection_join", "carriers"],
       ]);
       // Why, in the compiler's words: the join's join is not in the record.
       expect(problems[0].sourceName).toBe("flights_wide");
       expect(problems[0].detail).toContain("alliance");
-      // The join is already inlined, so the cross-connection warning does not
-      // advise inlining it.
-      const cross = servedCopyWarningsOf(fixture).find((w) =>
-         w.message?.includes("cannot reach"),
-      );
-      expect(cross?.message).not.toContain("inline the join");
-      expect(cross?.message).toContain("inlined join");
    });
 });
 
-// The same fallback when nothing crosses connections: every source is stored
-// in the one destination, so the join kept as written is answered from the
-// tables and nothing else would say the inlined join is not taking effect.
+// The same fallback with every joined source stored too: the join kept as
+// written is answered from the tables, and nothing else would say the
+// inlined join is not taking effect.
 const sameConnectionModel = keptModel
-   .replace(
-      "source: alliances is",
-      '#(materialize) storage="lake"\nsource: alliances is',
-   )
-   .replace(
-      "source: carriers is",
-      '#(materialize) storage="lake"\nsource: carriers is',
-   );
+   .replace("source: alliances is", "#(materialize)\nsource: alliances is")
+   .replace("source: carriers is", "#(materialize)\nsource: carriers is");
 
-describe("R4: an inlined join kept as written on one connection is warned", () => {
+describe("R4: an inlined join kept as written over stored joined sources is warned", () => {
    let fixture: R4Fixture;
    beforeAll(async () => {
       fixture = await buildScenario({
@@ -400,7 +386,7 @@ ${sinceClass ? "" : "  public: since\n"}} extend {
   dimension: loud_name is upper(nickname)
 }
 
-${carries ? '#(carries) ["none", "pii"]\n' : ""}#(materialize) storage="lake" inline=["carriers"]
+${carries ? '#(carries) ["none", "pii"]\n' : ""}#(materialize) inline=["carriers"]
 source: flights_wide is duckdb.table('flights') include {
   #(classification) "none"
   public: id, carrier, distance
@@ -482,23 +468,43 @@ describe("R4: a classified inlined join keeps its classes, and declines per quer
       });
    }
 
-   const declined = [
+   // The record's field is given the joined field's notes before any query
+   // compiles, so the column comes back as live's.
+   const servedWithNotes = [
       [
          "a classified joined field as a column",
          "run: flights_wide -> { group_by: carriers.nickname; aggregate: flight_count }",
+         "nickname",
       ],
       [
          "a joined field classified none as a column",
          "run: flights_wide -> { group_by: carriers.region; aggregate: flight_count }",
-      ],
-      ["a view that returns one", "run: flights_wide -> by_nickname"],
-      [
-         "a nest of a view that returns one",
-         "run: flights_wide -> { group_by: nick; nest: by_nickname }",
+         "region",
       ],
       [
          "a select of one",
          "run: flights_wide -> { select: id, carriers.nickname }",
+         "nickname",
+      ],
+   ] as const;
+   for (const [name, malloy, column] of servedWithNotes) {
+      it(`serves ${name} from the table, with live's annotations on the column`, async () => {
+         const run = await fixture.run({ name, malloy });
+         expect(run.servedVia).toBe("served_copy");
+         expect(rowDifference(run.live, run.served)).toBeUndefined();
+         expectLiveColumn(run, column);
+         expect(JSON.stringify(columnsNamed(run.liveSchema, column))).toContain(
+            "#(classification)",
+         );
+      });
+   }
+
+   // A view compiled into the copy before the notes reached the record.
+   const declined = [
+      ["a view that returns one", "run: flights_wide -> by_nickname"],
+      [
+         "a nest of a view that returns one",
+         "run: flights_wide -> { group_by: nick; nest: by_nickname }",
       ],
    ] as const;
    for (const [name, malloy] of declined) {
@@ -556,8 +562,8 @@ const gatedModel = `##! experimental.givens
 given: REGIONS :: string[]
 ${model
    .replace(
-      '#(materialize) storage="lake" inline=["carriers"]',
-      '#(access_filter) carriers.region in $REGIONS\n#(materialize) storage="lake" inline=["carriers"]',
+      '#(materialize) inline=["carriers"]',
+      '#(access_filter) carriers.region in $REGIONS\n#(materialize) inline=["carriers"]',
    )
    .replace(
       "  dimension: carrier_region is carriers.region",
@@ -583,16 +589,16 @@ describe("R4: a row-level gate on an inlined join's field", () => {
    });
 
    for (const regions of [["east"], ["east", "west"], []]) {
-      // The gate reads a field through the join, and a gated storage= table
-      // is read past its gate only when the bind marks it: live answers.
-      it(`answers [${regions.join(", ")}] live, with the gate's rows only`, async () => {
+      // The gate reads a field through the join, which the record holds: the
+      // table answers, with the gate kept.
+      it(`answers [${regions.join(", ")}] from the table, with the gate's rows only`, async () => {
          const run = await fixture.run({
             name: regions.join(","),
             malloy:
                "run: flights_wide -> { group_by: carrier_region, carrier_nickname; aggregate: flight_count, total_distance }",
             givens: { REGIONS: regions },
          });
-         expect(run.servedVia).toBeUndefined();
+         expect(run.servedVia).toBe("served_copy");
          expect(rowDifference(run.live, run.served)).toBeUndefined();
          for (const row of run.served) {
             expect(regions).toContain(row.carrier_region as string);

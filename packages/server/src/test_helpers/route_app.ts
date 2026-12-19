@@ -10,9 +10,13 @@
  */
 
 import type express from "express";
-import { isQuerySlotMiddleware, QuerySlots } from "../query_concurrency";
+import {
+   isQuerySlotGuard,
+   isQuerySlotMiddleware,
+   QuerySlots,
+} from "../query_concurrency";
 import type { AppServices } from "../app_services";
-import { createMainApp } from "../routes/main_app";
+import { createMainApp, type MainAppOptions } from "../routes/main_app";
 import { VersionRef } from "../service/identity";
 
 export { API_PREFIX } from "../routes/main_app";
@@ -71,7 +75,6 @@ function controllers(stubs: Stubs): AppServices {
       "queryController",
       "compileController",
       "materializationController",
-      "storageDestinationController",
       "versionController",
       "querySlots",
    ];
@@ -80,9 +83,13 @@ function controllers(stubs: Stubs): AppServices {
    ) as unknown as AppServices;
 }
 
-/** The main app as main_server.ts builds it, over the controllers given. */
-export function buildRouteApp(stubs: Stubs = {}): express.Express {
+/** The main app as main_server.ts builds it, over the controllers given and the options a test sets. */
+export function buildRouteApp(
+   stubs: Stubs = {},
+   options: Partial<MainAppOptions> = {},
+): express.Express {
    return createMainApp({
+      role: "serve",
       controllers: controllers({
          // The deprecated-route controller is constructed at registration and
          // only stores this reference.
@@ -92,6 +99,7 @@ export function buildRouteApp(stubs: Stubs = {}): express.Express {
          ...stubs,
       }),
       dataAppRuntimePath: "/nonexistent/publisher.js",
+      ...options,
    });
 }
 
@@ -99,6 +107,10 @@ export interface RegisteredRoute {
    method: string;
    path: string;
    gated: boolean;
+   /** Whether its handler is wrapped in QuerySlots.guard. */
+   guarded: boolean;
+   /** Whether the slot middleware comes before the guard, as admission must. */
+   slotBeforeGuard: boolean;
 }
 
 /** Every route the app registers, and whether the concurrency gate guards it. */
@@ -120,6 +132,18 @@ export function registeredRoutes(app: express.Express): RegisteredRoute[] {
               gated: route.stack.some((layer) =>
                  isQuerySlotMiddleware(layer.handle),
               ),
+              guarded: route.stack.some((layer) =>
+                 isQuerySlotGuard(layer.handle),
+              ),
+              slotBeforeGuard: (() => {
+                 const slot = route.stack.findIndex((layer) =>
+                    isQuerySlotMiddleware(layer.handle),
+                 );
+                 const guard = route.stack.findIndex((layer) =>
+                    isQuerySlotGuard(layer.handle),
+                 );
+                 return slot >= 0 && guard > slot;
+              })(),
            }))
          : [],
    );

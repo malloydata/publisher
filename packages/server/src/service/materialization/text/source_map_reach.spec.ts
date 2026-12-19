@@ -161,6 +161,7 @@ describe("reachPersisted", () => {
          raw: false,
          rawLeaves: [],
          rawVia: [],
+         rawReaches: [],
          visited: ["daily_wider", "daily_wide", "daily"],
       });
    });
@@ -209,6 +210,7 @@ describe("reachPersisted", () => {
          raw: true,
          rawLeaves: ["regions"],
          rawVia: ["daily_regional"],
+         rawReaches: [{ leaf: "regions", via: "daily_regional" }],
          visited: ["daily_regional", "regions"],
       });
    });
@@ -372,5 +374,35 @@ describe("reachPersisted through a table or SQL source's joins", () => {
       const reached = reachPersisted(modelCtx(contents), "src", isPersisted);
       expect(reached.persisted).toEqual([]);
       expect(reached.rawLeaves).toEqual(["src"]);
+   });
+});
+
+describe("reachPersisted through a stored table source's joins", () => {
+   // A stored table source with two joins, both applied when it is read: a
+   // build over its table reaches the stored sources each join reads.
+   const contents = {
+      orders: tableDef("orders"),
+      items: tableDef("items"),
+      crm_current: persistedDef("crm_current", "orders"),
+      pair_held: persistedDef("pair_held", "items"),
+      pair: {
+         ...tableDef("pair"),
+         fields: [joinField("pair_held"), joinField("crm_current")],
+      },
+      over_pair: queryDef("over_pair", "pair"),
+   };
+   const isPersisted = persistedIn("crm_current", "pair_held", "pair");
+
+   it("follows every join of a stored table source", () => {
+      const reached = reachPersisted(
+         modelCtx(contents),
+         "over_pair",
+         isPersisted,
+      );
+      expect(reached.persisted).toEqual([
+         stop("pair"),
+         stop("pair_held"),
+         stop("crm_current"),
+      ]);
    });
 });

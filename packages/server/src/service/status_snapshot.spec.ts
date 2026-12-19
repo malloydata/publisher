@@ -19,6 +19,7 @@ import {
 } from "./versions/version_service";
 import type { Version } from "../storage/DatabaseInterface";
 import { StatusSnapshot, type StatusVersionRecords } from "./status_snapshot";
+import { pendingDuckDBReleases } from "./duckdb_hard_close";
 
 /**
  * The correctness proof for the `/status` snapshot (ms2data/service#7795).
@@ -30,12 +31,18 @@ import { StatusSnapshot, type StatusVersionRecords } from "./status_snapshot";
  * reloads, binds, PATCHes, failed loads, stale reloads, unloads, version
  * publishes, promotions, archives and deletes, with loads held open
  * mid-flight, the snapshot's answer must equal, field for field, what the old
- * computation (`computeStatusFromListings`) gives at the same moment, with
- * inline fields on and off, and no poll may build a copy's metadata itself.
+ * computation (`computeStatusFromListings`) gives at the same moment.
  */
 
 const GOOD = `source: numbers is duckdb.sql("SELECT 1 AS answer")\n`;
 const BROKEN = `source: numbers is duckdb.sql("SELECT 1 AS answer") extend { dimension: x is nope }\n`;
+
+/**
+ * A memory ceiling every DuckDB instance overruns, so each body carries
+ * `duckdbMemoryOvercommit` and the comparison covers it whatever the host's
+ * memory, not only on a runner small enough to overcommit.
+ */
+const REPORT_OVERCOMMIT = { PUBLISHER_MEMORY_MAX_BYTES: String(1024 * 1024) };
 
 let root: string;
 let store: EnvironmentStore | undefined;
@@ -124,13 +131,21 @@ async function environmentOf(name: string): Promise<Environment> {
    return store!.getEnvironment(parseEnvironmentName(name), false);
 }
 
-/** The body without what differs between any two calls (the clock). */
+/**
+ * The body without what differs between any two calls: the clock, and
+ * `duckdbMemoryOvercommit`'s process-wide counts (overcommitInstances).
+ */
 function comparable(body: unknown): unknown {
    const parsed = JSON.parse(JSON.stringify(body)) as {
       timestamp?: number;
       environments: Array<{ name?: string }>;
+      duckdbMemoryOvercommit?: { instances?: number; committedBytes?: number };
    };
    delete parsed.timestamp;
+   if (parsed.duckdbMemoryOvercommit) {
+      delete parsed.duckdbMemoryOvercommit.instances;
+      delete parsed.duckdbMemoryOvercommit.committedBytes;
+   }
    // The old computation pushes environments as their listings settle.
    parsed.environments.sort((a, b) =>
       (a.name ?? "").localeCompare(b.name ?? ""),
@@ -138,10 +153,17 @@ function comparable(body: unknown): unknown {
    return parsed;
 }
 
-function misses(): number {
-   return store!
-      .getLoadedEnvironments()
-      .reduce((sum, e) => sum + e.statusSnapshotMissesForTesting(), 0);
+/**
+ * `duckdbMemoryOvercommit.instances`. It counts every DuckDB instance open in
+ * the process when the body is built, so an instance another spec opens or
+ * closes between the snapshot's read and the listing's changes it though
+ * neither body is wrong (a macOS gate saw 13 against 11 at boot). What this
+ * store adds to it, its package copies whose sandbox is not yet open, is
+ * compared on its own.
+ */
+function overcommitInstances(body: unknown): number | undefined {
+   return (body as { duckdbMemoryOvercommit?: { instances: number } })
+      .duckdbMemoryOvercommit?.instances;
 }
 
 /** Wait out the loads a step left running in the background. */
@@ -157,7 +179,27 @@ async function settleLoads(): Promise<void> {
 }
 
 /**
- * The snapshot answers what the old computation answers, building nothing.
+ * Wait until no DuckDB release is still under way. A load reads its models'
+ * string capabilities without waiting (recordStringCapabilitiesAtLoad), and
+ * a copy released while that statement runs (an unload, a delete, an
+ * environment's delete) keeps its instance open until the statement
+ * returns. `duckdbMemoryOvercommit` counts the open instances when it is
+ * read, so an instance closing between the snapshot's read and the
+ * listing's differs though neither is wrong (a macOS release gate saw 24
+ * against 23 after the environment's delete).
+ */
+async function settleDuckDBReleases(): Promise<void> {
+   const deadline = Date.now() + 30_000;
+   while (pendingDuckDBReleases() > 0) {
+      if (Date.now() > deadline) {
+         throw new Error("DuckDB releases still under way after 30 s");
+      }
+      await new Promise((r) => setTimeout(r, 5));
+   }
+}
+
+/**
+ * The snapshot answers what the old computation answers.
  * `inFlight`: the step holds a load open on purpose, so none is waited for.
  */
 async function expectSnapshotEqualsFresh(
@@ -165,20 +207,33 @@ async function expectSnapshotEqualsFresh(
    inFlight = false,
 ): Promise<void> {
    if (!inFlight) await settleLoads();
+   await settleDuckDBReleases();
    for (const includeLoading of [false, true]) {
-      const before = misses();
+      const unopenedAtSnapshot =
+         store!.loadedPackageCopiesWithUnopenedSandbox();
       const snapshot = await store!.getStatus({ includeLoading });
-      expect({ step, includeLoading, misses: misses() - before }).toEqual({
-         step,
-         includeLoading,
-         misses: 0,
-      });
       const fresh = await store!.computeStatusFromListings({ includeLoading });
+      const unopenedAtFresh = store!.loadedPackageCopiesWithUnopenedSandbox();
       expect({ step, includeLoading, body: comparable(snapshot) }).toEqual({
          step,
          includeLoading,
          body: comparable(fresh),
       });
+      expect({ step, includeLoading, unopened: unopenedAtSnapshot }).toEqual({
+         step,
+         includeLoading,
+         unopened: unopenedAtFresh,
+      });
+      for (const instances of [
+         overcommitInstances(snapshot),
+         overcommitInstances(fresh),
+      ]) {
+         // Absent without REPORT_OVERCOMMIT's ceiling; `comparable` keeps
+         // the block's other fields, so both bodies agree on that.
+         if (instances === undefined) continue;
+         // This store's unopened sandboxes, plus the metadata store.
+         expect(instances).toBeGreaterThanOrEqual(unopenedAtFresh + 1);
+      }
    }
 }
 
@@ -210,163 +265,160 @@ function copyFrom(dir: string) {
       fs.promises.cp(dir, staging, { recursive: true });
 }
 
-for (const inline of ["on", "off"]) {
-   describe(`/status snapshot, inline fields ${inline}`, () => {
-      it("equals the listing computation through unversioned loads, binds, failures, stale reloads and unloads", async () => {
-         await boot(
-            [
-               { name: "alpha", packages: ["a", "b"] },
-               { name: "beta", packages: ["c"] },
-            ],
-            {
-               // Watched, so the configured packages load in place, with no
-               // versions.
-               PUBLISHER_WATCH: "alpha,beta",
-               PUBLISHER_PACKAGE_INLINE_FIELDS: inline,
-            },
-         );
-         const alpha = await environmentOf("alpha");
-         const beta = await environmentOf("beta");
-         await expectSnapshotEqualsFresh("boot");
+describe("/status snapshot", () => {
+   it("equals the listing computation through unversioned loads, binds, failures, stale reloads and unloads", async () => {
+      await boot(
+         [
+            { name: "alpha", packages: ["a", "b"] },
+            { name: "beta", packages: ["c"] },
+         ],
+         {
+            // Watched, so the configured packages load in place, with no
+            // versions.
+            PUBLISHER_WATCH: "alpha,beta",
+            ...REPORT_OVERCOMMIT,
+         },
+      );
+      const alpha = await environmentOf("alpha");
+      const beta = await environmentOf("beta");
+      await expectSnapshotEqualsFresh("boot");
 
-         // A reload that fails to compile: `a` keeps serving, stale.
-         fs.writeFileSync(
-            path.join(alpha.getEnvironmentPath(), "a", "model.malloy"),
-            BROKEN,
-         );
-         await expect(
-            alpha.getPackage(parsePackageName("a"), true),
-         ).rejects.toThrow();
-         await expectSnapshotEqualsFresh("stale reload");
+      // A reload that fails to compile: `a` keeps serving, stale.
+      fs.writeFileSync(
+         path.join(alpha.getEnvironmentPath(), "a", "model.malloy"),
+         BROKEN,
+      );
+      await expect(
+         alpha.getPackage(parsePackageName("a"), true),
+      ).rejects.toThrow();
+      await expectSnapshotEqualsFresh("stale reload");
 
-         fs.writeFileSync(
-            path.join(alpha.getEnvironmentPath(), "a", "model.malloy"),
-            GOOD,
-         );
-         await alpha.getPackage(parsePackageName("a"), true);
-         await expectSnapshotEqualsFresh("fixed reload");
+      fs.writeFileSync(
+         path.join(alpha.getEnvironmentPath(), "a", "model.malloy"),
+         GOOD,
+      );
+      await alpha.getPackage(parsePackageName("a"), true);
+      await expectSnapshotEqualsFresh("fixed reload");
 
-         // An install bound to a build manifest.
-         const manifest = manifestFile();
-         await alpha.installPackage("d", copyFrom(source("d")), undefined, {
-            update: { manifestLocation: manifest },
-         });
-         await expectSnapshotEqualsFresh("install with a manifest bind");
-
-         await alpha.updatePackage("d", {
-            name: "d",
-            description: "patched",
-         });
-         await expectSnapshotEqualsFresh("metadata PATCH");
-
-         await alpha.updatePackage("d", { name: "d", manifestLocation: null });
-         await expectSnapshotEqualsFresh("binding reverted to live");
-
-         await alpha.updatePackage("d", {
-            name: "d",
-            manifestLocation: manifest,
-         });
-         await expectSnapshotEqualsFresh("rebound by PATCH");
-
-         await alpha.unloadPackage("b");
-         await expectSnapshotEqualsFresh("unload");
-
-         // A first install that fails to load.
-         await expect(
-            alpha.installPackage("e", copyFrom(source("e", undefined, BROKEN))),
-         ).rejects.toThrow();
-         await expectSnapshotEqualsFresh("failed install");
-
-         // A reload held mid-compile: the previous copy serves, loading.
-         const reload = holdCompile();
-         const reloading = alpha.getPackage(parsePackageName("a"), true);
-         await reload.entered;
-         await expectSnapshotEqualsFresh("reload in flight", true);
-         reload.release();
-         await reloading;
-         await expectSnapshotEqualsFresh("reload settled");
-
-         // A first install held mid-compile: listed only under includeLoading.
-         const install = holdCompile();
-         const installing = beta.installPackage("f", copyFrom(source("f")));
-         await install.entered;
-         await expectSnapshotEqualsFresh("first install in flight", true);
-         install.release();
-         await installing;
-         await expectSnapshotEqualsFresh("first install settled");
-
-         await beta.deletePackage("c");
-         await expectSnapshotEqualsFresh("delete");
-
-         await store!.deleteEnvironment("beta");
-         await expectSnapshotEqualsFresh("environment deleted");
+      // An install bound to a build manifest.
+      const manifest = manifestFile();
+      await alpha.installPackage("d", copyFrom(source("d")), {
+         update: { manifestLocation: manifest },
       });
+      await expectSnapshotEqualsFresh("install with a manifest bind");
 
-      it("equals the listing computation through version publishes, promotions, archives and deletes", async () => {
-         await boot([{ name: "org", packages: ["anchor"] }], {
-            PUBLISHER_VERSION_PROMOTION: "explicit",
-            PUBLISHER_PACKAGE_INLINE_FIELDS: inline,
-         });
-         let org = await environmentOf("org");
-         let versions = org.getVersionService() as VersionService<Package>;
-         await expectSnapshotEqualsFresh("boot");
-
-         const publish = (version: string, manifestLocation?: string) =>
-            versions.publish("sales", copyFrom(source("sales", version)), {
-               sourceLocation: source("sales", version),
-               promotion: "explicit",
-               ...(manifestLocation ? { manifestLocation } : {}),
-            });
-
-         await publish("1.0.0");
-         await expectSnapshotEqualsFresh("first version, no latest");
-
-         await versions.setLatest("sales", "1.0.0");
-         await expectSnapshotEqualsFresh("made latest");
-
-         await publish("1.1.0", manifestFile());
-         await expectSnapshotEqualsFresh("second version bound");
-
-         await versions.setLatest("sales", "1.1.0");
-         await expectSnapshotEqualsFresh("latest moved");
-
-         await versions.setArchiveStatus("sales", "1.0.0", "archive");
-         await expectSnapshotEqualsFresh("archived");
-
-         await versions.setArchiveStatus("sales", "1.0.0", "unarchive");
-         await expectSnapshotEqualsFresh("unarchived, not loaded");
-
-         await versions.getLoaded("sales", "1.0.0");
-         await expectSnapshotEqualsFresh("loaded again by a read");
-
-         // A publish held mid-compile: listed by its version under
-         // includeLoading.
-         const compile = holdCompile();
-         const publishing = publish("1.2.0");
-         await compile.entered;
-         await expectSnapshotEqualsFresh("publish in flight", true);
-         compile.release();
-         await publishing;
-         await expectSnapshotEqualsFresh("publish settled");
-
-         // A restart reads every version row once, when the environment's
-         // versions are bound; no write follows to read them otherwise.
-         await restart();
-         org = await environmentOf("org");
-         versions = org.getVersionService() as VersionService<Package>;
-         await expectSnapshotEqualsFresh("restarted");
-
-         await versions.deleteVersion("sales", "1.0.0");
-         await expectSnapshotEqualsFresh("version deleted");
-
-         await org.deletePackage("sales", {
-            removeRecords: () =>
-               store!.deletePackageFromDatabase("org", "sales"),
-         });
-         await expectSnapshotEqualsFresh("versioned package deleted");
+      await alpha.updatePackage("d", {
+         name: "d",
+         description: "patched",
       });
+      await expectSnapshotEqualsFresh("metadata PATCH");
+
+      await alpha.updatePackage("d", { name: "d", manifestLocation: null });
+      await expectSnapshotEqualsFresh("binding reverted to live");
+
+      await alpha.updatePackage("d", {
+         name: "d",
+         manifestLocation: manifest,
+      });
+      await expectSnapshotEqualsFresh("rebound by PATCH");
+
+      await alpha.unloadPackage("b");
+      await expectSnapshotEqualsFresh("unload");
+
+      // A first install that fails to load.
+      await expect(
+         alpha.installPackage("e", copyFrom(source("e", undefined, BROKEN))),
+      ).rejects.toThrow();
+      await expectSnapshotEqualsFresh("failed install");
+
+      // A reload held mid-compile: the previous copy serves, loading.
+      const reload = holdCompile();
+      const reloading = alpha.getPackage(parsePackageName("a"), true);
+      await reload.entered;
+      await expectSnapshotEqualsFresh("reload in flight", true);
+      reload.release();
+      await reloading;
+      await expectSnapshotEqualsFresh("reload settled");
+
+      // A first install held mid-compile: listed only under includeLoading.
+      const install = holdCompile();
+      const installing = beta.installPackage("f", copyFrom(source("f")));
+      await install.entered;
+      await expectSnapshotEqualsFresh("first install in flight", true);
+      install.release();
+      await installing;
+      await expectSnapshotEqualsFresh("first install settled");
+
+      await beta.deletePackage("c");
+      await expectSnapshotEqualsFresh("delete");
+
+      await store!.deleteEnvironment("beta");
+      await expectSnapshotEqualsFresh("environment deleted");
    });
-}
+
+   it("equals the listing computation through version publishes, promotions, archives and deletes", async () => {
+      await boot([{ name: "org", packages: ["anchor"] }], {
+         PUBLISHER_VERSION_PROMOTION: "explicit",
+         ...REPORT_OVERCOMMIT,
+      });
+      let org = await environmentOf("org");
+      let versions = org.getVersionService() as VersionService<Package>;
+      await expectSnapshotEqualsFresh("boot");
+
+      const publish = (version: string, manifestLocation?: string) =>
+         versions.publish("sales", copyFrom(source("sales", version)), {
+            sourceLocation: source("sales", version),
+            promotion: "explicit",
+            ...(manifestLocation ? { manifestLocation } : {}),
+         });
+
+      await publish("1.0.0");
+      await expectSnapshotEqualsFresh("first version, no latest");
+
+      await versions.setLatest("sales", "1.0.0");
+      await expectSnapshotEqualsFresh("made latest");
+
+      await publish("1.1.0", manifestFile());
+      await expectSnapshotEqualsFresh("second version bound");
+
+      await versions.setLatest("sales", "1.1.0");
+      await expectSnapshotEqualsFresh("latest moved");
+
+      await versions.setArchived("sales", "1.0.0", true);
+      await expectSnapshotEqualsFresh("archived");
+
+      await versions.setArchived("sales", "1.0.0", false);
+      await expectSnapshotEqualsFresh("unarchived, not loaded");
+
+      await versions.getLoaded("sales", "1.0.0");
+      await expectSnapshotEqualsFresh("loaded again by a read");
+
+      // A publish held mid-compile: listed by its version under
+      // includeLoading.
+      const compile = holdCompile();
+      const publishing = publish("1.2.0");
+      await compile.entered;
+      await expectSnapshotEqualsFresh("publish in flight", true);
+      compile.release();
+      await publishing;
+      await expectSnapshotEqualsFresh("publish settled");
+
+      // A restart reads every version row once, when the environment's
+      // versions are bound; no write follows to read them otherwise.
+      await restart();
+      org = await environmentOf("org");
+      versions = org.getVersionService() as VersionService<Package>;
+      await expectSnapshotEqualsFresh("restarted");
+
+      await versions.deleteVersion("sales", "1.0.0");
+      await expectSnapshotEqualsFresh("version deleted");
+
+      await org.deletePackage("sales", {
+         removeRecords: () => store!.deletePackageFromDatabase("org", "sales"),
+      });
+      await expectSnapshotEqualsFresh("versioned package deleted");
+   });
+});
 
 describe("/status snapshot reads", () => {
    it("never loads a registered package that is not resident, and reads no version row", async () => {
@@ -435,7 +487,7 @@ describe("/status snapshot version rows", () => {
       expect(await sales()).toMatchObject({
          versionId: "1.0.0",
          loaded: true,
-         archiveStatus: "unarchive",
+         archived: false,
          latestVersion: null,
       });
 
@@ -510,7 +562,7 @@ describe("/status snapshot version rows", () => {
       expect(sales).toMatchObject({
          versionId: "1.0.0",
          loaded: true,
-         archiveStatus: "unarchive",
+         archived: false,
          latestVersion: null,
       });
       listAll.restore();
@@ -536,7 +588,12 @@ describe("/status snapshot version rows", () => {
    });
 
    it("primes a new environment's version rows without reading any", async () => {
-      await boot([{ name: "org", packages: ["anchor"] }], {});
+      // REPORT_OVERCOMMIT keeps the overcommit block present in both reads:
+      // without its ceiling, the block's presence turns on the process-wide
+      // DuckDB instance count, which another spec can move between them.
+      await boot([{ name: "org", packages: ["anchor"] }], {
+         ...REPORT_OVERCOMMIT,
+      });
       const repository = (
          store as unknown as {
             storageManager: {
@@ -644,5 +701,17 @@ describe("StatusSnapshot", () => {
          versions: [version("1.0.0")],
       }));
       expect(snapshot.dirtyPackages()).toEqual([]);
+   });
+
+   it("keeps a package dirty when an older read lands after a newer one failed", async () => {
+      const snapshot = new StatusSnapshot("env");
+      const slow = gate<StatusVersionRecords>();
+      const older = snapshot.refreshVersionRecords("p", () => slow.promise);
+      await snapshot.refreshVersionRecords("p", async () => {
+         throw new Error("busy");
+      });
+      slow.open({ latest: null, versions: [version("1.0.0")] });
+      expect(await older).toBe(true);
+      expect(snapshot.dirtyPackages()).toEqual(["p"]);
    });
 });

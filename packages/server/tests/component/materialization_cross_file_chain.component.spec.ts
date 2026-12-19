@@ -9,8 +9,9 @@
  * real Environment and MaterializationService on DuckDB.
  */
 
+import { spyOnDuckDB } from "../../src/test_helpers/duckdb_prototype_spy";
 import { DuckDBConnection as MalloyDuckDBConnection } from "@malloydata/db-duckdb";
-import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import * as fs from "fs";
 import * as path from "path";
 import { unrecordedAudit } from "../../src/service/access_record";
@@ -109,10 +110,7 @@ describe("a #(materialize) chain across files", () => {
       }));
       statements = [];
       const runSQL = MalloyDuckDBConnection.prototype.runSQL;
-      spy = spyOn(
-         MalloyDuckDBConnection.prototype,
-         "runSQL",
-      ).mockImplementation(function (
+      spy = spyOnDuckDB("runSQL").mockImplementation(function (
          this: MalloyDuckDBConnection,
          sql: string,
          ...rest: unknown[]
@@ -158,6 +156,19 @@ describe("a #(materialize) chain across files", () => {
          if (Date.now() > deadline) throw new Error("run never settled");
          await new Promise((resolve) => setTimeout(resolve, 20));
       }
+   }
+
+   /** Strips `name`'s `dataAsOf` from a committed run, as an earlier release left it. */
+   async function withoutAnchor(m: Materialization, name: string) {
+      const manifest = structuredClone(m.manifest) as {
+         entries: Record<string, Entry & { dataAsOf?: string }>;
+      };
+      for (const e of Object.values(manifest.entries)) {
+         if (e.sourceName === name) delete e.dataAsOf;
+      }
+      await repo.updateMaterialization(m.id, {
+         manifest: manifest as never,
+      });
    }
 
    const entryOf = (m: Materialization, name: string) => {
@@ -531,8 +542,9 @@ source: mid is parent extend {
          "MANIFEST_FILE_READY",
          null,
       ]);
-      // The parent declares no window, so its carried table has no anchor.
-      expect(entryOf(first, "parent").dataAsOf).toBeUndefined();
+      // An entry an earlier release committed carries no anchor.
+      expect(entryOf(first, "parent").dataAsOf).toBeDefined();
+      await withoutAnchor(first, "parent");
       // Only the child changes.
       fs.writeFileSync(
          path.join(envPath, PKG, "b.malloy"),

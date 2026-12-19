@@ -19,7 +19,7 @@ To learn the skills with nothing installed, read <code>https://unpkg.com/@malloy
 <p align="center">
   <a href="https://github.com/malloydata/publisher/actions/workflows/build.yml"><img src="https://github.com/malloydata/publisher/actions/workflows/build.yml/badge.svg" alt="build"></a>
   <a href="https://opensource.org/licenses/MIT"><img src="https://img.shields.io/badge/License-MIT-yellow.svg" alt="License: MIT"></a>
-  <a href="https://nodejs.org"><img src="https://img.shields.io/badge/node-%3E%3D20-brightgreen" alt="Node.js >=20"></a>
+  <a href="https://nodejs.org"><img src="https://img.shields.io/badge/node-%3E%3D24-brightgreen" alt="Node.js >=24"></a>
   <a href="https://www.npmjs.com/package/@malloy-publisher/server"><img src="https://img.shields.io/npm/v/@malloy-publisher/server" alt="npm"></a>
   <a href="https://www.npmjs.com/package/@malloy-publisher/server"><img src="https://img.shields.io/npm/dm/@malloy-publisher/server" alt="npm downloads"></a>
   <a href="https://hub.docker.com/r/ms2data/malloy-publisher"><img src="https://img.shields.io/docker/pulls/ms2data/malloy-publisher" alt="Docker pulls"></a>
@@ -63,8 +63,11 @@ but looks plausible — and the same question returns the same numbers tomorrow.
 
 ## Requirements
 
-Node.js 20 or newer (the server refuses to start on anything older and says so). Building from a clone
-also needs [Bun](https://bun.sh/) 1.4.4+. The Docker image carries its own runtime and needs neither.
+Node.js 24 or newer (the server refuses to start on anything older and says so). Building from a clone
+also needs [Bun](https://bun.sh/) 1.4.4+. The Docker image runs Publisher under Bun and needs neither.
+A version manager (`nvm use`, `mise`) selects Node 24 only in the terminal you ran it in. An agent's
+shell does not inherit it and must select it itself, and so must the second terminal that runs
+`npm start`.
 
 ## Quick start
 
@@ -155,7 +158,7 @@ stale, and how to turn it off:
 ### Other clients, and unattended agents
 
 Cursor, VS Code, Codex, and Claude Desktop take the same endpoint — `http://localhost:4040/mcp`,
-or whatever `--mcp_port` / `MCP_PORT` you set — through their own config; see
+or whatever `--mcp-port` / `PUBLISHER_MCP_PORT` you set — through their own config; see
 [docs/ai-agents.md](docs/ai-agents.md). An agent working unattended that started the server itself uses
 the same loop over REST:
 
@@ -238,9 +241,9 @@ The running server serves its full OpenAPI spec at `http://localhost:4000/api-do
   [docs/materialization.md](docs/materialization.md).
 - **Roll up.** `#(rollup)` rolls a measure up to a coarse grain so covered queries read a
   small table instead of the fact table — [docs/preaggregation.md](docs/preaggregation.md).
-- **Store it where you like.** Materialize into a [DuckLake](docs/ducklake.md) storage tier, attach a
-  DuckLake catalog read-only, and run offline or air-gapped —
-  [docs/persist-storage-tutorial.md](docs/persist-storage-tutorial.md).
+- **Store it where you like.** Attach a [DuckLake](docs/ducklake.md) catalog read-only and run
+  offline or air-gapped, or copy a query's rows into a lake with an
+  [extract](docs/extracts.md).
 - **Attribute every query.** [Query metadata](docs/query-metadata.md) tags each statement with a team,
   a workload, a request id, so the warehouse's own reporting can say who asked.
 
@@ -273,7 +276,7 @@ Publisher serves out of the box, and a fourth shows the SDK:
 The [`docs/`](docs/) folder is the reference hub; start at its [index](docs/README.md). Beyond the
 guides linked above: [architecture](docs/architecture.md) for how the pieces fit together,
 [api-overview](docs/api-overview.md) for the REST and MCP surface, [packages](docs/packages.md) for
-the package format (`publisher.json`, models, data), and the
+the package format (`publisher.json`, models, data, workflows), and the
 [Docker runtime deep-dive](packages/server/README.docker.md) for image layout, environment, and
 tuning. The complete user guide also lives at
 **[docs.malloydata.dev](https://docs.malloydata.dev/documentation/user_guides/publishing/publishing)**.

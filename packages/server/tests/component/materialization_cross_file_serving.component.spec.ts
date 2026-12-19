@@ -208,20 +208,23 @@ describe("sources in an importing file, served from their bases' file's tables",
          });
          const result = (await new QueryController(
             new QueryUseCase(store, slots),
-         ).getQuery({
-            environmentName: ENV,
-            packageName: PKG,
-            modelPath,
-            sourceName: "",
-            queryName: "",
-            query,
-            compactJson: true,
-            filterParams: {},
-            givens: givens as never,
-            bypassAuthorize: false,
-            includeHiddenFilesAndSources: false,
-            identity: { caller: "test@example.com" },
-         })) as {
+         ).getQuery(
+            {
+               environmentName: ENV,
+               packageName: PKG,
+               modelPath,
+               sourceName: "",
+               queryName: "",
+               query,
+               compactJson: true,
+               filterParams: {},
+               givens: givens as never,
+               bypassAuthorize: false,
+               includeHiddenFilesAndSources: false,
+               identity: { caller: "test@example.com" },
+            },
+            { querySlotLabel: "spec" },
+         )) as {
             result: string;
             path?: {
                servedBy?: Answer["servedBy"];

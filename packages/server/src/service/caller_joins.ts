@@ -18,6 +18,7 @@
  * names the on-disk model declares) through {@link CallerJoinContext}.
  */
 
+import { parseSourceID } from "./source_identity";
 import { isSourceDef, type ModelDef } from "@malloydata/malloy";
 import {
    preparedQueryView,
@@ -151,6 +152,12 @@ export interface CallerJoinContext {
    modelQuerySource(name: string): string | undefined;
    /** The URLs of the on-disk model's own files: it and its imports. */
    authorUrls: ReadonlySet<string>;
+   /**
+    * Whether caller text can name the model source `name`: one on the
+    * published surface (surface_view.ts). A text chain ends at such a name;
+    * any other is the caller's own. Absent: every model source.
+    */
+   isCallerVisibleSource?(name: string): boolean;
 }
 
 /**
@@ -190,6 +197,19 @@ function contentsStruct(
    return entry && isSourceDef(entry)
       ? (entry as unknown as IrStruct)
       : undefined;
+}
+
+/**
+ * The aliases of the joins to a source that the model's source `name`
+ * declares, read from its compiled definition. A record or array column is
+ * not one. Empty when `name` is not a source in the model.
+ */
+export function declaredSourceJoinAliases(
+   modelDef: ModelDef | undefined,
+   name: string | undefined,
+): Set<string> {
+   const struct = name ? contentsStruct(modelDef, name) : undefined;
+   return new Set((struct?.fields ?? []).filter(isSourceJoin).map(aliasOf));
 }
 
 /** The run target the walk starts from: `structRef`, name or object. */
@@ -436,30 +456,41 @@ export function derivationTerminals(
    isModelSource: (name: string) => boolean,
    maxNames: number = DERIVATION_CHAIN_MAX_NAMES,
    modelQuerySource?: (name: string) => string | undefined,
+   /** Whether a name a model named query runs against is a model source.
+    *  That name is the model's, never the caller's text, and may be off the
+    *  caller's surface (an exported query over a hidden source). Defaults to
+    *  `isModelSource`. */
+   isQueryBase: (name: string) => boolean = isModelSource,
 ): { proven: true; terminals: string[] } | { proven: false; at: string } {
    const seen = new Set<string>();
    const terminals: string[] = [];
-   const worklist = [start];
+   // `viaQuery`: reached through a model named query, so resolved against the
+   // model rather than the caller's declarations.
+   const worklist: { name: string; viaQuery: boolean }[] = [
+      { name: start, viaQuery: false },
+   ];
    for (let i = 0; i < worklist.length; i++) {
-      const name = worklist[i];
-      if (seen.has(name)) continue;
-      seen.add(name);
+      const { name, viaQuery } = worklist[i];
+      const key = `${viaQuery ? "q" : "t"}:${name}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
       if (seen.size > maxNames) return { proven: false, at: name };
       // A model-declared source ends the branch; the author's own derivations
       // are not followed, which is the author rule.
-      if (isModelSource(name)) {
+      if (viaQuery ? isQueryBase(name) : isModelSource(name)) {
          terminals.push(name);
          continue;
       }
-      const bases = basesOf.get(name);
+      // The caller's text never redefines a name the model's query reads.
+      const bases = viaQuery ? undefined : basesOf.get(name);
       if (!bases || bases.size === 0) {
          // A model named query is no source key, so its gate lives on the source it runs against.
          const querySource = modelQuerySource?.(name);
          if (!querySource) return { proven: false, at: name };
-         worklist.push(querySource);
+         worklist.push({ name: querySource, viaQuery: true });
          continue;
       }
-      for (const base of bases) worklist.push(base);
+      for (const base of bases) worklist.push({ name: base, viaQuery: false });
    }
    return { proven: true, terminals };
 }
@@ -509,7 +540,9 @@ export function resolveCallerJoin(
       derivationTerminals(
          start,
          text.derivations(),
-         (name) => context.isModelSource(name),
+         (name) =>
+            context.isCallerVisibleSource?.(name) ??
+            context.isModelSource(name),
          undefined,
          (name) => context.modelQuerySource(name),
       );
@@ -562,6 +595,17 @@ export function resolveCallerJoin(
       );
    };
 
+   // The name a model source off the namespace is declared under, by its
+   // sourceID (`name@url`) in one of the model's own files.
+   const heldModelSource = (sourceID: string): string | undefined => {
+      const parsed = parseSourceID(sourceID);
+      return parsed &&
+         context.authorUrls.has(parsed.url) &&
+         context.isModelSource(parsed.name)
+         ? parsed.name
+         : undefined;
+   };
+
    const bySourceID = (
       sourceID: string,
       forBoundary: boolean,
@@ -573,7 +617,15 @@ export function resolveCallerJoin(
                (value as unknown as IrStruct).sourceID === sourceID,
          )
          .map(([key]) => key);
-      if (keys.length === 0) return fail(sourceID);
+      if (keys.length === 0) {
+         // A source of the model's own files that is off the namespace
+         // caller text compiles in (surface_view.ts): still the model's, and
+         // decided as the source it is.
+         const name = heldModelSource(sourceID);
+         if (!name) return fail(sourceID);
+         add(name, forBoundary);
+         return "model";
+      }
       let anchor: Anchor = "model";
       for (const key of keys) {
          const got = byContentsKey(key, forBoundary);
@@ -592,6 +644,7 @@ export function resolveCallerJoin(
             isSourceDef(value) &&
             (value as unknown as IrStruct).sourceID === sourceID,
       );
+      if (entries.length === 0) return !!heldModelSource(sourceID);
       return (
          entries.length > 0 &&
          entries.every(

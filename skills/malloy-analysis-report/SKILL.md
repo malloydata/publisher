@@ -10,7 +10,7 @@ SPDX-License-Identifier: MIT
 
 # Creating Reports
 
-An ad-hoc report is a Publisher **report** with `layout=linear`: a `.malloy` file at the package root, `<slug>.malloy` (unless the user asks for another location), that combines markdown narrative with live Malloy queries, as text tiles and query tiles read top to bottom. Load `skill:malloy-reports` for the full format and authoring rules; this skill covers when to build one and how to design good report content (tiles, chart annotations, narrative structure). Never write a report as bare `run:` statements (that older form is no longer read), and do not create a `notebooks/` or `dashboards/` directory for it.
+An ad-hoc report is a Publisher **report** with `layout="linear"`: a `.malloy` file at the package root, `<slug>.malloy` (unless the user asks for another location), that combines markdown narrative with live Malloy queries, as text tiles and query tiles read top to bottom. Load `skill:malloy-reports` for the full format and authoring rules; this skill covers when to build one and how to design good report content (tiles, chart annotations, narrative structure). Never write a report as bare `run:` statements (that older form is no longer read), and do not create a `notebooks/` or `dashboards/` directory for it.
 
 ## Before building a report
 
@@ -34,7 +34,7 @@ Text tiles own narrative; query tiles own a single Malloy query whose chart anno
 
 The file has four parts, in this order:
 
-1. **The tag**, `##| artifact { layout=linear title="..." tiles=[…] }`, listing every tile in reading order. A text tile is `name { kind=text }`; a query tile is the quoted string `"<extension> -> <view>"`.
+1. **The tag**, `##| artifact { layout="linear" title="..." tiles=[…] }`, listing every tile in reading order. A text tile is `"name" { kind="text" }`; a query tile is the quoted string `"<extension> -> <view>"`.
 2. **The `import`** of the model file, relative to the report's own location (`"order_analysis.malloy"` from the package root).
 3. **The text tiles**, each a `##|(markdown) name` block: the name on the opener line, the body on the lines below, `|##` closing it.
 4. **One extension of the source**, `source: <source>_tiles is <source> extend { … }`, holding a `view:` per query tile. The view's chart tag and `# label="…"` (the tile's heading) go directly above it.
@@ -42,15 +42,15 @@ The file has four parts, in this order:
 Compile the file with `/compile` (`"scope": "file"`, at the path `<slug>.malloy`) before saving; a report compiles as a model, so its errors come back there. After saving and reloading, read the package warnings: a tile that names a missing view is reported there, not by the compile. A complete report:
 
 ```malloy
-##| artifact { layout=linear title="Sales report"
+##| artifact { layout="linear" title="Sales report"
   tiles=[
-    overview { kind=text },
+    "overview" { kind="text" },
     "order_analysis_tiles -> headline",
-    trend { kind=text },
+    "trend" { kind="text" },
     "order_analysis_tiles -> revenue_by_month",
-    breakdown { kind=text },
+    "breakdown" { kind="text" },
     "order_analysis_tiles -> top_categories",
-    takeaways { kind=text }
+    "takeaways" { kind="text" }
   ]
 }
 |##
@@ -187,7 +187,7 @@ Key rendering rules to keep in mind when shaping a tile:
 
 ## Editing an existing report
 
-For small targeted changes (fix one view, insert one tile), edit that view or text block in place and add its entry to `tiles=[…]`, rather than recreating the whole report. For structural rewrites (reordering many tiles, changing the narrative arc), rewrite the report file. A tag that sets `kind=notebook` is no longer read, so the file is not a report (`report-kind-removed`): replace it with `layout=linear` and list the tiles. A linear file with no `tiles=[…]`, written as bare `run:` statements, is no longer a report: rewrite it as tiles (`skill:malloy-reports`, `reference/linear.md`).
+For small targeted changes (fix one view, insert one tile), edit that view or text block in place and add its entry to `tiles=[…]`, rather than recreating the whole report. For structural rewrites (reordering many tiles, changing the narrative arc), rewrite the report file. A tag that sets `kind=notebook` is no longer read, so the file is not a report (`report-kind-removed`): replace it with `layout="linear"` and list the tiles. A linear file with no `tiles=[…]`, written as bare `run:` statements, is no longer a report: rewrite it as tiles (`skill:malloy-reports`, `reference/linear.md`).
 
 ## IMPORTANT
 

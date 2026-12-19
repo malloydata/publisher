@@ -22,7 +22,7 @@ import { beforeAll, describe, expect, it } from "bun:test";
 import {
    computeSourceEntityId,
    plannedSources,
-} from "./materialization/plan/build_plan";
+} from "./materialization/plan/addressing";
 import {
    duckdbTestConnections,
    loadTestModel,

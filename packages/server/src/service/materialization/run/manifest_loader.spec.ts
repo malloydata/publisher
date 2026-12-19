@@ -3,17 +3,24 @@
 
 /// <reference types="bun-types" />
 
+import { BlobClient, RestError } from "@azure/storage-blob";
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
+import { createHash } from "crypto";
 import * as fs from "fs/promises";
 import os from "os";
 import path from "path";
 import { pathToFileURL } from "url";
+import { ManifestBindFailedError } from "../../../errors";
 import { logger } from "../../../logger";
 import { ManifestEntry } from "../domain/types";
 import {
    fetchManifestEntries,
    isManifestNotFound,
+   isTransientManifestFetchError,
+   LocationNotAFileError,
+   ManifestFetchTimeoutError,
    ManifestUnusableError,
+   readLocationBounded,
    splitManifestEntries,
 } from "./manifest_loader";
 
@@ -48,7 +55,7 @@ describe("fetchManifestEntries", () => {
          },
       });
 
-      const { tableNameManifest, storageEntries } =
+      const { tableNameManifest, extractEntries } =
          await fetchManifestEntries(file);
 
       expect(tableNameManifest).toEqual({
@@ -57,10 +64,10 @@ describe("fetchManifestEntries", () => {
          // table path for that connection's dialect (Package.quoteBoundTableNames).
          b2: { tableName: "schema.daily_mz", connectionName: "bq" },
       });
-      expect(storageEntries).toEqual({});
+      expect(extractEntries).toEqual({});
    });
 
-   it("routes storage= entries (with storageDestinationName) to storageEntries, not the tableName manifest", async () => {
+   it("routes storage= entries (with storageDestinationName) to extractEntries, not the tableName manifest", async () => {
       const schema = [
          { name: "d", type: "DATE" },
          { name: "n", type: "BIGINT" },
@@ -85,7 +92,7 @@ describe("fetchManifestEntries", () => {
          },
       });
 
-      const { tableNameManifest, storageEntries } =
+      const { tableNameManifest, extractEntries } =
          await fetchManifestEntries(file);
 
       // The storage entry must NOT enter the same-connection tableName manifest.
@@ -93,7 +100,7 @@ describe("fetchManifestEntries", () => {
          wh: { tableName: "orders_v1", connectionName: "bq" },
       });
       // …and is preserved as a full entry (schema + sourceName + destination).
-      expect(storageEntries).toEqual({
+      expect(extractEntries).toEqual({
          lake: {
             sourceEntityId: "lake",
             sourceName: "daily_orders",
@@ -105,37 +112,44 @@ describe("fetchManifestEntries", () => {
       });
    });
 
-   it("carries the host-supplied freshness fields verbatim (database)", async () => {
+   it("binds an entry's dataAsOf and ignores any window, fallback or max a host still sends, valid or not", async () => {
+      // The declaration alone decides a table's freshness: a host that sends
+      // these fields (as before 0.25.0) is neither obeyed nor refused.
       const dataAsOf = "2026-07-07T00:00:00.000Z";
-      const file = await writeManifest({
-         entries: {
-            gated: {
-               sourceEntityId: "gated",
-               physicalTableName: "schema.gated_mz",
-               dataAsOf,
-               freshnessWindowSeconds: 3600,
-               freshnessFallback: "stale_ok",
+      for (const sent of [
+         { freshnessWindowSeconds: 3600, freshnessFallback: "refuse" },
+         { freshnessWindowSeconds: 3600, freshnessFallback: "stale_ok" },
+         { freshnessFallback: "fail" },
+         { freshnessFallback: "bogus" },
+         { freshnessWindowSeconds: 0 },
+         { freshnessWindowSeconds: -60 },
+         { freshnessWindowSeconds: "3600" },
+         { freshnessMaxSeconds: 60 },
+         { freshnessMaxSeconds: null },
+      ]) {
+         const file = await writeManifest({
+            entries: {
+               gated: {
+                  sourceEntityId: "gated",
+                  physicalTableName: "schema.gated_mz",
+                  dataAsOf,
+                  ...sent,
+               },
+               ungated: {
+                  sourceEntityId: "ungated",
+                  physicalTableName: "schema.ungated_mz",
+                  ...sent,
+               },
             },
-            ungated: {
-               sourceEntityId: "ungated",
-               physicalTableName: "schema.ungated_mz",
-            },
-         },
-      });
+         });
 
-      const { tableNameManifest } = await fetchManifestEntries(file);
+         const { tableNameManifest } = await fetchManifestEntries(file);
 
-      // Filter-free: freshness fields are retained for the serve-path gate; a
-      // window-less entry is left un-gated.
-      expect(tableNameManifest).toEqual({
-         gated: {
-            tableName: "schema.gated_mz",
-            dataAsOf,
-            freshnessWindowSeconds: 3600,
-            freshnessFallback: "stale_ok",
-         },
-         ungated: { tableName: "schema.ungated_mz" },
-      });
+         expect(tableNameManifest).toEqual({
+            gated: { tableName: "schema.gated_mz", dataAsOf },
+            ungated: { tableName: "schema.ungated_mz" },
+         });
+      }
    });
 
    it("reads via a file:// URI", async () => {
@@ -163,26 +177,99 @@ describe("fetchManifestEntries", () => {
       expect(tableNameManifest).toEqual({ good: { tableName: "t1" } });
    });
 
+   it("refuses an entry whose table name is present and no string as an invalid manifest, never a TypeError", async () => {
+      for (const physicalTableName of [5, true, {}, ["t"]]) {
+         const file = await writeManifest({
+            entries: { bad: { sourceEntityId: "bad", physicalTableName } },
+         });
+         const error = await fetchManifestEntries(file).catch(
+            (e: unknown) => e,
+         );
+         expect(error, JSON.stringify(physicalTableName)).toBeInstanceOf(
+            ManifestUnusableError,
+         );
+         expect((error as ManifestUnusableError).problem).toBe("invalid");
+         // A fixed detail: the entry's key is the body's text, never quoted back.
+         expect((error as Error).message).toContain("physicalTableName");
+         expect((error as Error).message).not.toContain("bad");
+      }
+   });
+
+   describe("digest: the sha256 of the bytes as stored", () => {
+      const sha256 = (bytes: Uint8Array) =>
+         createHash("sha256").update(bytes).digest("hex");
+      const json = (builtAt: string) =>
+         JSON.stringify({ builtAt, entries: {} });
+
+      it("hashes the file's bytes, non-ASCII included", async () => {
+         const file = path.join(dir, "manifest.json");
+         const bytes = Buffer.from(json("2026-01-01T00:00:00Z — é ✓"), "utf8");
+         await fs.writeFile(file, bytes);
+         expect((await fetchManifestEntries(file)).digest).toBe(sha256(bytes));
+      });
+
+      it("refuses bytes that are not UTF-8, which a decode would change, rather than bind a digest no host can match", async () => {
+         const file = path.join(dir, "manifest.json");
+         // An invalid byte (0xFF) inside a JSON string: a lenient decode
+         // turns it into U+FFFD, so re-encoding the text gives other bytes.
+         const bytes = Buffer.concat([
+            Buffer.from('{"builtAt":"a', "utf8"),
+            Buffer.from([0xff]),
+            Buffer.from('b","entries":{}}', "utf8"),
+         ]);
+         await fs.writeFile(file, bytes);
+         const refused = await fetchManifestEntries(file).then(
+            () => undefined,
+            (err: unknown) => err,
+         );
+         expect(refused).toBeInstanceOf(ManifestUnusableError);
+         expect((refused as ManifestUnusableError).problem).toBe("invalid");
+      });
+
+      it("reads a manifest that starts with a byte-order mark, its digest covering the mark", async () => {
+         const file = path.join(dir, "manifest.json");
+         const bytes = Buffer.concat([
+            Buffer.from([0xef, 0xbb, 0xbf]),
+            Buffer.from(json("2026-01-01T00:00:00Z"), "utf8"),
+         ]);
+         await fs.writeFile(file, bytes);
+         const fetched = await fetchManifestEntries(file);
+         expect(fetched.tableNameManifest).toEqual({});
+         expect(fetched.digest).toBe(sha256(bytes));
+      });
+   });
+
    it("returns empty maps when there are no entries", async () => {
       const file = await writeManifest({ entries: {} });
       expect(await fetchManifestEntries(file)).toEqual({
          tableNameManifest: {},
-         storageEntries: {},
+         extractEntries: {},
+         digest: createHash("sha256")
+            .update(await fs.readFile(file, "utf8"))
+            .digest("hex"),
+         bytes: (await fs.stat(file)).size,
       });
 
       const file2 = await writeManifest({});
-      expect(await fetchManifestEntries(file2)).toEqual({
+      expect(await fetchManifestEntries(file2)).toMatchObject({
          tableNameManifest: {},
-         storageEntries: {},
+         extractEntries: {},
       });
    });
 
-   it("throws on malformed JSON", async () => {
+   it("throws on malformed JSON, naming no text of the file", async () => {
       const file = path.join(dir, "bad.json");
-      await fs.writeFile(file, "{ not json", "utf8");
-      await expect(fetchManifestEntries(file)).rejects.toThrow(
-         /Failed to parse build manifest/,
-      );
+      await fs.writeFile(file, '{ "internal-host-secret": nope', "utf8");
+      const error = (await fetchManifestEntries(file).catch(
+         (e: unknown) => e,
+      )) as ManifestUnusableError;
+      expect(error).toBeInstanceOf(ManifestUnusableError);
+      expect(error.problem).toBe("invalid");
+      expect(error.message).toMatch(/is not a JSON manifest/);
+      // The parser's text quotes the body; it stays in the cause, for the log.
+      expect(error.message).not.toContain("internal-host-secret");
+      expect(error.message).not.toMatch(/Unexpected|JSON\.parse|position/);
+      expect((error.cause as Error).message).toMatch(/JSON|Unexpected/);
    });
 
    it("throws when the file does not exist", async () => {
@@ -226,6 +313,12 @@ describe("fetchManifestEntries", () => {
       expect(isManifestNotFound({ $metadata: { httpStatusCode: 404 } })).toBe(
          true,
       );
+      expect(
+         isManifestNotFound(new RestError("missing", { statusCode: 404 })),
+      ).toBe(true);
+      expect(
+         isManifestNotFound(new RestError("denied", { statusCode: 403 })),
+      ).toBe(false);
       expect(isManifestNotFound({ code: 403 })).toBe(false);
       expect(isManifestNotFound({ name: "AccessDenied" })).toBe(false);
       expect(isManifestNotFound({ code: "EACCES" })).toBe(false);
@@ -240,42 +333,6 @@ describe("fetchManifestEntries", () => {
 });
 
 describe("splitManifestEntries", () => {
-   it("keeps a legacy failed entry out of both the serve manifest and the storage set", () => {
-      // A manifest written by 0.0.245-0.0.246 records a failed source among its
-      // entries, with the required `physicalTableName` naming a table the build
-      // never created. Those manifests are at rest in the store and in bound
-      // manifest files, so this read boundary sees them after an upgrade.
-      //
-      // The name is the danger: auto-run names are stable, so it resolves to the
-      // PRIOR generation's real table and a binding would serve it as fresh --
-      // worse than a miss, because nothing reports it. Delete this test with the
-      // field it tolerates.
-      const split = splitManifestEntries(
-         {
-            ok: {
-               sourceEntityId: "ok",
-               sourceName: "healthy",
-               physicalTableName: "healthy_v1",
-               connectionName: "wh",
-            },
-            legacyFailed: {
-               sourceEntityId: "legacyFailed",
-               sourceName: "broken",
-               physicalTableName: "broken_v1_prior_generation",
-               connectionName: "wh",
-               error: "Permission denied while writing to dataset analytics",
-            } as unknown as ManifestEntry,
-         },
-         "test",
-      );
-
-      expect(Object.keys(split.tableNameManifest)).toEqual(["ok"]);
-      expect(
-         split.storageEntries.legacyFailed,
-         "a legacy failed entry must not reach a serve binding either",
-      ).toBeUndefined();
-   });
-
    it("skips an entry with no table name rather than serving it", () => {
       // The split reads `physicalTableName` to decide an entry is servable, so a
       // malformed entry that carries no name must be dropped rather than bound to
@@ -298,18 +355,15 @@ describe("splitManifestEntries", () => {
 
       expect(Object.keys(split.tableNameManifest)).toEqual(["ok"]);
       expect(
-         split.storageEntries.nameless,
+         split.extractEntries.nameless,
          "an entry with no table name must not reach a serve binding either",
       ).toBeUndefined();
+      // Counted as left out, as an unusable name is, so a re-read that drops it is not taken for the whole manifest.
+      expect(split.skippedEntries).toEqual(["nameless"]);
    });
 
    it("logs a skipped entry, unless the split is quiet", () => {
       const entries = {
-         legacyFailed: {
-            sourceEntityId: "legacyFailed",
-            physicalTableName: "broken_v1",
-            error: "failed",
-         } as unknown as ManifestEntry,
          nameless: { sourceEntityId: "nameless" } as unknown as ManifestEntry,
       };
       const warn = spyOn(logger, "warn");
@@ -320,7 +374,6 @@ describe("splitManifestEntries", () => {
          expect(warn.mock.calls.length).toBe(0);
          const loud = splitManifestEntries(entries, "test");
          expect(warn.mock.calls.map((c) => String(c[0]))).toEqual([
-            "Manifest entry records a failed source; skipping",
             "Manifest entry has no physicalTableName; skipping",
          ]);
          expect(quiet).toEqual(loud);
@@ -354,7 +407,7 @@ describe("splitManifestEntries: table names it cannot read safely", () => {
          "test",
       );
       expect(split.tableNameManifest).toEqual({});
-      expect(split.storageEntries).toEqual({});
+      expect(split.extractEntries).toEqual({});
    });
 
    it("keeps every name a writer sends", () => {
@@ -411,5 +464,441 @@ describe("splitManifestEntries: an incremental entry's ledger", () => {
          "test",
       );
       expect(split.tableNameManifest.ev?.ledger).toEqual(ledger as never);
+   });
+});
+
+describe("splitManifestEntries: an incremental entry's repeated merge key", () => {
+   it("binds mergeKeyNotUnique, which every replica warns of, and binds none for an entry without it", () => {
+      const split = splitManifestEntries(
+         {
+            ev: {
+               sourceEntityId: "ev",
+               physicalTableName: "ev_t",
+               connectionName: "wh",
+               mergeKeyNotUnique: { mergeKeys: ["id"] },
+            } as unknown as ManifestEntry,
+            older: {
+               sourceEntityId: "older",
+               physicalTableName: "older_t",
+               connectionName: "wh",
+            } as unknown as ManifestEntry,
+         },
+         "test",
+      );
+      expect(split.tableNameManifest.ev?.mergeKeyNotUnique).toEqual({
+         mergeKeys: ["id"],
+      });
+      expect("mergeKeyNotUnique" in split.tableNameManifest.older!).toBe(false);
+   });
+});
+
+describe("readLocationBounded on a local location", () => {
+   let dir: string;
+   beforeEach(async () => {
+      dir = await fs.mkdtemp(path.join(os.tmpdir(), "bounded-read-"));
+   });
+   afterEach(async () => {
+      await fs.rm(dir, { recursive: true, force: true });
+   });
+
+   // Windows has no mkfifo.
+   it.skipIf(process.platform === "win32")(
+      "refuses a FIFO with no writer at once, rather than waiting on its open",
+      async () => {
+         const { execFileSync } = await import("child_process");
+         const fifo = path.join(dir, "contract.json");
+         execFileSync("mkfifo", [fifo]);
+         const started = Date.now();
+         await expect(
+            readLocationBounded(fifo, { maxBytes: 1024, timeoutMs: 5_000 }),
+         ).rejects.toThrow(/not a regular file/);
+         expect(Date.now() - started).toBeLessThan(2_000);
+      },
+   );
+
+   // Windows has no UNIX socket file a path open reaches.
+   it.skipIf(process.platform === "win32")(
+      "refuses a UNIX socket, whose open itself fails, as not a regular file",
+      async () => {
+         const net = await import("net");
+         const socket = path.join(dir, "s.sock");
+         const server = net.createServer();
+         await new Promise<void>((resolve) => server.listen(socket, resolve));
+         try {
+            await expect(
+               readLocationBounded(socket, {
+                  maxBytes: 1024,
+                  timeoutMs: 5_000,
+               }),
+            ).rejects.toBeInstanceOf(LocationNotAFileError);
+         } finally {
+            await new Promise<void>((resolve) => server.close(() => resolve()));
+         }
+      },
+   );
+
+   // A caller resolves every symlink before it checks the path it reads, so
+   // a link at the path now was put there after that check.
+   it.skipIf(process.platform === "win32")(
+      "refuses a symlink at the path, never reading the file it points to",
+      async () => {
+         const target = path.join(dir, "elsewhere.json");
+         await fs.writeFile(target, "{}");
+         const link = path.join(dir, "linked.json");
+         await fs.symlink(target, link);
+         await expect(
+            readLocationBounded(link, { maxBytes: 1024, timeoutMs: 5_000 }),
+         ).rejects.toBeInstanceOf(LocationNotAFileError);
+      },
+   );
+
+   it("refuses a directory, and reads a regular file", async () => {
+      await expect(
+         readLocationBounded(dir, { maxBytes: 1024, timeoutMs: 5_000 }),
+      ).rejects.toThrow(/not a regular file/);
+      const file = path.join(dir, "c.json");
+      await fs.writeFile(file, "{}");
+      expect(
+         Buffer.from(
+            await readLocationBounded(file, {
+               maxBytes: 1024,
+               timeoutMs: 5_000,
+            }),
+         ).toString(),
+      ).toBe("{}");
+   });
+});
+
+describe("readLocationBounded on a gs:// location", () => {
+   it("aborts the download when the read times out, not only its stream", async () => {
+      const { GoogleAuth } = await import("google-auth-library");
+      const { PassThrough } = await import("stream");
+      let seen: AbortSignal | undefined;
+      // A download that never ends on its own: only its signal stops it.
+      const request = spyOn(GoogleAuth.prototype, "request").mockImplementation(
+         (async (opts: { signal?: AbortSignal }) => {
+            seen = opts.signal;
+            const body = new PassThrough();
+            body.write("{");
+            return { data: body, status: 200 };
+         }) as never,
+      );
+      try {
+         const started = Date.now();
+         await expect(
+            readLocationBounded("gs://bucket/contract.json", {
+               maxBytes: 1024,
+               timeoutMs: 100,
+            }),
+         ).rejects.toThrow(/Timed out/);
+         expect(Date.now() - started).toBeLessThan(2_000);
+         expect(seen?.aborted).toBe(true);
+      } finally {
+         request.mockRestore();
+      }
+   });
+
+   it("reads a missing object as not found, code 404", async () => {
+      const { GoogleAuth } = await import("google-auth-library");
+      const request = spyOn(GoogleAuth.prototype, "request").mockImplementation(
+         (async () => {
+            throw Object.assign(new Error("No such object"), {
+               response: { status: 404 },
+            });
+         }) as never,
+      );
+      try {
+         const error = await readLocationBounded("gs://bucket/missing.json", {
+            maxBytes: 1024,
+            timeoutMs: 5_000,
+         }).catch((e: unknown) => e);
+         expect((error as { code?: unknown }).code).toBe(404);
+      } finally {
+         request.mockRestore();
+      }
+   });
+});
+
+describe("a location named in a read's or a bind's error", () => {
+   const SECRETS = ["SECRET1", "SECRET2", "SECRET3"];
+   const LOCATION = "gs://u:SECRET1@bucket/c.json?key=SECRET2#SECRET3";
+
+   it("is named without its userinfo, query or fragment when the read times out", async () => {
+      const { GoogleAuth } = await import("google-auth-library");
+      const { PassThrough } = await import("stream");
+      const request = spyOn(GoogleAuth.prototype, "request").mockImplementation(
+         (async () => ({ data: new PassThrough(), status: 200 })) as never,
+      );
+      try {
+         const error = (await readLocationBounded(LOCATION, {
+            maxBytes: 1024,
+            timeoutMs: 1,
+         }).catch((e: unknown) => e)) as Error;
+         expect(error.message).toContain("Timed out");
+         expect(error.message).toContain("gs://bucket/c.json");
+         for (const secret of SECRETS) {
+            expect(error.message).not.toContain(secret);
+         }
+      } finally {
+         request.mockRestore();
+      }
+   });
+
+   it("is named without its credential by a malformed manifest location, the cause a bind refusal quotes", async () => {
+      for (const location of [
+         "gs://u:SECRET1@bucket/",
+         "s3://u:SECRET1@bucket?key=SECRET2",
+      ]) {
+         const error = (await fetchManifestEntries(location).catch(
+            (e: unknown) => e,
+         )) as Error;
+         const quoted = new ManifestBindFailedError(location, error, false);
+         expect(error.message).toContain("Malformed manifest URI");
+         for (const secret of SECRETS) {
+            expect(`${error.message} ${quoted.message}`).not.toContain(secret);
+         }
+      }
+   });
+});
+
+describe("an Azure Blob Storage manifest", () => {
+   it("aborts the download when the read times out, not only its stream", async () => {
+      const { PassThrough } = await import("stream");
+      let seen: AbortSignal | undefined;
+      // A download that never ends on its own: only its signal stops it.
+      const download = spyOn(
+         BlobClient.prototype,
+         "download",
+      ).mockImplementation((async (
+         _o?: number,
+         _c?: number,
+         opts?: { abortSignal?: AbortSignal },
+      ) => {
+         seen = opts?.abortSignal;
+         const body = new PassThrough();
+         body.write("{");
+         return { readableStreamBody: body };
+      }) as never);
+      try {
+         const started = Date.now();
+         await expect(
+            readLocationBounded(
+               "https://acct.blob.core.windows.net/packages/contract.json",
+               { maxBytes: 1024, timeoutMs: 100 },
+            ),
+         ).rejects.toThrow(/Timed out/);
+         expect(Date.now() - started).toBeLessThan(2_000);
+         expect(seen?.aborted).toBe(true);
+      } finally {
+         download.mockRestore();
+      }
+   });
+
+   it("reads a manifest, its digest the bytes', and a missing blob as not found", async () => {
+      const { PassThrough } = await import("stream");
+      const body = JSON.stringify({ entries: {} });
+      const names: string[] = [];
+      const download = spyOn(
+         BlobClient.prototype,
+         "download",
+      ).mockImplementation(async function (this: {
+         name: string;
+         containerName: string;
+         accountName: string;
+      }) {
+         names.push(`${this.accountName}/${this.containerName}/${this.name}`);
+         if (this.name.includes("missing")) {
+            throw new RestError("The specified blob does not exist.", {
+               statusCode: 404,
+               code: "BlobNotFound",
+            });
+         }
+         const stream = new PassThrough();
+         stream.end(body);
+         return { readableStreamBody: stream };
+      } as never);
+      try {
+         for (const uri of [
+            "https://acct.blob.core.windows.net/packages/pkg/m.json",
+         ]) {
+            const fetched = await fetchManifestEntries(uri, {
+               timeoutMs: 5_000,
+            });
+            expect(fetched.tableNameManifest).toEqual({});
+            expect(fetched.digest).toBe(
+               createHash("sha256").update(body).digest("hex"),
+            );
+         }
+         expect(names).toEqual(["acct/packages/pkg/m.json"]);
+         const missing = await fetchManifestEntries(
+            "https://acct.blob.core.windows.net/packages/missing.json",
+            { timeoutMs: 5_000 },
+         ).catch((e: unknown) => e);
+         expect(missing).toBeInstanceOf(ManifestUnusableError);
+         expect((missing as ManifestUnusableError).problem).toBe("not_found");
+      } finally {
+         download.mockRestore();
+      }
+   });
+});
+
+describe("fetchManifestEntries with a deadline", () => {
+   it("gives up a gs:// fetch at its deadline and aborts the download, not only the wait", async () => {
+      const { GoogleAuth } = await import("google-auth-library");
+      const { PassThrough } = await import("stream");
+      let seen: AbortSignal | undefined;
+      // A download that never ends on its own: only its signal stops it.
+      const request = spyOn(GoogleAuth.prototype, "request").mockImplementation(
+         (async (opts: { signal?: AbortSignal }) => {
+            seen = opts.signal;
+            const body = new PassThrough();
+            body.write("{");
+            return { data: body, status: 200 };
+         }) as never,
+      );
+      try {
+         const started = Date.now();
+         const error = await fetchManifestEntries("gs://bucket/manifest.json", {
+            timeoutMs: 100,
+         }).catch((e: unknown) => e);
+         expect(error).toBeInstanceOf(ManifestFetchTimeoutError);
+         expect((error as Error).message).toContain("Timed out after 100ms");
+         expect(Date.now() - started).toBeLessThan(2_000);
+         expect(seen?.aborted).toBe(true);
+      } finally {
+         request.mockRestore();
+      }
+   });
+
+   it("reads a gs:// manifest through the same request, and a missing one as not found", async () => {
+      const { GoogleAuth } = await import("google-auth-library");
+      const { PassThrough } = await import("stream");
+      const request = spyOn(GoogleAuth.prototype, "request").mockImplementation(
+         (async (opts: { url: string }) => {
+            if (opts.url.includes("missing")) {
+               throw Object.assign(new Error("No such object"), {
+                  response: { status: 404 },
+               });
+            }
+            const body = new PassThrough();
+            body.end(JSON.stringify({ entries: {} }));
+            return { data: body, status: 200 };
+         }) as never,
+      );
+      try {
+         const fetched = await fetchManifestEntries("gs://bucket/m.json", {
+            timeoutMs: 5_000,
+         });
+         expect(fetched.tableNameManifest).toEqual({});
+         expect(fetched.digest).toBe(
+            createHash("sha256")
+               .update(JSON.stringify({ entries: {} }))
+               .digest("hex"),
+         );
+         const missing = await fetchManifestEntries(
+            "gs://bucket/missing.json",
+            { timeoutMs: 5_000 },
+         ).catch((e: unknown) => e);
+         expect(missing).toBeInstanceOf(ManifestUnusableError);
+         expect((missing as ManifestUnusableError).problem).toBe("not_found");
+      } finally {
+         request.mockRestore();
+      }
+   });
+});
+
+describe("isTransientManifestFetchError", () => {
+   it.each([
+      [
+         "a fetch past its deadline",
+         new ManifestFetchTimeoutError("gs://b/m", 1),
+      ],
+      [
+         "a GCS ApiError 503",
+         Object.assign(new Error("Service Unavailable"), { code: 503 }),
+      ],
+      [
+         "a GCS ApiError 429",
+         Object.assign(new Error("Too Many Requests"), { code: 429 }),
+      ],
+      [
+         "a gaxios 502",
+         Object.assign(new Error("Bad Gateway"), {
+            response: { status: 502 },
+         }),
+      ],
+      [
+         "an S3 ServiceUnavailable",
+         Object.assign(new Error("Service Unavailable"), {
+            name: "ServiceUnavailable",
+            $metadata: { httpStatusCode: 503 },
+         }),
+      ],
+      [
+         "an S3 SlowDown",
+         Object.assign(new Error("Slow Down"), { name: "SlowDown" }),
+      ],
+      [
+         "an Azure ServerBusy",
+         Object.assign(new Error("Server Busy"), {
+            code: "ServerBusy",
+            statusCode: 503,
+         }),
+      ],
+      [
+         "an Azure request that got no answer",
+         Object.assign(new Error("connect ECONNREFUSED"), {
+            code: "REQUEST_SEND_ERROR",
+         }),
+      ],
+      [
+         "a reset connection",
+         Object.assign(new Error("socket hang up"), { code: "ECONNRESET" }),
+      ],
+      [
+         "a DNS failure that passes",
+         Object.assign(new Error("getaddrinfo EAI_AGAIN"), {
+            code: "EAI_AGAIN",
+         }),
+      ],
+      [
+         "a transient error as the cause",
+         new Error("wrapped", {
+            cause: Object.assign(new Error("x"), { code: 500 }),
+         }),
+      ],
+   ])("reads %s as transient", (_label, error) => {
+      expect(isTransientManifestFetchError(error)).toBe(true);
+   });
+
+   it.each([
+      [
+         "nothing at the location",
+         new ManifestUnusableError("not_found", "No build manifest at x"),
+      ],
+      ["not a manifest", new ManifestUnusableError("invalid", "not JSON")],
+      ["a refusal (403)", Object.assign(new Error("Forbidden"), { code: 403 })],
+      [
+         "an S3 AccessDenied",
+         Object.assign(new Error("Access Denied"), {
+            name: "AccessDenied",
+            $metadata: { httpStatusCode: 403 },
+         }),
+      ],
+      [
+         "a database error",
+         Object.assign(new Error("too many clients"), { code: "53300" }),
+      ],
+      ["a plain error", new Error("boom")],
+      ["not an error", "boom"],
+      [
+         "a clock skew (S3 RequestTimeTooSkewed), which a retry meets again",
+         Object.assign(new Error("skewed"), {
+            name: "RequestTimeTooSkewed",
+            $metadata: { httpStatusCode: 403 },
+         }),
+      ],
+   ])("does not read %s as transient", (_label, error) => {
+      expect(isTransientManifestFetchError(error)).toBe(false);
    });
 });

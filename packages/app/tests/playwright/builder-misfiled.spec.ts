@@ -11,15 +11,15 @@ import {
 import { saveChanges } from "./helpers/save";
 
 /**
- * A report's layout is a tag in its file, not a folder: the Console finds a
- * notebook filed in dashboards/ (and a dashboard in notebooks/) at either
- * address, and the builder saves it back to the path it is listed at. Each
+ * A report's layout is a tag in its file, not a folder: the Console reads a
+ * notebook filed in dashboards/ (and a dashboard in notebooks/) as its tag
+ * says, at its own path, and the builder saves it back to that path. Each
  * test writes into a throwaway copy of the storefront package.
  */
 
 const layout = (reportLayout: "grid" | "linear", title: string, note: string) =>
    `##! experimental.givens
-## artifact { layout=${reportLayout} title="${title}" tiles=["order_items -> sales_by_month", intro { kind=text }] }
+## artifact { layout="${reportLayout}" title="${title}" tiles=["order_items -> sales_by_month", "intro" { kind="text" }] }
 import { order_items } from "../storefront.malloy"
 
 ##|(markdown) intro
@@ -75,19 +75,17 @@ test.describe("a layout that disagrees with its folder", () => {
          )
       ).status;
 
-   test("a notebook in dashboards/ opens at either address and saves to the path it is listed at", async ({
+   test("a notebook in dashboards/ opens as a notebook and saves to its path", async ({
       page,
    }) => {
-      for (const folder of ["dashboards", "notebooks"]) {
-         await page.goto(show(folder, "misfiled"));
-         await expect(page.getByText(MISFILED_NOTEBOOK)).toBeVisible({
-            timeout: 60_000,
-         });
-         // Read as what its tag says, wherever its folder.
-         await expect(page.locator('[data-layout="linear"]')).toHaveCount(1);
-      }
+      await page.goto(show("dashboards", "misfiled"));
+      await expect(page.getByText(MISFILED_NOTEBOOK)).toBeVisible({
+         timeout: 60_000,
+      });
+      // Read as what its tag says, wherever its folder.
+      await expect(page.locator('[data-layout="linear"]')).toHaveCount(1);
 
-      await openEditor(page, "notebooks", "misfiled");
+      await openEditor(page, "dashboards", "misfiled");
       await editText(tileByKey(page, "text.intro"), "Edited in place.");
       await saveChanges(page);
 
@@ -97,23 +95,19 @@ test.describe("a layout that disagrees with its folder", () => {
       expect(await isStatus("notebooks/misfiled.malloy")).toBe(404);
    });
 
-   test("a dashboard in notebooks/ opens at either address and saves to the path it is listed at", async ({
+   test("a dashboard in notebooks/ opens as a dashboard and saves to its path", async ({
       page,
    }) => {
-      for (const folder of ["dashboards", "notebooks"]) {
-         await page.goto(show(folder, "mixed"));
-         await expect(page.getByText(MISFILED_DASHBOARD)).toBeVisible({
-            timeout: 60_000,
-         });
-         await expect(page.locator('[data-layout="grid"]')).toHaveCount(1);
-         await expect(page.locator('[data-chrome="card"]').first()).toBeVisible(
-            {
-               timeout: 60_000,
-            },
-         );
-      }
+      await page.goto(show("notebooks", "mixed"));
+      await expect(page.getByText(MISFILED_DASHBOARD)).toBeVisible({
+         timeout: 60_000,
+      });
+      await expect(page.locator('[data-layout="grid"]')).toHaveCount(1);
+      await expect(page.locator('[data-chrome="card"]').first()).toBeVisible({
+         timeout: 60_000,
+      });
 
-      await openEditor(page, "dashboards", "mixed");
+      await openEditor(page, "notebooks", "mixed");
       await editText(tileByKey(page, "text.intro"), "Edited in place.");
       await saveChanges(page);
 

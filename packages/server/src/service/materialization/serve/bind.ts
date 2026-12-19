@@ -4,13 +4,8 @@
 /**
  * The bind: committed manifest entries joined to the package's plan, as the
  * bindings and the database entries a snapshot holds, and the entries it
- * declines with why. One function per half of a manifest, both pure.
+ * declines with why. Pure.
  *
- * - {@link bindStorageEntries}: a `storage=` entry binds only when a plan
- *   source of its name was built at its content address (never by name
- *   alone: another version's or another edit's table is declined), and only
- *   for the sources the eligibility gate found eligible. Eligibility must be
- *   positive: no plan, or a source missing from it, declines.
  * - {@link bindDatabaseEntries}: a database entry binds only when its
  *   content address is database-eligible, its table name quoted for its
  *   plan's dialect (Malloy pastes a manifest's table name verbatim).
@@ -18,8 +13,7 @@
  *   database `#(materialize)` and v1 `#@ persist` tables those entries name,
  *   read on the source's own connection. A `#(materialize)` build source is
  *   read by no author query, so Malloy's own manifest substitution never
- *   serves it; the served copy re-roots the author's source on it, exactly as
- *   on a `storage=` table.
+ *   serves it; the served copy re-roots the author's source on it.
  * - {@link applyObservedColumns}: those bindings and entries held to the
  *   columns the bind read from each table's warehouse, so a column altered
  *   outside a build is read with the type the table holds now.
@@ -27,18 +21,15 @@
  * Called by the facade, which logs and counts what each declines; no I/O.
  */
 
+import type { AnnotationFields } from "../domain/types";
+import { TablePath, UnquotableIdentifierError } from "../../quoting";
 import {
-   quoteManifestTablePath,
-   UnquotableIdentifierError,
-} from "../../quoting";
-import {
-   isPersistedQuerySourceID,
    type MaterializePlan,
    type StoredColumn,
    isRollupOrigin,
    type TableOrigin,
 } from "../domain/table_plans";
-import { capabilitiesOf } from "../domain/dialect";
+import { capabilitiesOf, STORAGE_DIALECT } from "../domain/dialect";
 import {
    compatible,
    declaredMoves as contractDeclaredMoves,
@@ -47,320 +38,31 @@ import {
 } from "../domain/column_contract";
 import {
    spelledNativeType,
+   isZonedTimestamp,
+   capturedOfNative,
    storedColumnsOfOutput,
    storedMalloyType,
 } from "../stored_column_types";
 import type {
-   BuildPlan,
    FreshnessManifest,
-   ManifestEntry,
    ObservedColumns,
    UnreadReason,
 } from "../domain/types";
 import {
+   addressMoved,
    type Binding,
-   type BindingKind,
-   deriveServeBindings,
    primaryKeyColumnsOf,
    primaryKeysOf,
 } from "../domain/binding";
-import { groupAliasesByName, planSourceIds } from "../domain/source_aliases";
 import type { BindDeclineReason as SourceBindDecline } from "../domain/source_decline";
 
 /** Why the bind declined an entry: the plan could not be computed, or it refused the source. */
 type BindDeclineReason = Exclude<SourceBindDecline, "missing_table">;
 
-/** One `storage=` binding the bind declined, for the facade's log and counter. */
-interface StorageBindDecline {
-   reason: BindDeclineReason;
-   sourceName: string;
-   /** A rollup, whose generated name means nothing to an operator alone. */
-   rollup: boolean;
-   /** Why, in a sentence, for the log. */
-   detail: string;
-}
-
 const PLAN_UNAVAILABLE =
    "the package build plan could not be computed, so no source was examined for eligibility";
 const NOT_IN_PLAN =
    "the source is not in the package build plan, so it was never examined (a `#@ persist` on a non-query-shaped source is dropped)";
-
-/**
- * A manifest entry named after a source that has left the plan, read under
- * each `#@ persist` source that holds its address (temporary; deleted once
- * every cell has replanned). An extension that only inherits `#@ persist`
- * used to be planned at its base's address, and a manifest written then may
- * name the extension: the base's table is the same table, so the entry is
- * read as the base's. Only a name no plan source carries is renamed, only to
- * a `#@ persist` source the plan holds at the entry's address. Every such
- * holder is offered, smallest name first: the entry is bound under each one
- * the plan admits (declined only when none is); every other entry is
- * offered as it is.
- */
-function renamedLeftPlanEntries(
-   plan: BuildPlan | null,
-): (entry: ManifestEntry) => ManifestEntry[] {
-   if (!plan) return (entry) => [entry];
-   const sources = Object.values(plan.sources ?? {});
-   const names = new Set(sources.map((s) => s.name));
-   const holders = new Map<string, Set<string>>();
-   for (const s of sources) {
-      if (s.origin !== "persist" || !s.name || !s.sourceEntityId) continue;
-      const held = holders.get(s.sourceEntityId) ?? new Set<string>();
-      held.add(s.name);
-      holders.set(s.sourceEntityId, held);
-   }
-   return (entry) => {
-      if (!entry.sourceName || names.has(entry.sourceName)) return [entry];
-      const held = [...(holders.get(entry.sourceEntityId) ?? [])].sort(
-         (a, b) => (a < b ? -1 : a > b ? 1 : 0),
-      );
-      return held.length === 0
-         ? [entry]
-         : held.map((holder) => ({ ...entry, sourceName: holder }));
-   };
-}
-
-/**
- * The `storage=` bindings a manifest's entries make for this package.
- *
- * A binding is kept for its ELIGIBLE sources only: two models may declare
- * same-named sources with identical SQL (one table), one gated and refused.
- * Narrowing its sourceIDs keeps the refused one off the table in its own
- * model, where admitting the binding whole would have served it.
- */
-export function bindStorageEntries(args: {
-   entries: Record<string, ManifestEntry>;
-   /** The plan bound against, or null when it could not be computed. */
-   plan: BuildPlan | null;
-   /** A destination's schema by name (see storageTablePath). */
-   destinationSchema?: (destinationName: string) => string | undefined;
-   /** The plan's eligible sourceIDs, and why each other was refused; undefined when unknown. */
-   eligibility:
-      | {
-           eligible: readonly string[];
-           refused: Record<string, string>;
-           /** The eligible sourceIDs admitted past their own gate. */
-           gateKept?: readonly string[];
-           /** The eligible sourceIDs whose tables hold only ungated rows. */
-           ungated?: readonly string[];
-        }
-      | undefined;
-   /** Each binding's kind, from the plan (see {@link kindFromPlan}). */
-   kindOf: (binding: Binding) => BindingKind;
-}): {
-   bindings: Binding[];
-   /** Entries built from another definition of their source, by source name. */
-   otherDefinition: string[];
-   declined: StorageBindDecline[];
-   /**
-    * Entries bound under a `#@ persist` holder of their address because the
-    * source each names has left the plan ({@link renamedLeftPlanEntries}),
-    * for the facade's counter.
-    */
-   renamed: number;
-} {
-   const { plan, eligibility } = args;
-   const sourceIDsFor = planSourceIds(plan?.sources ?? {});
-   const otherDefinition: string[] = [];
-   // An entry at an address no same-named plan source has was built from
-   // another definition (another version's, an earlier edit's, an older
-   // release's), so it is declined and that source serves live.
-   const own: Record<string, ManifestEntry> = {};
-   const rename = renamedLeftPlanEntries(plan);
-   const eligible = new Set(eligibility?.eligible ?? []);
-   const planned = (entry: ManifestEntry) =>
-      !plan ||
-      !entry.sourceName ||
-      sourceIDsFor(entry.sourceName, entry.sourceEntityId).length > 0;
-   const admitted = (entry: ManifestEntry) =>
-      eligibility === undefined ||
-      !entry.sourceName ||
-      sourceIDsFor(entry.sourceName, entry.sourceEntityId).some((id) =>
-         eligible.has(id),
-      );
-   // A renamed entry's other holders the plan admits, by the address and the
-   // holder it was bound under: each is bound too, so none serves live.
-   const alsoHeld = new Map<string, string[]>();
-   let renamed = 0;
-   for (const [key, written] of Object.entries(args.entries)) {
-      const offered = rename(written);
-      const entry =
-         offered.find((e) => planned(e) && admitted(e)) ??
-         offered.find(planned) ??
-         offered[0];
-      if (planned(entry)) {
-         own[key] = entry;
-         if (entry.sourceName !== written.sourceName) renamed++;
-         const others = offered
-            .filter(
-               (e) =>
-                  e !== entry &&
-                  e.sourceName !== written.sourceName &&
-                  planned(e) &&
-                  admitted(e),
-            )
-            .map((e) => e.sourceName as string);
-         if (others.length > 0) {
-            alsoHeld.set(
-               JSON.stringify([entry.sourceEntityId, entry.sourceName]),
-               others,
-            );
-         }
-      } else if (entry.sourceName) {
-         otherDefinition.push(entry.sourceName);
-      }
-   }
-   const bound = deriveServeBindings(
-      own,
-      groupAliasesByName(Object.values(plan?.sources ?? {})),
-      args.destinationSchema,
-      sourceIDsFor,
-   );
-   const derived = bound.flatMap((binding) => {
-      const others =
-         alsoHeld.get(
-            JSON.stringify([binding.virtualHandle, binding.sourceName]),
-         ) ?? [];
-      const extra = others
-         .filter(
-            (name) =>
-               !bound.some(
-                  (b) =>
-                     b.virtualHandle === binding.virtualHandle &&
-                     b.sourceName === name,
-               ),
-         )
-         .map((name) => ({
-            ...binding,
-            sourceName: name,
-            sourceIDs: sourceIDsFor(name, binding.virtualHandle),
-         }));
-      return [binding, ...extra];
-   });
-   const keptTables = keptTableAddresses(
-      eligibility?.gateKept,
-      (id) => plan?.sources?.[id]?.sourceEntityId,
-   );
-   const declined: StorageBindDecline[] = [];
-   const admittedBindings = derived.flatMap((derivedBinding) => {
-      const binding = { ...derivedBinding, kind: args.kindOf(derivedBinding) };
-      const ids = binding.sourceIDs ?? [];
-      const admitted = ids.filter((id) => eligible.has(id));
-      if (admitted.length > 0) {
-         return [
-            admitted.length === ids.length
-               ? binding
-               : { ...binding, sourceIDs: admitted },
-         ];
-      }
-      const refusal = ids
-         .map((id) => eligibility?.refused[id])
-         .find((reason) => reason !== undefined);
-      declined.push({
-         reason:
-            eligibility === undefined ? "build_plan_unavailable" : "refused",
-         sourceName: binding.sourceName,
-         rollup: binding.kind === "rollup",
-         detail:
-            eligibility === undefined
-               ? PLAN_UNAVAILABLE
-               : (refusal ??
-                 (ids.length === 0
-                    ? "the table names no source of this package's build plan, so none was examined"
-                    : NOT_IN_PLAN)),
-      });
-      return [];
-   });
-   // The table, not the name, is what own-gate keeping admits: every name a
-   // gate-keeping table is bound under is marked, since every one reads that
-   // one table (an extension that shares its base's table re-roots the base).
-   // So any sharer of a gate-kept source's content address counts as
-   // gate-keeping, an ungated sharer included: a gated entry point that joins
-   // an ungated sharer is served from the table because a gated sibling stores
-   // into it. Nothing leaks: the SQL, and so the rows, are identical, and
-   // `govern()` grafts and proves the entry point's own gate on the answer as
-   // on live. A `storage=` rollup plan admitted past its base's gates is marked
-   // too: its variant grafts and proves them (rollup_variants.ts). A view is
-   // never marked (its leg passes a gate only with the switch).
-   const bindings = admittedBindings.map((binding) =>
-      keptTables.has(binding.virtualHandle) &&
-      (binding.kind === "persist" ||
-         binding.kind === "materialize" ||
-         binding.kind === "rollup")
-         ? { ...binding, ownGateKept: true }
-         : binding,
-   );
-   // A table that holds only ungated rows is read past a gated entry point's
-   // gate as a database table is (the ungated-rows rule): every source stored
-   // at its address, by the plan, not only those bound, is proven ungated. A
-   // rollup too (its base ungated): the rollup leg's join branch reads one past
-   // a gated query source in a storage destination. A persisted view's or
-   // query's leg decides a gate on its own, so neither is marked.
-   const ungatedTables = ungatedTableAddresses(
-      eligibility?.ungated,
-      plan?.sources ?? {},
-   );
-   const marked = bindings.map((binding) =>
-      ungatedTables.has(binding.virtualHandle) &&
-      (binding.kind === "persist" ||
-         binding.kind === "materialize" ||
-         binding.kind === "rollup") &&
-      (binding.sourceIDs ?? []).length > 0 &&
-      (binding.sourceIDs ?? []).every((id) =>
-         eligibility?.ungated?.includes(id),
-      )
-         ? { ...binding, holdsOnlyUngatedRows: true }
-         : binding,
-   );
-   return { bindings: marked, otherDefinition, declined, renamed };
-}
-
-/**
- * The tables (content addresses) that hold only ungated rows: those at which
- * every source the plan stores is in `ungated` (the plan's
- * `SourceEligibility.ungated`). One source on the address that is gated,
- * refused, or whose gates could not be read keeps the address out (fail
- * closed). The one rule both the bind (which marks each binding of such a
- * table `holdsOnlyUngatedRows`) and the serve verdict (for a table not bound
- * yet) read.
- */
-export function ungatedTableAddresses(
-   ungated: readonly string[] | undefined,
-   sources: Readonly<Record<string, { sourceEntityId?: string }>>,
-): Set<string> {
-   const proven = new Set(ungated ?? []);
-   const byAddress = new Map<string, boolean>();
-   for (const [id, source] of Object.entries(sources)) {
-      const address = source.sourceEntityId;
-      if (!address) continue;
-      byAddress.set(
-         address,
-         (byAddress.get(address) ?? true) && proven.has(id),
-      );
-   }
-   return new Set(
-      [...byAddress].filter(([, all]) => all).map(([address]) => address),
-   );
-}
-
-/**
- * The tables (content addresses) plan admitted past a stored source's own
- * row-level gate under own-gate keeping: the address of every `gateKept`
- * source. The one rule both the bind (which marks each binding of such a table
- * `ownGateKept`) and the serve verdict (for a table not bound yet) read.
- */
-export function keptTableAddresses(
-   gateKept: readonly string[] | undefined,
-   addressOf: (sourceID: string) => string | undefined,
-): Set<string> {
-   const out = new Set<string>();
-   for (const id of gateKept ?? []) {
-      const address = addressOf(id);
-      if (address) out.add(address);
-   }
-   return out;
-}
 
 /** One database entry the bind declined, for the facade's log and counter. */
 interface DatabaseBindDecline {
@@ -370,12 +72,69 @@ interface DatabaseBindDecline {
 }
 
 /**
+ * Why an entry built on `connectionName` is not the table of the sources
+ * planned at its address, which are on `planned`; undefined when it is.
+ * Malloy substitutes a table by its key alone, so an address names one
+ * connection's table only when exactly one connection's sources are planned
+ * at it, and an entry that names its connection names that one. An entry
+ * that names none is that connection's only when no other configured
+ * connection may share its digest: else the address alone cannot say which
+ * connection built it (a twin removed since, a rollback, another version's
+ * manifest).
+ */
+export function connectionMismatch(
+   connectionName: string | undefined,
+   planned: ReadonlySet<string> | undefined,
+   guard: ConnectionGuard & { address?: string } = {},
+): string | undefined {
+   if (guard.address !== undefined && guard.withheld?.has(guard.address)) {
+      return "sources on more than one connection share its content address";
+   }
+   if (!planned || planned.size === 0) {
+      return "no planned source names the connection its table was built on";
+   }
+   if (planned.size > 1) {
+      return "sources on more than one connection share its content address";
+   }
+   if (connectionName !== undefined && !planned.has(connectionName)) {
+      return "it was built on another connection than its source reads";
+   }
+   if (
+      connectionName === undefined &&
+      [...planned].some((c) => guard.digestShared?.has(c))
+   ) {
+      return (
+         "it names no connection, and another configured connection may " +
+         "share its source's connection digest, so its address does not say " +
+         "which connection built it"
+      );
+   }
+   return undefined;
+}
+
+/**
+ * What a bind holds an entry's connection to besides its address's planned
+ * sources: the keys the plan withheld because sources on two connections
+ * share them (`withheldKeysOf`), declined whatever connection an entry
+ * names; and the connections that may share a digest with another
+ * configured connection (connection_digest_peers.ts), to which an entry that
+ * names no connection is never bound.
+ */
+export interface ConnectionGuard {
+   withheld?: ReadonlySet<string>;
+   digestShared?: { has(connectionName: string): boolean };
+}
+
+/**
  * The database entries a manifest binds, filtered POSITIVELY against the
  * database eligibility (a miss is declined, not fatal), each table name
  * quoted for its plan's dialect: a table named by a reserved word or needing
  * its case kept reaches the warehouse only quoted, as the builder created it.
  * A name written as SQL is parsed and re-quoted; one its dialect cannot read
- * or quote is declined (`unquotable_name`), and the rest still bind.
+ * or quote is declined (`unquotable_name`), and the rest still bind. An
+ * entry built on another connection than its address's sources are on is
+ * declined (`connection_mismatch`, {@link connectionMismatch}), and one
+ * whose `builtAddress` is not its key (`address_moved`, {@link addressMoved}).
  */
 export function bindDatabaseEntries(args: {
    entries: FreshnessManifest;
@@ -387,12 +146,41 @@ export function bindDatabaseEntries(args: {
       | undefined;
    /** Each planned source's dialect, by its content address. */
    dialects: ReadonlyMap<string, string>;
+   /** The connections of the planned sources at each content address. */
+   connections: ReadonlyMap<string, ReadonlySet<string>>;
+   /** See {@link ConnectionGuard}. */
+   guard?: ConnectionGuard;
 }): { entries: FreshnessManifest; declined: DatabaseBindDecline[] } {
    const { eligibility } = args;
    const entries: FreshnessManifest = {};
    const declined: DatabaseBindDecline[] = [];
    for (const [sourceEntityId, entry] of Object.entries(args.entries)) {
-      if (eligibility?.eligibleEntityIds.has(sourceEntityId)) {
+      // An address the plan withheld is declined first, whatever the entry
+      // names: no planned source is at it to read it.
+      const withheld = args.guard?.withheld?.has(sourceEntityId);
+      if (withheld || eligibility?.eligibleEntityIds.has(sourceEntityId)) {
+         const moved = addressMoved(sourceEntityId, entry);
+         if (moved !== undefined) {
+            declined.push({
+               reason: "address_moved",
+               sourceEntityId,
+               detail: moved,
+            });
+            continue;
+         }
+         const mismatch = connectionMismatch(
+            entry.connectionName,
+            args.connections.get(sourceEntityId),
+            { ...args.guard, address: sourceEntityId },
+         );
+         if (mismatch !== undefined) {
+            declined.push({
+               reason: "connection_mismatch",
+               sourceEntityId,
+               detail: mismatch,
+            });
+            continue;
+         }
          const dialect = args.dialects.get(sourceEntityId);
          if (!dialect) {
             // Never inlined as given: with no dialect to quote it in, the
@@ -408,7 +196,7 @@ export function bindDatabaseEntries(args: {
          try {
             entries[sourceEntityId] = {
                ...entry,
-               tableName: quoteManifestTablePath(entry.tableName, dialect),
+               tableName: TablePath.renderManifest(entry.tableName, dialect),
             };
          } catch (err) {
             if (!(err instanceof UnquotableIdentifierError)) throw err;
@@ -433,29 +221,18 @@ export function bindDatabaseEntries(args: {
    return { entries, declined };
 }
 
-/**
- * A binding's kind, read off the plan: a rollup when its entry says so, a
- * persisted view's table when it stores a view's generated build source, a
- * `#(materialize)` table when it stores a `#(materialize)` source, else a
- * `#@ persist` table.
- */
-export function kindFromPlan(
-   binding: Pick<Binding, "kind" | "sourceIDs">,
-   plan: {
-      materializeSourceIDs: ReadonlySet<string>;
-      viewBuildSourceIDs: ReadonlySet<string>;
-   },
-): BindingKind {
-   if (binding.kind === "rollup") return "rollup";
-   const ids = binding.sourceIDs ?? [];
-   const result = ids.find((id) => plan.viewBuildSourceIDs.has(id));
-   if (result !== undefined) {
-      return isPersistedQuerySourceID(result) ? "query" : "view";
+/** The connections of `sources` at each content address. */
+export function connectionsByAddress(
+   sources: Iterable<{ sourceEntityId?: string; connectionName?: string }>,
+): Map<string, Set<string>> {
+   const out = new Map<string, Set<string>>();
+   for (const { sourceEntityId, connectionName } of sources) {
+      if (!sourceEntityId || connectionName === undefined) continue;
+      const set = out.get(sourceEntityId) ?? new Set<string>();
+      set.add(connectionName);
+      out.set(sourceEntityId, set);
    }
-   if (ids.some((id) => plan.materializeSourceIDs.has(id))) {
-      return "materialize";
-   }
-   return "persist";
+   return out;
 }
 
 /** What a binding reads of a build-plan source. */
@@ -464,20 +241,18 @@ interface DatabasePlanSource {
    sourceEntityId: string;
    connectionName: string;
    dialect?: string;
-   origin?: TableOrigin | "preaggregate";
-   annotationFields?: Record<string, string>;
+   origin?: TableOrigin;
+   annotationFields?: AnnotationFields;
 }
 
 /**
  * The served copy's bindings for the database `#(materialize)` tables the
- * bound manifest holds: one per planned `#(materialize)` source without
- * `storage=` whose content address the manifest names, admitted by
- * `eligible` (the same positive eligibility a `storage=` binding needs).
+ * bound manifest holds: one per planned `#(materialize)` source whose content
+ * address the manifest names, admitted by `eligible` (positive eligibility).
  *
  * Its columns are the plan's compiled output columns
  * ({@link MaterializePlan.storedColumns}) and each one the build captured from
- * the table it wrote that the plan cannot spell (a zoned timestamp), so a
- * source over one is bound as a `storage=` source is. With neither, it binds
+ * the table it wrote that the plan cannot spell (a zoned timestamp). With neither, it binds
  * nothing: its table's columns are unknown, so it serves live.
  */
 export function deriveDatabaseServeBindings(args: {
@@ -501,22 +276,18 @@ export function deriveDatabaseServeBindings(args: {
     * (a persisted view's generated build source), never bound as one.
     */
    notPersist?: (sourceID: string) => boolean;
+   /** See {@link ConnectionGuard}. */
+   guard?: ConnectionGuard;
 }): Binding[] {
    const { entries, planSources, materializePlans } = args;
    if (!entries) return [];
+   const connectionsAt = connectionsByAddress(Object.values(planSources));
    const bindings: Binding[] = [];
    for (const [sourceID, source] of Object.entries(planSources)) {
       const plan = materializePlans[sourceID];
       if (isRollupOrigin(source.origin)) continue;
       if (!plan && (!args.persistSchema || args.notPersist?.(sourceID)))
          continue;
-      // A `storage=` table is bound from the storage manifest, never here.
-      if (
-         plan?.persist.storage !== undefined ||
-         source.annotationFields?.storage?.trim()
-      ) {
-         continue;
-      }
       const entry = entries[source.sourceEntityId];
       if (!entry?.tableName) continue;
       const schema = plan
@@ -529,14 +300,18 @@ export function deriveDatabaseServeBindings(args: {
          : // What its build captured, else what its compiled output derives
            // (a table built before the capture).
            entry.schema?.length
-           ? entry.schema
+           ? withNestedNative(entry.schema, entry.nativeSchema, source.dialect)
            : args.persistSchema?.(sourceID);
       if (!schema?.length) continue;
       // Built on another connection than the plan names (a manifest from
-      // another configuration): not this source's table.
+      // another configuration), or at an address sources on two connections
+      // share: not this source's table.
       if (
-         entry.connectionName !== undefined &&
-         entry.connectionName !== source.connectionName
+         connectionMismatch(
+            entry.connectionName,
+            connectionsAt.get(source.sourceEntityId),
+            { ...args.guard, address: source.sourceEntityId },
+         ) !== undefined
       ) {
          continue;
       }
@@ -546,7 +321,7 @@ export function deriveDatabaseServeBindings(args: {
       if (!source.dialect) continue;
       let tablePath: string;
       try {
-         tablePath = quoteManifestTablePath(entry.tableName, source.dialect);
+         tablePath = TablePath.renderManifest(entry.tableName, source.dialect);
       } catch (err) {
          if (!(err instanceof UnquotableIdentifierError)) throw err;
          continue;
@@ -556,7 +331,7 @@ export function deriveDatabaseServeBindings(args: {
          tier: "database",
          sourceName: source.name,
          sourceIDs: [sourceID],
-         destinationName: source.connectionName,
+         connectionName: source.connectionName,
          virtualHandle: source.sourceEntityId,
          // Canonical for the connection's dialect, as Malloy's manifest
          // substitution pastes it (a reserved or case-preserved name quoted).
@@ -583,14 +358,11 @@ export function deriveDatabaseServeBindings(args: {
    return bindings;
 }
 
-/** A captured zoned timestamp's spelling (`storedColumnsOfOutput`). */
-const ZONED_TIMESTAMP = /^(TIMESTAMP WITH TIME ZONE|TIMESTAMPTZ)$/i;
-
 /**
  * A database `#(materialize)` table's columns: the plan's, typed as Malloy
  * declares them (a truncation's `DATE`, which the warehouse may hold as a
  * timestamp), and each zoned timestamp the build captured, which the plan
- * cannot spell, as it captured it, as a `storage=` binding declares one. No
+ * cannot spell, as it captured it. No
  * other captured column is added: one the plan leaves out has no faithful
  * declaration. With no capture (a table built before it), the plan's alone.
  */
@@ -603,32 +375,31 @@ function plannedWithCaptured(
    return [
       ...planned,
       ...(captured ?? []).filter(
-         (c) => !named.has(c.name) && ZONED_TIMESTAMP.test(c.type.trim()),
+         (c) => !named.has(c.name) && isZonedTimestamp(c.type),
       ),
    ];
 }
 
 /**
- * A table's columns from the warehouse types its build captured, spelled as
- * a capture spells them (`spelledNativeType`): for a table whose build could
- * not read its columns back (Postgres's schema reader refuses a name with no
- * schema, which is how a build names its tables). Undefined with none to
- * read.
+ * A v1 table's captured columns, with each nested (list or record) column
+ * its catalog names that the capture lacks, spelled from its native type
+ * (`spelledNativeType`): a BigQuery table built while its capture left
+ * nests out still holds its `ARRAY<…>` and `STRUCT<…>` columns. A column
+ * whose native type has no nested spelling stays out.
  */
-function capturedOfNative(
+function withNestedNative(
+   captured: StoredColumn[],
    nativeSchema: readonly { name: string; type: string }[] | undefined,
    dialect: string | undefined,
-): StoredColumn[] | undefined {
-   if (!nativeSchema?.length || !dialect) return undefined;
-   try {
-      return nativeSchema.flatMap((c) => {
-         const type = spelledNativeType(c.type, dialect);
-         return type ? [{ name: c.name, type }] : [];
-      });
-   } catch {
-      // A dialect Malloy does not know: no spelling to read them with.
-      return undefined;
-   }
+): StoredColumn[] {
+   if (!nativeSchema?.length || !dialect) return captured;
+   const named = new Set(captured.map((c) => c.name.toLowerCase()));
+   const nested = (capturedOfNative(nativeSchema, dialect) ?? []).filter(
+      (c) =>
+         !named.has(c.name.toLowerCase()) &&
+         (/\]\s*$/.test(c.type) || /^\s*STRUCT\s*\(/i.test(c.type)),
+   );
+   return nested.length === 0 ? captured : [...captured, ...nested];
 }
 
 /**
@@ -693,8 +464,26 @@ export function persistStoredColumnsOf(
 export interface UnreadTable {
    sourceEntityId: string;
    reason: UnreadReason;
-   /** The driver's message, secrets redacted: for the log alone. */
-   detail?: string;
+   /**
+    * This server's session broker turned the read away, so the table stays
+    * bound on its column contract (its previous verdict) and is read again:
+    * a check that could not finish never moves a table to live.
+    */
+   kept?: true;
+}
+
+/**
+ * A bound table kept, a column of which reads now as a wider type than its
+ * build recorded: its table, the source it serves, and the columns.
+ */
+export interface WidenedTable {
+   sourceEntityId: string;
+   tableName: string;
+   /** The Malloy source its binding serves, when one does. */
+   sourceName?: string;
+   columns: string[];
+   /** When a bind first found it so (ISO 8601); stamped by the binding lifecycle. */
+   detectedAt?: string;
 }
 
 /**
@@ -711,20 +500,46 @@ export interface IncompatibleTable {
 }
 
 /**
+ * `b` with each of `doubles`, columns its engine holds as a DOUBLE, declared
+ * as the DOUBLE it holds, so the served copy's read plan leaves it out and a
+ * gate over it is never read as exact.
+ */
+function asHeldDoubles(b: Binding, doubles: readonly string[]): Binding {
+   const named = new Set(doubles.map((n) => n.toLowerCase()));
+   return {
+      ...b,
+      schema: b.schema.map((c) =>
+         named.has(c.name.toLowerCase()) ? { ...c, type: "DOUBLE" } : c,
+      ),
+      ...(b.nativeSchema
+         ? {
+              nativeSchema: b.nativeSchema.map((n) =>
+                 named.has(n.name.toLowerCase()) ? { ...n, type: "DOUBLE" } : n,
+              ),
+           }
+         : {}),
+      retypedColumns: doubles.map((name) => ({ name, type: "DOUBLE" })),
+   };
+}
+/**
  * The database bindings and entries held to the columns the bind read from
  * each table's warehouse ({@link ObservedColumns}), judged against each
  * table's column contract, the one comparator:
  *
  * - a table with no contract, or one listing no column, is left out
  *   (`contractMissing`);
- * - a table whose read failed, or that was not read, is left out (`unread`);
+ * - a table whose read failed, or that was not read, is left out (`unread`),
+ *   except one this server's session broker turned away, which stays bound
+ *   on its contract and is read again (`unread`, `kept`);
  * - a table that no longer matches its contract, or whose source now declares
  *   another type than it was built for, is left out (`incompatible`).
  *
  * A table left out answers live until a build rebuilds it: never cast or
  * narrowed. A kept table's columns are declared as the types it holds, and a
  * column its engine holds as a DOUBLE (a DuckLake 128-bit integer) is left out
- * of every read. With no observation (`observed` undefined) everything with a
+ * of every read. A kept table the observation places elsewhere for the
+ * package's model SQL ({@link ObservedColumns} `servedAt`) is bound at that
+ * path. With no observation (`observed` undefined) everything with a
  * contract is returned as is.
  */
 export function applyObservedColumns(args: {
@@ -744,6 +559,8 @@ export function applyObservedColumns(args: {
    contractMissing: string[];
    /** The tables left out because they no longer match their contract. */
    incompatible: IncompatibleTable[];
+   /** The tables kept whose columns read now as a lossless widening. */
+   widened: WidenedTable[];
 } {
    const { observed } = args;
    if (!observed) return asBound(args.entries, args.bindings);
@@ -754,15 +571,12 @@ export function applyObservedColumns(args: {
       string,
       Extract<ObservedColumns, { columns: unknown }>
    >();
-   const served = new Set(
-      args.bindings
-         .filter((b) => b.tier === "database")
-         .map((b) => b.virtualHandle),
-   );
+   const served = new Set(args.bindings.map((b) => b.virtualHandle));
    /** Each bound table's columns its engine holds lossily, by address. */
    const lossy = new Map<string, string[]>();
    const contractMissing: string[] = [];
    const incompatible: IncompatibleTable[] = [];
+   const widened: WidenedTable[] = [];
    for (const [id, entry] of Object.entries(args.entries)) {
       // A table with no contract, or one listing no column, is never served
       // from (contract_missing): it answers live, and the next build
@@ -773,18 +587,33 @@ export function applyObservedColumns(args: {
          left.add(id);
          continue;
       }
-      const read: ObservedColumns = observed.get(id) ?? {
+      const observedRead: ObservedColumns = observed.get(id) ?? {
          unread: "not_read",
       };
-      if ("unread" in read) {
+      if ("unread" in observedRead && !observedRead.brokerRefused) {
          unread.push({
             sourceEntityId: id,
-            reason: read.unread,
-            ...(read.detail !== undefined ? { detail: read.detail } : {}),
+            reason: observedRead.unread,
          });
          left.add(id);
          continue;
       }
+      // A read the session broker turned away says nothing of the table: it
+      // is judged as its contract recorded it (its previous verdict), so
+      // every check that needs no warehouse read still runs (a declaration
+      // that moved, a DuckLake column held as a DOUBLE), and a table kept is
+      // read again by the unread retry, never moved to live for it.
+      const keptReason =
+         "unread" in observedRead ? observedRead.unread : undefined;
+      const read =
+         "unread" in observedRead
+            ? asRecorded(contract, entry.contract)
+            : observedRead;
+      const keep = () => {
+         if (keptReason !== undefined) {
+            unread.push({ sourceEntityId: id, reason: keptReason, kept: true });
+         }
+      };
       // The one comparator: the table as read now against its contract.
       // A table that no longer matches is left out, never cast or narrowed.
       const verdict = compatible(contract, read);
@@ -825,6 +654,17 @@ export function applyObservedColumns(args: {
          continue;
       }
       reads.set(id, read);
+      if (verdict.widened) {
+         const sourceName = args.bindings.find(
+            (b) => b.virtualHandle === id,
+         )?.sourceName;
+         widened.push({
+            sourceEntityId: id,
+            tableName: entry.tableName,
+            ...(sourceName ? { sourceName } : {}),
+            columns: verdict.widened,
+         });
+      }
       // A column its engine holds as a DOUBLE whatever it was built as (a
       // DuckLake 128-bit integer): a fact of what the build wrote, not a
       // drift, so the table serves, but never that column, which no read
@@ -861,42 +701,26 @@ export function applyObservedColumns(args: {
                },
                leftOutColumns: asDouble,
             };
+            keep();
             continue;
          }
       }
       entries[id] = entry;
+      keep();
    }
    const bindings = args.bindings.flatMap((b): Binding[] => {
-      if (b.tier !== "database") return [b];
       if (left.has(b.virtualHandle)) return [];
       // Each column declared as the type its table holds, as its contract
       // recorded it (a date truncation a warehouse stores as a timestamp):
       // a fact of what the build wrote, which the served copy reads its
       // columns by, never a drift.
       b = asStored(b, reads.get(b.virtualHandle));
+      // Read where the package's model SQL names it (an extract-bound
+      // view's destination path), never where it was built.
+      const servedAt = observed.get(b.virtualHandle)?.servedAt;
+      if (servedAt !== undefined) b = { ...b, tablePath: servedAt };
       const doubles = lossy.get(b.virtualHandle);
-      if (!doubles) return [b];
-      // Declared as the DOUBLE it holds, so the served copy's read plan
-      // leaves it out and a gate over it is never read as exact.
-      const named = new Set(doubles.map((n) => n.toLowerCase()));
-      return [
-         {
-            ...b,
-            schema: b.schema.map((c) =>
-               named.has(c.name.toLowerCase()) ? { ...c, type: "DOUBLE" } : c,
-            ),
-            ...(b.nativeSchema
-               ? {
-                    nativeSchema: b.nativeSchema.map((n) =>
-                       named.has(n.name.toLowerCase())
-                          ? { ...n, type: "DOUBLE" }
-                          : n,
-                    ),
-                 }
-               : {}),
-            retypedColumns: doubles.map((name) => ({ name, type: "DOUBLE" })),
-         },
-      ];
+      return [doubles ? asHeldDoubles(b, doubles) : b];
    });
    return {
       entries,
@@ -904,76 +728,77 @@ export function applyObservedColumns(args: {
       unread,
       contractMissing,
       incompatible,
+      widened,
    };
 }
 
 /**
- * The `storage=` bindings held to their tables' column contracts, as
- * {@link applyObservedColumns} holds a database table: a binding whose entry
- * carries no servable contract (none, or one that lists no column) is left
- * out (`contractMissing`), and, with an
- * observation, one whose table did not read is left out unread, and one that
- * no longer matches its contract is left out incompatible. Never cast or
- * narrowed. With no observation (a spec's bind), a binding with a contract
- * is kept as it is.
+ * A table as its column contract recorded it, for one whose read the
+ * session broker turned away: each column with the native type its build
+ * captured. A DuckLake 128-bit integer, which the build recorded as the
+ * DOUBLE its files hold with `gateExact` false (`deriveContract`), is read
+ * as `storedAsDouble`, so it is left out of every read as a read would
+ * leave it.
  */
-export function holdStorageToContracts(args: {
-   bindings: readonly Binding[];
-   entries: Readonly<Record<string, ManifestEntry>>;
-   observed: ReadonlyMap<string, ObservedColumns> | undefined;
-}): {
-   bindings: Binding[];
-   unread: UnreadTable[];
-   contractMissing: string[];
-   incompatible: IncompatibleTable[];
-} {
-   const unread: UnreadTable[] = [];
-   const contractMissing: string[] = [];
-   const incompatible: IncompatibleTable[] = [];
-   const left = new Set<string>();
-   const judged = new Set<string>();
-   for (const b of args.bindings) {
-      const id = b.virtualHandle;
-      if (judged.has(id)) continue;
-      judged.add(id);
-      const entry = args.entries[id];
-      const contract = servableContract(entry?.contract);
-      if (!contract) {
-         contractMissing.push(id);
-         left.add(id);
-         continue;
-      }
-      if (!args.observed) continue;
-      const read: ObservedColumns = args.observed.get(id) ?? {
-         unread: "not_read",
-      };
-      if ("unread" in read) {
-         unread.push({
-            sourceEntityId: id,
-            reason: read.unread,
-            ...(read.detail !== undefined ? { detail: read.detail } : {}),
-         });
-         left.add(id);
-         continue;
-      }
-      const verdict = compatible(contract, read);
-      if (!verdict.ok) {
-         incompatible.push({
-            sourceEntityId: id,
-            tableName: entry.physicalTableName,
-            ...(entry.builtAt ? { builtAt: entry.builtAt } : {}),
-            code: verdict.code,
-            columns: verdict.columns,
-         });
-         left.add(id);
+function asRecorded(
+   contract: NonNullable<ReturnType<typeof servableContract>>,
+   /** The contract as the entry holds it, before parsing defaults a missing `gateExact`. */
+   raw: unknown,
+): Extract<ObservedColumns, { columns: unknown }> {
+   // Only a column that recorded `gateExact: false` is a DuckLake double: an
+   // older contract that recorded none says nothing, and its column stays.
+   const recordedInexact = new Set<string>();
+   const parsedRaw = typeof raw === "string" ? safeJson(raw) : raw;
+   const rawColumns = (parsedRaw as { columns?: unknown } | undefined)?.columns;
+   if (Array.isArray(rawColumns)) {
+      for (const c of rawColumns as { name?: unknown; gateExact?: unknown }[]) {
+         if (typeof c?.name === "string" && c.gateExact === false) {
+            recordedInexact.add(c.name);
+         }
       }
    }
    return {
-      bindings: args.bindings.filter((b) => !left.has(b.virtualHandle)),
-      unread,
-      contractMissing,
-      incompatible,
+      dialect: contract.dialect,
+      columns: contract.columns.map((c) => {
+         const spelled = spelledOrUnknown(c.nativeType, contract.dialect);
+         const asDouble =
+            // DuckLake's tables are in the DuckDB family's dialect.
+            contract.dialect === STORAGE_DIALECT &&
+            recordedInexact.has(c.name) &&
+            spelled === "DOUBLE";
+         return {
+            name: c.name,
+            ...(spelled ? { type: spelled } : {}),
+            nativeType: c.nativeType,
+            ...(asDouble ? { storedAsDouble: true as const } : {}),
+         };
+      }),
    };
+}
+
+/**
+ * `nativeType` spelled for `dialect`, or undefined when it cannot be (a
+ * dialect this server does not know): the column then keeps its binding's
+ * declared type.
+ */
+function spelledOrUnknown(
+   nativeType: string,
+   dialect: string,
+): string | undefined {
+   try {
+      return spelledNativeType(nativeType, dialect);
+   } catch {
+      return undefined;
+   }
+}
+
+/** `text` parsed as JSON, or undefined when it does not parse. */
+function safeJson(text: string): unknown {
+   try {
+      return JSON.parse(text);
+   } catch {
+      return undefined;
+   }
 }
 
 /**
@@ -1015,12 +840,11 @@ function asBound(
       entries: Object.fromEntries(
          Object.entries(entries).filter(([id]) => !missing.has(id)),
       ),
-      bindings: bindings.filter(
-         (b) => b.tier !== "database" || !missing.has(b.virtualHandle),
-      ),
+      bindings: bindings.filter((b) => !missing.has(b.virtualHandle)),
       unread: [],
       contractMissing,
       incompatible: [],
+      widened: [],
    };
 }
 

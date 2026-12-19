@@ -3,7 +3,7 @@
 
 import { Alert, Box, Stack, Typography } from "@mui/material";
 import { useEffect, useMemo, useRef, useState } from "react";
-import type { DashboardManifest } from "../../client";
+import type { CompiledReportManifest } from "../../client";
 import { useCompiledDocument } from "../../hooks/useCompiledDocument";
 import { useDocumentControls } from "../../hooks/useDocumentControls";
 import { useQueryWithApiError } from "../../hooks/useQueryWithApiError";
@@ -80,7 +80,7 @@ import type { BuilderControlsHandler } from "./builderControls";
  * a literal, so it works the moment it is added.
  */
 /** A compile with no readable document: no manifest, but the text still opens. */
-const NO_MANIFEST: DashboardManifest = {};
+const NO_MANIFEST: CompiledReportManifest = {};
 
 export function EditorSurface({
    textSource,
@@ -188,7 +188,7 @@ export function EditorSurface({
       { enabled: textSource !== undefined && compileText.text !== undefined },
    );
    const compiledDocument = compiled.data?.document;
-   const manifest: DashboardManifest | undefined = textSource
+   const manifest: CompiledReportManifest | undefined = textSource
       ? compiled.isSuccess
          ? (compiledDocument?.manifest ?? NO_MANIFEST)
          : undefined

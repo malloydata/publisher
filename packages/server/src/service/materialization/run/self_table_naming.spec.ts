@@ -13,7 +13,7 @@ import { installSettings } from "../../../test_helpers/settings_env";
 import {
    packageTableSuffix,
    versionTableSuffix,
-} from "../../versions/materialization_scope";
+} from "../../../test_helpers/legacy_table_names";
 import type { CompiledBuildPlan } from "../plan/build_plan";
 import type { ManifestEntry } from "../domain/types";
 import {
@@ -443,7 +443,7 @@ describe("a table whose name changed", () => {
 });
 
 describe("a table named before readable names", () => {
-   it("is rebuilt under its readable name and offered for reclaim", () => {
+   it("keeps the name an earlier release gave it: carried, nothing offered for reclaim", () => {
       const r = deriveSelfInstructions(
          withRollup(compiled()),
          undefined,
@@ -457,23 +457,8 @@ describe("a table named before readable names", () => {
          undefined,
          PKG,
       );
-      expect(r.carried).toEqual({});
-      expect(r.renamed).toEqual([
-         {
-            sourceEntityId: "a1",
-            sourceName: "summary",
-            previousName: `summary${LEGACY_PKG}`,
-            physicalTableName: names(r).a1,
-            connectionName: "duckdb",
-         },
-         {
-            sourceEntityId: "a4",
-            sourceName: ROLLUP,
-            previousName: `ns.orders__preagg__category__1a2b3c4d${LEGACY_PKG}`,
-            physicalTableName: names(r).a4,
-            connectionName: "duckdb",
-         },
-      ]);
+      expect(Object.keys(r.carried).sort()).toEqual(["a1", "a4"]);
+      expect(r.renamed).toEqual([]);
    });
 
    it("under scope: version, a name= too, since every name took the version's suffix", () => {
@@ -551,12 +536,12 @@ describe("a table named before readable names", () => {
          calculateFields: [],
          outputColumns: ["order_date", "revenue"],
       };
-      const context = (forceRefresh: boolean) =>
+      const context = (reseed: boolean) =>
          ({
             environmentId: "env-1",
             packageName: "pa",
             materializationId: "run-1",
-            forceRefresh,
+            reseed,
             now: new Date("2024-07-01T00:00:00Z"),
             declarations: { s1: DECLARATION },
             ledger: {},
@@ -611,16 +596,16 @@ describe("a table named before readable names", () => {
          expect(scheduled.renamed).toEqual([]);
       });
 
-      it("moves to its readable name when reseeded, and its old table is offered", () => {
-         const moved = deriveSelfInstructions(
+      it("keeps its old name when reseeded too", () => {
+         const reseeded = deriveSelfInstructions(
             c,
             undefined,
             priorEntries,
             context(true),
             PKG,
          );
-         expect(moved.instructions[0].physicalTableName).toMatch(READABLE);
-         expect(moved.renamed.map((t) => t.previousName)).toEqual([legacy]);
+         expect(reseeded.instructions[0].physicalTableName).toBe(legacy);
+         expect(reseeded.renamed).toEqual([]);
       });
    });
 });
@@ -861,7 +846,7 @@ describe("a forced refresh (every scheduled fire)", () => {
       expect(now.a1).not.toBe(recorded);
    });
 
-   it("offers a table named before readable names for reclaim", () => {
+   it("rebuilds a table named before readable names in place, offering nothing", () => {
       const r = deriveSelfInstructions(
          compiled(),
          undefined,
@@ -870,9 +855,8 @@ describe("a forced refresh (every scheduled fire)", () => {
          PKG,
          { forceRefresh: true },
       );
-      expect(r.renamed.map((t) => t.previousName)).toEqual([
-         `summary${LEGACY_PKG}`,
-      ]);
+      expect(names(r).a1).toBe(`summary${LEGACY_PKG}`);
+      expect(r.renamed).toEqual([]);
    });
 });
 
@@ -1032,7 +1016,7 @@ describe("the one rename rule: what an auto-run offers to the reclaim", () => {
       ]);
    });
 
-   describe("a storage= destination changed", () => {
+   describe("a table an older release built in a storage destination", () => {
       let restore: () => void;
       beforeEach(() => {
          restore = installSettings({
@@ -1041,46 +1025,31 @@ describe("the one rename rule: what an auto-run offers to the reclaim", () => {
       });
       afterEach(() => restore());
 
-      const stored = (storage: string | undefined) =>
-         compiledWith(
+      it("is rebuilt in the source's own database and offered from its old place", () => {
+         const name = "pa__s__s__p0123abcd";
+         const r = deriveSelfInstructions(
+            compiledWith(
+               { s: fakeSource({ name: "s", sourceEntityId: "a1" }) },
+               [["s"]],
+            ),
+            undefined,
             {
-               s: fakeSource({
-                  name: "s",
-                  sourceEntityId: "a1",
-                  ...(storage ? { annotationFields: { storage } } : {}),
-               }),
+               a1: {
+                  ...prior(name, "a1"),
+                  storageDestinationName: "lake",
+               } as ManifestEntry,
             },
-            [["s"]],
+            undefined,
+            PKG,
          );
-
-      for (const [from, to] of [
-         ["lake", "lake2"],
-         ["lake", undefined],
-         [undefined, "lake"],
-      ] as const) {
-         it(`from ${from ?? "the source's own database"} to ${to ?? "the source's own database"}: offered from its old place`, () => {
-            const name = "pa__s__s__p0123abcd";
-            const r = deriveSelfInstructions(
-               stored(to),
-               undefined,
-               {
-                  a1: {
-                     ...prior(name, "a1"),
-                     ...(from ? { storageDestinationName: from } : {}),
-                  } as ManifestEntry,
-               },
-               undefined,
-               PKG,
-            );
-            expect(r.carried).toEqual({});
-            expect(r.renamed).toHaveLength(1);
-            expect(r.renamed[0]).toMatchObject({
-               previousName: name,
-               previousPlace: from ? { storageDestinationName: from } : {},
-               ...(to ? { storageDestinationName: to } : {}),
-            });
+         expect(r.carried).toEqual({});
+         expect(r.renamed).toHaveLength(1);
+         expect(r.renamed[0]).toMatchObject({
+            previousName: name,
+            previousPlace: { storageDestinationName: "lake" },
          });
-      }
+         expect(r.renamed[0].storageDestinationName).toBeUndefined();
+      });
    });
 
    it("nothing for a table carried, an edit to the SQL, or a name another source now takes", () => {
@@ -1180,16 +1149,11 @@ describe("a persisted named query's table", () => {
       );
    });
 
-   it("built under its `_query` name before, is renamed, rebuilt once, and the old one offered for reclaim", () => {
+   it("built under its `_query` name before, keeps that name", () => {
       const legacy = "pa__sales__top_query__p0123abcd";
       const r = run({ q1: prior(legacy, "q1") });
-      expect(names(r).q1).toMatch(/^pa__sales__top__p[0-9a-f]{8}$/);
-      expect(r.carried.q1).toBeUndefined();
-      expect(r.renamed.map((t) => t.previousName)).toEqual([legacy]);
-      // Once: the next run carries the new name.
-      const next = run({ q1: prior(names(r).q1, "q1") });
-      expect(next.carried.q1).toBeDefined();
-      expect(next.renamed).toEqual([]);
+      expect(r.carried.q1).toBeDefined();
+      expect(r.renamed).toEqual([]);
    });
 
    it("keeps a name that ends `_query` because the query's own name does, and a source's", () => {

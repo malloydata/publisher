@@ -8,6 +8,7 @@ import { generateRollupBuildFile } from "../text/read_text";
 import { SourceMap } from "../text/source_map";
 import { grainColumnOf, grainPathOf } from "../domain/rollup_grain";
 import { planModelRollups } from "./rollup_plan";
+import { refusalFinding } from "./refusal";
 
 /**
  * #2048: a `#(rollup)` grain that names a one-hop join path, as planned:
@@ -46,9 +47,10 @@ async function plan(subsBody: string) {
       { "m.malloy": model(subsBody) },
       { root: ROOT },
    );
-   return planModelRollups(SourceMap.of(modelDef), {
+   const { plans, refused } = planModelRollups(SourceMap.of(modelDef), {
       packageRelativeSourceID: (id) => id,
    });
+   return { plans, refused: refused.map((r) => refusalFinding(r, "m.malloy")) };
 }
 
 describe("grain entries and their stored columns", () => {
@@ -162,7 +164,7 @@ describe("#(rollup) path grains (#2048)", () => {
          const { plans, refused } = await plan(`  #(rollup) grain=["${grain}"]
   measure: mrr is amount.sum()`);
          expect(plans).toEqual([]);
-         expect(refused.map((r) => [r.tier, r.code, r.message])).toEqual([
+         expect(refused.map((r) => [r.outcome, r.code, r.message])).toEqual([
             [
                "malformed",
                "rollup-unknown-grain",
@@ -203,19 +205,18 @@ source: subs is duckdb.sql("""select 10 as sub_id, 1 as account_id, 5.0 as amoun
          },
          { root: ROOT },
       );
-      const { plans, refused } = planModelRollups(SourceMap.of(modelDef), {
+      const planned = planModelRollups(SourceMap.of(modelDef), {
          packageRelativeSourceID: (id) => id,
          readUnderGates: true,
       });
+      const { plans } = planned;
+      const refused = planned.refused.map((r) => refusalFinding(r, "m.malloy"));
       expect(plans).toEqual([]);
-      expect(
-         refused.map((r) => [
-            r.tier,
-            "refused" in r ? r.refused.reason : undefined,
-         ]),
-      ).toEqual([["unservable", "access_filter"]]);
+      expect(refused.map((r) => [r.outcome, r.refused?.reason])).toEqual([
+         ["unservable", "access_filter"],
+      ]);
       expect(refused[0]?.message).toContain(
-         "a source it joins has a row-level gate",
+         "a source it joins has an `#(access_filter)` gate",
       );
    });
 });

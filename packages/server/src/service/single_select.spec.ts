@@ -1,9 +1,18 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import { describe, expect, it } from "bun:test";
+import { DuckDBInstance } from "@duckdb/node-api";
+import { describe, expect, it, spyOn } from "bun:test";
+import path from "path";
 import { BadRequestError } from "../errors";
-import { assertSingleSelect, classifySelect } from "./single_select";
+import { resetLivenessStateForTests } from "../test_helpers/liveness_state";
+import { logger } from "../logger";
+import { heldDownConnections } from "./duckdb_instance_sharing";
+import {
+   assertSingleSelect,
+   classifySelect,
+   countStatements,
+} from "./single_select";
 
 describe("classifySelect", () => {
    it.each([
@@ -170,5 +179,128 @@ describe("assertSingleSelect judges the text as the DuckDB connector will run it
       await expect(
          assertSingleSelect("sales", "SELECT 1; SET memory_limit='256MB'"),
       ).rejects.toThrow("runs only as a single SELECT");
+   });
+});
+
+describe("the SQL parser's cached instance", () => {
+   // A connection whose every call fails the way an invalidated instance does.
+   const deadConnection = (message: string) => ({
+      prepare: () => Promise.reject(new Error(message)),
+      extractStatements: () => Promise.reject(new Error(message)),
+      closeSync: () => {},
+   });
+
+   it("a fatal parser error resets the parser, and the next parse succeeds", async () => {
+      resetLivenessStateForTests();
+      await classifySelect("SELECT 1");
+      const create = spyOn(DuckDBInstance, "create");
+      const connect = spyOn(DuckDBInstance.prototype, "connect");
+      const close = spyOn(DuckDBInstance.prototype, "closeSync");
+      const warn = spyOn(logger, "warn");
+      try {
+         connect.mockResolvedValueOnce(
+            deadConnection("INTERNAL Error: simulated invalidation") as never,
+         );
+         await expect(classifySelect("SELECT 1")).rejects.toThrow("INTERNAL");
+         expect(create).not.toHaveBeenCalled();
+         // Never closed: a close under a sibling parse still inside connect() crashes the process.
+         await new Promise((resolve) => setImmediate(resolve));
+         expect(close).not.toHaveBeenCalled();
+
+         expect(await classifySelect("SELECT 1")).toEqual({ selects: 1 });
+         expect(create).toHaveBeenCalledTimes(1);
+         expect(warn.mock.calls as unknown[][]).toEqual([
+            [
+               "The SQL parser's DuckDB instance was invalidated; resetting",
+               { code: "duckdb_parser_invalidated", fatalType: "INTERNAL" },
+            ],
+         ]);
+         expect(heldDownConnections()).toEqual([]);
+      } finally {
+         create.mockRestore();
+         connect.mockRestore();
+         close.mockRestore();
+         warn.mockRestore();
+      }
+   });
+
+   it("countStatements still swallows non-fatal errors", async () => {
+      expect(await countStatements("SELEC 1 FROM")).toBeUndefined();
+      expect(await countStatements("SELECT 1; SELECT 2")).toBe(2);
+
+      const create = spyOn(DuckDBInstance, "create");
+      const connect = spyOn(DuckDBInstance.prototype, "connect");
+      try {
+         connect.mockResolvedValueOnce(
+            deadConnection("Parser Error: not a statement") as never,
+         );
+         expect(await countStatements("SELECT 1")).toBeUndefined();
+         expect(create).not.toHaveBeenCalled();
+      } finally {
+         create.mockRestore();
+         connect.mockRestore();
+      }
+   });
+
+   it("a fatal parse among concurrent parses leaves the others working, and the process alive", async () => {
+      // A close under a parse still inside connect() frees the database under a threadpool worker, so this runs in a child that a crash cannot take the runner down with.
+      const script = `
+         import { DuckDBPreparedStatement } from "@duckdb/node-api";
+         const { classifySelect } = await import(${JSON.stringify(path.join(import.meta.dir, "single_select.ts"))});
+         const bound = new WeakMap();
+         const bind = DuckDBPreparedStatement.prototype.bindVarchar;
+         DuckDBPreparedStatement.prototype.bindVarchar = function (i, v) { bound.set(this, v); return bind.call(this, i, v); };
+         const run = DuckDBPreparedStatement.prototype.run;
+         DuckDBPreparedStatement.prototype.run = async function (...a) {
+            if (bound.get(this) === "BOOM") throw new Error("INTERNAL Error: simulated parser crash");
+            return run.apply(this, a);
+         };
+         const tally = {};
+         for (let round = 0; round < 200; round++) {
+            const calls = Array.from({ length: 33 }, (_, i) => classifySelect(i === 8 ? "BOOM" : "SELECT " + i));
+            for (const s of await Promise.allSettled(calls)) {
+               const key = s.status === "fulfilled" ? "ok" : String(s.reason.message);
+               tally[key] = (tally[key] ?? 0) + 1;
+            }
+         }
+         console.log("RESULT " + JSON.stringify(tally));
+      `;
+      const child = Bun.spawn([process.execPath, "-e", script], {
+         cwd: path.join(import.meta.dir, "../.."),
+         stdout: "pipe",
+         stderr: "pipe",
+         timeout: 90_000,
+      });
+      const [stdout, stderr, exitCode] = await Promise.all([
+         new Response(child.stdout).text(),
+         new Response(child.stderr).text(),
+         child.exited,
+      ]);
+      expect({ exitCode, stderr: exitCode === 0 ? "" : stderr }).toEqual({
+         exitCode: 0,
+         stderr: "",
+      });
+      const line = stdout.split("\n").find((l) => l.startsWith("RESULT "));
+      expect(JSON.parse(line!.slice("RESULT ".length))).toEqual({
+         "INTERNAL Error: simulated parser crash": 200,
+         ok: 200 * 32,
+      });
+   });
+
+   it("countStatements swallows a fatal error too, and still resets the parser", async () => {
+      await countStatements("SELECT 1");
+      const create = spyOn(DuckDBInstance, "create");
+      const connect = spyOn(DuckDBInstance.prototype, "connect");
+      try {
+         connect.mockResolvedValueOnce(
+            deadConnection("FATAL Error: simulated invalidation") as never,
+         );
+         expect(await countStatements("SELECT 1")).toBeUndefined();
+         expect(await countStatements("SELECT 1")).toBe(1);
+         expect(create).toHaveBeenCalledTimes(1);
+      } finally {
+         create.mockRestore();
+         connect.mockRestore();
+      }
    });
 });

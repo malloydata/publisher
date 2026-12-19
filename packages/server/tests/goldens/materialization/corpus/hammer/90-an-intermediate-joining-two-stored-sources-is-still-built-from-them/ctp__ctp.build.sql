@@ -76,19 +76,18 @@ FROM built.daily as base
 
 -- generated files
 
--- ==== <hammer>/ctp/ctp.malloy (text 1 of 2)
-##! experimental.persistence
+-- ==== <hammer>/ctp/ctp.malloy
 ##! experimental.persistence
 
 source: orders is orders_pg.table('public.ctp_orders')
 
-                                        
+                           
 source: daily is orders -> {
   group_by: order_date
   aggregate: total_amount is amount.sum()
 }
 
-                                               
+                                  
 source: daily_counts is orders -> {
   group_by: order_date
   aggregate: order_count is count()
@@ -98,50 +97,56 @@ source: joined is daily extend {
   join_one: c is daily_counts on order_date = c.order_date
 }
 
-                                         
+                            
 source: rollup is joined -> {
   aggregate:
     grand_total is total_amount.sum()
     orders is c.order_count.sum()
 }
 
-#@ persist name="ctp_daily" storage=lake
-source: daily__persist is daily
-
-#@ persist name="ctp_daily_counts" storage=lake
-source: daily_counts__persist is daily_counts
-
-#@ persist name="ctp_rollup" storage=lake
-source: rollup__persist is rollup
-
--- ==== <hammer>/ctp/ctp.malloy (text 2 of 2)
-##! experimental.persistence
+-- ==== <hammer>/ctp/ctp.malloy.0.materialize-build.malloy
 ##! experimental.persistence
 
+import { daily__mat } from 'ctp.malloy.0.materialize-level.malloy'
+import { daily_counts__mat } from 'ctp.malloy.0.materialize-level.malloy'
 source: orders is orders_pg.table('public.ctp_orders')
 
-#@ persist name="ctp_daily" storage=lake
-source: daily is orders -> {
-  group_by: order_date
-  aggregate: total_amount is amount.sum()
-}
+                           
+source: daily is daily__mat
 
-#@ persist name="ctp_daily_counts" storage=lake
-source: daily_counts is orders -> {
-  group_by: order_date
-  aggregate: order_count is count()
-}
+                                  
+source: daily_counts is daily_counts__mat
 
 source: joined is daily extend {
   join_one: c is daily_counts on order_date = c.order_date
 }
 
-                                         
+                            
 source: rollup is joined -> {
   aggregate:
     grand_total is total_amount.sum()
     orders is c.order_count.sum()
 }
 
-#@ persist name="ctp_rollup" storage=lake
-source: rollup__persist is rollup
+-- ==== <hammer>/ctp/ctp.malloy.0.materialize-level.malloy
+##! experimental.persistence
+import { daily__mat__base is daily } from 'ctp.malloy'
+import { daily_counts__mat__base is daily_counts } from 'ctp.malloy'
+
+#@ persist name="ctp_daily"
+source: daily__mat is daily__mat__base
+
+#@ persist name="ctp_daily_counts"
+source: daily_counts__mat is daily_counts__mat__base
+
+-- ==== <hammer>/ctp/ctp.malloy.1.materialize-level.malloy
+##! experimental.persistence
+import { rollup__mat__base is rollup } from 'ctp.malloy.0.materialize-build.malloy'
+
+#@ persist name="ctp_rollup"
+source: rollup__mat is rollup__mat__base
+
+-- ==== <hammer>/ctp/ctp.malloy.materialize.malloy
+##! experimental.persistence
+import { daily__mat, daily_counts__mat } from 'ctp.malloy.0.materialize-level.malloy'
+import { rollup__mat } from 'ctp.malloy.1.materialize-level.malloy'

@@ -11,7 +11,7 @@
 import { describe, expect, it } from "bun:test";
 import type { ModelDef } from "@malloydata/malloy";
 import { makeSnapshot } from "../domain/binding";
-import type { GateReads } from "./gate_reads";
+import type { GateReads } from "../reads/gate_reads";
 import { ReadAdmission } from "./read_admission";
 import { recordScopeFacts } from "./scope_facts";
 

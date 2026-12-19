@@ -1,0 +1,24 @@
+// conformance: a warehouse join beside a stored source [materialize_database]: files generated while serving
+
+// ==== <pkg>/m.malloy
+##! experimental { persistence }
+##! experimental { virtual_source }
+type: cust_b__served is {
+   id::number,
+   segment::string
+}
+
+import "raw.malloy"
+
+#(materialize)
+source: cust_b is duckdb.virtual('f234b5b635601c6ab30e41520cbfb0ca5dea189f42b4cf1a6e29af2245250b6a')::cust_b__served extend {
+  private rename:
+    id__stored is id
+  dimension:
+    id is id__stored::"BIGINT"
+  primary_key: id
+}
+
+source: orders_b is orders_raw extend {
+  join_one: c is cust_b with customer_id
+}

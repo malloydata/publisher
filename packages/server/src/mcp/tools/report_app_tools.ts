@@ -19,14 +19,14 @@
 //   bundle would make every resource read several megabytes.
 
 import type { GivenValue } from "@malloydata/malloy";
-import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod/v3";
 import type { components } from "../../api";
 import type { McpServices } from "../../app_services";
 import {
    BadRequestError,
-   DashboardNotFoundError,
    internalErrorToHttpError,
+   ReportNotFoundError,
 } from "../../errors";
 import { queryVersionRefOf } from "../../route_params";
 import { accessIdentityOf } from "../../service/access_record";
@@ -34,7 +34,7 @@ import { VersionRef } from "../../service/identity";
 import { settings } from "../../settings";
 import { SERVER_VERSION } from "../../version";
 import { buildMalloyUri, classifyToolError } from "../handler_utils";
-import { instrumentTool, registerTool } from "../register_tool";
+import { registerTool } from "../register_tool";
 import type { RequestExtra } from "../request_extra";
 import { jsonResource, jsonToolError, type ToolResult } from "../tool_response";
 
@@ -68,12 +68,12 @@ export function reportAppOrigin(
       url = new URL(raw);
    } catch {
       throw new Error(
-         `Invalid MCP_APP_ORIGIN "${raw}": expected an origin such as http://localhost:4000 or https://publisher.example.com.`,
+         `Invalid PUBLISHER_MCP_APP_ORIGIN "${raw}": expected an origin such as http://localhost:4000 or https://publisher.example.com.`,
       );
    }
    if (url.protocol !== "http:" && url.protocol !== "https:") {
       throw new Error(
-         `Invalid MCP_APP_ORIGIN "${raw}": expected an http or https origin.`,
+         `Invalid PUBLISHER_MCP_APP_ORIGIN "${raw}": expected an http or https origin.`,
       );
    }
    return url.origin;
@@ -372,7 +372,7 @@ export async function answerReportApi(
                      clientSignal: extra?.signal,
                      identity: accessIdentityOf(extra?.requestInfo?.headers),
                   },
-                  { querySlotLabel: "mcp:reportPanel" },
+                  { querySlotLabel: "mcp:reportPanel", surface: "mcp" },
                ),
             };
          }
@@ -473,20 +473,13 @@ export function registerReportAppTools(
       },
    );
 
-   mcpServer.registerTool(
+   // Through registerTool, like every tool, so a package URL holds it.
+   registerTool(
+      mcpServer,
       "show_report",
-      {
-         title: "Show a report",
-         description: SHOW_REPORT_DESCRIPTION,
-         inputSchema: showReportShape,
-         annotations: { readOnlyHint: true, openWorldHint: false },
-         _meta: {
-            ui: { resourceUri: REPORT_PANEL_URI },
-            // The key hosts read before `ui.resourceUri` existed.
-            "ui/resourceUri": REPORT_PANEL_URI,
-         },
-      },
-      instrumentTool("show_report", async (params): Promise<ToolResult> => {
+      SHOW_REPORT_DESCRIPTION,
+      showReportShape,
+      async (params): Promise<ToolResult> => {
          const {
             environmentName,
             packageName,
@@ -550,7 +543,7 @@ export function registerReportAppTools(
                },
             };
          } catch (error) {
-            if (error instanceof DashboardNotFoundError) {
+            if (error instanceof ReportNotFoundError) {
                return jsonToolError("error://showReport/notFound", {
                   message: error.message,
                   suggestions: [
@@ -567,41 +560,48 @@ export function registerReportAppTools(
                ),
             );
          }
-      }) as never,
+      },
+      {
+         title: "Show a report",
+         annotations: { readOnlyHint: true, openWorldHint: false },
+         _meta: {
+            ui: { resourceUri: REPORT_PANEL_URI },
+            // The key hosts read before `ui.resourceUri` existed.
+            "ui/resourceUri": REPORT_PANEL_URI,
+         },
+      },
    );
 
-   mcpServer.registerTool(
+   registerTool(
+      mcpServer,
       "report_api",
+      REPORT_API_DESCRIPTION,
+      reportApiShape,
+      async (args, extra: RequestExtra): Promise<ToolResult> => {
+         const answer = await answerReportApi(
+            args as ReportApiArgs,
+            deps,
+            extra,
+         );
+         return {
+            isError: answer.status >= 400,
+            // Hosts pass `structuredContent` to the panel; the text is for a
+            // client that shows tool results.
+            content: [
+               {
+                  type: "text" as const,
+                  text: `${args.operation}: ${answer.status}`,
+               },
+            ],
+            structuredContent: answer as unknown as Record<string, unknown>,
+         };
+      },
       {
          title: "Report panel API",
-         description: REPORT_API_DESCRIPTION,
-         inputSchema: reportApiShape,
          annotations: { readOnlyHint: true, openWorldHint: false },
          _meta: {
             ui: { resourceUri: REPORT_PANEL_URI, visibility: ["app"] },
          },
       },
-      instrumentTool(
-         "report_api",
-         async (args, extra: RequestExtra): Promise<ToolResult> => {
-            const answer = await answerReportApi(
-               args as ReportApiArgs,
-               deps,
-               extra,
-            );
-            return {
-               isError: answer.status >= 400,
-               // Hosts pass `structuredContent` to the panel; the text is for a
-               // client that shows tool results.
-               content: [
-                  {
-                     type: "text" as const,
-                     text: `${args.operation}: ${answer.status}`,
-                  },
-               ],
-               structuredContent: answer as unknown as Record<string, unknown>,
-            };
-         },
-      ) as never,
    );
 }

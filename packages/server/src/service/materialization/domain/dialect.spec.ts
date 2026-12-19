@@ -7,24 +7,23 @@ import {
    CAPABILITIES,
    capabilitiesOf,
    dialectsWith,
-   type Capabilities,
    type DialectName,
+   type DialectRow,
 } from "./dialect";
 
-/** Every capability but the leaf budget, which is a number. */
-type Flag = Exclude<keyof Capabilities, "leafBudget">;
+/** Every capability and fact but the leaf budget, which is a number. */
+type Flag = Exclude<keyof DialectRow, "leafBudget">;
 
 /**
  * Which dialects have each capability, as decided. A change here changes what
  * a dialect is allowed to do, so it says why in its commit.
  */
 const DECIDED: Record<Flag, DialectName[]> = {
-   incrementalSourceRange: ["postgres", "snowflake", "standardsql"],
+   incrementalSourceRange: ["duckdb", "postgres", "snowflake", "standardsql"],
    incrementalTargetDml: ["duckdb", "postgres", "snowflake", "standardsql"],
    merge: ["duckdb", "postgres", "snowflake", "standardsql"],
    mergeGatedByServerVersion: ["postgres"],
    decodedTablePath: ["duckdb", "postgres", "snowflake", "standardsql"],
-   pairDelta: ["duckdb"],
    passthroughNumericAsDouble: ["postgres"],
    // A kept table a probe cannot see may be hidden by a grant, not gone.
    catalogHidesTables: ["mysql", "snowflake"],
@@ -50,7 +49,17 @@ const DECIDED: Record<Flag, DialectName[]> = {
       "trino",
    ],
    needsQualifiedTable: ["standardsql"],
-   nestedColumns: ["duckdb"],
+   caseBlindColumnNames: [
+      "databricks",
+      "duckdb",
+      "mysql",
+      "presto",
+      "sqlserver",
+      "standardsql",
+      "trino",
+   ],
+   renamesCaseFoldedColumn: ["duckdb"],
+   nestedColumns: ["duckdb", "standardsql"],
    driverKeepsBigIntegers: ["duckdb"],
    liveRoundsBigIntegersMeasured: ["postgres"],
    liveWritesFloat4Shortest: ["postgres"],
@@ -67,6 +76,16 @@ const DECIDED: Record<Flag, DialectName[]> = {
    onlyBigIntegerType: ["standardsql"],
    foldsTableNameCase: ["databricks", "duckdb", "presto", "sqlserver", "trino"],
    utcSessions: ["duckdb"],
+   naiveWatermarkExact: [
+      "databricks",
+      "duckdb",
+      "mysql",
+      "postgres",
+      "snowflake",
+      "sqlserver",
+      "standardsql",
+   ],
+   bytewiseStringCompare: ["duckdb", "postgres", "snowflake", "standardsql"],
    // A string column's comparison is read only where it can be: BigQuery is
    // byte-exact, DuckDB and Postgres are probed (`serve/admission_lookup.ts`).
    stringCollation: ["duckdb", "postgres", "standardsql"],
@@ -74,14 +93,25 @@ const DECIDED: Record<Flag, DialectName[]> = {
    // here (simulated materialization reads nothing elsewhere): decided per
    // dialect, never inferred from another capability.
    describesWithoutRunning: ["duckdb", "postgres", "standardsql"],
+   // An inlined join's bigint key reads both sides' native types at build.
+   mixedBigintKeys: ["duckdb"],
    // BigQuery and Postgres refuse GROUP BY on some types (F-45); a pair
    // table's build groups.
    ungroupableTypes: ["postgres", "standardsql"],
+   // Refused until the nightly proves TIMESTAMP_TZ groups as it compares.
+   unprovenKeyGrouping: ["snowflake"],
    // A stored DOUBLE compares as live only where live's double orders NaN
    // as DuckDB does (not BigQuery's FLOAT64).
    binary64Types: ["duckdb", "postgres", "snowflake"],
    // Where a `name=`'s container is read (F-03); elsewhere it is not.
    containerCatalog: ["duckdb", "postgres", "snowflake", "standardsql"],
+   caseSensitiveCollationNames: ["postgres"],
+   // Its connector creates no table: a database `#@ persist` is refused.
+   readOnly: ["sqlserver"],
+   // Its connector tags a statement beside its text, so a build's run tag
+   // (`publisher_run`) rides with query metadata off.
+   nativeQueryTag: ["snowflake", "standardsql"],
+   displayName: ["standardsql"],
 };
 
 /** Each dialect's leaf budget, as decided (`domain/table_name.ts`). */

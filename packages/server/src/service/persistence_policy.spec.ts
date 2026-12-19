@@ -15,13 +15,13 @@ import { parsePackageName } from "./identity";
 /**
  * The publish gate for the package's Malloy Persistence policy (persistence.md
  * §3.1, §9.2–§9.5). Scope is a single package-level mode (`Package.scope`) and a
- * materialization cron is package-root-only + version-scope-only:
+ * materialization cron is package-root-only:
  *
  *  - per-source `#@ persist ... sharing=`/`schedule=` are retired keys
  *    (`persist-retired-key`, which fails the load);
- *  - `materialization.schedule` is legal only when `scope: version`;
- *  - `materialization.schedule` and freshness (package or source) are mutually
- *    exclusive.
+ *  - `materialization.schedule` holds in either scope;
+ *  - `materialization.schedule` and a freshness window (package or source)
+ *    are mutually exclusive; a fallback or max beside a schedule is allowed.
  *
  * These tests run a real `Environment` + `Package.create` over temp dirs, so
  * they also prove end-to-end that the pinned compiler still ACCEPTS the
@@ -69,10 +69,10 @@ describe("persistence policy gate", () => {
 
    const PLAIN_MODEL = `##! experimental.persistence
 
-#@ persist name="a_table"
+#(materialize) name="a_table"
 source: a is duckdb.sql("SELECT 1 as x")
 
-#@ persist name="b_table" refresh=full
+#(materialize) name="b_table" refresh=full
 source: b is duckdb.sql("SELECT 2 as x")
 `;
 
@@ -90,7 +90,7 @@ source: s is duckdb.sql("SELECT 1 as x")
 
    const FRESHNESS_SOURCE_MODEL = `##! experimental.persistence
 
-#@ persist name="f_table" freshness.window="1h"
+#(materialize) name="f_table" freshness.window="1h"
 source: f is duckdb.sql("SELECT 1 as x")
 `;
 
@@ -147,17 +147,15 @@ source: f is duckdb.sql("SELECT 1 as x")
       { timeout: 30000 },
    );
 
-   // ── Rule 2: schedule requires scope: version ──────────────────────────
+   // ── A schedule holds in either scope (freshness design v1) ────────────
 
    it(
-      "rejects a package schedule when scope is package (the default)",
+      "accepts a package schedule when scope is package (the default)",
       async () => {
          const pkg = await loadPackage(PLAIN_MODEL, {
             materialization: { schedule: "0 6 * * *" },
          });
-         const joined = pkg.formatInvalidPersistencePolicy();
-         expect(joined).toContain("materialization.schedule");
-         expect(joined).toContain('"scope": "version"');
+         expect(pkg.persistencePolicyWarnings()).toEqual([]);
       },
       { timeout: 30000 },
    );
@@ -168,6 +166,43 @@ source: f is duckdb.sql("SELECT 1 as x")
          const pkg = await loadPackage(PLAIN_MODEL, {
             scope: "version",
             materialization: { schedule: "0 6 * * *" },
+         });
+         expect(pkg.persistencePolicyWarnings()).toEqual([]);
+      },
+      { timeout: 30000 },
+   );
+
+   // ── Under a schedule, fallback and max are allowed, max with no default ─
+
+   it(
+      "accepts a schedule beside a source's freshness.max and freshness.fallback, with no window",
+      async () => {
+         const pkg = await loadPackage(
+            `##! experimental.persistence
+
+#(materialize) name="m_table" freshness.max="3d" freshness.fallback="refuse"
+source: m is duckdb.sql("SELECT 1 as x")
+`,
+            { materialization: { schedule: "0 6 * * *" } },
+         );
+         expect(pkg.persistencePolicyWarnings()).toEqual([]);
+         const m = sourceByName(pkg, "m");
+         // `max` is the table's own, and nothing defaults it: no window,
+         // so no twice-the-window bound.
+         expect(m.freshnessMaxSeconds).toBe(3 * 24 * 3600);
+         expect(m.freshness?.window).toBeUndefined();
+      },
+      { timeout: 30000 },
+   );
+
+   it(
+      "accepts a schedule beside a package-level freshness.fallback with no window",
+      async () => {
+         const pkg = await loadPackage(PLAIN_MODEL, {
+            materialization: {
+               schedule: "0 6 * * *",
+               freshness: { fallback: "refuse" },
+            },
          });
          expect(pkg.persistencePolicyWarnings()).toEqual([]);
       },
@@ -221,7 +256,7 @@ source: f is duckdb.sql("SELECT 1 as x")
 given: tenant :: string is 'acme'
 source: base is duckdb.sql("SELECT 1 AS x, 'acme' AS tenant")
 
-#@ persist name="p_table" freshness.window="1h"
+#(materialize) name="p_table" freshness.window="1h"
 source: p is base -> { where: tenant = $tenant; aggregate: c is count() }
 `;
          const pkg = await loadPackage(model, {
@@ -330,17 +365,15 @@ source: p is base -> { where: tenant = $tenant; aggregate: c is count() }
 
    // ── refused persist sources reach the author ──────────────────────────
 
-   // A given in the persisted query, with no `storage=`: refused by the
-   // database gate, which is the gate a plain `#@ persist` is evaluated
-   // against. Chosen because it needs no storage destination to resolve, so the
-   // refusal is the only thing under test.
+   // A given in the persisted query: refused by the database gate, which is
+   // the gate a plain `#@ persist` is evaluated against.
    const GIVEN_IN_QUERY_MODEL = `##! experimental.persistence
 ##! experimental.givens
 
 given: tenant :: string is 'acme'
 source: base is duckdb.sql("SELECT 1 AS x, 'acme' AS tenant")
 
-#@ persist name="p_table"
+#(materialize) name="p_table"
 source: p is base -> { where: tenant = $tenant; aggregate: c is count() }
 `;
 
@@ -368,7 +401,7 @@ source: p is base -> { where: tenant = $tenant; aggregate: c is count() }
       async () => {
          const pkg = await loadPackage(GIVEN_IN_QUERY_MODEL);
          const plan = pkg.getBuildPlan();
-         // A storage/database refusal means ABSENCE from `sources` — so the plan
+         // A refusal means ABSENCE from `sources` — so the plan
          // itself carries no trace of the annotation, and the warning is the only
          // thing standing between the author and a silent no-op.
          expect(
@@ -408,20 +441,10 @@ source: p is base -> { where: tenant = $tenant; aggregate: c is count() }
    // (here their own duckdb warehouse — database) — a self-assign clobber.
    const COLLIDING_MODEL = `##! experimental.persistence
 
-#@ persist name="dup"
+#(materialize) name="dup"
 source: a is duckdb.sql("SELECT 1 as x")
 
-#@ persist name="dup"
-source: b is duckdb.sql("SELECT 2 as y")
-`;
-
-   // Same name= but DIFFERENT destinations — no collision (different tables).
-   const SAME_NAME_DIFF_DEST_MODEL = `##! experimental.persistence
-
-#@ persist name="dup" storage=lake
-source: a is duckdb.sql("SELECT 1 as x")
-
-#@ persist name="dup"
+#(materialize) name="dup"
 source: b is duckdb.sql("SELECT 2 as y")
 `;
 
@@ -443,7 +466,7 @@ source: b is duckdb.sql("SELECT 2 as y")
          const message = await loadError(COLLIDING_MODEL);
          expect(message).toContain('"a"');
          expect(message).toContain('"b"');
-         expect(message).toContain('"dup"');
+         expect(message).toContain("`dup`");
          expect(message).toContain("[materialization-table-collision]");
          expect(message).not.toContain("PERSIST_COLLISION_ENFORCE");
       },
@@ -458,10 +481,10 @@ source: b is duckdb.sql("SELECT 2 as y")
       async (_order, first, second) => {
          const message = await loadError(`##! experimental.persistence
 
-#@ persist name="${first}"
+#(materialize) name="${first}"
 source: a is duckdb.sql("SELECT 1 as x")
 
-#@ persist name="${second}"
+#(materialize) name="${second}"
 source: b is duckdb.sql("SELECT 2 as y")
 `);
          expect(message).toContain("[materialization-table-collision]");
@@ -476,10 +499,10 @@ source: b is duckdb.sql("SELECT 2 as y")
 
 source: raw is duckdb.sql("SELECT 1 as x, DATE '2024-01-01' as d")
 
-#@ persist name="t" refresh="incremental" watermark="d"
+#(materialize) name="t" refresh="incremental" watermark="d"
 source: a is raw -> { group_by: x, d }
 
-#@ persist name="t"
+#(materialize) name="t"
 source: b is raw -> { group_by: x }
 `);
          expect(message).toContain("[materialization-table-collision]");
@@ -495,10 +518,10 @@ source: b is raw -> { group_by: x }
          // missed collision would serve one source the other's rows.
          const message = await loadError(`##! experimental.persistence
 
-#@ persist name="t"
+#(materialize) name="t"
 source: a is duckdb.sql("SELECT 1 as x")
 
-#@ persist name="other.t"
+#(materialize) name="other.t"
 source: b is duckdb.sql("SELECT 2 as y")
 `);
          expect(message).toContain("[materialization-table-collision]");
@@ -511,32 +534,15 @@ source: b is duckdb.sql("SELECT 2 as y")
       async () => {
          const pkg = await loadPackage(`##! experimental.persistence
 
-#@ persist name="s1.t"
+#(materialize) name="s1.t"
 source: a is duckdb.sql("SELECT 1 as x")
 
-#@ persist name="s2.t"
+#(materialize) name="s2.t"
 source: b is duckdb.sql("SELECT 2 as y")
 `);
          expect(pkg.materialization().persistenceCollisionWarnings()).toEqual(
             [],
          );
-      },
-      { timeout: 30000 },
-   );
-
-   it(
-      "does not warn when the same name= targets different destinations",
-      async () => {
-         const pkg = await loadPackage(SAME_NAME_DIFF_DEST_MODEL);
-         expect(pkg.materialization().persistenceCollisionWarnings()).toEqual(
-            [],
-         );
-         const warnings = pkg.getPackageMetadata().warnings ?? [];
-         expect(
-            warnings.some((w) =>
-               w.message?.includes("resolve to the same materialized table"),
-            ),
-         ).toBe(false);
       },
       { timeout: 30000 },
    );

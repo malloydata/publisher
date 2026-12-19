@@ -1,6 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import { tableExpiredFinding } from "./service/inputs/binding_check";
 import { MalloyError, type LogMessage } from "@malloydata/malloy";
 import { beforeAll, describe, expect, it, spyOn } from "bun:test";
 import * as fs from "fs";
@@ -8,35 +9,47 @@ import * as path from "path";
 import * as errors from "./errors";
 import {
    AccessDeniedError,
-   AgentNotFoundError,
+   WorkflowNotFoundError,
    BadRequestError,
    BuildPlanRefreshingError,
    VersionRegistryUnboundError,
    BuildPlanUnavailableError,
+   SkillSetsUnavailableError,
+   SkillSetNotFoundError,
    ChainedShapeNotCarriedError,
    ContractCaptureFailedError,
    SchemaIncompatibleError,
-   UpstreamContractInsufficientError,
-   UpstreamContractUnreadError,
+   DefinitionChangedError,
+   UpstreamConnectionUnprovenError,
    ChainedUpstreamMissingError,
    CompileRefusedError,
    ConflictError,
    ConnectionAuthError,
+   ConnectionSetupCrashedError,
    ConnectionError,
    ConnectionFailedError,
+   SessionLoginTimeoutError,
    ConnectionNotFoundError,
    ConnectionPoolExhaustedError,
+   QueryResourcesExhaustedError,
    ConnectionSaveError,
    ResultShapeError,
    ResultTruncatedError,
-   DashboardNotFoundError,
+   ReportNotFoundError,
    DestinationNotFoundError,
    ContainerNotFoundError,
    DatabaseBusyError,
    DryRunCapacityError,
+   DuckDBInstanceReplacingError,
+   DuckDBStreamStalledError,
+   DuckDBInstanceUnrecoverableError,
+   StoreUnrecoverableError,
+   DuckLakeCatalogUnavailableError,
    EnvironmentNotFoundError,
+   BuiltinEnvironmentError,
    FrozenConfigError,
    SimulationActiveError,
+   RoleNotServingError,
    internalErrorToHttpError,
    InvalidArgumentError,
    InvalidModelPathError,
@@ -44,37 +57,61 @@ import {
    InvalidStateTransitionError,
    MaterializationConflictError,
    IndexSourceUnbuiltError,
+   ExtractRefinementRefusedError,
+   ExtractTargetRefusedError,
+   ExtractTimezoneRefusedError,
+   extractUnavailable,
+   SourceRefusedError,
+   InputsRefusedError,
+   InputsGenerationStaleError,
+   CompileSupersededError,
+   ModelRefusedError,
+   VersionLoadRefusedError,
    MaterializationEligibilityError,
    MaterializedTableDropRefusedError,
    TableOwnershipError,
    BuildInstructionsInvalidError,
+   ContractLocationUnreadableError,
+   ContractLocationNotAllowedError,
+   ExtractCatalogUnreadableError,
+   ExtractDeclarationsUnreadableError,
+   ExtractDeclarationsRefusedError,
+   ExtractDescribeOriginRefusedError,
+   DuckDBQueryCrashedError,
    MaterializationNotFoundError,
    ModelCompilationError,
    ModelNotFoundError,
-   NotImplementedError,
    NotQueryableError,
    OffSurfaceError,
    PackageAdmissionRefusedError,
    PackageManifestError,
    PackageNotFoundError,
+   PackageFetchFailedError,
+   PackageArchiveInvalidError,
+   PackageScopeConflictError,
    PackageVersionError,
    type PackageVersionErrorReason,
    PayloadTooLargeError,
    PublisherConfigError,
    QueryCompileError,
+   QueryCancelledError,
    QueryTimeoutError,
+   PackageLoadTimeoutError,
    RenderTagRefusedError,
    ResponseUnserializableError,
    ServerConfigurationError,
    ServiceUnavailableError,
+   AdmissionRefusedError,
    SkillNotFoundError,
    StorageCatalogNotFoundError,
    StorageAccessDeniedError,
    StorageDestinationNotFoundError,
+   StoredDataMissingError,
    TableNotFoundError,
    UnconfiguredConnectionError,
    UnparseableTextError,
    UnsupportedCatalogFormatError,
+   ArchiveTooLargeError,
    VersionFilesMissingError,
    WriteConflictError,
    InstalledFromLocationError,
@@ -142,17 +179,22 @@ function problem(code: string, message: string): LogMessage {
 
 // Typed exhaustively, so a new reason fails the typecheck until it has a case.
 const VERSION_REASONS: Record<PackageVersionErrorReason, true> = {
-   MANIFEST_VERSION_MISSING: true,
-   MANIFEST_VERSION_INVALID: true,
+   PACKAGE_VERSION_MISSING: true,
+   PACKAGE_VERSION_INVALID: true,
    VERSION_ID_INVALID: true,
    VERSION_NOT_FOUND: true,
    VERSION_CONFLICT: true,
    PACKAGE_IS_VERSIONED: true,
+   PACKAGE_NOT_VERSIONED: true,
    VERSION_IS_LATEST: true,
    VERSION_IS_LAST_ACTIVE: true,
    VERSION_BUILDING: true,
    VERSION_NOT_LATEST: true,
    VERSION_ARCHIVED: true,
+   INVALID_REQUEST: true,
+   PACKAGE_NAME_CASE_CONFLICT: true,
+   DELETE_INCOMPLETE: true,
+   ENVIRONMENT_FOLDER_SHARED: true,
 };
 
 const CASES: Array<[string, () => unknown]> = [
@@ -163,8 +205,24 @@ const CASES: Array<[string, () => unknown]> = [
       ],
    ),
    [
+      "PackageScopeConflictError",
+      () =>
+         new PackageScopeConflictError(
+            "version 2.0.0 declares another scope",
+            "package",
+            "version",
+         ),
+   ],
+   [
       "BuildPlanUnavailableError",
       () => new BuildPlanUnavailableError("build plan could not be derived"),
+   ],
+   [
+      "SkillSetsUnavailableError",
+      () =>
+         new SkillSetsUnavailableError(
+            "Skill sets and workflows are unavailable: skill set directory 'sets/a' cannot be read (EACCES)",
+         ),
    ],
    [
       "BuildPlanRefreshingError",
@@ -173,10 +231,6 @@ const CASES: Array<[string, () => unknown]> = [
    [
       "VersionRegistryUnboundError",
       () => new VersionRegistryUnboundError("acme"),
-   ],
-   [
-      "NotImplementedError",
-      () => new NotImplementedError("versionId is not supported"),
    ],
    ["BadRequestError", () => new BadRequestError("bad request")],
    [
@@ -273,13 +327,72 @@ const CASES: Array<[string, () => unknown]> = [
             cause: errno("EACCES", "open", "/srv/publisher_data/env/pkg"),
          }),
    ],
-   ["ModelNotFoundError", () => new ModelNotFoundError("Model not found")],
    [
-      "DashboardNotFoundError",
-      () => new DashboardNotFoundError("Report not found"),
+      "PackageFetchFailedError (refused)",
+      () =>
+         new PackageFetchFailedError(
+            "the location did not serve it",
+            "refused",
+         ),
    ],
+   [
+      "PackageFetchFailedError (unreachable)",
+      () =>
+         new PackageFetchFailedError(
+            "the location could not be reached",
+            "unreachable",
+         ),
+   ],
+   [
+      "PackageArchiveInvalidError",
+      () => new PackageArchiveInvalidError("not a readable zip archive"),
+   ],
+   ["ModelNotFoundError", () => new ModelNotFoundError("Model not found")],
+   ["ReportNotFoundError", () => new ReportNotFoundError("Report not found")],
    ["SkillNotFoundError", () => new SkillNotFoundError("Skill not found")],
-   ["AgentNotFoundError", () => new AgentNotFoundError("Agent not found")],
+   [
+      "WorkflowNotFoundError",
+      () => new WorkflowNotFoundError("Workflow not found"),
+   ],
+   [
+      "WorkflowNotFoundError for a workflow the package refuses",
+      () =>
+         new WorkflowNotFoundError(
+            "Workflow 'w' is not served: a reason. Fix: correct it.",
+            "WORKFLOW_NOT_SERVED",
+         ),
+   ],
+   [
+      "WorkflowNotFoundError for a workflow the package does not declare",
+      () =>
+         new WorkflowNotFoundError(
+            "No workflow named 'w' is declared in package 'pkg'.",
+            "WORKFLOW_NOT_DECLARED",
+         ),
+   ],
+   [
+      "SkillSetNotFoundError for a file the set does not hold",
+      () =>
+         new SkillSetNotFoundError(
+            "Skill file 'a/SKILL.md' not found in skill set 's' in package 'pkg'.",
+         ),
+   ],
+   [
+      "SkillSetNotFoundError for a set the package refuses",
+      () =>
+         new SkillSetNotFoundError(
+            "Skill set 's' is not served: a reason. Fix: correct it.",
+            "SKILL_SET_NOT_SERVED",
+         ),
+   ],
+   [
+      "SkillSetNotFoundError for a set the package does not declare",
+      () =>
+         new SkillSetNotFoundError(
+            "No skill set named 's' is declared in package 'pkg'.",
+            "SKILL_SET_NOT_DECLARED",
+         ),
+   ],
    ["ConflictError", () => new ConflictError("already exists")],
    [
       "ConnectionNotFoundError",
@@ -304,12 +417,66 @@ const CASES: Array<[string, () => unknown]> = [
       "ConnectionFailedError",
       () => new ConnectionFailedError("getaddrinfo ENOTFOUND db.internal"),
    ],
+   [
+      "SessionLoginTimeoutError",
+      () => new SessionLoginTimeoutError("pg", 10_000),
+   ],
    ["UnconfiguredConnectionError", () => new UnconfiguredConnectionError("pg")],
    [
       "ConnectionPoolExhaustedError",
       () => new ConnectionPoolExhaustedError("The connection pool is full."),
    ],
+   [
+      "ConnectionPoolExhaustedError (a catalog read's pool)",
+      () =>
+         ConnectionPoolExhaustedError.forSessions({
+            connection: "pg",
+            lane: "metadata",
+            class: "query",
+            catalogConnection: true,
+            cap: 4,
+            inUse: 4,
+            waiting: 2,
+            waitedMs: 10_000,
+            cause: "cap",
+         }),
+   ],
+   [
+      "ConnectionPoolExhaustedError (a build's pool)",
+      () =>
+         ConnectionPoolExhaustedError.forSessions({
+            connection: "pg",
+            lane: "build",
+            class: "build",
+            cap: 2,
+            inUse: 2,
+            waiting: 1,
+            waitedMs: 10_000,
+            cause: "queue_full",
+         }),
+   ],
+   [
+      "DuckDBInstanceUnrecoverableError",
+      () => new DuckDBInstanceUnrecoverableError(),
+   ],
+   ["StoreUnrecoverableError", () => new StoreUnrecoverableError()],
    ["ResultTruncatedError", () => new ResultTruncatedError(50000, 99000)],
+   [
+      "QueryResourcesExhaustedError",
+      () =>
+         new QueryResourcesExhaustedError(
+            "Query execution failed: this query needed more memory than the server allows.",
+            { exhaustion: "spill_refused" },
+         ),
+   ],
+   [
+      "QueryResourcesExhaustedError (memory)",
+      () =>
+         new QueryResourcesExhaustedError(
+            "Query execution failed: this query needed more memory than the server allows. Raise PUBLISHER_DUCKDB_MEMORY_LIMIT, or narrow the query.",
+            { exhaustion: "memory" },
+         ),
+   ],
    ["ResultShapeError", () => new ResultShapeError()],
    [
       "DestinationNotFoundError",
@@ -343,6 +510,15 @@ const CASES: Array<[string, () => unknown]> = [
          ),
    ],
    [
+      "StoredDataMissingError",
+      () =>
+         new StoredDataMissingError("orders", {
+            cause: new Error(
+               'IO Error: Cannot open file "/data/lake/extracts/t/ducklake-1.parquet": No such file or directory',
+            ),
+         }),
+   ],
+   [
       "UnsupportedCatalogFormatError",
       () => new UnsupportedCatalogFormatError("iceberg is not supported"),
    ],
@@ -355,6 +531,10 @@ const CASES: Array<[string, () => unknown]> = [
       () => new VersionFilesMissingError("version files are missing"),
    ],
    [
+      "ArchiveTooLargeError",
+      () => new ArchiveTooLargeError("past a fixed limit"),
+   ],
+   [
       "PackageManifestError",
       () => new PackageManifestError("publisher.json: version is not semver"),
    ],
@@ -363,7 +543,7 @@ const CASES: Array<[string, () => unknown]> = [
       () =>
          new MaterializationEligibilityError({
             message: "source reads a given",
-            reason: "given",
+            reason: "reads_given",
          }),
    ],
    [
@@ -384,6 +564,15 @@ const CASES: Array<[string, () => unknown]> = [
          ),
    ],
    [
+      "DefinitionChangedError",
+      () =>
+         new DefinitionChangedError(
+            "c_mat",
+            "c_mat__ead66b000000",
+            "c_mat__8cc09a000000",
+         ),
+   ],
+   [
       "SchemaIncompatibleError",
       () =>
          new SchemaIncompatibleError(
@@ -391,18 +580,17 @@ const CASES: Array<[string, () => unknown]> = [
          ),
    ],
    [
-      "UpstreamContractInsufficientError",
+      "UpstreamConnectionUnprovenError",
       () =>
-         new UpstreamContractInsufficientError(
-            "'web_sessions' compares strings over its stored upstreams, and the table of 'ga4_events' records none",
-            ["abc123"],
-         ),
-   ],
-   [
-      "UpstreamContractUnreadError",
-      () =>
-         new UpstreamContractUnreadError(
-            "'web_sessions' compares 'permission', which the table of 'ga4_events' records as compared unlike live only because its build's catalog read did not complete",
+         new UpstreamConnectionUnprovenError(
+            "daily",
+            [
+               {
+                  name: "orders",
+                  detail:
+                     "'orders''s manifest entry names no connectionName, and another configured connection may share the digest of 'warehouse', so its address does not say which connection built it",
+               },
+            ],
             ["abc123"],
          ),
    ],
@@ -420,8 +608,16 @@ const CASES: Array<[string, () => unknown]> = [
    ],
    ["FrozenConfigError", () => new FrozenConfigError()],
    [
+      "BuiltinEnvironmentError",
+      () => new BuiltinEnvironmentError("logs", "deleting it"),
+   ],
+   [
       "SimulationActiveError",
       () => new SimulationActiveError("creating a materialization"),
+   ],
+   [
+      "RoleNotServingError",
+      () => new RoleNotServingError("GET", "/api/v0/environments"),
    ],
    ["AccessDeniedError", () => new AccessDeniedError("access refused")],
    [
@@ -436,10 +632,73 @@ const CASES: Array<[string, () => unknown]> = [
          ),
    ],
    [
+      "ContractLocationUnreadableError",
+      () =>
+         new ContractLocationUnreadableError(
+            "No contract at gs://host/contracts/sales-1.0.0.json.",
+         ),
+   ],
+   [
+      "ContractLocationNotAllowedError",
+      () =>
+         new ContractLocationNotAllowedError(
+            "`contractLocation` is in no configured object-store root: it must be under this server's package storage or a configured contractLocationRoots root.",
+         ),
+   ],
+   [
+      "ExtractDescribeOriginRefusedError",
+      () =>
+         new ExtractDescribeOriginRefusedError(
+            "'lake' is a DuckDB connection, which can read files when it describes a query: an extract's origin through a publisher proxy is never a DuckDB, DuckLake or MotherDuck connection",
+         ),
+   ],
+   [
+      "ExtractCatalogUnreadableError",
+      () =>
+         new ExtractCatalogUnreadableError(
+            "credible.orders cannot be read now: the destination's catalog could not be read: metadata read timed out. Retry shortly",
+         ),
+   ],
+   [
+      "ExtractDeclarationsUnreadableError",
+      () =>
+         new ExtractDeclarationsUnreadableError(
+            "The package's #(extract) declarations could not be read, so its routes on credible are refused until they can: reload the package once its models load.",
+         ),
+   ],
+   [
+      "ExtractDeclarationsRefusedError",
+      () =>
+         new ExtractDeclarationsRefusedError(
+            "The package's #(extract) declarations cannot be bound:\nm.malloy:2: [extract-destination-unconfigured] lake.orders: lake is not a connection this environment configures",
+            [
+               {
+                  code: "extract-destination-unconfigured",
+                  modelPath: "m.malloy",
+                  line: 2,
+                  message:
+                     "lake.orders: lake is not a connection this environment configures",
+                  connection: "lake",
+               },
+            ],
+         ),
+   ],
+   [
+      "ConnectionSetupCrashedError",
+      () => new ConnectionSetupCrashedError("INTERNAL", "lake"),
+   ],
+   [
+      "DuckDBQueryCrashedError",
+      () =>
+         new DuckDBQueryCrashedError(
+            "Query execution failed: this request crashed the connection's database engine (a DuckDB INTERNAL error); do not resend it unchanged.",
+         ),
+   ],
+   [
       "TableOwnershipError owned elsewhere",
       () =>
          new TableOwnershipError(
-            "table-owned-elsewhere",
+            "table_owned_elsewhere",
             "another package holds analytics.orders",
          ),
    ],
@@ -447,7 +706,7 @@ const CASES: Array<[string, () => unknown]> = [
       "TableOwnershipError unverified",
       () =>
          new TableOwnershipError(
-            "table-ownership-unverified",
+            "table_ownership_unverified",
             "who holds analytics.orders could not be read",
          ),
    ],
@@ -498,11 +757,213 @@ const CASES: Array<[string, () => unknown]> = [
    ],
    [
       "IndexSourceUnbuiltError unbuilt",
-      () => new IndexSourceUnbuiltError("orders", "unbuilt"),
+      () => new IndexSourceUnbuiltError("orders", "awaiting_build"),
    ],
    [
       "IndexSourceUnbuiltError refused",
       () => new IndexSourceUnbuiltError("orders", "refused"),
+   ],
+   [
+      "SourceRefusedError extract not built",
+      () =>
+         extractUnavailable(
+            "EXTRACT_AWAITING_BUILD",
+            "credible.orders",
+            {
+               queryName: "orders_extract",
+               modelPath: "sales.malloy",
+            },
+            {
+               id: "",
+               scope: "source",
+               cause: "origin",
+               code: "load-table-unbuilt",
+               severity: "error",
+               message:
+                  "No stored table of source credible.orders is built yet.",
+               why: "It never answers live, and no table of it has been built or bound here yet. It answers once a build lands and passes its check.",
+               phase: "query",
+               detectedAt: new Date(0).toISOString(),
+            },
+         ),
+   ],
+   [
+      "SourceRefusedError extract refused",
+      () =>
+         extractUnavailable(
+            "EXTRACT_REFUSED",
+            "credible.orders",
+            { queryName: "orders_extract", modelPath: "sales.malloy" },
+            {
+               id: "",
+               scope: "source",
+               cause: "origin",
+               code: "extract-type-unmapped",
+               severity: "error",
+               message:
+                  "The extract credible.orders was refused when the package loaded.",
+               why: "The finding's code says why; it answers once the package or its origin is fixed.",
+               phase: "query",
+               detectedAt: new Date(0).toISOString(),
+            },
+            "extract-type-unmapped: orders_extract.tags is array on pg; no DuckDB type holds it exactly",
+            { findingCode: "extract-type-unmapped" },
+         ),
+   ],
+   [
+      "InputsRefusedError",
+      () =>
+         new InputsRefusedError([
+            {
+               id: "3f8966d3fcfcbad3",
+               scope: "source",
+               cause: "origin",
+               code: "load-table-missing",
+               severity: "error",
+               message: "The input of source a source does not exist.",
+               why: "The table the version's contract is bound to was not found.",
+               phase: "load",
+               detectedAt: "2026-12-12T00:00:00.000Z",
+            },
+         ]),
+   ],
+   ["InputsGenerationStaleError", () => new InputsGenerationStaleError(7, 6)],
+   [
+      "CompileSupersededError",
+      () =>
+         new CompileSupersededError(
+            "Version 1.0.0 of package p was sent newer binding records while it compiled, 3 times; send the request again.",
+         ),
+   ],
+   [
+      "SourceRefusedError",
+      () =>
+         new SourceRefusedError("orders", {
+            id: "3f8966d3fcfcbad3",
+            scope: "source",
+            cause: "origin",
+            code: "load-type-field-missing",
+            severity: "error",
+            message: "Source a source reads a column its input no longer has.",
+            why: "A column in the version's contract is absent from the table it is bound to.",
+            phase: "load",
+            detectedAt: "2026-12-12T00:00:00.000Z",
+         }),
+   ],
+   [
+      "ModelRefusedError",
+      () =>
+         new ModelRefusedError("broken.malloy", {
+            id: "5b1e0c2a9d4f7e31",
+            scope: "model",
+            cause: "model_text",
+            code: "load-model-refused",
+            severity: "error",
+            message:
+               "Model file broken.malloy did not compile, so it is refused.",
+            why: "'no_such_field' is not defined",
+            location: { sourceName: "broken.malloy" },
+            phase: "load",
+            detectedAt: "2026-12-12T00:00:00.000Z",
+         }),
+   ],
+   [
+      "VersionLoadRefusedError",
+      () =>
+         new VersionLoadRefusedError([
+            {
+               id: "9a0c3d1e2b4f5a67",
+               scope: "model",
+               cause: "model_text",
+               code: "load-curation-refused",
+               severity: "error",
+               message:
+                  "The version's curation file index.malloy did not compile, so the version is refused.",
+               why: "'no_such_field' is not defined",
+               location: { sourceName: "index.malloy" },
+               phase: "load",
+               detectedAt: "2026-12-12T00:00:00.000Z",
+            },
+         ]),
+   ],
+   [
+      "ExtractRefinementRefusedError",
+      () =>
+         new ExtractRefinementRefusedError(
+            "it does not compile against orders -> by_name's outputs: 'no_such_field' is not defined",
+            {
+               target: "credible.by_name",
+               sourceName: "orders",
+               viewName: "by_name",
+               modelPath: "sales.malloy",
+            },
+         ),
+   ],
+   [
+      "ExtractRefinementRefusedError where",
+      () =>
+         new ExtractRefinementRefusedError(
+            "its where: names revenue, which orders_q outputs as something other than orders's revenue (a measure, its own definition, or another value under that name), so it would filter the stored output where live filters orders's rows; filter in a later stage (orders_q -> { where: … }) instead",
+            {
+               target: "credible.orders_q",
+               queryName: "orders_q",
+               modelPath: "sales.malloy",
+            },
+         ),
+   ],
+   [
+      "ExtractRefinementRefusedError no target",
+      () =>
+         new ExtractRefinementRefusedError(
+            "A query may not name __publisher_x…: those names are the extracts compile's own",
+         ),
+   ],
+   [
+      "ExtractTimezoneRefusedError",
+      () =>
+         new ExtractTimezoneRefusedError(
+            {
+               target: "credible.daily",
+               sourceName: "daily",
+               modelPath: "sales.malloy",
+            },
+            "day",
+         ),
+   ],
+   [
+      "ExtractTargetRefusedError",
+      () =>
+         new ExtractTargetRefusedError(
+            "extract-target-introspection: credible table credible.main.orders is refused in package sales, which declares it an extract target: the package reads it only from its extract, and the database's own table of that name is not the extract.",
+         ),
+   ],
+   [
+      // An extract past its freshness bound: EXTRACT_EXPIRED is retired, and
+      // its `extract` object (since 0.26.0) tells it from a stored table's.
+      "SourceRefusedError load-table-expired",
+      () =>
+         errors.extractExpired(
+            "credible.orders",
+            { queryName: "orders_extract", modelPath: "sales.malloy" },
+            tableExpiredFinding(
+               "credible.orders",
+               { environment: "prod", package: "sales" },
+               new Date("2026-12-12T00:00:00.000Z"),
+            ),
+         ),
+   ],
+   [
+      // A stored table past its bound, with a refusing fallback: no extract.
+      "SourceRefusedError load-table-expired stored table",
+      () =>
+         new SourceRefusedError(
+            "orders",
+            tableExpiredFinding(
+               "orders",
+               { environment: "prod", package: "sales" },
+               new Date("2026-12-12T00:00:00.000Z"),
+            ),
+         ),
    ],
    [
       "MaterializedTableDropRefusedError in use",
@@ -567,6 +1028,41 @@ const CASES: Array<[string, () => unknown]> = [
          ),
    ],
    [
+      "ManifestBindFailedError (refused fetch)",
+      () =>
+         new ManifestBindFailedError(
+            "s3://bucket/manifest.json",
+            new Error("HTTP 403"),
+            false,
+            undefined,
+            false,
+            "refused",
+         ),
+   ],
+   [
+      "ManifestBindFailedError (unreachable fetch)",
+      () =>
+         new ManifestBindFailedError(
+            "s3://bucket/manifest.json",
+            new Error("ECONNRESET"),
+            false,
+            undefined,
+            false,
+            "unreachable",
+         ),
+   ],
+   [
+      "ManifestBindFailedError (transient)",
+      () =>
+         new ManifestBindFailedError(
+            "s3://bucket/manifest.json",
+            new Error("sorry, too many clients already"),
+            false,
+            undefined,
+            true,
+         ),
+   ],
+   [
       "ManifestBindFailedError (invalid)",
       () =>
          new ManifestBindFailedError(
@@ -595,7 +1091,14 @@ const CASES: Array<[string, () => unknown]> = [
    ],
    [
       "ServiceUnavailableError",
-      () => new ServiceUnavailableError("memory limit reached"),
+      () =>
+         new ServiceUnavailableError(
+            "Theme storage is still initializing. Retry shortly.",
+         ),
+   ],
+   [
+      "AdmissionRefusedError",
+      () => new AdmissionRefusedError("memory limit reached"),
    ],
    [
       "PackageAdmissionRefusedError",
@@ -609,19 +1112,64 @@ const CASES: Array<[string, () => unknown]> = [
             "Connection 'pg' has no free database session: this server opens at most 10 at a time for it, and none came free within 30 s. Retry once fewer queries are running on this connection.",
          ),
    ],
+   ["DuckDBInstanceReplacingError", () => new DuckDBInstanceReplacingError()],
+   ["DuckDBStreamStalledError", () => new DuckDBStreamStalledError(600_000)],
+   [
+      "DuckLakeCatalogUnavailableError",
+      () => new DuckLakeCatalogUnavailableError("lake"),
+   ],
    [
       "DryRunCapacityError",
       () => new DryRunCapacityError("dry-run capacity reached"),
    ],
    [
       "PayloadTooLargeError",
-      () => new PayloadTooLargeError("result exceeds the byte cap"),
+      () => new PayloadTooLargeError("result exceeds the byte cap", "bytes"),
+   ],
+   [
+      "PayloadTooLargeError request body",
+      () => new PayloadTooLargeError("`files` holds 501 files"),
    ],
    [
       "ResponseUnserializableError",
       () => new ResponseUnserializableError("result cannot be serialized"),
    ],
    ["QueryTimeoutError", () => new QueryTimeoutError("query timed out")],
+   [
+      "QueryCancelledError",
+      () => new QueryCancelledError("Query cancelled: client disconnected"),
+   ],
+   [
+      "PackageLoadTimeoutError at the load's deadline",
+      () =>
+         new PackageLoadTimeoutError(
+            "sales",
+            "waiting for a package-load worker",
+            "packageLoad.timeoutMs",
+            240000,
+         ),
+   ],
+   [
+      "PackageLoadTimeoutError after a request recorded something",
+      () =>
+         new PackageLoadTimeoutError(
+            "sales",
+            "compiling",
+            "packageLoad.jobTimeoutMs",
+            240000,
+            "version 1.0.0's manifest location gs://b/m.json was recorded before the load, and stays",
+         ),
+   ],
+   [
+      "PackageLoadTimeoutError past the compile budget",
+      () =>
+         new PackageLoadTimeoutError(
+            "sales",
+            "compiling",
+            "packageLoad.jobTimeoutMs",
+            240000,
+         ),
+   ],
    // Not classes of errors.ts, but inputs the mappers branch on.
    [
       "AuthorizeGrammarError (service/authorize_grammar.ts)",
@@ -714,9 +1262,16 @@ describe("error mapping snapshot", () => {
 
    beforeAll(async () => {
       snapshot = {};
-      for (const [name, make] of CASES) {
-         expect(snapshot[name]).toBeUndefined();
-         snapshot[name] = await mapError(make);
+      // ADMISSION_REFUSED's Retry-After is jittered from 5 to 10 seconds
+      // (admissionRetryAfterSeconds); the golden records its floor.
+      const random = spyOn(Math, "random").mockReturnValue(0);
+      try {
+         for (const [name, make] of CASES) {
+            expect(snapshot[name]).toBeUndefined();
+            snapshot[name] = await mapError(make);
+         }
+      } finally {
+         random.mockRestore();
       }
       rendered = `${JSON.stringify(snapshot, null, 2)}\n`;
       if (process.env.UPDATE_GOLDEN === "1") {
@@ -730,6 +1285,30 @@ describe("error mapping snapshot", () => {
          .readFileSync(GOLDEN_PATH, "utf8")
          .replace(/\r\n/g, "\n");
       expect(rendered).toBe(golden);
+   });
+
+   it("documents every reason it answers, in the v0 spec and the docs table", () => {
+      const repo = path.join(import.meta.dir, "..", "..", "..");
+      const spec = fs.readFileSync(path.join(repo, "api-doc.yaml"), "utf8");
+      const known = spec.slice(spec.indexOf("Known values:"));
+      const docs = fs.readFileSync(
+         path.join(repo, "docs", "api-overview.md"),
+         "utf8",
+      );
+      const answered = new Set(
+         Object.values(snapshot).flatMap((s) => {
+            const http = s.http as { json?: { reason?: string } } | null;
+            const reason = http?.json?.reason;
+            return reason ? [reason] : [];
+         }),
+      );
+      const undocumented = [...answered].filter(
+         (reason) =>
+            !new RegExp(`\\b${reason}\\b`).test(
+               known.slice(0, known.indexOf("problems:")),
+            ) || !docs.includes(`| \`${reason}\``),
+      );
+      expect(undocumented).toEqual([]);
    });
 
    it("covers every error class errors.ts exports", () => {
@@ -783,7 +1362,13 @@ describe("error mapping snapshot", () => {
       for (const [, make] of CASES) {
          const error = make();
          const kind = errors.errorKind(error);
-         if (error instanceof Error && registered.has(error.constructor)) {
+         // A refused filesystem access on the cause chain answers from its
+         // own row, whatever the error's class.
+         if (
+            error instanceof Error &&
+            registered.has(error.constructor) &&
+            !errors.filesystemAccessFailure(error)
+         ) {
             expect(kind as string).toBe(registered.get(error.constructor)!);
          }
       }

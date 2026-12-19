@@ -22,10 +22,11 @@
  * a served copy reaches it through its host, never by import.
  */
 
-import type { MalloyConfig } from "@malloydata/malloy";
+import type { Connection, MalloyConfig } from "@malloydata/malloy";
 import { connectionConfigOf } from "./connection_type";
 import { managedScopeOf } from "./dialects/ducklake_catalog";
 import { runInternalSQL } from "./duckdb_lockdown";
+import { quoteIdentifier, sqlString } from "./quoting";
 
 /** A `[catalog, schema, table]` read through a destination, plain names. */
 export type DestinationTable = readonly [string, string, string];
@@ -33,8 +34,8 @@ export type DestinationTable = readonly [string, string, string];
 /** What runs a statement on the session that reads the tables: its rows. */
 type Run = (sql: string) => Promise<Record<string, unknown>[]>;
 
-const literal = (value: string) => `'${value.replace(/'/g, "''")}'`;
-const ident = (value: string) => `"${value.replace(/"/g, '""')}"`;
+const literal = (value: string) => sqlString(value, "duckdb");
+const ident = (value: string) => quoteIdentifier(value, "duckdb");
 
 /**
  * Whether `file` lies under one of `prefixes` (each ending in one `/`), as a
@@ -157,6 +158,23 @@ export async function sameCatalogTablesReadable(
       config.connections.lookupConnection(read.alias),
       config.connections.lookupConnection(read.connection),
    ]);
+   return managedTablesReadableOn(destination, managed, read);
+}
+
+/**
+ * {@link sameCatalogTablesReadable} on connections already resolved: whether
+ * every table of `read` is, now, a base table of `destination` made only
+ * of files the storage scope of `managed` (the managed connection
+ * `read.connection` names) reaches. A package's extract binding reads a
+ * managed connection's tables through a destination this way, before each
+ * statement. Throws when a read fails: the caller treats that as no.
+ */
+export async function managedTablesReadableOn(
+   destination: Connection,
+   managed: object,
+   read: Pick<SameCatalogRead, "connection" | "tables">,
+): Promise<boolean> {
+   if (read.tables.length === 0) return true;
    // The scope the managed connection's secret was built with; none
    // recorded (not attached here, or not managed) reads nothing.
    const prefixes = managedScopeOf(managed, read.connection);

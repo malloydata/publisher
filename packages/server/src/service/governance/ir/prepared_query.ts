@@ -77,6 +77,17 @@ export async function readPreparedQuery(runnable: {
 }
 
 /**
+ * The source a runnable's compiled query reads (its `structRef`, by alias
+ * else name): what a `queryName` run is gated and tagged by. Throws when the
+ * query cannot be prepared.
+ */
+export async function runTargetSourceOf(runnable: {
+   getPreparedQuery(): Promise<unknown>;
+}): Promise<string | undefined> {
+   return structRefName((await readPreparedQuery(runnable)).structRef);
+}
+
+/**
  * `_query.givenUsage` of a prepared query: the ids of the givens the query
  * reads, through the fields and joins it uses and their defaults, and not
  * through a field it leaves unread. Undefined when the prepared query carries
@@ -324,7 +335,7 @@ function holds(
 }
 
 /** An aggregate the expression itself computes over rows. */
-function computesAggregate(e: unknown): boolean {
+export function computesAggregate(e: unknown): boolean {
    return holds(
       e,
       (n) =>

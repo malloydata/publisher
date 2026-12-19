@@ -86,7 +86,8 @@ export function assertWithinModelRowLimit(
       // swallow the error.
       recordQueryCapExceeded("rows", source);
       throw new PayloadTooLargeError(
-         `Query returned more than ${maxRows} rows. Refine the query (add a LIMIT or more selective WHERE) or raise PUBLISHER_MAX_QUERY_ROWS.`,
+         `Query returned more than ${maxRows} rows. Refine the query (add a LIMIT or more selective WHERE) or raise PUBLISHER_QUERY_MAX_ROWS.`,
+         "rows",
       );
    }
 }
@@ -105,9 +106,21 @@ export function assertWithinModelByteLimit(
    if (serializedBytes > maxBytes) {
       recordQueryCapExceeded("bytes", source);
       throw new PayloadTooLargeError(
-         `Query response exceeded ${maxBytes} bytes (was ${serializedBytes}). Project fewer columns, add a LIMIT, or raise PUBLISHER_MAX_RESPONSE_BYTES.`,
+         `Query response exceeded ${maxBytes} bytes (was ${serializedBytes}). Project fewer columns, add a LIMIT, or raise PUBLISHER_QUERY_MAX_RESPONSE_BYTES.`,
+         "bytes",
       );
    }
+}
+
+/**
+ * Whether `JSON.stringify` threw because the value is too large to write as
+ * one string: a `RangeError` ("Invalid string length" under node, "Out of
+ * memory" under bun). A stack overflow is also a `RangeError` but a problem
+ * of nesting, not size, so it is not one. The one test every serializer that
+ * falls back on size uses.
+ */
+export function isTooLargeToSerialize(error: unknown): boolean {
+   return error instanceof RangeError && !/call stack/i.test(error.message);
 }
 
 /**
@@ -137,13 +150,7 @@ export function stringifyQueryResponse(
    try {
       return JSON.stringify(response, replacer);
    } catch (error) {
-      if (
-         !(error instanceof RangeError) ||
-         // "Maximum call stack size exceeded": deep nesting, not size.
-         /call stack/i.test(error.message)
-      ) {
-         throw error;
-      }
+      if (!isTooLargeToSerialize(error)) throw error;
       recordQueryCapExceeded("unserializable", source);
       throw new ResponseUnserializableError(
          // Omitted when disabled: "byte cap: 0" would read as a zero-byte cap.

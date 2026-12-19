@@ -17,21 +17,13 @@ export { orders, lines }
 ##! experimental { access_modifiers persistence virtual_source }
 import { lines } from "m.malloy.rollup-author.malloy"
 
-type: orders__rollup__m_region__7877d8b1__type is {
-   m::timestamp,
-   region::string,
-   n__partial::number
-}
-source: orders__rollup__m_region__7877d8b1__served is __served_copy_alias_of_lake.virtual('14db554405415a132affe4fd532e2a9bb42a117547176c6284f76a93f28d2356')::orders__rollup__m_region__7877d8b1__type extend {
-  internal rename:
-    m__tf is m
-  dimension:
-    m is m__tf.month
+import { orders__rollup__m_region__75e7c0f9__built is orders__rollup__m_region__75e7c0f9 } from "m.malloy.preaggregate.malloy"
+source: orders__rollup__m_region__75e7c0f9__served is orders__rollup__m_region__75e7c0f9__built extend {
   measure:
-    #(rollup) grain=["region", "m"] storage="lake"
+    #(rollup) grain=["region", "m"]
     n is n__partial.sum()
 }
-source: orders is orders__rollup__m_region__7877d8b1__served include { internal: n__partial public: * }
+source: orders is orders__rollup__m_region__75e7c0f9__served include { internal: n__partial public: * }
 export { orders, lines }
 
 // ==== <pkg>/m.malloy (text 3 of 3)
@@ -49,7 +41,7 @@ source: orders is orders__rollup__region__409e9efb__served include { internal: t
 }
 export { orders, lines }
 
-// ==== <pkg>/m.malloy.preaggregate.malloy
+// ==== <pkg>/m.malloy.preaggregate.malloy (text 1 of 2)
 ##! experimental.persistence
 import { orders__rollup_base is orders } from "m.malloy.rollup-author.malloy"
 
@@ -59,6 +51,19 @@ source: orders__rollup__region__409e9efb is orders__rollup_base -> {
     region
   aggregate:
     total__partial is amount.sum()
+}
+
+// ==== <pkg>/m.malloy.preaggregate.malloy (text 2 of 2)
+##! experimental.persistence
+import { orders__rollup_base is orders } from "m.malloy.rollup-author.malloy"
+
+#@ persist
+source: orders__rollup__m_region__75e7c0f9 is orders__rollup_base -> {
+  group_by:
+    m
+    region
+  aggregate:
+    n__partial is count()
 }
 
 // ==== <pkg>/m.malloy.rollup-author.malloy
@@ -76,7 +81,7 @@ source: orders is orders_raw extend {
   dimension: m is created_at.month
   #(rollup) grain=["region"]
   measure: total is amount.sum()
-  #(rollup) grain=["region", "m"] storage="lake"
+  #(rollup) grain=["region", "m"]
   measure: n is count()
   view: by_region is { group_by: region; aggregate: total }
 }

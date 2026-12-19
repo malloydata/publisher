@@ -11,7 +11,6 @@ import type {
 import { ErrorCode } from "@modelcontextprotocol/sdk/types.js";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { URL } from "url";
-import { MCP_ERROR_MESSAGES } from "../../../src/mcp/mcp_constants"; // Keep for error message checks
 
 // --- Import E2E Test Setup ---
 import {
@@ -223,9 +222,9 @@ describe.serial("MCP Tool Handlers (E2E Integration)", () => {
          // Revert to expecting type: "text" for McpError caught by SDK
          expect(result.content?.[0]?.type).toBe("text");
          // Check the error message in the content
-         expect(result.content?.[0]?.text).toBe(
+         expect(result.content?.[0]?.text).toStartWith(
             // Match the message including the prefix added by the client/framework
-            `MCP error ${ErrorCode.InvalidParams}: ${MCP_ERROR_MESSAGES.MUTUALLY_EXCLUSIVE_PARAMS}`,
+            `MCP error ${ErrorCode.InvalidParams}: \`queryName\` cannot be sent with \`query\``,
          );
       });
 
@@ -250,9 +249,9 @@ describe.serial("MCP Tool Handlers (E2E Integration)", () => {
          // Revert to expecting type: "text" for McpError caught by SDK
          expect(result.content?.[0]?.type).toBe("text");
          // Check the error message in the content
-         expect(result.content?.[0]?.text).toBe(
+         expect(result.content?.[0]?.text).toStartWith(
             // Match the message including the prefix added by the client/framework
-            `MCP error ${ErrorCode.InvalidParams}: ${MCP_ERROR_MESSAGES.MISSING_REQUIRED_PARAMS}`,
+            `MCP error ${ErrorCode.InvalidParams}: The request names nothing to run.`,
          );
       });
 

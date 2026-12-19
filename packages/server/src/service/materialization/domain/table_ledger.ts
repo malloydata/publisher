@@ -5,7 +5,8 @@
  * Who may drop a table a run built, over time: the rules the reclaim
  * executes, as total functions of facts it gathers. A table is dropped only
  * when every rule says nothing still reads it; any doubt keeps it, so each
- * rule's safety direction is "keep". Two rules:
+ * rule's safety direction is "keep". Three rules, the last for an extract's
+ * generations:
  *
  * - {@link renameVerdict}: a table a readable name replaced (the run built
  *   its source under a new name or in a new place). Kept until the
@@ -13,12 +14,32 @@
  *   the old name; an author's own `name=` is never dropped.
  * - {@link dropVerdict}: a table a run being given back named. Kept while a
  *   committed run names it, there or (by its table segment) anywhere.
+ * - {@link generationKept}: an extract's generation, which its entry's
+ *   `extract` names, or its table's name for a target a run recorded
+ *   writing without an entry ({@link isExtractGeneration}).
+ *   Its claim is its address's head row in the destination's catalog, taken
+ *   in the generation's own transaction, and its owner is the build that
+ *   committed it under its tagged snapshot (run/extract_catalog.ts); neither
+ *   is a run-store claim or an ownership mark. It is given back with its
+ *   version, or once superseded on its serving line
+ *   ({@link supersededGenerations}), and then by {@link dropVerdict} as any
+ *   table is, its snapshot expired with it unless another run names that
+ *   snapshot ({@link droppedGenerationSnapshots}).
+ * - {@link supersededGenerations}: which of a serving line's generations a
+ *   standalone run that committed and bound may give back: all but the
+ *   bound one and the one before it.
  *
  * Pure: the reclaimer gathers the facts (the run store, the serving line)
  * and acts on the verdict (the drop, the record of what it kept).
  */
 
-import type { KeptTableReason } from "./types";
+import { entryGeneration, namesExtractGeneration } from "./extract_generation";
+import { recordedTableKey } from "./physical_table";
+import {
+   entryDestination,
+   type KeptTableReason,
+   type ManifestEntry,
+} from "./types";
 
 /**
  * Why a table a readable name replaced is kept, in the order the rules ask.
@@ -26,12 +47,12 @@ import type { KeptTableReason } from "./types";
  * ({@link KeptTableReason}); the rest are logged only.
  */
 export type RenameGuard =
-   | "replacement-not-committed"
-   | "not-serving-replacement"
-   | "not-in-package-records"
-   | "still-served"
+   | "replacement_not_committed"
+   | "not_serving_replacement"
+   | "not_in_package_records"
+   | "still_served"
    | "may_be_served"
-   | "still-referenced"
+   | "still_referenced"
    | "author_name";
 
 /** What the reclaim knows about one replaced table, all of it in memory. */
@@ -60,13 +81,13 @@ export interface RenameFacts {
  * by the drop.
  */
 export function renameVerdict(facts: RenameFacts): RenameGuard | undefined {
-   if (!facts.replacementCommitted) return "replacement-not-committed";
-   if (!facts.replacementServed) return "not-serving-replacement";
-   if (!facts.builtByPackage) return "not-in-package-records";
-   if (facts.servedThere) return "still-served";
+   if (!facts.replacementCommitted) return "replacement_not_committed";
+   if (!facts.replacementServed) return "not_serving_replacement";
+   if (!facts.builtByPackage) return "not_in_package_records";
+   if (facts.servedThere) return "still_served";
    if (facts.servedByLeaf) return "may_be_served";
    if (facts.referencedElsewhere || facts.claimedByActiveRun) {
-      return "still-referenced";
+      return "still_referenced";
    }
    if (!facts.publisherNamed) return "author_name";
    return undefined;
@@ -79,9 +100,9 @@ export function renameVerdict(facts: RenameFacts): RenameGuard | undefined {
  */
 export function isTransientGuard(guard: RenameGuard): boolean {
    return (
-      guard === "replacement-not-committed" ||
-      guard === "not-serving-replacement" ||
-      guard === "still-referenced"
+      guard === "replacement_not_committed" ||
+      guard === "not_serving_replacement" ||
+      guard === "still_referenced"
    );
 }
 
@@ -111,4 +132,179 @@ export function dropVerdict(facts: {
    if (facts.referencedThere) return "still_referenced";
    if (facts.referencedByLeaf) return "may_be_served";
    return "drop";
+}
+
+/**
+ * Whether a manifest entry is an extract's generation: its `extract` says
+ * so, or, for a table a run recorded writing (a write target, which carries
+ * no `extract`), its name is a generation's. A drop cannot be undone, so a
+ * recorded target named as a generation is kept as one.
+ */
+export function isExtractGeneration(
+   entry: Pick<ManifestEntry, "extract" | "physicalTableName">,
+): boolean {
+   return (
+      entry.extract !== undefined ||
+      namesExtractGeneration(entry.physicalTableName)
+   );
+}
+
+/**
+ * Whether a reclaim keeps an extract's generation without asking
+ * {@link dropVerdict}: every reclaim but the two that decide generations
+ * (`decidesGenerations`), an archived or deleted version's own and a
+ * serving line's superseded ones ({@link supersededGenerations}). Deleting
+ * a run is record-only for an extract, a host's generations are the host's,
+ * and an incremental generation's table is an earlier one's.
+ */
+export function generationKept(facts: {
+   decidesGenerations: boolean;
+}): boolean {
+   return !facts.decidesGenerations;
+}
+
+/** One committed standalone run of a serving line, as the retention rule reads it. */
+export interface LineRun {
+   id: string;
+   /** When it committed, in ms. */
+   committedAt: number;
+   /**
+    * Whether its package bound it (its record's `autoLoad: "loaded"`). A run
+    * that did not bind never served, so it never starts an older
+    * generation's grace. Absent: bound.
+    */
+   bound?: boolean;
+   entries: readonly ManifestEntry[];
+}
+
+/**
+ * The generation tables of a serving line that a reclaim may give back, once
+ * its newest run (`newestId`) has committed and its package has bound it,
+ * each with every generation on it (an incremental generation shares its
+ * base's table). Per extract address and destination, among the generations
+ * the line's runs name:
+ *
+ * - every generation the newest run names is kept (the bound one), and the
+ *   newest one older than the newest of those (the previous one, which a
+ *   rollback by deleting the newest run serves); with none named by the
+ *   newest run (its extract left the model), the newest one is kept;
+ * - a generation is superseded only once the first BOUND run that named a
+ *   newer one committed no later than `settledBefore`, so a statement that
+ *   began on it before the rebind has ended: a run whose bind failed left
+ *   the older generation serving, so its commit starts no grace;
+ * - a table is given back only when every generation on it is superseded.
+ *
+ * A generation with no address or number is kept. What else keeps a table
+ * (another run's reference, a loaded copy's binding, a registered manifest)
+ * is the reclaim's keep-set, asked after this.
+ */
+export function supersededGenerations(
+   line: readonly LineRun[],
+   newestId: string,
+   settledBefore: number,
+): ManifestEntry[][] {
+   interface Seen {
+      entry: ManifestEntry;
+      generation: number;
+      /** The first commit of a bound run naming it; Infinity if none. */
+      firstNamedAt: number;
+   }
+   const newest = line.find((r) => r.id === newestId);
+   if (!newest) return [];
+   const byAddress = new Map<string, Map<number, Seen>>();
+   const tableHolds = new Map<string, { kept: boolean; entries: Seen[] }>();
+   const addressOf = (e: ManifestEntry) =>
+      e.extract?.address === undefined
+         ? undefined
+         : JSON.stringify([e.extract.address, entryDestination(e) ?? ""]);
+   for (const run of line) {
+      for (const entry of run.entries) {
+         if (!isExtractGeneration(entry)) continue;
+         const table = recordedTableKey(entry);
+         const holds = tableHolds.get(table) ?? { kept: false, entries: [] };
+         tableHolds.set(table, holds);
+         const address = addressOf(entry);
+         const generation = entryGeneration(entry);
+         if (address === undefined || generation === undefined) {
+            holds.kept = true;
+            continue;
+         }
+         const gens = byAddress.get(address) ?? new Map<number, Seen>();
+         byAddress.set(address, gens);
+         const seen = gens.get(generation);
+         const namedAt = run.bound === false ? Infinity : run.committedAt;
+         if (!seen) {
+            const s = { entry, generation, firstNamedAt: namedAt };
+            gens.set(generation, s);
+            holds.entries.push(s);
+         } else if (namedAt < seen.firstNamedAt) {
+            seen.firstNamedAt = namedAt;
+         }
+      }
+   }
+   const keptGenerations = new Set<Seen>();
+   for (const [address, gens] of byAddress) {
+      const bound = newest.entries
+         .filter((e) => addressOf(e) === address)
+         .map(entryGeneration)
+         .filter((g): g is number => g !== undefined);
+      for (const g of bound) keptGenerations.add(gens.get(g)!);
+      const ordered = [...gens.values()].sort(
+         (a, b) => b.generation - a.generation,
+      );
+      const top = bound.length > 0 ? Math.max(...bound) : undefined;
+      const previous =
+         top === undefined
+            ? ordered[0]
+            : ordered.find((s) => s.generation < top);
+      if (previous) keptGenerations.add(previous);
+      // When each stopped serving: the first bound commit of a newer one.
+      // Walked newest first, carrying the earliest such commit, so the
+      // pass is linear in the generations (a long history has thousands).
+      let supersededAt = Infinity;
+      for (const s of ordered) {
+         if (!(supersededAt <= settledBefore)) keptGenerations.add(s);
+         supersededAt = Math.min(supersededAt, s.firstNamedAt);
+      }
+   }
+   const out: ManifestEntry[][] = [];
+   for (const holds of tableHolds.values()) {
+      if (holds.kept || holds.entries.length === 0) continue;
+      if (holds.entries.some((s) => keptGenerations.has(s))) continue;
+      out.push(
+         holds.entries
+            .sort((a, b) => a.generation - b.generation)
+            .map((s) => s.entry),
+      );
+   }
+   return out;
+}
+
+/**
+ * The snapshots of the generations a reclaim dropped (`dropped`), by
+ * destination, less each one a run's entries in `others` still name: a drop
+ * alone frees no files, and a snapshot another run names stays readable.
+ */
+export function droppedGenerationSnapshots(
+   dropped: readonly ManifestEntry[],
+   others: readonly (readonly ManifestEntry[])[],
+): { byDestination: Map<string, number[]>; keep: Set<number> } {
+   const keep = new Set<number>();
+   for (const entries of others) {
+      for (const e of entries) {
+         if (typeof e.extract?.snapshot === "number") {
+            keep.add(e.extract.snapshot);
+         }
+      }
+   }
+   const byDestination = new Map<string, number[]>();
+   for (const e of dropped) {
+      const snapshot = e.extract?.snapshot;
+      const destination = entryDestination(e);
+      if (!destination || typeof snapshot !== "number") continue;
+      const list = byDestination.get(destination) ?? [];
+      list.push(snapshot);
+      byDestination.set(destination, list);
+   }
+   return { byDestination, keep };
 }

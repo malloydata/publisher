@@ -3,6 +3,7 @@
 
   python3 import_cases.py --set evals/<set>            # check
   python3 import_cases.py --set evals/<set> --stamp    # check, and seal questions
+  python3 import_cases.py --set evals/<set> --amend q7  # take the author's new wording
 
 WHY
 
@@ -21,7 +22,21 @@ question is. After that, a mismatch means somebody edited a question, which is
 the one edit an eval set must never absorb silently -- narrowing a question to
 match what an answerer keeps doing deletes the case's whole purpose and reads
 as a pass. `--stamp` refuses to overwrite an existing stamp for the same
-reason. A question that genuinely has to change gets a new `qid`.
+reason. A question changes only when it is wrong (it names something the data
+does not hold, or says something false): `R repair --question` rewords it,
+keeps its `qid`, re-stamps the seal and records the old one. A question is
+never reworded to settle an ambiguity.
+
+AN AMENDMENT
+
+When the question's author sends new wording, that is a revision of the same
+question, not a new one. Change the case's `question` to their text, keep
+their amended request under `as-received/` as a new file, and run `--amend
+<qid>`. It refuses wording that is not a whole line of an as-received file
+other than the one holding the old wording, bumps `caseRevision`, records
+`amendment: {fromQuestionSha, fromRevision, source}`, re-seals, and puts a
+verified golden of any kind, and one that holds a value, back to
+`provisional`.
 
 WHAT IT REFUSES
 
@@ -29,7 +44,7 @@ A golden holding a VALUE that claims `verified` without saying what verified
 it. `verified` means two differently shaped derivations agreed through the
 truth package, and an import has performed neither, so an imported value is
 `provisional` however confident its author was. A `criteria` golden holds no
-value and is exempt: the author's clauses are the key, and there is nothing to
+value and is exempt: the author's clauses are the golden, and there is nothing to
 re-derive.
 
 EXIT CODES
@@ -39,20 +54,25 @@ EXIT CODES
   2  usage error (argparse), or the set is unreadable
 """
 from __future__ import annotations
+import sys as _sys; _sys.dont_write_bytecode = True  # a host may mount this package read-only
 
 import argparse
 import hashlib
 import json
 import pathlib
 import sys
-from typing import Any
+from typing import Any, Iterable
 
-# `verified_wrong` is a key a person has established is wrong. Three files
-# accepted it (ledger-schema.md, golden-side-door.md, run_baseline.py reads it
-# off the case to return `golden_verified_wrong`) and this one rejected it, so
-# a mature set carrying an adjudicated key failed validation.
-STATUSES = ("verified", "provisional", "invalid", "ambiguous", "verified_wrong")
-SPLITS = ("dev", "holdout")
+# The golden statuses and the groups are Golden's and Collect's rules (eval-loop's
+# boxes/golden_rules.py and boxes/collect_rules.py). This file once kept its own
+# list of statuses, which lacked the two storage writes (`needs_review`,
+# `repaired`), so `R sample-logs keys` stopped on any set pulled from storage
+# that held a reviewed or repaired golden.
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2] / "eval-loop" / "scripts"))
+from boxes import golden_rules  # noqa: E402
+from boxes.collect_rules import GROUPS as SPLITS  # noqa: E402
+
+STATUSES = golden_rules.STATUSES
 
 
 def sha256_text(text: str) -> str:
@@ -103,13 +123,107 @@ def holds_value(golden: dict[str, Any]) -> bool:
     """A golden asserting a value, as opposed to prose criteria or a refusal.
 
     `value` of 0 and an empty row artifact are both real keys, so truthiness is
-    the wrong test. An explicit `"value": null` is NOT a key, though: that is
+    the wrong test. An explicit `"value": null` is NOT a golden, though: that is
     how the ecommerce set's four refusal cases say there is no number, and
-    reading the key's mere presence counted them as holding one.
+    reading the golden's mere presence counted them as holding one.
     """
     if golden.get("kind") in ("criteria", "unanswerable"):
         return False
     return golden.get("value") is not None or "path" in golden
+
+
+# The entity kinds each get_context `target_type` can return. One definition,
+# pinned against the server by score_retrieval_test; its goldens are the types
+# the server accepts.
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2]
+                       / "eval-answer" / "scripts"))
+from score_retrieval import KINDS_BY_TARGET  # noqa: E402
+import ledger  # noqa: E402
+
+TARGET_TYPES = tuple(KINDS_BY_TARGET)
+
+
+def search_target_findings(case: dict[str, Any], where: str,
+                           qid: Any) -> list[str]:
+    """The shape of an optional `searchTargets` list. Never its ids' existence.
+
+    Whether an id names a real entity is a question about the model, which
+    this script does not read; `check_findable.py` answers it. This catches
+    what would otherwise score silently wrong: a target type the server
+    rejects, a golden that is not a `kind:source:name` id, a group written as a
+    bare string, which a scorer would read one letter at a time, and
+    a golden the target's own type can never return. `target_type` is a hard
+    filter on the server, so a `dimension` target keyed to a measure scores a
+    miss on every run however the agent words it.
+    """
+    targets = case.get("searchTargets")
+    if targets is None:
+        return []
+    if not isinstance(targets, list):
+        return [f"{where} {qid}: `searchTargets` is not a list"]
+    out = []
+    for i, t in enumerate(targets, 1):
+        at = f"{where} {qid}: searchTargets[{i}]"
+        if not isinstance(t, dict):
+            out.append(f"{at} is not an object")
+            continue
+        if t.get("target_type") not in TARGET_TYPES:
+            out.append(f"{at}: `target_type` is {t.get('target_type')!r}, "
+                       f"expected one of {TARGET_TYPES}")
+        text = t.get("search_text")
+        if text is not None and not (isinstance(text, str) and text.strip()):
+            out.append(f"{at}: `search_text` must be a non-empty string, or "
+                       f"absent for a target that enumerates its type")
+        values = t.get("example_values")
+        if values is not None and not isinstance(values, list):
+            out.append(f"{at}: `example_values` must be a list")
+        exp = t.get("expectedEntities")
+        if exp is None:
+            continue
+        if not isinstance(exp, dict):
+            out.append(f"{at}: `expectedEntities` is not an object")
+            continue
+        tags = t.get("tags")
+        if tags is not None and not (isinstance(tags, list)
+                                     and all(isinstance(x, str) for x in tags)):
+            out.append(f"{at}: `tags` must be a list of strings")
+        req = [[r] for r in exp.get("required") or []]
+        if exp.get("absent") not in (None, True, False):
+            out.append(f"{at}: `absent` must be true or false")
+        if exp.get("absent") and (req or exp.get("requiredAnyOf")):
+            out.append(f"{at}: `absent` says nothing in the model answers this "
+                       f"target, so it cannot also name a required id. Fix: "
+                       f"drop one, or move a near miss to `closest`")
+        if exp.get("closest") and not exp.get("absent"):
+            out.append(f"{at}: `closest` is the near miss an `absent` target "
+                       f"may return. Fix: set `absent: true`, or use `acceptable`")
+        for g in exp.get("requiredAnyOf") or []:
+            if not isinstance(g, list):
+                out.append(f"{at}: a `requiredAnyOf` group is "
+                           f"{type(g).__name__}, expected a list of ids. Fix: "
+                           f'[["measure:s:a", "measure:s:b"]]')
+                continue
+            req.append(g)
+        bad = False
+        for eid in ([e for g in req for e in g] + list(exp.get("acceptable") or [])
+                    + list(exp.get("closest") or [])):
+            parts = eid.split(":", 2) if isinstance(eid, str) else []
+            if len(parts) < 3 or not all(parts):
+                bad = True
+                out.append(f"{at}: {eid!r} is not a kind:source:name id. Fix: "
+                           f'"measure:order_items:total_sales"')
+        kinds = KINDS_BY_TARGET.get(t.get("target_type"))
+        # An empty set is a target type Publisher answers with nothing, so
+        # there is no kind to check a golden against.
+        if bad or not kinds:
+            continue
+        for g in req:
+            if not any(e.split(":", 1)[0] in kinds for e in g):
+                out.append(f"{at}: a `{t['target_type']}` target can never "
+                           f"return {' | '.join(g)}, because `target_type` is "
+                           f"a hard filter. Fix: move it to a target of its "
+                           f"own kind")
+    return out
 
 
 def read_cases(path: pathlib.Path) -> tuple[list[dict[str, Any]], list[str]]:
@@ -121,6 +235,9 @@ def read_cases(path: pathlib.Path) -> tuple[list[dict[str, Any]], list[str]]:
     """
     cases: list[dict[str, Any]] = []
     findings: list[str] = []
+    # A set's own file keeps its holdout and test goldens sealed (ledger.seal_set):
+    # they are read back in, so a sealed case is checked with its golden.
+    sealed = ledger.sealed_keys(path.parent) if path.name == "cases.jsonl" else {}
     for n, line in enumerate(path.read_text().splitlines(), start=1):
         if not line.strip():
             continue
@@ -132,12 +249,14 @@ def read_cases(path: pathlib.Path) -> tuple[list[dict[str, Any]], list[str]]:
         if not isinstance(parsed, dict):
             findings.append(f"{path.name}:{n}: not a JSON object")
             continue
-        cases.append(parsed)
+        cases.append(ledger.unseal(parsed, sealed))
     return cases, findings
 
 
-def check_case(case: dict[str, Any], where: str) -> tuple[list[str], list[str]]:
-    """(findings, review items) for one case."""
+def check_case(case: dict[str, Any], where: str,
+               conventions: Any = None) -> tuple[list[str], list[str]]:
+    """(findings, review items) for one case. `conventions` are set.json's,
+    which a golden's attested definitions name."""
     findings: list[str] = []
     review: list[str] = []
     qid = case.get("qid") or "<no qid>"
@@ -156,6 +275,15 @@ def check_case(case: dict[str, Any], where: str) -> tuple[list[str], list[str]]:
                         "because a split chosen after the first failures is "
                         "not a holdout")
 
+    patterns, family = case.get("patterns"), case.get("family")
+    if patterns is not None and not (isinstance(patterns, list) and patterns
+                                     and all(isinstance(x, str) and x.strip() for x in patterns)):
+        findings.append(f"{where} {qid}: `patterns` must be a non-empty list of "
+                        "pattern names, such as [\"rank\", \"season\"]. Fix: see "
+                        "skill:eval-loop reference/sizing-a-set.md")
+    if family is not None and not (isinstance(family, str) and family.strip()):
+        findings.append(f"{where} {qid}: `family` must be a name, such as "
+                        "\"top-species\": the template the question was written from")
     stamp = case.get("questionSha")
     problem = stamp_problem(stamp) if stamp is not None else None
     if problem:
@@ -164,12 +292,17 @@ def check_case(case: dict[str, Any], where: str) -> tuple[list[str], list[str]]:
         findings.append(
             f"{where} {qid}: the question does not match its `questionSha`. "
             "Either the question was edited after import, which is never "
-            "allowed, or the stamp is wrong. Fix: restore the question, or "
-            "give the new wording a new qid")
+            "allowed, or the stamp is wrong. Fix: restore the question; a "
+            "question that is wrong is reworded only by R repair --question, "
+            "and an author's own amended wording is taken by --amend <qid>; "
+            "both keep the qid and re-stamp the seal")
+
+    findings += search_target_findings(case, where, qid)
 
     golden = case.get("golden")
     if golden is None:
-        review.append(f"{qid}: no golden. It measures coverage, not accuracy")
+        review.append(f"{qid}: no golden. A run does not answer it until it has a verified one; "
+                      "derive one (eval-import reference/deriving-a-golden.md), or leave it to count what was asked")
         return findings, review
     if not isinstance(golden, dict):
         findings.append(f"{where} {qid}: `golden` is not an object")
@@ -189,7 +322,7 @@ def check_case(case: dict[str, Any], where: str) -> tuple[list[str], list[str]]:
                 "clauses are the criteria")
         if not golden.get("rubric"):
             findings.append(f"{where} {qid}: `kind: criteria` with no "
-                            "`golden.rubric`. The clauses ARE the key, so "
+                            "`golden.rubric`. The clauses ARE the golden, so "
                             "there is nothing to judge against")
     elif status == "verified" and holds_value(golden):
         by = golden.get("verifiedBy")
@@ -203,7 +336,7 @@ def check_case(case: dict[str, Any], where: str) -> tuple[list[str], list[str]]:
         #
         # `authored_query` and an absent value are both import-time claims. A
         # re-derivation through the truth package is not, which is why
-        # verify_goldens' own markers pass: a mature set whose keys were
+        # verify_goldens' own markers pass: a mature set whose goldens were
         # promoted must keep validating.
         if by in (None, "", "authored_query", "authored_number"):
             claim = (f"`verifiedBy: {by}`" if by else "no `verifiedBy`")
@@ -215,12 +348,21 @@ def check_case(case: dict[str, Any], where: str) -> tuple[list[str], list[str]]:
                 "`provisional`, then re-derive through the truth package and "
                 "promote (verify_goldens.py --promote)")
 
+    # The go-forward shape: who has the authority, the definitions and where
+    # each comes from, the rubric in parts (golden_rules.shape_findings).
+    findings += [f"{where} {qid}: {x}" for x in golden_rules.shape_findings(golden, conventions)]
+    review += [f"{qid}: {x}" for x in golden_rules.shape_gaps(golden)]
+
     value = golden.get("value")
     if kind == "scalar" and value is not None and not isinstance(value, dict):
+        # One row of one named column is already the shape, minus the list.
+        row = value[0] if isinstance(value, list) and len(value) == 1 else None
+        fix = (json.dumps(row) if isinstance(row, dict) and len(row) == 1
+               else f'{{"<column>": {json.dumps(value)}}}')
         findings.append(
             f"{where} {qid}: `kind: scalar` holds a bare {type(value).__name__}. "
             "It must name the query's column, or the value check cannot pair "
-            f'it with a result. Fix: `"value": {{"answer": {json.dumps(value)}}}`, '
+            f'it with a result. Fix: `"value": {fix}`, '
             "with the column name the canonical query returns")
 
     if golden.get("verifiedBy") == "authored_query" and not golden.get("canonicalQuery"):
@@ -279,6 +421,110 @@ def stamp_cases(path: pathlib.Path, cases: list[dict[str, Any]]) -> int:
     return stamped
 
 
+AS_RECEIVED = "as-received"
+
+
+def amendment_source(set_dir: pathlib.Path, question: str, old_stamp: str,
+                     others: Iterable[str] = ()) -> str | None:
+    """The file under `<set>/as-received/` that holds `question` as a whole line (spaces at either end aside),
+    as a path relative to the set, or None. The author's own file is the only proof that the new wording is
+    theirs. A file that also holds the old wording as a line (it matches the old seal) is the one the case was
+    imported from, and never proves an amendment: an amended request is a file of its own. So is a file that holds
+    another case's current question (`others`): it is that case's source, and a case could otherwise take
+    another's question as its own amendment. Another case's question is looked for anywhere in the file, not only
+    as a line, since its source may be a table or JSON. A question that is only part of a line (a cut-down question, or a
+    short one inside a longer text) proves nothing."""
+    root = set_dir / AS_RECEIVED
+    if not root.is_dir():
+        return None
+    want = question.strip()
+    theirs = {o.strip() for o in others if isinstance(o, str) and o.strip()}
+    for f in sorted(p for p in root.rglob("*") if p.is_file()):
+        try:
+            text = f.read_text(errors="replace")
+        except OSError:
+            continue
+        lines = [l.strip() for l in text.splitlines()]
+        if want in lines and not any(l and stamp_matches(old_stamp, l) for l in lines) \
+                and not any(o in text for o in theirs):
+            return f.relative_to(set_dir).as_posix()
+    return None
+
+
+def amend_case(set_dir: pathlib.Path, path: pathlib.Path, qid: str) -> str:
+    """Take an author's amended question for `qid`: the question in the cases
+    file has been changed to the new wording, and that wording is in a file
+    as a whole line of a file under as-received/ other than the one the case
+    came from (amendment_source). Same qid, `caseRevision` + 1, `amendment`
+    records the old seal and the file, the seal follows the new wording, and a
+    verified golden of any kind, or one that holds a value, goes back to
+    provisional (it answered the old wording).
+    Returns what it did; raises ValueError with the fix when it cannot.
+
+    This is not `R repair --question`: a repair rewords a question that is
+    wrong, inside a workflow run. An amendment is the author's own new text,
+    and the as-received file is what lets it through."""
+    lines = path.read_text().splitlines()
+    sealed = ledger.sealed_keys(set_dir) if path.name == "cases.jsonl" else {}
+    at = None
+    for i, line in enumerate(lines):
+        try:
+            obj = json.loads(line) if line.strip() else None
+        except json.JSONDecodeError:
+            continue
+        if isinstance(obj, dict) and obj.get("qid") == qid:
+            if at is not None:
+                raise ValueError(f"--amend {qid}: the qid is on two lines. Fix the duplicate first")
+            at = i
+    if at is None:
+        raise ValueError(f"--amend {qid}: no case has that qid in {path.name}")
+    case = ledger.unseal(json.loads(lines[at]), sealed)
+    question = case.get("question")
+    stamp = case.get("questionSha")
+    if not isinstance(question, str) or not question.strip():
+        raise ValueError(f"--amend {qid}: the case has no question")
+    if not stamp:
+        raise ValueError(f"--amend {qid}: the question was never sealed, so there is nothing to "
+                         "amend. Fix: run --stamp")
+    problem = stamp_problem(stamp)
+    if problem:
+        raise ValueError(f"--amend {qid}: {problem}")
+    if stamp_matches(stamp, question):
+        raise ValueError(f"--amend {qid}: the question still matches its seal. Fix: write the "
+                         "author's new wording into the case's `question` first, byte for byte")
+    others = []
+    for i, line in enumerate(lines):
+        try:
+            obj = json.loads(line) if line.strip() and i != at else None
+        except json.JSONDecodeError:
+            continue
+        if isinstance(obj, dict) and isinstance(obj.get("question"), str):
+            others.append(obj["question"])
+    source = amendment_source(set_dir, question, stamp, others)
+    if source is None:
+        raise ValueError(f"--amend {qid}: the new wording is not a whole line of any file under {AS_RECEIVED}/ "
+                         f"other than the one the case was imported from or another case's source. Fix: copy the author's amended request "
+                         f"into {AS_RECEIVED}/ as a new file, as it arrived, with the new wording on a line of its "
+                         "own; an edit nobody sent is never an amendment")
+    was = int(case.get("caseRevision") or 1)
+    case["caseRevision"] = was + 1
+    case["amendment"] = {"fromQuestionSha": stamp, "fromRevision": was, "source": source}
+    case["questionSha"] = sha256_text(question)[:max(STAMP_MIN, len(stamp))]
+    golden = case.get("golden")
+    demoted = False
+    # Every verified golden answered the old wording: a criteria or unanswerable one's rubric too.
+    if isinstance(golden, dict) and (golden.get("status") == "verified"
+                                     or holds_value(golden) and golden.get("status") != "provisional"):
+        case["golden"] = {**golden, "status": "provisional"}
+        demoted = True
+    lines[at] = json.dumps(case)
+    path.write_text("".join(l + "\n" for l in lines))
+    if path.name == "cases.jsonl":
+        ledger.seal_set(set_dir)
+    return (f"amended {qid}: revision {was + 1}, from {source}"
+            + ("; its golden answered the old wording, so it is provisional again" if demoted else ""))
+
+
 def summarize(cases: list[dict[str, Any]], lines: int) -> list[str]:
     """The tally to report, scorable count first.
 
@@ -286,24 +532,26 @@ def summarize(cases: list[dict[str, Any]], lines: int) -> list[str]:
     actually score is usually much smaller, so it goes on the first line.
     """
     scorable = with_query = value_only = to_derive = no_golden = 0
-    verified_values = invalid = ambiguous = wrong = unrecognised = 0
+    verified_values = invalid = ambiguous = wrong = unrecognised = review = 0
     for case in cases:
         golden = case.get("golden")
         if not isinstance(golden, dict):
             no_golden += 1
             continue
         status = golden.get("status")
-        if status == "verified":
+        if status in STATUSES and golden_rules.scorable(status):
             scorable += 1
-            if holds_value(golden):
+            if status == "verified" and holds_value(golden):
                 verified_values += 1
+        elif status == "needs_review":
+            review += 1
         elif status == "invalid":
             invalid += 1
         elif status == "ambiguous":
             ambiguous += 1
         elif status == "verified_wrong":
             wrong += 1
-        elif status != "provisional":
+        elif status not in ("provisional", None):
             # check_case reports the status as a finding; the tally still has
             # to account for the case, or the lines below stop summing to the
             # headline and a reader cannot tell a miscount from a bad status.
@@ -311,7 +559,7 @@ def summarize(cases: list[dict[str, Any]], lines: int) -> list[str]:
         else:
             # Three different amounts of work, and the first summary called
             # them all "numbers only" -- including cases that arrived with no
-            # number at all, where the criteria describe a key nobody has
+            # number at all, where the criteria describe a golden nobody has
             # derived. That reads as "we have a number we distrust" when the
             # truth is "we have nothing yet".
             if golden.get("canonicalQuery"):
@@ -331,6 +579,8 @@ def summarize(cases: list[dict[str, Any]], lines: int) -> list[str]:
            f"  {provisional} provisional ({with_query} with their query, "
            f"{value_only} a number alone, {to_derive} nothing to compare yet)",
            f"  {no_golden} no golden (question only)"]
+    if review:
+        out.append(f"  {review} waiting for a person's review (needs_review)")
     if settled:
         out.append(f"  {settled} settled unscorable ({invalid} invalid, "
                    f"{ambiguous} ambiguous, {wrong} verified wrong)")
@@ -359,17 +609,39 @@ def main() -> int:
                     help="write questionSha where absent; never overwrites an "
                          "existing stamp. Rewrites the cases file as one "
                          "compact JSON object per line")
+    ap.add_argument("--show-values", action="store_true",
+                    help="for a person: print each review item and finding in full. "
+                         "Without it only where each is (file and line) is printed: "
+                         "an item can quote a golden's value or a rubric's figure, and "
+                         "an agent that edits the model reads this output")
+    ap.add_argument("--amend", metavar="QID", action="append", default=[],
+                    help="take the author's amended wording for this qid: change the "
+                         "case's question first, and keep their amended request under "
+                         "as-received/. Same qid, caseRevision + 1, a new seal, the old "
+                         "one recorded. Repeatable")
     a = ap.parse_args()
+
+    def shown(item: str) -> str:
+        # "cases.jsonl:3: qid ...": keep the place, drop what it says.
+        return item if a.show_values else ": ".join(item.split(": ", 2)[:1]) + ": (details with --show-values)"
 
     cases_path = a.set_dir / a.cases
     if not cases_path.exists():
         print(f"{cases_path}: no such file", file=sys.stderr)
         return 2
 
+    for qid in a.amend:
+        try:
+            print(amend_case(a.set_dir, cases_path, qid))
+        except ValueError as e:
+            print(str(e), file=sys.stderr)
+            return 1
+
     cases, findings = read_cases(cases_path)
     lines = len([ln for ln in cases_path.read_text().splitlines() if ln.strip()])
 
     set_json = a.set_dir / "set.json"
+    meta: dict[str, Any] = {}
     if not set_json.exists():
         findings.append("set.json: missing. It names the set and carries "
                         "`datasetVersion`, which every run records")
@@ -385,14 +657,33 @@ def main() -> int:
 
     if a.stamp:
         stamped = stamp_cases(cases_path, cases)
+        if a.cases == "cases.jsonl":
+            # The holdout and test goldens go to the sealed folder, from the
+            # first write of the set (a stamp writes a sealed case whole).
+            ledger.seal_set(a.set_dir)
         print(f"stamped {stamped} question(s)"
               + (" (existing stamps left alone)" if stamped < len(cases) else ""))
+
+    # Every golden, the sealed ones too: the conventions' question lists are
+    # written from them (`--stamp`) and checked against them.
+    every = ledger.read_cases(a.set_dir) if a.cases == "cases.jsonl" else cases
+    conventions = meta.get("conventions")
+    if a.stamp and isinstance(conventions, list) and set_json.exists():
+        used = golden_rules.convention_questions(every)
+        listed = [dict(c, questions=used.get(str(c.get("id")), [])) if isinstance(c, dict) else c
+                  for c in conventions]
+        if listed != conventions:
+            meta["conventions"] = conventions = listed
+            set_json.write_text(json.dumps(meta, indent=2, ensure_ascii=False) + "\n")
+            print("wrote each convention's questions from the goldens that rest on it")
+    if conventions is not None:
+        findings += golden_rules.convention_findings(conventions, every)
 
     seen: dict[str, int] = {}
     review: list[str] = []
     for n, case in enumerate(cases, start=1):
         where = f"{a.cases}:{n}"
-        f, r = check_case(case, where)
+        f, r = check_case(case, where, conventions)
         findings += f
         review += r
         qid = case.get("qid")
@@ -408,13 +699,13 @@ def main() -> int:
     if review:
         print("\nREVIEW (not failures):")
         for item in review[:20]:
-            print(f"  {item}")
+            print(f"  {shown(item)}")
         if len(review) > 20:
             print(f"  ... and {len(review) - 20} more")
     if findings:
         print("\nFINDINGS:", file=sys.stderr)
         for item in findings:
-            print(f"  {item}", file=sys.stderr)
+            print(f"  {shown(item)}", file=sys.stderr)
         return 1
     return 0
 

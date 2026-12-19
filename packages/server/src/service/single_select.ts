@@ -3,6 +3,9 @@
 
 import { DuckDBInstance } from "@duckdb/node-api";
 import { BadRequestError } from "../errors";
+import { logger } from "../logger";
+import { DUCKDB_FATAL_ERROR, fatalErrorType } from "./duckdb_fatal";
+import { registerHeldDuckDBInstance } from "./duckdb_instance_caps";
 import {
    introspectionCallInParse,
    introspectionNameIn,
@@ -25,32 +28,59 @@ import {
  */
 let parser: Promise<DuckDBInstance> | undefined;
 
-/**
- * The statement separator `@malloydata/db-duckdb` splits raw SQL on before it
- * runs any of it (its DuckDB dialect's `hackSplitComment`). The connector
- * splits with `String.prototype.split` on this exact, case-sensitive text,
- * wherever it appears: inside a comment or a string literal too. So DuckDB's
- * parser reads the text after it as part of a comment, while the connector
- * runs it as a statement of its own.
- */
-export const DUCKDB_STATEMENT_SEPARATOR = "-- hack: split on this";
+/** The parser instance's `memory_limit`. */
+const PARSER_MEMORY_LIMIT = "64MB";
+
+// Defined beside the string-literal helpers that must write around it.
+import { DUCKDB_STATEMENT_SEPARATOR } from "./quoting";
+export { DUCKDB_STATEMENT_SEPARATOR };
 
 /** Whether the connector would split `sql` into more than one statement. */
 export function containsStatementSeparator(sql: string): boolean {
    return sql.includes(DUCKDB_STATEMENT_SEPARATOR);
 }
 
-async function parserInstance(): Promise<DuckDBInstance> {
+function parserInstance(): Promise<DuckDBInstance> {
    if (!parser) {
       parser = DuckDBInstance.create(":memory:", {
          threads: "1",
+         // It parses, and holds nothing: a small cap, counted in the memory
+         // budget's sum (duckdb_instance_caps.ts) like every held instance.
+         memory_limit: PARSER_MEMORY_LIMIT,
          enable_external_access: "false",
-      }).catch((error) => {
-         parser = undefined;
-         throw error;
-      });
+      })
+         .then((instance) => {
+            registerHeldDuckDBInstance(instance, PARSER_MEMORY_LIMIT);
+            return instance;
+         })
+         .catch((error) => {
+            parser = undefined;
+            throw error;
+         });
    }
    return parser;
+}
+
+/**
+ * Drop the cached parser after a fatal DuckDB error so the next parse builds a
+ * new one. It never marks liveness: this parses caller SQL, and one bad
+ * statement must not restart the pod.
+ */
+function resetParserOnFatal(
+   error: unknown,
+   instance: Promise<DuckDBInstance>,
+): void {
+   if (!(error instanceof Error) || !DUCKDB_FATAL_ERROR.test(error.message)) {
+      return;
+   }
+   // Concurrent parses on the same dead instance reset and log it once.
+   if (parser !== instance) return;
+   parser = undefined;
+   // Never closed here: closeSync under a parse still inside connect() frees the database under a threadpool worker (exit 139), and the instance holds no thread.
+   logger.warn("The SQL parser's DuckDB instance was invalidated; resetting", {
+      code: "duckdb_parser_invalidated",
+      fatalType: fatalErrorType(error),
+   });
 }
 
 /**
@@ -64,7 +94,8 @@ export async function serializeSQL(sql: string): Promise<{
    errorMessage?: string;
    statements?: unknown[];
 }> {
-   const connection = await (await parserInstance()).connect();
+   const instance = parserInstance();
+   const connection = await (await instance).connect();
    try {
       const prepared = await connection.prepare(
          "SELECT json_serialize_sql($1::VARCHAR) AS j",
@@ -83,6 +114,9 @@ export async function serializeSQL(sql: string): Promise<{
          errorMessage: parsed.error_message,
          statements: parsed.statements,
       };
+   } catch (error) {
+      resetParserOnFatal(error, instance);
+      throw error;
    } finally {
       connection.closeSync();
    }
@@ -95,10 +129,12 @@ export async function serializeSQL(sql: string): Promise<{
 export async function countStatements(
    sql: string,
 ): Promise<number | undefined> {
-   const connection = await (await parserInstance()).connect();
+   const instance = parserInstance();
+   const connection = await (await instance).connect();
    try {
       return (await connection.extractStatements(sql)).count;
-   } catch {
+   } catch (error) {
+      resetParserOnFatal(error, instance);
       return undefined;
    } finally {
       connection.closeSync();
@@ -109,7 +145,8 @@ export async function countStatements(
 export async function classifySelect(
    sql: string,
 ): Promise<{ selects: number } | { refused: string }> {
-   const connection = await (await parserInstance()).connect();
+   const instance = parserInstance();
+   const connection = await (await instance).connect();
    try {
       const prepared = await connection.prepare(
          "SELECT json_serialize_sql($1::VARCHAR) AS j",
@@ -125,6 +162,9 @@ export async function classifySelect(
          return { refused: parsed.error_message ?? "it could not be parsed" };
       }
       return { selects: parsed.statements?.length ?? 0 };
+   } catch (error) {
+      resetParserOnFatal(error, instance);
+      throw error;
    } finally {
       connection.closeSync();
    }

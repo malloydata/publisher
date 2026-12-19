@@ -2,7 +2,10 @@
 // SPDX-License-Identifier: MIT
 
 import { Manifest } from "@malloydata/malloy";
-import { beforeEach, describe, expect, it, spyOn } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
+import { installSettings } from "../../../test_helpers/settings_env";
+import { currentSessionScope } from "../../sessions/scope";
+import { applicationName } from "../../sessions/postgres_sessions";
 import * as sinon from "sinon";
 import { logger } from "../../../logger";
 import { BuildInstruction } from "../domain/types";
@@ -199,7 +202,7 @@ describe("buildOneSource", () => {
          'ALTER TABLE "MY_SCHEMA"."orders_v1" RENAME TO "MY_SCHEMA"."orders_v1_oabcdef12345"',
          'ALTER TABLE "MY_SCHEMA"."orders_v1_abcdef123456" RENAME TO "MY_SCHEMA"."orders_v1"',
          'DROP TABLE IF EXISTS "MY_SCHEMA"."orders_v1_oabcdef12345"',
-         "SELECT table_catalog, table_schema, table_name, column_name, data_type, numeric_precision, numeric_scale FROM information_schema.columns WHERE lower(table_name) = lower('orders_v1') AND lower(table_schema) = lower('MY_SCHEMA') ORDER BY ordinal_position",
+         "SELECT table_catalog, table_schema, table_name, column_name, data_type, numeric_precision, numeric_scale FROM information_schema.columns WHERE table_name = 'orders_v1' AND table_schema = 'MY_SCHEMA' ORDER BY ordinal_position",
       ]);
       // The manifest keeps the logical name the control plane sent.
       expect(entry.physicalTableName).toBe("MY_SCHEMA.orders_v1");
@@ -388,12 +391,95 @@ describe("buildOneSource", () => {
          '"schema"."orders_base"',
       );
       // The logical (unquoted) name is what the CREATE was told to produce, and
-      // is exactly what quoteTablePath quoted for the DDL — read mirrors write.
+      // is exactly what quoteManifestTablePath quoted for the DDL — read mirrors write.
       const created = runSQL
          .getCalls()
          .map((c) => c.args[0] as string)
          .find((s) => s.startsWith("CREATE TABLE"))!;
       expect(created).toContain('"schema"."orders_base_abcdef123456"');
+   });
+});
+
+describe("buildOneSource names its run on every statement, with query metadata off", () => {
+   let ctx: ReturnType<typeof createMocks>;
+   let restore: (() => void) | undefined;
+   beforeEach(() => {
+      // The shipped default: query.metadataEnabled off.
+      restore = installSettings({ env: {} }).restore;
+      ctx = createMocks();
+   });
+   afterEach(() => restore?.());
+
+   /** Build `orders` in `dialect`, recording each statement's bag, lane and session path. */
+   async function buildOn(dialect: string) {
+      const seen: {
+         bag: unknown;
+         lane: string | undefined;
+         path: string | undefined;
+      }[] = [];
+      const runSQL = sinon.stub().callsFake(async (_sql, options) => {
+         const scope = currentSessionScope();
+         seen.push({
+            bag: options?.queryMetadata,
+            lane: scope?.lane,
+            path: scope?.path,
+         });
+      });
+      await (
+         ctx.service.collaborators as unknown as {
+            buildOneSource: (options: unknown) => Promise<unknown>;
+         }
+      ).buildOneSource({
+         persistSource: fakeSource({
+            name: "orders",
+            sourceEntityId: "abcdef1234567890",
+            sql: "SELECT * FROM t",
+            dialectName: dialect,
+         }),
+         instruction: {
+            sourceEntityId: "abcdef1234567890",
+            materializedTableId: "mt-1",
+            physicalTableName: "orders_v1",
+            realization: "COPY",
+         },
+         connection: { runSQL },
+         manifest: new Manifest(),
+         environment: {
+            getApiConnection: () => ({}),
+            getEnvironmentName: () => "env",
+            getEnvironmentPath: () => "/tmp/env",
+         },
+         builtEntries: {},
+         buildMetadata: {
+            packageMaterialization: null,
+            context: { queryClass: "materialize", runId: "caller-run" },
+            publisherRunId: "mat-9",
+         },
+      });
+      return seen;
+   }
+
+   it.each(["standardsql", "snowflake"])(
+      "tags each %s build statement publisher_run, the run's own id",
+      async (dialect) => {
+         const seen = await buildOn(dialect);
+         expect(seen.length).toBeGreaterThan(0);
+         for (const { bag } of seen) {
+            expect(bag).toEqual({ publisher_run: "mat-9" });
+         }
+      },
+   );
+
+   it("leaves a statement whose tag would be a SQL comment untagged, and names the run in the session's path for application_name", async () => {
+      const seen = await buildOn("postgres");
+      for (const { bag } of seen) expect(bag).toBeUndefined();
+      // The build's own statements; a catalog read goes in its own lane.
+      const built = seen.filter((s) => s.lane === "build");
+      expect(built.length).toBeGreaterThan(0);
+      for (const { path } of built) expect(path).toBe("build/mat-9");
+      expect(applicationName("build", "build/mat-9")).toBe(
+         "malloy-publisher/build/build/mat-9",
+      );
    });
 });
 
@@ -455,7 +541,6 @@ describe("buildOneSource reports upstreamReuse from the manifest it substituted 
          ctx.service.collaborators as unknown as {
             buildOneSource: (...args: unknown[]) => Promise<{
                upstreamReuse?: string;
-               upstreamRecomputeReason?: string;
             }>;
          }
       ).buildOneSource({
@@ -484,6 +569,5 @@ describe("buildOneSource reports upstreamReuse from the manifest it substituted 
          },
       });
       expect(entry.upstreamReuse).toBe("reused");
-      expect(entry.upstreamRecomputeReason).toBeUndefined();
    });
 });

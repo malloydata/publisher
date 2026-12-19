@@ -45,7 +45,7 @@ source: car is base include { internal: social; public: pid }
 const PAST = "car extend { dimension: z is social } -> { select: z }";
 const WITHIN = "car -> { select: pid }";
 
-const REPORT = `## artifact { layout=linear title="Cells" tiles=["${PAST}", "${WITHIN}"] }
+const REPORT = `## artifact { layout="linear" title="Cells" tiles=["${PAST}", "${WITHIN}"] }
 import "m.malloy"
 `;
 

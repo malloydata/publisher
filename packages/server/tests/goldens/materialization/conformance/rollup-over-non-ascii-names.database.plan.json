@@ -110,22 +110,7 @@
       "bestellungen__rollup______83ff97ff@<pkg>/m.malloy.preaggregate.malloy": "m.malloy"
     }
   },
-  "loadWarnings": [
-    {
-      "code": "deprecated-preaggregate-annotation",
-      "message": "Measure `summe` on source `bestellungen` uses `#@ preaggregate`, a deprecated synonym of `#(rollup)`: it is read and built exactly as `#(rollup) grain=[\"地域\"]`. Write `#(rollup)` instead (see https://github.com/malloydata/publisher/blob/main/docs/materialization-migration.md#preaggregate).",
-      "model": "m.malloy",
-      "severity": "warn",
-      "subject": "bestellungen"
-    },
-    {
-      "code": "deprecated-preaggregate-annotation",
-      "message": "Measure `件数` on source `bestellungen` uses `#@ preaggregate`, a deprecated synonym of `#(rollup)`: it is read and built exactly as `#(rollup) grain=[\"地域\"]`. Write `#(rollup)` instead (see https://github.com/malloydata/publisher/blob/main/docs/materialization-migration.md#preaggregate).",
-      "model": "m.malloy",
-      "severity": "warn",
-      "subject": "bestellungen"
-    }
-  ],
+  "loadWarnings": [],
   "wirePlan": {
     "graphs": [
       {

@@ -17,8 +17,8 @@
  * breaking a strict client (the control plane rejects unknown enum values).
  */
 
+import { refusesPastBound } from "../domain/freshness";
 import type { components } from "../../../api";
-import { readTier } from "../domain/placement";
 import { SQL_EMBED_FIX } from "../domain/source_decline";
 import type { Tier } from "../domain/vocabulary";
 import {
@@ -33,14 +33,6 @@ type PersistSourcePlan = components["schemas"]["PersistSourcePlan"];
 
 /** The `code` of the package warning for a materialized source no published query can reach. */
 export const MATERIALIZATION_UNREACHABLE_CODE = "materialization-unreachable";
-
-/**
- * The `code` of the package warning for a `storage=` source whose destination
- * the environment does not configure: every build into it fails, so the
- * source serves live.
- */
-const MATERIALIZATION_DESTINATION_MISSING_CODE =
-   "materialization-destination-missing";
 
 /**
  * The `code` of the package warning for a database source whose connection
@@ -64,21 +56,82 @@ const MATERIALIZATION_CONTRACT_MISSING_CODE =
 const MATERIALIZATION_TABLE_INCOMPATIBLE_CODE =
    "materialization-table-incompatible";
 
-/**
- * The live verdict reasons that carry a publish warning of their own, with its
- * code. The other live reasons are warned where their cause is found (storage
- * mode, refusals).
- */
-export const VERDICT_WARNING_CODES: Readonly<
-   Partial<Record<ServeVerdictReason, string>>
+/** What a verdict reason means past the verdict itself. */
+interface VerdictReasonFacts {
+   /**
+    * The publish warning code the reason carries of its own. The other live
+    * reasons are warned where their cause is found (refusals).
+    */
+   warningCode?: string;
+   /**
+    * No build changes it, judged on an item with no table: a run skips the
+    * item, so it is `not_buildable`, never `awaiting_build`.
+    */
+   unbuildable?: true;
+   /**
+    * The caller-safe sentence the path report warns with. Never the package
+    * warning's own text, which can carry a refusal's detail; that stays on
+    * the package's warnings and its status.
+    */
+   callerMessage: string;
+}
+
+/** Each verdict reason's {@link VerdictReasonFacts}. */
+const VERDICT_REASONS: Readonly<
+   Record<ServeVerdictReason, VerdictReasonFacts>
 > = {
-   unreachable: MATERIALIZATION_UNREACHABLE_CODE,
-   destination_missing: MATERIALIZATION_DESTINATION_MISSING_CODE,
-   connection_cannot_hold_table:
-      MATERIALIZATION_CONNECTION_CANNOT_HOLD_TABLE_CODE,
-   contract_missing: MATERIALIZATION_CONTRACT_MISSING_CODE,
-   incompatible: MATERIALIZATION_TABLE_INCOMPATIBLE_CODE,
+   unreachable: {
+      warningCode: MATERIALIZATION_UNREACHABLE_CODE,
+      callerMessage:
+         "No source the package publishes reaches this table, so no query is answered from it.",
+   },
+   row_level_gate: {
+      callerMessage:
+         "Every published entry point over this table carries a row-level gate it cannot keep yet, so its queries are answered live.",
+   },
+   refused: {
+      callerMessage:
+         "The package refuses to serve this table, so its queries are answered live; the package's warnings say why.",
+   },
+   served_copy: {
+      callerMessage:
+         "Only the served copy reads this table, and it does not answer from it here, so its queries are answered live.",
+   },
+   materialization_off: {
+      unbuildable: true,
+      callerMessage:
+         "Only the served copy reads this table, and no model file of the package has a served copy, so its queries are answered live.",
+   },
+   stale: {
+      callerMessage:
+         "This table is past its freshness bound, so its queries are answered per its freshness fallback until a build refreshes it.",
+   },
+   connection_cannot_hold_table: {
+      warningCode: MATERIALIZATION_CONNECTION_CANNOT_HOLD_TABLE_CODE,
+      unbuildable: true,
+      callerMessage:
+         "This table's connection cannot hold a table, so its queries are answered live.",
+   },
+   incompatible: {
+      warningCode: MATERIALIZATION_TABLE_INCOMPATIBLE_CODE,
+      callerMessage:
+         "This table no longer matches the column contract its build recorded, so its queries are answered live until a build rebuilds it.",
+   },
+   contract_missing: {
+      warningCode: MATERIALIZATION_CONTRACT_MISSING_CODE,
+      callerMessage:
+         "This table carries no column contract, so its queries are answered live until a build rebuilds it in full.",
+   },
 };
+
+/** A verdict reason's {@link VerdictReasonFacts}, undefined for one it does not know. */
+export function verdictReasonFacts(
+   reason: string,
+): VerdictReasonFacts | undefined {
+   return Object.hasOwn(VERDICT_REASONS, reason)
+      ? VERDICT_REASONS[reason as ServeVerdictReason]
+      : undefined;
+}
 
 /** Why a materialized source's table answers no query. Open: see the module doc. */
 type ServeVerdictReason =
@@ -86,14 +139,14 @@ type ServeVerdictReason =
    | "refused"
    /** Nothing on the package's published surface reaches it. */
    | "unreachable"
-   /** Every entry point over it carries a row-level gate the tier cannot keep. */
+   /** Every entry point over it carries a row-level gate its table cannot keep. */
    | "row_level_gate"
-   /** Its table is past its freshness window, and its fallback does not serve stale. */
+   /**
+    * Its table is past its freshness bound (`freshness.max`, or twice the
+    * window), so it has lost its binding. The code keeps its name; within
+    * the bound a table serves, marked stale on the path report.
+    */
    | "stale"
-   /** Its storage table is bound, but every model's source of that name is another source. */
-   | "shadowed"
-   /** `storage=` names a destination the environment does not configure. */
-   | "destination_missing"
    /** Database, on a connection whose type creates no tables. */
    | "connection_cannot_hold_table"
    /**
@@ -117,16 +170,6 @@ type ServeVerdictReason =
     */
    | "incompatible"
    /**
-    * A bound table withdrawn after a failed recompile, reload or publish,
-    * whose upstream (a warehouse table it was built from) could not be read
-    * then, or at any read since, so
-    * whether it changed is not known: answered live until a read of it
-    * succeeds and finds it unchanged. Judges nothing about the table itself,
-    * so it never counts as stale. The plan's `upstream_unread` refusal is
-    * the same cause found before a table was ever addressed.
-    */
-   | "upstream_unread"
-   /**
     * A source the served copy reads (a `#(materialize)` one, or a `#@ persist`
     * one), bound, but no model's compiled served copy reads its table;
     * `notServedIn` names each model and its `served-copy-not-served`
@@ -144,26 +187,18 @@ export type PersistedResultOf =
      }
    | { queryName: string; sourceID?: string; sourceName?: string };
 
-/**
- * Whether one named view of a stored source compiles against a compile-only
- * served copy over bindings declared from the plan's output columns, on a
- * preview.
- */
-export interface ViewServeVerdict {
-   view: string;
-   verdict: "serves" | "live";
-   /** The compile error that sends it live. */
-   detail?: string;
-}
-
 /** One model whose served copy holds a source but does not read its table, and why. */
 export interface NotServedIn {
    /** The model file. */
    model: string;
    /**
     * Every `served-copy-not-served` reason for the source in that model (on
-    * the source, or on the model's whole copy), most actionable first;
-    * `not_rerooted` alone when no warning names one.
+    * the source, or on the model's whole copy), most actionable first, then
+    * `inherited_gate` whenever a row-level gate the copy cannot graft
+    * declines its queries here (they are answered live). With neither,
+    * `through_base` alone (a refinement left as written by design, read through the
+    * re-rooted source it refines) or `not_rerooted` alone (no reason at all:
+    * a Publisher defect).
     */
    reasons: string[];
 }
@@ -196,17 +231,24 @@ export interface ServeVerdict {
     * The mechanism that declared it, in the table kinds' words: `persist`
     * (`#@ persist` on a source), `materialize` (`#(materialize)`), `view`
     * (`#@ persist` on a view), `query` (`#@ persist` on a named query), or
-    * `preaggregate` (a rollup).
+    * `preaggregate` (a rollup); `extract` for an `#(extract)`
+    * (`PackageMaterialization.withExtractVerdicts`).
     */
-   origin: TableOrigin;
-   /** Where its table lives: the source's own connection, or a `storage=` destination. */
-   tier: "database" | "storage";
+   origin: TableOrigin | "extract";
+   /**
+    * Where its table lives: the source's own connection (`database`), or,
+    * for an extract, its managed catalog (`extract`).
+    */
+   tier: Tier;
    /**
     * `serves`: bound, and queries can be answered from its table.
     * `awaiting_build`: nothing is bound yet; queries will be answered from
     * its table once a build binds it. `live`: no query will be, for `reason`.
+    * `extract`: it has no table of its own (refused as
+    * `extract_reader_stored`), and its queries are answered from the copy of
+    * the extract it reads, never live.
     */
-   verdict: "serves" | "awaiting_build" | "live";
+   verdict: "serves" | "awaiting_build" | "live" | "extract";
    reason?: ServeVerdictReason;
    /**
     * Each model that holds the source but does not read its table, with its
@@ -227,16 +269,36 @@ export interface ServeVerdict {
    message: string;
    /** For a `live` verdict, the changes that would let it serve. */
    fixes?: string[];
-   /** Per named view, for a stored source on a preview. */
-   views?: ViewServeVerdict[];
+   /**
+    * With `refused`: the stored source it refines whose table answers its
+    * queries through the served copy, although it has no table of its own,
+    * and that table's `tableId` (the one a query's `path.servedBy` names).
+    * Read off the compiled served copies and the plan, never a query.
+    */
+   readsThrough?: ReadThroughBase;
+   /** Its freshness window, as declared. */
+   freshnessWindow?: string;
+   /** Where the window came from. */
+   freshnessOrigin?: "table" | "package";
+   /** Its state now, while a table is bound. */
+   freshnessState?: "fresh" | "stale" | "expired";
+   /** When its next refresh is due. */
+   nextDueAt?: string;
+   /** Why its last refresh was skipped. */
+   lastSkipReason?: string;
 }
 
-/**
- * One bound table the bind held to its contract and left out, or (for
- * `upstream_unread`) one withdrawn while its upstream is not known.
- */
+/** The stored source a refused refinement is read through, and its table. */
+export interface ReadThroughBase {
+   sourceName: string;
+   /** The stored source's identity, `name@modelURL`: a name alone is ambiguous across models. */
+   sourceID: string;
+   tableId?: string;
+}
+
+/** One bound table the bind held to its contract and left out. */
 export interface ContractVerdict {
-   reason: "contract_missing" | "incompatible" | "upstream_unread";
+   reason: "contract_missing" | "incompatible";
    physicalTableName: string;
    builtAt?: string;
    incompatibility?: { code: string; columns: string[] };
@@ -263,11 +325,10 @@ export interface ServeVerdictFacts {
    /**
     * Whether a query let past a gated entry point may be answered from this
     * source's table, as the gate policy (`domain/gate_policy.ts`) decides it
-    * for the router: the served copy over a table it keeps the gate on (a
-    * database one, a `storage=` one admitted past its own gate), or a rollup whose variant keeps its base's
-    * gates.
+    * for the router: the served copy over a table it keeps the gate on, or
+    * a rollup whose variant keeps its base's gates.
     */
-   keepsGate(sourceID: string, tier: "database" | "storage"): boolean;
+   keepsGate(sourceID: string): boolean;
    /**
     * Why the bind refuses this source although the plan holds it (the
     * eligibility gate the bind applies, such as a rollup name two models
@@ -276,7 +337,6 @@ export interface ServeVerdictFacts {
    refusedAtBind(
       sourceID: string,
       source: PersistSourcePlan,
-      tier: "database" | "storage",
    ): string | undefined;
    /** Database: the plan's sourceEntityIds the bound manifest has a table for. */
    boundEntityIds: ReadonlySet<string>;
@@ -286,29 +346,12 @@ export interface ServeVerdictFacts {
     */
    freshEntityIds?: ReadonlySet<string>;
    /**
-    * Both tiers: the bound tables the bind left out because their entry
+    * The bound tables the bind left out because their entry
     * carries no contract (`contract_missing`) or because they no longer
     * match it (`incompatible`), by sourceEntityId, with the generation
     * judged. Absent: none.
     */
    contractVerdicts?: ReadonlyMap<string, ContractVerdict>;
-   /** Storage: the source names the package holds a serve binding for. */
-   boundStorageNames: ReadonlySet<string>;
-   /**
-    * The sourceIDs a storage binding stores (its `sourceIDs`), whatever the
-    * annotation says: the tier a query reads the source's table in
-    * (`storageLookupOf`).
-    */
-   boundStorageIds: ReadonlySet<string>;
-   /**
-    * The sourceIDs a storage binding still within its freshness window (or
-    * whose fallback serves stale) stores. Absent: every bound one is.
-    */
-   freshStorageIds?: ReadonlySet<string>;
-   /** Storage: the source names some model kept a binding for. */
-   servedStorageNames: ReadonlySet<string>;
-   /** Storage: the bound source names still fresh. Absent: every bound one is. */
-   freshStorageNames?: ReadonlySet<string>;
    /**
     * The plan's `#(materialize)` sources, by sourceID: `off` when the served
     * copy is off, else `serves` (whether it reads the table is
@@ -317,18 +360,21 @@ export interface ServeVerdictFacts {
     */
    materialize(sourceID: string): "serves" | "off" | undefined;
    /**
-    * Whether the compiled served copy re-rooted this source on its database
-    * table and on no storage table (it dropped the storage table: a field
-    * it does not carry, a refusal); undefined while it is off or has yet to
-    * compile. Absent: never.
-    */
-   servedCopyOnDatabaseOnly?(sourceID: string): boolean | undefined;
-   /**
     * How the models' compiled served copies left a source they read; undefined
     * while any served copy is off or has yet to compile, which reports
     * nothing. Absent: never judged.
     */
    servedCopyOutcome?(sourceID: string): ServedCopyOutcome | undefined;
+   /**
+    * For a source with no table of its own (refused at plan), the stored
+    * source it refines (by `extend` or rename) that some model's served copy
+    * re-roots and does not decline for a gate: its queries read that
+    * source's table through the served copy, by name. Its name, and its
+    * table's `tableId` (its plan `sourceEntityId`) when the plan addresses
+    * it. Undefined when none does, or the copy has yet to compile. Absent:
+    * never judged.
+    */
+   readThroughBase?(sourceID: string): ReadThroughBase | undefined;
    /**
     * A persisted view's generated build source (`#@ persist` on a view),
     * by its plan sourceID: the source and view it stores. A query reaches it
@@ -344,15 +390,6 @@ export interface ServeVerdictFacts {
     * Absent: none is.
     */
    declaredMaterialize?(sourceID: string): boolean;
-   /** Per stored source's plan sourceID, its views' verdicts (a preview). */
-   views?: ReadonlyMap<string, ViewServeVerdict[]>;
-   /**
-    * Whether the environment configures this storage destination: `false`
-    * only when the destination list is known and does not name it. Absent, or
-    * `undefined` (the list is not known), never warns: a deployment fact that
-    * cannot be read must not send a source live.
-    */
-   destinationConfigured(destinationName: string): boolean | undefined;
    /**
     * Whether this connection can hold a table, read from its capability:
     * `false` only when its configured type creates no tables. Absent, or
@@ -386,34 +423,6 @@ function originOf(
    return "persist";
 }
 
-/** The tier a query reads a plan source's table in ({@link readTier}). */
-function planTier(
-   sourceID: string,
-   source: PersistSourcePlan,
-   servedCopy: boolean,
-   facts: Pick<
-      ServeVerdictFacts,
-      | "servedCopyOnDatabaseOnly"
-      | "boundStorageIds"
-      | "freshStorageIds"
-      | "boundEntityIds"
-      | "freshEntityIds"
-   >,
-): Tier {
-   const databaseBound = facts.boundEntityIds.has(source.sourceEntityId);
-   return readTier({
-      storageBound: facts.boundStorageIds.has(sourceID),
-      storageFresh: facts.freshStorageIds?.has(sourceID) ?? true,
-      databaseBound,
-      databaseFresh:
-         databaseBound &&
-         (facts.freshEntityIds?.has(source.sourceEntityId) ?? true),
-      servedCopyOnDatabase:
-         servedCopy && facts.servedCopyOnDatabaseOnly?.(sourceID) === true,
-      declaredStorage: !!source.annotationFields?.storage?.trim(),
-   });
-}
-
 /**
  * Every materialized source's verdict, in plan order: planned sources first,
  * then refused ones.
@@ -430,27 +439,51 @@ export function computeServeVerdicts(facts: ServeVerdictFacts): ServeVerdict[] {
       // A rollup's refusal may sit beside its own plan entry, which already
       // has a verdict.
       if (sourceID in sources) continue;
+      const origin = originOf(sourceID, isRollupOrigin(refused.origin), facts);
+      if (refused.reason === "extract_reader_stored") {
+         out.push({
+            sourceName: refused.name,
+            sourceID,
+            ...(refused.modelPath ? { modelPath: refused.modelPath } : {}),
+            origin,
+            tier: "database",
+            verdict: "extract",
+            message:
+               `Not built, so it has no table of its own: ${refused.message} ` +
+               `Its queries are answered from the extract's copy, never live.`,
+         });
+         continue;
+      }
+      const base = facts.readThroughBase?.(sourceID);
       out.push({
          sourceName: refused.name,
          sourceID,
          ...(refused.modelPath ? { modelPath: refused.modelPath } : {}),
-         origin: originOf(
-            sourceID,
-            // `preaggregate` on `tier` is how a record before this release
-            // said rollup.
-            isRollupOrigin(refused.origin) || refused.tier === "preaggregate",
-            facts,
-         ),
-         tier: refused.tier === "storage" ? "storage" : "database",
+         origin,
+         tier: "database",
          verdict: "live",
          reason: "refused",
-         message: `Not built, so queries on it are answered live: ${refused.message}`,
+         message: refusedMessage(refused.message, base?.sourceName),
          fixes: [
             "Remove what the refusal names, or drop the annotation if the source is not meant to be materialized.",
          ],
+         ...(base ? { readsThrough: base } : {}),
       });
    }
    return out;
+}
+
+/**
+ * A refused source's verdict message: answered live, unless the served copy
+ * reads it through the stored source it refines, whose table then answers
+ * its queries although its own is never built.
+ */
+export function refusedMessage(why: string, base: string | undefined): string {
+   return base === undefined
+      ? `Not built, so queries on it are answered live: ${why}`
+      : `Not built, so it has no table of its own: ${why} Its queries ` +
+           `read the table of \`${base}\`, the stored source it refines, ` +
+           `through the served copy.`;
 }
 
 function verdictFor(
@@ -459,13 +492,12 @@ function verdictFor(
    facts: ServeVerdictFacts,
 ): ServeVerdict {
    const s = verdictSubjectOf(sourceID, source, facts);
-   const { origin, tier, storageBound, rollupBase, view, subject, live } = s;
+   const { origin, rollupBase, view, subject, live } = s;
 
    // Deployment facts. A table already bound is never called unbuildable:
    // what serves is reported as it is, and the fact is read only to explain
    // a table nothing has bound.
-   const destination = source.annotationFields?.storage?.trim();
-   const deployment = deploymentVerdict(s, destination, storageBound);
+   const deployment = deploymentVerdict(s);
    if (deployment) return deployment;
 
    const readName = rollupBase ?? view?.sourceName ?? source.name;
@@ -484,35 +516,30 @@ function verdictFor(
       );
    }
 
-   // `#(materialize)` is served by the served copy alone, on either tier
-   // (never through the database build manifest, which Malloy never
+   // `#(materialize)` is served by the served copy alone (never through the database build manifest, which Malloy never
    // substitutes for it), so the served copy decides its verdict.
    const materialized = facts.materialize(sourceID);
 
    // A gated entry point is answered from the table only when the gate
    // policy keeps the gate on it, as the router asks it.
    if (
-      !facts.keepsGate(sourceID, tier) &&
+      !facts.keepsGate(sourceID) &&
       facts.gated(readID, readName, source.modelPath)
    ) {
       return live(
          "row_level_gate",
          `Every published entry point that reads ${subject} carries a ` +
             `row-level gate (#(authorize) or #(access_filter)), which ` +
-            `${origin === "rollup" ? "a rollup" : tier === "storage" ? "the storage tier" : "this table"} cannot keep ` +
+            `${origin === "rollup" ? "a rollup" : "this table"} cannot keep ` +
             `yet, so every query that reaches it is answered live.`,
          [
-            // A database table already follows the first fix: only the
-            // gate's shape can change there.
-            tier === "storage"
-               ? "Materialize the source without storage= (database), where the gate is kept."
-               : "Make the gate the entry point's own row-level gate, which a table in the source's database keeps.",
+            "Make the gate the entry point's own row-level gate, which a table in the source's database keeps.",
             "Or publish an ungated entry point over it, for the queries that need no gate.",
          ],
       );
    }
 
-   const refusedAtBind = facts.refusedAtBind(sourceID, source, tier);
+   const refusedAtBind = facts.refusedAtBind(sourceID, source);
    if (refusedAtBind !== undefined) {
       return live(
          "refused",
@@ -533,7 +560,7 @@ function verdictFor(
          ["Query it from a model file, not a notebook or a report."],
       );
    }
-   return boundVerdict(s, storageBound, materialized);
+   return boundVerdict(s, materialized);
 }
 
 /** One planned source, as every phase of its verdict names and reads it. */
@@ -542,9 +569,6 @@ interface VerdictSubject {
    source: PersistSourcePlan;
    facts: ServeVerdictFacts;
    origin: ServeVerdict["origin"];
-   tier: "database" | "storage";
-   /** Whether the package holds a storage binding for it. */
-   storageBound: boolean;
    /** Whether its table is read through the served copy (not a rollup's or persisted result's leg). */
    servedCopy: boolean;
    base: Omit<ServeVerdict, "verdict" | "message">;
@@ -568,21 +592,17 @@ function verdictSubjectOf(
    const origin = originOf(sourceID, isRollupOrigin(source.origin), {
       materialize: facts.materialize,
    });
-   // Read once, for the deployment facts and the storage branch: one
-   // name-keyed lookup. The tier is the sourceID's.
-   const storageBound = facts.boundStorageNames.has(source.name);
    // A rollup, persisted view or persisted query is read through its own
-   // leg (`storageLookupOf`); everything else through the served copy.
+   // leg; everything else through the served copy.
    const servedCopy =
       !isRollupOrigin(source.origin) &&
       facts.persistedViewOf(sourceID) === undefined;
-   const tier = planTier(sourceID, source, servedCopy, facts);
    const base: Omit<ServeVerdict, "verdict" | "message"> = {
       sourceName: source.name,
       sourceID,
       ...(source.modelPath ? { modelPath: source.modelPath } : {}),
       origin,
-      tier,
+      tier: "database",
    };
    // A rollup is never queried by name: its base is what a query names.
    const rollupBase = source.preaggregate?.baseSourceName;
@@ -613,8 +633,6 @@ function verdictSubjectOf(
       source,
       facts,
       origin,
-      tier,
-      storageBound,
       servedCopy,
       base,
       rollupBase,
@@ -625,42 +643,12 @@ function verdictSubjectOf(
 }
 
 /**
- * A deployment fact that sends the source live: a `storage=`
- * destination the environment does not configure, or a database connection
- * that cannot hold a table. Undefined when neither does.
+ * A deployment fact that sends the source live: a connection that cannot hold
+ * a table. Undefined when it does not.
  */
-function deploymentVerdict(
-   s: VerdictSubject,
-   destination: string | undefined,
-   storageBound: boolean,
-): ServeVerdict | undefined {
-   const { sourceID, source, facts, tier, subject, live } = s;
+function deploymentVerdict(s: VerdictSubject): ServeVerdict | undefined {
+   const { source, facts, subject, live } = s;
    if (
-      tier === "storage" &&
-      destination &&
-      !storageBound &&
-      facts.destinationConfigured(destination) === false
-   ) {
-      // A preview's per-view verdicts still say what would serve once the
-      // destination exists, so they are kept.
-      const views = facts.views?.get(sourceID);
-      return {
-         ...(views && views.length > 0 ? { views } : {}),
-         ...live(
-            "destination_missing",
-            `${subject} declares storage="${destination}", but this environment ` +
-               `configures no storage destination of that name, so no build can ` +
-               `write its table and queries on it are answered live.`,
-            [
-               `Configure a storage destination named "${destination}" on the environment ` +
-                  `(one the config lists but the server rejected, such as an unsupported type, is skipped with the reason in the server log).`,
-               "Or name a configured destination in storage=, or drop storage= to build it in its own warehouse.",
-            ],
-         ),
-      };
-   }
-   if (
-      tier === "database" &&
       !facts.boundEntityIds.has(source.sourceEntityId) &&
       facts.connectionCanHoldTable(source.connectionName) === false
    ) {
@@ -670,7 +658,7 @@ function deploymentVerdict(
             `'${source.connectionName}' cannot create tables, so no build can ` +
             `write its table and queries on it are answered live.`,
          [
-            "Add storage= naming a configured storage destination, so the table is written there instead.",
+            "Materialize it on a connection that can create tables, or extract it into a managed DuckLake connection with #(extract).",
             "Or drop the annotation if the source is not meant to be materialized.",
          ],
       );
@@ -680,7 +668,7 @@ function deploymentVerdict(
 
 /**
  * The `live` verdict of a bound table the bind held to its contract and left
- * out, or withdrew while its upstream is unread; undefined when neither.
+ * out; undefined when it did not.
  */
 function contractLiveVerdict(s: VerdictSubject): ServeVerdict | undefined {
    const { source, facts, subject, live } = s;
@@ -690,22 +678,6 @@ function contractLiveVerdict(s: VerdictSubject): ServeVerdict | undefined {
       physicalTableName: judged.physicalTableName,
       ...(judged.builtAt ? { builtAt: judged.builtAt } : {}),
    };
-   if (judged.reason === "upstream_unread") {
-      return {
-         ...live(
-            "upstream_unread",
-            `${subject}'s table is bound, but the read of a warehouse table ` +
-               `it was built from failed, so whether that table changed since ` +
-               `the build is not known; no query is answered from it until a ` +
-               `read of it succeeds and finds it unchanged.`,
-            [
-               "Restore the warehouse connection, or the catalog read that failed: the package's next manifest bind or rebind reads it again.",
-               "Or reload the package.",
-            ],
-         ),
-         table,
-      };
-   }
    return judged.reason === "contract_missing"
       ? {
            ...live(
@@ -734,16 +706,96 @@ function contractLiveVerdict(s: VerdictSubject): ServeVerdict | undefined {
 }
 
 /**
+ * What a `served_copy` verdict says when no model's served copy reads the
+ * source's table, by what the models leaving it say: reasons a warning
+ * names; `through_base`, a refinement left as written by design that reads
+ * its re-rooted base by name; `inherited_gate`, a row-level gate the copy
+ * cannot graft, so its queries are answered live; or `not_rerooted`, no
+ * reason at all (a Publisher defect). Only the first has a warning to point
+ * at.
+ */
+function notServedWording(
+   subject: string,
+   copy: ServedCopyOutcome | undefined,
+   origin: string,
+): { message: string; fixes: string[] } {
+   const given = (copy?.notServedIn ?? []).flatMap((n) => n.reasons);
+   const byDesign = given.includes("through_base");
+   const ungrafted = given.includes("inherited_gate");
+   const unexplained = given.includes("not_rerooted");
+   const unwarned = ["through_base", "inherited_gate", "not_rerooted"];
+   const warned =
+      given.length === 0 || given.some((r) => !unwarned.includes(r));
+   const message =
+      `${subject}'s table is bound, but no model's served copy reads ` +
+      `it, so no query is answered from it` +
+      (copy && copy.notServedIn.length > 0
+         ? ` (${copy.notServedIn
+              .map((n) => `${n.model}: ${n.reasons.join(", ")}`)
+              .join("; ")})`
+         : "") +
+      "." +
+      (warned
+         ? " The served-copy-not-served warning on each model says why."
+         : "") +
+      (byDesign
+         ? " Where it is `through_base`, it is declared by refinement " +
+           "and left as written by design: it reads the source it " +
+           "refines by name, whose own table answers its queries."
+         : "") +
+      (ungrafted
+         ? " Where it is `inherited_gate`, the served copy replaces a " +
+           "source that declares a row-level gate (`#(access_filter)`) " +
+           "and cannot graft that gate on the copy, so its queries are " +
+           "answered live, under that gate, and no stored table answers " +
+           "them."
+         : "") +
+      (unexplained
+         ? " Where it is `not_rerooted`, no model names a reason and " +
+           "no warning says why: a Publisher defect, which the server " +
+           "log reports. A query on it may still be answered from the " +
+           "table of a source it is built on."
+         : "");
+   const fixes = [
+      ...(warned
+         ? [
+              "Fix what the served-copy-not-served warning names, if there is one.",
+           ]
+         : []),
+      ...(byDesign
+         ? [
+              "To serve it from its own table, declare it as a query (`<base> -> { select: * } extend { … }`); or drop its persist, since the table of the source it refines already answers its queries.",
+           ]
+         : []),
+      ...(ungrafted
+         ? [
+              "Declare the gate on the source itself, so the served copy keeps it where it serves the source from its table.",
+           ]
+         : []),
+      ...(unexplained
+         ? [
+              "Report it: the served copy left this source as written for no named reason.",
+           ]
+         : []),
+      ...(warned && origin === "materialize"
+         ? [
+              "Or drop #(materialize) from it if a source it is built on already answers its queries.",
+           ]
+         : []),
+   ];
+   return { message, fixes };
+}
+
+/**
  * The verdict of a source no deployment fact, reach, gate or
  * refusal sends live: served from its bound table, not built yet, or live
- * for what its binding says (stale, shadowed, not read by the served copy).
+ * for what its binding says (stale, not read by the served copy).
  */
 function boundVerdict(
    s: VerdictSubject,
-   storageBound: boolean,
    materialized: ReturnType<NonNullable<ServeVerdictFacts["materialize"]>>,
 ): ServeVerdict {
-   const { sourceID, source, facts, origin, tier, subject, live } = s;
+   const { sourceID, source, facts, origin, subject, live } = s;
    // Every source the served copy reads, `#(materialize)` or `#@ persist`,
    // is judged by what its compile did, the same fact its
    // `served-copy-not-served` warnings are read from; a copy yet to
@@ -755,16 +807,13 @@ function boundVerdict(
          : {}),
    };
    const base = { ...s.base, ...where };
-   // Left out of every copy only because a `.sql()` source's `%{}` reads it
-   // on another connection than its table: said as that, with its fix.
-   const sqlEmbedReasons = new Set(
-      (copy?.notServedIn ?? []).flatMap((n) => n.reasons),
-   );
+   // Left out of every copy only because a `.sql()` source embeds it bare:
+   // said as that, with its fix.
    const onlySqlEmbed =
       copy !== undefined &&
       copy.notServedIn.length > 0 &&
-      [...sqlEmbedReasons].every(
-         (r) => r === "sql_embed_cross_connection" || r === "sql_embed_bare",
+      copy.notServedIn.every((n) =>
+         n.reasons.every((r) => r === "sql_embed_bare"),
       );
    const notServed = (): ServeVerdict =>
       onlySqlEmbed
@@ -772,111 +821,43 @@ function boundVerdict(
               ...live(
                  "served_copy",
                  `${subject}'s table is bound, but a \`.sql()\` source's ` +
-                    "`%{}` reads it " +
-                    (sqlEmbedReasons.has("sql_embed_bare")
-                       ? "whole (`%{ <source> }`), which its stored table " +
-                         "cannot be embedded as"
-                       : "with SQL that runs on another connection than its " +
-                         "table is read on (a storage destination, or a " +
-                         "managed catalog read through one), which a `%{}` " +
-                         "cannot reach") +
-                    ", so no query is answered from it (" +
+                    "`%{}` reads it whole (`%{ <source> }`), which its " +
+                    "stored table cannot be embedded as, so no query is " +
+                    "answered from it (" +
                     copy.notServedIn.map((n) => n.model).join(", ") +
                     "). The served-copy-not-served warning names the " +
                     "`.sql()` source.",
-                 [...sqlEmbedReasons].map(
-                    (r) => SQL_EMBED_FIX[r as keyof typeof SQL_EMBED_FIX],
-                 ),
+                 [SQL_EMBED_FIX],
               ),
               ...where,
            }
          : notServedAny();
-   const notServedAny = (): ServeVerdict => ({
-      ...live(
-         "served_copy",
-         `${subject}'s table is bound, but no model's served copy reads ` +
-            `it, so no query is answered from it` +
-            (copy && copy.notServedIn.length > 0
-               ? ` (${copy.notServedIn
-                    .map((n) => `${n.model}: ${n.reasons.join(", ")}`)
-                    .join("; ")})`
-               : "") +
-            `. The served-copy-not-served warning on each model says why.`,
-         origin === "materialize"
-            ? [
-                 "Fix what the served-copy-not-served warning names, if there is one.",
-                 "Or drop #(materialize) from it if a source it is built on already answers its queries.",
-              ]
-            : [
-                 "Fix what the served-copy-not-served warning names, if there is one.",
-              ],
-      ),
-      ...where,
-   });
+   const notServedAny = (): ServeVerdict => {
+      const said = notServedWording(subject, copy, origin);
+      return { ...live("served_copy", said.message, said.fixes), ...where };
+   };
    const copyLeavesIt = copy !== undefined && !copy.serves;
 
    const stale = (): ServeVerdict =>
       live(
          "stale",
-         `${subject}'s table is past its freshness window, so no query is ` +
-            `answered from it until a build refreshes it.`,
-         [
-            "Run a build, or widen the freshness window, or set its fallback to stale_ok.",
-         ],
+         `${subject}'s table is past its freshness bound, so no query is ` +
+            `answered from it until a build refreshes it; the source answers ` +
+            `per its freshness.fallback.`,
+         ["Run a build, or widen the freshness window or freshness.max."],
       );
 
    const contractVerdict = () => contractLiveVerdict(s);
-
-   if (tier === "storage") {
-      const views = facts.views?.get(sourceID);
-      const withViews = views && views.length > 0 ? { views } : {};
-      if (!storageBound) {
-         return {
-            ...s.base,
-            ...withViews,
-            verdict: "awaiting_build",
-            message: `${subject} will serve from storage once a build binds its table.`,
-         };
-      }
-      const held = contractVerdict();
-      if (held) return held;
-      if (
-         materialized === undefined &&
-         origin !== "rollup" &&
-         !facts.servedStorageNames.has(source.name)
-      ) {
-         return live(
-            "shadowed",
-            `${subject}'s table is bound, but every model's source of that name ` +
-               `is a different source, so none is served from it.`,
-            [
-               "Give the materialized source a name no other model's source uses.",
-            ],
-         );
-      }
-      if (
-         facts.freshStorageNames &&
-         !facts.freshStorageNames.has(source.name)
-      ) {
-         return stale();
-      }
-      if (copyLeavesIt) return notServed();
-      return {
-         ...base,
-         ...withViews,
-         verdict: "serves",
-         message:
-            materialized === "serves"
-               ? `${subject} serves from storage, through its served copy.`
-               : `${subject} serves from storage.`,
-      };
-   }
 
    if (!facts.boundEntityIds.has(source.sourceEntityId)) {
       return {
          ...s.base,
          verdict: "awaiting_build",
-         message: `${subject} will serve from its table once a build binds it.`,
+         message: refusesPastBound(source.freshness?.fallback)
+            ? `${subject} will serve from its table once a build binds it; until then its ` +
+              `freshness.fallback is refuse, so its queries are refused ` +
+              `(409 SOURCE_REFUSED, load-table-unbuilt), never answered live.`
+            : `${subject} will serve from its table once a build binds it.`,
       };
    }
    const held = contractVerdict();

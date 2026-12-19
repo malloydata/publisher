@@ -1,0 +1,21 @@
+{
+ "qid": "feederwatch-cats-share-2022",
+ "truthQuery": "run: t_observations extend { join_one: st is t_sites on LOC_ID = st.loc_id and PROJ_PERIOD_ID = st.proj_period_id } -> { where: PROJ_PERIOD_ID = 'PFW_2023'; aggregate: value is count(SUB_ID) { where: st.cats = 1 } / count(SUB_ID) }",
+ "verifyQuery": "run: t_observations extend { join_one: st is t_sites on LOC_ID = st.loc_id and PROJ_PERIOD_ID = st.proj_period_id } -> { where: PROJ_PERIOD_ID = 'PFW_2023'; group_by: SUB_ID, c is st.cats } -> { aggregate: value is avg(pick 1 when c = 1 else 0) }",
+ "truthRows": [
+  {
+   "value": 0.35022275284049936
+  }
+ ],
+ "verifyRows": [
+  {
+   "value": 0.35022275284049936
+  }
+ ],
+ "agreement": {
+  "agree": true,
+  "note": "agree on value"
+ },
+ "derivedAt": "2026-12-09",
+ "truthPackage": "feederwatch-truth"
+}

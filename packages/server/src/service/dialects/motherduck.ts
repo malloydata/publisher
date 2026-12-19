@@ -6,27 +6,26 @@
 import { networkedDuckDBOptions } from "../duckdb_lockdown";
 import type { Connection } from "@malloydata/malloy";
 import { standardizeRunSQLResult } from "../gcs_s3_utils";
-import { runIntrospectionSQL, sqlLiteral } from "../introspection_sql";
+import { runIntrospectionSQL, sqlLiteralForType } from "../introspection_sql";
 import {
    groupColumnRowsIntoTables,
    sqlInFilter,
    withIntrospectionFailure,
 } from "../introspection_helpers";
-import type {
-   ApiConnection,
-   ApiSchema,
-   ApiTable,
-   ConnectionDialect,
-   CoreConnectionEntry,
-   NamedConnection,
+import {
+   attributesOf,
+   type ApiConnection,
+   type ApiSchema,
+   type ApiTable,
+   type ConnectionDialect,
+   type CoreConnectionEntry,
+   type NamedConnection,
 } from "./types";
 
-export const MOTHERDUCK: ConnectionDialect = Object.freeze({
+export const MOTHERDUCK: ConnectionDialect<"motherduck"> = Object.freeze({
    type: "motherduck",
-   attributes: Object.freeze({
-      dialectName: "duckdb",
+   attributes: attributesOf("motherduck", {
       isPool: false,
-      canPersist: true,
       canStream: true,
    }),
    validateShape: validateMotherDuckShape,
@@ -78,7 +77,7 @@ async function getSchemasForMotherDuck(
       async () => {
          const database = motherduck.database;
          const whereClause = database
-            ? `WHERE catalog_name = '${sqlLiteral(database, connection.type)}'`
+            ? `WHERE catalog_name = ${sqlLiteralForType(database, connection.type)}`
             : "";
          const result = await runIntrospectionSQL(
             malloyConnection,
@@ -118,7 +117,7 @@ async function listTablesForMotherDuck(
       async () => {
          const result = await runIntrospectionSQL(
             malloyConnection,
-            `SELECT table_name, column_name, data_type FROM information_schema.columns WHERE table_schema = '${sqlLiteral(schemaName, connection.type)}' ${sqlInFilter("table_name", tableNames, connection.type)} ORDER BY table_name, ordinal_position`,
+            `SELECT table_name, column_name, data_type FROM information_schema.columns WHERE table_schema = ${sqlLiteralForType(schemaName, connection.type)} ${sqlInFilter("table_name", tableNames, connection.type)} ORDER BY table_name, ordinal_position`,
          );
          const rows = standardizeRunSQLResult(result);
          return groupColumnRowsIntoTables(rows, (t) => `${schemaName}.${t}`);

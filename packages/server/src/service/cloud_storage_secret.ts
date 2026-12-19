@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * The secret a GCS or S3 storage root is read through on a DuckDB session:
+ * The secret a GCS, S3 or Azure storage root is read through on a DuckDB session:
  * its CREATE SECRET, the attach that creates it (and arms a chain secret's
  * renewer), and the secret lookup the object-storage attaches share.
  *
@@ -11,15 +11,15 @@
  */
 
 import type { DuckDBConnection } from "@malloydata/db-duckdb";
-import type { components } from "../api";
 import type { ConnectionOrigin } from "../config";
 import { logger } from "../logger";
 import {
    allowForLockdown,
    cloudStorageAllowPrefixes,
    duckDBInstanceOf,
-   runAsInternalStatement,
+   remotePathHasDotSegment,
    runInternalSQL,
+   runInternalStatement,
 } from "./duckdb_lockdown";
 import {
    escapeSQL,
@@ -29,12 +29,12 @@ import {
 import {
    CloudStorageCredentials,
    checkS3Endpoint,
+   DEFAULT_AZURE_CREDENTIAL_CHAIN,
    DEFAULT_S3_CREDENTIAL_CHAIN,
    resolveCloudStorageCredentials,
+   type StorageAttachment,
 } from "./gcs_s3_utils";
 import { quoteIdentifier } from "./quoting";
-
-type AttachedDatabase = components["schemas"]["AttachedDatabase"];
 
 /** A connection whose object-storage secret can be re-resolved without a reattach. */
 interface RenewableStorageSecret {
@@ -42,7 +42,7 @@ interface RenewableStorageSecret {
 }
 
 /**
- * The CREATE OR REPLACE SECRET for a GCS or S3 storage root. Separate from
+ * The CREATE OR REPLACE SECRET for a GCS, S3 or Azure storage root. Separate from
  * `attachCloudStorage` so the statement can be asserted without a live DuckDB.
  */
 export function buildCloudStorageSecretSQL(
@@ -52,11 +52,49 @@ export function buildCloudStorageSecretSQL(
    const isGCS = credentials.type === "gcs";
    const escapedKeyId = escapeSQL(credentials.accessKeyId);
    const escapedSecret = escapeSQL(credentials.secretAccessKey);
+   // A scope matches a path by its text, so a `..` in it would sign reads of
+   // what it climbs to.
+   const climbing = credentials.scope?.find(remotePathHasDotSegment);
+   if (climbing !== undefined) {
+      throw new Error(
+         `The storage scope ${climbing.replace(/[?#].*$/, "")} has a '.' or '..' path segment: name its directory without one.`,
+      );
+   }
    const scopeClause = credentials.scope?.length
       ? `SCOPE [${credentials.scope.map((prefix) => `'${escapeSQL(prefix)}'`).join(", ")}]`
       : "";
 
    let createSecretCommand: string;
+
+   if (credentials.type === "azure") {
+      // DuckDB's azure extension. No account key or connection string is
+      // ever written: the host's identity (CHAIN) or an Entra application
+      // signs, and the extension asks for a token as it needs one, so a
+      // chain secret holds no credential that expires.
+      const clauses =
+         credentials.provider === "service_principal"
+            ? [
+                 "TYPE azure",
+                 "PROVIDER service_principal",
+                 `TENANT_ID '${escapeSQL(credentials.tenantId ?? "")}'`,
+                 `CLIENT_ID '${escapeSQL(credentials.clientId ?? "")}'`,
+                 `CLIENT_SECRET '${escapeSQL(credentials.clientSecret ?? "")}'`,
+              ]
+            : [
+                 "TYPE azure",
+                 "PROVIDER credential_chain",
+                 `CHAIN '${escapeSQL(credentials.chain?.trim() || DEFAULT_AZURE_CREDENTIAL_CHAIN)}'`,
+              ];
+      clauses.push(
+         `ACCOUNT_NAME '${escapeSQL(credentials.accountName ?? "")}'`,
+      );
+      if (scopeClause) clauses.push(scopeClause);
+      return `
+            CREATE OR REPLACE SECRET ${secretName} (
+               ${clauses.join(",\n               ")}
+            );
+         `;
+   }
 
    if (isGCS) {
       createSecretCommand = `
@@ -145,7 +183,7 @@ export function buildCloudStorageSecretSQL(
 
 export async function attachCloudStorage(
    connection: DuckDBConnection,
-   attachedDb: AttachedDatabase,
+   attachedDb: StorageAttachment,
    origin: ConnectionOrigin = "connection",
    scope?: string[],
 ): Promise<void> {
@@ -156,12 +194,18 @@ export async function attachCloudStorage(
       scope,
    };
 
-   await installAndLoadExtension(connection, "httpfs");
-   // `credential_chain` is implemented by the `aws` extension and resolves when
-   // the secret is created, so load it first (the generic attach path does not
-   // otherwise). `aws` is baked into the image, so local-only policy holds.
-   if (credentials.provider === "credential_chain") {
-      await installAndLoadExtension(connection, "aws");
+   if (credentials.type === "azure") {
+      // `azure` is baked into the image, as `aws` is, so local-only policy holds.
+      await installAndLoadExtension(connection, "azure");
+   } else {
+      await installAndLoadExtension(connection, "httpfs");
+      // `credential_chain` is implemented by the `aws` extension and resolves
+      // when the secret is created, so load it first (the generic attach path
+      // does not otherwise). `aws` is baked into the image, so local-only
+      // policy holds.
+      if (credentials.provider === "credential_chain") {
+         await installAndLoadExtension(connection, "aws");
+      }
    }
 
    const secretName = sanitizeSecretName(
@@ -187,6 +231,7 @@ export async function attachCloudStorage(
    // connection types reaching here can renew.
    const renewable = connection as unknown as Partial<RenewableStorageSecret>;
    if (
+      credentials.type === "s3" &&
       credentials.provider === "credential_chain" &&
       typeof renewable.setStorageSecretRenewer === "function"
    ) {
@@ -195,7 +240,7 @@ export async function attachCloudStorage(
          // disturbed. Admitted past a locked instance's secret gate for this
          // one statement only (duckdb_lockdown.ts).
          const sql = buildCloudStorageSecretSQL(secretName, credentials);
-         await runAsInternalStatement(sql, () => target.runSQL(sql));
+         await runInternalStatement(target, sql);
       };
       renewable.setStorageSecretRenewer(() => renewOn(connection));
       // The secret is the instance's: a later connection joining the locked

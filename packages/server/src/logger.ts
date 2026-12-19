@@ -10,7 +10,13 @@ import {
 import { AxiosError } from "axios";
 import { RequestHandler } from "express";
 import winston from "winston";
-import { redactPgSecrets, redactSignedUrlParams } from "./pg_helpers";
+import {
+   isSecretFieldName,
+   LOCATION_FIELDS,
+   redactLocation,
+   redactRequestTarget,
+   redactSecrets,
+} from "./redaction";
 
 const isTelemetryEnabled = Boolean(externalEnv("OTEL_EXPORTER_OTLP_ENDPOINT"));
 
@@ -20,23 +26,9 @@ const MAX_MASK_DEPTH = 1000;
 /** What a value that cannot be read safely is logged as. */
 const UNREADABLE = "[Unreadable]";
 
-/**
- * Whether a string can hold anything {@link maskedString} masks: every signed
- * URL parameter has an `=` (or an encoded one: `%…3D`, or JSON-escaped
- * `\u003d`), S3's echo a `<`, a Postgres password `password=` or a URI's
- * `://`. One scan, so the strings of
- * an ordinary line cost nothing more.
- */
-const MAY_HOLD_SECRET = /[=%<]|:\/\/|\\u00/;
-
-/**
- * `s` with a signed URL's signature, credential or token and a Postgres
- * password masked.
- */
+/** `s` redacted for the operator ({@link redactSecrets}). */
 function maskedString(s: string): string {
-   if (!MAY_HOLD_SECRET.test(s)) return s;
-   const signed = redactSignedUrlParams(s);
-   return /:\/\/|password/i.test(signed) ? redactPgSecrets(signed) : signed;
+   return redactSecrets(s, "operator");
 }
 
 /** `value` as a masked string, for one that cannot be walked. Never throws. */
@@ -56,8 +48,8 @@ interface Walk {
 }
 
 /**
- * `value` with every string in it masked (a signed URL's secrets and a
- * Postgres password; {@link maskedString}), for a log line:
+ * `value` with every string in it masked ({@link maskedString}), for a log
+ * line:
  *
  * - The original is returned when nothing in it changes; otherwise a copy, so
  *   a caller's object is never altered. A cycle reads the copy.
@@ -111,6 +103,18 @@ function masked(value: unknown, walk: Walk, depth: number): unknown {
    }
 }
 
+/** A field's value masked, a location field's as {@link redactLocation} shows it. */
+function maskedField(
+   key: string,
+   value: unknown,
+   walk: Walk,
+   depth: number,
+): unknown {
+   return LOCATION_FIELDS.has(key) && typeof value === "string"
+      ? maskedString(redactLocation(value))
+      : masked(value, walk, depth);
+}
+
 /**
  * An array's items or an object's own enumerable fields, masked: the original
  * when none changes and no cycle reached it, else a copy (a plain object for
@@ -138,7 +142,7 @@ function maskedFields(value: object, walk: Walk, depth: number): unknown {
             if (k !== keys[i] && !maskedKeys) maskedKeys = keys.slice(0, i);
             maskedKeys?.push(k);
             const v = record[keys[i]];
-            const m = masked(v, walk, depth + 1);
+            const m = maskedField(keys[i], v, walk, depth + 1);
             if (m !== v && !out) {
                out = keys.slice(0, i).map((key) => record[key]);
             }
@@ -240,7 +244,12 @@ const maskSignedUrlSecrets = winston.format((info) => {
       // A metadata key can quote a signed URL too.
       const outKey = maskedString(key);
       try {
-         out[outKey] = masked((info as Record<string, unknown>)[key], walk, 0);
+         out[outKey] = maskedField(
+            key,
+            (info as Record<string, unknown>)[key],
+            walk,
+            0,
+         );
       } catch {
          out[outKey] = UNREADABLE;
       }
@@ -396,38 +405,9 @@ export function formatDuration(durationMs: number): string {
    return `${durationMs.toFixed(2)}ms`;
 }
 
-// Keys whose values are masked before reaching a log transport: connection
-// credentials in request/response bodies, and credential headers in axios
-// error logs. Matched case-insensitively, so header casing cannot slip by.
-export const SENSITIVE_KEY_NAMES = [
-   // connection config credentials
-   "password",
-   "connectionString",
-   "serviceAccountKeyJson",
-   "privateKey",
-   "privateKeyPass",
-   "secret",
-   "secretAccessKey",
-   "sessionToken",
-   "sasUrl",
-   "clientSecret",
-   "oauthClientSecret",
-   "peakaKey",
-   "token",
-   "accessToken",
-   "apiKey",
-   "api_key",
-   // credential-bearing HTTP headers
-   "authorization",
-   "proxy-authorization",
-   "cookie",
-   "set-cookie",
-   "x-api-key",
-];
-const SENSITIVE_KEYS: ReadonlySet<string> = new Set(
-   SENSITIVE_KEY_NAMES.map((name) => name.toLowerCase()),
-);
-
+// A key naming a credential (redaction.ts SECRET_FIELD_NAMES: connection
+// credentials in request/response bodies, credential headers in axios error
+// logs) has its value masked before it reaches a log transport.
 const REDACTED = "[REDACTED]";
 
 /** Longest body, as serialized JSON, the access log carries whole. */
@@ -477,9 +457,12 @@ export function redactSensitive(
    }
    const result: Record<string, unknown> = {};
    for (const [key, val] of Object.entries(value as Record<string, unknown>)) {
-      result[key] = SENSITIVE_KEYS.has(key.toLowerCase())
+      // A location can carry userinfo or a signed URL's query.
+      result[key] = isSecretFieldName(key)
          ? REDACTED
-         : redactSensitive(val, seen);
+         : LOCATION_FIELDS.has(key) && typeof val === "string"
+           ? redactLocation(val)
+           : redactSensitive(val, seen);
    }
    return result;
 }
@@ -554,7 +537,7 @@ export const loggerMiddleware: RequestHandler = (req, res, next) => {
       if (traceId) {
          logMetadata.traceId = traceId;
       }
-      logger.info(`${req.method} ${req.url}`, logMetadata);
+      logger.info(`${req.method} ${redactRequestTarget(req.url)}`, logMetadata);
    });
    next();
 };

@@ -330,7 +330,7 @@ export class PublisherClient {
     environmentName: string,
     packageName: string,
     materializationId: string,
-    action: "stop",
+    action: "cancel",
   ): Promise<any> {
     try {
       const response = await this.materializationsApi.materializationAction(

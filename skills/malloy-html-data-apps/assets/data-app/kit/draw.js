@@ -177,6 +177,13 @@ export function line(el, o) {
       untip()
       if (i !== j && o.onRange) o.onRange(i, j)
       else if (o.onPick) o.onPick(i)
+    }).on('pointercancel lostpointercapture', () => {
+      // The browser took the pointer (a touch that became a scroll): drop the drag, pick nothing. After a pointerup,
+      // which has already cleared it, this changes nothing.
+      if (down === null) return
+      down = null
+      band.style('opacity', 0)
+      untip()
     })
     // Keyboard: arrows move the hover point, Enter picks it.
     let at = a.length - 1

@@ -110,4 +110,39 @@ describe("DuckLake lazy attach", () => {
 
       await config.releaseConnections().catch(() => {});
    });
+
+   // A config file may predate the API's refusal. The instance always lists
+   // its own catalogs, so the lookup must refuse the name before it asks
+   // whether the catalog is already attached.
+   it.each(["memory", "Temp"])(
+      "refuses a lookup of a DuckLake connection named %p without serving the instance's own catalog",
+      async (name) => {
+         const runSQL = sinon
+            .stub(DuckDBConnection.prototype, "runSQL")
+            .callsFake(async (sql: string) =>
+               /SHOW DATABASES/i.test(sql)
+                  ? ({
+                       rows: [
+                          { database_name: "memory" },
+                          { database_name: "system" },
+                          { database_name: "temp" },
+                          { database_name: "Temp" },
+                       ],
+                    } as never)
+                  : ({ rows: [] } as never),
+            );
+         const config = buildEnvironmentMalloyConfig(
+            [{ ...UNREACHABLE_DUCKLAKE, name }],
+            envPath,
+         );
+         await expect(
+            config.malloyConfig.connections.lookupConnection(name),
+         ).rejects.toThrow(/DuckDB reserves/);
+         const issued = runSQL.getCalls().map((c) => String(c.args[0]));
+         expect(issued.some((sql) => sql.includes("ducklake:postgres:"))).toBe(
+            false,
+         );
+         await config.releaseConnections().catch(() => {});
+      },
+   );
 });

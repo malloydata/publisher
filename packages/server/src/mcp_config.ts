@@ -208,7 +208,7 @@ export function ensureMcpConfig(options: {
       const staleConfig = existing?.path;
 
       // Only write a port that will still be this port next boot, since the
-      // file is never corrected. Covers `--mcp_port 0`, which binds
+      // file is never corrected. Covers `--mcp-port 0`, which binds
       // ephemerally. A non-numeric MCP_PORT, which once did too, now fails
       // startup.
       if (boundPort !== requestedPort) {
@@ -323,7 +323,7 @@ export function logMcpConfigOutcome(outcome: McpConfigOutcome): void {
    switch (outcome.action) {
       case "created":
          logger.info(
-            `Wrote ${outcome.file} so an agent started in this directory finds this server. Disable with --no-mcp-config.`,
+            `Wrote ${outcome.file} so an agent started in this directory finds this server. Disable with --no-mcp-config-file-enabled.`,
          );
          return;
       case "exists":

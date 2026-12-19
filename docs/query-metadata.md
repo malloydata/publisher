@@ -9,7 +9,7 @@ Every query Publisher sends arrives at the backend looking like every other one.
 
 It is observability only. It never affects results, and it is excluded from connection fingerprints and build identity, so changing a property never re-addresses or rebuilds anything.
 
-**Off by default.** Set `PUBLISHER_QUERY_METADATA=on` to attach anything at all; until you do, statements go out exactly as Malloy compiles them and `queryCorrelationId` comes back null. This release ships the feature dark — it is the rare change that touches every statement the server sends, and on the backends that carry the bag as a comment it changes the statement text, so a deployment should turn it on having read what it does rather than discover it in a query log.
+**Off by default.** Set `PUBLISHER_QUERY_METADATA_ENABLED=on` to attach the bag; until you do, statements go out exactly as Malloy compiles them and `queryCorrelationId` comes back null. The one exception is a stored build's run tag, which is always on and changes no statement's text ([below](#the-run-tag-on-build-statements)). This release ships the feature dark — it is the rare change that touches every statement the server sends, and on the backends that carry the bag as a comment it changes the statement text, so a deployment should turn it on having read what it does rather than discover it in a query log.
 
 ## What the backend sees
 
@@ -23,11 +23,17 @@ Each backend gets the bag through a mechanism that attaches **per query**:
 
 On the comment-carrying backends the bag is part of the statement text, so it shares whatever window that text is stored in: Postgres truncates `pg_stat_activity.query` at `track_activity_query_size` (1024 bytes by default), and a large declared bag can eat enough of it to cut off the SQL itself. Publisher's own context is about 200 characters; a bag near the 20-property cap is not.
 
-Session-scoped mechanisms (Trino client tags, Databricks `SET QUERY_TAGS`, Postgres `application_name`) are deliberately not used: a pooled session serves many queries, so a session-level tag would attribute all of them to whichever one set it last.
+Session-scoped mechanisms (Trino client tags, Databricks `SET QUERY_TAGS`, Postgres `application_name`) are deliberately not used for the bag: a pooled session serves many queries, so a session-level tag would attribute all of them to whichever one set it last. A Postgres build session's `application_name` does name its run, since the session is lent to that run's statement alone ([below](#the-run-tag-on-build-statements)).
 
-**One path is the exception, and it is exempt from that reasoning rather than in spite of it.** A `storage=` build reads its source through DuckDB's native query-passthrough, where no Malloy connector is in the call path to apply a per-statement tag — so the choice there is a session tag or no attribution at all. What makes it safe is that the session is not pooled: each build runs on its own private DuckDB instance, created and disposed for that build, so "whichever one set it last" is always this build. The tag is cleared before the session is released, so a session the driver may hand over pre-tagged cannot leave a stale attribution behind either.
+**An extract's build labels its origin reads where the origin can carry a label.** How depends on the origin:
 
-It does not escape the problem entirely, and the residue is worth knowing before reading a bill. The Snowflake driver issues its own connection probes (`SELECT 1`) around each passthrough call, and those run on the tagged session — so they carry the build's bag into `QUERY_HISTORY` alongside the read itself. They scan nothing, so cost grouped by `class` or `run_id` is unaffected; a COUNT of statements grouped the same way reads high.
+- **BigQuery and Snowflake** (read through DuckDB's native query-passthrough): tagged as a stored build's statements are, as per-job `labels` and a per-statement `QUERY_TAG`.
+- **Postgres** (also read through the passthrough): not labelled. The passthrough sends the statement without the leading comment, so the read shows up in the origin's history untagged.
+- **DuckDB and SQL Server** (read through their Malloy connection and staged): the bag is handed to that connection, which attaches it as it does to any query it runs.
+
+The bag is layered as a query against the extract's source is: the origin connection's default, then the package's declared `queryMetadata`, then the `## query_metadata` of the model file that declares the extract, then the `#@ query_metadata` of the source it reads (a query-shaped source, a view's source, or the source a named query runs against, as a `queryName` run names it), then the `#(extract)` declaration's own `query_metadata.<name>="…"`, then the connection's enforced layer, then the run's context with `source` naming the extract's query. The declaration's properties take the grammar and validation `#(materialize)`'s do ([extracts.md](extracts.md#labelling-its-origin-reads)); an extract rewritten from a retired `storage=` declaration carries that declaration's `query_metadata` onto its `#(extract)` the same way ([extracts.md](extracts.md#rewritten-storage-declarations)).
+
+The file and source layers are those of the **declaring** file, never a reader's. One origin read builds the extract's copy, and every model that reads the copy shares that read, so the read is labelled for the declaration rather than for any one reader. A reader's own query against the copy carries the reader's layers as usual.
 
 ## What Publisher adds by itself
 
@@ -44,13 +50,35 @@ Publisher attaches its own context to every statement, so attribution needs no m
 
 Context wins over a property of the same name: a _declaration_ cannot label the statements it describes as a build, and nothing can supply its own `query_id`.
 
-The context names are also **reserved against a model-side declaration** — a package block, a model file or a source's `#@ queryMetadata` line. Context only overwrites a name it has a value for, and a served query has no `source`, `trigger` or `run_id`; without the reservation a declaration of one would stamp it on interactive traffic, where it reads in the warehouse's own history exactly like a build. A declared context name is dropped and metered (`reason=reserved_name`) rather than applied, and reported at publish so it arrives as a message rather than a counter tick.
+The context names are also **reserved against a model-side declaration** — a package block, a model file or a source's `#@ query_metadata` line. Context only overwrites a name it has a value for, and a served query has no `source`, `trigger` or `run_id`; without the reservation a declaration of one would stamp it on interactive traffic, where it reads in the warehouse's own history exactly like a build. A declared context name is dropped and metered (`reason=reserved_name`) rather than applied, and reported at publish so it arrives as a message rather than a counter tick.
 
 The connection default and the per-request bag are **not** covered, which is deliberate and pre-existing: a request setting `queryClass` is a caller describing its own call, and narrowing either is a compatibility decision of its own. The reservation covers the layer that describes _someone else's_ statements — a model-side declaration rides every query against that source, including queries its author never sees.
 
 Everything except `query_id` is a property of the unit of work rather than of the individual call, so a repeated query produces the same values. `query_id` is per call by definition, which on a backend with no native tag mechanism makes the statement text unique and so bypasses an exact-text result cache. That is the deliberate cost of being able to find one query again.
 
-`PUBLISHER_QUERY_METADATA=off`, the default, attaches nothing at all — including caller-supplied properties. Leave it off for a deployment that wants its statements left exactly as Malloy compiles them, or if you would rather have the result cache than the correlation id.
+`PUBLISHER_QUERY_METADATA_ENABLED=off`, the default, attaches no bag at all — including caller-supplied properties. A stored build's statements still carry their run tag ([below](#the-run-tag-on-build-statements)), which changes no statement's text. Leave it off for a deployment that wants its statements left exactly as Malloy compiles them, or if you would rather have the result cache than the correlation id.
+
+## The run tag on build statements
+
+Separate from the bag above, and **on whatever `query.metadataEnabled` says**, every statement a
+stored build sends names the run it belongs to, so an operator can find a build statement a
+Publisher process left running when it died (a SIGKILL, a crash, a lost node), and cancel it:
+
+| Backend   | Where                                                             | Find a run's statements                                                                                      |
+| --------- | ----------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
+| BigQuery  | the job label `publisher_run`                                     | `INFORMATION_SCHEMA.JOBS WHERE EXISTS (SELECT 1 FROM UNNEST(labels) l WHERE l.key = 'publisher_run' AND l.value = '<run id>')` |
+| Snowflake | `publisher_run` in the statement's JSON `QUERY_TAG`               | `QUERY_HISTORY WHERE TRY_PARSE_JSON(query_tag):publisher_run = '<run id>'`                                  |
+| Postgres  | the build session's `application_name`, `malloy-publisher/build/build/<run id>` | `pg_stat_activity WHERE application_name LIKE 'malloy-publisher/build/%'`                         |
+
+Its value is the run's id, the `id` of its materialization record, even when a host sent its own
+`runContext.runId` (which `run_id` carries). On the backends that carry the bag as a SQL comment
+the run tag is not added, since it would change the statement's text: only Postgres names the
+run, through its session. With metadata on, `publisher_run` rides beside the rest of the bag, and
+is left out when adding it would take the bag past either of its limits, 20 properties or 2000
+serialized characters; `run_id` names the run there instead (with metadata on, it is in every
+build statement's bag). An extract's origin reads are not tagged this way either. So a lookup by
+`publisher_run` that finds nothing does not prove no statement of the run is left: search
+`run_id` too, and the extract's origin by time.
 
 ## Declaring your own properties
 
@@ -58,21 +86,22 @@ Most specific wins, property by property:
 
 1. **Connection** — `queryMetadata` on the connection config. Use it for what is true of the whole connection.
 2. **Package** — `queryMetadata` at the root of `publisher.json`.
-3. **Model file** — `## queryMetadata.<name>="<value>"`.
-4. **Source** — `#@ queryMetadata.<name>="<value>"`.
+3. **Model file** — `## query_metadata.<name>="<value>"`.
+4. **Source** — `#@ query_metadata.<name>="<value>"`.
 5. **Request** — `queryMetadata` on a query or SQL request, plus `queryClass` to set `class`.
+
+Every value is a string, quoted or a bare word, on every layer. A number, a boolean or a date (`## query_metadata.cost_center=0042`, `query_metadata.billable=@true`, `"cost_center": 42` in publisher.json), or a property name that is not plain, fails the load as `query-metadata-invalid`: `` `query_metadata.<name>` must be a plain name with a string value ``. On a `##` or `#@` line the rewrite quotes the value exactly as written (`query_metadata.cost_center="0042"`), a boolean as its word (`"true"`). The same code and message apply on `#(materialize)` and `#(extract)`, and to a `storage=` declaration rewritten to an extract.
 
 `queryClass` is attribution, with one exception: a model query of class `index` on a source that
 declares a stored table of its own is answered only from that table, and refused with 409
 `INDEX_SOURCE_UNBUILT` while none is ready, rather than scanning the warehouse
 ([api-overview](api-overview.md)).
 
-**Any source can be tagged, not only a materialized one.** `#@ queryMetadata` is a line of its own rather than a key inside `#(materialize)`, so layer 4 applies to a source that is never materialized — its tags ride every query that reads it.
+**Any source can be tagged, not only a materialized one.** `#@ query_metadata` is a line of its own rather than a key inside `#(materialize)`, so layer 4 applies to a source that is never materialized — its tags ride every query that reads it.
 
-**The `materialization.` spelling is deprecated at layers 2 and 3.** `materialization.queryMetadata` in `publisher.json`, `## materialization.queryMetadata.*` in a model file, and `materialization.queryMetadata` on the package API all still work. None was ever a build-only setting: the properties ride served queries too, so declaring them inside the build-policy block described a scope the feature does not have and sent authors hunting through build settings for a way to label their traffic.
+**The `materialization.` spelling is deprecated at layer 2, and gone at layer 3.** `materialization.queryMetadata` in `publisher.json` and on the package API still work. In a model file, `## materialization.queryMetadata.*` and the camelCase `## queryMetadata.*` (and `#@ queryMetadata.*` on a source) are old key forms: each fails the load (`annotation-old-key-form`) with its rewrite, `## query_metadata.*` (or `#@ query_metadata.*`). The annotation key is snake_case; the JSON keys stay camelCase. None was ever a build-only setting: the properties ride served queries too, so declaring them inside the build-policy block described a scope the feature does not have and sent authors hunting through build settings for a way to label their traffic.
 
-Only the manifest home warns today — that is where the two homes can disagree, and where the warning has something actionable to say. At layer 2 the canonical root wins a conflict and warns, unlike a conflicting `scope`, which fails the load: a tag must never be the reason a package refuses to load. At layer 3 the canonical bare form simply wins per property, silently, and a property only the deprecated form declares still resolves.
-
+At layer 2 the canonical root wins a conflict and warns, unlike a conflicting `scope`, which fails the load: a tag must never be the reason a package refuses to load. 
 The package API carries both homes for as long as the old one is supported: `queryMetadata` on a `Package` is canonical, both are populated on read, both are accepted on write, and the canonical one wins if a request sends both. Omitting it on a PATCH preserves the package's existing tags, and so does sending null — a client that serializes unset fields as null must not untag a package by accident. An empty object clears.
 
 ```json
@@ -88,11 +117,11 @@ The package API carries both homes for as long as the old one is supported: `que
 
 ```malloy
 // model file: a default for every source in this file
-## queryMetadata.surface="marts"
+## query_metadata.surface="marts"
 
 // one source, overriding `tier` and inheriting `team` and `surface`
 #(materialize) name="order_rollup"
-#@ queryMetadata.tier="platinum"
+#@ query_metadata.tier="platinum"
 source: order_rollup is orders -> { aggregate: revenue is sum(amount) }
 ```
 
@@ -165,6 +194,6 @@ Two things worth knowing:
 
 - **Schema fetches.** The bag is attached per query and Malloy's schema fetch takes no query options, so package-load introspection carries no attribution.
 - **`POST …/sqlTemporaryTable`.** It issues a real `CREATE TEMPORARY TABLE AS`, through a driver call that takes no query options.
-- **A `storage=` build's destination statements.** The DuckDB/DuckLake session path issues its own SQL; the warehouse-side read that the build's cost lives in is tagged.
+- **An extract's describe and destination statements.** The describe that reads an origin's column types is a schema read, as above, and the statements that write the extract's copy run in the destination, not the warehouse.
 
 Put no secrets or personal data in a tag — it is visible to anyone who can read the backend's query history, and on the comment-carrying backends it is visible in the query text itself.

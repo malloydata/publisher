@@ -50,6 +50,7 @@ const SERVES_TEXT: Record<string, string> = {
   serves: "served from its table",
   after_build: "served from its table once built",
   live: "answered live",
+  extract: "answered from the extract it reads",
   not_judged: "serving not judged",
 };
 
@@ -113,7 +114,7 @@ export function builtButNotServed(
     sourceNames && sourceNames.length > 0 ? new Set(sourceNames) : undefined;
   return items.filter(
     (item) =>
-      item.state === "built" &&
+      item.state === "bound" &&
       item.serves === "live" &&
       !LIVE_BY_DESIGN.has(item.reason ?? "") &&
       (built === undefined ||
@@ -123,6 +124,15 @@ export function builtButNotServed(
         named.has(item.name) ||
         (item.source !== undefined && named.has(item.source))),
   );
+}
+
+/** The server's `MaterializationSummary`, the parts the CLI prints. */
+export interface Summary {
+  items: SummaryItem[];
+  /** Items off the package's published surface: counted, never named. */
+  hiddenItems: number;
+  /** Every item by state, hidden ones included. */
+  counts: Record<string, number>;
 }
 
 /**
@@ -135,18 +145,26 @@ async function readSummary(
   client: PublisherClient,
   environmentName: string,
   packageName: string,
-): Promise<SummaryItem[] | undefined> {
+): Promise<Summary | undefined> {
   try {
     const state = await client.getPackageStatus(environmentName, packageName);
-    const items = state?.materializationSummary?.items;
-    if (Array.isArray(items)) return items as SummaryItem[];
+    const summary = state?.materializationSummary;
+    const items = summary?.items;
+    if (Array.isArray(items)) {
+      return {
+        items: items as SummaryItem[],
+        hiddenItems:
+          typeof summary.hiddenItems === "number" ? summary.hiddenItems : 0,
+        counts: (summary.counts ?? {}) as Record<string, number>,
+      };
+    }
     if (Array.isArray(state?.serveVerdicts)) {
       logWarning(
         `No materialization summary for package ${packageName}: the server predates it`,
       );
       return undefined;
     }
-    return [];
+    return { items: [], hiddenItems: 0, counts: {} };
   } catch (error) {
     logWarning(
       `Could not read the materialization summary for package ${packageName}: ${
@@ -157,31 +175,163 @@ async function readSummary(
   return undefined;
 }
 
-/** Print the summary, one line per item, and return its items. */
+/**
+ * The extracts a run built since it started. An extract is no `#(materialize)`
+ * or `#(rollup)` item, so the summary does not list it; an older `builtAt` is
+ * an entry the run carried forward, as the server's tally reads it.
+ */
+export function extractsBuilt(run: {
+  startedAt?: string | null;
+  manifest?: RunManifest | null;
+}): number {
+  const startedAt = Date.parse(run.startedAt ?? "");
+  let built = 0;
+  for (const entry of Object.values(run.manifest?.entries ?? {})) {
+    if (entry?.error || entry?.extract === undefined) continue;
+    // The server's `builtBefore` (domain/types.ts), which this package cannot import.
+    const builtAt = Date.parse(entry.builtAt ?? "");
+    if (!Number.isNaN(startedAt) && builtAt < startedAt) continue;
+    built++;
+  }
+  return built;
+}
+
+const extractCount = (n: number) => `${n} ${n === 1 ? "extract" : "extracts"}`;
+
+/**
+ * The summary's text. An item off the package's published surface (a
+ * building block its `index.malloy` does not export) is counted by the
+ * server and never named, so a package whose every item is hidden still
+ * materializes something: say how many, and their states from `counts`.
+ * The `extracts` the run built are not items, so they are counted beside them.
+ */
+export function summaryText(
+  packageName: string,
+  summary: Summary,
+  extracts = 0,
+): string[] {
+  const { items, hiddenItems, counts } = summary;
+  const plural = (n: number) => (n === 1 ? "item" : "items");
+  const ran = extractCount(extracts);
+  if (items.length === 0) {
+    if (hiddenItems === 0) {
+      return extracts === 0
+        ? [`Package ${packageName} materializes nothing.`]
+        : [
+            `Package ${packageName} has no #(materialize) or #(rollup) item. This run built ${ran}.`,
+          ];
+    }
+    const states = Object.entries(counts)
+      .filter(([, n]) => n > 0)
+      .map(([state, n]) => `${n} ${state.replace(/_/g, " ")}`)
+      .join(", ");
+    return [
+      `Materialization summary (${packageName}): ${hiddenItems} ${plural(
+        hiddenItems,
+      )} off the package's published surface, counted but not named${
+        states ? `: ${states}` : ""
+      }.`,
+      ...(extracts === 0 ? [] : [`This run also built ${ran}.`]),
+    ];
+  }
+  return [
+    `Materialization summary (${packageName}):`,
+    ...summaryLines(items).map((line) => `  ${line}`),
+    ...(hiddenItems > 0
+      ? [
+          `  and ${hiddenItems} ${plural(
+            hiddenItems,
+          )} off the package's published surface, counted but not named`,
+        ]
+      : []),
+    ...(extracts === 0 ? [] : [`  This run also built ${ran}.`]),
+  ];
+}
+
+/** Print the summary and return it. */
 async function printSummary(
   client: PublisherClient,
   environmentName: string,
   packageName: string,
-): Promise<SummaryItem[] | undefined> {
-  const items = await readSummary(client, environmentName, packageName);
-  if (items === undefined) return undefined;
-  if (items.length === 0) {
-    logInfo(`Package ${packageName} materializes nothing it can name here.`);
-    return items;
+  extracts?: number,
+): Promise<Summary | undefined> {
+  const summary = await readSummary(client, environmentName, packageName);
+  if (summary === undefined) {
+    // A build worker refuses the package status; the run itself still says what it built.
+    if (extracts) logOutput(`This run built ${extractCount(extracts)}.`);
+    return undefined;
   }
-  logOutput(`Materialization summary (${packageName}):`);
-  for (const line of summaryLines(items)) logOutput(`  ${line}`);
-  return items;
+  for (const line of summaryText(packageName, summary, extracts)) {
+    logOutput(line);
+  }
+  return summary;
 }
 
-// Each run records metadata.trigger (scheduler | on_demand; servers before
-// 0.15 wrote SCHEDULER | ON_DEMAND) so a scheduled rebuild is distinguishable
-// from a manual one; it lives in the free-form metadata object rather than a
-// top-level field. Shown lower-cased, so both spellings read the same.
+/** One source a run failed to build, as its manifest reports it. */
+interface RunFailure {
+  sourceName?: string;
+  refused?: boolean;
+}
+
+/** A run record's manifest: what it built, and what it failed to build. */
+interface RunManifest {
+  entries?: Record<
+    string,
+    {
+      error?: unknown;
+      sourceName?: string;
+      extract?: unknown;
+      builtAt?: string;
+    }
+  >;
+  failures?: Record<string, RunFailure>;
+}
+
+/**
+ * The sources a settled run failed to build, read off the run's own
+ * manifest: `failures`, or on a server that predates it the `entries`
+ * carrying an `error`. A refused source is left out: a refusal is the
+ * model's, reported in the summary, not a build failure. Each failure is
+ * named by the summary items it matches (by `sourceEntityId`, or by name
+ * when the server gives the item none); one that matches no item is off
+ * the package's published surface and only counted. With no summary (the
+ * read failed, or the server predates it) nothing can be named, so every
+ * failure is counted. Every failure here is this run's, the upstream sources
+ * a `--source` run pulled in included.
+ */
+export function failedInRun(
+  summary: Summary | undefined,
+  run: { manifest?: RunManifest | null },
+): { named: SummaryItem[]; hidden: number } {
+  const items = summary?.items ?? [];
+  const manifest = run.manifest;
+  const failures: [string, RunFailure][] = manifest?.failures
+    ? Object.entries(manifest.failures)
+    : Object.entries(manifest?.entries ?? {})
+        .filter(([, entry]) => Boolean(entry?.error))
+        .map(([id, entry]) => [id, { sourceName: entry.sourceName }]);
+  const named = new Set<SummaryItem>();
+  let hidden = 0;
+  for (const [id, failure] of failures) {
+    if (failure?.refused) continue;
+    const matches = items.filter((item) =>
+      item.sourceEntityId !== undefined
+        ? item.sourceEntityId === id
+        : failure?.sourceName !== undefined &&
+          (item.name === failure.sourceName ||
+            item.source === failure.sourceName),
+    );
+    if (matches.length === 0) hidden++;
+    for (const item of matches) named.add(item);
+  }
+  return { named: [...named], hidden };
+}
+
+// Each run records metadata.trigger (scheduler | on_demand) so a scheduled
+// rebuild is distinguishable from a manual one; it lives in the free-form
+// metadata object rather than a top-level field.
 function triggerOf(m: any): string {
-  return (
-    (m?.metadata as { trigger?: string } | null)?.trigger ?? ""
-  ).toLowerCase();
+  return (m?.metadata as { trigger?: string } | null)?.trigger ?? "";
 }
 
 export async function listMaterializations(
@@ -241,8 +391,11 @@ export async function getMaterialization(
  * until the run settles and print the package's materialization summary;
  * without it, return immediately with a status hint.
  *
- * Resolves to the process exit code the caller should set: 0, or
- * BUILT_NOT_SERVED_EXIT_CODE. A failed or timed-out build throws instead,
+ * Resolves to the process exit code the caller should set: 0,
+ * BUILT_NOT_SERVED_EXIT_CODE, or 1 when the run settled but items in it
+ * failed to build, those off the published surface included (read off the
+ * run's manifest, so a summary that could not be read still exits 1). A
+ * failed or timed-out build throws instead,
  * and so does a refused one: a package or version bound to a host manifest
  * answers 409 and nothing is built, so the CLI exits 1, `--wait` or not.
  */
@@ -299,27 +452,80 @@ export async function materialize(
   logOutput(JSON.stringify(current, null, 2));
 
   // A settled run, built or not: what each item's state now is, and why.
-  const items = settledStatuses.includes(current.status)
-    ? await printSummary(client, environmentName, packageName)
+  const summary = settledStatuses.includes(current.status)
+    ? await printSummary(
+        client,
+        environmentName,
+        packageName,
+        extractsBuilt(current),
+      )
     : undefined;
 
   if (successStatuses.includes(current.status)) {
     // Built, but its manifest did not load into the package: queries are not
-    // answered from the new tables. Not a failure of the build, so its own
-    // exit code, distinct from 1.
+    // answered from the new tables. Reported after the build failures below,
+    // because a failed build is exit 1 even when the load failed too.
     const metadata = (current.metadata ?? {}) as Record<string, unknown>;
-    if (metadata.autoLoad === "failed") {
+    const loadFailed = metadata.autoLoad === "failed";
+    if (loadFailed) {
       logWarning(
         `Materialization ${id} built but not served: ${String(
           metadata.autoLoadError ?? current.error ?? "the manifest load failed",
         )}`,
       );
-      return BUILT_NOT_SERVED_EXIT_CODE;
     }
+    // The run settled, but sources in it failed to build, named or off the
+    // published surface (counted, never named): a failed build, exit 1. The
+    // run's own manifest says so, so this does not wait on the summary: with
+    // none, the failures are counted rather than named.
+    {
+      const failed = failedInRun(summary, current);
+      const plural = (n: number) => (n === 1 ? "item" : "items");
+      const parts = [
+        ...failed.named.map((item) => item.name),
+        ...(failed.hidden > 0
+          ? [
+              summary
+                ? `${failed.hidden} ${plural(
+                    failed.hidden,
+                  )} off the package's published surface`
+                : `${failed.hidden} ${plural(failed.hidden)}`,
+            ]
+          : []),
+      ];
+      if (parts.length > 0) {
+        // A failed rebuild leaves an older table serving; say which is which.
+        const names = (items: SummaryItem[]) =>
+          items.map((item) => item.name).join(", ");
+        const live = failed.named.filter((item) => item.serves === "live");
+        const kept = failed.named.filter((item) => item.serves === "serves");
+        const after = [
+          ...(live.length > 0
+            ? [
+                ` Queries on ${names(live)} are answered live until a build succeeds.`,
+              ]
+            : []),
+          ...(kept.length > 0
+            ? [
+                ` Queries on ${names(kept)} are served from the last good build.`,
+              ]
+            : []),
+        ].join("");
+        logWarning(
+          `Materialization ${id} built, but ${parts.join(
+            " and ",
+          )} failed to build.${after}`,
+        );
+        return 1;
+      }
+    }
+    // Only the load failed: not a failure of the build, so its own exit
+    // code, distinct from 1.
+    if (loadFailed) return BUILT_NOT_SERVED_EXIT_CODE;
     // Built and loaded, but an item it built answers live for a reason that
     // is not by design: the same exit.
     const builtLive = builtButNotServed(
-      items ?? [],
+      summary?.items ?? [],
       current,
       options.sourceNames,
     );
@@ -362,7 +568,7 @@ export async function stopMaterialization(
     environmentName,
     packageName,
     materializationId,
-    "stop",
+    "cancel",
   );
   logSuccess(
     `Stopped materialization: ${materializationId} (status: ${result.status})`,

@@ -24,6 +24,7 @@ import {
    introspectionNameIn,
    isAttachedSystemSchema,
 } from "./duckdb_introspection";
+import { authorSqlInventory } from "./author_sql_inventory";
 import {
    authorSqlRefusals,
    installDuckDBStatementLockdown,
@@ -31,6 +32,15 @@ import {
    networkedDuckDBOptions,
 } from "./duckdb_lockdown";
 import { assertSingleSelect, serializeSQL } from "./single_select";
+
+/** The load-time author SQL check on `modelDef`, as a package load runs it. */
+function modelRefusals(
+   modelPath: string,
+   modelDef: unknown,
+   options?: Parameters<typeof authorSqlRefusals>[2],
+): Promise<string[]> {
+   return authorSqlRefusals(modelPath, authorSqlInventory(modelDef), options);
+}
 
 /** Each refused statement, and the `catalog.schema` it is refused for. */
 const REFUSED: [string, string][] = [
@@ -164,10 +174,7 @@ describe("author SQL (the load check)", () => {
    });
 
    it.each(REFUSED)("refuses a .sql() source reading %p", async (sql) => {
-      const refusals = await authorSqlRefusals(
-         "m.malloy",
-         model([sqlSource(sql)]),
-      );
+      const refusals = await modelRefusals("m.malloy", model([sqlSource(sql)]));
       expect(refusals).toHaveLength(1);
       expect(refusals[0]).toContain("author SQL may not use");
    });
@@ -182,7 +189,7 @@ describe("author SQL (the load check)", () => {
             '(SELECT count(*) FROM "pg"."information_schema"."columns")',
          ]),
       ]) {
-         const refusals = await authorSqlRefusals("m.malloy", model([source]));
+         const refusals = await modelRefusals("m.malloy", model([source]));
          expect(refusals).toHaveLength(1);
          expect(refusals[0]).toContain("author SQL may not use");
       }
@@ -190,7 +197,7 @@ describe("author SQL (the load check)", () => {
 
    it("loads an attached database's own tables and DuckDB's own catalog", async () => {
       expect(
-         await authorSqlRefusals(
+         await modelRefusals(
             "m.malloy",
             model([
                table("app.public.orders"),
@@ -345,7 +352,7 @@ describe("DuckDB's own catalog views over refused functions, and listings of its
    });
 
    it.each(REFUSED_VIEWS)("refuses %p in author SQL", async (sql) => {
-      const refusals = await authorSqlRefusals("m.malloy", {
+      const refusals = await modelRefusals("m.malloy", {
          dialect: "duckdb",
          sources: [{ type: "sql_select", selectStr: sql }],
       });
@@ -375,7 +382,7 @@ describe("names the gate refuses are refused at load too", () => {
             },
             { type: "table", tablePath: fromClause },
          ]) {
-            const refusals = await authorSqlRefusals("m.malloy", {
+            const refusals = await modelRefusals("m.malloy", {
                dialect: "duckdb",
                sources: [source],
             });
@@ -400,7 +407,7 @@ describe("names the gate refuses are refused at load too", () => {
          "locked-down DuckDB connection",
       );
       expect(
-         await authorSqlRefusals("m.malloy", {
+         await modelRefusals("m.malloy", {
             dialect: "duckdb",
             sources: [
                {

@@ -36,7 +36,7 @@ export const launch = [
       kind: "launch",
       description:
          "Serve the bundled sample config when the server root has none; on when neither {root} nor {config} is given.",
-      notes: "Set to `true` to fall back to the sample config bundled inside the installed package when neither `--config` is passed nor a `publisher.config.json` exists at the server root. The server sets this itself on a zero-flag start (so a bare `npx @malloy-publisher/server` boots the samples); passing `--config` or `--server_root` leaves it unset. Because the bundled config lives inside the install, relative package locations resolve against the server root in this mode rather than the config's directory.",
+      notes: "Set to `true` to fall back to the sample config bundled inside the installed package when neither `--config` is passed nor a `publisher.config.json` exists at the server root. The server sets this itself on a zero-flag start (so a bare `npx @malloy-publisher/server` boots the samples); passing `--config` or `--root` leaves it unset. Because the bundled config lives inside the install, relative package locations resolve against the server root in this mode rather than the config's directory.",
       defaultText: "on unless `root` or `config` is given; never in tests",
       aliases: {
          env: ["PUBLISHER_USE_BUNDLED_DEFAULT"],

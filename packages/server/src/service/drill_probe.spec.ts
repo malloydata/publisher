@@ -37,10 +37,10 @@ const MODEL = `
 source: orders is duckdb.sql("""
   select 'Nike' as brand, 'US' as region, 10 as amount
 """) extend {
-  # drill { to=["overview", "regions"] given=BRAND }
+  # drill { to=["overview", "regions"] given="BRAND" }
   dimension: brand_name is brand
 
-  # drill { to=self }
+  # drill { to="self" }
   dimension: region_name is region
 
   measure: total_amount is sum(amount)
@@ -86,9 +86,9 @@ describe("Malloy dimension-annotation propagation (drill depends on this)", () =
          "total_amount",
       ]);
       expect(fields.get("brand_name")).toContain(
-         '# drill { to=["overview", "regions"] given=BRAND }\n',
+         '# drill { to=["overview", "regions"] given="BRAND" }\n',
       );
-      expect(fields.get("region_name")).toContain("# drill { to=self }\n");
+      expect(fields.get("region_name")).toContain('# drill { to="self" }\n');
    });
 
    it("keeps the tag parseable, so the browser reads it with no server help", async () => {

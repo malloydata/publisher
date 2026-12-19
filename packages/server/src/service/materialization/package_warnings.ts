@@ -7,9 +7,9 @@
  * models): one wording per code, read by `Package` through the facade.
  */
 
+import { queryNameOfBuildName } from "./domain/table_name";
 import {
    findingSeverity,
-   MATERIALIZE_NOT_BUILT_CODE,
    ROLLUP_NOT_BUILT_CODE,
    type PackageAnnotationFinding,
 } from "../annotation_reader";
@@ -24,10 +24,19 @@ import type {
    RefusalNotices,
    RefusedRollup,
 } from "./domain/package_plan";
-import { loadGateText, refusalCodeOf } from "./plan/load_gate_text";
+import {
+   freshnessGateFindings,
+   loadGateText,
+   refusalCodeOf,
+} from "./plan/load_gate_text";
+import type {
+   CheckedMaterialization,
+   FreshnessCheckFinding,
+} from "./plan/freshness_checks";
 import { DUCKLAKE_DATA_INLINING_ON } from "../dialects/ducklake_inlining";
 import { CronEvaluator } from "./run/cron_evaluator";
 import type { Binding } from "./domain/binding";
+import type { PlannedExtract } from "./domain/extract_generation";
 import {
    INCREMENTAL_CHECK_FAILED_CODE,
    INCREMENTAL_LATE_ROWS_CODE,
@@ -36,11 +45,12 @@ import {
    type IncrementalCheck,
    type IncrementalCheckFinding,
 } from "./domain/incremental";
-import type { UnprovenGeneration } from "./run/incremental_upstream";
+import type { UnprovenGeneration } from "./domain/incremental";
 import {
    isPersistedQuerySourceID,
    isRollupOrigin,
    type MaterializePlan,
+   viewSubject,
 } from "./domain/table_plans";
 import type {
    BuildPlan,
@@ -49,45 +59,18 @@ import type {
    LateRows,
    UnreadReason,
 } from "./domain/types";
+import { entryDestination } from "./domain/types";
+import type { IndexFreshnessFact } from "./domain/freshness_facts";
 import {
    SERVED_COPY_WARNING_CODE,
    type ServedCopyProblem,
 } from "./serve/served_copy_serve";
 import {
-   namesServedCopyAlias,
-   withoutServedCopyAliases,
-} from "./serve/served_copy_config";
-import {
    NATIVE_SCHEMA_MISSING_CODE,
    type NativeSchemaNotice,
    nativeSchemaNotices,
 } from "./serve/native_schema_notices";
-import {
-   VERDICT_WARNING_CODES,
-   type ServeVerdict,
-} from "./serve/serve_verdict";
-import {
-   STORED_COLUMN_TYPE_MISMATCH_CODE,
-   type StoredColumnTypeMismatch,
-} from "./stored_column_types";
-import type {
-   BoundTableTypeFinding,
-   MismatchHandling,
-} from "./serve/storage_bindings";
-
-/** What a stored column type warning says of how the column is read. */
-const MISMATCH_HANDLING_TEXT: Record<
-   MismatchHandling,
-   (declaredType: string) => string
-> = {
-   cast: (declaredType) =>
-      `It is read through a cast to \`${declaredType}\`, so it still serves ` +
-      `from storage; the next build stores the declared type.`,
-   live: () =>
-      `No cast reproduces its values faithfully, so queries that read it are ` +
-      `answered live. Give the field a native cast in the model (for example ` +
-      `\`::"double"\`) so the warehouse returns the declared type.`,
-};
+import { verdictReasonFacts, type ServeVerdict } from "./serve/serve_verdict";
 
 type ApiPackage = components["schemas"]["Package"];
 type ApiPackageWarning = NonNullable<ApiPackage["warnings"]>[number];
@@ -133,8 +116,16 @@ export function loadVerdictOfPlan(
       | "materializePlans"
       | "modelGateLines"
       | "persistedViews"
+      | "persistedQueries"
+      | "freshnessFacts"
    >,
-   judgement: { versionScoped: boolean },
+   judgement: {
+      versionScoped: boolean;
+      /** The package's `materialization`, which the freshness checks read. */
+      materialization?: CheckedMaterialization | null;
+      /** The package's `#(index)` dimensions, which checks 1, 3, 6 and 8 read. */
+      indexes?: readonly IndexFreshnessFact[];
+   },
 ): { refusals: string[]; warnings: ApiPackageWarning[] } {
    const refusals = loadGateText(outcome, judgement)
       .split("\n")
@@ -142,10 +133,55 @@ export function loadVerdictOfPlan(
    return {
       refusals,
       // A malformed finding is one of the refusals above.
-      warnings: annotationFindingWarnings(
-         outcome.annotationFindings.filter((f) => f.tier !== "malformed"),
-      ),
+      warnings: [
+         ...annotationFindingWarnings(
+            outcome.annotationFindings.filter((f) => f.outcome !== "malformed"),
+         ),
+         ...freshnessCheckWarnings(
+            freshnessGateFindings(
+               outcome,
+               judgement.materialization,
+               judgement.indexes ?? [],
+               scheduleGapSeconds,
+            ),
+         ),
+      ],
    };
+}
+
+/**
+ * The longest gap between a cron's firings (check 9), read by the cron
+ * evaluator once per schedule and bound: the scan walks up to 50,000
+ * firings, and the checks run on every package read.
+ */
+export function scheduleGapSeconds(
+   schedule: string,
+   stopAbove?: number,
+): number | undefined {
+   const key = `${schedule}\u0000${stopAbove ?? ""}`;
+   if (scheduleGaps.has(key)) return scheduleGaps.get(key);
+   const gap = new CronEvaluator().longestGapSeconds(schedule, stopAbove);
+   // Bounded: a process sees few schedules, but nothing caps them.
+   if (scheduleGaps.size >= SCHEDULE_GAP_MEMO_SIZE) scheduleGaps.clear();
+   scheduleGaps.set(key, gap);
+   return gap;
+}
+
+/** The memo of {@link scheduleGapSeconds}, by schedule and bound. */
+const scheduleGaps = new Map<string, number | undefined>();
+const SCHEDULE_GAP_MEMO_SIZE = 256;
+
+/** The freshness checks' findings as package warnings, each `warn`. */
+export function freshnessCheckWarnings(
+   findings: readonly FreshnessCheckFinding[],
+): ApiPackageWarning[] {
+   return findings.map((f) => ({
+      ...(f.model ? { model: f.model } : {}),
+      ...(f.subject ? { subject: f.subject } : {}),
+      code: f.code,
+      message: f.message,
+      severity: "warn",
+   }));
 }
 
 /**
@@ -161,7 +197,6 @@ export function loadVerdictOfPlan(
 export function repeatedJoinOneKeyWarnings(
    plan: BuildPlan | null,
    databaseEntries: FreshnessManifest | undefined,
-   storageBindings: readonly Binding[],
 ): ApiPackageWarning[] {
    const warnings: ApiPackageWarning[] = [];
    const bySourceEntity = new Map(
@@ -171,16 +206,12 @@ export function repeatedJoinOneKeyWarnings(
    );
    // The rollup's own key check only: an entry may carry just the query
    // sources' primary key checks (`parentKeys`), which say nothing of a
-   // join_one keyed on the rollup's grain. A stored rollup's rides on its
-   // binding, once per table.
+   // join_one keyed on the rollup's grain.
    const checks = new Map<string, { keyColumn?: string; unique?: boolean }>(
       Object.entries(databaseEntries ?? {}).flatMap(([id, entry]) =>
          entry.keyUniqueness ? [[id, entry.keyUniqueness]] : [],
       ),
    );
-   for (const b of storageBindings) {
-      if (b.rollupKey) checks.set(b.virtualHandle, b.rollupKey);
-   }
    const grainJoins = new Map<string, Record<string, boolean>>(
       Object.entries(databaseEntries ?? {}).flatMap(([id, entry]) =>
          entry.keyUniqueness?.grainJoinKeys
@@ -188,9 +219,6 @@ export function repeatedJoinOneKeyWarnings(
             : [],
       ),
    );
-   for (const b of storageBindings) {
-      if (b.grainJoinKeys) grainJoins.set(b.virtualHandle, b.grainJoinKeys);
-   }
    for (const [sourceEntityId, keys] of grainJoins) {
       const source = bySourceEntity.get(sourceEntityId);
       const rollup = source?.preaggregate;
@@ -281,6 +309,31 @@ export function unprovenGenerationWarnings(
 /** The warning on a package whose manifest simulated materialization left unbound. */
 const SIMULATION_MANIFEST_BOUND_CODE = "simulation-manifest-bound";
 
+/** The warning on a package with no versions whose own publisher.json names a guarded https manifest. */
+const CONTENT_MANIFEST_NOT_BOUND_CODE = "content-manifest-not-bound";
+
+/**
+ * The one warning on a package with no versions whose publisher.json names a
+ * guarded https manifest (`refused`): it is never bound from the package's own
+ * content, so the package serves live. The location is not quoted: it can
+ * carry a signed URL's secrets.
+ */
+export function contentManifestWarnings(refused: boolean): ApiPackageWarning[] {
+   if (!refused) return [];
+   return [
+      {
+         code: CONTENT_MANIFEST_NOT_BOUND_CODE,
+         severity: "warn",
+         message:
+            `This package's own publisher.json names a guarded https ` +
+            `manifestLocation (any but an Azure identity URL in its plain form), ` +
+            `which a package with no versions never binds from its content, so ` +
+            `the package serves live. Publish a version and bind its manifest ` +
+            `with a request that names the location.`,
+      },
+   ];
+}
+
 /**
  * The one warning on a package or version whose `manifestLocation` simulated
  * materialization left unbound and unfetched (`skipped`): it serves live
@@ -362,6 +415,36 @@ export type IncrementalCheckState = Partial<
    Record<IncrementalCheck, IncrementalCheckFinding>
 >;
 
+/**
+ * The incremental checks to warn of, by content address: a repeated merge
+ * key from the bound manifest's entries (`mergeKeyNotUnique`), which every
+ * replica binds and a restart binds again, and a check that could not run
+ * from this server's own record of its runs. A repeated key the record holds
+ * is left to the bound manifest, which names it once that run's manifest is
+ * bound, and clears it once a later run's check passes; a bound repeat
+ * stands over the record's merge-key finding.
+ */
+export function incrementalCheckStates(
+   noted: ReadonlyMap<string, IncrementalCheckState>,
+   boundNotUnique: ReadonlyMap<string, unknown>,
+): ReadonlyMap<string, IncrementalCheckState> {
+   const states = new Map<string, IncrementalCheckState>();
+   for (const [id, state] of noted) {
+      const kept: IncrementalCheckState = {};
+      for (const finding of Object.values(state)) {
+         if (finding?.outcome === "failed") kept[finding.check] = finding;
+      }
+      if (Object.keys(kept).length > 0) states.set(id, kept);
+   }
+   for (const id of boundNotUnique.keys()) {
+      states.set(id, {
+         ...states.get(id),
+         merge_key: { check: "merge_key", outcome: "not_unique" },
+      });
+   }
+   return states;
+}
+
 /** What a failed check could not do, for its warning. */
 const CHECK_DOES: Record<IncrementalCheck, string> = {
    merge_key:
@@ -374,11 +457,12 @@ const CHECK_DOES: Record<IncrementalCheck, string> = {
  * The warnings for incremental sources whose checks the newest refreshes
  * did not pass, each kept until that check passes:
  *
- *  - `persist-incremental-merge-key-not-unique`: a refresh read one
+ *  - `incremental-merge-key-not-unique`: a refresh read one
  *    `merge_key=` value on more than one row of the source. No merge leaves
  *    its table equal to live, so the source is rebuilt in full, as it is on
- *    every refresh that reads a repeated key.
- *  - `persist-incremental-check-failed`: a check could not run (named with
+ *    every refresh that reads a repeated key. Every delta reads the rows
+ *    whose watermark is NULL, so a key repeated among them fails each one.
+ *  - `incremental-check-failed`: a check could not run (named with
  *    its error's code, never its message), so the source is rebuilt in full
  *    on every refresh until it can, which would otherwise show only as a
  *    `refresh: full` on each run.
@@ -414,7 +498,9 @@ export function incrementalCheckWarnings(
                      `than one row of the source. A merge cannot store both ` +
                      `rows, so the refresh was rolled back and the table ` +
                      `rebuilt in full (reason merge_key_not_unique), as it will ` +
-                     `be on every refresh that reads a repeated key. Declare a ` +
+                     `be on every refresh that reads a repeated key. Every ` +
+                     `refresh reads the rows whose watermark is NULL, so a key ` +
+                     `repeated among them fails every refresh. Declare a ` +
                      `merge_key= the source holds once per row in its ` +
                      `${annotation} annotation, or drop merge_key= to refresh ` +
                      `by watermark range.`,
@@ -439,7 +525,7 @@ export function incrementalCheckWarnings(
 
 /**
  * The code on the warning for a table a run replaced that Publisher keeps:
- * after a rename, a `storage=` or tier move, or in a destination no longer
+ * after a rename or a move, or in a destination no longer
  * configured. Its `reason` is the kept table's.
  */
 export const TABLE_KEPT_CODE = "table-kept";
@@ -491,8 +577,9 @@ export function keptTableWarnings(
          source?.preaggregate?.baseSourceName ??
          source?.name ??
          table.sourceName;
-      const where = table.storageDestinationName
-         ? `in storage destination \`${table.storageDestinationName}\``
+      const destination = entryDestination(table);
+      const where = destination
+         ? `in storage destination \`${destination}\``
          : `on connection \`${table.connectionName}\``;
       return {
          ...(source?.modelPath ? { model: source.modelPath } : {}),
@@ -515,7 +602,7 @@ export function keptTableWarnings(
 /**
  * One warning per materialized source whose table is written into a DuckLake
  * catalog that records data inlining on ({@link DUCKLAKE_DATA_INLINING_ON}):
- * its `storage=` destination, or its own connection. A small table is then
+ * its own connection. A small table is then
  * kept as rows in the catalog database, which a read-only view scoped to the
  * catalog's files does not protect. Known once Publisher has attached the
  * catalog; cleared when an attach finds it recording 0.
@@ -526,13 +613,10 @@ export function dataInliningWarnings(
 ): ApiPackageWarning[] {
    const warnings: ApiPackageWarning[] = [];
    for (const source of Object.values(plan?.sources ?? {})) {
-      const storage = source.annotationFields?.storage?.trim();
-      const target = storage || source.connectionName;
+      const target = source.connectionName;
       const limit = target ? limitOf(target) : undefined;
       if (!target || !limit) continue;
-      const where = storage
-         ? `storage destination \`${target}\``
-         : `connection \`${target}\``;
+      const where = `connection \`${target}\``;
       warnings.push({
          ...(source.modelPath ? { model: source.modelPath } : {}),
          subject: source.preaggregate?.baseSourceName ?? source.name,
@@ -565,6 +649,18 @@ export function persistRefusalWarnings(
    refusedRollups: Record<string, RefusedRollup>,
    materializePlans: Record<string, MaterializePlan>,
    notices: RefusalNotices = {},
+   /** Each persisted view's and named query's names and spelling, by its build source's sourceID. */
+   names: {
+      persistedViews?: Readonly<
+         Record<
+            string,
+            { sourceName: string; viewName: string; spelling?: "materialize" }
+         >
+      >;
+      persistedQueries?: Readonly<
+         Record<string, { queryName: string; spelling?: "materialize" }>
+      >;
+   } = {},
    /** Only the records it keeps; every one when absent. */
    only: (sourceID: string) => boolean = () => true,
 ): ApiPackageWarning[] {
@@ -580,24 +676,31 @@ export function persistRefusalWarnings(
                ...(notice.subject !== undefined
                   ? { subject: notice.subject }
                   : {}),
-               message: source.message,
+               message:
+                  notice.line !== undefined && source.modelPath
+                     ? `${source.modelPath}:${notice.line}: [${notice.code}] ${source.message}`
+                     : source.message,
                code: notice.code,
                reason: source.reason,
                severity: "warn" as const,
             },
          ];
       }
-      const preaggregate =
-         isRollupOrigin(source.origin) || source.tier === "preaggregate";
+      const preaggregate = isRollupOrigin(source.origin);
       const rollup = preaggregate
          ? (refusedRollups[sourceID] ?? plan?.sources?.[sourceID]?.preaggregate)
          : undefined;
-      const subject = preaggregate ? rollup?.baseSourceName : source.name;
+      const subject = preaggregate
+         ? rollup?.baseSourceName
+         : authoredSubject(sourceID, source.name, names.persistedViews ?? {});
       const code = preaggregate
          ? ROLLUP_NOT_BUILT_CODE
-         : materializePlans[sourceID]
-           ? MATERIALIZE_NOT_BUILT_CODE
-           : refusalCodeOf(sourceID, source.name);
+         : refusalCodeOf(
+              sourceID,
+              source.name,
+              names,
+              !!materializePlans[sourceID],
+           );
       const warning: ApiPackageWarning = {
          message: preaggregate
             ? (rollup ? rollupLabel(rollup) : "A #(rollup) rollup") +
@@ -615,21 +718,53 @@ export function persistRefusalWarnings(
 }
 
 /**
+ * A stored table as its author names it: a persisted view as
+ * `<source> -> <view>`, a persisted query by its name, else the source,
+ * never a generated build source's name.
+ */
+function authoredSubject(
+   sourceID: string,
+   name: string,
+   persistedViews: Readonly<
+      Record<string, { sourceName: string; viewName: string }>
+   >,
+): string {
+   const view = persistedViews[sourceID];
+   if (view) return viewSubject(view);
+   return isPersistedQuerySourceID(sourceID)
+      ? queryNameOfBuildName(name)
+      : name;
+}
+
+/**
  * The code on the warning for a table stored as of its build: a v1
  * `#@ persist` source, persisted view or persisted query whose build reads
  * the current time (`now`, or a relative time filter string).
  */
 export const PERSIST_READS_CURRENT_TIME_CODE = "persist-reads-current-time";
 
+/** {@link PERSIST_READS_CURRENT_TIME_CODE}, for a `#(materialize)` source. */
+export const MATERIALIZE_READS_CURRENT_TIME_CODE =
+   "materialize-reads-current-time";
+
 /**
- * One warning per table stored as of its build ({@link PERSIST_READS_CURRENT_TIME_CODE}):
+ * One warning per table stored as of its build ({@link PERSIST_READS_CURRENT_TIME_CODE},
+ * or {@link MATERIALIZE_READS_CURRENT_TIME_CODE} for a `#(materialize)` source):
  * its answers are as of its last build, it is rebuilt on every run, where
  * its build reads the clock, and what to do to answer as of each read.
  * `subject` the source, the view (`<source> -> <view>`) or the query.
  */
 export function asOfBuildWarnings(
    asOfBuild: Readonly<
-      Record<string, { name: string; modelPath?: string; reads: string[] }>
+      Record<
+         string,
+         {
+            name: string;
+            modelPath?: string;
+            reads: string[];
+            materialize?: true;
+         }
+      >
    >,
    persistedViews: Readonly<
       Record<string, { sourceName: string; viewName: string }>
@@ -639,11 +774,9 @@ export function asOfBuildWarnings(
       const view = persistedViews[sourceID];
       const query =
          view === undefined && isPersistedQuerySourceID(sourceID)
-            ? table.name.replace(/__query$/, "")
+            ? queryNameOfBuildName(table.name)
             : undefined;
-      const subject = view
-         ? `${view.sourceName} -> ${view.viewName}`
-         : (query ?? table.name);
+      const subject = authoredSubject(sourceID, table.name, persistedViews);
       const what = view
          ? `view "${view.viewName}" of source "${view.sourceName}"`
          : query !== undefined
@@ -651,6 +784,23 @@ export function asOfBuildWarnings(
            : `source "${table.name}"`;
       const where =
          table.reads.length > 0 ? ` (${table.reads.join(", ")})` : "";
+      if (table.materialize) {
+         return {
+            ...(table.modelPath ? { model: table.modelPath } : {}),
+            subject,
+            code: MATERIALIZE_READS_CURRENT_TIME_CODE,
+            severity: "warn" as const,
+            message:
+               `#(materialize) on ${what} stores a relation that reads the ` +
+               `current time${where}, so its answers are as of its last ` +
+               `build rather than of each query, and it is rebuilt on every ` +
+               `run. To answer as of each query instead, move the window ` +
+               `out of the query into the source's own extend block as a ` +
+               `rolling window (\`where: ts >= now - 7 days\`), which is ` +
+               `applied again at every read, or materialize a finer source ` +
+               `that keeps the time column and filter it at query time.`,
+         };
+      }
       return {
          ...(table.modelPath ? { model: table.modelPath } : {}),
          subject,
@@ -669,55 +819,56 @@ export function asOfBuildWarnings(
    });
 }
 
+/** The code on the warning for an extract refused at load. */
+export const EXTRACT_REFUSED_WARNING_CODE = "extract-refused";
+
+/**
+ * One warning per planned extract refused at load (`PlannedExtract.refusal`:
+ * a column its origin's type cannot be mapped, an origin that cannot
+ * describe it, an upstream refused): `/status` and the build plan say so,
+ * and a publish's answer says so here. `reason` is the refusal's code in
+ * snake_case; the message carries the code and the refusal's own message,
+ * which names the column and its type when one is the cause.
+ */
+export function extractRefusalWarnings(
+   extracts: readonly PlannedExtract[],
+): ApiPackageWarning[] {
+   return extracts.flatMap((e): ApiPackageWarning[] => {
+      const refusal = e.refusal;
+      if (!refusal) return [];
+      const why = refusal.why ? ` (${refusal.why})` : "";
+      return [
+         {
+            model: e.modelPath,
+            subject: e.label ?? e.queryName,
+            code: EXTRACT_REFUSED_WARNING_CODE,
+            reason: refusal.code.replaceAll("-", "_"),
+            severity: "warn",
+            message:
+               `${e.modelPath}:${e.line + 1}: [${EXTRACT_REFUSED_WARNING_CODE}] ` +
+               `${e.label ?? e.queryName} (into="${e.target}") is refused at load: ` +
+               `${refusal.code}: ${refusal.message}${why}`,
+         },
+      ];
+   });
+}
+
 /**
  * Warnings for a model whose served copy leaves sources unserved: it did not
- * compile, a join it moved across connections reads a source that is not
- * stored, or a source could not be re-rooted. Those sources answer live.
+ * compile, or a source could not be re-rooted. Those sources answer live.
  */
-export function servedCopyWarnings(
-   models: Models,
-   /**
-    * Whether a source's declaration takes `inline=`, by sourceID: only a
-    * `#(materialize)` one does. Absent, every source is advised to inline.
-    */
-   takesInline?: (sourceID: string) => boolean,
-   /**
-    * Whether the author wrote `storage=` on what a problem's stored side is
-    * (its source, when that is stored; else the package's stored sources): a
-    * source the host placed in a destination is not advised to drop it.
-    * Absent, every source is taken to write it.
-    */
-   writesStorage?: (problem: ServedCopyProblem, modelPath: string) => boolean,
-): ApiPackageWarning[] {
+export function servedCopyWarnings(models: Models): ApiPackageWarning[] {
    const warnings: ApiPackageWarning[] = [];
    for (const [modelPath, model] of models) {
-      const problems = model.servedCopyProblems() ?? [];
-      // A join already inlined, but kept as written: its own warning says
-      // why, so the cross-connection one does not advise inlining it.
-      const keptInline = new Set(
-         problems
-            .filter((p) => p.reason === "inline_join_kept")
-            .map((p) => `${p.sourceName}\u0000${p.join}`),
-      );
-      for (const p of problems) {
+      for (const p of model.servedCopyProblems() ?? []) {
          const subject = p.sourceName ? { subject: p.sourceName } : {};
-         // A left-out source keys on `sourceID`; a cross-connection join's
-         // stored side, which still serves, on `storedSourceID`.
-         const stored = p.sourceID ?? p.storedSourceID;
          warnings.push({
             model: modelPath,
             ...subject,
             code: SERVED_COPY_WARNING_CODE,
             reason: p.reason,
             severity: "warn",
-            message: servedCopyProblemMessage(
-               p,
-               keptInline.has(`${p.sourceName}\u0000${p.join}`),
-               takesInline === undefined || stored === undefined
-                  ? true
-                  : takesInline(stored),
-               writesStorage ? writesStorage(p, modelPath) : true,
-            ),
+            message: servedCopyProblemMessage(p),
          });
          // The coded warning the compile of record's own check raises.
          for (const message of p.coverage ?? []) {
@@ -729,56 +880,6 @@ export function servedCopyWarnings(
                message,
             });
          }
-      }
-   }
-   return warnings;
-}
-
-/**
- * Warnings for stored columns whose type does not serve as the type Malloy
- * declares, one per source and column, read from the bindings bound now:
- * each model's `#@ persist` sources', then every other `storage=` table's
- * (`bound`). Keyed by the source's sourceID, so two models' same-named
- * sources both report and a source several models import reports once.
- */
-export function storedColumnTypeWarnings(
-   models: Models,
-   bound: readonly BoundTableTypeFinding[],
-): ApiPackageWarning[] {
-   const warnings: ApiPackageWarning[] = [];
-   const seen = new Set<string>();
-   const add = (
-      modelPath: string,
-      subject: string,
-      key: string,
-      m: StoredColumnTypeMismatch & { handling: MismatchHandling },
-   ) => {
-      if (seen.has(`${key}\u0000${m.column}`)) return;
-      seen.add(`${key}\u0000${m.column}`);
-      warnings.push({
-         model: modelPath,
-         subject,
-         code: STORED_COLUMN_TYPE_MISMATCH_CODE,
-         severity: "warn",
-         message:
-            `stores column \`${m.column}\` as ${m.storedType}, not its ` +
-            `declared Malloy type \`${m.declaredType}\`. ` +
-            MISMATCH_HANDLING_TEXT[m.handling](m.declaredType),
-      });
-   };
-   for (const [modelPath, model] of models) {
-      for (const {
-         sourceName,
-         sourceID,
-         mismatches,
-      } of model.storedColumnTypeMismatches() ?? []) {
-         const key = sourceID ?? `${modelPath}\u0000${sourceName}`;
-         for (const m of mismatches) add(modelPath, sourceName, key, m);
-      }
-   }
-   for (const finding of bound) {
-      for (const m of finding.mismatches) {
-         add(finding.modelPath ?? "", finding.subject, finding.sourceID, m);
       }
    }
    return warnings;
@@ -828,7 +929,9 @@ export function verdictWarnings(
    verdicts: readonly ServeVerdict[],
 ): ApiPackageWarning[] {
    return verdicts.flatMap((v) => {
-      const code = v.reason ? VERDICT_WARNING_CODES[v.reason] : undefined;
+      const code = v.reason
+         ? verdictReasonFacts(v.reason)?.warningCode
+         : undefined;
       if (!code) return [];
       return [
          {
@@ -859,47 +962,40 @@ export function persistencePolicyWarnings(
    // so it must reach the cron rule rather than skip every rule.
    const packageSchedule = metadata.materialization?.schedule ?? null;
    const packageFreshness = metadata.materialization?.freshness ?? null;
-   const scope = metadata.scope ?? "package";
+   // A schedule holds in either scope (freshness design v1,
+   // docs/freshness.md §3.3): a fire rebuilds everything the package builds.
 
-   // A package-level cron is legal only with scope: version.
-   if (packageSchedule !== null && scope !== "version") {
-      warnings.push(
-         `materialization.schedule (cron) in ${PACKAGE_MANIFEST_NAME} requires ` +
-            `"scope": "version": a package-scoped lineage is reused across ` +
-            `versions, so a single per-version cadence is meaningless. Set ` +
-            `"scope": "version", or remove the schedule.`,
-      );
-   }
-
-   // Schedule and freshness are mutually exclusive. The message names where
-   // the freshness is declared: the package's manifest, or a source in a
-   // model file (a refused source's window counts too, R-06).
+   // Schedule and a freshness WINDOW are mutually exclusive: a package uses
+   // one of the two modes (freshness design v1, docs/freshness.md §3.3).
+   // Under a schedule, `freshness.fallback` and `freshness.max` are allowed:
+   // what answers once a table expires, and when, with no default bound. The
+   // message names where the window is declared: the package's manifest, or
+   // a source in a model file (a refused source's window counts too, R-06).
+   // The coded load warning that names every one is
+   // `freshness-schedule-with-window` (plan/freshness_checks.ts).
    if (packageSchedule !== null) {
-      const packageDeclares = !!(
-         packageFreshness &&
-         (packageFreshness.window || packageFreshness.fallback)
-      );
+      const packageDeclares = !!packageFreshness?.window;
       const sourceDeclaring = [
          ...sources,
          ...Object.values(plan?.refusedSources ?? {}),
-      ].find((s) => s.freshness != null);
+      ].find((s) => !!s.freshness?.window);
       if (packageDeclares) {
          warnings.push(
-            `materialization.schedule and freshness are mutually exclusive in ` +
-               `${PACKAGE_MANIFEST_NAME}: declare either a schedule (power tier) ` +
-               `or freshness (objective tier), never both.`,
+            `materialization.schedule and freshness.window are mutually ` +
+               `exclusive in ${PACKAGE_MANIFEST_NAME}: declare either a ` +
+               `schedule or a window, never both.`,
          );
       } else if (sourceDeclaring) {
          const where = sourceDeclaring.modelPath
             ? ` in ${sourceDeclaring.modelPath}`
             : "";
          warnings.push(
-            `materialization.schedule and freshness are mutually exclusive: ` +
-               `${PACKAGE_MANIFEST_NAME} sets materialization.schedule, and ` +
-               `source '${sourceDeclaring.name}'${where} declares freshness ` +
-               `(on the source or its model file). Declare either a schedule ` +
-               `(power tier) or freshness (objective tier), never both: remove ` +
-               `the schedule, or the source's freshness.`,
+            `materialization.schedule and freshness.window are mutually ` +
+               `exclusive: ${PACKAGE_MANIFEST_NAME} sets ` +
+               `materialization.schedule, and source ` +
+               `'${sourceDeclaring.name}'${where} declares ` +
+               `freshness.window. Declare either a schedule or a window, ` +
+               `never both: remove the schedule, or the source's window.`,
          );
       }
    }
@@ -924,42 +1020,13 @@ export function persistencePolicyWarnings(
 /**
  * The compiler's own reasons in a compile error, as `: <reason>; <reason>.`:
  * each diagnostic's message without its file and source excerpt, so a package
- * warning names why without the server's paths. A reason that names a
- * served-copy alias is left out: the alias stays in the server log. `.` when
- * there are none.
+ * warning names why without the server's paths. `.` when there are none.
  */
 function compilerReasons(detail: string | undefined): string {
-   const reasons = [...(detail ?? "").matchAll(/^line \d+: (.+)$/gm)]
-      .map((m) => m[1].trim())
-      .filter((reason) => !namesServedCopyAlias(reason));
+   const reasons = [...(detail ?? "").matchAll(/^line \d+: (.+)$/gm)].map((m) =>
+      m[1].trim(),
+   );
    return reasons.length > 0 ? `: ${reasons.join("; ")}.` : ".";
-}
-
-/**
- * The joins a served copy's compile refused across connections, from its
- * compiler message, as `: <file> line <n>: Cannot join …; ….`: the file by
- * its name only (no server path), each served-copy alias said as the
- * storage destination, and only the refusals themselves (identifiers and
- * connection names; no source excerpt, no other diagnostic). `.` when the
- * message names none.
- */
-function refusedJoins(detail: string | undefined): string {
-   const out: string[] = [];
-   let file = "";
-   for (const line of (detail ?? "").split("\n")) {
-      const named = /^FILE: (.+)$/.exec(line);
-      if (named) {
-         file = named[1].trim().split("/").pop() ?? "";
-         continue;
-      }
-      const refusal = /^line (\d+): (Cannot join .+)$/.exec(line);
-      if (refusal) {
-         out.push(
-            `${file ? `${file} ` : ""}line ${refusal[1]}: ${withoutServedCopyAliases(refusal[2].trim())}`,
-         );
-      }
-   }
-   return out.length > 0 ? `: ${out.join("; ")}.` : ".";
 }
 
 /** The `database-native-type-missing` sentence for one source. */
@@ -996,52 +1063,9 @@ function nativeSchemaMissingMessage(n: NativeSchemaNotice): string {
 
 /**
  * A caller-safe sentence for why a served copy leaves a source unserved. The
- * compiler's own message stays in the logs: it can name the destination alias.
+ * compiler's own message stays in the logs.
  */
-/**
- * A dropped storage table's problem, said of the source the database table
- * now serves: the reason, then that the served copy reads its database table
- * instead of leaving the source as written.
- */
-function fellBackMessage(message: string): string {
-   const instead = "the served copy reads its database table instead.";
-   const at = message.search(/[Tt]he served copy leaves /);
-   if (at < 0)
-      return `${message} ${instead[0].toUpperCase()}${instead.slice(1)}`;
-   const head = message.slice(0, at);
-   return head.endsWith(". ") || head === ""
-      ? `${head}${instead[0].toUpperCase()}${instead.slice(1)}`
-      : `${head}${instead}`;
-}
-
-function servedCopyProblemMessage(
-   problem: ServedCopyProblem,
-   inlinedButKept = false,
-   takesInline = true,
-   writesStorage = true,
-): string {
-   const message = servedCopyProblemReasonMessage(
-      problem,
-      inlinedButKept,
-      takesInline,
-      writesStorage,
-   );
-   // A storage table the served copy dropped for a source it then
-   // re-rooted on its database table: the reason, said of that table.
-   return problem.servedFromDatabase ? fellBackMessage(message) : message;
-}
-
-function servedCopyProblemReasonMessage(
-   problem: ServedCopyProblem,
-   inlinedButKept = false,
-   /** Whether the source's declaration takes `inline=` (a `#(materialize)` one). */
-   takesInline = true,
-   /**
-    * Whether the author wrote the `storage=` that placed the stored side in
-    * its destination; false when the host placed it there.
-    */
-   writesStorage = true,
-): string {
+function servedCopyProblemMessage(problem: ServedCopyProblem): string {
    const { reason, join } = problem;
    switch (reason) {
       case "compile_failed":
@@ -1050,13 +1074,6 @@ function servedCopyProblemReasonMessage(
          return problem.sourceName
             ? "This source's table does not compile with its kept blocks, so the served copy re-roots it with its own blocks only, or leaves it as written."
             : "This model's served copy does not compile, so its stored sources answer live.";
-      case "cross_connection_unbuilt":
-         return (
-            "This model's served copy re-roots a source onto its storage destination, which moves a join of it across connections, and the join cannot be left out; the copy compiles once both sides are built into one destination, and serves live until then" +
-            // The compiler's reasons, each served-copy alias said as the
-            // destination, so the join and its file can be found.
-            refusedJoins(problem.detail)
-         );
       case "column_types":
          return (
             "This source's stored column types differ from the types the model declares, or one cannot be declared on its table, so the served copy leaves it as written and it answers live" +
@@ -1070,12 +1087,14 @@ function servedCopyProblemReasonMessage(
             return (
                "This source's `include` hides " +
                problem.hiddenUnstored.map((c) => "`" + c + "`").join(", ") +
-               " (private or internal), which its v1 `storage=` table does not hold (another source " +
+               " (private or internal), which its stored table does not hold (another source " +
                "with the same SQL may have built the table, without that column). The served copy " +
                "leaves the source as written, so it answers live."
             );
          }
          return "This source's declaration could not be re-rooted on its table, so the served copy leaves it as written and it answers live.";
+      case "refinement_left_as_written":
+         return "This source is declared by refinement alone (`<base> extend { … }`), so its stored table holds its base chain's rows, and that chain applies something a read of the table would not: a `where:` or row-level gate that filters rows, an `#(authorize)` lock that decides who may query, or a base the served copy could not serve from its own table. So the served copy leaves it as written: its table is not read, and it answers from its base (that base's own table, where the served copy reads it, otherwise live). Declare it as a query (`<base> -> { select: * } extend { … }`), or move a filter into its own `extend`, to serve it from its table.";
       case "pair_join_not_found":
          return "This source inlines a join_many that is not declared on its own in its own trailing `extend` (a source it is built from declares it, or its `join_many:` statement declares other joins too), so its pair table cannot be read with the join as a record and the served copy leaves it as written.";
       case "pair_not_compiled":
@@ -1089,54 +1108,6 @@ function servedCopyProblemReasonMessage(
          return "This source filters by a given in a place its stored table cannot keep, or is filtered and reached here only through a join, so the served copy leaves it as written rather than answer every caller alike.";
       case "fields_not_carried":
          return "This source inherits fields (a measure, view or join declared on the source it is built from) that its stored table does not carry, so the served copy leaves it as written.";
-      case "cross_connection_join": {
-         // A destination the author wrote (`storage=`) can be dropped; one the
-         // host placed the source in cannot, so it is not advised.
-         const orOwnDatabase = (what: string, drop: string) =>
-            writesStorage
-               ? `, or build ${what} in its own database (drop ${drop})`
-               : "";
-         if (problem.leftOutWhole) {
-            return (
-               `This source's join${join ? ` \`${join}\`` : ""} reads a source the served copy moves to its ` +
-               "storage destination, so the join crosses connections there, and it cannot be left out alone " +
-               "(what reads it cannot be left out with it). The served copy leaves this source out, so its " +
-               "queries are answered live, and the model's other stored sources still serve. To serve it, " +
-               "store this source in the same destination" +
-               orOwnDatabase("the joined source", "`storage=`") +
-               "."
-            );
-         }
-         if (problem.declarerNotStored) {
-            return (
-               `This source's join${join ? ` \`${join}\`` : ""} reads a source the served copy reads from its ` +
-               "storage destination, which this source's own connection cannot reach. Queries that use the " +
-               "join are answered live; the others are answered as before. To serve them too, store this " +
-               "source in the same destination" +
-               orOwnDatabase("the joined source", "its `storage=`") +
-               "."
-            );
-         }
-         const ownDatabase = orOwnDatabase("this source", "`storage=`");
-         return (
-            `This source is stored in a destination its join${join ? ` \`${join}\`` : ""} cannot reach: ` +
-            "the joined source reads another connection. Queries that use the join are answered live; " +
-            "the others read the stored table. To serve them too, " +
-            (inlinedButKept
-               ? "fix what keeps the inlined join from being answered from its stored columns (the warning on " +
-                 "this join says what), " +
-                 (ownDatabase
-                    ? `materialize the joined source into the same destination${ownDatabase}.`
-                    : "or materialize the joined source into the same destination.")
-               : takesInline
-                 ? "inline the join (inline=)" +
-                   (ownDatabase
-                      ? `, materialize the joined source into the same destination${ownDatabase}.`
-                      : " or materialize the joined source into the same destination.")
-                 : // `#@ persist` takes no `inline=`.
-                   `materialize the joined source into the same destination${ownDatabase}.`)
-         );
-      }
       case "inline_join_kept":
          return (
             `This source inlines its join${join ? ` \`${join}\`` : ""} (inline=), but its served copy does not compile ` +
@@ -1153,16 +1124,6 @@ function servedCopyProblemReasonMessage(
             "stored tables (a Publisher bug; please report it): " +
             [...(problem.leaks ?? []), ...(problem.coverage ?? [])].join(" ")
          );
-      case "sql_embed_cross_connection":
-         return (
-            "This source is read through a `.sql()` source's `%{}`" +
-            (problem.detail ? ` (${problem.detail})` : "") +
-            ", whose SQL runs on its own connection, while its table is read on another (a storage " +
-            "destination, or a managed catalog read through one), which a `%{}` cannot reach. The served copy " +
-            "leaves this source as written, so its queries are answered live, and the model's other stored " +
-            "sources still serve. " +
-            SQL_EMBED_FIX.sql_embed_cross_connection
-         );
       case "sql_embed_bare":
          return (
             "This source is embedded whole by a `.sql()` source's `%{}`" +
@@ -1170,17 +1131,25 @@ function servedCopyProblemReasonMessage(
             ", which Malloy allows only of a source it can compile to SQL, and its stored table is not " +
             "one. The served copy leaves this source as written, so its queries are answered live, and " +
             "the model's other stored sources still serve. " +
-            SQL_EMBED_FIX.sql_embed_bare
+            SQL_EMBED_FIX
          );
    }
 }
 
 /** The code of the warning for a bound database table the bind could not read. */
-const DATABASE_TABLE_UNREAD_CODE = "database-table-unread";
-/** The code of the warning for a bound `storage=` table the bind could not read. */
-const STORAGE_TABLE_UNREAD_CODE = "storage-table-unread";
+const DATABASE_TABLE_UNREADABLE_CODE = "database-table-unreadable";
 
-/** What a `database-table-unread` warning says of each reason. */
+/** The longest read error a `database-table-unreadable` warning quotes. */
+const UNREAD_DETAIL_MAX = 300;
+
+/** `detail`'s first line, bounded, as a warning quotes it after its reason. */
+function unreadDetailText(detail: string | undefined): string {
+   const line = detail?.split("\n")[0]?.trim();
+   if (!line) return "";
+   return `: ${line.length > UNREAD_DETAIL_MAX ? `${line.slice(0, UNREAD_DETAIL_MAX - 3)}...` : line}`;
+}
+
+/** What a `database-table-unreadable` warning says of each reason. */
 const UNREAD_REASON_TEXT: Readonly<Record<UnreadReason, string>> = {
    connection_failed: "its connection could not be opened",
    timed_out: "the catalog read timed out",
@@ -1193,38 +1162,31 @@ const UNREAD_REASON_TEXT: Readonly<Record<UnreadReason, string>> = {
 
 /**
  * One warning per bound table whose columns the bind could not read
- * (`database-table-unread`, or `storage-table-unread` for a `storage=` table
- * its destination session could not read): its sources answer live until a
- * read succeeds.
- * The reason is a fixed class, never the driver's text (the log has that).
- * Named by the table, and by the source a query names (a rollup's base), in
- * the model that declares it; `sourceEntityId` and `sourceName` name the
- * unread table's own source (a rollup's, not its base).
+ * (`database-table-unreadable`): its sources answer live until a read succeeds.
+ * The reason is a fixed class; the message also quotes the read's own
+ * error (`detail`), its connection's secrets already redacted, first line
+ * only and bounded. Named by the table, and by the source a query names (a
+ * rollup's base), in the model that declares it; `sourceEntityId` and
+ * `sourceName` name the unread table's own source (a rollup's, not its
+ * base).
  */
 export function databaseTableUnreadWarnings(
    unread: readonly {
       sourceEntityId: string;
       reason: UnreadReason;
       tableName?: string;
-      /**
-       * The `storage=` destination the table is in, for one that is
-       * (`storage-table-unread`); absent for a database table.
-       */
-      destinationName?: string;
+      /** The read's own error, its connection's secrets redacted. */
+      detail?: string;
    }[],
    plan: BuildPlan | null,
-   retryPending: boolean,
-   /** Whether a re-read of the unread `storage=` tables is pending. */
-   storageRetryPending = false,
+   /** Whether a retry is pending: for every table, or for the table a source entity names. */
+   retryPending: boolean | ((sourceEntityId: string) => boolean),
 ): ApiPackageWarning[] {
    const warnings: ApiPackageWarning[] = [];
+   const pending = (id: string) =>
+      typeof retryPending === "boolean" ? retryPending : retryPending(id);
    const sources = Object.values(plan?.sources ?? {});
-   for (const {
-      sourceEntityId,
-      reason,
-      tableName,
-      destinationName,
-   } of unread) {
+   for (const { sourceEntityId, reason, tableName, detail } of unread) {
       const source = sources.find((s) => s.sourceEntityId === sourceEntityId);
       const name = source?.preaggregate?.baseSourceName ?? source?.name;
       const table = source?.preaggregate
@@ -1232,19 +1194,10 @@ export function databaseTableUnreadWarnings(
          : tableName
            ? `The table \`${tableName}\``
            : "A table";
-      const where =
-         destinationName !== undefined
-            ? `in its storage= destination \`${destinationName}\``
-            : "in its database";
-      const pending =
-         destinationName !== undefined ? storageRetryPending : retryPending;
       warnings.push({
          ...(source?.modelPath ? { model: source.modelPath } : {}),
          ...(name ? { subject: name } : {}),
-         code:
-            destinationName !== undefined
-               ? STORAGE_TABLE_UNREAD_CODE
-               : DATABASE_TABLE_UNREAD_CODE,
+         code: DATABASE_TABLE_UNREADABLE_CODE,
          reason,
          // The unread table's own source, so a client routes it without
          // reading the message: `subject` is the source a query names (a
@@ -1253,8 +1206,8 @@ export function databaseTableUnreadWarnings(
          ...(source ? { sourceName: source.name } : {}),
          severity: "warn",
          message:
-            `${table}${name ? ` of \`${name}\`` : ""} could not be read ${where} when it was bound (${UNREAD_REASON_TEXT[reason]}), so its queries are answered live. ` +
-            (pending
+            `${table}${name ? ` of \`${name}\`` : ""} could not be read in its database when it was bound (${UNREAD_REASON_TEXT[reason]}${unreadDetailText(detail)}), so its queries are answered live. ` +
+            (pending(sourceEntityId)
                ? "A retry is pending."
                : "It is read again at the next bind or manifest poll."),
       });

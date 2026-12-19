@@ -13,7 +13,7 @@
 // 1. Install the released server (`npm view` resolves `latest` to a version
 //    first, so the report names what ran) and start it on a fresh server root.
 // 2. Build the fixture package (fixture/upgrade): every route there writes a
-//    table, into the `lake` DuckLake destination or the source's own DuckDB.
+//    table, into the Postgres warehouse or the source's own DuckDB.
 // 3. Change the source data, so a stored answer and a live one differ, and
 //    record each probe's answer and which tier served it. Stop the server.
 // 4. Start this checkout's build on the SAME server root, config and data,
@@ -25,11 +25,8 @@
 // 6. Build again on the new server, then force a rebuild, and check both
 //    succeed and the forced one serves the changed data from the same tiers.
 //
-// What it needs: Docker, for a throwaway Postgres that is both the source
-// warehouse and the DuckLake catalog (a DuckLake catalog is a Postgres, and a
-// `storage=` build reads only from a warehouse it can pass a query through to,
-// which DuckDB is not). No warehouse credentials, nothing from the network but
-// npm.
+// What it needs: Docker, for a throwaway Postgres source warehouse. No
+// warehouse credentials, nothing from the network but npm.
 //
 // Assertions are on behaviour, never on a wire value a release may change on
 // purpose. See KNOWN_DIFFERENCES below; add to it when a release renames one.
@@ -91,7 +88,7 @@ const KNOWN_DIFFERENCES = {
  *   `--mcp_port`, `--init` and `PERSIST_STORAGE_MODE`, and ignore the derived
  *   names (`--root`, `--mcp-port`, `--initialize-storage`,
  *   `PUBLISHER_PERSIST_STORAGE_MODE`). Which a release reads is asked of its
- *   `--help`. A released server is told to serve `storage=` by the name
+ *   `--help`. A released server is told to serve stored tables by the name
  *   it reads; this tree always does and reads neither.
  * - `servedFrom` on the released server: some releases report no tier for a
  *   database table, so before the upgrade a stored answer is proven by its
@@ -121,7 +118,7 @@ interface Probe {
    /** The route the probe reads, for the report. */
    route: string;
    /** The tier it must be answered from, in today's spelling. */
-   tier: "storage" | "database";
+   tier: "database";
    query: string;
    /** The same answer computed live, from the unannotated source. */
    live: string;
@@ -129,23 +126,23 @@ interface Probe {
 
 const PROBES: Probe[] = [
    {
-      id: "persist-storage",
-      route: "#@ persist storage=lake",
-      tier: "storage",
+      id: "persist-database-postgres",
+      route: "#@ persist on Postgres (database tier)",
+      tier: "database",
       query: "run: daily_persist -> { select: order_date, total_amount; order_by: order_date asc }",
       live: "run: live_orders -> { group_by: order_date; aggregate: total_amount is amount.sum(); order_by: order_date asc }",
    },
    {
-      id: "materialize-storage",
-      route: '#(materialize) storage="lake"',
-      tier: "storage",
+      id: "materialize-database-postgres",
+      route: "#(materialize) on Postgres (database tier)",
+      tier: "database",
       query: "run: by_region -> { select: region, total_amount; order_by: region asc }",
       live: "run: live_orders -> { group_by: region; aggregate: total_amount is amount.sum(); order_by: region asc }",
    },
    {
-      id: "rollup-storage",
-      route: '#(rollup) grain=["category"] storage="lake"',
-      tier: "storage",
+      id: "rollup-database-postgres",
+      route: '#(rollup) grain=["category"] on Postgres (database tier)',
+      tier: "database",
       query: "run: orders -> { group_by: category; aggregate: total; order_by: category asc }",
       live: "run: live_orders -> { group_by: category; aggregate: total is amount.sum(); order_by: category asc }",
    },
@@ -336,17 +333,15 @@ async function main(): Promise<void> {
 
       await buildServerIfNeeded(repoRoot);
 
-      // The data both servers share: one Postgres (the source warehouse and
-      // the DuckLake catalog), the lake's data directory, the server root.
+      // The data both servers share: one Postgres source warehouse and the
+      // server root.
       await reapStaleContainers();
       const pg = await startPostgres({ keep: args.keep });
       stops.push(() => (args.keep ? Promise.resolve() : pg.stop()));
-      await pg.resetDbs(["up_source", "up_catalog"]);
+      await pg.resetDbs(["up_source"]);
       await pg.sql("up_source", SEED);
       const dataDir = path.join(workdir, "data");
-      const lakeDir = path.join(dataDir, "lake");
       const serverRoot = path.join(workdir, "server-root");
-      mkdirSync(lakeDir, { recursive: true });
       mkdirSync(serverRoot, { recursive: true });
       const pkgDir = path.join(dataDir, "packages", PACKAGE);
       await cp(path.join(import.meta.dir, "fixture", PACKAGE), pkgDir, {
@@ -383,21 +378,6 @@ async function main(): Promise<void> {
                               postgresConnection: pgConn,
                            },
                         ],
-                     },
-                  },
-               ],
-               storageDestinations: [
-                  {
-                     name: "lake",
-                     type: "ducklake",
-                     ducklakeConnection: {
-                        catalog: {
-                           postgresConnection: {
-                              ...pgConn,
-                              databaseName: "up_catalog",
-                           },
-                        },
-                        storage: { bucketUrl: lakeDir },
                      },
                   },
                ],

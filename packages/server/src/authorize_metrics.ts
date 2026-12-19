@@ -30,6 +30,7 @@ import {
    INHERITED_FILTER_REASONS,
    type InheritedFilterReason,
 } from "./service/inherited_filter_reasons";
+import { assertTestSeam } from "./test_seam";
 
 /** The caller-supplied request field a rejected annotation arrived in. */
 export type AuthorizeGuardField =
@@ -46,6 +47,10 @@ const bypassCounter = lazyCounter(
    "publisher_authorize_bypass_total",
    "Gate evaluations skipped because the request carried an authorize bypass (private data-management path). Label: entry_point ('source'|'runnable'). Any nonzero value on a path that should not use the bypass is a finding — see the paired `authorize bypass` audit log line for org/package/model/source.",
 );
+const bypassPreviousSecretCounter = lazyCounter(
+   "publisher_authorize_bypass_previous_secret_total",
+   "Requests whose authorize bypass header carried the previous secret (`authorize.bypassSecretPrevious`) rather than the current one. While the bypass secret rotates, the callers not yet moved to the new secret; once it stops increasing on every server for a full caller cycle, the previous secret can be unset.",
+);
 const rowLevelDecisionCounter = lazyCounter(
    "publisher_authorize_row_level_total",
    "How a row-level `#(access_filter)` gate resolved a request. Labels: decision ('denied_by_gate'|'empty_after_filter'), site ('entry_point'|'caller_join'). 'denied_by_gate' is the fail-closed refusal when the gate could not be applied; 'empty_after_filter' is a successful response with zero rows after the filter matched none, which is NOT an error. site says whether the gate was the query's own run target or a source the caller's text joined.",
@@ -55,7 +60,7 @@ const rowLevelRejectionCounter = lazyCounter(
    "Row-level `#(access_filter)` gates that were refused, warned about, or could not be resolved. Label: cause (" +
       // Derived from the union, not retyped beside it, so the two cannot drift.
       ROW_LEVEL_GATE_REJECTION_CAUSES.map((c) => `'${c}'`).join("|") +
-      "). Only 'legacy_string_gate' fails the whole model load. 'entry_point_unexpressible', 'source_line_gate_no_given_reference' and 'source_line_gate_negated_membership' warn at load and leave the model servable. 'unreachable_given', 'given_usage_unresolvable' and 'unclassifiable_condition' are request-time only — that entry point denies every request. Alert on any nonzero value since the last publish; the request-time causes also make this a rate signal, so see the doc above before writing an alert.",
+      "). Only 'legacy_string_gate' fails the whole model load. 'entry_point_unexpressible', 'source_line_gate_no_given_reference', 'source_line_gate_negated_membership' and 'source_line_gate_unchecked' warn at load and leave the model servable. 'unreachable_given', 'given_usage_unresolvable' and 'unclassifiable_condition' are request-time only — that entry point denies every request. Alert on any nonzero value since the last publish; the request-time causes also make this a rate signal, so see the doc above before writing an alert.",
 );
 const admitAllCounter = lazyCounter(
    "publisher_authorize_admit_all_total",
@@ -115,6 +120,11 @@ export function recordAuthorizeBypass(
    entryPoint: AuthorizeBypassEntryPoint,
 ): void {
    bypassCounter().add(1, { entry_point: entryPoint });
+}
+
+/** A request admitted by the previous bypass secret during a rotation. */
+export function recordAuthorizeBypassPreviousSecret(): void {
+   bypassPreviousSecretCounter().add(1);
 }
 
 /**
@@ -211,5 +221,6 @@ export function recordLockDecision(
  * capture future emissions. Do NOT call from production code.
  */
 export function resetAuthorizeGuardTelemetryForTesting(): void {
+   assertTestSeam("resetAuthorizeGuardTelemetryForTesting");
    resetInstrumentsForTesting();
 }

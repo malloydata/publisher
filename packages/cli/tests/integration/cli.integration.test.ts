@@ -92,7 +92,16 @@ describe("CLI integration (real server)", () => {
       baseUrl,
     );
     expect(r.code).toBe(1);
-    expect(r.output).toContain("--limit must be a non-negative integer");
+    expect(r.output).toContain("--limit must be an integer of at least 1");
+  });
+
+  it("rejects --limit 0, which the server refuses", async () => {
+    const r = await runCli(
+      ["list", "materialization", ...SCOPE, "--limit", "0"],
+      baseUrl,
+    );
+    expect(r.code).toBe(1);
+    expect(r.output).toContain("--limit must be an integer of at least 1");
   });
 
   // ── materialization lifecycle ─────────────────────────────────────
@@ -229,8 +238,10 @@ describe("CLI integration (real server)", () => {
     expect(r.output).toContain("publisher.json");
     // The error is logged as JSON, so its quotes arrive escaped.
     expect(r.output).toMatch(
-      /materialization\\*": \{ \\*"scope\\*": \\*"version/,
+      /materialization\\*": \{ \\*"schedule\\*": \\*"<cron>\\*" \}/,
     );
+    expect(r.output).toContain("keep the package's scope");
+    expect(r.output).not.toMatch(/\\*"scope\\*": \\*"version/);
 
     const view = await runCli(["schedule", "view", ...SCOPE], baseUrl);
     expect(view.code).toBe(0);

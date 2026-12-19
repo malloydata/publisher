@@ -29,34 +29,33 @@ import {
    s3ConnectionToCredentials,
    standardizeRunSQLResult,
 } from "../gcs_s3_utils";
-import { runIntrospectionSQL, sqlLiteral } from "../introspection_sql";
+import { runIntrospectionSQL, sqlLiteralForType } from "../introspection_sql";
 import {
    groupColumnRowsIntoTables,
    sqlInFilter,
    withIntrospectionFailure,
 } from "../introspection_helpers";
-import type {
-   ApiConnection,
-   ApiSchema,
-   ApiTable,
-   ConnectionDialect,
-   CoreConnectionEntry,
-   NamedConnection,
+import {
+   attributesOf,
+   type ApiConnection,
+   type ApiSchema,
+   type ApiTable,
+   type ConnectionDialect,
+   type CoreConnectionEntry,
+   type NamedConnection,
 } from "./types";
 
-export const DUCKDB: ConnectionDialect = Object.freeze({
+export const DUCKDB: ConnectionDialect<"duckdb"> = Object.freeze({
    type: "duckdb",
-   attributes: Object.freeze({
-      dialectName: "duckdb",
+   attributes: attributesOf("duckdb", {
       isPool: false,
-      canPersist: true,
       canStream: true,
    }),
    validateShape: validateDuckDBShape,
    coreEntry: buildDuckDBEntry,
    lockedDown: true,
    fileNamed: true,
-   fileCleanup: "deleteDuckDBConnection",
+   fileCleanup: "retireDuckDBConnectionFile",
    introspector: Object.freeze({
       schemas: getSchemasForDuckDB,
       tables: listTablesForDuckDB,
@@ -377,7 +376,7 @@ async function listTablesForDuckDB(
       async () => {
          const result = await runIntrospectionSQL(
             malloyConnection,
-            `SELECT table_name, column_name, data_type FROM information_schema.columns WHERE table_schema = '${sqlLiteral(actualSchemaName, connection.type)}' AND table_catalog = '${sqlLiteral(catalogName, connection.type)}' ${sqlInFilter("table_name", tableNames, connection.type)} ORDER BY table_name, ordinal_position`,
+            `SELECT table_name, column_name, data_type FROM information_schema.columns WHERE table_schema = ${sqlLiteralForType(actualSchemaName, connection.type)} AND table_catalog = ${sqlLiteralForType(catalogName, connection.type)} ${sqlInFilter("table_name", tableNames, connection.type)} ORDER BY table_name, ordinal_position`,
          );
          const rows = standardizeRunSQLResult(result);
          return groupColumnRowsIntoTables(rows, (t) => `${schemaName}.${t}`);

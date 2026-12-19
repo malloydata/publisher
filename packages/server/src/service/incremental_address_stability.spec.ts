@@ -23,7 +23,7 @@
 // DuckDB is the compile target only; the delta is never run here).
 import type { FixedConnectionMap, PersistSource } from "@malloydata/malloy";
 import { beforeAll, describe, expect, it } from "bun:test";
-import { computeSourceEntityId } from "./materialization/plan/build_plan";
+import { computeSourceEntityId } from "./materialization/plan/addressing";
 import {
    deltaSelect,
    type WatermarkBound,

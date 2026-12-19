@@ -23,6 +23,7 @@ import type { ModelProps } from "./Model";
 import { ModelExplorerDialog } from "./ModelExplorerDialog";
 import { QueryExplorerResult } from "./SourcesExplorer";
 import { useModelData } from "./useModelData";
+import { compiledModelHasImports } from "../../utils/compiledModelImports";
 
 // Note: For this to properly render outside of publisher,
 // you must explicitly import the styles from the package:
@@ -40,14 +41,24 @@ export function ExplorerPage({
    maxResultSize = 0,
    givens,
    onGivensChange,
+   sourceName,
+   includeHiddenFilesAndSources = false,
 }: ModelProps) {
    const { modelPath } = parseResourceUri(resourceUri);
-   const { data, isError, isLoading, error } = useModelData(resourceUri);
+   const { data, isLoadingError, isLoading, error } = useModelData(
+      resourceUri,
+      true,
+      includeHiddenFilesAndSources,
+   );
    const [dialogOpen, setDialogOpen] = React.useState(false);
    const [sharedQuery, setSharedQuery] = React.useState<
       QueryExplorerResult | undefined
    >();
-   const [sharedSourceIndex, setSharedSourceIndex] = React.useState(0);
+   // The source picked on the page; until one is, the host's `sourceName`
+   // (a link to `…/index.malloy?source=orders`), else the first.
+   const [pickedSourceIndex, setSharedSourceIndex] = React.useState<
+      number | undefined
+   >(undefined);
    const [copyMessage, setCopyMessage] = useState("");
    // Held here only when the host passes neither prop, so the embedded
    // explorer and the maximized dialog still agree on one set of values
@@ -63,24 +74,27 @@ export function ExplorerPage({
    // Whether the model imports other files — drives the empty-state hint for
    // import-only models, whose discovery surface is legitimately empty (no
    // local sources, no export{}) but whose page would otherwise render blank.
-   // `modelDef` is returned by the server but intentionally absent from the
-   // typed CompiledModel schema (internal compiler blob), hence the cast.
-   const modelDefJson = (data as { modelDef?: string } | undefined)?.modelDef;
-   const hasImports = React.useMemo(() => {
-      if (!modelDefJson) return false;
+   const hasImports = React.useMemo(
+      () => compiledModelHasImports(data),
+      [data],
+   );
+
+   const namedSourceIndex = (data?.sourceInfos ?? []).findIndex((info) => {
       try {
-         const def = JSON.parse(modelDefJson) as { imports?: unknown[] };
-         return Array.isArray(def.imports) && def.imports.length > 0;
+         return (JSON.parse(info) as { name?: unknown }).name === sourceName;
       } catch {
          return false;
       }
-   }, [modelDefJson]);
+   });
+   const sharedSourceIndex =
+      pickedSourceIndex ?? (namedSourceIndex >= 0 ? namedSourceIndex : 0);
 
    if (isLoading) {
       return <Loading text="Fetching Model..." />;
    }
 
-   if (isError) {
+   // A failed refetch keeps the model already on screen.
+   if (isLoadingError) {
       console.log("error", error);
       return <ApiErrorDisplay error={error} context={`Model > ${modelPath}`} />;
    }
@@ -162,6 +176,9 @@ export function ExplorerPage({
                         resourceUri={resourceUri}
                         givens={effectiveGivens}
                         onGivensChange={effectiveOnGivensChange}
+                        includeHiddenFilesAndSources={
+                           includeHiddenFilesAndSources
+                        }
                      />
 
                      {/* Magnifying glass icon */}
@@ -213,6 +230,9 @@ export function ExplorerPage({
                         resourceUri={resourceUri}
                         runOnDemand={runOnDemand}
                         maxResultSize={maxResultSize}
+                        includeHiddenFilesAndSources={
+                           includeHiddenFilesAndSources
+                        }
                      />
                   ))}
                </Stack>
@@ -254,6 +274,7 @@ export function ExplorerPage({
                onSourceChange={handleSourceChange}
                givens={effectiveGivens}
                onGivensChange={effectiveOnGivensChange}
+               includeHiddenFilesAndSources={includeHiddenFilesAndSources}
             />
          </Box>
          <Snackbar

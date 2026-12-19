@@ -16,28 +16,7 @@
       }
     ],
     "verdicts": [],
-    "warnings": [
-      {
-        "code": "deprecated-preaggregate-annotation",
-        "message": "Measure `big_sum` on source `typed` uses `#@ preaggregate`, a deprecated synonym of `#(rollup)`: it is read and built exactly as `#(rollup) grain=[\"g\"]`. Write `#(rollup)` instead (see https://github.com/malloydata/publisher/blob/main/docs/materialization-migration.md#preaggregate).",
-        "subject": "typed"
-      },
-      {
-        "code": "deprecated-preaggregate-annotation",
-        "message": "Measure `dec_sum` on source `typed` uses `#@ preaggregate`, a deprecated synonym of `#(rollup)`: it is read and built exactly as `#(rollup) grain=[\"g\"]`. Write `#(rollup)` instead (see https://github.com/malloydata/publisher/blob/main/docs/materialization-migration.md#preaggregate).",
-        "subject": "typed"
-      },
-      {
-        "code": "deprecated-preaggregate-annotation",
-        "message": "Measure `n_by_dec` on source `typed` uses `#@ preaggregate`, a deprecated synonym of `#(rollup)`: it is read and built exactly as `#(rollup) grain=[\"dec\"]`. Write `#(rollup)` instead (see https://github.com/malloydata/publisher/blob/main/docs/materialization-migration.md#preaggregate).",
-        "subject": "typed"
-      },
-      {
-        "code": "deprecated-preaggregate-annotation",
-        "message": "Measure `n_by_tstz` on source `typed` uses `#@ preaggregate`, a deprecated synonym of `#(rollup)`: it is read and built exactly as `#(rollup) grain=[\"tstz\"]`. Write `#(rollup)` instead (see https://github.com/malloydata/publisher/blob/main/docs/materialization-migration.md#preaggregate).",
-        "subject": "typed"
-      }
-    ]
+    "warnings": []
   },
   "queries": [
     {
@@ -82,9 +61,13 @@
       "path": {
         "considered": [
           {
+            "grain": [
+              "g"
+            ],
             "kind": "rollup",
             "origin": "rollup",
             "outcome": "used",
+            "sourceName": "typed",
             "tableId": "5c1c053fa54529388c833f7ecd094d930dbe6d35bbd41903bd6e2ea7b1ae870e"
           }
         ],
@@ -100,6 +83,7 @@
           "sourceName": "typed"
         },
         "servedBy": {
+          "dataAsOf": "<timestamp>",
           "kind": "rollup",
           "measuredOn": "table",
           "mode": "local",
@@ -157,9 +141,13 @@
       "path": {
         "considered": [
           {
+            "grain": [
+              "g"
+            ],
             "kind": "rollup",
             "origin": "rollup",
             "outcome": "used",
+            "sourceName": "typed",
             "tableId": "5c1c053fa54529388c833f7ecd094d930dbe6d35bbd41903bd6e2ea7b1ae870e"
           }
         ],
@@ -175,6 +163,7 @@
           "sourceName": "typed"
         },
         "servedBy": {
+          "dataAsOf": "<timestamp>",
           "kind": "rollup",
           "measuredOn": "table",
           "mode": "local",
@@ -232,9 +221,13 @@
       "path": {
         "considered": [
           {
+            "grain": [
+              "dec"
+            ],
             "kind": "rollup",
             "origin": "rollup",
             "outcome": "used",
+            "sourceName": "typed",
             "tableId": "2f2aed1542b2e149ed951f3e604311ce8e823dc4c0278a2e77709ed9b731b12a"
           }
         ],
@@ -250,6 +243,7 @@
           "sourceName": "typed"
         },
         "servedBy": {
+          "dataAsOf": "<timestamp>",
           "kind": "rollup",
           "measuredOn": "table",
           "mode": "local",
@@ -307,9 +301,13 @@
       "path": {
         "considered": [
           {
+            "grain": [
+              "tstz"
+            ],
             "kind": "rollup",
             "origin": "rollup",
             "outcome": "used",
+            "sourceName": "typed",
             "tableId": "c444edfd5a5741c760d9495684adbea67c59fc03012797c891f6ac0ae9f3eaa1"
           }
         ],
@@ -325,6 +323,7 @@
           "sourceName": "typed"
         },
         "servedBy": {
+          "dataAsOf": "<timestamp>",
           "kind": "rollup",
           "measuredOn": "table",
           "mode": "local",

@@ -11,13 +11,14 @@
  * 99, the live sources 10.
  */
 import { DuckDBConnection } from "@malloydata/db-duckdb";
-import { FixedConnectionMap, MalloyConfig } from "@malloydata/malloy";
 import { afterAll, afterEach, describe, expect, it } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 import { unrecordedAudit } from "./access_record";
 import type { Binding } from "./materialization/domain/binding";
+import { parseContract } from "./materialization/domain/column_contract";
+import { contractFor } from "../test_helpers/contract_fixture";
 import {
    refreshStringCapabilities,
    setCapabilityWaitMsForTests,
@@ -37,9 +38,9 @@ source: orders is duckdb.sql("SELECT 10 AS amount, 'r1' AS region_id") extend {
 
 const BINDING: Binding = {
    kind: "persist",
-   tier: "storage",
+   tier: "database",
    sourceName: "orders",
-   destinationName: "duckdb",
+   connectionName: "duckdb",
    virtualHandle: "orders_h",
    tablePath: "orders_mz",
    schema: [
@@ -50,9 +51,9 @@ const BINDING: Binding = {
 
 const REGIONS: Binding = {
    kind: "persist",
-   tier: "storage",
+   tier: "database",
    sourceName: "regions",
-   destinationName: "duckdb",
+   connectionName: "duckdb",
    virtualHandle: "regions_h",
    tablePath: "regions_mz",
    schema: [
@@ -93,11 +94,6 @@ describe("a capability read that hangs", () => {
       );
       const connMap = new Map([["duckdb", duckdb]]);
       const model = await Model.create("pkg", dir, "m.malloy", connMap);
-      const serveConfig = new MalloyConfig({ connections: {} });
-      serveConfig.wrapConnections(
-         () => new FixedConnectionMap(connMap, "duckdb"),
-      );
-      model.setServeDestinationConfig(() => serveConfig);
       model.setServedCopyContext(dir, connMap);
 
       // The read reaches the catalog only once the spec releases it.
@@ -113,7 +109,15 @@ describe("a capability read that hangs", () => {
          }),
       );
       const reading = model.refreshStringCapabilities();
-      model.setServeBindings([BINDING, REGIONS]);
+      model.setServeBindings(
+         [BINDING, REGIONS],
+         new Map(
+            [BINDING, REGIONS].map((b) => [
+               b.virtualHandle,
+               parseContract(contractFor(b.schema))!,
+            ]),
+         ),
+      );
 
       const total = async () => {
          const res = await model.runQuery(unrecordedAudit(), {

@@ -1,0 +1,62 @@
+# no [published] in eval.toml: the served model is not compared with the published version
+[l-261210054255_5b8717-2] 1/32 adhoc-cats-sparrows                          732.0 ms
+[l-261210054255_5b8717-2] 2/32 adhoc-raptors-by-density                     402.0 ms
+[l-261210054255_5b8717-2] 3/32 adhoc-warblers                               395.0 ms
+[l-261210054255_5b8717-2] 4/32 by-month-since-2010                         2020.0 ms
+[l-261210054255_5b8717-2] 5/32 calendar-2023-by-date                       2047.0 ms
+[l-261210054255_5b8717-2] 6/32 cl-20plus-by-season                           26.0 ms
+[l-261210054255_5b8717-2] 7/32 cl-avg-species-state-2023                     23.0 ms
+[l-261210054255_5b8717-2] 8/32 cl-richness-buckets                          126.0 ms
+[l-261210054255_5b8717-2] 9/32 dash-checklists-state-2023                    18.0 ms
+[l-261210054255_5b8717-2] 10/32 dash-country-avg-species                      51.0 ms
+[l-261210054255_5b8717-2] 11/32 dash-decade                                   24.0 ms
+[l-261210054255_5b8717-2] 12/32 dash-richness-state-2023                      19.0 ms
+[l-261210054255_5b8717-2] 13/32 dash-season                                   14.0 ms
+[l-261210054255_5b8717-2] 14/32 dash-sites-density-2023                       25.0 ms
+[l-261210054255_5b8717-2] 15/32 dash-sites-season                             52.0 ms
+[l-261210054255_5b8717-2] 16/32 dash-top-species-2023                        456.0 ms
+[l-261210054255_5b8717-2] 17/32 drill-CA-ON                                  246.0 ms
+[l-261210054255_5b8717-2] 18/32 drill-US-CA                                  216.0 ms
+[l-261210054255_5b8717-2] 19/32 drill-US-NY                                  258.0 ms
+[l-261210054255_5b8717-2] 20/32 drill-US-PA                                  247.0 ms
+[l-261210054255_5b8717-2] 21/32 drill-US-TX                                  214.0 ms
+[l-261210054255_5b8717-2] 22/32 export-site-seasons                         1940.0 ms
+[l-261210054255_5b8717-2] 23/32 heavy-first-seen                            2590.0 ms
+[l-261210054255_5b8717-2] 24/32 heavy-group-trend                          12711.0 ms
+[l-261210054255_5b8717-2] 25/32 heavy-raptor-seasons                          21.0 ms
+[l-261210054255_5b8717-2] 26/32 heavy-state-profile                        16039.0 ms
+[l-261210054255_5b8717-2] 27/32 heavy-yoy-growth                            4008.0 ms
+[l-261210054255_5b8717-2] 28/32 map-grid-cells                                23.0 ms
+[l-261210054255_5b8717-2] 29/32 near-lab-by-season                          1820.0 ms
+[l-261210054255_5b8717-2] 30/32 share-of-checklists-2023                     826.0 ms
+[l-261210054255_5b8717-2] 31/32 state-season-top3                          10622.0 ms
+[l-261210054255_5b8717-2] 32/32 widespread-species                          4819.0 ms
+
+query replay of team.jsonl: 32 queries, 0 errors, version 0.0.1 (unpublished)
+p50 252.5 ms   p95 11562.0 ms   max 16039 ms   total 63030 ms
+  source observations                    25 queries     62709.0 ms
+  source checklists                       5 queries       244.0 ms
+  source sites                            2 queries        77.0 ms
+  surface heavy                           6 queries      15 runs      120753.0 ms weighted
+  surface analysis                        6 queries      28 runs       40530.0 ms weighted
+  surface dashboard                      10 queries     340 runs       34850.0 ms weighted
+  surface adhoc                           4 queries      10 runs       12561.0 ms weighted
+  surface drill                           5 queries      50 runs       11810.0 ms weighted
+  surface export                          1 queries       1 runs        1940.0 ms weighted
+
+speed: l-261210054255_5b8717-2 vs l-261210054255_5b8717-1, over 32 queries with the same text (band 20%, ignoring changes under 10 ms)
+  faster  cl-20plus-by-season                            11298.0 ->      26.0 ms  x0.002
+  faster  cl-avg-species-state-2023                       1114.0 ->      23.0 ms  x0.021
+  faster  cl-richness-buckets                            13058.0 ->     126.0 ms  x0.01
+  faster  dash-checklists-state-2023                       709.0 ->      18.0 ms  x0.025
+  faster  dash-country-avg-species                       11477.0 ->      51.0 ms  x0.004
+  faster  dash-decade                                     3587.0 ->      24.0 ms  x0.007
+  faster  dash-richness-state-2023                         546.0 ->      19.0 ms  x0.035
+  faster  dash-season                                     3859.0 ->      14.0 ms  x0.004
+  faster  heavy-raptor-seasons                            3205.0 ->      21.0 ms  x0.007
+  faster  map-grid-cells                                  5570.0 ->      23.0 ms  x0.004
+  slower  dash-sites-season                                 39.0 ->      52.0 ms  x1.333
+  10 faster, 1 slower, 21 within the band; total 117303.0 -> 63030.0 ms (x0.537)
+  build cost: 6 table(s), 33002 ms to build
+
+run directory: <workdir>/runs/l-261210054255_5b8717-2

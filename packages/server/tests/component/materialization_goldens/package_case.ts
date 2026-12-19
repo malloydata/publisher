@@ -29,14 +29,12 @@ import type { GivenValue } from "@malloydata/malloy";
 import { unrecordedAudit } from "../../../src/service/access_record";
 import { compilePackageBuildPlan } from "../../../src/service/materialization/plan/build_plan_compile";
 import { QueryPrivileges } from "../../../src/service/model_query_request";
-import { servedCopyAlias } from "../../../src/service/materialization/serve/served_copy_config";
 import {
    rowDifference,
    type Row,
 } from "../../../src/test_helpers/conformance/answer_difference";
 import { installSettings } from "../../../src/test_helpers/settings_env";
 import {
-   LAKE,
    type loadFixture,
    type Outcome,
    PackageCaseLoadError,
@@ -105,7 +103,6 @@ function firstLine(normalizer: Normalizer, error: string): string {
 /** Load, plan, build, bind and query one case, and render its goldens. */
 export async function runCase(c: GoldenCase): Promise<CaseGoldens> {
    const normalizer = new Normalizer();
-   normalizer.addAlias(servedCopyAlias(LAKE), LAKE);
    const buildFiles = new GeneratedFiles();
    const servedFiles = new GeneratedFiles();
    let plan: Record<string, unknown> = {};
@@ -131,7 +128,10 @@ export async function runCase(c: GoldenCase): Promise<CaseGoldens> {
             const pkg = loader.pkg;
             normalizer.addRoot(pkg.getPackagePath(), "<pkg>");
             const loadWarnings = pkg.getPackageMetadata().warnings ?? [];
-            const wirePlan = pkg.getBuildPlan();
+            // The one plan, every kind's entries (a content address that
+            // moved in it fails these goldens), less its `indexes`, which
+            // index_upstreams.golden.json pins.
+            const { indexes: _indexes, ...wirePlan } = pkg.getBuildPlan();
 
             // The plan again, on this thread, for the internals and the generated text.
             let compiled:
@@ -150,7 +150,7 @@ export async function runCase(c: GoldenCase): Promise<CaseGoldens> {
             learnAddresses(normalizer, addresses);
 
             plan = {
-               wirePlan: wirePlan && {
+               wirePlan: {
                   ...wirePlan,
                   sources: Object.fromEntries(
                      Object.entries(wirePlan.sources).map(([id, s]) => [

@@ -20,11 +20,27 @@ import type { Connection as MalloyConnection } from "@malloydata/malloy";
 import type { KeyCheckCompiler } from "../domain/key_check";
 import type { PackagePlan } from "../domain/package_plan";
 import type { TablePlan } from "../domain/table_plans";
+import type { PlanDiagnostic } from "../domain/plan_diagnostic";
 import {
    compilePackageBuildPlan,
    runLoadGateText,
 } from "../plan/build_plan_compile";
 import { derivePackagePlan } from "../plan/build_plan";
+import {
+   collectPlanDiagnostics,
+   observeUnscopedPlanDiagnostics,
+} from "../plan/build_plan";
+import {
+   recordEligibilityRefusals,
+   recordOmissions,
+   reportPlanDiagnostics,
+} from "./run_telemetry";
+
+// A finding a per-source reader reports while a run reads it directly (no
+// derivation collecting it) is logged at once, under the run's package.
+observeUnscopedPlanDiagnostics((diagnostic) =>
+   reportPlanDiagnostics([diagnostic]),
+);
 
 /**
  * The run's compiled view of a package's plan: the {@link PackagePlan}'s
@@ -36,6 +52,7 @@ export type RunPlan = Pick<PackagePlan, "builds" | "connectionDigests"> &
       Pick<
          PackagePlan,
          | "connectionTypes"
+         | "proxiedConnections"
          | "managedConnections"
          | "versionScoped"
          | "tableFolds"
@@ -64,22 +81,35 @@ interface CompiledRunPlan {
 /**
  * Compile `pkg`'s plan for a run on this thread: the package's files
  * compiled once, its {@link PackagePlan} derived from that compile as a load
- * derives it, and the run's view taken from both.
+ * derives it, and the run's view taken from both. The derivation's findings
+ * are logged once it returns or throws, under `packageName`.
  */
 export async function compileRunPlan(
    pkg: RunPlanPackage,
    signal?: AbortSignal,
+   packageName?: string,
 ): Promise<CompiledRunPlan> {
-   const compiled = await compilePackageBuildPlan(pkg, signal);
-   const packagePlan = derivePackagePlan(
-      compiled,
-      pkg.getMaterializationConfig(),
-   );
+   const diagnostics: PlanDiagnostic[] = [];
+   let compiled: Awaited<ReturnType<typeof compilePackageBuildPlan>>;
+   let packagePlan: ReturnType<typeof derivePackagePlan>;
+   try {
+      compiled = await collectPlanDiagnostics(diagnostics, () =>
+         compilePackageBuildPlan(pkg, signal),
+      );
+      packagePlan = collectPlanDiagnostics(diagnostics, () =>
+         derivePackagePlan(compiled, pkg.getMaterializationConfig()),
+      );
+   } finally {
+      reportPlanDiagnostics(diagnostics, packageName);
+   }
    return {
       runPlan: {
          builds: packagePlan.builds,
          connectionDigests: packagePlan.connectionDigests,
          connectionTypes: packagePlan.connectionTypes,
+         ...(packagePlan.proxiedConnections
+            ? { proxiedConnections: packagePlan.proxiedConnections }
+            : {}),
          managedConnections: packagePlan.managedConnections,
          versionScoped: packagePlan.versionScoped,
          tableFolds: packagePlan.tableFolds,
@@ -99,36 +129,41 @@ export async function compileRunPlan(
 
 /**
  * The load gate's own text over a run's package plan, so the run refuses
- * what the package's load refuses; empty when it refuses nothing.
+ * what the package's load refuses; empty when it refuses nothing. The plan's
+ * eligibility refusals and omissions are recorded, as every adopted plan's
+ * are.
  */
 export function runPlanGateText(
    packagePlan: CompiledRunPlan["packagePlan"],
    judgement: { versionScoped: boolean },
 ): string {
+   recordEligibilityRefusals(packagePlan.eligibilityRefused);
+   recordOmissions(packagePlan.plan);
    return runLoadGateText(packagePlan, judgement);
 }
 
 // The plan's per-source derivations the run reads: addresses, build SQL,
 // annotation fields, stored columns, and the gates a source is held to.
-export { buildSQLOf, upstreamSchemasOfSource } from "../plan/addressing";
 export {
    addressSQL,
-   collectIncrementalDeclarations,
+   buildSQLOf,
    compiledSourceIDOf,
    compilerBuildId,
-   computeSourceEntityId,
-   deriveAnnotationFields,
-   deriveColumns,
    foldDistinctTableNames,
    planAddresses,
-   plannedSources,
-   projectToStoredColumns,
+   plannedAddressOf,
+   type PlanAddresses,
+   upstreamSchemasOfSource,
+   withheldKeysOf,
+} from "../plan/addressing";
+export {
+   collectIncrementalDeclarations,
+   deriveAnnotationFields,
+   deriveColumns,
+   layerDeclaredQueryMetadata,
    resolveQueryMetadata,
    sharedTables,
-   storedColumnNames,
-   storedColumnOf,
    tierGateInputs,
-   type TableFolds,
 } from "../plan/build_plan";
 export { generatedNameOwner } from "../plan/build_file_generator";
 export {
@@ -138,5 +173,3 @@ export {
    assertTierEligible,
    unkeyableRefusal,
 } from "../plan/materialization_eligibility";
-export { extensionOverStoredModel } from "../plan/materialize_stored_chain";
-export { declaredStorage } from "../plan/persist_source_fields";

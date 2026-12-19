@@ -11,7 +11,7 @@ SPDX-License-Identifier: MIT
 # A dependency only the compiler reaches is still strict
 
 `daily` is a database persist source whose own `extend {}` joins the persisted
-`counts`; `rollup` is a `storage=` source over `daily` that reads
+`counts`; `rollup` is a persist source over `daily` that reads
 `c.order_count` through that join. The walk over the model stops at `daily`,
 so it never names `counts`. The compiler does: `rollup`'s SQL inlines
 `counts` whenever no manifest holds it.
@@ -52,7 +52,7 @@ source: daily is orders -> {
   join_one: c is counts on order_date = c.order_date
 }
 
-#@ persist name="dcr_rollup" storage=lake
+#@ persist name="dcr_rollup"
 source: rollup is daily -> {
   aggregate:
     grand_total is total_amount.sum()
@@ -62,7 +62,7 @@ source: rollup is daily -> {
 
 ## Publish
 
-expect binding: rollup -> lake
+expect binding: rollup -> orders_pg
 expect upstreams: rollup -> reused
 
 ## Query rollup
@@ -81,7 +81,7 @@ Expect:
 
 `daily` by reference, `counts` by nothing: the build would inline `counts`.
 
-- rollup -> dcr_rollup__g2 @ lake
+- rollup -> dcr_rollup__g2
   reference: daily
 
 cites: counts
@@ -90,7 +90,7 @@ cites: counts
 
 Without strict: the same instruction is refused the same way.
 
-- rollup -> dcr_rollup__g2 @ lake
+- rollup -> dcr_rollup__g2
   reference: daily
 
 cites: counts

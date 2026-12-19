@@ -127,6 +127,94 @@ describe("compile_model: checking part of a source", () => {
             ),
          ).toEqual([]);
       });
+
+      it("compiles clean with includeSql, and has no SQL to show", async () => {
+         // A named query is not a `run:`, so the model has no final query.
+         // This used to answer "Internal compiler error ... Model has no
+         // queries." (code compiler-bug).
+         const result = await env.compileSource(
+            "pkg",
+            "model.malloy",
+            "query: check is sales -> { group_by: points, aggregate: record_count }",
+            true,
+         );
+         expect(result.problems ?? []).toEqual([]);
+         expect(result.sql).toBeUndefined();
+      });
+
+      it("still returns SQL with includeSql for a run: statement", async () => {
+         const result = await env.compileSource(
+            "pkg",
+            "model.malloy",
+            "run: sales -> { group_by: points, aggregate: record_count }",
+            true,
+         );
+         expect(result.problems ?? []).toEqual([]);
+         expect(result.sql).toContain("points");
+      });
+
+      it("shows no SQL for the saved model's own run: when the fragment declares only", async () => {
+         // The saved model ends with a `run:`. The caller's fragment declares
+         // a named query and runs nothing, so there is no SQL of theirs to
+         // show: returning the saved `run:`'s SQL answers a question they
+         // never asked.
+         await env.installPackage("withrun", async (stagingPath) =>
+            writePackageFiles(
+               stagingPath,
+               {
+                  "model.malloy": `${MODEL}\nrun: sales -> { aggregate: saved_marker is count() }\n`,
+               },
+               { manifest: { name: "withrun", description: "fragments" } },
+            ),
+         );
+         const declared = await env.compileSource(
+            "withrun",
+            "model.malloy",
+            "query: check is sales -> { group_by: points, aggregate: record_count }",
+            true,
+         );
+         expect(declared.problems ?? []).toEqual([]);
+         expect(declared.sql).toBeUndefined();
+
+         // A `run:` of the caller's own still returns its SQL, not the saved one.
+         const ran = await env.compileSource(
+            "withrun",
+            "model.malloy",
+            "run: sales -> { group_by: points, aggregate: record_count }",
+            true,
+         );
+         expect(ran.sql).toContain("points");
+         expect(ran.sql).not.toContain("saved_marker");
+      });
+
+      it("returns SQL for a run: of a query the saved model names", async () => {
+         // Malloy places a reference to a saved query at the saved
+         // definition, above the caller's text. The `run:` is still the
+         // caller's, so its SQL comes back, refined or not.
+         await env.installPackage("named", async (stagingPath) =>
+            writePackageFiles(
+               stagingPath,
+               {
+                  "model.malloy": `${MODEL}\nquery: saved_q is sales -> { group_by: points, aggregate: named_marker is count() }\n`,
+               },
+               { manifest: { name: "named", description: "fragments" } },
+            ),
+         );
+         for (const text of [
+            "run: saved_q",
+            "run: saved_q + { limit: 1 }",
+            "run: saved_q -> { select: points }",
+         ]) {
+            const result = await env.compileSource(
+               "named",
+               "model.malloy",
+               text,
+               true,
+            );
+            expect(result.problems ?? []).toEqual([]);
+            expect(result.sql).toContain("points");
+         }
+      });
    });
 
    describe("the throwaway extend form", () => {

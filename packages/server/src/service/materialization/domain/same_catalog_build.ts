@@ -2,21 +2,76 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * Whether a source and a `storage=` destination are the same DuckLake catalog
+ * Whether a source and a storage destination are the same DuckLake catalog
  * ({@link isSameCatalog}), and whether a source's definition carries author
- * SQL ({@link carriesAuthorSql}): together, whether a build may run on a
- * read-write session on that catalog. Read by the build session and the
- * `storage=` tier.
+ * SQL ({@link authorSqlCause}): together, whether a build may run on a
+ * read-write session on that catalog. Read by the build session, extracts
+ * and the managed-catalog gate.
  *
  * Pure. Both answers fail closed: a config it cannot compare (a
  * `connectionString`) is not the same catalog, and an unreadable definition
  * carries author SQL.
  */
 
+import { parseSourceID } from "../../source_identity";
 import { components } from "../../../api";
-import { splitSourceID } from "./table_plans";
 
 type ApiConnection = components["schemas"]["Connection"];
+
+/**
+ * The connection type that is a catalog a build writes into and a serve
+ * reads from: the one whose registry entry carries a destination.
+ */
+export const CATALOG_CONNECTION_TYPE = "ducklake";
+
+/**
+ * The metadata schema DuckLake keeps an unnamed catalog's metadata in, whatever
+ * the catalog role's `search_path` names: an unset `metadataSchema` is this one.
+ * The rule destination_overlap.ts's DuckLake check (`ducklakeOverlap`) follows.
+ */
+const UNSET_METADATA_SCHEMA = "public";
+
+/**
+ * How a source's connection and a storage destination are the SAME DuckLake
+ * catalog, if they are: `exact` when both name the metadata schema alike
+ * (both unset included), `implicit` when one leaves it unset and the other
+ * names {@link UNSET_METADATA_SCHEMA}. See {@link isSameCatalog}.
+ */
+function catalogMatch(
+   source: ApiConnection | undefined,
+   destination: ApiConnection | undefined,
+): "exact" | "implicit" | undefined {
+   const a =
+      source?.type === CATALOG_CONNECTION_TYPE
+         ? source.ducklakeConnection
+         : undefined;
+   const b =
+      destination?.type === CATALOG_CONNECTION_TYPE
+         ? destination.ducklakeConnection
+         : undefined;
+   if (!a || !b) return undefined;
+   const pa = a.catalog?.postgresConnection;
+   const pb = b.catalog?.postgresConnection;
+   if (!pa || !pb) return undefined;
+   const path = (url: string | undefined) => (url ?? "").replace(/\/+$/, "");
+   const pathA = path(a.storage?.bucketUrl);
+   const pathB = path(b.storage?.bucketUrl);
+   const sameDatabase =
+      !!pa.host &&
+      pa.host === pb.host &&
+      (pa.port ?? 5432) === (pb.port ?? 5432) &&
+      !!pa.databaseName &&
+      pa.databaseName === pb.databaseName &&
+      (pathA === "" || pathB === "" || pathA === pathB);
+   if (!sameDatabase) return undefined;
+   const schemaA = a.catalog.metadataSchema || "";
+   const schemaB = b.catalog.metadataSchema || "";
+   if (schemaA === schemaB) return "exact";
+   return (schemaA || UNSET_METADATA_SCHEMA) ===
+      (schemaB || UNSET_METADATA_SCHEMA)
+      ? "implicit"
+      : undefined;
+}
 
 /**
  * Whether a source's connection and a storage destination are the SAME DuckLake
@@ -24,7 +79,8 @@ type ApiConnection = components["schemas"]["Connection"];
  * a destination may share a name and mean different catalogs (the namespaces are
  * separate on purpose), and two names may reach one catalog. A catalog is its
  * metadata: the catalog database (host, port, database) and the metadata schema
- * in it. The data path is recorded in the catalog, so it is compared only when
+ * in it, an unset one being {@link UNSET_METADATA_SCHEMA}, where DuckLake keeps
+ * it. The data path is recorded in the catalog, so it is compared only when
  * both configs state one: two configs that state different paths would write
  * the one catalog's files to two places, and are not treated as the same.
  * Only the discrete `host`/`port`/`databaseName` fields are compared: a
@@ -35,28 +91,27 @@ export function isSameCatalog(
    source: ApiConnection | undefined,
    destination: ApiConnection | undefined,
 ): boolean {
-   const a =
-      source?.type === "ducklake" ? source.ducklakeConnection : undefined;
-   const b =
-      destination?.type === "ducklake"
-         ? destination.ducklakeConnection
-         : undefined;
-   if (!a || !b) return false;
-   const pa = a.catalog?.postgresConnection;
-   const pb = b.catalog?.postgresConnection;
-   if (!pa || !pb) return false;
-   const path = (url: string | undefined) => (url ?? "").replace(/\/+$/, "");
-   const pathA = path(a.storage?.bucketUrl);
-   const pathB = path(b.storage?.bucketUrl);
-   return (
-      !!pa.host &&
-      pa.host === pb.host &&
-      (pa.port ?? 5432) === (pb.port ?? 5432) &&
-      !!pa.databaseName &&
-      pa.databaseName === pb.databaseName &&
-      (a.catalog.metadataSchema ?? "") === (b.catalog.metadataSchema ?? "") &&
-      (pathA === "" || pathB === "" || pathA === pathB)
+   return catalogMatch(source, destination) !== undefined;
+}
+
+/**
+ * The `candidates` over the same DuckLake catalog as `of`, for a caller that
+ * picks one of them. Those naming the metadata schema as `of` does, when any
+ * does; else the one that leaves it unset where `of` names
+ * {@link UNSET_METADATA_SCHEMA} (or the reverse), when exactly one does; else
+ * none. So a pairing that read an unset schema as its own before still picks
+ * what it picked, and an unset one never makes a pick ambiguous.
+ */
+export function onSameCatalog<T extends ApiConnection>(
+   of: ApiConnection | undefined,
+   candidates: readonly T[],
+): T[] {
+   const exact = candidates.filter((c) => catalogMatch(of, c) === "exact");
+   if (exact.length > 0) return exact;
+   const implicit = candidates.filter(
+      (c) => catalogMatch(of, c) === "implicit",
    );
+   return implicit.length === 1 ? implicit : [];
 }
 
 /** A catalog table path: dot-separated plain identifiers, nothing a reader resolves. */
@@ -66,8 +121,19 @@ const CATALOG_TABLE_PATH =
 /** Max IR depth to walk; deep enough for real sources, a hang backstop. */
 const MAX_DEPTH = 200;
 
+/** Where, inside a source, the walk is: a join, a source a query reads, a field. */
+type Frame =
+   | { kind: "join"; as: string; source: string }
+   | { kind: "reads"; source: string }
+   | { kind: "field"; name: string };
+
+/** What {@link authorSqlCause} found, before it is put in words. */
+type Found =
+   | { kind: "sql_source" | "sql_expression" | "unreadable" }
+   | { kind: "file_table"; path: string };
+
 /**
- * Whether a compiled source definition carries SQL its author wrote, or reads
+ * Where a compiled source definition carries SQL its author wrote, or reads
  * something other than the catalog's own tables: an `.sql()` source
  * (`type: 'sql_select'`), a raw SQL expression (`node: 'genericSQLExpr'`, which
  * `sql_number()` and its siblings compile to), or a table whose path is a file
@@ -85,28 +151,11 @@ const MAX_DEPTH = 200;
  * included, read as author SQL.
  * Fails closed: an unreadable definition, or one deeper than the walk allows,
  * counts as carrying author SQL.
- */
-export function carriesAuthorSql(def: unknown): boolean {
-   return authorSqlCause(def) !== undefined;
-}
-
-/** Where, inside a source, the walk is: a join, a source a query reads, a field. */
-type Frame =
-   | { kind: "join"; as: string; source: string }
-   | { kind: "reads"; source: string }
-   | { kind: "field"; name: string };
-
-/** What {@link authorSqlCause} found, before it is put in words. */
-type Found =
-   | { kind: "sql_source" | "sql_expression" | "unreadable" }
-   | { kind: "file_table"; path: string };
-
-/**
- * What {@link carriesAuthorSql} found and where, in words that complete "the
- * source …": `it is an .sql() source`, `its join 'sn' reads source
- * 'status_names', which is an .sql() source`, `its field 'x' uses a sql_*
- * expression`, `it reads '/x.csv' as a table`. Undefined exactly when
- * {@link carriesAuthorSql} is false.
+ *
+ * Its answer is in words that complete "the source …": `it is an .sql()
+ * source`, `its join 'sn' reads source 'status_names', which is an .sql()
+ * source`, `its field 'x' uses a sql_* expression`, `it reads '/x.csv' as a
+ * table`. Undefined exactly when it carries none.
  */
 export function authorSqlCause(def: unknown): string | undefined {
    const seen = new Set<object>();
@@ -227,7 +276,7 @@ const UNREADABLE: Found = { kind: "unreadable" };
 function sourceNameOf(record: Record<string, unknown>): string {
    const id = typeof record.sourceID === "string" ? record.sourceID : "";
    const name = typeof record.name === "string" ? record.name : "";
-   return splitSourceID(id)?.name || (name.startsWith("sql://") ? "" : name);
+   return parseSourceID(id)?.name || (name.startsWith("sql://") ? "" : name);
 }
 
 /** {@link authorSqlCause}'s words for a finding beneath `frames`. */

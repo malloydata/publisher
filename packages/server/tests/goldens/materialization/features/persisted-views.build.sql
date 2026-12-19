@@ -100,14 +100,14 @@ ORDER BY 2 desc NULLS LAST
 ##! experimental.persistence
 import { orders__pv_base is orders } from "m.malloy"
 
-#@ persist storage="lake"
+#@ persist
 source: orders__by_region__view is orders__pv_base -> by_region
 
 #@ persist name="orders_by_status"
 source: orders__by_status__view is orders__pv_base -> by_status
 
-#@ persist storage="lake"
+#@ persist
 source: orders__two_stage__view is orders__pv_base -> two_stage
 
-#@ persist storage="lake"
+#@ persist
 source: orders__recent__view is orders__pv_base -> recent

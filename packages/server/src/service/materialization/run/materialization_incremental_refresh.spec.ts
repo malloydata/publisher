@@ -10,7 +10,11 @@ import {
    type MalformedLedgerEntry,
 } from "../domain/types";
 import { NATIVE_SCHEMA_ROW_LIMIT } from "./database_native_types";
-import { indexCallerLedger } from "./incremental_build";
+import {
+   indexBoundLedger,
+   indexCallerLedger,
+   indexDroppedLedger,
+} from "./incremental_build";
 import { logger } from "../../../logger";
 import { MaterializationController } from "../../../controller/materialization.controller";
 import type { MaterializationService } from "./materialization_service";
@@ -27,8 +31,8 @@ fakeContractReads();
 // incremental_apply.spec.ts, and the DML's semantics are executed in
 // incremental_dml_semantics.spec.ts. What is left, and what these cover, is the
 // WIRING: that a delta replaces the CTAS rather than joining it, that a seed is
-// still byte-for-byte the old build, and that the boundary is written and cleared
-// at the right moments.
+// still byte-for-byte the old build, and that the boundary reached is reported
+// on the entry, the one place it travels (there is no per-process store).
 describe("buildOneSource: incremental refresh", () => {
    let ctx: ReturnType<typeof createMocks>;
    beforeEach(() => {
@@ -55,24 +59,23 @@ describe("buildOneSource: incremental refresh", () => {
       outputColumns: ["order_date", "revenue"],
    };
 
-   const LEDGER_ROW = {
-      environmentId: "env-1",
-      packageName: "pkg",
+   /** The `ledger` the bound manifest's entry for orders records. */
+   const LEDGER_ROW: LedgerEntry = {
       sourceEntityId: "abcdef1234567890",
-      coveredThroughValue: "2024-06-01",
+      coveredThrough: "2024-06-01",
       coveredThroughType: "date",
-      watermarkDimension: "order_date",
-      mergeKeyDimensions: [] as string[],
-      derivedStrategy: "range_replace" as const,
+      watermark: "order_date",
+      strategy: "range_replace",
       physicalTableName: "orders_v1",
       connectionName: "wh",
-      advancedByMaterializationId: "run-0",
-      advancedAt: new Date("2024-06-01T00:00:00Z"),
-      createdAt: new Date("2024-05-01T00:00:00Z"),
-   };
+      advancedBy: "run-0",
+   } as LedgerEntry;
 
    /** A runSQL stub that answers the probes and records every statement. */
-   function probeAwareRunSQL(nonEmpty = true): sinon.SinonStub {
+   function probeAwareRunSQL(
+      nonEmpty = true,
+      newest = "2024-07-01",
+   ): sinon.SinonStub {
       const stub = sinon.stub();
       stub.callsFake(async (sql: string) => {
          if (sql.includes("information_schema")) {
@@ -92,8 +95,9 @@ describe("buildOneSource: incremental refresh", () => {
             const atOrBelow = /<= DATE '([^']+)'/.exec(sql)?.[1];
             return { rows: [{ watermark_max: atOrBelow ?? null }] };
          }
+         // The source's newest value, the new mark; and the seed's table's.
          if (sql.includes("watermark_max")) {
-            return { rows: [{ watermark_max: "2024-06-20" }] };
+            return { rows: [{ watermark_max: newest }] };
          }
          return { rows: [] };
       });
@@ -101,53 +105,42 @@ describe("buildOneSource: incremental refresh", () => {
    }
 
    function incrementalContext(overrides: {
-      ledgerEntry?: typeof LEDGER_ROW | null;
-      forceRefresh?: boolean;
+      ledgerEntry?: LedgerEntry | null;
+      reseed?: boolean;
       /**
-       * The caller-supplied ledger. Present (even `[]`) puts the run in
-       * caller-ledger mode, replacing the local store; absent reads the store.
+       * The caller-supplied ledger. Present (even `[]`) it is the whole
+       * ledger; absent, the run reads the bound manifest's (`ledgerEntry`).
        */
       ledger?: LedgerEntry[];
       /** The caller's entries the controller dropped as malformed. */
       malformedLedger?: MalformedLedgerEntry[];
       now?: Date;
    }) {
-      const upsert = sinon.stub().resolves();
-      const remove = sinon.stub().resolves();
-      const read = sinon
-         .stub()
-         .resolves(
-            overrides.ledgerEntry === undefined
-               ? LEDGER_ROW
-               : overrides.ledgerEntry,
-         );
+      const recorded =
+         overrides.ledgerEntry === undefined
+            ? LEDGER_ROW
+            : overrides.ledgerEntry;
       const context = {
          environmentId: "env-1",
          packageName: "pkg",
          materializationId: "run-1",
-         forceRefresh: overrides.forceRefresh ?? false,
-         now: overrides.now ?? new Date("2024-07-01T00:00:00Z"),
+         reseed: overrides.reseed ?? false,
+         // Its cap on a date mark (twelve hours back) is 2024-07-01.
+         now: overrides.now ?? new Date("2024-07-02T00:00:00Z"),
          declarations: { orders: DECLARATION },
          ...(overrides.ledger !== undefined
             ? { callerLedger: indexCallerLedger(overrides.ledger) }
             : {}),
          ...(overrides.malformedLedger
             ? {
-                 malformedCallerLedger: new Map(
-                    overrides.malformedLedger.map((m) => [
-                       m.physicalTableName,
-                       m.defect,
-                    ]),
+                 malformedCallerLedger: indexDroppedLedger(
+                    overrides.malformedLedger,
                  ),
               }
             : {}),
-         ledger: {
-            getIncrementalLedgerEntry: read,
-            upsertIncrementalLedgerEntry: upsert,
-            deleteIncrementalLedgerEntry: remove,
-         },
+         boundLedger: indexBoundLedger(recorded ? [{ ledger: recorded }] : []),
       };
-      return { context, upsert, remove, read };
+      return { context };
    }
 
    function callBuildOneSource(params: {
@@ -211,7 +204,7 @@ describe("buildOneSource: incremental refresh", () => {
 
    it("applies the delta INSTEAD of the CTAS, and advances the boundary", async () => {
       const runSQL = probeAwareRunSQL();
-      const { context, upsert } = incrementalContext({});
+      const { context } = incrementalContext({});
       const entry = await callBuildOneSource({ runSQL, context });
 
       const statements = runSQL.getCalls().map((c) => c.args[0] as string);
@@ -219,30 +212,23 @@ describe("buildOneSource: incremental refresh", () => {
       // together.
       const script = statements.find((s) => s.startsWith("BEGIN;"));
       expect(script).toBeDefined();
-      expect(script).toContain(`DELETE FROM "orders_v1" WHERE "order_date" >=`);
+      expect(script).toContain(
+         `DELETE FROM "orders_v1" WHERE ("order_date" IS NULL OR ("order_date" >`,
+      );
       expect(script).toContain(
          `INSERT INTO "orders_v1" ("order_date", "revenue")`,
       );
       // The INSERT reads the SEED's own SQL, filtered. Not a compiled query's
       // SQL, which on Postgres would arrive wrapped in row_to_json and make this
       // INSERT fail on the first column it names — see deltaSelect.
-      expect(script).toContain(`FROM (SELECT * FROM (SELECT * FROM t) AS __d`);
+      expect(script).toContain(
+         `FROM (SELECT * FROM (\nSELECT * FROM t\n) AS __d`,
+      );
       expect(script).toContain("COMMIT;");
       // And nothing rebuilt the table.
       expect(statements.some((s) => s.startsWith("CREATE TABLE"))).toBe(false);
       expect(statements.some((s) => s.includes("RENAME TO"))).toBe(false);
 
-      expect(upsert.calledOnce).toBe(true);
-      expect(upsert.firstCall.args[0]).toMatchObject({
-         sourceEntityId: "abcdef1234567890",
-         // The run's snapshot, for a date watermark.
-         coveredThroughValue: "2024-07-01",
-         coveredThroughType: "date",
-         watermarkDimension: "order_date",
-         derivedStrategy: "range_replace",
-         physicalTableName: "orders_v1",
-         advancedByMaterializationId: "run-1",
-      });
       // The entry still names the same table: a delta advances in place.
       expect(entry.physicalTableName).toBe("orders_v1");
       // And it reports the coverage it reached, so an orchestrating caller can
@@ -254,6 +240,8 @@ describe("buildOneSource: incremental refresh", () => {
          physicalTableName: "orders_v1",
          coveredThrough: "2024-07-01",
          coveredThroughType: "date",
+         // The rule that placed it: a date's cap, twelve hours back.
+         markRule: "zoneless_clock_minus_12h",
          watermark: "order_date",
          strategy: "range_replace",
          sourceEntityId: "abcdef1234567890",
@@ -280,7 +268,7 @@ describe("buildOneSource: incremental refresh", () => {
       // Per-source, so a host can rebuild one while the rest advance by delta.
       // forceRefresh is never how this is asked for, in any mode.
       const runSQL = probeAwareRunSQL();
-      const { context, upsert } = incrementalContext({});
+      const { context } = incrementalContext({});
       const entry = await callBuildOneSource({ runSQL, context, reseed: true });
 
       const statements = runSQL.getCalls().map((c) => c.args[0] as string);
@@ -288,7 +276,6 @@ describe("buildOneSource: incremental refresh", () => {
       expect(statements.some((s) => s.startsWith("BEGIN;"))).toBe(false);
       // A rebuild still leaves a boundary behind — probed from the table it just
       // wrote — so the NEXT refresh is a delta again rather than another rebuild.
-      expect(upsert.calledOnce).toBe(true);
       expect(entry.ledger?.coveredThrough).toBe("2024-07-01");
    });
 
@@ -312,31 +299,37 @@ describe("buildOneSource: incremental refresh", () => {
       // whole transaction has to arrive inside a single Snowflake Scripting
       // statement.
       const runSQL = probeAwareRunSQL();
-      const { context, upsert } = incrementalContext({});
-      await callBuildOneSource({ runSQL, context, dialectName: "snowflake" });
+      const { context } = incrementalContext({});
+      const entry = await callBuildOneSource({
+         runSQL,
+         context,
+         dialectName: "snowflake",
+      });
 
       const statements = runSQL.getCalls().map((c) => c.args[0] as string);
       const block = statements.find((s) =>
          s.startsWith("EXECUTE IMMEDIATE $$"),
       );
       expect(block).toBeDefined();
-      expect(block).toContain(`DELETE FROM "orders_v1" WHERE "order_date" >=`);
+      expect(block).toContain(
+         `DELETE FROM "orders_v1" WHERE ("order_date" IS NULL OR ("order_date" >`,
+      );
       expect(block).toContain(
          `INSERT INTO "orders_v1" ("order_date", "revenue")`,
       );
       expect(statements.some((s) => s.startsWith("BEGIN"))).toBe(false);
       expect(statements.some((s) => s.startsWith("CREATE TABLE"))).toBe(false);
-      expect(upsert.calledOnce).toBe(true);
+      expect(entry.ledger?.coveredThrough).toBe("2024-07-01");
    });
 
-   it("skips when nothing advanced: no DML, no ledger write, entry still emitted", async () => {
-      // The boundary already sits at the run's snapshot, so there is no range to
+   it("skips when nothing advanced: no DML, entry still emitted", async () => {
+      // The source's newest value is below the boundary, so there is no range to
       // compute. The table keeps serving as-is — but the manifest entry must
       // still appear, or a downstream source built later in this run would
       // recompute this upstream from raw.
-      const runSQL = probeAwareRunSQL();
-      const { context, upsert, remove } = incrementalContext({
-         ledgerEntry: { ...LEDGER_ROW, coveredThroughValue: "2024-07-01" },
+      const runSQL = probeAwareRunSQL(true, "2024-06-30");
+      const { context } = incrementalContext({
+         ledgerEntry: { ...LEDGER_ROW, coveredThrough: "2024-07-01" },
       });
       const manifest = new Manifest();
       const entry = await callBuildOneSource({ runSQL, context, manifest });
@@ -344,8 +337,6 @@ describe("buildOneSource: incremental refresh", () => {
       const statements = runSQL.getCalls().map((c) => c.args[0] as string);
       expect(statements.some((s) => s.startsWith("BEGIN;"))).toBe(false);
       expect(statements.some((s) => s.startsWith("CREATE TABLE"))).toBe(false);
-      expect(upsert.called).toBe(false);
-      expect(remove.called).toBe(false);
       expect(entry.physicalTableName).toBe("orders_v1");
       // Downstream resolution: the QUOTED serving table is in the build manifest.
       expect(
@@ -364,24 +355,23 @@ describe("buildOneSource: incremental refresh", () => {
       runSQL
          .withArgs(sinon.match((sql: string) => sql.startsWith("BEGIN;")))
          .rejects(new Error("deadlock detected"));
-      const { context, upsert } = incrementalContext({});
+      const { context } = incrementalContext({});
 
       await expect(callBuildOneSource({ runSQL, context })).rejects.toThrow(
          "deadlock detected",
       );
-      expect(upsert.called).toBe(false);
       // The session was rolled back so a pooled connection is not returned
       // inside an aborted transaction.
       const statements = runSQL.getCalls().map((c) => c.args[0] as string);
       expect(statements).toContain("ROLLBACK");
    });
 
-   it("rebuilds and re-records the boundary when none is recorded", async () => {
+   it("rebuilds and reports the boundary when none is recorded", async () => {
       const runSQL = probeAwareRunSQL();
-      const { context, upsert, remove } = incrementalContext({
+      const { context } = incrementalContext({
          ledgerEntry: null,
       });
-      await callBuildOneSource({ runSQL, context });
+      const entry = await callBuildOneSource({ runSQL, context });
 
       const statements = runSQL.getCalls().map((c) => c.args[0] as string);
       // The full build, unchanged.
@@ -391,23 +381,24 @@ describe("buildOneSource: incremental refresh", () => {
       expect(statements).toContain(
          'DROP TABLE IF EXISTS "orders_v1";\nALTER TABLE "orders_v1_abcdef123456" RENAME TO "orders_v1";',
       );
-      // Cleared before the rebuild starts, then set from the table it wrote.
-      expect(remove.calledOnce).toBe(true);
-      expect(upsert.calledOnce).toBe(true);
-      expect(upsert.firstCall.args[0]).toMatchObject({
-         coveredThroughValue: "2024-07-01",
-      });
+      // Set from the table it wrote, on the entry only: the boundary in force
+      // until this manifest commits is the bound one, which lags (safe).
+      expect(entry.ledger?.coveredThrough).toBe("2024-07-01");
    });
 
-   it("routes forceRefresh to a full rebuild and resets the boundary", async () => {
+   it("routes a run-level reseed to a full rebuild and resets the boundary's history", async () => {
       const runSQL = probeAwareRunSQL();
-      const { context, remove } = incrementalContext({ forceRefresh: true });
-      await callBuildOneSource({ runSQL, context });
+      const { context } = incrementalContext({ reseed: true });
+      const entry = await callBuildOneSource({ runSQL, context });
 
       const statements = runSQL.getCalls().map((c) => c.args[0] as string);
       expect(statements.some((s) => s.startsWith("CREATE TABLE"))).toBe(true);
       expect(statements.some((s) => s.startsWith("BEGIN;"))).toBe(false);
-      expect(remove.calledOnce).toBe(true);
+      expect(entry.ledger).toMatchObject({
+         coveredThrough: "2024-07-01",
+         seededBy: "run-1",
+         advances: [],
+      });
    });
 
    it("records nothing when the rebuilt table has no watermark values", async () => {
@@ -419,18 +410,18 @@ describe("buildOneSource: incremental refresh", () => {
          }
          return { rows: [] };
       });
-      const { context, upsert } = incrementalContext({ ledgerEntry: null });
-      await callBuildOneSource({ runSQL, context });
-      expect(upsert.called).toBe(false);
+      const { context } = incrementalContext({ ledgerEntry: null });
+      const entry = await callBuildOneSource({ runSQL, context });
+      expect(entry.ledger).toBeUndefined();
    });
 
    it("leaves a non-incremental source's build exactly as it was", async () => {
       // The context is present (another source in the package declared it), so
       // this proves the branch is keyed on the SOURCE, not on the run.
       const runSQL = sinon.stub().resolves({ rows: [] });
-      const { context, upsert, remove } = incrementalContext({});
+      const { context } = incrementalContext({});
       context.declarations = {} as typeof context.declarations;
-      await callBuildOneSource({ runSQL, context });
+      const entry = await callBuildOneSource({ runSQL, context });
 
       const statements = runSQL.getCalls().map((c) => c.args[0] as string);
       expect(statements).toEqual([
@@ -441,21 +432,20 @@ describe("buildOneSource: incremental refresh", () => {
          // Then the built table's column types (database_native_types.ts).
          "SELECT row_to_json(c) AS row FROM (SELECT a.attname AS name, format_type(a.atttypid, a.atttypmod) AS type, a.attnum FROM pg_attribute a WHERE a.attrelid = to_regclass('\"orders_v1\"') AND a.attnum > 0 AND NOT a.attisdropped) c ORDER BY c.attnum",
       ]);
-      expect(upsert.called).toBe(false);
-      expect(remove.called).toBe(false);
+      expect(entry.ledger).toBeUndefined();
    });
 
    it("leaves the build alone on a dialect the delta path does not support", async () => {
-      // Same declaration, DuckDB instead of Postgres: no probe, no delta, no
-      // ledger write — the gate rejects this at publish, and a package that
+      // Same declaration, Trino instead of Postgres: no probe, no delta, no
+      // boundary — the gate rejects this at publish, and a package that
       // predates the gate simply builds full.
       const runSQL = sinon.stub().resolves({ rows: [] });
-      const { context, upsert } = incrementalContext({});
+      const { context } = incrementalContext({});
       const source = fakeSource({
          name: "orders",
          sourceEntityId: "abcdef1234567890",
          sql: "SELECT * FROM t",
-         dialectName: "duckdb",
+         dialectName: "trino",
       });
       await (
          ctx.service.collaborators as unknown as {
@@ -482,10 +472,14 @@ describe("buildOneSource: incremental refresh", () => {
          incremental: context,
          contentSourceEntityId: "abcdef1234567890",
       });
-      // The staging drop, the CTAS, the one-transaction swap, and the read of
-      // the built table's column types.
-      expect(runSQL.getCalls().map((c) => c.args[0])).toHaveLength(4);
-      expect(upsert.called).toBe(false);
+      // A full build and its swap: no watermark probe and no delta DML.
+      const statements = runSQL.getCalls().map((c) => String(c.args[0]));
+      expect(statements.some((s) => /CREATE TABLE/i.test(s))).toBe(true);
+      expect(
+         statements.filter((s) =>
+            /\bMAX\(|\bMERGE\b|\bDELETE\b|\bINSERT\b/i.test(s),
+         ),
+      ).toEqual([]);
    });
 
    it("reports what an incremental refresh DID: delta, full or none", async () => {
@@ -506,9 +500,9 @@ describe("buildOneSource: incremental refresh", () => {
       // A skip applied nothing and SAYS so, rather than leaving it to an absent
       // field: its unchanged boundary already says the table stands where it did.
       const skipped = await callBuildOneSource({
-         runSQL: probeAwareRunSQL(),
+         runSQL: probeAwareRunSQL(true, "2024-06-30"),
          context: incrementalContext({
-            ledgerEntry: { ...LEDGER_ROW, coveredThroughValue: "2024-07-01" },
+            ledgerEntry: { ...LEDGER_ROW, coveredThrough: "2024-07-01" },
          }).context,
       });
       expect(skipped.refresh).toBe("none");
@@ -527,11 +521,12 @@ describe("buildOneSource: incremental refresh", () => {
    // ── caller-supplied ledger ──────────────────────────────────────────────
    //
    // The same dispatch, reading the boundary off `buildInstructions.ledger`
-   // instead of the local store. What these pin: the boundary reaches the same
-   // planner through the same checks, the local store is neither read nor
-   // written on any path, a missing entry seeds exactly like a missing row —
-   // and, unlike a stored row, an entry that no longer describes its source
-   // FAILS the run, per the API contract that an invalid input is an error.
+   // instead of the bound manifest. What these pin: the boundary reaches the
+   // same planner through the same checks, the bound manifest's boundary is
+   // never read once a ledger is echoed (the echo is whole), a missing entry
+   // seeds exactly like a missing bound boundary — and, unlike a bound one,
+   // an entry that no longer describes its source FAILS the run, per the API
+   // contract that an invalid input is an error.
    describe("with a caller-supplied ledger", () => {
       /** The publisher's own last report (`ManifestEntry.ledger`), echoed back. */
       const ENTRY: LedgerEntry = {
@@ -544,12 +539,11 @@ describe("buildOneSource: incremental refresh", () => {
          sourceEntityId: "abcdef1234567890",
       };
 
-      it("advances from the caller's entry while a DIFFERENT local row sits unread", async () => {
-         // The local row says 2024-06-01 and is deliberately wrong: this is the
-         // whole point of the mode, since the row a given worker holds may be a
-         // generation stale or absent entirely.
+      it("advances from the caller's entry while a DIFFERENT bound boundary sits unread", async () => {
+         // The bound manifest says 2024-06-01 and is deliberately wrong: the
+         // echo is the whole ledger, so the bound one is never mixed in.
          const runSQL = probeAwareRunSQL();
-         const { context, upsert, remove, read } = incrementalContext({
+         const { context } = incrementalContext({
             ledger: [ENTRY],
          });
          const entry = await callBuildOneSource({ runSQL, context });
@@ -560,17 +554,13 @@ describe("buildOneSource: incremental refresh", () => {
             .find((s) => s.startsWith("BEGIN;"));
          expect(script).toContain(`>= DATE '2024-06-20'`);
          expect(script).not.toContain("2024-06-01");
-         expect(read.called).toBe(false);
-         // Not written either, on either path: a row left behind here is a stale
-         // landmine for a later run in the other mode.
-         expect(upsert.called).toBe(false);
-         expect(remove.called).toBe(false);
          // The advance travels back on the entry's `ledger`, which is the
          // caller's own next input — verbatim.
          expect(entry.refresh).toBe("delta");
          expect(entry.ledger).toEqual({
             ...ENTRY,
             coveredThrough: "2024-07-01",
+            markRule: "zoneless_clock_minus_12h",
             advancedBy: "run-1",
          });
       });
@@ -588,12 +578,12 @@ describe("buildOneSource: incremental refresh", () => {
          expect(first.ledger).toBeDefined();
          expect(first.ledger!.coveredThrough).toBe("2024-07-01");
 
-         const runSQL = probeAwareRunSQL();
+         const runSQL = probeAwareRunSQL(true, "2024-07-02");
          const second = await callBuildOneSource({
             runSQL,
             context: incrementalContext({
                ledger: [first.ledger!],
-               now: new Date("2024-07-02T00:00:00Z"),
+               now: new Date("2024-07-03T00:00:00Z"),
             }).context,
          });
          expect(second.refresh).toBe("delta");
@@ -602,7 +592,7 @@ describe("buildOneSource: incremental refresh", () => {
             .map((c) => c.args[0] as string)
             .find((s) => s.startsWith("BEGIN;"));
          expect(script).toContain(`>= DATE '2024-07-01'`);
-         expect(script).toContain(`< DATE '2024-07-02'`);
+         expect(script).toContain(`<= DATE '2024-07-02'`);
          expect(second.ledger!.coveredThrough).toBe("2024-07-02");
       });
 
@@ -611,7 +601,7 @@ describe("buildOneSource: incremental refresh", () => {
          // SAFE, not an error and not a rebuild: the half-open range is
          // idempotent, so the delta recomputes rows the table already holds and
          // replaces them with themselves. This is the same tolerance a lagging
-         // local row has always had.
+         // bound boundary has always had.
          const runSQL = probeAwareRunSQL();
          const { context } = incrementalContext({
             ledger: [{ ...ENTRY, coveredThrough: "2024-06-10" }],
@@ -643,7 +633,7 @@ describe("buildOneSource: incremental refresh", () => {
       for (const [what, params] of fallbacks) {
          it(`rebuilds in full, truthfully, given ${what}`, async () => {
             const runSQL = probeAwareRunSQL();
-            const { context, upsert, remove } = incrementalContext({
+            const { context } = incrementalContext({
                ledger: params.ledger,
             });
             const entry = await callBuildOneSource({
@@ -665,8 +655,6 @@ describe("buildOneSource: incremental refresh", () => {
             // A rebuild still reports the entry to store, so the caller's next
             // run has a boundary to send.
             expect(entry.ledger?.coveredThrough).toBe("2024-07-01");
-            expect(upsert.called).toBe(false);
-            expect(remove.called).toBe(false);
          });
       }
 
@@ -694,7 +682,7 @@ describe("buildOneSource: incremental refresh", () => {
       for (const [what, entry] of invalid) {
          it(`fails the run when the supplied entry ${what}`, async () => {
             const runSQL = probeAwareRunSQL();
-            const { context, upsert, remove } = incrementalContext({
+            const { context } = incrementalContext({
                ledger: [entry],
             });
             await expect(
@@ -709,8 +697,6 @@ describe("buildOneSource: incremental refresh", () => {
                false,
             );
             expect(statements.some((s) => s.startsWith("BEGIN;"))).toBe(false);
-            expect(upsert.called).toBe(false);
-            expect(remove.called).toBe(false);
          });
       }
 
@@ -850,14 +836,13 @@ describe("buildOneSource: incremental refresh", () => {
          expect(seeded.ledger?.strategy).toBe("range_replace");
       });
 
-      it("still seeds on a fact about the TABLE, exactly as local mode does", async () => {
+      it("still seeds on a fact about the TABLE, exactly as with no echo", async () => {
          // The entry is fine; the table is empty. That is not the caller's
-         // input being wrong, so it degrades the same way a local row does.
+         // input being wrong, so it degrades the same way a bound one does.
          const runSQL = probeAwareRunSQL(false);
-         const { context, upsert } = incrementalContext({ ledger: [ENTRY] });
+         const { context } = incrementalContext({ ledger: [ENTRY] });
          const entry = await callBuildOneSource({ runSQL, context });
          expect(entry.refresh).toBe("full");
-         expect(upsert.called).toBe(false);
       });
    });
 });

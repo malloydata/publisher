@@ -2,7 +2,12 @@
 // SPDX-License-Identifier: MIT
 
 import { beforeAll, describe, expect, it } from "bun:test";
-import { QueryTimeoutError, ServiceUnavailableError } from "../../errors";
+import {
+   DuckDBInstanceReplacingError,
+   DuckDBInstanceUnrecoverableError,
+   QueryTimeoutError,
+   ServiceUnavailableError,
+} from "../../errors";
 import { createCatalogTables } from "../../storage/duckdb/schema";
 import {
    compileFcjFixture,
@@ -212,6 +217,36 @@ describe("value index build", () => {
    });
 });
 
+describe("value index build with a DuckDB instance being replaced", () => {
+   it("names a replaced refusal as failed, so it is read again, and an invalidated one as skipped", async () => {
+      const refusing: IndexValueFetcher = async () => {
+         throw new DuckDBInstanceReplacingError();
+      };
+      const transient = await buildValueIndex({
+         catalog: fixture.catalog,
+         parts: noParts,
+         cap: 100,
+         read: read(refusing),
+      });
+      expect(transient.report.skipped).toEqual([]);
+      expect(transient.report.failed.map((f) => f.dimension)).toEqual([
+         CITY,
+         ARRIVES,
+      ]);
+
+      const invalidated = await buildValueIndex({
+         catalog: fixture.catalog,
+         parts: noParts,
+         cap: 100,
+         read: read(async () => {
+            throw new DuckDBInstanceUnrecoverableError();
+         }),
+      });
+      expect(invalidated.report.failed).toEqual([]);
+      expect(invalidated.report.skipped).toHaveLength(2);
+   });
+});
+
 describe("value index build with stored reads", () => {
    const ALL = [
       "Boulder",
@@ -312,6 +347,51 @@ describe("value index build with stored reads", () => {
       }
    });
 
+   it("reads again only the dimensions whose bound data changed, and keeps a read of one that reads none", async () => {
+      const { db, close } = await openTempDb(createCatalogTables);
+      // The extract generation `cities` reads; `flights` reads no bound table.
+      let generation = "g1";
+      const bound = (f = fetcher) => ({
+         ...read(f),
+         boundData: (node: { source: string }) =>
+            node.source === "cities" ? `orders__x1:${generation}` : "",
+      });
+      const buildBound = () =>
+         buildValueIndex({
+            catalog: fixture.catalog,
+            parts: noParts,
+            cap: 100,
+            read: bound(),
+            db,
+         });
+      try {
+         // Stored with no boundData: one that reads none keeps that key.
+         await build(db);
+         asked.length = 0;
+         await buildBound();
+         expect(asked.map((r) => r.source)).toEqual(["cities"]);
+         // The same generation bound: every read is reused.
+         asked.length = 0;
+         const same = await buildBound();
+         expect(asked).toEqual([]);
+         expect(same.report).toMatchObject({
+            dimensionsRead: 0,
+            dimensionsReused: 2,
+         });
+         // A run bound a new generation: only its reader is read again.
+         generation = "g2";
+         asked.length = 0;
+         const next = await buildBound();
+         expect(asked.map((r) => r.source)).toEqual(["cities"]);
+         expect(next.report).toMatchObject({
+            dimensionsRead: 1,
+            dimensionsReused: 1,
+         });
+      } finally {
+         await close();
+      }
+   });
+
    it("checks the read budget before every read, and stores the reads it made", async () => {
       const { db, close } = await openTempDb(createCatalogTables);
       const cities = fixture.catalog.sources.get("cities@travel.malloy")!;
@@ -325,8 +405,13 @@ describe("value index build with stored reads", () => {
          clock += 100;
          return { values: [], truncated: false };
       };
+      // The build's clock is this one alone, frozen between reads: real time
+      // spent around the reads (the store's own queries) would otherwise
+      // count against the budget, and a slow host spends it before the
+      // second read.
       const realNow = Date.now;
-      Date.now = () => realNow() + clock;
+      const start = realNow();
+      Date.now = () => start + clock;
       try {
          asked.length = 0;
          const first = await build(db, slow, {
@@ -723,21 +808,39 @@ describe("value matching", () => {
             dimension: "d3",
             score: 1,
             matches: [
-               { value: "Gold", dimension: "d3", score: 1, how: "exact" },
+               {
+                  value: "Gold",
+                  dimension: "d3",
+                  score: 1,
+                  how: "exact",
+                  phrase: "Gold",
+               },
             ],
          },
          {
             dimension: "d1",
             score: 0.5,
             matches: [
-               { value: "N/A", dimension: "d1", score: 1, how: "exact" },
+               {
+                  value: "N/A",
+                  dimension: "d1",
+                  score: 1,
+                  how: "exact",
+                  phrase: "N/A",
+               },
             ],
          },
          {
             dimension: "d2",
             score: 0.5,
             matches: [
-               { value: "N/A", dimension: "d2", score: 1, how: "exact" },
+               {
+                  value: "N/A",
+                  dimension: "d2",
+                  score: 1,
+                  how: "exact",
+                  phrase: "N/A",
+               },
             ],
          },
       ]);
@@ -837,6 +940,7 @@ describe("value matching by meaning", () => {
                   dimension: "city",
                   score: 0.8014,
                   how: "meaning",
+                  phrase: "NYC",
                },
             ],
          },
@@ -849,6 +953,7 @@ describe("value matching by meaning", () => {
                   dimension: "state",
                   score: 0.8014,
                   how: "meaning",
+                  phrase: "NYC",
                },
             ],
          },
@@ -875,5 +980,235 @@ describe("value matching by meaning", () => {
       ]);
       expect(bare.searchByMeaning("NYC", vec("NYC"))).toEqual([]);
       expect(index.searchByMeaning("NYC", new Float32Array(8))).toEqual([]);
+   });
+});
+
+describe("value index build over a joined copy", () => {
+   // `species` is locked and not exported; `obs` joins it and is served, so
+   // the catalog holds `species.species_name` as a joined copy on `obs`.
+   const FILES = {
+      "m.malloy": `##! experimental { access_modifiers givens }
+given: ROLE :: string
+
+#(authorize) 'admin' = $ROLE
+source: species is duckdb.sql("select 1 as sid, 'Pine Siskin' as name") extend {
+  #(index)
+  #" The bird's common name.
+  dimension: species_name is name
+}
+
+source: obs is duckdb.sql("select 1 as sid") extend {
+  join_one: species on sid = species.sid
+}
+
+export { obs }
+`,
+   };
+   const COPY = "dimension:obs@m.malloy:species.species_name";
+
+   it("reads it through the source that joins it, under that source's gate only", async () => {
+      const joined = await compileFcjFixture(FILES, {});
+      expect(joined.catalog.nodes.get(COPY)).toMatchObject({
+         indexed: true,
+         joinPath: "species",
+      });
+      const got: IndexValueRequest[] = [];
+      const { index, report } = await buildValueIndex({
+         catalog: joined.catalog,
+         parts: noParts,
+         cap: 100,
+         read: read(async (req) => {
+            got.push(req);
+            return {
+               values: [{ value: "Pine Siskin", count: 4 }],
+               truncated: false,
+            };
+         }),
+      });
+      expect(got.map((r) => [r.source, r.dimension, r.givens])).toEqual([
+         ["obs", ["species", "species_name"], undefined],
+      ]);
+      expect(report.skipped).toEqual([]);
+      expect(index.search("Pine Siskin").map((m) => m.dimension)).toEqual([
+         COPY,
+      ]);
+   });
+
+   it("reads it the same way when the join is renamed", async () => {
+      const renamed = await compileFcjFixture(
+         {
+            "m.malloy": FILES["m.malloy"].replace(
+               "join_one: species on sid = species.sid",
+               "join_one: sp is species on sid = sp.sid",
+            ),
+         },
+         {},
+      );
+      const got: IndexValueRequest[] = [];
+      const { index } = await buildValueIndex({
+         catalog: renamed.catalog,
+         parts: noParts,
+         cap: 100,
+         read: read(async (req) => {
+            got.push(req);
+            return {
+               values: [{ value: "Pine Siskin", count: 4 }],
+               truncated: false,
+            };
+         }),
+      });
+      expect(got.map((r) => [r.source, r.dimension])).toEqual([
+         ["obs", ["sp", "species_name"]],
+      ]);
+      expect(index.search("Pine Siskin").map((m) => m.dimension)).toEqual([
+         "dimension:obs@m.malloy:sp.species_name",
+      ]);
+   });
+
+   it("reads a join name that holds a dot as one segment", async () => {
+      const dotted = await compileFcjFixture(
+         {
+            "m.malloy": FILES["m.malloy"].replace(
+               "join_one: species on sid = species.sid",
+               "join_one: `sp.x` is species on sid = `sp.x`.sid",
+            ),
+         },
+         {},
+      );
+      const got: IndexValueRequest[] = [];
+      await buildValueIndex({
+         catalog: dotted.catalog,
+         parts: noParts,
+         cap: 100,
+         read: read(async (req) => {
+            got.push(req);
+            return { values: [], truncated: false };
+         }),
+      });
+      expect(got.map((r) => r.dimension)).toEqual([["sp.x", "species_name"]]);
+   });
+
+   /** Build the index over `files` and say what it read and skipped. */
+   const buildOver = async (files: Record<string, string>) => {
+      const fixture = await compileFcjFixture(files, {});
+      const got: IndexValueRequest[] = [];
+      const { index, report } = await buildValueIndex({
+         catalog: fixture.catalog,
+         parts: noParts,
+         cap: 100,
+         read: read(async (req) => {
+            got.push(req);
+            return {
+               values: [{ value: "Pine Siskin", count: 4 }],
+               truncated: false,
+            };
+         }),
+      });
+      return { catalog: fixture.catalog, got, index, report };
+   };
+   const DENY_ALL_SKIP = [
+      {
+         dimension: COPY,
+         reason:
+            "a field reached through a join to a source whose gate denies every caller; its values are not read",
+      },
+   ];
+   const denyAll = FILES["m.malloy"].replace(
+      "#(authorize) 'admin' = $ROLE",
+      "#(authorize) false",
+   );
+
+   it("skips a copy whose join path passes a deny-all source the file does not export", async () => {
+      const { catalog, got, index, report } = await buildOver({
+         "m.malloy": denyAll,
+      });
+      expect(catalog.nodes.get(COPY)).toMatchObject({
+         indexed: true,
+         passesDenyAll: true,
+         doc: "",
+         displayDoc: "",
+      });
+      expect(
+         catalog.nodes
+            .get(COPY)
+            ?.entities.map((e) => [e.doc, e.embedDoc, e.docSource]),
+      ).toEqual([["", "", undefined]]);
+      expect(got).toEqual([]);
+      expect(report.skipped).toEqual(DENY_ALL_SKIP);
+      expect(index.search("Pine Siskin")).toEqual([]);
+   });
+
+   it("skips a copy whose join path passes a deny-all source the file exports", async () => {
+      // The deny-all gate drops `species` from the catalog, so `obs` holds
+      // the copy.
+      const { catalog, got, index, report } = await buildOver({
+         "m.malloy": denyAll.replace(
+            "export { obs }",
+            "export { obs, species }",
+         ),
+      });
+      expect(catalog.nodes.get(COPY)).toMatchObject({
+         indexed: true,
+         passesDenyAll: true,
+      });
+      expect(got).toEqual([]);
+      expect(report.skipped).toEqual(DENY_ALL_SKIP);
+      expect(index.search("Pine Siskin")).toEqual([]);
+   });
+
+   // `obs` joins an extension of the deny-all `species`. An extension's own
+   // gate replaces its base's (docs/authorize.md); one with no gate of its
+   // own inherits the deny-all.
+   const joinExtension = (gate: string) =>
+      denyAll
+         .replace(
+            "source: obs is",
+            `${gate}source: species_ext is species extend {}
+
+source: obs is`,
+         )
+         .replace(
+            "join_one: species on sid = species.sid",
+            "join_one: species is species_ext on sid = species.sid",
+         );
+
+   it("reads a copy through an extension of a deny-all source that declares its own gate", async () => {
+      const { catalog, got, index, report } = await buildOver({
+         "m.malloy": joinExtension("#(authorize) 'admin' = $ROLE\n"),
+      });
+      expect(catalog.nodes.get(COPY)?.passesDenyAll).toBeUndefined();
+      expect(got.map((r) => [r.source, r.dimension])).toEqual([
+         ["obs", ["species", "species_name"]],
+      ]);
+      expect(report.skipped).toEqual([]);
+      expect(index.search("Pine Siskin").map((m) => m.dimension)).toEqual([
+         COPY,
+      ]);
+   });
+
+   it("skips a copy through an extension of a deny-all source that declares no gate", async () => {
+      const { got, report } = await buildOver({
+         "m.malloy": joinExtension(""),
+      });
+      expect(got).toEqual([]);
+      expect(report.skipped).toEqual(DENY_ALL_SKIP);
+   });
+
+   it("keeps the joining source's own gate rule", async () => {
+      const joined = await compileFcjFixture(FILES, {});
+      joined.catalog.sources.get("obs@m.malloy")!.gated = true;
+      const { report } = await buildValueIndex({
+         catalog: joined.catalog,
+         parts: noParts,
+         cap: 100,
+         read: read(),
+      });
+      expect(report.skipped).toEqual([
+         {
+            dimension: COPY,
+            reason:
+               "its source has an access gate; values are read only through a query with the caller's givens",
+         },
+      ]);
    });
 });

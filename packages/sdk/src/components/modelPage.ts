@@ -33,13 +33,11 @@ export function modelPageOf(
 export function modelPageState(query: {
    data: { modelPage?: unknown } | undefined;
    isPending: boolean;
-   isError: boolean;
+   isLoadingError: boolean;
 }): { modelPage: ModelPage; isLoadingStatus: boolean } {
    return {
-      modelPage: modelPageOf(
-         query.data,
-         query.isError && query.data === undefined,
-      ),
+      // Only a status never read: a failed refetch keeps the page it read.
+      modelPage: modelPageOf(query.data, query.isLoadingError),
       isLoadingStatus: query.isPending,
    };
 }

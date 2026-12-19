@@ -8,7 +8,9 @@
  * the spec controls.
  */
 
-import { describe, expect, it } from "bun:test";
+import { describe, expect, it, spyOn } from "bun:test";
+import { logger } from "../../logger";
+import * as compile from "./plan/build_plan_compile";
 import { BuildPlanRefreshingError } from "../../errors";
 import type { LoadPackageOutcome } from "../../package_load/package_load_pool";
 import {
@@ -66,11 +68,6 @@ async function settled(p: Promise<unknown>): Promise<boolean> {
 function richOutcome() {
    return makePlanOutcome({
       plan: makeTwoConnectionPlan(),
-      sourceEligibility: {
-         eligible: ["a@m.malloy", "b@m.malloy"],
-         refused: {},
-         gateKept: ["a@m.malloy"],
-      },
       databaseSourceEligibility: {
          eligibleEntityIds: new Set(["addr-a", "addr-b"]),
          refused: {},
@@ -95,7 +92,6 @@ describe("PlanLifecycle.load", () => {
       expect(plan.failed).toBe(false);
       expect(plan.buildPlan).toBe(outcome.plan);
       expect(plan.servingPlan()).toBe(outcome.plan);
-      expect(plan.sourceEligibility).toBe(outcome.sourceEligibility);
       expect(plan.databaseSourceEligibility).toBe(
          outcome.databaseSourceEligibility,
       );
@@ -116,7 +112,6 @@ describe("PlanLifecycle.load", () => {
       expect(plan.failed).toBe(true);
       expect(plan.buildPlan).toBeNull();
       expect(plan.servingPlan()).toBeNull();
-      expect(plan.sourceEligibility).toBeUndefined();
       expect(plan.databaseSourceEligibility).toBeUndefined();
       expect(plan.incrementalPolicySources).toEqual([]);
       expect([...plan.rollupsKeepingGates]).toEqual([]);
@@ -223,6 +218,51 @@ describe("PlanLifecycle staleness and refresh", () => {
       await waiting;
    });
 
+   it("installs through `install` outside the chain: a refresh started meanwhile is not held behind it, and the older plan is not put back", async () => {
+      const { plan, refreshed } = lifecycle();
+      await plan.load(okWorkerPlan());
+      plan.markStale(["conn_a"]);
+      const lock = deferred<void>();
+      let applyFirst!: () => void;
+      const first = plan.refresh(async () => okWorkerPlan(), {
+         install: async (apply) => {
+            applyFirst = apply;
+            // Waits for a lock a run's re-plan holds.
+            await lock.promise;
+            apply();
+            return true;
+         },
+      });
+      for (let i = 0; i < 20 && !applyFirst; i++) await Promise.resolve();
+      expect(applyFirst).toBeDefined();
+      // That run re-plans while it holds the lock: it is not chained behind
+      // the install waiting for the lock, so it does not deadlock.
+      plan.markStale(["conn_a"]);
+      expect(await plan.refresh(async () => okWorkerPlan())).toBe(true);
+      const second = plan.servingPlan();
+      expect(plan.isStale()).toBe(false);
+      lock.resolve();
+      expect(await first).toBe(true);
+      // The first, derived before the second, leaves the second's plan.
+      expect(plan.servingPlan()).toBe(second);
+      expect(refreshed()).toBe(1);
+   });
+
+   it("changes nothing when `install` declines, so the plan stays stale", async () => {
+      const { plan, refreshed } = lifecycle();
+      await plan.load(okWorkerPlan());
+      const before = plan.servingPlan();
+      plan.markStale(["conn_a"]);
+      expect(
+         await plan.refresh(async () => okWorkerPlan(), {
+            install: async () => false,
+         }),
+      ).toBe(false);
+      expect(plan.servingPlan()).toBe(before);
+      expect(plan.isStale()).toBe(true);
+      expect(refreshed()).toBe(0);
+   });
+
    it("answers a reader past the timeout with BuildPlanRefreshingError (a 503)", async () => {
       const { plan } = lifecycle();
       await plan.load(okWorkerPlan());
@@ -284,6 +324,45 @@ describe("PlanLifecycle staleness and refresh", () => {
    });
 });
 
+describe("PlanLifecycle refresh with keepOnFailure", () => {
+   it("keeps the plan in force, current and not failed, when the re-derivation fails", async () => {
+      const { plan } = lifecycle();
+      const outcome = richOutcome();
+      await plan.load(okWorkerPlan(outcome));
+      const before = plan.buildPlan;
+      plan.markStale();
+      expect(
+         await plan.refresh(async () => failedWorkerPlan(), {
+            keepOnFailure: true,
+         }),
+      ).toBe(false);
+      expect(plan.failed).toBe(false);
+      expect(plan.isStale()).toBe(false);
+      expect(plan.buildPlan).toBe(before);
+   });
+
+   it("fails as any refresh does when a connection edit is marked while it derives", async () => {
+      const { plan } = lifecycle();
+      await plan.load(okWorkerPlan(richOutcome()));
+      plan.markStale();
+      const derive = deferred<WorkerPlan>();
+      const refreshing = plan.refresh(() => derive.promise, {
+         keepOnFailure: true,
+      });
+      for (let i = 0; i < 5; i++) await Promise.resolve();
+      // The edit lands mid-derivation; its own refresh queues behind.
+      plan.markStale(["conn_a"]);
+      derive.resolve(failedWorkerPlan());
+      expect(await refreshing).toBe(false);
+      expect(plan.failed).toBe(true);
+      expect(plan.buildPlan).toBeNull();
+      // The edit is still pending: the plan stays stale until its refresh.
+      expect(plan.isStale()).toBe(true);
+      expect(await plan.refresh(async () => okWorkerPlan())).toBe(true);
+      expect(plan.failed).toBe(false);
+   });
+});
+
 describe("PlanLifecycle after a failed refresh", () => {
    /** A good plan loaded, an edit to `conn_a`, then a refresh that fails. */
    async function failedAfterEdit() {
@@ -303,7 +382,6 @@ describe("PlanLifecycle after a failed refresh", () => {
       expect(plan.buildPlan).toBeNull();
       // ...but bindings still match against it.
       expect(plan.servingPlan()).toBe(outcome.plan);
-      expect(plan.sourceEligibility).toBe(outcome.sourceEligibility);
       expect(plan.compilerKeys).toEqual({ "addr-a": "build-a" });
       expect([...plan.databaseSourceEligibility!.eligibleEntityIds]).toEqual([
          "addr-b",
@@ -361,88 +439,103 @@ describe("PlanLifecycle after a failed refresh", () => {
       plan.markStale(["conn_a"]);
       await plan.refresh(async () => failedWorkerPlan());
       expect(plan.servingPlan()).toBeNull();
-      expect(plan.sourceEligibility).toBeUndefined();
       expect(plan.databaseSourceEligibility).toBeUndefined();
    });
 });
 
-describe("PlanLifecycle.withdraw", () => {
-   const derivedAgain = async (plan: PlanLifecycle) => {
-      plan.markStale();
-      expect(await plan.refresh(async () => okWorkerPlan(richOutcome()))).toBe(
-         true,
+describe("a plan derived on this thread that throws", () => {
+   it("still logs what it found before it threw, with the package's name", async () => {
+      const derive = spyOn(compile, "computeLoadPlan").mockImplementation(
+         async (_pkg, _signal, into = []) => {
+            into.push({
+               code: "connection_unresolved",
+               level: "warn",
+               message: "Failed to resolve connection gone",
+               fields: { connectionName: "gone" },
+            });
+            throw new Error("the derivation failed");
+         },
       );
-   };
+      const warn = spyOn(logger, "warn").mockImplementation(() => logger);
+      try {
+         const { plan } = lifecycle();
+         // No worker plan: the load derives it on this thread.
+         expect(await plan.load(undefined)).toBeUndefined();
+         expect(warn.mock.calls as unknown[][]).toContainEqual([
+            "Failed to resolve connection gone",
+            { packageName: "pkg", connectionName: "gone" },
+         ]);
+         expect(warn.mock.calls as unknown[][]).toContainEqual([
+            "Failed to compute build plan",
+            expect.objectContaining({ packageName: "pkg" }),
+         ]);
+      } finally {
+         derive.mockRestore();
+         warn.mockRestore();
+      }
+   });
+});
 
-   it("a derivation replaces the withdrawn set when nothing holds it", async () => {
+describe("why a derivation failed", () => {
+   const FIXED =
+      "FATAL Error: this statement crashed its DuckDB instance and its text is withheld; do not resend it unchanged.";
+   const RAW =
+      "FATAL Error: failed to read '/srv/private/orders.parquet' at value 'hunter2'";
+
+   it("is fixed words, not DuckDB's text, for a DuckDB INTERNAL or FATAL error, whichever thread derived it (#2379)", async () => {
       const { plan } = lifecycle();
-      await plan.load(okWorkerPlan(richOutcome()));
-      plan.withdraw(["a@m.malloy"]);
-      expect([...plan.withdrawn]).toEqual(["addr-a"]);
-      await derivedAgain(plan);
-      expect([...plan.withdrawn]).toEqual([]);
+      await plan.load(okWorkerPlan());
+      plan.markStale();
+      // The worker's derivation failed.
+      expect(await plan.refresh(async () => failedWorkerPlan(RAW))).toBe(false);
+      expect(plan.lastDerivationError()).toBe(FIXED);
+      // The load pool failed with it.
+      plan.markStale();
+      expect(
+         await plan.refresh(async () => {
+            throw new Error(RAW.replace("FATAL", "INTERNAL"));
+         }),
+      ).toBe(false);
+      expect(plan.lastDerivationError()).toBe(
+         FIXED.replace("FATAL", "INTERNAL"),
+      );
+      // This thread's derivation threw it, wrapped.
+      const derive = spyOn(compile, "computeLoadPlan").mockImplementation(
+         async () => {
+            throw new Error("the derivation failed", {
+               cause: new Error(RAW),
+            });
+         },
+      );
+      try {
+         const { plan: fresh } = lifecycle();
+         expect(await fresh.load(undefined)).toBeUndefined();
+         expect(fresh.lastDerivationError()).toBe(FIXED);
+      } finally {
+         derive.mockRestore();
+      }
    });
 
-   it("carries a held withdrawn set into every later derivation, until released", async () => {
+   it("is fixed words when the worker's plan error wraps DuckDB's text after a model path", async () => {
+      // The worker sends its error's top message only, prefixed with the
+      // model that failed (`m.malloy: …`), so a start-anchored check missed it.
       const { plan } = lifecycle();
-      await plan.load(okWorkerPlan(richOutcome()));
-      plan.withdraw(["a@m.malloy"]);
-      plan.holdWithdrawn(true);
-      await derivedAgain(plan);
-      expect([...plan.withdrawn]).toEqual(["addr-a"]);
-      await derivedAgain(plan);
-      expect([...plan.withdrawn]).toEqual(["addr-a"]);
-      plan.holdWithdrawn(false);
-      await derivedAgain(plan);
-      expect([...plan.withdrawn]).toEqual([]);
+      await plan.load(okWorkerPlan());
+      plan.markStale();
+      expect(
+         await plan.refresh(async () => failedWorkerPlan(`m.malloy: ${RAW}`)),
+      ).toBe(false);
+      expect(plan.lastDerivationError()).toBe(FIXED);
    });
 
-   it("withdraws an unread upstream's sources as unread, apart from the changed", async () => {
+   it("keeps any other error's text", async () => {
       const { plan } = lifecycle();
-      await plan.load(okWorkerPlan(richOutcome()));
-      plan.withdraw(["a@m.malloy"], ["b@m.malloy"]);
-      expect([...plan.withdrawn].sort()).toEqual(["addr-a", "addr-b"]);
-      expect([...plan.withdrawnUnread]).toEqual(["addr-b"]);
-   });
-
-   it("returns an unread source to serving once a later read confirms it, and keeps the changed", async () => {
-      const { plan } = lifecycle();
-      await plan.load(okWorkerPlan(richOutcome()));
-      plan.withdraw(["a@m.malloy"], ["b@m.malloy"]);
-      plan.withdraw([], []);
-      expect([...plan.withdrawn]).toEqual(["addr-a"]);
-      expect([...plan.withdrawnUnread]).toEqual([]);
-   });
-
-   it("never turns a source withdrawn as changed into an unread one", async () => {
-      const { plan } = lifecycle();
-      await plan.load(okWorkerPlan(richOutcome()));
-      plan.withdraw(["a@m.malloy"]);
-      plan.withdraw([], ["a@m.malloy", "b@m.malloy"]);
-      expect([...plan.withdrawn].sort()).toEqual(["addr-a", "addr-b"]);
-      expect([...plan.withdrawnUnread]).toEqual(["addr-b"]);
-   });
-
-   it("moves an unread source a later read finds changed to changed", async () => {
-      const { plan } = lifecycle();
-      await plan.load(okWorkerPlan(richOutcome()));
-      plan.withdraw([], ["b@m.malloy"]);
-      plan.withdraw(["b@m.malloy"], []);
-      expect([...plan.withdrawn]).toEqual(["addr-b"]);
-      expect([...plan.withdrawnUnread]).toEqual([]);
-   });
-
-   it("holds the unread withdrawals across a derivation, as unread, until released", async () => {
-      const { plan } = lifecycle();
-      await plan.load(okWorkerPlan(richOutcome()));
-      plan.withdraw(["a@m.malloy"], ["b@m.malloy"]);
-      plan.holdWithdrawn(true);
-      await derivedAgain(plan);
-      expect([...plan.withdrawn].sort()).toEqual(["addr-a", "addr-b"]);
-      expect([...plan.withdrawnUnread]).toEqual(["addr-b"]);
-      plan.holdWithdrawn(false);
-      await derivedAgain(plan);
-      expect([...plan.withdrawn]).toEqual([]);
-      expect([...plan.withdrawnUnread]).toEqual([]);
+      await plan.load(okWorkerPlan());
+      plan.markStale();
+      const text = "Catalog Error: Table with name orders does not exist!";
+      expect(await plan.refresh(async () => failedWorkerPlan(text))).toBe(
+         false,
+      );
+      expect(plan.lastDerivationError()).toBe(text);
    });
 });

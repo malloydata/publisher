@@ -9,7 +9,9 @@
  * not read, joins a compile in flight for the same tables, or starts one.
  * Each request has a turn, so an older request's compile, finishing last,
  * never replaces the copy a newer one kept; an invalidation starts a new
- * generation, so a compile it overtook is never kept. A freshness edge
+ * generation, so a compile it overtook is never kept, while what the
+ * invalidated copy judged stays readable ({@link judged}) until a copy of the
+ * new generation replaces it. A freshness edge
  * orders copies before turns do: a copy over a table that had stopped being
  * read at the kept copy's pin never replaces it, and a kept copy over a
  * table that has stopped being read at a newer copy's pin is always
@@ -19,8 +21,7 @@
  * The compile itself is the served copy's, handed in.
  */
 
-import type { Binding } from "../domain/binding";
-import { stopsReadAt } from "../domain/freshness";
+import { readAt, type Binding } from "../domain/binding";
 
 /** What the cache reads of a compiled copy. */
 export interface LaneCompiled {
@@ -29,9 +30,8 @@ export interface LaneCompiled {
    generation: number;
    /** The bindings it was compiled over, by identity. */
    over: readonly Binding[];
-   /** Bindings actually re-rooted, with their destination under its alias. */
+   /** Bindings actually re-rooted. */
    rerooted: Binding[];
-   aliased: Binding[];
    /**
     * A compile that threw rather than recording why: kept, so a verdict
     * judges it, but never reused by a request, which compiles again (the
@@ -53,10 +53,9 @@ type CompileCopy<C> = (
 
 /**
  * What a served copy's compile reads of a binding: everything but how fresh
- * the table is (`freshAsOf`, its window and fallback, which decide only
+ * the table is (`freshAsOf`, its window, max and fallback, which decide only
  * whether the pin reads it) and what the router reads of it beside the copy
- * (`ownGateKept`, `holdsOnlyUngatedRows`, `retypedColumns`, a rollup's key
- * check). A field added to `Binding` is read
+ * (`retypedColumns`). A field added to `Binding` is read
  * here until it is listed, so a new input recompiles rather than reuses.
  * Memoized per binding, which is replaced, never edited.
  */
@@ -68,11 +67,9 @@ export function compileInputOf(b: Binding): string {
          freshAsOf: _freshAsOf,
          freshnessWindowSeconds: _window,
          freshnessFallback: _fallback,
-         ownGateKept: _gateKept,
-         holdsOnlyUngatedRows: _ungated,
+         freshnessMaxSeconds: _max,
+         storeFailureFallback: _onFailure,
          retypedColumns: _retyped,
-         rollupKey: _rollupKey,
-         grainJoinKeys: _grainJoinKeys,
          ...read
       } = b;
       input = JSON.stringify(read);
@@ -87,21 +84,15 @@ function compileKeyOf(bindings: readonly Binding[]): string {
 }
 
 /**
- * Whether `bindings` include a table that is no longer read at `atMs`: its
- * window lapsed, and its fallback does not serve stale.
+ * Whether `bindings` include a table that is no longer read at `atMs`: it
+ * is past its freshness bound.
  */
 export function readsLapsedAt(
    bindings: readonly Binding[],
    atMs: number,
 ): boolean {
-   return bindings.some((b) => {
-      const at = stopsReadAt({
-         dataAsOf: b.freshAsOf,
-         freshnessWindowSeconds: b.freshnessWindowSeconds,
-         freshnessFallback: b.freshnessFallback,
-      });
-      return at !== undefined && at <= atMs;
-   });
+   const at = new Date(atMs);
+   return bindings.some((b) => !readAt(b, at));
 }
 
 /** Whether two binding lists are the same bindings, by identity, in order. */
@@ -127,21 +118,27 @@ function reboundTo<C extends LaneCompiled>(
       byInput.set(input, b);
    }
    const now = (b: Binding): Binding => byInput.get(compileInputOf(b)) ?? b;
-   const rerooted = compiled.rerooted.map(now);
    return {
       ...compiled,
       over: bindings,
-      rerooted,
-      aliased: rerooted.map((b, i) => ({
-         ...b,
-         destinationName: compiled.aliased[i].destinationName,
-      })),
+      rerooted: compiled.rerooted.map(now),
    };
 }
 
 /** The compiled copy each lane keeps, and the compiles in flight. */
 export class CompiledCopyLanes<C extends LaneCompiled> {
    private compiled = new Map<number, C>();
+   /**
+    * Each lane's copy as an invalidation found it: no request reuses it, but
+    * what it judged is read ({@link judged}) until a newer copy is kept.
+    */
+   private invalidated = new Map<number, C>();
+   /**
+    * The lanes an invalidation overtook a compile on before any copy was
+    * kept: nothing has judged there, but a compile was asked for, so one is
+    * owed ({@link stale}) until a copy is kept.
+    */
+   private owed = new Set<number>();
    private inFlight = new Map<
       number,
       { key: string; generation: number; promise: Promise<C> }
@@ -163,6 +160,37 @@ export class CompiledCopyLanes<C extends LaneCompiled> {
    }
 
    /**
+    * What `lane`'s copy last judged: the copy it keeps, or, after an
+    * invalidation and until a copy compiled since is kept, the copy that
+    * invalidation dropped. A serve verdict and a warning read this, so an
+    * invalidation never turns a source the copy declined into one it was
+    * never asked about; no request is answered from it.
+    */
+   judged(lane: number): C | undefined {
+      return this.compiled.get(lane) ?? this.invalidated.get(lane);
+   }
+
+   /**
+    * Whether `lane` has judged at least once, or had a compile overtaken by
+    * an invalidation before it ever kept one, and its kept copy is not the
+    * one a request over `bindings` reads now: an invalidation dropped it (or
+    * the compile it was waiting for), or the bindings moved since. Such a
+    * copy is compiled again (`BindingLifecycle.recompileServedCopies`).
+    */
+   stale(lane: number, bindings: readonly Binding[]): boolean {
+      return this.mayBeStale(lane) && !this.keepsFor(lane, bindings);
+   }
+
+   /**
+    * Whether `lane` has judged at least once, or is owed a compile: the
+    * first half of {@link stale}, which needs no bindings, so a caller that
+    * has to work out the bindings asks this first.
+    */
+   mayBeStale(lane: number): boolean {
+      return !!this.judged(lane) || this.owed.has(lane);
+   }
+
+   /**
     * Whether `lane`'s kept copy is the one a request over `bindings` reads
     * now ({@link ensure}'s reuse rule): compiled under this generation over
     * the same bindings, or over ones that read alike. A copy compiled over a
@@ -179,9 +207,18 @@ export class CompiledCopyLanes<C extends LaneCompiled> {
       );
    }
 
-   /** Drop every kept copy and every compile in flight. */
+   /**
+    * Drop every kept copy and every compile in flight; what each kept copy
+    * judged stays readable ({@link judged}).
+    */
    invalidate(): void {
       this.generation++;
+      for (const [lane, compiled] of this.compiled) {
+         this.invalidated.set(lane, compiled);
+      }
+      for (const lane of this.inFlight.keys()) {
+         if (!this.judged(lane)) this.owed.add(lane);
+      }
       this.compiled.clear();
       this.inFlight.clear();
    }
@@ -206,6 +243,8 @@ export class CompiledCopyLanes<C extends LaneCompiled> {
          }
          this.keptBy.set(lane, { turn, asOfMs });
          this.compiled.set(lane, compiled);
+         this.invalidated.delete(lane);
+         this.owed.delete(lane);
       };
       const generation = this.generation;
       const current = this.compiled.get(lane);

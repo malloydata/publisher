@@ -97,35 +97,115 @@
          : undefined;
    }
    var pageVersion = pageVersionParam();
+   // The settled answer: the version to pin, or undefined for `latest`. Only
+   // a definite answer is kept; a lookup that failed is asked again by the
+   // next read, so one transient error never sends the page to `latest`.
    var pagePin = null;
+   // The lookup in flight, shared by the reads that wait on it.
+   var pageLookup = null;
+   // A lookup that answered neither way (a 5xx, a 429, a network error) is
+   // asked again this many times, after these waits, before the read fails.
+   var PIN_RETRY_DELAYS_MS = [250, 1000];
+   function sleep(ms) {
+      return new Promise(function (resolve) {
+         setTimeout(resolve, ms);
+      });
+   }
+   // One read of the package at the page's version: `{ pin }` when it
+   // answers, `{ failure }` when it could not tell.
+   function lookUpPageVersion() {
+      return fetch(
+         apiBase +
+            "/environments/" +
+            encodeURIComponent(ctx.environment) +
+            "/packages/" +
+            encodeURIComponent(ctx.package) +
+            "?versionId=" +
+            encodeURIComponent(pageVersion),
+         { credentials: "include", headers: authHeaders() },
+      ).then(
+         function (res) {
+            // Not a version of this package (a proxy's own `versionId`): the
+            // page was served from `latest`, so it queries `latest`.
+            if (res.status === 400 || res.status === 404) {
+               return { pin: undefined };
+            }
+            // Asking again cannot change another refusal of the read (a
+            // 401 or 403 from a gateway): queries go to `latest`, as they
+            // always have, but not silently.
+            if (
+               res.status >= 400 &&
+               res.status < 500 &&
+               res.status !== 408 &&
+               res.status !== 429
+            ) {
+               if (typeof console !== "undefined" && console.warn) {
+                  console.warn(
+                     "Publisher: the read of this page's version " +
+                        pageVersion +
+                        " was refused (HTTP " +
+                        res.status +
+                        "); its queries go to the package's latest version.",
+                  );
+               }
+               return { pin: undefined };
+            }
+            // A 5xx, a 408 or a 429 may answer next time.
+            if (!res.ok) {
+               return { failure: "HTTP " + res.status, status: res.status };
+            }
+            return res.json().then(
+               function (pkg) {
+                  return {
+                     pin:
+                        pkg && pkg.versionId === pageVersion
+                           ? pageVersion
+                           : undefined,
+                  };
+               },
+               function () {
+                  return { failure: "a response that is not JSON" };
+               },
+            );
+         },
+         function (e) {
+            return { failure: (e && e.message) || "a network error" };
+         },
+      );
+   }
+   async function lookUpWithRetries() {
+      var outcome = await lookUpPageVersion();
+      for (var i = 0; outcome.failure && i < PIN_RETRY_DELAYS_MS.length; i++) {
+         await sleep(PIN_RETRY_DELAYS_MS[i]);
+         outcome = await lookUpPageVersion();
+      }
+      return outcome;
+   }
    function pinnedVersion() {
       if (!pageVersion || !ctx.environment || !ctx.package) {
          return Promise.resolve(undefined);
       }
-      if (!pagePin) {
-         pagePin = fetch(
-            apiBase +
-               "/environments/" +
-               encodeURIComponent(ctx.environment) +
-               "/packages/" +
-               encodeURIComponent(ctx.package) +
-               "?versionId=" +
-               encodeURIComponent(pageVersion),
-            { credentials: "include", headers: authHeaders() },
-         )
-            .then(function (res) {
-               return res.ok ? res.json() : null;
-            })
-            .then(function (pkg) {
-               return pkg && pkg.versionId === pageVersion
-                  ? pageVersion
-                  : undefined;
-            })
-            .catch(function () {
-               return undefined;
-            });
+      if (pagePin) return pagePin;
+      if (!pageLookup) {
+         pageLookup = lookUpWithRetries().then(function (outcome) {
+            pageLookup = null;
+            if (!outcome.failure) {
+               pagePin = Promise.resolve(outcome.pin);
+               return outcome.pin;
+            }
+            // Fail the read rather than answer it from another version.
+            var err = new Error(
+               "Publisher: could not confirm this page's version " +
+                  pageVersion +
+                  " (" +
+                  outcome.failure +
+                  "), so the read was not sent to latest; try again.",
+            );
+            if (outcome.status) err.status = outcome.status;
+            throw err;
+         });
       }
-      return pagePin;
+      return pageLookup;
    }
 
    // --- Query helpers -----------------------------------------------------
@@ -560,6 +640,83 @@
    // session may call (so onerror's auto-reconnect would loop), and the credentialed
    // cross-origin request is exactly what that surface keeps to a minimum. The resize
    // postMessage below still runs there; it is what Publisher.embed on the host relies on.
+
+   // The package-relative path of a URL this page could have loaded from its package
+   // (`/environments/<env>/packages/<pkg>/app.js` is `public/app.js`), or null.
+   function packagePathOf(href) {
+      var u;
+      try {
+         u = new URL(href, location.href);
+      } catch (_e) {
+         return null;
+      }
+      if (u.origin !== location.origin) return null;
+      if (u.pathname.indexOf(inAppMatch[0]) !== 0) return null;
+      var rest = u.pathname.slice(inAppMatch[0].length);
+      if (rest === "" || rest.charAt(rest.length - 1) === "/") {
+         rest = rest + "index.html";
+      }
+      return "public/" + safeDecode(rest);
+   }
+
+   // The package files this page loaded: its own document, and every script,
+   // stylesheet, image or fetch it made under the package.
+   function loadedPackagePaths() {
+      var hrefs = [location.href];
+      try {
+         var entries = performance.getEntriesByType("resource");
+         for (var i = 0; i < entries.length; i++) hrefs.push(entries[i].name);
+      } catch (_e) {
+         // No resource timing: the document's own elements still count.
+      }
+      var els = document.querySelectorAll
+         ? document.querySelectorAll("script[src], link[href]")
+         : [];
+      for (var j = 0; j < els.length; j++) {
+         hrefs.push(els[j].src || els[j].href);
+      }
+      var paths = {};
+      for (var k = 0; k < hrefs.length; k++) {
+         var p = hrefs[k] && packagePathOf(hrefs[k]);
+         if (p) paths[p] = true;
+      }
+      return paths;
+   }
+
+   // Whether a `changed` event concerns this page. An event with no paths (a server
+   // that predates them) reloads, as before. A model, publisher.json or anything else
+   // outside public/ reloads, since it changes what queries answer. A file in public/
+   // reloads only when this page loaded it, so a JSON file an agent writes for another
+   // page does not throw away this page's filters.
+   function changeConcernsPage(data) {
+      var paths;
+      try {
+         paths = JSON.parse(data).paths;
+      } catch (_e) {
+         return true;
+      }
+      if (!paths || !paths.length || typeof URL === "undefined") return true;
+      var loaded = null;
+      for (var i = 0; i < paths.length; i++) {
+         var p = String(paths[i]);
+         if (p.indexOf("public/") !== 0 || /\.(malloy|malloynb)$/i.test(p)) {
+            return true;
+         }
+         if (!loaded) loaded = loadedPackagePaths();
+         if (loaded[p]) return true;
+      }
+      return false;
+   }
+
+   // A hidden page closes its stream and opens a new one when it is shown again.
+   // A browser allows about six HTTP/1.1 connections to one origin, across every
+   // tab, and each open stream holds one for as long as the page lives; a few
+   // background tabs used to take all six, so a new page's requests queued and it
+   // froze. A framed page reads its top window's visibility, so the same rule
+   // covers a data app inside another page. The route's `hello` carries the
+   // package's change count as its event id, so a reopened stream whose count
+   // moved reloads the page: a change was saved while it had no stream. Which
+   // files changed is not known then, so any change reloads it.
    function setUpLiveReload() {
       if (!inAppMatch) return;
       if (!ctx.environment || !ctx.package) return;
@@ -571,23 +728,65 @@
          "/packages/" +
          encodeURIComponent(ctx.package) +
          "/events";
-      try {
-         var es = new EventSource(url, { withCredentials: true });
-         var pending = false;
-         es.addEventListener("changed", function () {
-            if (pending) return;
-            pending = true;
-            // Tiny debounce to coalesce a flurry of saves
-            setTimeout(function () {
-               location.reload();
-            }, 100);
-         });
-         es.onerror = function () {
-            // Browser will auto-reconnect; nothing to do.
-         };
-      } catch (_e) {
-         // SSE may be blocked (e.g. corp proxy) — non-fatal.
+      var es = null;
+      var pending = false;
+      // The change count the last event carried; null until one has, and
+      // for a server that predates it.
+      var seenCount = null;
+      function reload() {
+         if (pending) return;
+         pending = true;
+         // Tiny debounce to coalesce a flurry of saves
+         setTimeout(function () {
+            location.reload();
+         }, 100);
       }
+      function open() {
+         if (es) return;
+         try {
+            es = new EventSource(url, { withCredentials: true });
+            es.addEventListener("hello", function (e) {
+               var count = e && e.lastEventId;
+               if (!count) return;
+               if (seenCount !== null && count !== seenCount) reload();
+               seenCount = count;
+            });
+            es.addEventListener("changed", function (e) {
+               if (e && e.lastEventId) seenCount = e.lastEventId;
+               if (pending) return;
+               if (!changeConcernsPage(e && e.data)) return;
+               reload();
+            });
+            es.onerror = function () {
+               // Browser will auto-reconnect; nothing to do.
+            };
+         } catch (_e) {
+            // SSE may be blocked (e.g. corp proxy) — non-fatal.
+            es = null;
+         }
+      }
+      function close() {
+         if (!es) return;
+         try {
+            es.close();
+         } catch (_e) {
+            // Already closed.
+         }
+         es = null;
+      }
+      function sync() {
+         if (document.visibilityState === "hidden") close();
+         else open();
+      }
+      if (document.addEventListener) {
+         document.addEventListener("visibilitychange", sync);
+      }
+      if (window.addEventListener) {
+         window.addEventListener("pagehide", close);
+         // A page restored from the back-forward cache gets pageshow, not visibilitychange.
+         window.addEventListener("pageshow", sync);
+      }
+      sync();
    }
 
    // --- Public API --------------------------------------------------------

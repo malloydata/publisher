@@ -13,7 +13,7 @@
  * - a tree with a version: published (200); the same content again, in any
  *   form, is placement (200, nothing written); other content under that
  *   version is 409 VERSION_CONFLICT, and the first content keeps serving;
- * - a tree with no version: refused, 400 MANIFEST_VERSION_MISSING, and
+ * - a tree with no version: refused, 400 PACKAGE_VERSION_MISSING, and
  *   nothing is served under its name.
  *
  * Nothing leaves the process. The server's GCS and S3 clients are swapped
@@ -26,6 +26,7 @@
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import fs from "fs";
 import path from "path";
+import { Readable } from "stream";
 import { simpleGit, type SimpleGitOptions } from "simple-git";
 import { bootMainServer } from "../../harness/main_server";
 import { PackageSources } from "../../../src/service/package_sources";
@@ -55,6 +56,9 @@ let clones = 0;
 const fakeSimpleGit = (options?: Partial<SimpleGitOptions>) => {
    const real = simpleGit(options ?? {});
    return {
+      env() {
+         return this;
+      },
       clone: (
          repoUrl: string,
          dir: string,
@@ -103,13 +107,14 @@ function keysUnder(bucket: string, prefix: string): string[] {
       .map((k) => k.slice(bucket.length + 1));
 }
 
-/** A GCS client over the buckets, shaped as the store calls it. */
+/** A GCS client over the buckets, shaped as the store calls it: each object is read as a stream. */
 const fakeGcs = {
    bucket: (bucket: string) => ({
       getFiles: async ({ prefix }: { prefix: string }) => [
          keysUnder(bucket, prefix).map((name) => ({
             name,
-            download: async () => [objects.get(`${bucket}/${name}`)!],
+            createReadStream: () =>
+               Readable.from([objects.get(`${bucket}/${name}`)!]),
          })),
       ],
    }),
@@ -295,7 +300,7 @@ describe("publishing from each kind of location, over HTTP", () => {
             expect(await answerOf(name)).toBe(1);
          });
 
-         it("no version: refused with 400 MANIFEST_VERSION_MISSING, and nothing served", async () => {
+         it("no version: refused with 400 PACKAGE_VERSION_MISSING, and nothing served", async () => {
             const name = `${kind.slug}-unversioned`;
             const refused = await publish(
                name,
@@ -303,7 +308,7 @@ describe("publishing from each kind of location, over HTTP", () => {
             );
             expect([refused.status, refused.json.reason]).toEqual([
                400,
-               "MANIFEST_VERSION_MISSING",
+               "PACKAGE_VERSION_MISSING",
             ]);
             expect(fs.existsSync(path.join(envPath, name))).toBe(false);
          });

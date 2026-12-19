@@ -16,7 +16,11 @@ let restoreSettings: (() => void) | undefined;
 /** Make `env` the only variables the settings were loaded from. */
 function installEnv(env: Record<string, string>): void {
    restoreSettings?.();
-   restoreSettings = installSettings({ env }).restore;
+   // No memory limit, so the statements asserted are the extension pins'
+   // (and the allocator threshold every session gets).
+   restoreSettings = installSettings({
+      env: { PUBLISHER_DUCKDB_MEMORY_LIMIT: "off", ...env },
+   }).restore;
 }
 
 afterEach(() => {
@@ -142,11 +146,14 @@ describe("applyExtensionSessionSettings", () => {
       ).toBe(true);
    });
 
-   it("is a no-op for a generic session under on-demand", async () => {
+   it("pins no extension setting on a generic session under on-demand", async () => {
       installEnv({});
       const runSQL = sinon.stub().resolves({ rows: [] });
       await applyExtensionSessionSettings(mockConn(runSQL));
-      expect(runSQL.callCount).toBe(0);
+      // Only the session's allocator flush threshold, which every session gets.
+      expect(runSQL.getCalls().map((c) => String(c.args[0]))).toEqual([
+         "SET allocator_bulk_deallocation_flush_threshold = '64MB'",
+      ]);
    });
 
    it("pins a tier session even under on-demand (alwaysDisableAutoinstall)", async () => {
@@ -172,7 +179,8 @@ describe("applyExtensionSessionSettings", () => {
       const conn = mockConn(runSQL);
       await applyExtensionSessionSettings(conn);
       await applyExtensionSessionSettings(conn);
-      expect(runSQL.callCount).toBe(2); // two SETs from the first call only
+      // The flush threshold and the two pins, from the first call only.
+      expect(runSQL.callCount).toBe(3);
    });
 
    it("fails closed under local-only when the pin cannot be applied", async () => {
@@ -180,7 +188,7 @@ describe("applyExtensionSessionSettings", () => {
       const runSQL = sinon.stub().rejects(new Error("pragma unsupported"));
       await expect(
          applyExtensionSessionSettings(mockConn(runSQL)),
-      ).rejects.toThrow(/EXTENSION_FETCH_POLICY=local-only/);
+      ).rejects.toThrow(/PUBLISHER_DUCKDB_EXTENSION_FETCH_POLICY=local-only/);
    });
 
    it("does NOT fail a tier attach under on-demand when the pin fails", async () => {

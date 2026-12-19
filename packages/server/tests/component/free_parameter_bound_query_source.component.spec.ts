@@ -39,7 +39,7 @@ source: s(x::number) is raw extend { where: amt > x }
 #(materialize) name="fp_m"
 source: s_mat is s(x is 1) -> { select: * }
 
-#@ persist name="fp_p"
+#(materialize) name="fp_p"
 source: s_per is s(x is 1) -> { select: * }
 `;
 
@@ -163,7 +163,7 @@ describe("free_parameter's advice: a query source over a bound invocation", () =
          .sort();
       expect(names).toEqual(["s_mat", "s_per"]);
       await pkg.reloadAllModels(
-         pkg.materialization().boundDatabaseEntries() ?? {},
+         pkg.materialization().boundTables().boundDatabaseEntries() ?? {},
       );
       for (const [i, q] of queries.entries()) {
          const after = await ask(q);

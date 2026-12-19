@@ -8,7 +8,14 @@
 
 import type { Request } from "express";
 import { BadRequestError, PackageVersionError } from "./errors";
-import { invalidBooleanMessage, parseBooleanParam } from "./query_param_utils";
+import {
+   invalidBooleanMessage,
+   invalidIntegerMessage,
+   invalidLimitMessage,
+   parseBooleanParam,
+   parseIntegerParam,
+   parseLimitParam,
+} from "./query_param_utils";
 import { VersionRef } from "./service/identity";
 import { LATEST_VERSION_ALIAS } from "./service/versions/version_service";
 
@@ -31,12 +38,76 @@ export function optionalBooleanParam(
    return raw === undefined ? undefined : parsed.value;
 }
 
+/**
+ * A list route's `limit`, or undefined when none was asked for. A value the
+ * API spec does not allow (an integer of at least 1) is a 400, never an
+ * unbounded list (`?limit=abc`) or an empty one (`?limit=0`).
+ */
+export function limitParam(
+   req: Pick<Request, "query" | "path" | "method">,
+): number | undefined {
+   const parsed = parseLimitParam(req.query.limit);
+   if (!parsed.ok) {
+      throw new BadRequestError(
+         invalidLimitMessage(req.query.limit, req.method, req.path),
+      );
+   }
+   return parsed.value;
+}
+
+/**
+ * A list route's `offset`, or undefined when none was asked for. A value that
+ * is not a whole number of 0 or more is a 400 quoting it, never the first page.
+ */
+export function offsetParam(
+   req: Pick<Request, "query" | "path" | "method">,
+): number | undefined {
+   const parsed = parseIntegerParam(req.query.offset);
+   if (!parsed.ok) {
+      throw new BadRequestError(
+         invalidIntegerMessage(
+            "offset",
+            req.query.offset,
+            req.method,
+            req.path,
+         ),
+      );
+   }
+   return parsed.value;
+}
+
 /** Read a boolean query param (absent is `false`); throw a 400 for an unusable value. */
 export function booleanParam(
    req: Pick<Request, "query" | "path" | "method">,
    name: string,
 ): boolean {
    return optionalBooleanParam(req, name) ?? false;
+}
+
+/**
+ * `includeHiddenFilesAndSources`, which lists, reads and runs what a package's
+ * `index.malloy` hides. `allowed` is the `rest.includeHiddenFilesAndSources`
+ * setting: off, a `true` is a 400 naming it rather than silently dropped, so a
+ * caller expecting the hidden files learns why it would not get them. `false`
+ * and no value always pass.
+ */
+export function includeHiddenParam(
+   req: Pick<Request, "query" | "path" | "method">,
+   allowed: boolean,
+): boolean {
+   const name = "includeHiddenFilesAndSources";
+   const value = optionalBooleanParam(req, name) ?? false;
+   if (value && !allowed) {
+      throw new BadRequestError(
+         `${name}=true is refused on ${req.method} ${req.path}: this server ` +
+            `does not accept it. It shows what a package's index.malloy hides, ` +
+            `so it is off unless the server runs with ` +
+            `rest.includeHiddenFilesAndSources ` +
+            `(PUBLISHER_REST_INCLUDE_HIDDEN_FILES_AND_SOURCES=true). ` +
+            `Omit the parameter to read the package's published surface.`,
+      );
+   }
+   return value;
 }
 
 /**
@@ -56,36 +127,56 @@ export function assertNoCollectionReload(
 }
 
 /**
- * Refuse `dropTables=true` on a materialization delete. A delete is
+ * Refuse `reload` on one environment, any value but `false`: 0.27.0 removed
+ * the environment reload, which re-read the config file's environment block.
+ * `reload=false` asks for nothing and is accepted, as the SDK sends it.
+ */
+export function assertNoEnvironmentReload(req: Pick<Request, "query">): void {
+   if (req.query.reload === undefined || req.query.reload === "false") return;
+   throw new BadRequestError(
+      "Environment reload was removed in 0.27.0. To pick up a package's " +
+         "changed files, reload the package: GET " +
+         "/api/v0/environments/{environmentName}/packages/{packageName}?reload=true. " +
+         "A changed publisher.config.json is read when the server starts.",
+   );
+}
+
+/**
+ * Refuse `dropTables` on a materialization delete, in any value. A delete is
  * record-only: it never drops a table, and the caller drops the tables it
- * wants gone through the connection. Ignoring `true` would answer 204 to a
- * caller who believes its tables went with the record. Absent and `false`
- * (which older clients send on every delete) ask for exactly what a delete
- * does, and pass. Any other value is refused with a 400 of its own, whose
- * fix is to omit the parameter: the malformed-boolean message would suggest
- * `dropTables=true`, which is refused too, and a client following it would
- * loop.
+ * wants gone through the connection. `true` gets its own message, since
+ * ignoring it would answer 204 to a caller who believes its tables went with
+ * the record. Any other value, `false` included (removed in 0.27.0), is
+ * refused with a fix that omits the parameter: the malformed-boolean message
+ * would suggest `dropTables=true`, which is refused too, and a client
+ * following it would loop.
  */
 export function assertNoDropTables(
    req: Pick<Request, "query" | "path" | "method">,
 ): void {
    const raw = req.query.dropTables;
+   if (raw === undefined) return;
    const parsed = parseBooleanParam(raw);
-   if (!parsed.ok) {
+   if (parsed.ok && parsed.value) {
       throw new BadRequestError(
-         `Invalid dropTables value ${JSON.stringify(raw)}: a materialization ` +
-            `delete is record-only and takes no dropTables. Fix: ` +
-            `${req.method} ${req.path} (omit dropTables, or send ` +
-            `dropTables=false).`,
+         "dropTables=true is no longer supported: deleting a materialization " +
+            "is record-only and never drops a table. Delete without dropTables, " +
+            "and drop any table you want gone yourself through its connection, " +
+            "after checking that no remaining run, of any version, names a table " +
+            "with that name in any place.",
       );
    }
-   if (!parsed.value) return;
+   if (parsed.ok) {
+      throw new BadRequestError(
+         `dropTables=false was removed in 0.27.0: a materialization delete is ` +
+            `record-only and takes no dropTables. Fix: ${req.method} ${req.path} ` +
+            `(omit dropTables).`,
+      );
+   }
    throw new BadRequestError(
-      "dropTables=true is no longer supported: deleting a materialization " +
-         "is record-only and never drops a table. Delete without dropTables, " +
-         "and drop any table you want gone yourself through its connection, " +
-         "after checking that no remaining run, of any version, names a table " +
-         "with that name in any place.",
+      `Invalid dropTables value ${JSON.stringify(raw)}: a materialization ` +
+         `delete is record-only and takes no dropTables. Fix: ` +
+         `${req.method} ${req.path} (omit dropTables).`,
    );
 }
 

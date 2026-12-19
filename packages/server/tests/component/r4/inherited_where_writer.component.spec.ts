@@ -208,7 +208,7 @@ source: deal_progress is deal_events extend {
     is_deleted is deal_activity.delete_event_count > 0
 }
 
-#(materialize) name="gtm_deals_including_deleted" storage=lake
+#(materialize) name="gtm_deals_including_deleted"
 source: deals_including_deleted is deal_progress
 include {
   public: deal_id, is_deleted
@@ -263,7 +263,7 @@ source: deal_progress is deal_events -> {
   dimension: is_deleted is delete_count > 0
 }
 
-#(materialize) name="iww_deals_including_deleted" storage=lake
+#(materialize) name="iww_deals_including_deleted"
 source: deals_including_deleted is deal_progress
 include {
   public: deal_id, is_deleted

@@ -38,7 +38,7 @@ batch it arrived in, which is exactly the situation `merge_key=` exists for.
 
 source: orders is orders_pg.table('public.ivm_orders')
 
-#@ persist name="ivm_rows" storage=lake refresh="incremental" watermark="batch" merge_key="order_id"
+#@ persist name="ivm_rows" refresh="incremental" watermark="batch" merge_key="order_id"
 source: order_rows is orders -> {
   group_by: order_id, batch
   aggregate: amount_total is amount.sum()
@@ -49,7 +49,7 @@ source: order_rows is orders -> {
 
 Build 1 seeds all four rows and records coverage through batch 2.
 
-expect binding: order_rows -> lake
+expect binding: order_rows -> orders_pg
 
 ## Query rows
 
@@ -68,8 +68,8 @@ Expect:
 
 ## Mutate orders_pg.ivm_orders
 
-A batch 3 arrives, which moves the frontier without adding anything the refresh
-below will cover — the range is half-open, so the frontier batch waits.
+A batch 3 arrives. The range includes the frontier, so the refresh below reads it
+in the same run.
 
 | order_id:int | batch:int | amount:num |
 | ------------ | --------- | ---------- |
@@ -77,8 +77,9 @@ below will cover — the range is half-open, so the frontier batch waits.
 
 ## Publish
 
-Build 2 refreshes batch 2 and advances coverage to batch 3. Order 5 is at the
-frontier, so it is deliberately left for the next refresh.
+Build 2 refreshes batches 2 and 3, the range `[2, 3]`, and advances coverage to
+batch 3. Order 5 arrives; orders 3 and 4 are read again and matched to their
+stored rows, not written twice.
 
 ## Query rows (again)
 
@@ -90,32 +91,29 @@ Expect:
 | 2        | 1     | 50           |
 | 3        | 2     | 200          |
 | 4        | 2     | 25           |
+| 5        | 3     | 500          |
 
 ## Mutate orders_pg.ivm_orders
 
 **Order 1 comes back.** It was materialized in batch 1 and is now restated into
-batch 4 — the case this scenario exists for. A batch 5 arrives alongside it to
-move the frontier past batch 4, so the restatement falls inside the next refresh's
-range.
+batch 4 — the case this scenario exists for. Batch 4 is now the frontier, so the
+restatement falls inside the next refresh's range.
 
 ```sql
 UPDATE ivm_orders SET batch = 4, amount = 111 WHERE order_id = 1;
-INSERT INTO ivm_orders (order_id, batch, amount) VALUES (6, 5, 1);
 ```
 
 ## Publish
 
-Build 3 refreshes batches 3 and 4 — the range `[3, 5)`. It contains order 5 (new)
-and order 1 (restated).
+Build 3 refreshes batches 3 and 4 — the range `[3, 4]`. It contains order 5 (read
+again) and order 1 (restated).
 
 ## Query rows (again)
 
 Order 1 appears **once**, at batch 4 with its new amount: matched on `order_id`
 and updated where it already sat, not inserted beside its old self. Without
 `merge_key=` the batch-1 version would still be here too, because a range replace
-of `[3, 5)` never touches batch 1.
-
-Order 6 is at the frontier, so it waits for the next refresh.
+of `[3, 4]` never touches batch 1.
 
 Expect:
 

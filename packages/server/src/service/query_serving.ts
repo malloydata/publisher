@@ -26,15 +26,14 @@ import {
    ReadAdmission,
    reportQueryWalk,
 } from "./materialization/serve/read_admission";
-import { recordQueryWalk } from "../materialization_metrics";
+import {
+   recordQueryWalk,
+   recordServedCopyCompile,
+} from "../materialization_metrics";
+import { errorCodeOf } from "../error_code";
 import { logger } from "../logger";
 import { SourceMap, sourceChain } from "./materialization/text/source_map";
-import {
-   type Binding,
-   isDatabase,
-   type Pinned,
-   type Snapshot,
-} from "./materialization/domain/binding";
+import { type Binding, type Pinned } from "./materialization/domain/binding";
 import type { ServedCopyServe } from "./materialization/serve/served_copy_serve";
 import {
    explanationOfDecline,
@@ -46,10 +45,13 @@ import {
    buildQueryPath,
    type MaterializedTableCatalog,
    queryShapeOf,
-   type StorageTable,
+   type ServedCopyTable,
 } from "./materialization/serve/query_path";
 import type { BuildManifest } from "./materialization/domain/types";
-import type { RollupVariantServe } from "./materialization/serve/rollup_variants";
+import {
+   liveEntryPointGates,
+   type RollupVariantServe,
+} from "./materialization/serve/rollup_variants";
 import type { PersistedViewServe } from "./materialization/serve/view_variants";
 import {
    type Answer,
@@ -58,6 +60,7 @@ import {
    type LegContext,
    type LegKind,
    LIVE_ANSWER,
+   observeCompiles,
    type QueryFacts,
 } from "./materialization/serve/leg";
 import { originOfTable } from "./materialization/domain/table_plans";
@@ -96,14 +99,6 @@ const SKIP_MESSAGE: Record<LegKind, string> = {
    served: "served copy cannot answer this query",
 };
 
-/** Each leg's `STALE` decline. */
-const STALE_DECLINE = {
-   served: "served_copy_stale",
-   rollup: "rollup_stale",
-   view: "view_stale",
-   query: "query_stale",
-} as const satisfies Record<LegKind, LegDecline["code"]>;
-
 /**
  * Each leg's `ROW_LEVEL_GATE` decline, for an answer admission did not use
  * whose verdict carries no decline of its own (a gate verdict on the
@@ -124,8 +119,7 @@ function logSkip(kind: LegKind, modelPath: string, err: unknown): void {
    if (!logger.isDebugEnabled()) return;
    logger.debug(SKIP_MESSAGE[kind], {
       modelPath,
-      code: isLegDecline(kind, err) ? err.code : "error",
-      error: err instanceof Error ? err.message : String(err),
+      code: isLegDecline(kind, err) ? err.code : errorCodeOf(err),
    });
 }
 
@@ -160,21 +154,10 @@ export function variantsOf(
          return false;
       },
       attempt: async () => {
+         // A table whose upstream changed since its build keeps serving
+         // within its freshness bound (docs/inputs.md, §5): nothing here
+         // declines it.
          const answer = await leg.attempt(facts, pinned);
-         // A table a failed reload found built from a changed upstream
-         // (Snapshot.withdrawn) is not read: the query answers as live does.
-         const withdrawn = pinned.snapshot.withdrawn;
-         if (
-            withdrawn &&
-            (answer.tablesRead ?? []).some((b) =>
-               withdrawn.has(b.virtualHandle),
-            )
-         ) {
-            throw new LegDecline(
-               STALE_DECLINE[leg.kind],
-               "a table this answer reads was built from an upstream table that changed since its build",
-            );
-         }
          const outcome = await admission.admit(leg.kind, answer, false);
          // Fail closed: an answer admission did not use is never served,
          // whether or not its verdict carries a decline of its own; only a
@@ -205,6 +188,19 @@ export function variantsOf(
 // What read admission reports, counted and logged here, outside its layer.
 observeAdmission({
    queryWalk: recordQueryWalk,
+});
+// How long the legs' compiles take, timed and counted here likewise.
+observeCompiles({
+   started: (leg) => {
+      const start = performance.now();
+      return (where, outcome) =>
+         recordServedCopyCompile(
+            leg,
+            where,
+            outcome,
+            performance.now() - start,
+         );
+   },
 });
 
 /** The answer the router's decision describes, before anything runs. */
@@ -291,9 +287,7 @@ export function recordingManifest(
 /** What serving reads from the model that owns the query. */
 export interface QueryServingHost {
    readonly modelPath: string;
-   /** The model's own `#@ persist` `storage=` tables in a snapshot, for the path report. */
-   storageTables(snapshot: Snapshot): readonly Binding[];
-   /** The served copy on `virtual` (materialization v2), the `served` candidate. */
+   /** The served copy on `virtual`, the `served` candidate. */
    readonly servedCopy: ServedCopyServe;
    modelDef(): ModelDef | undefined;
    materializedTables(): MaterializedTableCatalog | undefined;
@@ -302,9 +296,9 @@ export interface QueryServingHost {
    admitsSourceByName(name: string): boolean;
    /** Every source's `sourceID` chain in the model. */
    sourceChains(): ReadonlyMap<string, readonly string[]>;
-   /** The `#(rollup)` rollup leg (materialization v2, phase 4). */
+   /** The `#(rollup)` rollup leg. */
    readonly rollupVariants: RollupVariantServe;
-   /** The `#@ persist` view leg (materialization v2, phase 4, P14). */
+   /** The `#@ persist` view leg. */
    readonly persistedViews: PersistedViewServe;
    /** The `#@ persist` named-query leg. */
    readonly persistedQueries: NonNullable<LegContext["persistedQueries"]>;
@@ -353,8 +347,18 @@ export async function queryPathFor(
          ...planned,
          bound: pinned.snapshot.entries,
       };
+      // Past an entry point with a gate, no rollup names its grain: a gate's
+      // fields are grain dimensions, and the report never names what a gate
+      // reads. A gated base's rollups carry none already.
+      const entryGated =
+         struct !== undefined &&
+         liveEntryPointGates(struct, modelDef) !== undefined;
       const variantRollups = host.rollupVariants.hasRollups()
-         ? host.rollupVariants.rollups()
+         ? host.rollupVariants
+              .rollups()
+              .map(({ grain, ...r }) =>
+                 entryGated || grain === undefined ? r : { ...r, grain },
+              )
          : [];
       // The persisted view or named query the query calls, if any: its table
       // is the first candidate (R1), whatever the router decided about it.
@@ -371,7 +375,6 @@ export async function queryPathFor(
       // nothing to name, so skip the chain walks and the catalog reads.
       if (
          (catalog?.planned.size ?? 0) === 0 &&
-         host.storageTables(pinned.snapshot).length === 0 &&
          servedBound.length === 0 &&
          variantRollups.length === 0 &&
          viewTable === undefined &&
@@ -385,15 +388,13 @@ export async function queryPathFor(
             warnings: [],
          };
       }
-      const toTable = (b: Binding): StorageTable => ({
+      const toTable = (b: Binding): ServedCopyTable => ({
          sourceName: b.sourceName,
          sourceIDs: b.sourceIDs,
          origin: originOfTable(b.kind, b.sourceIDs?.[0] ?? ""),
          tablePath: b.tablePath,
          freshAsOf: b.freshAsOf,
-         ...(isDatabase(b) ? { database: true as const } : {}),
       });
-      const storageTables = host.storageTables(pinned.snapshot);
       const published = args.includeHidden ? undefined : host.publishedNames();
       return buildQueryPath({
          shape,
@@ -403,20 +404,14 @@ export async function queryPathFor(
          freshDatabase: pinned.hasEntries
             ? new Set(Object.keys(pinned.compilerManifest.entries))
             : undefined,
-         // The `storage=` tables, the `#(materialize)` tables the served copy
-         // reads and the rollup tables, so a table on the chain is named
-         // whichever candidate answered.
+         staleTables: pinned.store.stale,
+         // The `#(materialize)` tables the served copy reads, so a table on
+         // the chain is named whichever candidate answered.
          storage: {
-            all: [
-               ...storageTables,
-               ...servedBound,
-               ...host.rollupVariants.rollupBindings(pinned, "bound"),
-            ].map(toTable),
-            fresh: [
-               ...storageTables.filter((b) => pinned.serves(b)),
-               ...host.servedCopy.materializeBindings(pinned, "fresh"),
-               ...host.rollupVariants.rollupBindings(pinned, "fresh"),
-            ].map(toTable),
+            all: servedBound.map(toTable),
+            fresh: host.servedCopy
+               .materializeBindings(pinned, "fresh")
+               .map(toTable),
          },
          rollups: variantRollups.map((r) => ({ ...r, variant: true })),
          considered: answer.considered,
@@ -461,7 +456,7 @@ export async function queryPathFor(
    } catch (err) {
       logger.debug("Path report unavailable", {
          modelPath: host.modelPath,
-         error: err instanceof Error ? err.message : String(err),
+         code: errorCodeOf(err),
       });
       return undefined;
    }
@@ -508,7 +503,7 @@ export function queriedChain(
  * The queried source's chain ({@link sourceChain}), walked on the model's own
  * definition when it declares the source: the query's compile may not carry
  * the model's imports, and an extension of a table-backed source declared in
- * another file finds its base only through them (P2-41). Otherwise on the
+ * another file finds its base only through them. Otherwise on the
  * query's.
  */
 function chainOfQuerySource(

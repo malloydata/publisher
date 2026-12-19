@@ -1,14 +1,14 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-// Model-level routing contract for JOINS and VIEWS in the `storage=` serve path,
+// Model-level routing contract for JOINS and VIEWS in the served copy over database tables,
 // through the real Model.runQuery against a real in-memory DuckDB. This
 // exercises the glue the transform-level tests can't: serveBindingsWithRefinements
 // reading a REAL compiled modelDef, mapping a join's `sourceID` to the joined
 // source name, and lifting join/view declarations verbatim from the on-disk
 // source file (as it does in production — hence a real temp file, not
 // InMemoryURLReader alone), plus the shape-compile escalation that keeps one
-// un-carriable refinement from disabling all storage serving.
+// un-carriable refinement from disabling all serving from the tables.
 //
 // Signals: the live sources return region_name 'LIVE' and amount 10; the bound
 // (materialized) tables return 'STORE' and amount 99 — so the value observed
@@ -18,7 +18,6 @@ import { DuckDBConnection } from "@malloydata/db-duckdb";
 import {
    FixedConnectionMap,
    InMemoryURLReader,
-   MalloyConfig,
    modelDefToModelInfo,
    Runtime,
 } from "@malloydata/malloy";
@@ -30,6 +29,8 @@ import { pathToFileURL } from "url";
 import { Model } from "./model";
 import { recordModelCapabilities } from "../test_helpers/string_capability";
 import type { Binding } from "./materialization/domain/binding";
+import { parseContract } from "./materialization/domain/column_contract";
+import { contractFor } from "../test_helpers/contract_fixture";
 import { installSettings } from "../test_helpers/settings_env";
 import { QueryPrivileges } from "./model_query_request";
 
@@ -57,9 +58,9 @@ source: orders is duckdb.sql("SELECT 10 AS amount, 'r1' AS region_id") extend {
 
 const ORDERS_BINDING: Binding = {
    kind: "persist",
-   tier: "storage",
+   tier: "database",
    sourceName: "orders",
-   destinationName: "duckdb",
+   connectionName: "duckdb",
    virtualHandle: "orders_h",
    tablePath: "orders_mz",
    schema: [
@@ -69,9 +70,9 @@ const ORDERS_BINDING: Binding = {
 };
 const REGIONS_BINDING: Binding = {
    kind: "persist",
-   tier: "storage",
+   tier: "database",
    sourceName: "regions",
-   destinationName: "duckdb",
+   connectionName: "duckdb",
    virtualHandle: "regions_h",
    tablePath: "regions_mz",
    schema: [
@@ -79,6 +80,19 @@ const REGIONS_BINDING: Binding = {
       { name: "region_name", type: "VARCHAR" },
    ],
 };
+
+/** Serve `model` from `bindings`, each with the contract its build recorded. */
+function serveFrom(model: Model, bindings: Binding[]): void {
+   model.setServeBindings(
+      bindings,
+      new Map(
+         bindings.map((b) => [
+            b.virtualHandle,
+            parseContract(contractFor(b.schema))!,
+         ]),
+      ),
+   );
+}
 
 const tmpDirs: string[] = [];
 
@@ -124,12 +138,6 @@ async function buildModel(src: string = MODEL_SRC): Promise<Model> {
       modelDef,
       modelInfo,
    });
-   // The serve shape compiles against the destination connections only, so hand
-   // it a config carrying just this one — the same disjointness the Environment
-   // enforces in production, expressed for a single-connection test.
-   const serveConfig = new MalloyConfig({ connections: {} });
-   serveConfig.wrapConnections(() => new FixedConnectionMap(connMap, "duckdb"));
-   model.setServeDestinationConfig(() => serveConfig);
    model.setServedCopyContext(dir, connMap);
    await recordModelCapabilities(model);
    return model;
@@ -150,7 +158,7 @@ const JOIN_QUERY =
 const VIEW_QUERY = "run: orders -> by_region";
 const PLAIN_QUERY = "run: orders -> { aggregate: t is amount.sum() }";
 
-describe("storage= serve routing with joins and views (end-to-end)", () => {
+describe("served copy routing with joins and views (end-to-end)", () => {
    afterAll(() => {
       for (const d of tmpDirs) rmSync(d, { recursive: true, force: true });
    });
@@ -158,12 +166,12 @@ describe("storage= serve routing with joins and views (end-to-end)", () => {
    it("serves a join query from the materialized tables when both sources are bound", async () => {
       useDefaultSettings();
       const model = await buildModel();
-      model.setServeBindings([ORDERS_BINDING, REGIONS_BINDING]);
+      serveFrom(model, [ORDERS_BINDING, REGIONS_BINDING]);
       const row = await runRow<{ region_name: string }>(model, JOIN_QUERY);
       expect(row.region_name).toBe("STORE"); // join ran over the bound tables
    });
 
-   it("records the classified fields of a query it serves from storage", async () => {
+   it("records the classified fields of a query it serves from the stored table", async () => {
       useDefaultSettings();
       const model = await buildModel(
          MODEL_SRC.replace(
@@ -171,14 +179,14 @@ describe("storage= serve routing with joins and views (end-to-end)", () => {
             '  #(classification) "phi.direct_identifier"\n  dimension: amt is amount\n  measure: total',
          ),
       );
-      model.setServeBindings([ORDERS_BINDING, REGIONS_BINDING]);
+      serveFrom(model, [ORDERS_BINDING, REGIONS_BINDING]);
       const audit = unrecordedAudit();
       await model.runQuery(
          audit,
          { query: "run: orders -> { group_by: amt }", filterParams: {} },
          QueryPrivileges.of({ bypassFilters: true }),
       );
-      expect(audit.servedFrom).toBe("storage");
+      expect(audit.servedFrom).toBe("database");
       expect(audit.summary?.fieldsRead).toEqual([
          { path: "amt", classifications: ["phi.direct_identifier"] },
       ]);
@@ -187,7 +195,7 @@ describe("storage= serve routing with joins and views (end-to-end)", () => {
    it("serves a named view (grouping by a joined field) from the materialized tables", async () => {
       useDefaultSettings();
       const model = await buildModel();
-      model.setServeBindings([ORDERS_BINDING, REGIONS_BINDING]);
+      serveFrom(model, [ORDERS_BINDING, REGIONS_BINDING]);
       const row = await runRow<{ region_name: string; total: number }>(
          model,
          VIEW_QUERY,
@@ -201,7 +209,7 @@ describe("storage= serve routing with joins and views (end-to-end)", () => {
       const model = await buildModel();
       // Only `orders` is bound; the join to `regions` is not carried, so a query
       // traversing it cannot compile against the serve shape → live.
-      model.setServeBindings([ORDERS_BINDING]);
+      serveFrom(model, [ORDERS_BINDING]);
       expect(
          (await runRow<{ region_name: string }>(model, JOIN_QUERY)).region_name,
       ).toBe("LIVE");
@@ -213,9 +221,9 @@ describe("storage= serve routing with joins and views (end-to-end)", () => {
       // Only `orders` bound: the join is gated out, so the emitted `by_region`
       // view references an absent join and the RICH shape fails to compile. The
       // escalation must drop the view category and keep serving base + measures,
-      // rather than losing all storage serving. A plain aggregate must still be
-      // served from storage (amount 99), while the view query falls back to live.
-      model.setServeBindings([ORDERS_BINDING]);
+      // rather than losing all serving from the tables. A plain aggregate must still be
+      // served from the table (amount 99), while the view query falls back to live.
+      serveFrom(model, [ORDERS_BINDING]);
       expect(Number((await runRow<{ t: number }>(model, PLAIN_QUERY)).t)).toBe(
          99,
       );
@@ -251,12 +259,9 @@ async function buildGatedModel(): Promise<Model> {
    );
    const connMap = new Map<string, DuckDBConnection>([["duckdb", duckdb]]);
    const model = await Model.create("pkg", dir, "m.malloy", connMap);
-   const serveConfig = new MalloyConfig({ connections: {} });
-   serveConfig.wrapConnections(() => new FixedConnectionMap(connMap, "duckdb"));
-   model.setServeDestinationConfig(() => serveConfig);
    model.setServedCopyContext(dir, connMap);
    await recordModelCapabilities(model);
-   model.setServeBindings([ORDERS_BINDING, REGIONS_BINDING]);
+   serveFrom(model, [ORDERS_BINDING, REGIONS_BINDING]);
    return model;
 }
 
@@ -273,8 +278,8 @@ async function runGivens(
    )[0];
 }
 
-describe("storage= serve routing with a caller join to a row-gated source", () => {
-   it("serves the ungated run target alone from storage (control)", async () => {
+describe("served copy routing with a caller join to a row-gated source", () => {
+   it("serves the ungated run target alone from the stored table (control)", async () => {
       useDefaultSettings();
       const model = await buildGatedModel();
       const row = await runGivens(
@@ -284,7 +289,7 @@ describe("storage= serve routing with a caller join to a row-gated source", () =
       expect(Number(row.t)).toBe(99);
    });
 
-   it("serves an author join into the row-gated source from storage", async () => {
+   it("serves an author join into the row-gated source from the stored table", async () => {
       useDefaultSettings();
       const model = await buildGatedModel();
       const row = await runGivens(

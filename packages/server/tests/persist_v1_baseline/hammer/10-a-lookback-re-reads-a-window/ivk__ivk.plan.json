@@ -50,7 +50,7 @@
     "sources": {
       "events@<hammer>/ivk/ivk.malloy": {
         "annotationFields": {
-          "lookback": "3 hours",
+          "lookback": "3h",
           "merge_key": "id",
           "name": "ivk_rows",
           "refresh": "incremental",

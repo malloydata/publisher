@@ -1,0 +1,108 @@
+{
+  "extracts": [
+    {
+      "target": "credible.summary",
+      "targetKind": "source",
+      "queryName": "summary",
+      "modelPath": "m.malloy",
+      "origin": "pg (postgres)",
+      "columns": [
+        {
+          "name": "region",
+          "type": "string"
+        },
+        {
+          "name": "status",
+          "type": "string"
+        },
+        {
+          "name": "total",
+          "type": "number"
+        }
+      ],
+      "upstreams": []
+    }
+  ],
+  "rounds": [
+    [
+      {
+        "query": "the opted-out reader",
+        "servedBy": "extract",
+        "rows": [
+          {
+            "region": "east",
+            "grand": 885
+          },
+          {
+            "region": "north",
+            "grand": 1316
+          },
+          {
+            "region": "south",
+            "grand": 1257.5
+          },
+          {
+            "region": "west",
+            "grand": 1112.5
+          },
+          {
+            "region": null,
+            "grand": 71.5
+          }
+        ]
+      },
+      {
+        "query": "a reader built on the opted-out one",
+        "servedBy": "extract",
+        "rows": [
+          {
+            "region": "east",
+            "t": 885
+          },
+          {
+            "region": "north",
+            "t": 1316
+          },
+          {
+            "region": "south",
+            "t": 1257.5
+          },
+          {
+            "region": "west",
+            "t": 1112.5
+          },
+          {
+            "region": null,
+            "t": 71.5
+          }
+        ]
+      },
+      {
+        "query": "a sibling that does not opt out",
+        "servedBy": "extract",
+        "rows": [
+          {
+            "region": "east",
+            "grand": 885
+          },
+          {
+            "region": "north",
+            "grand": 1316
+          },
+          {
+            "region": "south",
+            "grand": 1257.5
+          },
+          {
+            "region": "west",
+            "grand": 1112.5
+          },
+          {
+            "region": null,
+            "grand": 71.5
+          }
+        ]
+      }
+    ]
+  ]
+}

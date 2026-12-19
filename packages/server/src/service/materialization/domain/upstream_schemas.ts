@@ -9,11 +9,12 @@
  *
  * A reading is per table, keyed by connection and the table path as the
  * model writes it ({@link upstreamTableKey}): its columns with their native
- * types (`NUMERIC(12,4)`, `FLOAT64`, `DOUBLE`), or why it holds none: the
- * dialect gives the table no catalog to read (`no_catalog`), or the read
- * failed and no earlier reading of the table is known (`read_failed`). Both
- * are stable values: the same table read the same way folds the same text,
- * so a failure never moves an address back and forth between loads.
+ * types (`NUMERIC(12,4)`, `FLOAT64`, `DOUBLE`), or why it holds none
+ * ({@link UnreadReason}): what the catalog holds (`not_found`, `ambiguous`,
+ * `unparseable`), or a failed read with no earlier reading of the table
+ * known. Each folds a fixed text: the same table read the same way folds the
+ * same text, so a failure never moves an address back and forth between
+ * loads.
  *
  * A source whose tables cannot be known (`reads` omitted: an `.sql()`
  * source, a raw SQL expression, an unresolved reference in its lineage)
@@ -24,6 +25,8 @@
 
 import type { Connection } from "@malloydata/malloy";
 import type { components } from "../../../api";
+import { spelledNative } from "./native_type";
+import { isFailedRead, type UnreadReason } from "./types";
 
 /** One table's columns as its warehouse's catalog names their types. */
 export type UpstreamTableSchema = components["schemas"]["UpstreamTableSchema"];
@@ -42,15 +45,29 @@ export type UpstreamSchemaReading =
    | {
         /**
          * Why there are no columns. Permanent, folded into the address as a
-         * stable value: `no_catalog` (the dialect gives the table no catalog
+         * stable value: `unparseable` (the dialect gives the table no catalog
          * to read), `not_found` (the catalog holds no such table: a BigQuery
          * wildcard table, a table not created yet), `ambiguous` (an unqualified
-         * name the catalog holds in more than one schema). Transient, so the
-         * plan refuses each source that reads it until a read succeeds:
-         * `read_failed` (the catalog query or the connection failed, or timed
-         * out).
+         * name the catalog holds in more than one schema). A failed read
+         * ({@link isFailedRead}: the connection, the catalog query or its
+         * time bound failed, or the table was not read) is transient, so the
+         * plan refuses each source that reads it until a read succeeds.
          */
-        unread: "no_catalog" | "not_found" | "ambiguous" | "read_failed";
+        unread: UnreadReason;
+        /**
+         * With a failed read: the catalog read's error, its credentials and
+         * storage URLs redacted, for the plan's refusal to name. Never folded
+         * into an address.
+         */
+        detail?: string;
+        /**
+         * With a failed read: this server's session broker turned it away
+         * (`sessionBrokerRefusal`), so it says nothing of the table, and the
+         * sources that read it are left out of the plan as
+         * `upstream_check_incomplete` rather than refused. Never folded into
+         * an address.
+         */
+        brokerRefused?: true;
      };
 
 /** Every table a plan's sources read, by {@link upstreamTableKey}. */
@@ -230,18 +247,6 @@ export function upstreamTableKey(table: UpstreamTable): string {
 }
 
 /**
- * A native type spelled one way whatever the catalog's spacing and case:
- * `numeric(12, 4)` and `NUMERIC(12,4)` are one type.
- */
-function canonicalType(nativeType: string): string {
-   return nativeType
-      .replace(/\s+/g, " ")
-      .replace(/\s*([(),])\s*/g, "$1")
-      .trim()
-      .toUpperCase();
-}
-
-/**
  * Whether `sql` names the column `name`: as a word, case-blind, quoted or
  * not. Over-inclusive on purpose (a string literal or an alias of that name
  * counts too): a column it misses would leave a retype of it unseen.
@@ -276,14 +281,24 @@ export function upstreamSchemaFold(
          table.connectionName,
          table.table,
          "unread" in reading
-            ? reading.unread
+            ? foldedUnread(reading.unread)
             : reading.columns
                  .filter((c) => namesColumn(sql, c.name))
-                 .map((c) => [c.name, canonicalType(c.nativeType)])
+                 .map((c) => [c.name, spelledNative(c.nativeType)])
                  .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)),
       ]);
    }
    return parts.length === 0 ? undefined : JSON.stringify(parts);
+}
+
+/**
+ * The text an unread table folds into an address. Fixed: a change moves the
+ * address of every source that reads such a table. Every failed read folds
+ * one text, whatever failed.
+ */
+function foldedUnread(reason: UnreadReason): string {
+   if (isFailedRead(reason)) return "read_failed";
+   return reason === "unparseable" ? "no_catalog" : reason;
 }
 
 /**
@@ -331,4 +346,25 @@ export type UpstreamSchemaReader = (args: {
    tables: readonly UpstreamTable[];
    connection: (connectionName: string) => Promise<UpstreamReadConnection>;
    refresh: boolean;
+   /** False: a read that fails reads as failed, never as the last reading. */
+   keepLastOnFailure?: boolean;
+   /** False: read without recording (`readUpstreamSchemas`). */
+   recordReading?: boolean;
+   /** Readings to keep as the tables' last ones, read for nothing (`readUpstreamSchemas`). */
+   remember?: Readonly<Record<string, UpstreamSchemaReading>>;
+   /** The connection digest each `remember` reading was read on (`readUpstreamSchemas`). */
+   rememberDigests?: Readonly<Record<string, string>>;
+   /** Filled with each connection's digest, by name (`readUpstreamSchemas`). */
+   digestsRead?: Map<string, string>;
+   /** Filled with each table whose read failed, by `upstreamTableKey`. */
+   failures?: Map<string, { transient: boolean; detail?: string }>;
+   /**
+    * When the load the read serves must end (epoch ms), for a caller outside
+    * that load's async context (the package-load pool answering its worker):
+    * a read the session broker turns away is retried until then, less one
+    * read's bound (`readUpstreamSchemas`).
+    */
+   deadline?: number;
+   /** Whether a connection is a package's extract-bound view (`readUpstreamSchemas`). */
+   extractBound?: (connectionName: string) => Promise<boolean>;
 }) => Promise<Record<string, UpstreamSchemaReading>>;

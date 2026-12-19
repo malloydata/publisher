@@ -247,8 +247,9 @@ function bucketQuantile(
 const DROP_LABELS = new Set([
    "le",
    "otel_scope_name",
-   // One series per package name; the harness registers hundreds.
-   "malloy_package_name",
+   // One series per package name (`malloy.package`, as Prometheus spells
+   // it); the harness registers hundreds.
+   "malloy_package",
    "malloy_environment",
    "malloy_model_query_connection",
 ]);

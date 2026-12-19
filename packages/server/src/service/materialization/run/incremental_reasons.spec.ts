@@ -9,28 +9,32 @@ import {
    startMetricsHarness,
    type MetricsHarness,
 } from "../../../test_helpers/metrics_harness";
-import type { IncrementalDeclaration } from "../domain/incremental";
 import {
    MERGE_KEY_GUARD_MESSAGE,
-   PAIR_GUARD_MESSAGE,
+   MERGE_KEY_NULL_MESSAGE,
+   MergeKeyNullError,
    warehouseDeltaTarget,
    type DeltaTarget,
    type SqlRunner,
 } from "./incremental_apply";
 import {
-   advanceLedgerAfterSeed,
    applyIncrementalStep,
+   boundaryAfterSeed,
+   indexDroppedLedger,
+   ledgerFields,
+   mergeKeyNotUniqueFields,
    planSourceRefresh,
    type IncrementalRunContext,
 } from "./incremental_build";
-import { StorageBuildStrategy } from "./storage_build_strategy";
+import { recordedTableKey } from "../domain/physical_table";
+import { markRule } from "../domain/watermark";
 
 /**
  * The incremental reason codes a refresh falls back on when something it
- * reads or writes fails: an unreadable ledger, a delta that cannot be planned,
- * an unreadable frontier, a pair delta whose parent-row check fails, and a
- * stored source chained on a stored parent. Each one rebuilds (or skips)
- * rather than failing the run, and is counted under its own reason.
+ * reads or writes fails: a delta that cannot be planned,
+ * an unreadable frontier, and a pair delta whose parent-row check fails. Each
+ * one rebuilds (or skips) rather than failing the run, and is counted under
+ * its own reason.
  */
 
 const NOW = new Date("2024-07-01T00:00:00Z");
@@ -48,8 +52,6 @@ const LINEAGE = {
 };
 
 const LEDGER = {
-   environmentId: "env",
-   packageName: "pkg",
    sourceEntityId: "sid",
    coveredThroughValue: "2024-06-01",
    coveredThroughType: "date",
@@ -58,9 +60,7 @@ const LEDGER = {
    derivedStrategy: "range_replace" as const,
    physicalTableName: "analytics.daily",
    connectionName: "wh",
-   advancedByMaterializationId: "run-1",
-   advancedAt: new Date("2024-06-01T00:00:00Z"),
-   createdAt: new Date("2024-05-01T00:00:00Z"),
+   extensions: { advancedBy: "run-1" },
 };
 
 /**
@@ -85,7 +85,12 @@ function runner(
       }
       if (sql.includes("watermark_max")) {
          if (answers.frontierFails) throw new Error("permission denied");
-         return { rows: [{ watermark_max: 99 }] };
+         // A date is read as text (to_char), a number as is.
+         return {
+            rows: [
+               { watermark_max: sql.includes("to_char(") ? "2024-07-01" : 99 },
+            ],
+         };
       }
       throw new Error(`unexpected probe: ${sql}`);
    };
@@ -104,21 +109,16 @@ function target(
    });
 }
 
-function context(
-   ledger: Partial<IncrementalRunContext["ledger"]> = {},
-): IncrementalRunContext {
+/** A run whose bound manifest records `recorded` for its table, with no echo. */
+function context(recorded: object = LEDGER): IncrementalRunContext {
    return {
       environmentId: "env",
       packageName: "pkg",
       materializationId: "run",
-      forceRefresh: false,
+      reseed: false,
       now: NOW,
       declarations: {},
-      ledger: {
-         getIncrementalLedgerEntry: async () => LEDGER,
-         deleteIncrementalLedgerEntry: async () => undefined,
-         ...ledger,
-      },
+      boundLedger: new Map([[recordedTableKey(LINEAGE), recorded]]),
    } as unknown as IncrementalRunContext;
 }
 
@@ -142,35 +142,62 @@ describe("incremental refresh fallback reasons", () => {
          { step, reason },
       );
 
-   it("seeds with ledger_unreadable when the ledger cannot be read", async () => {
-      const step = await planSourceRefresh({
-         context: context({
-            getIncrementalLedgerEntry: async () => {
-               throw new Error("connection reset");
-            },
+   // D2: no per-process store. A run with no echo reads the bound
+   // manifest's boundary; an echo, even empty, is the whole ledger.
+   it("plans a delta from the bound manifest's boundary when the caller echoes no ledger, and seeds with no_boundary when it records none", async () => {
+      expect(
+         await planSourceRefresh({
+            context: context(),
+            lineage: LINEAGE,
+            target: target(),
+            columns: COLUMNS,
          }),
-         lineage: LINEAGE,
-         target: target(),
-         columns: COLUMNS,
-      });
-      expect(step).toMatchObject({
-         mode: "seed",
-         reasonCode: "ledger_unreadable",
-      });
-      expect(step.mode === "seed" && step.reason).toContain("connection reset");
+      ).toMatchObject({ mode: "delta" });
+      expect(
+         await planSourceRefresh({
+            context: { ...context(), boundLedger: new Map() },
+            lineage: LINEAGE,
+            target: target(),
+            columns: COLUMNS,
+         }),
+      ).toMatchObject({ mode: "seed", reasonCode: "no_boundary" });
+   });
+
+   it("reads an echoed ledger whole: a table it omits seeds even when the bound manifest records a boundary, and one it names plans a delta", async () => {
+      const echoing = (entries: [string, object][]) =>
+         ({
+            ...context(),
+            callerLedger: new Map(entries),
+         }) as unknown as IncrementalRunContext;
+      expect(
+         await planSourceRefresh({
+            context: echoing([]),
+            lineage: LINEAGE,
+            target: target(),
+            columns: COLUMNS,
+         }),
+      ).toMatchObject({ mode: "seed", reasonCode: "no_boundary" });
+      expect(
+         await planSourceRefresh({
+            context: echoing([[recordedTableKey(LINEAGE), LEDGER]]),
+            lineage: LINEAGE,
+            target: target(),
+            columns: COLUMNS,
+         }),
+      ).toMatchObject({ mode: "delta" });
    });
 
    it("seeds with ledger_entry_malformed when the caller's entry for the table was dropped", async () => {
-      const caller = (forceRefresh = false) =>
+      const caller = (reseed = false) =>
          ({
             ...context(),
-            forceRefresh,
+            reseed,
             callerLedger: new Map(),
-            malformedCallerLedger: new Map([
-               [
-                  "analytics.daily",
-                  "'strategy' must be 'merge' or 'range_replace'",
-               ],
+            malformedCallerLedger: indexDroppedLedger([
+               {
+                  physicalTableName: "analytics.daily",
+                  defect: "'strategy' must be 'merge' or 'range_replace'",
+               },
             ]),
          }) as unknown as IncrementalRunContext;
       const step = await planSourceRefresh({
@@ -227,6 +254,65 @@ describe("incremental refresh fallback reasons", () => {
       ).toMatchObject({ mode: "seed", reasonCode: "no_boundary" });
    });
 
+   it("seeds with lineage_changed, and does not fail the run, when the caller's stale entry was dropped", async () => {
+      const caller = {
+         ...context(),
+         callerLedger: new Map(),
+         malformedCallerLedger: indexDroppedLedger([
+            {
+               physicalTableName: "analytics.daily",
+               connectionName: "wh",
+               defect: "it was measured under a different definition",
+               reasonCode: "lineage_changed",
+            },
+         ]),
+      } as unknown as IncrementalRunContext;
+      const step = await planSourceRefresh({
+         context: caller,
+         lineage: LINEAGE,
+         target: target(),
+         columns: COLUMNS,
+      });
+      expect(step).toMatchObject({
+         mode: "seed",
+         reasonCode: "lineage_changed",
+      });
+      expect(step.mode === "seed" && step.reason).toContain(
+         "was stale (it was measured under a different definition)",
+      );
+      // The same table on another connection sent no entry: its first build.
+      expect(
+         await planSourceRefresh({
+            context: caller,
+            lineage: { ...LINEAGE, connectionName: "other" },
+            target: target(),
+            columns: COLUMNS,
+         }),
+      ).toMatchObject({ mode: "seed", reasonCode: "no_boundary" });
+   });
+
+   it("seeds with table_renamed, and does not fail the run, when the caller's entry named another table of its source", async () => {
+      const caller = {
+         ...context(),
+         callerLedger: new Map(),
+         malformedCallerLedger: indexDroppedLedger([
+            {
+               physicalTableName: "analytics.daily",
+               connectionName: "wh",
+               defect: "it names a table this run's instructions do not build",
+               reasonCode: "table_renamed",
+            },
+         ]),
+      } as unknown as IncrementalRunContext;
+      const step = await planSourceRefresh({
+         context: caller,
+         lineage: LINEAGE,
+         target: target(),
+         columns: COLUMNS,
+      });
+      expect(step).toMatchObject({ mode: "seed", reasonCode: "table_renamed" });
+   });
+
    it("seeds with plan_error when the delta cannot be planned", async () => {
       const failing: DeltaTarget = {
          ...target(),
@@ -254,12 +340,10 @@ describe("incremental refresh fallback reasons", () => {
       };
       const step = await planSourceRefresh({
          context: context({
-            getIncrementalLedgerEntry: async () => ({
-               ...LEDGER,
-               coveredThroughValue: "10",
-               coveredThroughType: "number",
-               watermarkDimension: "seq",
-            }),
+            ...LEDGER,
+            coveredThroughValue: "10",
+            coveredThroughType: "number",
+            watermarkDimension: "seq",
          }),
          lineage: numeric,
          target: target(numeric, {
@@ -286,32 +370,66 @@ describe("incremental refresh fallback reasons", () => {
       expect(await counted("skip", "frontier_unreadable")).toBe(1);
    });
 
-   it("rebuilds with pair_parent_row when a pair delta's parent-row check fails", async () => {
-      const pair = {
+   it("fails the build, rebuilding nothing, when a merge's delta holds a NULL key: guarded in its statement, or read first where it is not", async () => {
+      const merge = {
          ...LINEAGE,
-         pair: { parentKey: "id", parentRow: "__parent_row" },
+         mergeKeys: ["id"],
+         strategy: "merge",
       } as unknown as typeof LINEAGE;
-      const failing: DeltaTarget = {
-         ...target(pair),
-         runner: async () => {
-            throw new Error(`Invalid Input Error: ${PAIR_GUARD_MESSAGE}`);
-         },
+      const step = {
+         mode: "delta",
+         start: { malloyType: "date", value: "2024-06-01" },
+         end: { malloyType: "date", value: "2024-07-01" },
+         coveredThrough: { malloyType: "date", value: "2024-07-01" },
+         statements: ["MERGE INTO t USING s ON true"],
       };
-      const applied = await applyIncrementalStep({
-         context: context(),
-         lineage: pair,
-         step: {
-            mode: "delta",
-            start: { malloyType: "date", value: "2024-06-01" },
-            end: { malloyType: "date", value: "2024-07-01" },
-            coveredThrough: { malloyType: "date", value: "2024-07-01" },
-            statements: ["DELETE FROM t", "INSERT INTO t SELECT 1"],
-         } as never,
-         target: failing,
-         sourceName: "orders_all",
-      });
-      expect(applied).toEqual({ applied: false });
-      expect(await counted("seed", "pair_parent_row")).toBe(1);
+      const ran: string[] = [];
+      for (const [label, delta, runner] of [
+         [
+            "guarded",
+            step,
+            async (sql: string) => {
+               ran.push(sql);
+               throw new Error(
+                  `invalid input syntax for type integer: "${MERGE_KEY_NULL_MESSAGE}"`,
+               );
+            },
+         ],
+         [
+            "read first",
+            { ...step, nullKeyProbe: "SELECT 1 AS null_key" },
+            async (sql: string) => {
+               ran.push(sql);
+               return { rows: [{ null_key: 1 }] };
+            },
+         ],
+      ] as const) {
+         ran.length = 0;
+         const failed = await applyIncrementalStep({
+            context: context(),
+            lineage: merge,
+            step: delta as never,
+            target: { ...target(merge), runner },
+            sourceName: "daily",
+         }).then(
+            () => undefined,
+            (e: unknown) => e,
+         );
+         expect([label, failed instanceof MergeKeyNullError]).toEqual([
+            label,
+            true,
+         ]);
+         expect((failed as MergeKeyNullError).code).toBe(
+            "incremental_merge_key_null",
+         );
+         expect((failed as Error).message).toBe(
+            'daily\'s merge_key="id" is null in its delta: a merge needs a key that is non-null and unique within each delta, so the delta was not written. Filter the rows with a NULL key out of the source, or merge on a key that is never null',
+         );
+         if (label === "read first") {
+            expect(ran).toEqual(["SELECT 1 AS null_key"]);
+         }
+      }
+      expect(await counted("seed", "merge_key_not_unique")).toBe(0);
    });
 
    it("rebuilds with merge_key_not_unique when a merge's delta repeats a key, and tells the package", async () => {
@@ -357,11 +475,15 @@ describe("incremental refresh fallback reasons", () => {
          .find(
             (c) =>
                (c.args[1] as { code?: string })?.code ===
-               "persist-incremental-merge-key-not-unique",
+               "incremental-merge-key-not-unique",
          );
       expect(logged?.args[1]).toMatchObject({
          sourceName: "daily",
          mergeKeys: ["id"],
+      });
+      // The source's manifest entry carries what the warning names.
+      expect(mergeKeyNotUniqueFields(withNotes, merge)).toEqual({
+         mergeKeyNotUnique: { mergeKeys: ["id"] },
       });
 
       // A delta that commits finds the key unique, which clears the warning.
@@ -377,6 +499,7 @@ describe("incremental refresh fallback reasons", () => {
          ["sid", "merge_key:passed"],
          ["sid", "delta_types:passed"],
       ]);
+      expect(mergeKeyNotUniqueFields(withNotes, merge)).toEqual({});
    });
 
    it.each([
@@ -392,25 +515,20 @@ describe("incremental refresh fallback reasons", () => {
             strategy: "merge",
          } as unknown as typeof LINEAGE;
          const noted: [string, string][] = [];
-         const upserted: unknown[] = [];
          const probes: string[] = [];
-         const bound = await advanceLedgerAfterSeed({
-            context: {
-               ...context({
-                  upsertIncrementalLedgerEntry: async (e: unknown) => {
-                     upserted.push(e);
-                     return e as never;
-                  },
-               }),
-               noteIncrementalCheck: (
-                  id: string,
-                  f: { check: string; outcome: string },
-               ) => noted.push([id, `${f.check}:${f.outcome}`]),
-            },
+         const ctx = {
+            ...context(),
+            noteIncrementalCheck: (
+               id: string,
+               f: { check: string; outcome: string },
+            ) => noted.push([id, `${f.check}:${f.outcome}`]),
+         };
+         const bound = await boundaryAfterSeed({
+            context: ctx,
             lineage: merge,
             quotedTablePath: `"analytics"."daily"`,
             dialect: "postgres",
-            runner: async (sql) => {
+            runner: async (sql: string) => {
                probes.push(sql);
                if (sql.includes("HAVING COUNT(*) > 1")) {
                   return { rows: [...repeatedRows] };
@@ -425,9 +543,124 @@ describe("incremental refresh fallback reasons", () => {
             ["sid", unique ? "merge_key:passed" : "merge_key:not_unique"],
          ]);
          expect(bound === undefined).toBe(!unique);
-         expect(upserted.length).toBe(unique ? 1 : 0);
+         expect(mergeKeyNotUniqueFields(ctx, merge)).toEqual(
+            unique ? {} : { mergeKeyNotUnique: { mergeKeys: ["id"] } },
+         );
       },
    );
+
+   it("drops a repeated key from the manifest entry when the rebuild's check that follows cannot run", async () => {
+      const merge = {
+         ...LINEAGE,
+         mergeKeys: ["id"],
+         strategy: "merge",
+      } as unknown as typeof LINEAGE;
+      const noted: string[] = [];
+      const ctx = {
+         ...context(),
+         noteIncrementalCheck: (
+            _id: string,
+            f: { check: string; outcome: string },
+         ) => noted.push(`${f.check}:${f.outcome}`),
+      };
+      // The delta repeats a key and is rolled back...
+      await applyIncrementalStep({
+         context: ctx,
+         lineage: merge,
+         step: {
+            mode: "delta",
+            start: { malloyType: "date", value: "2024-06-01" },
+            end: { malloyType: "date", value: "2024-07-01" },
+            coveredThrough: { malloyType: "date", value: "2024-07-01" },
+            statements: ["MERGE INTO t USING s ON true"],
+         },
+         target: {
+            ...target(merge),
+            runner: async () => {
+               throw new Error(
+                  `invalid input syntax for type integer: "${MERGE_KEY_GUARD_MESSAGE}"`,
+               );
+            },
+         },
+         sourceName: "daily",
+      });
+      expect(mergeKeyNotUniqueFields(ctx, merge)).toEqual({
+         mergeKeyNotUnique: { mergeKeys: ["id"] },
+      });
+      // ...then the rebuild's check fails, so whether it repeats is unknown,
+      // as the warning, now check-failed, says.
+      await boundaryAfterSeed({
+         context: ctx,
+         lineage: merge,
+         quotedTablePath: `"analytics"."daily"`,
+         dialect: "postgres",
+         runner: async () => {
+            throw new Error("warehouse suspended");
+         },
+      });
+      expect(noted).toEqual(["merge_key:not_unique", "merge_key:failed"]);
+      expect(mergeKeyNotUniqueFields(ctx, merge)).toEqual({});
+   });
+
+   it("carries a bound repeated key onto the entry of a refresh that does not check the key, and clears it once one passes", async () => {
+      const merge = {
+         ...LINEAGE,
+         mergeKeys: ["id"],
+         strategy: "merge",
+      } as unknown as typeof LINEAGE;
+      const prior = new Map([
+         ["sid", { finding: { mergeKeys: ["id"] }, advancedBy: "run-1" }],
+      ]);
+      // Its refresh starts from the build the bound entry describes.
+      const ctx = {
+         ...context(),
+         priorMergeKeysNotUnique: prior,
+         boundIsPriorBuild: new Set(["sid"]),
+      };
+      // A skip checks nothing: the bound finding stands.
+      const skipped = await applyIncrementalStep({
+         context: ctx,
+         lineage: merge,
+         step: {
+            mode: "skip",
+            reasonCode: "no_new_rows",
+            reason: "nothing new",
+            coveredThrough: { malloyType: "date", value: "2024-07-01" },
+         } as never,
+         target: target(merge),
+         sourceName: "daily",
+      });
+      expect(skipped.refresh).toBe("none");
+      expect(mergeKeyNotUniqueFields(ctx, merge)).toEqual({
+         mergeKeyNotUnique: { mergeKeys: ["id"] },
+      });
+      // A source with no merge key carries none, whatever is bound.
+      expect(mergeKeyNotUniqueFields(ctx, LINEAGE)).toEqual({});
+      // Nor does a refresh from another build (a newer one a caller's
+      // ledger names, whose check may have passed).
+      expect(
+         mergeKeyNotUniqueFields(
+            { ...ctx, boundIsPriorBuild: new Set<string>() },
+            merge,
+         ),
+      ).toEqual({});
+
+      // A delta that commits passes the check, which clears it.
+      await applyIncrementalStep({
+         context: ctx,
+         lineage: merge,
+         step: {
+            mode: "delta",
+            start: { malloyType: "date", value: "2024-06-01" },
+            end: { malloyType: "date", value: "2024-07-01" },
+            coveredThrough: { malloyType: "date", value: "2024-07-01" },
+            statements: ["MERGE INTO t USING s ON true"],
+         } as never,
+         target: { ...target(merge), runner: async () => ({ rows: [] }) },
+         sourceName: "daily",
+      });
+      expect(mergeKeyNotUniqueFields(ctx, merge)).toEqual({});
+   });
 
    it("tells the package when the repeated-key check after a rebuild fails, and records no boundary", async () => {
       const merge = {
@@ -436,15 +669,9 @@ describe("incremental refresh fallback reasons", () => {
          strategy: "merge",
       } as unknown as typeof LINEAGE;
       const noted: unknown[] = [];
-      const upserted: unknown[] = [];
-      const bound = await advanceLedgerAfterSeed({
+      const bound = await boundaryAfterSeed({
          context: {
-            ...context({
-               upsertIncrementalLedgerEntry: async (e: unknown) => {
-                  upserted.push(e);
-                  return e as never;
-               },
-            }),
+            ...context(),
             noteIncrementalCheck: (id: string, f: unknown) =>
                noted.push([id, f]),
          },
@@ -462,7 +689,6 @@ describe("incremental refresh fallback reasons", () => {
          },
       });
       expect(bound).toBeUndefined();
-      expect(upserted).toEqual([]);
       expect(noted).toEqual([
          ["sid", { check: "merge_key", outcome: "failed", errorCode: "42883" }],
       ]);
@@ -508,8 +734,6 @@ describe("incremental refresh fallback reasons", () => {
             strategy: "merge",
          } as unknown as typeof LINEAGE;
          const noted: [string, string][] = [];
-         const upserted: unknown[] = [];
-         const deleted: unknown[] = [];
          const probes: string[] = [];
          const snowflake = warehouseDeltaTarget({
             dialect: "snowflake",
@@ -528,15 +752,7 @@ describe("incremental refresh fallback reasons", () => {
          });
          const applied = await applyIncrementalStep({
             context: {
-               ...context({
-                  upsertIncrementalLedgerEntry: async (e: unknown) => {
-                     upserted.push(e);
-                     return e as never;
-                  },
-                  deleteIncrementalLedgerEntry: async (...a: unknown[]) => {
-                     deleted.push(a);
-                  },
-               }),
+               ...context(),
                noteIncrementalCheck: (
                   id: string,
                   f: { check: string; outcome: string },
@@ -553,110 +769,93 @@ describe("incremental refresh fallback reasons", () => {
             target: { ...snowflake, windowRows: undefined },
             sourceName: "daily",
          });
-         // The probe reads only the keys the delta's range wrote.
+         // The probe reads only the keys the delta wrote: its range and its
+         // NULL watermarks.
          expect(probes.find((q) => q.includes("HAVING"))).toContain(
-            `WHERE "order_date" >= DATE '2024-06-01' AND "order_date" < DATE '2024-07-01'`,
+            `WHERE ("order_date" IS NULL OR ("order_date" >= DATE '2024-06-01' AND "order_date" <= DATE '2024-07-01'))`,
          );
          expect(applied).toMatchObject({ applied: true, refresh: "delta" });
          expect(applied.coveredThrough?.value).toBe(covered);
-         expect(upserted.length).toBe(covered ? 1 : 0);
-         expect(deleted.length).toBe(covered ? 0 : 1);
          expect(noted[0]).toEqual(["sid", `merge_key:${outcome}`]);
       },
    );
+});
 
-   it("fails, rather than rebuilding, when a pair delta fails for any other reason", async () => {
-      const pair = {
+describe("the rule a recorded mark names", () => {
+   const quiet: SqlRunner = async () => ({ rows: [] });
+   const skipped = async (recorded: object) => {
+      const numeric = {
          ...LINEAGE,
-         pair: { parentKey: "id", parentRow: "__parent_row" },
-      } as unknown as typeof LINEAGE;
-      const failing: DeltaTarget = {
-         ...target(pair),
-         runner: async () => {
-            throw new Error("disk full");
-         },
+         watermarkName: "seq",
+         watermarkType: "number",
       };
-      await expect(
-         applyIncrementalStep({
-            context: context(),
-            lineage: pair,
-            step: {
-               mode: "delta",
-               start: { malloyType: "date", value: "2024-06-01" },
-               end: { malloyType: "date", value: "2024-07-01" },
-               coveredThrough: { malloyType: "date", value: "2024-07-01" },
-               statements: ["DELETE FROM t", "INSERT INTO t SELECT 1"],
-            } as never,
-            target: failing,
-            sourceName: "orders_all",
+      const ledger = {
+         ...recorded,
+         coveredThroughValue: "10",
+         coveredThroughType: "number",
+         watermarkDimension: "seq",
+      };
+      const step = await planSourceRefresh({
+         context: context(ledger),
+         lineage: numeric,
+         target: target(numeric, {
+            frontierFails: true,
+            columns: ["seq", "region", "revenue"],
          }),
-      ).rejects.toThrow("disk full");
-      expect(await counted("seed", "pair_parent_row")).toBe(0);
+         columns: ["seq", "region", "revenue"],
+      });
+      return applyIncrementalStep({
+         context: context(ledger),
+         lineage: numeric,
+         step,
+         target: target(numeric),
+         sourceName: "daily",
+      });
+   };
+
+   it("records a date mark's rule with the boundary a delta advances to", async () => {
+      const applied = await applyIncrementalStep({
+         context: context(),
+         lineage: LINEAGE,
+         step: {
+            mode: "delta",
+            start: { malloyType: "date", value: "2024-06-01" },
+            end: { malloyType: "date", value: "2024-07-01" },
+            coveredThrough: { malloyType: "date", value: "2024-06-30" },
+            statements: ["DELETE FROM t", "INSERT INTO t SELECT 1"],
+         },
+         target: { ...target(), runner: quiet, windowRows: undefined },
+         sourceName: "daily",
+      });
+      expect(applied).toMatchObject({
+         refresh: "delta",
+         markRule: "zoneless_clock_minus_12h",
+      });
    });
 
-   it("rebuilds a chained stored source with chained_storage, clearing its boundary first", async () => {
-      const deleted: unknown[] = [];
-      const declaration = {
-         refresh: "incremental",
-         incremental: true,
-         declaredWatermark: true,
-         declaredMergeKey: false,
-         watermark: {
-            name: "order_date",
-            kind: "dimension",
-            malloyType: "date",
-         },
-         watermarkOrderable: true,
-         mergeKeys: [],
-         scopeColumns: [],
-         scopeIncomplete: false,
-         watermarkInMergeKeys: false,
-         strategy: "range_replace",
-         malformed: [],
-         unknownKeys: [],
-         calculateFields: [],
-         outputColumns: ["order_date", "revenue"],
-      } as unknown as IncrementalDeclaration;
-      const incremental = {
-         ...context({
-            deleteIncrementalLedgerEntry: async (_env: string, l: unknown) => {
-               deleted.push(l);
-            },
-         }),
-         declarations: { "daily@m": declaration },
-      } as IncrementalRunContext;
-
-      const strategy = new StorageBuildStrategy() as unknown as {
-         refreshOf(
-            params: unknown,
-            destination: unknown,
-         ): Promise<{ incrementalRefresh: unknown; refresh: unknown }>;
-      };
-      const { incrementalRefresh, refresh } = await strategy.refreshOf(
-         {
-            persistSource: {
-               name: "daily",
-               sourceID: "daily@m",
-               dialectName: "postgres",
-               connectionName: "wh",
-            },
-            instruction: { physicalTableName: "daily_v1", destination: "lake" },
-            dependsOnStorageUpstream: true,
-            incremental,
-            contentSourceEntityId: "addr-1",
-            buildSQL: "SELECT 1",
-         },
-         { name: "lake", type: "ducklake" },
-      );
-
-      expect(incrementalRefresh).toBeDefined();
-      // No delta: the source rebuilds in full.
-      expect(refresh).toBeUndefined();
-      expect(deleted).toHaveLength(1);
-      expect(deleted[0]).toMatchObject({
-         physicalTableName: "daily_v1",
-         storageDestinationName: "lake",
+   it("records the rule with the boundary a rebuild reads", async () => {
+      const bound = await boundaryAfterSeed({
+         context: context(),
+         lineage: LINEAGE,
+         quotedTablePath: `"analytics"."daily"`,
+         dialect: "postgres",
+         runner: async () => ({ rows: [{ watermark_max: "2024-06-30" }] }),
       });
-      expect(await counted("seed", "chained_storage")).toBe(1);
+      const recorded = ledgerFields(
+         LINEAGE,
+         bound,
+         markRule(bound!.malloyType),
+      ) as { ledger: { markRule: string } };
+      expect(recorded.ledger.markRule).toBe("zoneless_clock_minus_12h");
+   });
+
+   it("reports the rule of the boundary a refresh that applies nothing keeps", async () => {
+      expect(
+         (await skipped({ ...LEDGER, markRule: "newest_value" })).markRule,
+      ).toBe("newest_value");
+   });
+
+   it("reports a boundary an earlier release recorded as unknown", async () => {
+      expect((await skipped(LEDGER)).markRule).toBe("unknown");
    });
 });

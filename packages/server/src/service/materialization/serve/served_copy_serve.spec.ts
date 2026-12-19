@@ -4,12 +4,8 @@
 import { describe, expect, it } from "bun:test";
 import type { FieldClassification } from "../../classification";
 import type { Binding } from "../domain/binding";
-import {
-   materializedReadPlan,
-   ServedCopyServe,
-   staleOnChain,
-   storedColumnNotes,
-} from "./served_copy_serve";
+import { materializedReadPlan, storedColumnNotes } from "./served_copy_columns";
+import { ServedCopyServe, staleOnChain } from "./served_copy_serve";
 
 const classified = (c: Partial<FieldClassification>): FieldClassification =>
    ({ declared: [], classifications: [], ...c }) as FieldClassification;
@@ -111,7 +107,6 @@ describe("ServedCopyServe: a compile that fails", () => {
       const serve = new ServedCopyServe({
          modelPath: () => "m.malloy",
          modelDef: () => ({}),
-         serveDestinationConfig: () => undefined,
       } as never);
       const failure = new Error("compile failed");
       (serve as unknown as { compile: () => Promise<never> }).compile = () =>

@@ -35,6 +35,7 @@ import {
 } from "../../test_helpers/metrics_harness";
 import { variantsOf } from "../query_serving";
 import { type ConsideredVariant, routeQuery } from "../query_router";
+import type { ComparisonDecline } from "./domain/admission";
 import type { Pinned } from "./domain/binding";
 import { declineOfCode } from "./domain/leg_decline";
 import type { Leg, LegAnswer, LegKind, QueryFacts } from "./serve/leg";
@@ -78,6 +79,7 @@ afterEach(async () => {
 function stubDecision(
    before: Decline | "admit" | "row_level_gate",
    past: Decline | "admit" | "row_level_gate" = "admit",
+   comparison?: ComparisonDecline,
 ): void {
    decide = spyOn(ReadAdmission.prototype, "decide").mockImplementation(
       async (_leg, _answer, pastEntryPointGate) => {
@@ -86,7 +88,12 @@ function stubDecision(
             verdict:
                pick === "admit"
                   ? { admit: true, pastEntryPointGate }
-                  : { admit: false, reason: pick, detail: `detail: ${pick}` },
+                  : {
+                       admit: false,
+                       reason: pick,
+                       detail: `detail: ${pick}`,
+                       ...(comparison ? { comparison } : {}),
+                    },
             facts: {} as never,
             tables: TABLES as never,
             filterTables: FILTER_TABLES as never,
@@ -287,6 +294,53 @@ describe("an admission decline before the gate", () => {
          expect(await metricReason(leg)).toBe("ROW_LEVEL_GATE");
       },
    );
+});
+
+describe("a comparison decline's account, through the router", () => {
+   const COMPARISON: ComparisonDecline = {
+      field: "customer.region",
+      compare: "none",
+      why: "collation_mismatch",
+   };
+   const NAMED: Partial<Record<Decline, string>> = {
+      row_scope_comparison:
+         "the query's source scopes its rows by `customer.region`, which a stored table does not compare as its source does: its source compares the string under a collation the stored table does not keep",
+      query_filter_comparison:
+         "the query filters on `customer.region`, which a stored table does not compare as its source does: its source compares the string under a collation the stored table does not keep",
+      result_order_comparison:
+         "the result orders or groups by `customer.region`, which a stored table does not compare as its source does: its source compares the string under a collation the stored table does not keep",
+   };
+   const rows = LEGS.flatMap((leg) =>
+      (Object.keys(NAMED) as Decline[]).map((reason) => [leg, reason] as const),
+   );
+
+   it.each(rows)(
+      "%s leg, %s: carries the comparison, and names its field in the caller's detail",
+      async (leg, reason) => {
+         stubDecision(reason, "admit", COMPARISON);
+         const { considered } = await route(leg, false);
+         expect({
+            code: considered.code,
+            comparison: considered.comparison,
+            callerDetail: considered.callerDetail,
+         }).toEqual({
+            code: CODE[leg][reason],
+            comparison: COMPARISON,
+            callerDetail: NAMED[reason],
+         });
+      },
+   );
+
+   it("says why with no field when the decline is not about one", async () => {
+      stubDecision("query_filter_comparison", "admit", {
+         compare: "none",
+         why: "caller_collate",
+      });
+      const { considered } = await route("served", false);
+      expect(considered.callerDetail).toBe(
+         "the query filters on a column a stored table does not compare as its source does: the query's own SQL sets a collation",
+      );
+   });
 });
 
 describe("an admission decline past an entry-point gate", () => {

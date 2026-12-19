@@ -5,14 +5,14 @@ import * as fs from "node:fs";
 
 /**
  * Minimum supported Node major: a support policy (every `@malloydata/*`
- * dependency declares `>=20`), not a proven technical minimum.
+ * dependency declares `>=24` since 0.0.440, malloy#3277), not a proven technical minimum.
  *
  * `engines` alone cannot enforce it: npm only warns without `engine-strict`,
  * it is checked at install rather than run time, and neither Docker nor
  * `bun run` consults it. Every other declaration of the floor is pinned to
  * this constant by `node_version_check.spec.ts`.
  */
-export const MIN_NODE_MAJOR = 20;
+export const MIN_NODE_MAJOR = 24;
 
 /** The `engines.node` range this check enforces, for the operator-facing text. */
 export const REQUIRED_NODE_RANGE = `>=${MIN_NODE_MAJOR}`;

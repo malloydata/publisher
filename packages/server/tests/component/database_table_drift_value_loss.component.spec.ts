@@ -418,7 +418,7 @@ function scenario(tier: Tier, bigTo: "double" | "text") {
          }
       }
       await f.pkg.reloadAllModels(
-         f.pkg.materialization().boundDatabaseEntries() ?? {},
+         f.pkg.materialization().boundTables().boundDatabaseEntries() ?? {},
       );
    }, 300_000);
    afterAll(async () => {
@@ -480,7 +480,7 @@ for (const tier of tiers) {
       });
    });
 
-   describe(`the served copy of a #(materialize) table: a narrowing or a widening answers live (${tier.label})`, () => {
+   describe(`the served copy of a #(materialize) table: a narrowing answers live, a widening holds (${tier.label})`, () => {
       const s = scenario(tier, "double");
 
       it("served each from its table, equal to live, before the alter", () => {
@@ -509,10 +509,12 @@ for (const tier of tiers) {
          expect(after.rows?.map((r) => r.cat)).toEqual(["a"]);
       });
 
-      it("a column widened from INTEGER to BIGINT: incompatible with its contract, answered live, equal to live", async () => {
+      it("a column widened from INTEGER to BIGINT: holds as built, served from its table, equal to live", async () => {
+         // A lossless widening keeps every value it was built with, so the
+         // table keeps serving (reported as load-type-field-widened).
          const after = await s.ask("mat_widen");
          expect(after.rows).toEqual(s.live.mat_widen.rows);
-         expect(after.kind).toBe("live");
+         expect(after.kind).not.toBe("live");
       });
    });
 

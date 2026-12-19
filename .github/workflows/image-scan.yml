@@ -9,7 +9,9 @@ name: Image Scan
 # built image, which is what a user actually runs. The two disagree in both
 # directions: the image carries the Debian base layer, the Bun runtime, and the
 # binaries the Dockerfile downloads (DuckDB CLI and extensions), none of which is in
-# a lockfile, and it omits whatever `bun install --production` drops.
+# a lockfile. It installs only the packages the bundle loads at run time, and their
+# dependencies; the code compiled into the bundle, and the Console's dependency
+# closure (a superset of what it ships), are seen through dist/bundled-packages.cdx.json.
 #
 # - `image` job: builds the image from this checkout with the same Dockerfile and
 #   build args as the release build and scans it. Runs on PR, on push to main, and

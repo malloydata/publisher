@@ -225,6 +225,33 @@ function filePathOf(url: URL | string): string {
 }
 
 /**
+ * `filePath`'s path in the package at `packageRoot`, with `/` separators:
+ * against the root as spelled, else from both realpaths (a link, or the
+ * root's own realpath, as the package's reader accepts). Undefined when it
+ * is not inside.
+ */
+export function packageRelativePath(
+   packageRoot: string,
+   filePath: string,
+): string | undefined {
+   const inside = (rel: string) =>
+      rel !== "" && !rel.startsWith("..") && !path.isAbsolute(rel)
+         ? rel.split(path.sep).join("/")
+         : undefined;
+   const lexical = inside(
+      path.relative(path.resolve(packageRoot), path.resolve(filePath)),
+   );
+   if (lexical !== undefined) return lexical;
+   try {
+      return inside(
+         path.relative(fs.realpathSync(packageRoot), fs.realpathSync(filePath)),
+      );
+   } catch {
+      return undefined;
+   }
+}
+
+/**
  * Refused before the filesystem is asked about the target when it is outside
  * the package lexically, against both spellings of the root, so the refusal
  * takes the same work whether or not the target exists.
@@ -514,7 +541,11 @@ export function packageURLReader(packageRoot: string): URLReader {
  * same for each: the compile reads a model path through the package's reader,
  * which refuses one that leads out.
  */
-export async function listPackageTree(root: string): Promise<string[]> {
+export async function listPackageTree(
+   root: string,
+   /** Called before each directory read and each entry: a load's cancel check. */
+   checkpoint?: () => void,
+): Promise<string[]> {
    const realRoot = await fs.promises.realpath(root);
    const files: string[] = [];
    // Each link's target is walked once (so a link loop ends); a directory
@@ -523,9 +554,11 @@ export async function listPackageTree(root: string): Promise<string[]> {
    // `dir` is how the files are listed; `readFrom` is where the walk resolved
    // it, which is what is read, so a link is not followed again by spelling.
    const visit = async (dir: string, readFrom: string): Promise<void> => {
+      checkpoint?.();
       for (const entry of await fs.promises.readdir(readFrom, {
          withFileTypes: true,
       })) {
+         checkpoint?.();
          if (ignoreDotfiles(entry.name)) continue;
          const full = path.join(dir, entry.name);
          if (entry.isDirectory()) {

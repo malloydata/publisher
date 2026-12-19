@@ -37,7 +37,7 @@ export interface ExplorerField {
    /** A record type's fields, one per line, for the type chip's tooltip. */
    typeTip?: string;
    doc?: string;
-   /** True when the dimension carries `#(index)` / `#(index_values)` —
+   /** True when the dimension carries `#(index)` —
     *  its values can be fetched from the dimensional index. */
    indexed?: boolean;
    /** True when the measure carries `#(rollup)` — it is DECLARED to roll

@@ -22,34 +22,37 @@
  * (`ducklakeStoresAsDouble`), so the bind never reads it as exact.
  */
 
+import { runBounded } from "../domain/bounded_pool";
 import { runAsInternalStatement } from "../../duckdb_lockdown";
 import type { Connection } from "@malloydata/malloy";
+import { isTransientDatabaseError } from "../../../transient_database_errors";
+import { BadRequestError, sessionBrokerRefusal } from "../../../errors";
+import { causeChain } from "../../../driver_errors";
+import { packageLoadDeadlineEpochMs } from "../../package_load_deadline";
 import { errMessage } from "../../../utils";
-import { foldedTablePathParts, tablePathParts } from "../../quoting";
+import { TablePath } from "../../quoting";
 import { connectionTypeOf } from "../../connection_type";
 import {
    ducklakeStoresAsDouble,
    spelledNativeType,
 } from "../stored_column_types";
-import type {
-   FreshnessManifest,
-   ManifestEntry,
-   ObservedColumns,
-} from "../domain/types";
-import {
-   compatible,
-   parseContract,
-   spelledType,
-} from "../domain/column_contract";
+import type { FreshnessManifest, ObservedColumns } from "../domain/types";
+import { dialectReadsCollations, spelledType } from "../domain/column_contract";
+import { diffColumns } from "../domain/column_diff";
 import { NATIVE_SCHEMA_ROW_LIMIT } from "./database_native_types";
 import { redactConnectionSecrets } from "./connection_redaction";
-import type { TableCollations } from "../domain/collation";
+import {
+   inMetadataLane,
+   WAIT_DEADLINE_GRACE_MS,
+   withSessionWaitDeadline,
+   withStatementDeadline,
+} from "../../sessions/scope";
+import { type TableCollations } from "../domain/collation";
 import {
    type CatalogBatch,
    type CatalogTable,
    collationCatalogBatches,
    nativeTypeCatalogBatches,
-   readsCollations,
 } from "./warehouse_sql";
 
 /**
@@ -57,7 +60,7 @@ import {
  * and answer live: the manifest fetch's bound (`environment.ts`), since both
  * run before a package serves.
  */
-const BIND_READ_TIMEOUT_MS = 15_000;
+export const BIND_READ_TIMEOUT_MS = 15_000;
 
 /** Catalog queries in flight at once, across a bind's connections. */
 const BIND_READ_CONCURRENCY = 4;
@@ -73,6 +76,8 @@ export async function observedDatabaseColumns(args: {
    /** The connection each entry's table lives on, by sourceEntityId. */
    connectionNameOf: (sourceEntityId: string) => string | undefined;
    connection: (connectionName: string) => Promise<ReadConnection>;
+   /** See {@link readTableColumns}'s. */
+   connectionConfig?: (connectionName: string) => object | undefined;
    /** Overrides {@link BIND_READ_TIMEOUT_MS} (a test's). */
    timeoutMs?: number;
 }): Promise<Map<string, ObservedColumns>> {
@@ -87,14 +92,21 @@ export async function observedDatabaseColumns(args: {
    const columns = await readTableColumns({
       tables,
       connection: args.connection,
+      ...(args.connectionConfig
+         ? { connectionConfig: args.connectionConfig }
+         : {}),
       ...timeout,
    });
+   const refused = new Set<string>();
+   const transient = new Set<string>();
    const collations = await readTableCollations({
       tables,
       connection: args.connection,
       ...timeout,
+      brokerRefused: refused,
+      transient,
    });
-   return withCollations(tables, columns, collations);
+   return withCollations(tables, columns, collations, refused, transient);
 }
 
 /**
@@ -107,6 +119,10 @@ export function withCollations(
    tables: readonly { key: string }[],
    columns: Map<string, ObservedColumns>,
    collations: Map<string, TableCollations>,
+   /** The keys whose collation read the session broker turned away. */
+   brokerRefused: ReadonlySet<string> = new Set(),
+   /** The keys whose collation read timed out, was never sent, or failed transiently. */
+   transient: ReadonlySet<string> = new Set(),
 ): Map<string, ObservedColumns> {
    const out = new Map<string, ObservedColumns>();
    for (const t of tables) {
@@ -118,10 +134,15 @@ export function withCollations(
       const own = collations.get(t.key);
       if (own) {
          out.set(t.key, { ...read, collations: own });
-      } else if (read.dialect && readsCollations(read.dialect)) {
+      } else if (dialectReadsCollations(read.dialect) === true) {
          out.set(t.key, {
             unread: "catalog_query_failed",
             detail: "its column collations did not read",
+            ...(brokerRefused.has(t.key)
+               ? { transient: true as const, brokerRefused: true as const }
+               : transient.has(t.key)
+                 ? { transient: true as const }
+                 : {}),
          });
       } else {
          out.set(t.key, read);
@@ -181,9 +202,14 @@ export async function readTableColumns(args: {
    }[];
    connection: (connectionName: string) => Promise<ReadConnection>;
    /**
+    * The configuration of connection `connectionName`, when known: a
+    * connection that does not open is redacted against it.
+    */
+   connectionConfig?: (connectionName: string) => object | undefined;
+   /**
     * The names are a model's (`connection.table('...')`), which the
     * warehouse resolves as SQL: each unquoted part is folded as the dialect
-    * folds it ({@link foldedTablePathParts}; Postgres lower-cases, Snowflake
+    * folds it ({@link TablePath.foldedParts}; Postgres lower-cases, Snowflake
     * upper-cases). Otherwise the names are ones Publisher wrote, each part
     * created quoted, so read with its case kept.
     */
@@ -201,8 +227,16 @@ export async function readTableColumns(args: {
    concurrency?: number;
    /** Overrides {@link BIND_READ_TIMEOUT_MS} (a test's). */
    timeoutMs?: number;
+   /**
+    * When the whole read must end (epoch ms): a statement gets at most the
+    * time left, and one not started by then is not sent, its tables unread
+    * (`timed_out`). Absent: each statement has only its own bound.
+    */
+   deadline?: number;
 }): Promise<Map<string, ObservedColumns>> {
-   const pathParts = args.foldUnquoted ? foldedTablePathParts : tablePathParts;
+   const pathParts = args.foldUnquoted
+      ? TablePath.foldedParts
+      : TablePath.parts;
    const out = new Map<string, ObservedColumns>();
    const byConnection = new Map<string, string[]>();
    const tableNameOf = new Map(args.tables.map((t) => [t.key, t.tableName]));
@@ -217,14 +251,25 @@ export async function readTableColumns(args: {
       byConnection.set(name, [...(byConnection.get(name) ?? []), id]);
    }
    const tasks: (() => Promise<void>)[] = [];
+   // Set once the session broker turned a batch of this read away: a batch
+   // the read's deadline then left unsent waited on those retries, not on
+   // its tables.
+   const turnedAway = { seen: false };
    for (const [name, ids] of byConnection) {
       let connection: ReadConnection;
       try {
          connection = await args.connection(name);
       } catch (err) {
-         const detail = redactConnectionSecrets(errMessage(err));
+         // No connection opened: redacted against its configuration.
+         const detail = redactConnectionSecrets(
+            errMessage(err),
+            args.connectionConfig?.(name),
+         );
+         const transient = isTransientDatabaseError(err)
+            ? { transient: true as const }
+            : {};
          for (const id of ids) {
-            out.set(id, { unread: "connection_failed", detail });
+            out.set(id, { unread: "connection_failed", detail, ...transient });
          }
          continue;
       }
@@ -251,16 +296,41 @@ export async function readTableColumns(args: {
          ? new Set<string>()
          : await ducklakeTablesOf(connection, batches);
       for (const batch of batches) {
-         tasks.push(() =>
-            readBatch(
+         tasks.push(() => {
+            const timeoutMs = timeLeft(
+               args.timeoutMs ?? BIND_READ_TIMEOUT_MS,
+               args.deadline,
+            );
+            if (timeoutMs === undefined) {
+               // Never sent: nothing about these tables was learnt, so a
+               // refresh keeps what it has, as for a read that ran out of
+               // time waiting for a session.
+               // A batch left unsent behind the broker's refusals of the
+               // others is incomplete as they are, never a verdict.
+               for (const key of batch.keys) {
+                  out.set(key, {
+                     unread: "timed_out",
+                     detail: OUT_OF_TIME,
+                     transient: true,
+                     ...(turnedAway.seen
+                        ? { brokerRefused: true as const }
+                        : {}),
+                  });
+               }
+               return Promise.resolve();
+            }
+            return readBatchUntilAdmitted(
                connection,
                dialect,
                ducklake,
                batch,
                args.timeoutMs ?? BIND_READ_TIMEOUT_MS,
+               timeoutMs,
+               args.deadline,
                out,
-            ),
-         );
+               turnedAway,
+            );
+         });
       }
    }
    await runBounded(tasks, args.concurrency ?? BIND_READ_CONCURRENCY);
@@ -286,6 +356,19 @@ export async function readTableCollations(args: {
    concurrency?: number;
    /** Overrides {@link BIND_READ_TIMEOUT_MS} (a test's). */
    timeoutMs?: number;
+   /** See {@link readTableColumns}'s; a read not sent leaves its collations unknown. */
+   deadline?: number;
+   /**
+    * Filled with the keys whose collation read this server's session broker
+    * turned away until its retries ran out ({@link isBrokerRefusedRead}).
+    */
+   brokerRefused?: Set<string>;
+   /**
+    * Filled with the keys whose collation read timed out, was never sent
+    * for want of time, or failed on a transient database error: reading
+    * again may succeed, so the bind's retries keep reading them.
+    */
+   transient?: Set<string>;
 }): Promise<Map<string, TableCollations>> {
    const out = new Map<string, TableCollations>();
    const byConnection = new Map<string, typeof args.tables>();
@@ -307,27 +390,66 @@ export async function readTableCollations(args: {
       const dialect = connection.dialectName;
       const parts: CatalogTable[] = [];
       for (const t of tables) {
-         const p = tablePathParts(t.tableName, dialect);
+         const p = TablePath.parts(t.tableName, dialect);
          if (p) parts.push({ key: t.key, parts: p });
       }
       for (const batch of collationCatalogBatches(parts, dialect)) {
          tasks.push(async () => {
-            try {
-               const result = await withTimeout(
-                  runAsInternalStatement(batch.sql, () =>
-                     connection.runSQL(batch.sql, {
-                        rowLimit: NATIVE_SCHEMA_ROW_LIMIT,
-                     }),
-                  ),
-                  args.timeoutMs ?? BIND_READ_TIMEOUT_MS,
-               );
-               for (const [key, read] of batch.collationsOf(
-                  result.rows as Record<string, unknown>[],
-               )) {
-                  out.set(key, read);
+            const timeoutMs = timeLeft(
+               args.timeoutMs ?? BIND_READ_TIMEOUT_MS,
+               args.deadline,
+            );
+            if (timeoutMs === undefined) {
+               for (const t of batch.keys) args.transient?.add(t);
+               return;
+            }
+            const boundMs = args.timeoutMs ?? BIND_READ_TIMEOUT_MS;
+            const until = brokerRetryUntil(boundMs, args.deadline);
+            for (let bound = timeoutMs; ; ) {
+               try {
+                  const result = await withTimeout(
+                     () =>
+                        runAsInternalStatement(batch.sql, () =>
+                           connection.runSQL(batch.sql, {
+                              rowLimit: NATIVE_SCHEMA_ROW_LIMIT,
+                           }),
+                        ),
+                     bound,
+                  );
+                  for (const [key, read] of batch.collationsOf(
+                     result.rows as Record<string, unknown>[],
+                  )) {
+                     out.set(key, read);
+                  }
+                  // Admitted: no key of it is the broker's any more, a
+                  // table the result does not hold included.
+                  for (const t of batch.keys) args.brokerRefused?.delete(t);
+                  return;
+               } catch (err) {
+                  // Unread: the collations stay unknown. One the session
+                  // broker turned away is sent again within the request,
+                  // and said so if it never ran.
+                  if (!isBrokerRefusedRead(err)) {
+                     // A failure of its own after a refusal: no longer one
+                     // the broker alone turned away.
+                     for (const t of batch.keys) args.brokerRefused?.delete(t);
+                     if (
+                        err instanceof CatalogReadTimeout ||
+                        isStatementTimeout(err) ||
+                        isTransientDatabaseError(err)
+                     ) {
+                        for (const t of batch.keys) args.transient?.add(t);
+                     }
+                     return;
+                  }
+                  for (const t of batch.keys) args.brokerRefused?.add(t);
+                  const left = until - Date.now() - BROKER_RETRY_DELAY_MS;
+                  if (left <= 0) return;
+                  await new Promise((resolve) =>
+                     setTimeout(resolve, BROKER_RETRY_DELAY_MS),
+                  );
+                  bound = Math.min(boundMs, left);
                }
-            } catch {
-               // Unread: the collations stay unknown.
             }
          });
       }
@@ -421,64 +543,29 @@ function movedColumns(
          reason: `its columns could not be read (${read.unread})`,
       };
    }
-   for (const column of built.nativeSchema ?? []) {
-      const name = column.name ?? "";
-      const type = column.type ?? "";
-      const now = columnNamed(read.columns, name);
-      if (!now)
-         return { kind: "moved", reason: `its column '${name}' is gone` };
-      const nowType = now.nativeType ?? now.type ?? "";
-      if (
-         now.storedAsDouble ||
-         spelledType(nowType, read.dialect) !== spelledType(type, read.dialect)
-      ) {
-         return {
-            kind: "moved",
-            reason:
-               `its column '${name}' was built as ${type} and is now ` +
-               `${nowType || "of no readable type"}`,
-         };
-      }
+   const recorded = (built.nativeSchema ?? []).map((c) => ({
+      name: c.name ?? "",
+      type: c.type ?? "",
+   }));
+   const [first] = diffColumns(recorded, read.columns, (column, now) =>
+      now.storedAsDouble ||
+      spelledType(now.nativeType ?? now.type ?? "", read.dialect) !==
+         spelledType(column.type, read.dialect)
+         ? "retyped"
+         : undefined,
+   );
+   if (first === undefined) return undefined;
+   const { name, type } = first.captured;
+   if (first.kind === "gone") {
+      return { kind: "moved", reason: `its column '${name}' is gone` };
    }
-   return undefined;
-}
-
-/**
- * A stored upstream's `storage=` table, as `read` found it, held to the
- * column contract its build recorded ({@link compatible}, the bind's one
- * comparator): why a chained build must not read it, or undefined when it
- * still matches. A `storage=` build records no `nativeSchema`, so its
- * contract is what it is held to. An entry with no contract is not judged
- * here (the run rebuilds a table it would carry with none, and a chained build
- * over a referenced one warns and counts it: noteUncontractedStoredReference); a read that
- * failed counts as moved (fail safe, as {@link movedSinceBuild}).
- */
-export function storedUpstreamMove(
-   entry: Pick<ManifestEntry, "contract">,
-   read: ObservedColumns | undefined,
-): UpstreamMove | undefined {
-   const contract = parseContract(entry.contract);
-   if (!contract) return undefined;
-   if (!read || "unread" in read) {
-      return {
-         kind: "unreadable",
-         reason: `its columns could not be read (${read?.unread ?? "not_read"})`,
-      };
-   }
-   const verdict = compatible(contract, read);
-   if (verdict.ok) return undefined;
-   const name = verdict.columns[0] ?? "";
-   const built = contract.columns.find((c) => c.name === name);
-   const now = columnNamed(read.columns, name);
-   const reason =
-      verdict.code === "column_gone"
-         ? `its column '${name}' is gone`
-         : verdict.code === "column_retyped"
-           ? `its column '${name}' was built as ${built?.nativeType ?? "?"} ` +
-             `and is now ${now?.nativeType ?? now?.type ?? "of no readable type"}`
-           : `its column '${name}' no longer matches the contract its build ` +
-             `recorded (${verdict.code})`;
-   return { kind: "moved", reason };
+   const nowType = first.observed.nativeType ?? first.observed.type ?? "";
+   return {
+      kind: "moved",
+      reason:
+         `its column '${name}' was built as ${type} and is now ` +
+         `${nowType || "of no readable type"}`,
+   };
 }
 
 /** A table {@link movedSinceBuild} checks, as its manifest entry names it. */
@@ -487,17 +574,23 @@ interface MovedTable {
    nativeSchema?: readonly { name?: string; type?: string }[];
 }
 
-/** The column named `name`: exactly, else the one that matches it case-blind. */
-function columnNamed<C extends { name: string }>(
-   columns: readonly C[],
-   name: string,
-): C | undefined {
-   const exact = columns.find((c) => c.name === name);
-   if (exact) return exact;
-   const folded = columns.filter(
-      (c) => c.name.toLowerCase() === name.toLowerCase(),
+/**
+ * Whether `tableName` on `connection` lives in a DuckLake catalog, decided as
+ * a catalog read of its columns decides it ({@link ducklakeTablesOf}): a
+ * database build into one stores a 128-bit integer as DECIMAL(38,0), which
+ * DuckLake keeps exactly, where it would store it as a DOUBLE.
+ */
+export async function isDuckLakeTable(
+   connection: ReadConnection,
+   tableName: string,
+): Promise<boolean> {
+   const parts = TablePath.parts(tableName, connection.dialectName);
+   if (!parts) return false;
+   const batches = nativeTypeCatalogBatches(
+      [{ key: tableName, parts }],
+      connection.dialectName,
    );
-   return folded.length === 1 ? folded[0] : undefined;
+   return (await ducklakeTablesOf(connection, batches)).has(tableName);
 }
 
 /**
@@ -548,6 +641,94 @@ async function ducklakeTablesOf(
    );
 }
 
+/** The pause between reads of a batch the session broker turned away. */
+const BROKER_RETRY_DELAY_MS = 1_000;
+
+/**
+ * Until when a catalog read the session broker turned away may be sent
+ * again (epoch ms): the read's own `deadline` when it has one, else the
+ * package load's it runs in, less one read's bound so the load can still
+ * finish with what it read, else one read's bound from now. A broker
+ * refusal says nothing of the table, so it waits for a session within the
+ * request rather than end the check (docs/database-sessions.md §5).
+ */
+export function brokerRetryUntil(
+   timeoutMs: number,
+   deadline: number | undefined,
+   now: number = Date.now(),
+   /**
+    * The load's deadline (epoch ms), when the caller holds it: a read made
+    * for a load's worker runs outside the load's own async context.
+    */
+   loadDeadline: number | undefined = packageLoadDeadlineEpochMs(),
+): number {
+   if (deadline !== undefined) return deadline;
+   return Math.max(now + timeoutMs, (loadDeadline ?? 0) - timeoutMs);
+}
+
+/**
+ * {@link readBatch}, sent again after a pause while this server's session
+ * broker turns it away and time is left before {@link brokerRetryUntil}.
+ * Every other answer, and the last refusal, is recorded as read.
+ */
+async function readBatchUntilAdmitted(
+   connection: ReadConnection,
+   dialect: string,
+   lakeKeys: ReadonlySet<string>,
+   batch: CatalogBatch,
+   boundMs: number,
+   firstTimeoutMs: number,
+   deadline: number | undefined,
+   out: Map<string, ObservedColumns>,
+   /** Set when the broker turns this batch away. */
+   turnedAway: { seen: boolean },
+): Promise<void> {
+   const until = brokerRetryUntil(boundMs, deadline);
+   let timeoutMs = firstTimeoutMs;
+   for (;;) {
+      await readBatch(connection, dialect, lakeKeys, batch, timeoutMs, out);
+      const refused = batch.keys.some((key) => {
+         const read = out.get(key);
+         return read !== undefined && "unread" in read && read.brokerRefused;
+      });
+      if (!refused) return;
+      turnedAway.seen = true;
+      const left = until - Date.now() - BROKER_RETRY_DELAY_MS;
+      if (left <= 0) return;
+      await new Promise((resolve) =>
+         setTimeout(resolve, BROKER_RETRY_DELAY_MS),
+      );
+      timeoutMs = Math.min(boundMs, left);
+   }
+}
+
+/**
+ * Whether `err`, a catalog read's failure, is this server's session broker
+ * turning it away: its refusal anywhere in the cause chain
+ * (`sessionBrokerRefusal`), or a read that ran out of time still waiting for
+ * a session. Either says nothing of the table.
+ */
+export function isBrokerRefusedRead(err: unknown): boolean {
+   return (
+      sessionBrokerRefusal(err) !== undefined ||
+      (err instanceof CatalogReadTimeout && err.waitingForSession)
+   );
+}
+
+/**
+ * A read Publisher itself refused as a bad request (a `BadRequestError`
+ * anywhere in its cause chain: an extract-bound connection's statement gate
+ * refusing a `DESCRIBE`, say), and not a transient failure or the session
+ * broker's: it gets the same answer every time, so it is never retried.
+ */
+export function isRefusedRead(err: unknown): boolean {
+   return (
+      [...causeChain(err)].some((e) => e instanceof BadRequestError) &&
+      !isBrokerRefusedRead(err) &&
+      !isTransientDatabaseError(err)
+   );
+}
+
 /** Run one batch and record each of its keys' answer. */
 async function readBatch(
    connection: ReadConnection,
@@ -560,18 +741,44 @@ async function readBatch(
 ): Promise<void> {
    let rows: Record<string, unknown>[];
    try {
+      // Publisher's own catalog read, as the collation read is: a locked
+      // DuckDB instance's statement gate admits it.
       const result = await withTimeout(
-         connection.runSQL(batch.sql, { rowLimit: NATIVE_SCHEMA_ROW_LIMIT }),
+         () =>
+            runAsInternalStatement(batch.sql, () =>
+               connection.runSQL(batch.sql, {
+                  rowLimit: NATIVE_SCHEMA_ROW_LIMIT,
+               }),
+            ),
          timeoutMs,
       );
       rows = result.rows as Record<string, unknown>[];
    } catch (err) {
       const detail = redactConnectionSecrets(errMessage(err), connection);
+      // The database cancelling the read for its own statement timeout
+      // (57014, the metadata lane's) is a timeout too: retrying it would
+      // spend the same budget again.
       const unread =
-         err instanceof CatalogReadTimeout
+         err instanceof CatalogReadTimeout || isStatementTimeout(err)
             ? "timed_out"
             : "catalog_query_failed";
-      for (const key of batch.keys) out.set(key, { unread, detail });
+      // A read that ran out of time while it still waited for a session of
+      // this server's own waited on the broker, not on the database: its
+      // budget is shorter than the broker's wait, so it ends as a timeout.
+      const brokerRefused = isBrokerRefusedRead(err);
+      const transient =
+         brokerRefused || isTransientDatabaseError(err)
+            ? { transient: true as const }
+            : {};
+      for (const key of batch.keys) {
+         out.set(key, {
+            unread,
+            detail,
+            ...transient,
+            ...(brokerRefused ? { brokerRefused: true as const } : {}),
+            ...(isRefusedRead(err) ? { refused: true as const } : {}),
+         });
+      }
       return;
    }
    const columns = batch.columnsOf(rows);
@@ -616,38 +823,56 @@ async function readBatch(
    }
 }
 
+/** Why a table a read never sent a statement for is unread. */
+const OUT_OF_TIME = "the bind's read of its tables ran out of time";
+
+/**
+ * The bound a statement gets: `ms`, cut to what is left before `deadline`;
+ * undefined when nothing is left.
+ */
+function timeLeft(
+   ms: number,
+   deadline: number | undefined,
+): number | undefined {
+   if (deadline === undefined) return ms;
+   const left = deadline - Date.now();
+   return left > 0 ? Math.min(ms, left) : undefined;
+}
+
 /** An array type as a catalog names it: `DATE[]`, `integer[3]`, `ARRAY<INT64>`. */
 /** A catalog read that outlived its bound. */
-class CatalogReadTimeout extends Error {
-   constructor(ms: number) {
+export class CatalogReadTimeout extends Error {
+   constructor(
+      ms: number,
+      /** It was still waiting for a session of this server's own, not on the database. */
+      readonly waitingForSession = false,
+   ) {
       super(`the catalog read timed out after ${ms}ms`);
    }
 }
 
-/** `promise`, or a rejection after `ms`. */
-function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
-   let timer: ReturnType<typeof setTimeout> | undefined;
-   return Promise.race([
-      promise,
-      new Promise<never>((_, reject) => {
-         timer = setTimeout(() => reject(new CatalogReadTimeout(ms)), ms);
-      }),
-   ]).finally(() => clearTimeout(timer));
+/**
+ * `read`, in the `metadata` lane, or a {@link CatalogReadTimeout} after
+ * `ms`: at the deadline a statement the broker lent a session is cancelled on
+ * the database, and one still waiting for a session stops waiting.
+ */
+function withTimeout<T>(read: () => Promise<T>, ms: number): Promise<T> {
+   return withStatementDeadline(
+      ms,
+      () =>
+         withSessionWaitDeadline(
+            ms,
+            () => inMetadataLane("bind", read),
+            WAIT_DEADLINE_GRACE_MS,
+         ),
+      (waitingForSession) => new CatalogReadTimeout(ms, waitingForSession),
+   );
 }
 
-/** Run `tasks`, at most `limit` at once. */
-async function runBounded(
-   tasks: (() => Promise<void>)[],
-   limit: number,
-): Promise<void> {
-   let next = 0;
-   const worker = async () => {
-      while (next < tasks.length) {
-         const task = tasks[next++];
-         await task();
-      }
-   };
-   await Promise.all(
-      Array.from({ length: Math.min(limit, tasks.length) }, worker),
+/** Whether `err` is the database cancelling a statement for its statement timeout (SQLSTATE 57014). */
+function isStatementTimeout(err: unknown): boolean {
+   return (
+      (err as { code?: unknown } | undefined)?.code === "57014" &&
+      /statement timeout/i.test(errMessage(err))
    );
 }

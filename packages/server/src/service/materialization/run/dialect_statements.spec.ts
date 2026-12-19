@@ -21,6 +21,7 @@ import { describe, expect, it } from "bun:test";
 import * as fs from "fs";
 import * as path from "path";
 import {
+   snowflakeBuildSessionSQL,
    snowflakeSessionCheckSQL,
    snowflakeSessionParitySQL,
    snowflakeSetQueryTagSQL,
@@ -34,7 +35,6 @@ import {
    deltaScript,
    deltaSelect,
    deltaStatements,
-   pairDeltaStatements,
    lateRowsSql,
    probeMaxWatermark,
    probeServerVersion,
@@ -47,12 +47,15 @@ import {
    BIGQUERY_COST_COLUMNS,
    ownedTableProbeSql,
    probeSelect,
-   relationProbeSql,
    snowflakeCostSQL,
    snowflakeScriptingBlock,
    sqlString,
 } from "./warehouse_sql";
 import { ownedTableMarkSql } from "./table_ownership";
+import { sqlOf } from "../../dialects/sql";
+
+const relationProbeSql = (segments: string[], dialect: string) =>
+   sqlOf(dialect).relationProbe(segments, dialect);
 
 const GOLDEN = path.join(__dirname, "dialect_statements.golden.json");
 
@@ -272,25 +275,6 @@ async function statements(): Promise<Record<string, unknown>> {
    out["deltaStatements.mergeAllKeys"] = perDialect((d) =>
       deltaStatements({ ...delta(d), columns: ["id"], mergeKeys: ["id"] }),
    );
-   out.pairDeltaStatements = perDialect((d) =>
-      pairDeltaStatements({
-         dialect: d,
-         quotedTablePath: "tgt",
-         deltaSQL: "SELECT * FROM src",
-         columns: ["id", "child_id", "__parent_row"],
-         pair: {
-            parentKey: "id",
-            parentRow: "__parent_row",
-            stagingTable: "tgt__stage",
-            checks: [
-               { flag: "__parent_row", keys: ["id"], lane: 0 },
-               { flag: "__level_1_row", keys: ["id", "child_id"], lane: 1 },
-            ],
-            laneColumn: "__lane",
-            lanes: 2,
-         },
-      }),
-   );
    out.snowflakeScriptingBlock = snowflakeScriptingBlock([
       "DELETE FROM t",
       "INSERT INTO t SELECT 1",
@@ -413,6 +397,8 @@ async function statements(): Promise<Record<string, unknown>> {
    // P3-06..09: Malloy's live session parameters, set on the build session.
    out.snowflakeSessionParitySQL = snowflakeSessionParitySQL("sec'ret");
    out.snowflakeSessionCheckSQL = snowflakeSessionCheckSQL("sec'ret");
+   // A build session's own: a statement whose client went away is aborted.
+   out.snowflakeBuildSessionSQL = snowflakeBuildSessionSQL("sec'ret");
    out.bigQueryQueryLabelValue = bigQueryQueryLabelValue(metadata) ?? null;
    return out;
 }

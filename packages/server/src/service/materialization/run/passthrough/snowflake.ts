@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * A `storage=` build's Snowflake source, read through DuckDB's `snowflake`
+ * An extract build's Snowflake source, read through DuckDB's `snowflake`
  * extension, which reuses ONE session across `snowflake_query()` calls: the
  * session aligned with Malloy's live session settings and tagged with the
  * build's query metadata before the read, the tag's cost read back from the
@@ -25,7 +25,7 @@ import { errorCodeOf } from "../../../../error_code";
 import type { DuckDBConnection } from "@malloydata/db-duckdb";
 import type { components } from "../../../../api";
 import { logger } from "../../../../logger";
-import { recordAttributionSkipped } from "../../../../materialization_metrics";
+import { recordAttributionSkipped } from "../run_telemetry";
 import { escapeSQL } from "../../../duckdb_session_setup";
 import type { QueryMetadata } from "../../../query_metadata";
 import {
@@ -39,6 +39,8 @@ import {
    snowflakeCostSQL,
    snowflakeSetQueryTagStatement,
 } from "../warehouse_sql";
+import { runSQLBounded } from "../../../bounded_sql";
+import { duckdbLiteral } from "../../../quoting";
 
 type ApiConnection = components["schemas"]["Connection"];
 
@@ -94,7 +96,7 @@ export function snowflakeSetQueryTagSQL(
  * The session parameters Malloy's live Snowflake connection sets on every
  * session (`@malloydata/db-snowflake`, `SnowflakeExecutor._setSessionParams`):
  * case-sensitive quoted identifiers, UTC, and weeks starting on Sunday. A
- * `storage=` passthrough build reads Snowflake on a session of its own, which
+ * extract passthrough build reads Snowflake on a session of its own, which
  * otherwise runs in the account's settings: with
  * `QUOTED_IDENTIFIERS_IGNORE_CASE = TRUE` Malloy's quoted lower-case aliases
  * come back upper-case, and the account's `TIMEZONE` and `WEEK_START` move a
@@ -106,6 +108,22 @@ const SNOWFLAKE_SESSION_PARAMETERS = [
    "ALTER SESSION SET QUOTED_IDENTIFIERS_IGNORE_CASE = FALSE",
    "ALTER SESSION SET TIMEZONE = 'UTC'",
    "ALTER SESSION SET WEEK_START = 7",
+   // The formats a build's literals are written for (an incremental
+   // extract's watermark, `'…'::TIMESTAMP_NTZ`, `'… +00:00'::TIMESTAMP_TZ`,
+   // `DATE '…'`), whatever the account sets.
+   "ALTER SESSION SET TIMESTAMP_INPUT_FORMAT = 'AUTO'",
+   "ALTER SESSION SET DATE_INPUT_FORMAT = 'AUTO'",
+] as const;
+
+/**
+ * What a build session sets beyond Malloy's live settings: that a statement
+ * whose client goes away is aborted (`ABORT_DETACHED_QUERY`). The account
+ * default lets a detached statement run, and bill, to its timeout, so a
+ * Publisher process that dies mid-read would leave its read running.
+ * Best-effort: a role that may not set it builds without it, logged.
+ */
+const SNOWFLAKE_BUILD_SESSION_PARAMETERS = [
+   "ALTER SESSION SET ABORT_DETACHED_QUERY = TRUE",
 ] as const;
 
 /**
@@ -122,7 +140,7 @@ const SNOWFLAKE_REQUIRED_SETTINGS = [
 
 /** `inner` run through the passthrough on `secretName`. */
 function throughSnowflake(inner: string, secretName: string): string {
-   return `SELECT * FROM snowflake_query('${inner.replace(/'/g, "''")}', '${secretName.replace(/'/g, "''")}')`;
+   return `SELECT * FROM snowflake_query(${duckdbLiteral(inner)}, ${duckdbLiteral(secretName)})`;
 }
 
 /**
@@ -132,6 +150,17 @@ function throughSnowflake(inner: string, secretName: string): string {
  */
 export function snowflakeSessionParitySQL(secretName: string): string[] {
    return SNOWFLAKE_SESSION_PARAMETERS.map((inner) =>
+      throughSnowflake(inner, secretName),
+   );
+}
+
+/**
+ * The statements that set a Snowflake build session's own parameters
+ * ({@link SNOWFLAKE_BUILD_SESSION_PARAMETERS}), each through the passthrough
+ * on `secretName`.
+ */
+export function snowflakeBuildSessionSQL(secretName: string): string[] {
+   return SNOWFLAKE_BUILD_SESSION_PARAMETERS.map((inner) =>
       throughSnowflake(inner, secretName),
    );
 }
@@ -157,7 +186,8 @@ export function snowflakeSessionCheckSQL(
 
 /**
  * Give a Snowflake build session the session parameters Malloy's live
- * connection runs with (`snowflakeSessionParitySQL`), before any read, so the
+ * connection runs with (`snowflakeSessionParitySQL`), and its own
+ * (`snowflakeBuildSessionSQL`), before any read, so the
  * stored rows are the rows live computes: the same UTC day and the same
  * Sunday week, and the same column-name case. Each is set the way the query
  * tag is; then `TIMEZONE` and `WEEK_START` are read back on the same handle
@@ -184,10 +214,23 @@ async function alignSnowflakeSession(
          );
       }
    }
+   for (const sql of snowflakeBuildSessionSQL(handle)) {
+      try {
+         await session.runSQL(sql);
+      } catch (error) {
+         logger.warn(
+            "Could not set ABORT_DETACHED_QUERY on the Snowflake build session; a read Publisher abandons may run on",
+            { statement: sql, code: errorCodeOf(error) },
+         );
+      }
+   }
    for (const check of snowflakeSessionCheckSQL(handle)) {
       let held: string | null = null;
       try {
-         held = settingValueOf(await session.runSQL(check.sql), check.name);
+         held = settingValueOf(
+            await runSQLBounded(session, check.sql),
+            check.name,
+         );
       } catch (error) {
          throw new Error(
             `The Snowflake build session's ${check.name} could not be read back, so the build cannot be sure its buckets match live's: ${error instanceof Error ? error.message : String(error)}`,
@@ -272,7 +315,8 @@ export async function snowflakeReadCostAfterBuild(
    const tag = snowflakeQueryTagValue(queryMetadata);
    if (tag === undefined) return null;
    try {
-      const costResult = await session.runSQL(
+      const costResult = await runSQLBounded(
+         session,
          passthroughSnowflake(snowflakeCostSQL(tag, database), handle),
       );
       const candidates = resultRows(costResult);

@@ -151,6 +151,7 @@ describe("stageShape", () => {
 });
 
 describe("storedColumnCasts", () => {
+   const noNative = () => undefined;
    it("needs no cast when every stored column serves as declared", () => {
       const out = storedColumnCasts(
          [
@@ -158,6 +159,7 @@ describe("storedColumnCasts", () => {
             { name: "total", type: "DOUBLE" },
          ],
          shape(),
+         noNative,
       );
       expect(out).toEqual({ casts: new Map() });
    });
@@ -167,6 +169,7 @@ describe("storedColumnCasts", () => {
          storedColumnCasts(
             [],
             shape({ columns: [col("t", "dimension", "sql native")] }),
+            noNative,
          ),
       ).toEqual({
          refusal:
@@ -176,6 +179,7 @@ describe("storedColumnCasts", () => {
          storedColumnCasts(
             [],
             shape({ columns: [col("j", "dimension", "json")] }),
+            noNative,
          ),
       ).toEqual({
          refusal:
@@ -195,6 +199,7 @@ describe("storedColumnCasts", () => {
                col("b", "dimension", "boolean"),
             ],
          }),
+         noNative,
       );
       expect("casts" in out && [...out.casts]).toEqual([
          ["d", { castTo: "DATE" }],
@@ -209,6 +214,7 @@ describe("storedColumnCasts", () => {
             columns: [col("d", "dimension", "date")],
             queryTimezone: "America/Denver",
          }),
+         noNative,
       );
       expect(out).toEqual({
          refusal:
@@ -220,6 +226,7 @@ describe("storedColumnCasts", () => {
       const out = storedColumnCasts(
          [{ name: "total", type: "VARCHAR" }],
          shape(),
+         noNative,
       );
       expect(out).toEqual({
          refusal:
@@ -236,17 +243,19 @@ describe("storedColumnCasts", () => {
          shape({
             columns: [col("n", "nest", "array"), col("u", "dimension", "")],
          }),
+         noNative,
       );
       expect(out).toEqual({ casts: new Map() });
    });
 
-   it("reads a big integer as HUGEINT, and refuses one stored as a float", () => {
+   it("reads a big integer through the type its catalog names, and refuses one that type does not hold exactly", () => {
       const big = col("n", "measure", "number", {
          field: { name: "n", type: "number", numberType: "bigint" },
       });
       const exact = storedColumnCasts(
          [{ name: "n", type: "BIGINT" }],
          shape({ columns: [big], dialect: "duckdb" }),
+         () => "HUGEINT",
       );
       expect("casts" in exact && [...exact.casts]).toEqual([
          ["n", { nativeCast: "HUGEINT" }],
@@ -255,45 +264,11 @@ describe("storedColumnCasts", () => {
          storedColumnCasts(
             [{ name: "n", type: "DOUBLE" }],
             shape({ columns: [big], dialect: "duckdb" }),
+            () => "DOUBLE",
          ),
       ).toEqual({
          refusal: "the stored `n` (DOUBLE) cannot hold live's integer exactly",
       });
-   });
-
-   it("leaves a float-stored big integer out on a dialect whose live answer rounds, and reads an integer one as HUGEINT", () => {
-      const big = col("n", "measure", "number", {
-         field: { name: "n", type: "number", numberType: "bigint" },
-      });
-      expect(
-         storedColumnCasts(
-            [{ name: "n", type: "DOUBLE" }],
-            shape({ columns: [big], dialect: "postgres" }),
-         ),
-      ).toEqual({
-         refusal: "the stored `n` (DOUBLE) cannot hold live's integer exactly",
-      });
-      const exact = storedColumnCasts(
-         [{ name: "n", type: "BIGINT" }],
-         shape({ columns: [big], dialect: "postgres" }),
-      );
-      expect("casts" in exact && [...exact.casts]).toEqual([
-         ["n", { nativeCast: "HUGEINT" }],
-      ]);
-   });
-
-   it("leaves a big integer as declared on a dialect whose rounding is unmeasured", () => {
-      const big = col("n", "measure", "number", {
-         field: { name: "n", type: "number", numberType: "bigint" },
-      });
-      for (const type of ["DOUBLE", "BIGINT"]) {
-         expect(
-            storedColumnCasts(
-               [{ name: "n", type }],
-               shape({ columns: [big], dialect: "trino" }),
-            ),
-         ).toEqual({ casts: new Map() });
-      }
    });
 
    it("does not read a column it already casts as a big integer too", () => {
@@ -303,6 +278,7 @@ describe("storedColumnCasts", () => {
       const out = storedColumnCasts(
          [{ name: "b", type: "BIGINT" }],
          shape({ columns: [flag], dialect: "duckdb" }),
+         noNative,
       );
       expect("casts" in out && [...out.casts]).toEqual([
          ["b", { castTo: "BOOLEAN" }],

@@ -10,8 +10,8 @@ import * as path from "path";
  * defined in eslint.config.mjs) two ways:
  *
  *  1. Fixtures: deliberately violating (and deliberately allowed) imports,
- *     linted as if they lived at a path under src/, prove each of R1-R10
- *     and H5 fires, and that type-only, non-relative and look-alike imports
+ *     linted as if they lived at a path under src/, prove each of R1-R19
+ *     and H5 to H7 fires, and that type-only, non-relative and look-alike imports
  *     do not where the rule allows them.
  *  2. The allowlist is exact: linting the real tree with an EMPTY allowlist
  *     reports precisely the pairs IMPORT_DIRECTION_ALLOWLIST names. A new
@@ -317,6 +317,41 @@ describe("import-direction rule: fixtures", () => {
       ).toEqual([]);
    });
 
+   it("R11: materialization/reads/ imports only domain/, governance/ir and the read leaves", () => {
+      const at = "service/materialization/reads/x.ts";
+      expect(
+         ruleIds(lint(at, `import { s } from "../serve/query_path";`)),
+      ).toEqual(["R11"]);
+      expect(
+         ruleIds(lint(at, `import type { M } from "../text/source_map";`)),
+      ).toEqual(["R11"]);
+      expect(
+         lint(
+            at,
+            [
+               `import { a } from "./gate_paths";`,
+               `import { b } from "../domain/types";`,
+               `import { c } from "../../governance/ir/prepared_query";`,
+               `import { d } from "../../query_text";`,
+               `import { e } from "../../gate_classification";`,
+            ].join("\n"),
+         ),
+      ).toEqual([]);
+      // plan/ and serve/ both read through it.
+      expect(
+         lint(
+            "service/materialization/plan/x.ts",
+            `import { r } from "../reads/gate_reads";`,
+         ),
+      ).toEqual([]);
+      expect(
+         lint(
+            "service/materialization/serve/x.ts",
+            `import { r } from "../reads/gate_reads";`,
+         ),
+      ).toEqual([]);
+   });
+
    it("R7 and R8: plan/, run/ and serve/ never import one another, by value or by type", () => {
       expect(
          ruleIds(
@@ -394,6 +429,79 @@ describe("import-direction rule: fixtures", () => {
       ).toEqual([]);
    });
 
+   it("R10: service/extracts reads the annotation reader, and nothing else of plan/", () => {
+      expect(
+         lint(
+            "service/extracts/x.ts",
+            `import { readRoute, declares, storageOf } from "../materialization/plan/declaration";`,
+         ),
+      ).toEqual([]);
+      // Only those three names: any other, or a namespace or default import,
+      // or a re-export, is refused.
+      for (const code of [
+         `import { readRoute, tableOwnerOf } from "../materialization/plan/declaration";`,
+         `import * as d from "../materialization/plan/declaration";`,
+         `import d from "../materialization/plan/declaration";`,
+         `export { readRoute } from "../materialization/plan/declaration";`,
+      ]) {
+         expect({
+            code,
+            ids: ruleIds(lint("service/extracts/x.ts", code)),
+         }).toEqual({
+            code,
+            ids: ["R10"],
+         });
+      }
+      expect(
+         ruleIds(
+            lint(
+               "service/extracts/x.ts",
+               `import { p } from "../materialization/plan/build_plan";`,
+            ),
+         ),
+      ).toEqual(["R10"]);
+      expect(
+         ruleIds(
+            lint(
+               "service/x.ts",
+               `import { readRoute } from "./materialization/plan/declaration";`,
+            ),
+         ),
+      ).toEqual(["R10"]);
+   });
+
+   it("R10's one exception is written down with its reason", () => {
+      const readme = fs
+         .readFileSync(
+            path.join(__dirname, "service/materialization/README.md"),
+            "utf8",
+         )
+         .replace(/\s+/g, " ");
+      expect(readme).toContain(
+         "with one exception R10 names: `service/extracts` also imports the declaration reader, `plan/declaration.ts`",
+      );
+      expect(readme).toContain(
+         "Through `index.ts` it would be an import cycle",
+      );
+   });
+
+   it("R12: materialization imports only the listed extract modules", () => {
+      expect(
+         ruleIds(
+            lint(
+               "service/materialization/run/x.ts",
+               `import { b } from "../../extracts/extract_binding";`,
+            ),
+         ),
+      ).toEqual(["R12"]);
+      expect(
+         lint(
+            "service/materialization/run/x.ts",
+            `import { renameIdentifiers } from "../../extracts/extract_rename";\nimport type { T } from "../../extracts/extract_types";`,
+         ),
+      ).toEqual([]);
+   });
+
    it("H5: logger and metrics only in run/, the facade and the query pipeline", () => {
       expect(
          ruleIds(
@@ -419,6 +527,29 @@ describe("import-direction rule: fixtures", () => {
          lint(
             "service/query_serving.ts",
             `import { logger } from "../logger";`,
+         ),
+      ).toEqual([]);
+   });
+
+   it("H7: run/ counts through run_telemetry.ts alone", () => {
+      expect(
+         ruleIds(
+            lint(
+               "service/materialization/run/x.ts",
+               `import { recordKeyCheck } from "../../../materialization_metrics";`,
+            ),
+         ),
+      ).toEqual(["H7"]);
+      expect(
+         lint(
+            "service/materialization/run/x.ts",
+            `import type { BuildTier } from "../../../materialization_metrics";\nimport { recordKeyCheck } from "./run_telemetry";`,
+         ),
+      ).toEqual([]);
+      expect(
+         lint(
+            "service/materialization/run/run_telemetry.ts",
+            `import { recordKeyCheck } from "../../../materialization_metrics";`,
          ),
       ).toEqual([]);
    });
@@ -451,6 +582,223 @@ describe("import-direction rule: fixtures", () => {
             "service/materialization/package_materialization.ts",
             `import { getMaterializeEnabled } from "../../config";`,
          ),
+      ).toEqual([]);
+   });
+
+   it("R15 (SD-R13): service/core imports only core, materialization/domain, settings and root leaves", () => {
+      const at = "service/core/x.ts";
+      for (const code of [
+         `import { p } from "../package";`,
+         `import type { E } from "../environment_store";`,
+         `import { s } from "../../storage/StorageManager";`,
+         `import { m } from "../../main_server";`,
+         `import { r } from "../materialization/run/table_claims";`,
+      ]) {
+         expect({ code, ids: ruleIds(lint(at, code)) }).toEqual({
+            code,
+            ids: expect.arrayContaining(["R15"]),
+         });
+      }
+      expect(
+         lint(
+            at,
+            [
+               `import { a } from "./malloy_text";`,
+               `import { b } from "../materialization/domain/types";`,
+               `import { settings } from "../../settings/settings";`,
+               `import { logger } from "../../logger";`,
+               `import type { components } from "../../api";`,
+            ].join("\n"),
+         ),
+      ).toEqual([]);
+   });
+
+   it("R16 (SD-R14): an adapter never imports service/environment, by value or by type", () => {
+      for (const [at, code] of [
+         [
+            "controller/x.controller.ts",
+            `import type { Environment } from "../service/environment";`,
+         ],
+         [
+            "mcp/tools/x_tool.ts",
+            `import { Environment } from "../../service/environment/environment";`,
+         ],
+         ["usecases/x.ts", `import { E } from "../service/environment";`],
+         [
+            "server.ts",
+            `import type { Environment } from "./service/environment";`,
+         ],
+         [
+            "main_server.ts",
+            `import { E } from "./service/environment/environment";`,
+         ],
+      ]) {
+         expect({ at, ids: ruleIds(lint(at, code)) }).toEqual({
+            at,
+            ids: ["R16"],
+         });
+      }
+      expect(
+         lint(
+            "controller/x.controller.ts",
+            `import type { EnvironmentView } from "../service/environment_ports";\nimport { s } from "../service/environment_store";`,
+         ),
+      ).toEqual([]);
+   });
+
+   it("R17 (SD-R15): materialization never imports versions/, by value or by type", () => {
+      expect(
+         ruleIds(
+            lint(
+               "service/materialization/run/x.ts",
+               `import type { W } from "../../versions/materialization_scope";`,
+            ),
+         ),
+      ).toEqual(["R17"]);
+      expect(
+         ruleIds(
+            lint(
+               "service/materialization/x.ts",
+               `import { v } from "../versions/version_service";`,
+            ),
+         ),
+      ).toEqual(["R17"]);
+      // The other direction is not R17's business.
+      expect(
+         lint(
+            "service/versions/x.ts",
+            `import { m } from "../materialization";`,
+         ),
+      ).toEqual([]);
+   });
+
+   it("R18 (SD-R16): inside service/environment/, only environment.ts and package_node.ts compose", () => {
+      expect(
+         ruleIds(
+            lint(
+               "service/environment/version_slot.ts",
+               `import type { P } from "./package_node";`,
+            ),
+         ),
+      ).toEqual(["R18"]);
+      expect(
+         ruleIds(
+            lint(
+               "service/environment/inputs_coordinator.ts",
+               `import { C } from "./connection_set";`,
+            ),
+         ),
+      ).toEqual(["R18"]);
+      expect(
+         ruleIds(
+            lint(
+               "service/environment/binding/binding_coordinator.ts",
+               `import { q } from "../plan_refresh_queue";`,
+            ),
+         ),
+      ).toEqual(["R18"]);
+      // The directory's index, by either spelling.
+      expect(
+         ruleIds(
+            lint(
+               "service/environment/version_slot.ts",
+               `import { E } from ".";`,
+            ),
+         ),
+      ).toEqual(["R18"]);
+      expect(
+         ruleIds(
+            lint(
+               "service/environment/inputs_coordinator.ts",
+               `import { E } from "../environment";`,
+            ),
+         ),
+      ).toEqual(["R18"]);
+      // From outside, never a coordinator.
+      expect(
+         ruleIds(
+            lint(
+               "service/package/x.ts",
+               `import { I } from "../environment/inputs_coordinator";`,
+            ),
+         ),
+      ).toEqual(["R18"]);
+      expect(
+         ruleIds(
+            lint(
+               "service/x.ts",
+               `import type { B } from "./environment/binding/binding_sources";`,
+            ),
+         ),
+      ).toEqual(["R18"]);
+      expect(
+         lint(
+            "service/package/x.ts",
+            [
+               `import { E } from "../environment";`,
+               `import { F } from "../environment/environment";`,
+               `import type { P } from "../environment/package_node";`,
+               `import type { V } from "../environment/version_slot";`,
+            ].join("\n"),
+         ),
+      ).toEqual([]);
+      expect(
+         lint(
+            "service/environment/inputs_coordinator.ts",
+            `import type { VersionSlot } from "./version_slot";\nimport type { EnvironmentView } from "../environment_ports";`,
+         ),
+      ).toEqual([]);
+      expect(
+         lint(
+            "service/environment/binding/binding_coordinator.ts",
+            `import { s } from "./binding_sources";\nimport type { V } from "../version_slot";`,
+         ),
+      ).toEqual([]);
+      expect(
+         lint(
+            "service/environment/package_node.ts",
+            `import { C } from "./connection_set";\nimport { I } from "./inputs_coordinator";`,
+         ),
+      ).toEqual([]);
+   });
+
+   it("R19 (SD-R17): only service/locks/ imports a mutex", () => {
+      expect(
+         ruleIds(lint("service/x.ts", `import { Mutex } from "async-mutex";`)),
+      ).toEqual(["R19"]);
+      expect(
+         ruleIds(
+            lint(
+               "service/versions/x.ts",
+               `import type { MutexInterface } from "async-mutex";`,
+            ),
+         ),
+      ).toEqual(["R19"]);
+      // A subpath is its package.
+      expect(
+         ruleIds(
+            lint(
+               "service/x.ts",
+               `import { Mutex } from "async-mutex/lib/Mutex";`,
+            ),
+         ),
+      ).toEqual(["R19"]);
+      expect(
+         lint("service/x.ts", `import { Mutex } from "async-mutex/lib/Mutex";`),
+      ).toEqual([expect.stringContaining("(service/x.ts -> async-mutex)")]);
+      expect(
+         lint("service/locks/lock.ts", `import { Mutex } from "async-mutex";`),
+      ).toEqual([]);
+      // Anywhere in src/, not only service/.
+      expect(
+         ruleIds(lint("storage/x.ts", `import { Mutex } from "async-mutex";`)),
+      ).toEqual(["R19"]);
+      expect(
+         ruleIds(lint("x.ts", `import { Semaphore } from "async-mutex";`)),
+      ).toEqual(["R19"]);
+      // Other packages are not R19's business.
+      expect(
+         lint("service/x.ts", `import { Tag } from "@malloydata/malloy";`),
       ).toEqual([]);
    });
 
@@ -514,7 +862,24 @@ function listTs(dir: string): string[] {
       .map((f) => path.join(dir, f));
 }
 
+/**
+ * The allowlist's size, by kind of tag: materialization's steps and the
+ * server-domain phases (SD-P…). The exactness test below fails on a violation
+ * no entry names, but a new violation added together with its entry would
+ * pass it; this pin makes that a deliberate, reviewed change. Lower a count
+ * when an entry goes; never raise it.
+ */
+const ALLOWLIST_SIZE = { materialization: 45, serverDomain: 7 };
+
 describe("import-direction allowlist", () => {
+   it("only shrinks", () => {
+      const tags = Object.values(allowlist);
+      expect({
+         materialization: tags.filter((t) => !t.startsWith("SD-")).length,
+         serverDomain: tags.filter((t) => t.startsWith("SD-")).length,
+      }).toEqual(ALLOWLIST_SIZE);
+   });
+
    it("names exactly today's violations, each tagged with its slice", async () => {
       const found = new Set<string>();
       for (const file of listTs(SRC_DIR)) {
@@ -534,9 +899,11 @@ describe("import-direction allowlist", () => {
       // Stale: the import is gone. Delete the entry.
       expect(listed.filter((k) => !actual.includes(k))).toEqual([]);
       for (const slice of Object.values(allowlist)) {
-         // An architecture-plan slice, or a materialization phase 5 step.
+         // An architecture-plan slice, a materialization phase 5 step, or a
+         // live server-domain phase (docs/design/server-domain.md, section
+         // 5.2; SD-P2b, SD-P4 and SD-P9 are dropped, SD-Q11).
          expect(slice).toMatch(
-            /^(U[1-4]|D[1-6]|V[1-5]|C[1-4]|L|R|2[a-r]|2g\.[1-4]|5)$/,
+            /^(U[1-4]|D[1-6]|V[1-5]|C[1-4]|L|R|2[a-r]|2g\.[1-4]|5|SD-P(1|1L|1b|2a|2c|3|5|6|7|8))$/,
          );
       }
    });

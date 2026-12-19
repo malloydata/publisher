@@ -79,6 +79,13 @@ export interface ModelExplorerProps {
    ) => void;
    /** Where the controls start, from the host, e.g. a dashboard tile's values. */
    startingGivens?: Record<string, string>;
+   /**
+    * Read and run a file the package's `index.malloy` hides: the model read
+    * and every Run carry `includeHiddenFilesAndSources`. A host sends it only
+    * for a reader who can edit the package; `#(authorize)` and access filters
+    * still apply to every Run.
+    */
+   includeHiddenFilesAndSources?: boolean;
 }
 
 /**
@@ -97,6 +104,7 @@ export function ModelExplorer({
    givens,
    onGivensChange,
    startingGivens,
+   includeHiddenFilesAndSources = false,
 }: ModelExplorerProps) {
    const [selectedTab, setSelectedTab] = React.useState(
       initialSelectedSourceIndex,
@@ -110,10 +118,10 @@ export function ModelExplorer({
    // If data is not provided, fetch it internally
    const {
       data: fetchedData,
-      isError,
+      isLoadingError,
       isLoading,
       error,
-   } = useModelData(resourceUri, !data); // we shld only fetch when data is not provided
+   } = useModelData(resourceUri, !data, includeHiddenFilesAndSources); // we shld only fetch when data is not provided
    const { environmentName, packageName, modelPath, versionId } =
       parseResourceUri(resourceUri);
 
@@ -138,6 +146,7 @@ export function ModelExplorer({
       modelPath,
       versionId,
       documentName: modelPath,
+      includeHiddenFilesAndSources,
    });
    const requestGivens = useMemo(
       () => givensToRequest(controls.applied, controls.declaredTypes),
@@ -152,7 +161,7 @@ export function ModelExplorer({
       return <Loading text="Fetching Model..." />;
    }
 
-   if (isError && !data) {
+   if (isLoadingError && !data) {
       console.log("error", error);
       return (
          <ApiErrorDisplay
@@ -246,6 +255,10 @@ export function ModelExplorer({
                {Array.isArray(effectiveData.sourceInfos) &&
                   effectiveData.sourceInfos.length > 0 && (
                      <SourcesExplorer
+                        // A new model or access mode is a new explorer: a run
+                        // started under the old one, and its result, must not
+                        // land in the new one. Remounting drops both.
+                        key={`${resourceUri}|${includeHiddenFilesAndSources ? "off-surface" : ""}`}
                         sourceAndPaths={effectiveData.sourceInfos.map(
                            (source) => {
                               const sourceInfo = JSON.parse(source);
@@ -261,6 +274,9 @@ export function ModelExplorer({
                         resourceUri={resourceUri}
                         givens={requestGivens}
                         gate={gate}
+                        includeHiddenFilesAndSources={
+                           includeHiddenFilesAndSources
+                        }
                      />
                   )}
 

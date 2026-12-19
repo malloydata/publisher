@@ -8,6 +8,8 @@
  */
 
 import type { Connection } from "@malloydata/malloy";
+import { isAxiosError } from "axios";
+import { redactLocation } from "../../redaction";
 import { settings } from "../../settings";
 import type {
    ApiConnection,
@@ -19,13 +21,15 @@ import type {
    CoreConnectionEntry,
    NamedConnection,
 } from "./types";
+import { COLLATION_READS, RELATION_KINDS, RELAYED_COLUMNS_CUT } from "./types";
 
-export const PUBLISHER: ConnectionDialect = Object.freeze({
+export const PUBLISHER: ConnectionDialect<"publisher"> = Object.freeze({
    type: "publisher",
    attributes: undefined,
    validateShape: validatePublisherShape,
    coreEntry: buildPublisherEntry,
    introspector: Object.freeze({
+      forwardsTableReads: true,
       schemas: getSchemasForPublisher,
       tables: (
          connection: ApiConnection,
@@ -64,7 +68,7 @@ function validatePublisherShape(connection: ApiConnection): void {
    }
    // Reject a malformed connectionUri at config load: deep in the request
    // path the error can echo the raw value, leaking embedded credentials
-   // (`redactUrlCredentials` returns an unparseable URI unchanged). Never
+   // (an unparseable URI would be echoed as written). Never
    // include the raw connectionUri in these messages; the scheme is safe.
    let parsedUri: URL;
    try {
@@ -96,25 +100,44 @@ function buildPublisherEntry(connection: NamedConnection): CoreConnectionEntry {
    };
 }
 
-/** Abort introspection requests that hang instead of holding the slot open. */
-const PUBLISHER_INTROSPECTION_TIMEOUT_MS = 60_000;
+/** What a running `cred dev` does with a new sign-in, and what to do without one. */
+const CRED_RELOGIN =
+   "a running `cred dev` hands this server the new token within a minute, otherwise restart `cred dev`";
 
 /**
- * Strip userinfo (`user:pass@`) from a URL before it reaches a log or error
- * message. `connectionUri` comes from config and may embed credentials; the
- * bearer token travels only in the header.
+ * The error to raise in place of `error` when opening proxy connection `name`
+ * failed because the remote Publisher answered 401 or 403, or undefined for
+ * any other failure. The remote's answer arrives as an AxiosError whose
+ * message is only "Request failed with status code 401", which names neither
+ * the connection nor the fix. Neither the token nor the connectionUri is
+ * quoted: the URI can embed credentials.
  */
-function redactUrlCredentials(url: string): string {
-   try {
-      const parsed = new URL(url);
-      parsed.username = "";
-      parsed.password = "";
-      return parsed.toString();
-   } catch {
-      // Unparseable: nothing to redact.
-      return url;
+export function refusedProxyCredentials(
+   name: string,
+   error: unknown,
+): Error | undefined {
+   const status = isAxiosError(error) ? error.response?.status : undefined;
+   if (status === 401) {
+      return new Error(
+         `Connection "${name}": the remote Publisher refused this connection's access token (HTTP 401). ` +
+            `For a Credible connection, your Credible sign-in has expired. ` +
+            `Fix: run \`cred login\`; ${CRED_RELOGIN}.`,
+         { cause: error },
+      );
    }
+   if (status === 403) {
+      return new Error(
+         `Connection "${name}": the remote Publisher does not allow this connection's access token to use it (HTTP 403). ` +
+            `For a Credible connection, the account you signed in with has no access to this connection. ` +
+            `Fix: get access to it, or run \`cred login\` as an account that has it; ${CRED_RELOGIN}.`,
+         { cause: error },
+      );
+   }
+   return undefined;
 }
+
+/** Abort introspection requests that hang instead of holding the slot open. */
+const PUBLISHER_INTROSPECTION_TIMEOUT_MS = 60_000;
 
 /**
  * Publisher proxy connections introspect against the remote dataplane, which
@@ -131,6 +154,8 @@ async function fetchFromPublisherDataplane<T>(
    pathSuffix: string,
    /** Most bytes of the answer read; absent, the whole answer. */
    maxBytes?: number,
+   /** The caller's abort, besides the introspection timeout. */
+   signal?: AbortSignal,
 ): Promise<T> {
    const publisher = connection.publisherConnection;
    // Type-narrowing guard only; the user-facing validation is
@@ -150,7 +175,12 @@ async function fetchFromPublisherDataplane<T>(
    try {
       response = await fetch(url, {
          headers,
-         signal: AbortSignal.timeout(PUBLISHER_INTROSPECTION_TIMEOUT_MS),
+         signal: signal
+            ? AbortSignal.any([
+                 signal,
+                 AbortSignal.timeout(PUBLISHER_INTROSPECTION_TIMEOUT_MS),
+              ])
+            : AbortSignal.timeout(PUBLISHER_INTROSPECTION_TIMEOUT_MS),
       });
    } catch (error) {
       // Network-level failure (no HTTP status). Never echo the token-bearing
@@ -160,7 +190,7 @@ async function fetchFromPublisherDataplane<T>(
             ? `timed out after ${PUBLISHER_INTROSPECTION_TIMEOUT_MS}ms`
             : (error as Error).message;
       throw new Error(
-         `Publisher dataplane request to ${redactUrlCredentials(url)} failed ` +
+         `Publisher dataplane request to ${redactLocation(url, { userinfoOnly: true })} failed ` +
             `for connection "${connection.name}": ${reason}`,
          // Keeps fetch's socket code reachable, so a dataplane that refused
          // the connection answers 502 CONNECTION_FAILED rather than 500.
@@ -175,7 +205,7 @@ async function fetchFromPublisherDataplane<T>(
          .then((b) => b.text)
          .catch(() => "");
       throw new PublisherDataplaneError(
-         `Publisher dataplane request to ${redactUrlCredentials(url)} failed ` +
+         `Publisher dataplane request to ${redactLocation(url, { userinfoOnly: true })} failed ` +
             `(${response.status}): ${body.slice(0, 200)}`,
          response.status,
          body,
@@ -249,9 +279,15 @@ function relayedColumn(value: unknown): Record<string, unknown> | undefined {
 
 /**
  * The collation fields of a remote's answer (`columns`, `defaultCollation`,
- * `collationUnsupported`), each type-checked and bounded: `columns` an array
- * of the documented column shape, strings cut. A field of another shape is
- * dropped, so nothing the remote sends can carry a row through.
+ * `collationUnsupported`, `relationKind`, `collationRead`), each
+ * type-checked and bounded: `columns` an array of the documented column
+ * shape, strings cut, `relationKind` one of {@link RELATION_KINDS},
+ * `collationRead` one of {@link COLLATION_READS}. A field of another shape
+ * is dropped, so nothing the remote sends can carry a row through. A column
+ * the remote names with no native type (a record's member it read no type
+ * for) is dropped too. When any column is dropped, or the list is longer
+ * than {@link METADATA_MAX_COLUMNS}, the answer sets `collationUnsupported`
+ * and its columns carry no collation, so it proves no table's collations.
  */
 function relayedCollationFields(
    a: Record<string, unknown>,
@@ -261,15 +297,37 @@ function relayedCollationFields(
    if (unsupportedCollation !== undefined) {
       out.collationUnsupported = unsupportedCollation;
    }
+   if (RELATION_KINDS.some((k) => k === a.relationKind)) {
+      out.relationKind = a.relationKind;
+   }
+   if (COLLATION_READS.some((r) => r === a.collationRead)) {
+      out.collationRead = a.collationRead;
+   }
    if (a.defaultCollation === null) out.defaultCollation = null;
    else if (boundedString(a.defaultCollation) !== undefined) {
       out.defaultCollation = boundedString(a.defaultCollation);
    }
    if (Array.isArray(a.columns)) {
-      out.columns = a.columns
+      const columns = a.columns
          .slice(0, METADATA_MAX_COLUMNS)
          .map(relayedColumn)
          .filter((c) => c !== undefined);
+      if (columns.length < a.columns.length) {
+         // Some columns were cut or dropped, so a caller cannot see every
+         // string's collation. Relay none, and say why: a missing collated
+         // column would otherwise read as one that compares by bytes.
+         out.columns = columns.map((c) => {
+            const { collation, ...rest } = c;
+            void collation;
+            return rest;
+         });
+         if (Object.hasOwn(out, "defaultCollation")) {
+            delete out.defaultCollation;
+            out.collationUnsupported ??= RELAYED_COLUMNS_CUT;
+         }
+      } else {
+         out.columns = columns;
+      }
    }
    return out;
 }
@@ -338,6 +396,7 @@ async function tableStatsForPublisher(
    connection: ApiConnection,
    schemaName: string,
    tablePath: string,
+   signal?: AbortSignal,
 ): Promise<ApiTableStats> {
    let answer: unknown;
    try {
@@ -345,6 +404,7 @@ async function tableStatsForPublisher(
          connection,
          `${remoteTablePath(schemaName, tablePath)}/stats`,
          METADATA_MAX_BYTES,
+         signal,
       );
    } catch (error) {
       if (notServed(error)) {

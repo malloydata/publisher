@@ -30,9 +30,12 @@ export const NOTEBOOK_FILE_SUFFIX = ".malloynb";
 /** The guide to migrating from deprecated `#(filter)` annotations to `given:` parameters. */
 export const GIVENS_DOCS_URL =
    "https://github.com/malloydata/publisher/blob/main/docs/givens.md";
-/** The recipe for moving v1 `#@ persist` / `#@ preaggregate` annotations to v2's. */
-export const MATERIALIZATION_MIGRATION_DOCS_URL =
-   "https://github.com/malloydata/publisher/blob/main/docs/materialization-migration.md";
+/** The configuration reference: every setting's flag, variable and file key. */
+export const CONFIGURATION_DOCS_URL =
+   "https://github.com/malloydata/publisher/blob/main/docs/configuration.md";
+/** The reports guide, whose legacy `.malloynb` section gives each refusal's fix. */
+export const REPORTS_DOCS_URL =
+   "https://github.com/malloydata/publisher/blob/main/docs/reports.md";
 
 /**
  * The model file that declares a package's published surface. With no
@@ -100,17 +103,31 @@ export const DEFAULT_QUERY_TIMEOUT_MS = 300_000;
  */
 export const DEFAULT_MAX_CONCURRENT_QUERIES = 32;
 /**
- * Default cap on open database sessions for one Postgres
- * connection in one publisher process. Override at startup via
- * `PUBLISHER_POSTGRES_POOL_MAX`. Kept small because a role's CONNECTION LIMIT
- * is shared by every pod serving the environment.
+ * Default size of a connection's `query` pool (`sessions.queryPoolSize`):
+ * the most statement sessions its queries hold at once, in one process. Its
+ * catalog connection's `query` pool takes the same size.
  */
-export const DEFAULT_POSTGRES_POOL_MAX = 5;
+export const DEFAULT_QUERY_POOL_SIZE = 4;
+/**
+ * Default size of a connection's `build` pool (`sessions.buildPoolSize`):
+ * a federated build holds two, its DuckDB attach and its own statement, so
+ * one fits.
+ */
+export const DEFAULT_BUILD_POOL_SIZE = 2;
+/**
+ * Default `statement_timeout` of a session lent to a catalog read
+ * (`sessions.metadataStatementTimeoutMs`): shorter than a query's.
+ */
+export const DEFAULT_METADATA_STATEMENT_TIMEOUT_MS = 30_000;
 /**
  * Default request header the per-query access record copies as `caller`.
  * Override at startup via `PUBLISHER_CALLER_HEADER`.
  */
 export const DEFAULT_CALLER_HEADER = "x-publisher-caller";
+/** The most characters a tool result carries, which every reader holds to: `get_skill`, `get_skill_set`, `get_workflow`, `get_context` (its field lists and descriptions), a search page's cards, and the load check on skill files. */
+export const FCJ_MAX_CHARS = 35_000;
+/** What `get_skill`'s last reply that still carries a file's text adds to it besides the skill's name, at the worst the other names allow: 641 characters of wrapper, id and notes, and two 255-character names in the URI (a reference file's 200-character path costs less than the notes of a SKILL.md reply). `fitsReply` adds the name's length; held by `get_skill_tool.spec.ts`. */
+export const GET_SKILL_ENVELOPE_RESERVE_CHARS = 641 + 2 * 255;
 export const TEMP_DIR_PATH = os.tmpdir();
 export const PUBLISHER_DATA_DIR = "publisher_data";
 

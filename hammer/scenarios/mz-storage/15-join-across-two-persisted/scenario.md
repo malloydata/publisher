@@ -8,10 +8,10 @@ Copyright (c) Credible Data Inc.
 SPDX-License-Identifier: MIT
 -->
 
-# Join across two persisted sources: both legs routed to storage
+# Join across two persisted sources: both legs routed to their tables
 
 Two independent persist sources — a `regions` dimension and an `orders` fact —
-are each materialized into the lake. The fact carries a `join_one` to the
+are each materialized in the warehouse. The fact carries a `join_one` to the
 dimension. A query that groups a fact aggregate by a dimension field must
 re-emit the join over BOTH materialized tables (not recompute either leg live).
 
@@ -19,7 +19,7 @@ The stale-proof covers both legs at once: after publishing we change the raw
 fact (append a big order) AND the raw dimension (rename a region). If either leg
 went live, the re-run would show it — a changed name (dimension leg live) or a
 jumped total (fact leg live). A fully stale result proves both legs served from
-storage.
+the stored tables.
 
 ## Publisher
 
@@ -44,12 +44,12 @@ storage.
 ```malloy
 ##! experimental.persistence
 
-#@ persist name="jt_regions" storage=lake
+#@ persist name="jt_regions_t"
 source: regions is orders_pg.table('public.jt_regions') -> {
   group_by: region_id, region_name
 }
 
-#@ persist name="jt_orders" storage=lake
+#@ persist name="jt_orders_t"
 source: orders is orders_pg.table('public.jt_orders') -> {
   group_by: order_id, amount, region_id
 } extend {
@@ -59,10 +59,10 @@ source: orders is orders_pg.table('public.jt_orders') -> {
 
 ## Publish
 
-Both persist sources materialize into the lake.
+Both persist sources materialize in the warehouse.
 
-expect binding: regions -> lake
-expect binding: orders -> lake
+expect binding: regions -> orders_pg
+expect binding: orders -> orders_pg
 
 ## Query join by region
 

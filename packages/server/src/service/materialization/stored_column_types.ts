@@ -7,7 +7,7 @@
  * - What a field is stored as: the type a build writes for each column
  *   ({@link storedColumnsOfOutput}), with the casts that make the table hold
  *   the declared type whatever the warehouse returned ({@link
- *   BUILD_CAST_TARGETS}, {@link storageBuildCasts}).
+ *   BUILD_CAST_TARGETS}).
  * - What a stored column is declared as when served: one declaration rule
  *   ({@link storedMalloyType}, {@link storedMalloyTypeFor}), and per
  *   column a verdict: declared as its stored type,
@@ -20,31 +20,21 @@
  *
  * The warehouse need not return the type Malloy declares: Postgres answers a
  * date truncation with a timestamp, DuckDB answers `date + 1 month` with one,
- * and a `sql_boolean` over an integer stays an integer. An incremental source
- * whose stored table holds a type a rebuild would cast re-seeds on its next
- * run ({@link rebuildWouldRecast}), since a delta never reaches the CTAS that
- * casts. The capture of a database table's native types stays in
+ * and a `sql_boolean` over an integer stays an integer. The capture of a database table's native types stays in
  * `run/database_native_types.ts`.
  *
  * Pure: the build and the served copy apply what it decides.
  */
 
-import { queryTimezoneOf } from "../governance/ir/compiled_model";
+import { activeName } from "../governance/ir/fields";
 import { exploreOf } from "../governance/ir/compiled_model";
 import { getDialect } from "@malloydata/malloy";
 import { capabilitiesOf, STORAGE_DIALECT } from "./domain/dialect";
-import { liveRoundsBigIntegersAsPostgres } from "./domain/live_big_integers";
 import { identifier } from "../malloy_text";
 import { quoteIdentifier } from "../quoting";
 import { fromSubselect } from "./subselect";
 import type { Binding } from "./domain/binding";
 import type { StoredColumn } from "./domain/table_plans";
-
-/**
- * The `code` of the package warning, and of the build and serve log lines, for
- * a stored column whose type does not serve as its declared type.
- */
-export const STORED_COLUMN_TYPE_MISMATCH_CODE = "storage-column-type-mismatch";
 
 /** A column as Malloy declares it: its name and Malloy basic type. */
 export interface DeclaredColumn {
@@ -210,6 +200,9 @@ export function persistSourceDeclaredColumns(persistSource: {
                fieldTypeDef?: { name?: unknown };
             };
             if (!field.isAtomicField?.()) return [];
+            // MALLOY-GAP(unfiled): a public output name on AtomicField. A
+            // renamed column's public `name` is the new name, not the one
+            // the build's SELECT outputs.
             const def = field.fieldTypeDef;
             const output =
                typeof def?.name === "string" ? def.name : field.name;
@@ -303,20 +296,6 @@ export interface BuildCastOptions {
 const EXACT_INTEGER_STORAGE_TYPE = "DECIMAL(38,0)";
 
 /**
- * Each type a `storage=` build may store a column the session computes as
- * `computedType`: a 128-bit integer (a DuckDB `sum` of integers) is cast to
- * `DECIMAL(38,0)` ({@link castToDeclaredTypes}' exact integers), or, when a
- * value does not fit, stored as computed, which DuckLake holds as a DOUBLE
- * ({@link ducklakeStoresAsDouble}); any other type as it is. Numbers are
- * never cast to a declared type.
- */
-export function storedTypesAsBuilt(computedType: string): readonly string[] {
-   return ducklakeStoresAsDouble(computedType)
-      ? [EXACT_INTEGER_STORAGE_TYPE, computedType, "DOUBLE"]
-      : [computedType];
-}
-
-/**
  * The columns of a described SELECT that DuckLake would store as a DOUBLE: a
  * 128-bit integer, such as DuckDB's sum of BIGINTs. A build stores each as
  * {@link EXACT_INTEGER_STORAGE_TYPE}; a value past 38 digits fails that cast,
@@ -340,41 +319,23 @@ export function buildCastTarget(
    return BUILD_CAST_TARGETS[declaredType];
 }
 
-/** {@link queryTimezoneOf} for a persist source being built. */
-export function persistSourceQueryTimezone(persistSource: {
-   _explore: unknown;
-}): string | undefined {
-   try {
-      const explore = exploreOf(persistSource) as {
-         _structDef?: unknown;
-         structDef?: unknown;
-      };
-      return queryTimezoneOf(explore._structDef ?? explore.structDef);
-   } catch {
-      return undefined;
-   }
-}
-
-/**
- * What a storage build of `persistSource` casts to: its declared columns, and
- * the options that decide each cast. The one derivation every build path uses
- * (a recompute, a chained build, a same-catalog build), so they cannot drift.
- */
-export function storageBuildCasts(persistSource: {
-   _explore: { intrinsicFields: readonly unknown[] };
-}): { declaredColumns: DeclaredColumn[]; castOptions: BuildCastOptions } {
-   return {
-      declaredColumns: persistSourceDeclaredColumns(persistSource),
-      castOptions: { queryTimezone: persistSourceQueryTimezone(persistSource) },
-   };
-}
-
 /** Whether `err` is DuckDB refusing a value a cast cannot convert. */
 export function isCastConversionError(err: unknown): boolean {
    const message = err instanceof Error ? err.message : String(err);
    return /Conversion Error|Could not convert|Invalid Input Error: .*cast/i.test(
       message,
    );
+}
+
+/**
+ * Whether `err` is DuckDB refusing a value too wide for
+ * {@link EXACT_INTEGER_STORAGE_TYPE} (a 128-bit integer past 38 digits), and
+ * nothing else: a build that cast its computed integers retries uncast only
+ * for that, never for another conversion its SELECT makes.
+ */
+export function isExactIntegerOverflow(err: unknown): boolean {
+   const message = err instanceof Error ? err.message : String(err);
+   return /Could not cast value \S+ to DECIMAL\(38,0\)/.test(message);
 }
 
 /** A stored column read through a cast to its declared type at serve. */
@@ -393,15 +354,23 @@ export interface ReadCast {
 
 const INTEGER_TYPES =
    /^(TINYINT|SMALLINT|INTEGER|INT|INT1|INT2|INT4|INT8|BIGINT|HUGEINT|UTINYINT|USMALLINT|UINTEGER|UBIGINT|UHUGEINT|SHORT|LONG|SIGNED)$/;
-const TIMESTAMPTZ_TYPES = /^(TIMESTAMP WITH TIME ZONE|TIMESTAMPTZ)$/;
 const NAIVE_TIMESTAMP_TYPES =
    /^(TIMESTAMP|TIMESTAMP_S|TIMESTAMP_MS|TIMESTAMP_NS|TIMESTAMP_US|DATETIME)$/;
 
 /**
+ * Whether a stored column's type is a timestamp with a zone, spelled either
+ * way, case aside and nothing around it: a STRUCT or a list holding one is
+ * not. Admission's gate rule (domain/admission.ts) reads a zone inside a
+ * nested type too, and keeps its own pattern.
+ */
+export function isZonedTimestamp(type: string): boolean {
+   return /^(TIMESTAMP WITH TIME ZONE|TIMESTAMPTZ)$/i.test(type.trim());
+}
+
+/**
  * The DuckDB type a mismatched column can be CAST to with no value able to fail
- * the cast and no value changed from what live gives, or undefined. One rule
- * for the serve side's read cast ({@link serveTypePlan}) and the incremental
- * re-seed ({@link rebuildWouldRecast}), so the two never disagree:
+ * the cast and no value changed from what live gives, or undefined: the serve
+ * side's read cast ({@link serveTypePlan}):
  *
  * - `boolean` from any integer width: the flag the integer encodes.
  * - `date` from a naive timestamp: its wall-clock date. From an instant
@@ -425,46 +394,11 @@ function faithfulCastTarget(
    if (
       m.declaredType === "date" &&
       (NAIVE_TIMESTAMP_TYPES.test(base) ||
-         (TIMESTAMPTZ_TYPES.test(base) && !options.queryTimezone))
+         (isZonedTimestamp(base) && !options.queryTimezone))
    ) {
       return "DATE";
    }
    return undefined;
-}
-
-/**
- * The stored columns a rebuild would cast to their declared type: a table an
- * older build typed, which a delta (an INSERT into the existing columns) can
- * never correct, so its incremental source re-seeds.
- *
- * Only when the rebuild's casts are sure to succeed: every mismatched column
- * the build casts must be one {@link faithfulCastTarget} casts, or a declared
- * `string` (any value renders as text). One that is neither, such as a boolean
- * the warehouse returned as text, is what a build leaves when its cast could
- * not convert a value and it stored the warehouse's types instead
- * ({@link isCastConversionError}). The build casts every column in one
- * statement, so a re-seed would fail the same way and store the same types,
- * and re-seed again on the next run, a full read every time. None is returned
- * then: the table keeps advancing by delta, and the serve side reads its
- * castable columns through a cast and answers the rest live.
- */
-export function rebuildWouldRecast(
-   schema: readonly { name: string; type: string }[],
-   declared: readonly DeclaredColumn[],
-   options: BuildCastOptions = {},
-): StoredColumnTypeMismatch[] {
-   const recast = storedColumnTypeMismatches(schema, declared).filter(
-      (m) =>
-         buildCastTarget(m.declaredType, options) !== undefined &&
-         // Stored as the warehouse typed it on purpose: a rebuild keeps it.
-         !keepsWarehouseType(m.storedType, m.declaredType),
-   );
-   const sure = recast.every(
-      (m) =>
-         m.declaredType === "string" ||
-         faithfulCastTarget(m, options) !== undefined,
-   );
-   return sure ? recast : [];
 }
 
 /**
@@ -525,40 +459,14 @@ interface StoredColumnReadPlan {
 export function storedColumnReadPlan(
    schema: readonly { name: string; type: string }[],
    declared: readonly DeclaredRead[],
-   options: BuildCastOptions &
-      Partial<BigIntegerReadOptions> & {
-         /**
-          * The table is in DuckLake (a `storage=` destination): a 128-bit
-          * integer column holds a DOUBLE's digits
-          * ({@link ducklakeStoresAsDouble}), so it is left out whatever its
-          * field's type, never read or re-aggregated.
-          */
-         ducklake?: boolean;
-      } = {},
+   options: BuildCastOptions & Partial<BigIntegerReadOptions> = {},
 ): StoredColumnReadPlan {
-   const lossy: StoredColumnTypeMismatch[] = [];
-   if (options.ducklake) {
-      for (const column of schema) {
-         if (!ducklakeStoresAsDouble(column.type)) continue;
-         const d = declaredFor(column.name, declared);
-         if (d) {
-            lossy.push({
-               column: d.name,
-               storedType: column.type,
-               declaredType: d.type || "number",
-            });
-         }
-      }
-   }
-   const lost = new Set(lossy.map((m) => m.column));
-   const mismatches = storedColumnTypeMismatches(schema, declared).filter(
-      (m) => !lost.has(m.column),
-   );
+   const mismatches = storedColumnTypeMismatches(schema, declared);
    const { casts, unservable } = serveTypePlan(mismatches, options);
    const refusals: StoredColumnReadPlan["refusals"] = [];
    const cast = new Set(casts.map((c) => c.column));
    for (const d of declared) {
-      if (!("field" in d) || cast.has(d.name) || lost.has(d.name)) continue;
+      if (!("field" in d) || cast.has(d.name)) continue;
       const stored = schema.find((s) => s.name === d.name);
       if (!stored) continue;
       const big = bigIntegerReadOf(d.field, stored, {
@@ -573,12 +481,7 @@ export function storedColumnReadPlan(
          refusals.push({ column: d.name, storedType: stored.type });
       }
    }
-   return {
-      mismatches: [...lossy, ...mismatches],
-      casts,
-      leftOut: [...lossy, ...unservable],
-      refusals,
-   };
+   return { mismatches, casts, leftOut: unservable, refusals };
 }
 
 /**
@@ -586,15 +489,16 @@ export function storedColumnReadPlan(
  * DuckDB spelling a serve binding's schema carries (`VARCHAR`, `BIGINT`,
  * `STRUCT(a VARCHAR)[]`), which the served copy reads back as Malloy types.
  *
- * For a database `#(materialize)` table (no `storage=`), whose build writes
+ * For a database `#(materialize)` table, whose build writes
  * into the source's own warehouse and captures no schema: its columns are the
  * build source's output, a table at one content address holds exactly that
  * build's columns, and Malloy reads each back as the basic type it built.
  *
  * A field whose type has no faithful spelling here (`timestamptz`, `json`, a
- * `sql native` type, a nested type off DuckDB) is left out, so the served copy
- * finds the column missing and the source serves live: never declared as a
- * type its table does not hold.
+ * `sql native` type, a nested type where `nested` is off: a dialect without
+ * `nestedColumns`) is left out, so the served copy finds the column missing
+ * and the source serves live: never declared as a type its table does not
+ * hold.
  */
 export function storedColumnsOfOutput(
    fields: readonly unknown[] | undefined,
@@ -636,18 +540,108 @@ export function storedColumnsOfOutput(
  * A warehouse column's type (as its catalog names it) in the spelling a
  * build's schema capture writes ({@link storedColumnsOfOutput}), or undefined
  * when Malloy reads it as no basic type, which has no spelling. An array is
- * one, though a dialect maps `DATE[]` to its element's `date`.
+ * one, though a dialect maps `DATE[]` to its element's `date`, unless its
+ * catalog spells it `ARRAY<…>` on a dialect whose tables hold nests
+ * (`nestedColumns`), as it may a `STRUCT<…>`: BigQuery's `ARRAY<STRING>`
+ * reads as `VARCHAR[]` and `STRUCT<a TIMESTAMP>` as `STRUCT("a" TIMESTAMP)`,
+ * the spellings a build's capture gives the same columns from Malloy's
+ * schema read. A nested type any part of which has no spelling has none.
  */
 export function spelledNativeType(
    nativeType: string,
    dialect: string,
 ): string | undefined {
+   if (ANGLE_NESTED.test(nativeType)) {
+      return capabilitiesOf(dialect).nestedColumns
+         ? spelledAngleNested(nativeType, dialect, 0)
+         : undefined;
+   }
    if (isArrayType(nativeType)) return undefined;
+   return spelledScalar(nativeType, dialect);
+}
+
+/** A catalog's angle-bracket nested type: `ARRAY<…>`, `STRUCT<…>`. */
+const ANGLE_NESTED = /^\s*(ARRAY|STRUCT)\s*</i;
+
+/** {@link spelledNativeType} of a type Malloy reads as a basic one. */
+function spelledScalar(
+   nativeType: string,
+   dialect: string,
+): string | undefined {
    const [spelled] = storedColumnsOfOutput(
       [{ name: "c", ...getDialect(dialect).sqlTypeToMalloyType(nativeType) }],
       { nested: false, bigint: true, timestamptz: true },
    );
    return spelled?.type;
+}
+
+/** A struct member: its name, bare or backquoted, then its type. */
+const STRUCT_MEMBER =
+   /^\s*(?:`((?:[^`\\]|\\.)+)`|([A-Za-z_][A-Za-z0-9_]*))\s+([\s\S]+)$/;
+
+/**
+ * An `ARRAY<T>` or `STRUCT<name T, …>` (each `T` scalar or nested) in
+ * DuckDB's spelling, or undefined when it does not parse or any part has no
+ * spelling.
+ */
+function spelledAngleNested(
+   nativeType: string,
+   dialect: string,
+   depth: number,
+): string | undefined {
+   if (depth > 16) return undefined;
+   const type = nativeType.trim();
+   const nested = /^(ARRAY|STRUCT)\s*<([\s\S]*)>$/i.exec(type);
+   if (!nested) {
+      return /[<>]/.test(type) ? undefined : spelledScalar(type, dialect);
+   }
+   const [, kind, body] = nested;
+   if (kind.toUpperCase() === "ARRAY") {
+      const element = spelledAngleNested(body, dialect, depth + 1);
+      return element === undefined ? undefined : `${element}[]`;
+   }
+   const members = splitTopLevel(body);
+   if (members === undefined) return undefined;
+   const parts: string[] = [];
+   for (const member of members) {
+      const m = STRUCT_MEMBER.exec(member);
+      if (!m) return undefined;
+      const name = m[1] ?? m[2];
+      const spelled = spelledAngleNested(m[3], dialect, depth + 1);
+      if (spelled === undefined) return undefined;
+      parts.push(`${quoteIdentifier(name, STORAGE_DIALECT)} ${spelled}`);
+   }
+   return `STRUCT(${parts.join(", ")})`;
+}
+
+/**
+ * `text` split at its commas outside `<…>`, `(…)` and backquotes, or
+ * undefined when its brackets do not balance.
+ */
+function splitTopLevel(text: string): string[] | undefined {
+   const out: string[] = [];
+   let depth = 0;
+   let quoted = false;
+   let start = 0;
+   for (let i = 0; i < text.length; i++) {
+      const ch = text[i];
+      if (quoted) {
+         if (ch === "\\") i++;
+         else if (ch === "`") quoted = false;
+      } else if (ch === "`") {
+         quoted = true;
+      } else if (ch === "<" || ch === "(") {
+         depth++;
+      } else if (ch === ">" || ch === ")") {
+         if (--depth < 0) return undefined;
+      } else if (ch === "," && depth === 0) {
+         out.push(text.slice(start, i));
+         start = i + 1;
+      }
+   }
+   if (depth !== 0 || quoted) return undefined;
+   out.push(text.slice(start));
+   return out;
 }
 
 /** Whether Malloy reads a column of native type `nativeType` as a string. */
@@ -742,7 +736,7 @@ function structOf(
       if (typeof name !== "string") return undefined;
       const type = storedTypeOfField(f, true, depth + 1, bigint, timestamptz);
       if (type === undefined) return undefined;
-      parts.push(`"${name.replace(/"/g, '""')}" ${type}`);
+      parts.push(`${quoteIdentifier(name, STORAGE_DIALECT)} ${type}`);
    }
    return parts.length === 0 ? undefined : `STRUCT(${parts.join(", ")})`;
 }
@@ -775,17 +769,6 @@ export function liveKeepsBigIntegers(dialect: unknown): boolean {
 }
 
 /**
- * Whether a `storage=` table's big-integer columns are read through their
- * native type: where live keeps every digit, or rounds them as Postgres does
- * ({@link liveRoundsBigIntegersAsPostgres}), the answer then rounded.
- */
-function storageReadsBigIntegers(dialect: unknown): boolean {
-   return (
-      liveKeepsBigIntegers(dialect) || liveRoundsBigIntegersAsPostgres(dialect)
-   );
-}
-
-/**
  * How a stored read gives one big-integer column the value live gives: read
  * through `castTo`, a native SQL type of the stored table's dialect that Malloy
  * types as a `bigint` number, so the result keeps every digit; or, with no
@@ -795,13 +778,9 @@ function storageReadsBigIntegers(dialect: unknown): boolean {
 export interface BigIntegerRead {
    /** The stored column, as the schema spells it. */
    column: string;
-   /** The native type it is read as (`HUGEINT` in DuckDB), or none: left out. */
+   /** The native type it is read as, or none: left out. */
    castTo?: string;
 }
-
-/** DuckDB integer types (and a DECIMAL with no scale) HUGEINT holds exactly. */
-const HUGEINT_EXACT =
-   /^(TINYINT|SMALLINT|INTEGER|INT|INT1|INT2|INT4|INT8|BIGINT|HUGEINT|INT128|UTINYINT|USMALLINT|UINTEGER|UBIGINT|SHORT|LONG|SIGNED|(DECIMAL|NUMERIC)\(\s*\d+\s*,\s*0\s*\))$/;
 
 /**
  * The stored columns live answers with more digits than a plain `number`
@@ -818,24 +797,10 @@ const HUGEINT_EXACT =
  * `integer`, and a DECIMAL is `float`, all read through a number live too, so
  * they are not touched. Served must equal live in value and in type, the
  * `bigint` subtype included (it decides that an answer past 2^53 is a JSON
- * string). A database table is read through the warehouse's own bigint
- * type, on live's own data path, which rounds where live rounds. A
- * `storage=` table is read in DuckDB, which keeps every digit, so on
- * Postgres, whose live answer rounds ({@link liveRoundsBigIntegersAsPostgres}),
- * the served answer is rounded as live's is, after it runs
- * (`domain/live_big_integers.ts`): the read itself stays exact, since a sum
- * over rounded values is not live's rounded sum. On another dialect whose
- * live answer rounds (unmeasured) a `storage=` table is not touched, since
- * its plain `number` rounds the same way, though as a JSON number.
+ * string). A stored table is read through the warehouse's own bigint
+ * type, on live's own data path, which rounds where live rounds.
  *
- * - A `storage=` table (`database` false) is in a DuckLake destination and
- *   its schema is what DESCRIBE reported: a 64-bit or narrower integer
- *   column, or a DECIMAL with no scale, is read as HUGEINT, which holds every
- *   value exactly; one stored as a float has lost digits already, and so has
- *   a 128-bit integer, which DuckLake writes to Parquet as a DOUBLE
- *   ({@link ducklakeStoresAsDouble}): both are left out.
- * - A database table is in the source's own warehouse, and its column can
- *   be wider than any type Malloy names for a `bigint` number (Postgres
+ * The table is in the source's own warehouse, and its column can be wider than any type Malloy names for a `bigint` number (Postgres
  *   stores a sum of BIGINTs as `numeric`, SQL Server's `decimal(38,0)` is
  *   typed `bigint`, DuckDB's UHUGEINT holds values past HUGEINT). It is read
  *   through a cast to exactly the type its build captured from the
@@ -851,11 +816,6 @@ export function bigIntegerReads(
    fields: readonly unknown[] | undefined,
    options: BigIntegerReadOptions,
 ): BigIntegerRead[] {
-   // A `storage=` table is read in DuckDB, which keeps every digit: only for
-   // a source whose live answer does too, or whose rounding is measured.
-   if (!options.database && !storageReadsBigIntegers(options.dialect)) {
-      return [];
-   }
    // How a field is matched to its stored column depends on how the table
    // stores it. A v1 query-shaped table stores each column under its
    // query's output name: a field a trailing `extend` renames (`rename:
@@ -921,24 +881,20 @@ export function bigIntegerReadOf(
    column: { name: string; type: string },
    options: BigIntegerReadOptions,
 ): BigIntegerRead | undefined {
-   if (!options.database && !storageReadsBigIntegers(options.dialect)) {
-      return undefined;
-   }
    if (!isBigIntegerField(field)) return undefined;
-   const castTo = options.database
-      ? exactWarehouseCast(options.dialect, options.nativeTypeOf?.(column.name))
-      : duckdbBigIntegerCast(column.type);
+   const castTo = exactWarehouseCast(
+      options.dialect,
+      options.nativeTypeOf?.(column.name),
+   );
    return { column: column.name, ...(castTo ? { castTo } : {}) };
 }
 
-/** Where a stored table is, and what is known of its columns' types. */
+/** What is known of a stored table's columns' types. */
 export interface BigIntegerReadOptions {
    /** The author's source's dialect: the one live answers on. */
    dialect: unknown;
-   /** A database table, in the source's own warehouse (else `storage=`). */
-   database?: boolean;
    /**
-    * For a database table: a stored column's type as the warehouse's catalog
+    * A stored column's type as the warehouse's catalog
     * names it, as its build captured it, or undefined when it did not.
     */
    nativeTypeOf?: (column: string) => string | undefined;
@@ -1020,23 +976,6 @@ function isBigIntegerField(field: unknown): boolean {
 }
 
 /**
- * The DuckDB type a `storage=` column is read as to keep every digit, or none.
- *
- * A storage destination is a DuckLake catalog, and DuckLake (DuckDB 1.5)
- * writes a 128-bit integer column (`HUGEINT`, `UHUGEINT`) to Parquet as a
- * DOUBLE while its catalog still reports the 128-bit type, so a value past
- * 2^53 comes back rounded (4530000000000225187 as 4530000000000225280). Only
- * rows still inlined in the catalog keep every digit, and a reader cannot
- * tell which it has, so such a column has no exact read: left out, so only a
- * query reading it is answered live ({@link ducklakeStoresAsDouble}).
- */
-function duckdbBigIntegerCast(storedType: string): string | undefined {
-   const base = storedType.trim().toUpperCase();
-   if (ducklakeStoresAsDouble(base)) return undefined;
-   return HUGEINT_EXACT.test(base) ? "HUGEINT" : undefined;
-}
-
-/**
  * Whether DuckLake stores a column of this type, as its catalog reports it,
  * as a DOUBLE in its Parquet files: a 128-bit integer, which Parquet has no
  * type for. Measured on DuckDB 1.5.5 with ducklake; a plain DuckDB table
@@ -1045,15 +984,6 @@ function duckdbBigIntegerCast(storedType: string): string | undefined {
  */
 export function ducklakeStoresAsDouble(storedType: string): boolean {
    return /^(HUGEINT|INT128|UHUGEINT)$/i.test(storedType.trim());
-}
-
-/**
- * Whether a stored column of this type holds a 128-bit integer anywhere,
- * a list's element or a struct's field included: each such leaf DuckLake
- * holds as a DOUBLE too.
- */
-export function holdsDucklakeDouble(storedType: string): boolean {
-   return /\b(HUGEINT|INT128|UHUGEINT)\b/i.test(storedType);
 }
 
 /**
@@ -1134,11 +1064,9 @@ export function duckdbTypeToMalloyType(
  * INTERVAL, JSON, or a list or struct holding one) has no faithful
  * declaration: Malloy refuses `json` in a `type:`, and a quoted native type
  * would change how its values come back. Such a column is left out of the
- * declaration ({@link declarableColumns}), so a query reading it is answered
- * live.
+ * declaration, so a query reading it is answered live.
  *
- * The one rule for every stored table's `type:`: the chained build's parents
- * and the served copy.
+ * The one rule for every stored table's `type:` the served copy declares.
  */
 export function storedMalloyType(stored: string): string | undefined {
    const parsed = parseStoredType(stored);
@@ -1226,9 +1154,16 @@ function fitStoredType(
          }
          const liveFields = live.fields as { name?: unknown; as?: unknown }[];
          if (liveFields.length !== t.fields.length) return undefined;
+         // One to one: each live field matched by exactly one stored field,
+         // so a stored record naming a field twice never stands in for one
+         // with a field it lacks.
+         const matched = new Set<unknown>();
          const parts: string[] = [];
          for (const f of t.fields) {
-            const match = liveFields.find((l) => (l.as ?? l.name) === f.name);
+            const match = liveFields.find(
+               (l) => activeName(l) === f.name && !matched.has(l),
+            );
+            if (match) matched.add(match);
             const inner =
                match && fitStoredType(f.type, match, keepsBigIntegers);
             if (!inner) return undefined;
@@ -1246,7 +1181,7 @@ function fitStoredType(
          if (
             live.type === "timestamptz" &&
             t.malloyType === "timestamp" &&
-            /^(TIMESTAMP WITH TIME ZONE|TIMESTAMPTZ)$/i.test(t.raw.trim())
+            isZonedTimestamp(t.raw)
          ) {
             return "timestamptz";
          }
@@ -1309,36 +1244,6 @@ function parseNestedType(
    return { type, rest };
 }
 
-/** A stored column, by name and DuckDB type, that no `type:` can declare. */
-export interface UndeclarableColumn {
-   name: string;
-   type: string;
-}
-
-/**
- * Split a stored table's schema into the columns a `type:` declares, each
- * with its Malloy type ({@link storedMalloyType}), and the ones it leaves out.
- * A left-out column is never declared as a type that would change its values:
- * a query reading it fails to compile against the shape and is answered live,
- * and every other query still reads the table. Pure; a caller emitting a
- * shape reports what it left out ({@link reportLeftOutColumns}).
- */
-export function declarableColumns(
-   schema: readonly { name: string; type: string }[],
-): {
-   declared: { name: string; type: string; malloyType: string }[];
-   leftOut: UndeclarableColumn[];
-} {
-   const declared: { name: string; type: string; malloyType: string }[] = [];
-   const leftOut: UndeclarableColumn[] = [];
-   for (const c of schema) {
-      const malloyType = storedMalloyType(c.type);
-      if (malloyType !== undefined) declared.push({ ...c, malloyType });
-      else leftOut.push({ name: c.name, type: c.type.trim() });
-   }
-   return { declared, leftOut };
-}
-
 /** `name TYPE, …` for an error or log line: names and types, never values. */
 
 /**
@@ -1377,7 +1282,7 @@ export function previewNativeSchema(
    sources: Readonly<Record<string, { dialect?: string }>>,
 ): Binding {
    const dialect = sources[binding.sourceIDs?.[0] ?? ""]?.dialect;
-   if (binding.tier !== "database" || !dialect) return binding;
+   if (!dialect) return binding;
    let type: string;
    try {
       type = getDialect(dialect).malloyTypeToSQLType({
@@ -1439,37 +1344,24 @@ export function canonicalStoredSchema<C extends { name: string }>(
 }
 
 /**
- * Whether a stored column's native type reads as the Malloy type the plan's
- * stand-in declared it as. A `storage=` build casts a string, boolean or
- * date to its declared type and keeps a number's warehouse type
- * ({@link castToDeclaredTypes}), so a number stood in as BIGINT or DOUBLE may be
- * stored as any integer, float or decimal type: every numeric type matches
- * every other (a Malloy `bigint` stood in as a DOUBLE and stored as the
- * warehouse's BIGINT among them), compared by class, never by spelling.
+ * A table's columns from the warehouse types its build captured, spelled as
+ * a capture spells them (`spelledNativeType`): for a table whose build could
+ * not read its columns back (Postgres's schema reader refuses a name with no
+ * schema, which is how a build names its tables). Undefined with none to
+ * read.
  */
-export function sameStoredTypeClass(stored: string, standIn: string): boolean {
-   const a = storedClass(stored);
-   const b = storedClass(standIn);
-   return a === b || (NUMERIC_CLASSES.has(a) && NUMERIC_CLASSES.has(b));
-}
-
-const NUMERIC_CLASSES = new Set(["integer", "float", "decimal"]);
-
-/** A native type's class, case, spacing and parameters aside. */
-function storedClass(nativeType: string): string {
-   const spelled = nativeType.replace(/\s+/g, " ").trim().toUpperCase();
-   const base = spelled.replace(/\(.*\)/, "").trim();
-   if (/^(VARCHAR|TEXT|STRING|CHAR|BPCHAR)/.test(base)) return "string";
-   if (base === "BOOLEAN" || base === "BOOL") return "boolean";
-   if (base === "DATE") return "date";
-   if (base === "TIMESTAMPTZ" || base === "TIMESTAMP WITH TIME ZONE") {
-      return "timestamptz";
+export function capturedOfNative(
+   nativeSchema: readonly { name: string; type: string }[] | undefined,
+   dialect: string | undefined,
+): StoredColumn[] | undefined {
+   if (!nativeSchema?.length || !dialect) return undefined;
+   try {
+      return nativeSchema.flatMap((c) => {
+         const type = spelledNativeType(c.type, dialect);
+         return type ? [{ name: c.name, type }] : [];
+      });
+   } catch {
+      // A dialect Malloy does not know: no spelling to read them with.
+      return undefined;
    }
-   if (base.startsWith("TIMESTAMP")) return "timestamp";
-   if (/^U?(TINYINT|SMALLINT|INTEGER|INT|BIGINT|HUGEINT)$/.test(base)) {
-      return "integer";
-   }
-   if (/^(FLOAT|REAL|DOUBLE)/.test(base)) return "float";
-   if (base === "DECIMAL" || base === "NUMERIC") return "decimal";
-   return spelled;
 }

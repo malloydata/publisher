@@ -37,9 +37,9 @@ const SCHEMA = `casevar_${Math.random().toString(36).slice(2, 8)}`;
 const model = (upper: string, lower: string) =>
    [
       "##! experimental.persistence",
-      `#@ persist name="${SCHEMA}.${upper}"`,
+      `#(materialize) name="${SCHEMA}.${upper}"`,
       `source: a is warehouse.sql("SELECT 'upper' AS who")`,
-      `#@ persist name="${SCHEMA}.${lower}"`,
+      `#(materialize) name="${SCHEMA}.${lower}"`,
       `source: b is warehouse.sql("SELECT 'lower' AS who")`,
       "",
    ].join("\n");

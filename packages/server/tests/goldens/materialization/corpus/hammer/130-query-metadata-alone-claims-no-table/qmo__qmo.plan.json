@@ -1,29 +1,46 @@
 {
   "internal": {
-    "annotationFindings": [],
+    "annotationFindings": [
+      {
+        "at": {
+          "range": {
+            "end": {
+              "character": 27,
+              "line": 14
+            },
+            "start": {
+              "character": 0,
+              "line": 14
+            }
+          },
+          "url": "<hammer>/qmo/qmo.malloy"
+        },
+        "code": "deprecated-persist-keys",
+        "key": "name",
+        "message": "#@ persist source \"qm_base\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. 0.28.0 fails the load (`persist-retired`)",
+        "model": "qmo.malloy",
+        "outcome": "deprecated",
+        "rewrite": "write `#(materialize) name=\"qmo_base\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "route": "@",
+        "subject": "qm_base"
+      }
+    ],
     "builds": [
       {
         "connectionName": "orders_pg",
         "dependsOn": {
-          "mq@<hammer>/qmo/qmo.malloy": []
-        },
-        "order": [
-          "mq@<hammer>/qmo/qmo.malloy"
-        ]
-      },
-      {
-        "connectionName": "orders_pg",
-        "dependsOn": {
+          "mq@<hammer>/qmo/qmo.malloy": [],
           "qm_base@<hammer>/qmo/qmo.malloy": []
         },
         "order": [
+          "mq@<hammer>/qmo/qmo.malloy",
           "qm_base@<hammer>/qmo/qmo.malloy"
         ]
       }
     ],
     "kinds": {
       "mq@<hammer>/qmo/qmo.malloy": "materialize",
-      "qm_base@<hammer>/qmo/qmo.malloy": "persist"
+      "qm_base@<hammer>/qmo/qmo.malloy": "materialize"
     },
     "materializePlans": {
       "mq@<hammer>/qmo/qmo.malloy": {
@@ -74,6 +91,56 @@
           }
         ],
         "zoneFreeRows": true
+      },
+      "qm_base@<hammer>/qmo/qmo.malloy": {
+        "buildSourceName": "qm_base__mat",
+        "columns": [
+          {
+            "column": "amount",
+            "computed": false,
+            "dimension": "amount"
+          },
+          {
+            "column": "order_date",
+            "computed": false,
+            "dimension": "order_date"
+          },
+          {
+            "column": "order_id",
+            "computed": false,
+            "dimension": "order_id"
+          },
+          {
+            "column": "region",
+            "computed": false,
+            "dimension": "region"
+          }
+        ],
+        "persist": {
+          "name": "qmo_base"
+        },
+        "persistSynonym": true,
+        "sourceID": "qm_base@<hammer>/qmo/qmo.malloy",
+        "sourceName": "qm_base",
+        "storedColumns": [
+          {
+            "name": "amount",
+            "type": "DOUBLE"
+          },
+          {
+            "name": "order_date",
+            "type": "DATE"
+          },
+          {
+            "name": "order_id",
+            "type": "DOUBLE"
+          },
+          {
+            "name": "region",
+            "type": "VARCHAR"
+          }
+        ],
+        "zoneFreeRows": true
       }
     },
     "rollupPlans": {},
@@ -102,14 +169,7 @@
             {
               "dependsOn": [],
               "sourceID": "mq@<hammer>/qmo/qmo.malloy"
-            }
-          ]
-        ]
-      },
-      {
-        "connectionName": "orders_pg",
-        "nodes": [
-          [
+            },
             {
               "dependsOn": [],
               "sourceID": "qm_base@<hammer>/qmo/qmo.malloy"
@@ -190,7 +250,7 @@
         "freshness": null,
         "modelPath": "qmo.malloy",
         "name": "qm_base",
-        "origin": "persist",
+        "origin": "materialize",
         "preaggregate": null,
         "queryMetadata": null,
         "reads": [

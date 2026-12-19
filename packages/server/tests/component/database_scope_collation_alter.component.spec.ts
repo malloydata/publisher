@@ -51,7 +51,7 @@ source: raw is warehouse.sql("""
   ) AS t(id, category)
 """)
 
-#@ persist name="dbs_plain"
+#(materialize) name="dbs_plain"
 source: p_plain is raw -> {
   group_by: category, tenant is concat(category, '-x')
   aggregate: n is count()
@@ -320,7 +320,7 @@ for (const tier of tiers) {
          }
          // The bind every run, manifest and restart takes.
          await f.pkg.reloadAllModels(
-            f.pkg.materialization().boundDatabaseEntries() ?? {},
+            f.pkg.materialization().boundTables().boundDatabaseEntries() ?? {},
          );
       }, 300_000);
       afterAll(async () => {
@@ -491,7 +491,7 @@ source: comp_x is compose(cm_a, cm_b) extend { where: category = 'books' }
             `ALTER TABLE dbs_cmb ALTER COLUMN category TYPE text COLLATE dbs_ci`,
          );
          await f.pkg.reloadAllModels(
-            f.pkg.materialization().boundDatabaseEntries() ?? {},
+            f.pkg.materialization().boundTables().boundDatabaseEntries() ?? {},
          );
          const after = await ask(f, COMPOSITE);
          expect(after.rows).toEqual(live.get("composite") as never);

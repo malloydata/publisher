@@ -10,8 +10,8 @@
  *    skipped (a publish that clears nothing goes ahead);
  *  - a publish or an install carrying a `manifestLocation`, which writes the
  *    binding past the PATCH guard;
- *  - deleting a package, versioned or not, that holds run records or
- *    incremental-ledger rows (one with neither still deletes).
+ *  - deleting a package, versioned or not, that holds run records (one with
+ *    none still deletes).
  *
  * Each also runs with the setting off, so the difference is the setting's.
  */
@@ -120,23 +120,6 @@ beforeEach(async () => {
    env = await Environment.create(ENV_NAME, envPath, []);
    env.bindVersions(repo, ENV_ID, {
       downloaderFor: (_packageName, location) => copyFrom(location),
-      ensurePackageRecord: async (packageName, description) => {
-         const existing = await repo.getPackageByName(ENV_ID, packageName);
-         if (!existing) {
-            await repo.createPackage({
-               environmentId: ENV_ID,
-               name: packageName,
-               description: description ?? undefined,
-               manifestPath: "",
-            });
-            return true;
-         }
-         return false;
-      },
-      removePackageRecord: async (packageName) => {
-         const row = await repo.getPackageByName(ENV_ID, packageName);
-         if (row) await repo.deletePackage(row.id);
-      },
    });
    // The store installs this resolver (bindVersionRegistry), over the same
    // registry query.
@@ -150,7 +133,6 @@ beforeEach(async () => {
          const row = await repo.getPackageByName(ENV_ID, packageName);
          if (row) await repo.deletePackage(row.id);
       },
-      addPackageToDatabase: async () => {},
       downloadPackageInto: async (
          _env: string,
          _pkg: string,
@@ -219,7 +201,7 @@ describe("deleting an unversioned package", () => {
    // release with versioning off left one; a publish today makes a version.
    async function installUnversioned(): Promise<void> {
       const location = source("unv");
-      await env.installPackage("unv", copyFrom(location), undefined, {
+      await env.installPackage("unv", copyFrom(location), {
          update: { location },
       });
       await repo.createPackage({
@@ -256,28 +238,7 @@ describe("deleting an unversioned package", () => {
       expect(env.getPackageStatus("unv")).toBeDefined();
    });
 
-   it("is refused under simulation while it has an incremental-ledger row", async () => {
-      await installUnversioned();
-      await repo.upsertIncrementalLedgerEntry({
-         environmentId: ENV_ID,
-         packageName: "unv",
-         sourceEntityId: "src-1",
-         coveredThroughValue: "2026-01-01T00:00:00.000Z",
-         coveredThroughType: "timestamp",
-         watermarkDimension: "created_at",
-         mergeKeyDimensions: [],
-         derivedStrategy: "range_replace",
-         physicalTableName: "events_t",
-         connectionName: "duckdb",
-         advancedByMaterializationId: null,
-      });
-      useSettings(SIMULATE);
-      await expectRefused(() => controller.deletePackage(ENV_NAME, "unv"));
-      expect(await repo.hasPackageRunState(ENV_ID, "unv")).toBe(true);
-      expect(await repo.getPackageByName(ENV_ID, "unv")).not.toBeNull();
-   });
-
-   it("deletes under simulation when it has neither", async () => {
+   it("deletes under simulation when it has none", async () => {
       await installUnversioned();
       useSettings(SIMULATE);
       await controller.deletePackage(ENV_NAME, "unv");
@@ -307,7 +268,7 @@ describe("reloading a package installed with a manifestLocation in its publisher
       const location = source("m1", undefined, {
          manifestLocation: MANIFEST,
       });
-      await env.installPackage("m1", copyFrom(location), undefined, {
+      await env.installPackage("m1", copyFrom(location), {
          update: { location },
       });
       useSettings(SIMULATE);

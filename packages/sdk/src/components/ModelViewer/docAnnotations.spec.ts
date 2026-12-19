@@ -3,6 +3,7 @@
 
 import { describe, expect, it } from "bun:test";
 import {
+   getDocString,
    getTagLines,
    hasPersistTag,
    hasPreaggregateTag,
@@ -118,25 +119,15 @@ describe("hasPreaggregateTag", () => {
       expect(hasPreaggregateTag([{ value: "#(materialize)" }])).toBe(false);
    });
 
-   it("detects #(preaggregate), #(rollup)'s former name, still read for one release", () => {
+   it("reads the retired #(preaggregate) and #@ preaggregate as no rollup", () => {
       expect(
          hasPreaggregateTag([{ value: '#(preaggregate) grain=["category"]' }]),
-      ).toBe(true);
-      expect(hasPreaggregateTag([{ value: "#(preaggregate)" }])).toBe(true);
-      expect(hasPreaggregateTag([{ value: "#(preaggregates)" }])).toBe(false);
-   });
-
-   it("detects the legacy v1 rollup tagline, which always carries a grain", () => {
+      ).toBe(false);
       expect(
          hasPreaggregateTag([
             { value: '#@ preaggregate grain="category_grain"' },
          ]),
-      ).toBe(true);
-      expect(
-         hasPreaggregateTag([
-            { value: '#@ preaggregate grain="a, b" refresh=1d' },
-         ]),
-      ).toBe(true);
+      ).toBe(false);
    });
 
    it("does not fire on docs, renderer tags, or the sibling persistence verb", () => {
@@ -207,5 +198,46 @@ describe("ownSourceDoc", () => {
             { value: '#" Two.' },
          ]),
       ).toEqual(["One.", "Two."]);
+   });
+});
+
+describe("annotations read on the route Malloy reads them on", () => {
+   it("reads a doc in its block and bracket spellings", () => {
+      expect(
+         getDocString([
+            { value: "#|(doc)\nA block doc." },
+            { value: "#[doc] A bracket doc." },
+         ]),
+      ).toBe("A block doc.\nA bracket doc.");
+   });
+
+   it("shows the materialized pill for a block or bracket #(materialize), not a glued one", () => {
+      expect(hasPersistTag([{ value: '#|(materialize)\nname="t"' }])).toBe(
+         true,
+      );
+      expect(hasPersistTag([{ value: '#[materialize] name="t"' }])).toBe(true);
+      expect(hasPersistTag([{ value: '#(materialize){name="t"}' }])).toBe(
+         false,
+      );
+   });
+
+   it("reads #@ persist as the whole #@ route: `# persist` is not on it, and -persist deletes it", () => {
+      expect(hasPersistTag([{ value: "# persist" }])).toBe(false);
+      expect(
+         hasPersistTag([{ value: "#@ persist" }, { value: "#@ -persist" }]),
+      ).toBe(false);
+      expect(hasPersistTag([{ value: '#@ name="t" persist' }])).toBe(true);
+      expect(hasPersistTag([{ value: "#|@\npersist" }])).toBe(true);
+   });
+
+   it("keeps doc and namespaced notes off the tag chips in every spelling", () => {
+      expect(
+         getTagLines([
+            { value: "#[index]" },
+            { value: "#|(doc)\nA block doc." },
+            { value: "#bar_chart" },
+            { value: "# line_chart" },
+         ]),
+      ).toEqual(["line_chart"]);
    });
 });

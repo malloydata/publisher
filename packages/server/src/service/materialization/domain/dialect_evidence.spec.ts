@@ -18,6 +18,7 @@ import {
    CAPABILITIES,
    capabilitiesOf,
    type Capabilities,
+   type DialectFacts,
    type DialectName,
 } from "./dialect";
 import {
@@ -39,18 +40,25 @@ const END = "<!-- dialect-evidence:end -->";
 const UNVERIFIED_COUNTS: Record<DialectName, number> = {
    // describesWithoutRunning: read from the connector's source, which no
    // conformance probe can see (a describe that ran or created nothing
-   // leaves no trace to assert on).
-   duckdb: 1,
-   postgres: 1,
+   // leaves no trace to assert on). naiveWatermarkExact and
+   // bytewiseStringCompare: an incremental extract's bound, until an extract
+   // conformance probe lands.
+   duckdb: 3,
+   postgres: 3,
    // containerCatalog (F-03): a dataset's metadata, a schemata read; no
    // BigQuery or Snowflake runs in CI. describesWithoutRunning: the dry run.
-   standardsql: 14,
-   snowflake: 11,
-   databricks: 5,
-   trino: 0,
-   presto: 3,
-   mysql: 0,
-   sqlserver: 5,
+   // nestedColumns: an ARRAY or STRUCT column read back as built.
+   standardsql: 18,
+   snowflake: 14,
+   // naiveWatermarkExact: the extract build session's UTC pin, checked on
+   // every build and by the opt-in live run, not by a conformance probe.
+   databricks: 7,
+   trino: 1,
+   presto: 4,
+   mysql: 1,
+   // naiveWatermarkExact: the live characterization spec, which needs a
+   // SQL Server engine CI does not run.
+   sqlserver: 7,
 };
 
 const DIALECTS = Object.keys(CAPABILITIES) as DialectName[];
@@ -80,12 +88,26 @@ function testNames(spec: string): Set<string> {
 
 describe("the capability table's evidence", () => {
    it("declares a safe value for every capability: the answer for an unknown dialect", () => {
+      // A row's facts (DialectFacts) are no capability, and ask no evidence.
+      const facts: (keyof DialectFacts)[] = [
+         "displayName",
+         "nativeQueryTag",
+         "readOnly",
+      ];
       expect([...CAPABILITY_NAMES]).toEqual(
-         (Object.keys(CAPABILITIES.duckdb) as (keyof Capabilities)[]).sort(),
+         (Object.keys(CAPABILITIES.duckdb) as (keyof Capabilities)[])
+            .filter((k) => !(facts as string[]).includes(k))
+            .sort(),
       );
-      expect(capabilitiesOf("no_such_dialect")).toEqual(SAFE_VALUES);
-      expect(capabilitiesOf(undefined)).toEqual(SAFE_VALUES);
-      expect(capabilitiesOf("constructor")).toEqual(SAFE_VALUES);
+      const unknown = {
+         ...SAFE_VALUES,
+         readOnly: false,
+         nativeQueryTag: false,
+         displayName: undefined,
+      };
+      expect(capabilitiesOf("no_such_dialect")).toEqual(unknown);
+      expect(capabilitiesOf(undefined)).toEqual(unknown);
+      expect(capabilitiesOf("constructor")).toEqual(unknown);
    });
 
    it("has evidence for every cell that differs from its safe value", () => {
@@ -198,6 +220,7 @@ function shown(value: Capabilities[keyof Capabilities]): string {
    if (typeof value === "number") return String(value);
    if (typeof value === "string") return `\`${value}\``;
    if (Array.isArray(value)) return typeCount(value.length);
+   if ("what" in value) return typeCount(value.malloy.length);
    const types = value as {
       malloy: readonly string[];
       native: readonly string[];

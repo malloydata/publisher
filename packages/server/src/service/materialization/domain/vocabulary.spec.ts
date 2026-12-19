@@ -16,7 +16,9 @@ import { LEGS, type Leg, TABLE_KINDS, type TableKind } from "./vocabulary";
 
 type Exactly<A, B> = [A] extends [B] ? ([B] extends [A] ? true : never) : never;
 
-const BUILD: Exactly<(typeof BUILD_KINDS)[number], TableKind> = true;
+// Every stored table's kind, and an extract's generation.
+const BUILD: Exactly<(typeof BUILD_KINDS)[number], TableKind | "extract"> =
+   true;
 const GATE: Exactly<
    (typeof GATE_KINDS)[number],
    Exclude<TableKind, "query">
@@ -29,7 +31,9 @@ const GATE_LEG: Exactly<
 describe("the materialization vocabulary", () => {
    it("holds every hand-written kind and leg list to the vocabulary's", () => {
       expect([BUILD, GATE, GATE_LEG]).toEqual([true, true, true]);
-      expect([...TABLE_KINDS].sort()).toEqual([...BUILD_KINDS].sort());
+      expect([...TABLE_KINDS, "extract"].sort()).toEqual(
+         [...BUILD_KINDS].sort(),
+      );
       expect([...LEGS]).toEqual(["view", "query", "rollup", "served"]);
    });
 });

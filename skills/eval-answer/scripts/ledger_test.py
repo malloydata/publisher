@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import pathlib
 import sys
 import tempfile
@@ -22,8 +23,17 @@ RUN = {"runId": "set-baseline-01", "target": "local", "answererModel": "m",
        "phase": "baseline", "started": "2026-09-03T00:00:00Z"}
 
 
+class PublicUrl(unittest.TestCase):
+    def test_a_token_in_the_url_is_not_recorded(self):
+        self.assertEqual(ledger.public_url("https://me:pw@h.example:8443/mcp?token=x#f"),
+                         "https://h.example:8443/mcp")
+        self.assertEqual(ledger.public_url("http://127.0.0.1:4040/mcp"), "http://127.0.0.1:4040/mcp")
+        self.assertIsNone(ledger.public_url(None))
+
+
 class Contaminated(unittest.TestCase):
-    """`contaminated` is `bool or "unknown"` (ledger-schema.md:162, :216).
+    """`contaminated` is `bool or "unknown"` (the `attempt` and `score` events of
+    ledger-schema-events.md).
 
     The drift this pins: run_baseline wrote the strings "true"/"false", which
     `bool()` reads as True in BOTH cases. A consumer taking the documented type
@@ -55,10 +65,10 @@ class Contaminated(unittest.TestCase):
         with self.assertRaises(ValueError):
             ledger.event("score", **score, contaminated="false")
 
-    def test_is_contaminated_reads_both_shapes(self):
-        # The bug in one assertion: "false" must NOT read as contaminated.
-        self.assertFalse(ledger.is_contaminated({"contaminated": "false"}))
-        self.assertTrue(ledger.is_contaminated({"contaminated": "true"}))
+    def test_is_contaminated_reads_a_bool_and_refuses_a_string(self):
+        # An old run's string is converted, never read: "false" read as a bool is True.
+        with self.assertRaisesRegex(ValueError, "got 'false'. Fix: start a new run"):
+            ledger.is_contaminated({"contaminated": "false"})
         self.assertFalse(ledger.is_contaminated({"contaminated": False}))
         self.assertTrue(ledger.is_contaminated({"contaminated": True}))
 
@@ -78,14 +88,13 @@ class StoredRuns(unittest.TestCase):
             "".join(json.dumps(e) + "\n" for e in events))
         return d
 
-    def test_a_legacy_string_on_disk_warns_rather_than_erroring(self):
-        # The ledger is append-only: runs written before the fix must still
-        # validate, or every historical run becomes unreadable.
+    def test_a_string_on_disk_is_an_error(self):
+        # An old run's "false" string is refused, never read as contaminated:
+        # nothing of an older run is converted.
         d = self._run_dir([{"kind": "attempt", **ATTEMPT,
                             "contaminated": "false"}])
-        errors, warnings = ledger.validate_run(d)
-        self.assertEqual(errors, [])
-        self.assertTrue(any("legacy shape" in w for w in warnings), warnings)
+        errors, _ = ledger.validate_run(d)
+        self.assertIn("events.jsonl:1: attempt: contaminated='false'; expected bool or \"unknown\"", errors)
 
     def test_a_bool_on_disk_is_clean(self):
         d = self._run_dir([{"kind": "attempt", **ATTEMPT,
@@ -181,6 +190,17 @@ class WriteContract(unittest.TestCase):
                          filterParams={"report_id": "123"})
         self.assertEqual(e["filterParams"], {"report_id": "123"})
 
+    def test_a_tool_call_carries_the_retrieval_models_get_context_named(self):
+        """A server with an embedding key names its models on every ranked
+        get_context answer, and run_baseline copies both onto the call. The
+        schema refused them, so every semantic run crashed writing its ledger."""
+        e = ledger.event("tool_call", qid="q1", sample=0, phase="baseline",
+                         tool="get_context", retrieval_mode="semantic",
+                         retrieval_model="text-embedding-3-small/1536",
+                         judge_model="off")
+        self.assertEqual(e["retrieval_model"], "text-embedding-3-small/1536")
+        self.assertEqual(e["judge_model"], "off")
+
     def test_a_tool_call_and_an_attempt_may_carry_givens(self):
         g = {"region": "West"}
         e = ledger.event("tool_call", qid="q1", sample=0, phase="baseline",
@@ -199,6 +219,12 @@ class WriteContract(unittest.TestCase):
                          cache_write_tokens=900000)
         self.assertEqual(e["cache_write_tokens"], 900000)
 
+    def test_a_run_may_carry_the_search_index_it_answered_on(self):
+        # The runner keeps the index's state in run.json as `searchIndex`. A field
+        # the ledger does not know stops the run before a question is answered.
+        index = {"line": "semantic, whole", "counts": {"vectors": 281}}
+        self.assertEqual(ledger.run_config(**RUN, searchIndex=index)["searchIndex"], index)
+
     def test_run_config_requires_identity(self):
         with self.assertRaises(ValueError) as cm:
             ledger.run_config(**{k: v for k, v in RUN.items()
@@ -208,3 +234,62 @@ class WriteContract(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class RunConfigFieldsTest(unittest.TestCase):
+    def test_every_field_run_baseline_writes_is_allowed(self):
+        # A field run_baseline.py passes to run_config but the schema lacks
+        # stops every hosted measurement (skippedUnscorable did, 2026-12-03).
+        import pathlib, re
+        src = (pathlib.Path(__file__).resolve().parents[2]
+               / "eval-loop/scripts/run_baseline.py").read_text().split("\n")
+        # The pins go through Pin's one writer (boxes/pin_rules.write_pins).
+        start = next(i for i, l in enumerate(src) if "write_pins(a.out, dict(" in l)
+        keys, depth = set(), 0
+        for j, l in enumerate(src[start:start + 200]):
+            m = re.match(r"\s+([a-zA-Z_][a-zA-Z0-9_]*)=", l)
+            if m:
+                keys.add(m.group(1))
+            depth += l.count("(") - l.count(")")
+            if j and depth <= 0:
+                break
+        allowed = (ledger.RUN_REQUIRED | ledger.RUN_OPTIONAL
+                   | getattr(ledger, "RUN_RECOMMENDED", set()))
+        self.assertEqual(sorted(keys - allowed), [])
+
+
+class Findings(unittest.TestCase):
+    """Diagnose's findings live in the run's findings.jsonl, never in events.jsonl."""
+
+    def run_dir(self) -> pathlib.Path:
+        d = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, d, True)
+        (d / "run.json").write_text(json.dumps({"runId": "r", "target": "t", "answererModel": "m",
+                                                "phase": "baseline", "started": "now"}))
+        (d / "events.jsonl").write_text(json.dumps({"kind": "score", "qid": "a", "sample": 1,
+                                                    "phase": "baseline", "verdict": "match",
+                                                    "reason": "ok"}) + "\n")
+        return d
+
+    def test_append_replace_and_read(self):
+        d = self.run_dir()
+        issue = ledger.event("issue", issue_id="r:c1", qids=["a"], primary_code="MISSING",
+                             component="get_context/model", owner="model", diagnosis="d")
+        ledger.append_findings(d, [issue, ledger.event("issue_status", issue_id="r:c1", status="open")])
+        ledger.replace_findings(d, keep=lambda e: e.get("kind") != "issue_status",
+                                new=[ledger.event("diagnoser", model="opus", cost_usd=1.5)])
+        self.assertEqual([e["kind"] for e in ledger.read_findings(d)], ["issue", "diagnoser"])
+        self.assertEqual(ledger.diagnoser(d)["cost_usd"], 1.5)
+        self.assertEqual(ledger.validate_run(d)[0], [])
+
+    def test_only_findings_go_in_the_file(self):
+        with self.assertRaisesRegex(ValueError, "not score"):
+            ledger.append_findings(self.run_dir(), [{"kind": "score"}])
+
+    def test_an_issue_in_events_jsonl_is_an_error(self):
+        d = self.run_dir()
+        with (d / "events.jsonl").open("a") as f:
+            f.write(json.dumps({"kind": "issue", "issue_id": "x"}) + "\n")
+        errors, _ = ledger.validate_run(d)
+        self.assertIn("events.jsonl:2: a issue event belongs in findings.jsonl "
+                      "(an older run's ledger is not converted: start a new run)", errors)

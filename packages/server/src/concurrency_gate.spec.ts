@@ -4,7 +4,7 @@
 /**
  * Makes the compile / sqlSource admission claim behavioural instead of textual.
  *
- * `/query`, `/sqlQuery` and `/sqlTemporaryTable` pass through
+ * `/sqlQuery` and `/sqlTemporaryTable` pass through
  * `QuerySlots.middleware`, which caps concurrent work at
  * PUBLISHER_MAX_CONCURRENT_QUERIES so a flood cannot saturate the pod. `/compile`
  * and both `/sqlSource` routes reach the same controllers -- compile resolves
@@ -15,7 +15,9 @@
  * This mounts the real route table with only the controllers stubbed and
  * asserts the behaviour: with the cap at 1, a second request that arrives while
  * the first is still in flight is refused with 503. It then pins exactly which
- * routes carry the gate, read from the registered route table.
+ * routes carry the gate, read from the registered route table. The model
+ * query routes take their slot in the query use case, once the model
+ * resolves (routes/query_slot_admission.spec.ts).
  */
 
 import { afterEach, describe, expect, it } from "bun:test";
@@ -24,6 +26,8 @@ import { join } from "path";
 import express from "express";
 import request from "supertest";
 
+import { QueryTimeoutError } from "./errors";
+import { raceStatementAbort } from "./service/statement_cancel";
 import { buildRouteApp, registeredRoutes } from "./test_helpers/route_app";
 import { installSettings } from "./test_helpers/settings_env";
 
@@ -147,6 +151,41 @@ describe("compile and sqlSource are admission-controlled", () => {
       ).toBe(503);
    });
 
+   it("keeps a timed-out sqlSource's slot until its describe settles, though it answered", async () => {
+      // A describe the driver cannot cancel, answered at the deadline as the
+      // controller does (raceStatementAbort), while the database runs on.
+      installCap("1");
+      const describe = deferred<void>();
+      const app = buildRouteApp({
+         connectionController: {
+            getConnectionSqlSource: async () => {
+               const deadline = new AbortController();
+               const answer = raceStatementAbort(deadline.signal, async () => {
+                  await describe.promise;
+                  return { source: "{}" };
+               });
+               // The deadline passes once the describe is running.
+               deadline.abort(new QueryTimeoutError("deadline"));
+               return (await answer) as never;
+            },
+         },
+      });
+      const body = { sqlStatement: "SELECT 1" };
+      expect((await request(app).post(SQL_SOURCE_PATH).send(body)).status).toBe(
+         504,
+      );
+      expect(
+         (await request(app).post(SQL_SOURCE_PATH).send(body)).status,
+         "the first describe is still running in the database, so its slot is held",
+      ).toBe(503);
+      describe.resolve();
+      await new Promise((r) => setTimeout(r, 10));
+      expect(
+         (await request(app).post(SQL_SOURCE_PATH).send(body)).status,
+         "the describe settled, so its slot is back",
+      ).toBe(504);
+   });
+
    it("serves both when the cap is disabled, so the 503 above is the gate and not the harness", async () => {
       // limit === 0 makes the middleware a pass-through. If this also returned 503
       // the cases above would prove nothing about admission control.
@@ -213,10 +252,10 @@ describe("the stats routes take a slot from the shared pool", () => {
  * Which routes carry the gate, read from the route table itself: every route
  * that compiles, runs SQL, or runs a query, on both the current and the legacy
  * prefix, and nothing else. The stats routes take theirs in the controller
- * (above).
+ * (above), the model query routes theirs in the query use case.
  */
 describe("the concurrency gate guards exactly the routes that do database work", () => {
-   it("gates every query, compile, and SQL route and no other", () => {
+   it("gates every compile and SQL route and no other", () => {
       const gated = registeredRoutes(buildRouteApp())
          .filter((route) => route.gated)
          .map((route) => `${route.method} ${route.path}`)
@@ -234,14 +273,16 @@ describe("the concurrency gate guards exactly the routes that do database work",
                `POST ${project}/connections/:connectionName/${op}`,
                `POST ${projectPkg}/connections/:connectionName/${op}`,
             ]),
+            // A proxy's extract describe plans the query on the database
+            // (environment connections only, on both prefixes).
+            `POST ${env}/connections/:connectionName/extractDescribe`,
+            `POST ${project}/connections/:connectionName/extractDescribe`,
             // The report save compiles, then writes under the package lock
             // across a full reload. Its GET twin reads and is ungated.
             `PUT ${pkg}/models/*?`,
-            `POST ${pkg}/models/*?/query`,
             `POST ${pkg}/models/*?/compile`,
             `GET ${project}/connections/:connectionName/queryData`,
             `GET ${projectPkg}/connections/:connectionName/queryData`,
-            `POST ${projectPkg}/models/*?/query`,
             `POST ${projectPkg}/models/:modelName/compile`,
          ].sort(),
       );
@@ -258,5 +299,23 @@ describe("the concurrency gate guards exactly the routes that do database work",
          source,
          "compile_tool.ts acquires no query slot, so MCP compile bypasses the cap",
       ).toContain('querySlots.tryAcquire("mcp:compile")');
+   });
+});
+
+describe("every gated route releases its running count when its handler settles", () => {
+   it("wraps the handler of each route behind the slot middleware in QuerySlots.guard", () => {
+      const routes = registeredRoutes(buildRouteApp({}));
+      const gated = routes.filter((r) => r.gated);
+      expect(gated.length).toBeGreaterThan(0);
+      expect(
+         gated.filter((r) => !r.guarded).map((r) => `${r.method} ${r.path}`),
+      ).toEqual([]);
+      expect(routes.filter((r) => r.guarded && !r.gated)).toEqual([]);
+      // Admission before the handler starts: the slot first, then the guard.
+      expect(
+         gated
+            .filter((r) => !r.slotBeforeGuard)
+            .map((r) => `${r.method} ${r.path}`),
+      ).toEqual([]);
    });
 });

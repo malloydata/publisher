@@ -2,30 +2,26 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * A rollup's `freshness` group, read strictly: `freshness.window=` and
- * `freshness.fallback=` as on `#@ persist` and `#(materialize)`, where a key
+ * A rollup's `freshness` group, read strictly: `freshness.window=`,
+ * `freshness.max=` and `freshness.fallback=` as on `#@ persist` and
+ * `#(materialize)`, where a key
  * outside the group or a value the publisher cannot read is a malformed
  * declaration, which fails the publish and the load (the load-vs-refused
- * policy). Read by both rollup spellings, `#(rollup)` and
- * `#@ preaggregate`.
+ * policy). Read by `#(rollup)`.
  *
  * Pure.
  */
 
 import {
-   FRESHNESS_FALLBACKS,
-   FRESHNESS_WINDOW_PROBLEM,
+   FRESHNESS_KEYS,
+   freshnessKeyProblem,
+   maxShorterThanWindow,
    freshnessWindowSeconds,
-   isFreshnessFallback,
    type DeclaredFreshness,
+   type FreshnessFallback,
 } from "../domain/freshness";
 import type { RouteTag } from "./declaration";
-
-/** The keys of a `freshness` group. */
-const FRESHNESS_GROUP_KEYS: ReadonlySet<string> = new Set([
-   "window",
-   "fallback",
-]);
+import { routeGroup } from "../../annotation_reader";
 
 /** What a `freshness` group declares, or why it cannot be read. */
 type FreshnessGroupRead =
@@ -34,48 +30,40 @@ type FreshnessGroupRead =
    | { invalid: string };
 
 /**
- * The `freshness` group at `path` (`["freshness"]`, or
- * `["preaggregate", "freshness"]` for the nested form): nothing when it is
- * not written; its unknown keys; or why a value is unusable (a window that is
- * not a whole number greater than zero and one unit of `s`, `m`, `h`, `d`,
- * `w`, a fallback
- * outside `live`, `stale_ok`, `fail`, or a group written as a plain value).
+ * The `freshness` group at `path` (`["freshness"]`): nothing when it is
+ * not written; its unknown keys; or why a value is unusable.
  */
 export function readFreshnessGroup(
    tag: RouteTag,
    path: readonly string[],
 ): FreshnessGroupRead {
-   if (!tag.has(...path)) return {};
-   const group = tag.tag(...path);
-   const keys = [...(group?.entries() ?? [])].map(([key]) => key);
+   const written = [...(routeGroup(tag, ...path)?.entries() ?? [])].map(
+      ([k]) => k,
+   );
+   // Each key by its full path: a deleted key is not one, and a key written
+   // into a deleted group is (writesPath in annotation_reader.ts).
+   const keys = written.filter((key) => tag.has(...path, key));
    if (keys.length === 0) {
+      if (!tag.has(...path) || written.length > 0) return {};
       return {
          invalid:
             '`freshness` takes properties, as freshness.window="24h" or freshness.fallback="live"',
       };
    }
-   const unknownKeys = keys.filter((k) => !FRESHNESS_GROUP_KEYS.has(k));
+   const unknownKeys = keys.filter((k) => !FRESHNESS_KEYS.has(k));
    if (unknownKeys.length > 0) return { unknownKeys };
    const freshness: DeclaredFreshness = {};
-   if (keys.includes("window")) {
-      const window = tag.text(...path, "window");
-      if (
-         window === undefined ||
-         freshnessWindowSeconds(window) === undefined
-      ) {
-         return { invalid: FRESHNESS_WINDOW_PROBLEM };
-      }
-      freshness.window = window.trim();
+   for (const key of ["window", "fallback", "max"] as const) {
+      if (!keys.includes(key)) continue;
+      const value = tag.text(...path, key);
+      const invalid = freshnessKeyProblem(key, value);
+      if (invalid !== undefined) return { invalid };
+      if (key === "window") freshness.window = value!.trim();
+      else if (key === "max") freshness.max = value!.trim();
+      else freshness.fallback = value as FreshnessFallback;
    }
-   if (keys.includes("fallback")) {
-      const fallback = tag.text(...path, "fallback");
-      if (!isFreshnessFallback(fallback)) {
-         return {
-            invalid: `has a freshness.fallback= that is not one of ${FRESHNESS_FALLBACKS.join(", ")}`,
-         };
-      }
-      freshness.fallback = fallback;
-   }
+   const shorter = maxShorterThanWindow(freshness.window, freshness.max);
+   if (shorter !== undefined) return { invalid: shorter };
    return { freshness };
 }
 
@@ -87,7 +75,9 @@ export function readFreshnessGroup(
  */
 export function mergeRollupFreshness(
    declared: readonly (DeclaredFreshness | undefined)[],
-): { freshness?: DeclaredFreshness } | { conflict: "window" | "fallback" } {
+):
+   | { freshness?: DeclaredFreshness }
+   | { conflict: "window" | "fallback" | "max" } {
    const merged: DeclaredFreshness = {};
    for (const d of declared) {
       if (!d) continue;
@@ -107,23 +97,15 @@ export function mergeRollupFreshness(
          }
          merged.fallback = d.fallback;
       }
+      if (d.max !== undefined) {
+         if (
+            merged.max !== undefined &&
+            freshnessWindowSeconds(merged.max) !== freshnessWindowSeconds(d.max)
+         ) {
+            return { conflict: "max" };
+         }
+         merged.max = d.max;
+      }
    }
    return Object.keys(merged).length > 0 ? { freshness: merged } : {};
-}
-
-/**
- * A rollup's source layer: `own`, field by field over `base`, its base's own
- * source-level declaration. Undefined when neither declares anything.
- */
-export function rollupSourceFreshness(
-   own: DeclaredFreshness | undefined,
-   base: DeclaredFreshness | undefined,
-): DeclaredFreshness | undefined {
-   const window = own?.window ?? base?.window;
-   const fallback = own?.fallback ?? base?.fallback;
-   if (window === undefined && fallback === undefined) return undefined;
-   return {
-      ...(window !== undefined ? { window } : {}),
-      ...(fallback !== undefined ? { fallback } : {}),
-   };
 }

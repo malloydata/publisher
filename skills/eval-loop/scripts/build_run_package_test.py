@@ -33,7 +33,7 @@ HERE = pathlib.Path(__file__).resolve().parent
 SCRIPT = HERE / "build_run_package.py"
 sys.path.insert(0, str(HERE))
 import build_run_package  # noqa: E402
-MALLOY = (HERE.parent / "templates" / "eval-run-package" / "eval_run.malloy")
+MALLOY = (HERE.parent / "templates" / "eval-run-package" / "eval_run.malloy.tmpl")
 
 # `source: <name> is duckdb.table('data/<file>.csv')` then an `include { ... }`
 # block of `public: <column>` lines, up to the closing brace.
@@ -57,6 +57,48 @@ EVENTS = [
     {"kind": "score", "qid": "q1", "sample": 1, "phase": "baseline",
      "verdict": "match", "outcome": "pass"},
 ]
+
+
+class TryColumns(unittest.TestCase):
+    """Each try's outcome and a wrong answer's tag reach the package with the
+    words a reader sees, by Score's rule and lists: the page types none, and
+    near match is gone from the model, the report and the page."""
+
+    SET = pathlib.Path("/nonexistent-set")
+
+    def cols(self, score, golden=None):
+        return build_run_package.try_columns(score, {"golden": golden or {"authority": "data"}}, self.SET)
+
+    def test_a_wrong_answer_carries_the_judges_tag_in_words(self):
+        got = self.cols({"verdict": "no_match", "wrong_tag": "another_population"})
+        self.assertEqual(got, {"try_outcome": "wrong", "try_outcome_words": "Wrong",
+                               "wrong_tag": "another_population", "wrong_tag_words": "Another population"})
+
+    def test_a_right_answer_has_no_tag(self):
+        got = self.cols({"verdict": "match", "wrong_tag": "another_population"})
+        self.assertEqual((got["try_outcome"], got["try_outcome_words"], got["wrong_tag"]), ("right", "Right", None))
+
+    def test_a_forbidden_field_is_wrong_whatever_the_judge_said(self):
+        got = self.cols({"verdict": "no_match", "judge_verdict": "match", "must_not_use_hits": ["net_revenue"]})
+        self.assertEqual((got["try_outcome"], got["wrong_tag"]), ("wrong", "another_definition"))
+
+    def test_an_unclear_question_handled_as_the_set_asks_is_named(self):
+        got = self.cols({"verdict": "match", "policy": "followed"}, {"authority": "nobody"})
+        self.assertEqual(got["try_outcome"], "followed_policy")
+        self.assertEqual(got["try_outcome_words"], "Handled an unclear question as the set asks")
+
+    def test_a_try_left_for_a_person_has_no_outcome(self):
+        got = self.cols({"verdict": "needs_human"})
+        self.assertEqual(set(got.values()), {None})
+
+    def test_near_match_is_gone_from_the_template(self):
+        tmpl = MALLOY.parent
+        for name in ("eval_run.malloy.tmpl", "run_report.malloy.tmpl", "public/app.js", "public/index.html"):
+            with self.subTest(file=name):
+                text = (tmpl / name).read_text()
+                self.assertNotIn("near_match", text)
+                self.assertNotIn("near match", text.lower())
+        self.assertNotIn("partly", (tmpl / "public" / "app.js").read_text())
 
 
 class SourcesMatchTheCsvs(unittest.TestCase):
@@ -97,9 +139,11 @@ class SourcesMatchTheCsvs(unittest.TestCase):
         self.assertTrue(found, "no duckdb.table sources parsed from the model")
         return found
 
-    def test_the_package_carries_the_notebook_at_its_malloy_path(self):
-        self.assertTrue((self.out / "notebooks" / "eval_run.malloy").exists())
-        self.assertFalse((self.out / "eval_run.malloynb").exists())
+    def test_the_package_carries_a_malloy_report_and_no_notebook(self):
+        report = self.out / "run_report.malloy"
+        self.assertTrue(report.exists())
+        self.assertIn("##| artifact", report.read_text())
+        self.assertEqual(list(self.out.rglob("*.malloynb")), [])
 
     def test_every_declared_column_is_actually_written(self):
         for name, stem, block in self.sources():
@@ -179,6 +223,34 @@ class SourcesMatchTheCsvs(unittest.TestCase):
             shutil.rmtree(tmp, ignore_errors=True)
 
 
+class WholeRunQueries(unittest.TestCase):
+    """The app reads a few queries whole, one row per case (or per case, arm
+    and entity). With no `limit:` Publisher cuts one at its default 1000 rows
+    and the app shows a short run as if it were whole. Checked on the text:
+    compiling Malloy needs a server."""
+
+    # Named queries the app reads whole whose rows are one per arm or per cluster.
+    FEW = {"run_summary", "run_effort", "run_retrieval", "backlog"}
+
+    def test_every_query_the_app_reads_whole_has_a_limit(self):
+        model = MALLOY.read_text()
+        app = (MALLOY.parent / "public" / "app.js").read_text()
+        main = app[app.index("async function main()"):]
+        problems = []
+        for text in re.findall(r"query\('(run: [^']+)'\)", main):
+            name = re.match(r"run: (\w+)", text).group(1)
+            if "->" in text:
+                if "limit:" not in text:
+                    problems.append(text)
+                continue
+            if name in self.FEW:
+                continue
+            body = re.search(rf"^query: {name} is .*?^\}}", model, re.M | re.S).group(0)
+            if not re.search(r"^  limit: \d+", body, re.M):
+                problems.append(name)
+        self.assertEqual(problems, [])
+
+
 class RowsGoldenInAFile(unittest.TestCase):
     """A rows golden kept in a CSV showed as unanswerable in the cases table."""
 
@@ -241,6 +313,16 @@ class RefusalsAndServing(unittest.TestCase):
         self.assertIn("--without-diagnosis", p.stderr)
         self.assertFalse((self.tmp / "pkg").exists())
 
+    def test_a_run_with_no_answer_attempt_is_refused_not_built_empty(self):
+        """A retrieval-only run (searches, no answer) built a report of zero calls and zero entities that said it
+        succeeded."""
+        (self.run / "events.jsonl").write_text("\n".join(json.dumps(e) for e in EVENTS if e.get("kind") != "attempt")
+                                               + "\n")
+        p = self.build("--out", str(self.tmp / "pkg"), "--without-diagnosis")
+        self.assertNotEqual(p.returncode, 0)
+        self.assertIn(f"no answer attempt in {self.run}", p.stderr)
+        self.assertFalse((self.tmp / "pkg").exists())
+
     def test_an_out_inside_a_malloy_package_is_refused(self):
         (self.tmp / "model").mkdir()
         (self.tmp / "model" / "publisher.json").write_text("{}")
@@ -256,15 +338,15 @@ class RefusalsAndServing(unittest.TestCase):
         out = self.tmp / "pkg"
         p = self.build("--out", str(out), "--no-register")
         self.assertEqual(p.returncode, 0, p.stderr)
-        want = ["# case matrix: http://localhost:4881/environments/truth/packages/pkg/",
-                "# notebook:    http://localhost:4881/truth/pkg/notebooks/eval_run"]
+        want = ["# data app:    http://localhost:4881/environments/truth/packages/pkg/",
+                "# report:      http://localhost:4881/truth/pkg/run_report"]
         for line in want:
             self.assertIn(line, p.stdout)
             self.assertIn(line, (out / "README.md").read_text())
 
     def test_with_no_truth_section_it_registers_nowhere(self):
         # Not a guessed truth port, and not the model server: the package
-        # holds the answer key, and the model server is the answerer's.
+        # holds the golden, and the model server is the answerer's.
         (self.run / "clusters.jsonl").write_text("")
         (self.sset / "eval.toml").write_text("[model]\nport = 4000\n")
         p = self.build("--out", str(self.tmp / "pkg"))
@@ -281,7 +363,7 @@ class RefusalsAndServing(unittest.TestCase):
         (self.sset / "eval.toml").write_text("[model]\nport = 4000\n")
         p = self.build("--out", str(self.tmp / "pkg"), "--on-model-server")
         self.assertEqual(p.returncode, 0, p.stderr)
-        self.assertIn("# this is the MODEL server: the package holds the answer key",
+        self.assertIn("# this is the MODEL server: the package holds the golden",
                       p.stdout)
         self.assertIn("curl -sS -X POST http://localhost:4000/api/v0/environments/"
                       "examples/packages", p.stdout)
@@ -361,6 +443,43 @@ class Register(unittest.TestCase):
         got = build_run_package.register("http://127.0.0.1:9", "truth",
                                          pathlib.Path("/x/eval-r1"))
         self.assertIsNotNone(got)
+
+
+class YesNoColumnsCompareAsStrings(unittest.TestCase):
+    """A yes/no column is cast before it is compared to 'true' or 'false'.
+
+    DuckDB reads a populated true/false CSV column as BOOLEAN and an empty one
+    as VARCHAR. Since Malloy 0.0.442 an uncast `submitted = 'true'` fails on
+    the BOOLEAN one with "Cannot compare a boolean to a string", which stopped
+    the run package registering (HTTP 424). `::string = 'true'` works on both."""
+
+    COMPARE = re.compile(r"([\w.:]+)\s*(?:=|!=|\?)\s*'(?:true|false)'")
+
+    def test_every_template_casts_before_comparing(self):
+        bad = []
+        for t in sorted((HERE.parent / "templates").rglob("*.malloy.tmpl")):
+            for n, line in enumerate(t.read_text().splitlines(), 1):
+                code = line.split("--", 1)[0]
+                for m in self.COMPARE.finditer(code):
+                    if not m.group(1).endswith("::string"):
+                        bad.append(f"{t.name}:{n}: {m.group(0)}")
+        self.assertEqual(bad, [])
+
+    # The run package reads its CSVs untyped, so each of these is BOOLEAN when
+    # populated and VARCHAR when empty. Used bare, `where: unmeasured` fails on
+    # the empty one ("Can't use type string"), which a run with no calls has.
+    YES_NO = ("submitted", "contaminated", "failed", "counts", "is_error", "unmeasured")
+
+    def test_the_run_package_never_reads_a_yes_no_column_bare(self):
+        bad = []
+        for n, line in enumerate(MALLOY.read_text().splitlines(), 1):
+            code = line.split("--", 1)[0]
+            if "where:" not in code:
+                continue
+            for col in self.YES_NO:
+                for m in re.finditer(rf"(?<![\w.]){col}\b(?!::string| is\b)", code):
+                    bad.append(f"{n}: {code.strip()}")
+        self.assertEqual(bad, [])
 
 
 if __name__ == "__main__":

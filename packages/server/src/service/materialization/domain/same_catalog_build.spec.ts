@@ -17,14 +17,18 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { components } from "../../../api";
-import { plannedSources } from "../plan/build_plan";
+import { plannedSources } from "../plan/addressing";
 import {
    authorSqlCause,
-   carriesAuthorSql,
    isSameCatalog,
+   onSameCatalog,
 } from "./same_catalog_build";
 
 type ApiConnection = components["schemas"]["Connection"];
+
+/** Whether a definition carries author SQL: exactly when a cause is named. */
+const carriesAuthorSql = (def: unknown): boolean =>
+   authorSqlCause(def) !== undefined;
 
 const ROOT = "file:///same/";
 let connections: FixedConnectionMap;
@@ -196,7 +200,7 @@ source: daily is orders -> { group_by: id }`);
       );
    });
 
-   it("is undefined exactly when carriesAuthorSql is false, and says an unreadable definition is unreadable", async () => {
+   it("is undefined for a source Malloy writes all of, and says an unreadable definition is unreadable", async () => {
       const s = await persisted(`##! experimental.persistence
 source: orders is lake.table('orders')
 #@ persist name="daily"
@@ -288,6 +292,41 @@ describe("isSameCatalog decides by catalog identity, never by name", () => {
       expect(isSameCatalog(byString("sales"), byString("analytics"))).toBe(
          false,
       );
+   });
+
+   it("reads an unset metadataSchema as public, where DuckLake keeps the catalog", () => {
+      const unset = (name: string): ApiConnection => {
+         const c = lake(name);
+         delete c.ducklakeConnection!.catalog.metadataSchema;
+         return c;
+      };
+      expect(
+         isSameCatalog(unset("sales"), lake("analytics", { schema: "public" })),
+      ).toBe(true);
+      expect(
+         isSameCatalog(lake("sales", { schema: "public" }), unset("analytics")),
+      ).toBe(true);
+      expect(isSameCatalog(unset("sales"), unset("analytics"))).toBe(true);
+      expect(isSameCatalog(unset("sales"), lake("analytics"))).toBe(false);
+   });
+
+   it("picks what a pairing picked before, and an unset schema never makes a pick ambiguous", () => {
+      const unset = (name: string): ApiConnection => {
+         const c = lake(name);
+         delete c.ducklakeConnection!.catalog.metadataSchema;
+         return c;
+      };
+      const pub = (name: string) => lake(name, { schema: "public" });
+      // One naming the schema alike wins over one that matches only as public.
+      expect(
+         onSameCatalog(unset("m"), [pub("a"), unset("b")]).map((c) => c.name),
+      ).toEqual(["b"]);
+      // A lone one matching as public is taken.
+      expect(onSameCatalog(unset("m"), [pub("a")]).map((c) => c.name)).toEqual([
+         "a",
+      ]);
+      // Two matching only as public are none, as before.
+      expect(onSameCatalog(unset("m"), [pub("a"), pub("b")])).toEqual([]);
    });
 
    it("is never true for a non-DuckLake side", () => {

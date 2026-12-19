@@ -1,8 +1,8 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import { routeGroup } from "./annotation_reader";
 import { type LogMessage } from "@malloydata/malloy";
-import { isUnparsedReportTagFinding } from "./report_manifest";
 import {
    callAccessor,
    codePointMap,
@@ -22,6 +22,7 @@ import {
 } from "./notebook";
 import {
    docCommentText,
+   experimentalFlagKeys,
    motlyParseErrors,
    motlyTag,
    tagNumeric,
@@ -33,11 +34,39 @@ import {
    readReportTag,
 } from "./report";
 
+/** Every code the text lint reports (docs/reports.md, "Report findings"). */
+export const REPORT_TEXT_LINT_CODES = [
+   "report-artifact-unparsed",
+   "report-block-closed-early",
+   "report-block-opener-spacing",
+   "report-block-swallows-run",
+   "report-cells-removed",
+   "report-columns-ignored",
+   "report-description-below-artifact",
+   "report-givens-not-enabled",
+   "report-heading-line",
+   "report-kind-removed",
+   "report-layout-run",
+   "report-layout-unknown",
+   "report-markdown-attached-nowhere",
+   "report-markdown-block-named",
+   "report-markdown-block-unnamed",
+   "report-markdown-block-unreferenced",
+   "report-markdown-nested",
+   "report-markdown-opener",
+   "report-markdown-opener-text",
+   "report-text-after-closer",
+   "report-tile-layout-ignored",
+   "report-unterminated-block",
+] as const;
+
+export type ReportTextLintCode = (typeof REPORT_TEXT_LINT_CODES)[number];
+
 /** One finding on a report file (`report.ts`), wherever it lives. */
 export interface NotebookLintFinding {
    /** 1-based. */
    line: number;
-   code: string;
+   code: ReportTextLintCode;
    /** Starts with `Line N:` and ends with the fix. */
    message: string;
    /**
@@ -50,10 +79,10 @@ export interface NotebookLintFinding {
 }
 
 /** The code of the finding for a linear tag with no `tiles`, the retired cell format (`report.ts`). */
-export const CELLS_REMOVED = "report-cells-removed";
+export const CELLS_REMOVED = "report-cells-removed" as const;
 
 /** The code of the finding for a `layout=` value Publisher does not know. */
-export const LAYOUT_UNKNOWN = "report-layout-unknown";
+export const LAYOUT_UNKNOWN = "report-layout-unknown" as const;
 
 /**
  * Why a linear tag with no `tiles` makes no report, after its `Line N:`: the
@@ -65,7 +94,7 @@ export const CELLS_REMOVED_MESSAGE =
    "a linear report written as `run:` cells is no longer read, so this file is not a report. Fix: list its tiles in `tiles=[…]` (a text tile per prose block, a query tile per view), or remove the `## artifact` tag.";
 
 const TILE_ENTRY_FIX =
-   'Fix: every `source -> view` entry in `tiles` is a quoted string (`"orders_tiles -> headline"`), and a text entry is a bare name followed by `{ kind=text }` (`intro { kind=text }`).';
+   'Fix: every `source -> view` entry in `tiles` is a quoted string (`"orders_tiles -> headline"`), and a text entry is a quoted name followed by `{ kind="text" }` (`"intro" { kind="text" }`).';
 
 /** The first `max` characters of a line, for quoting it in a message. */
 const quoted = (line: string, max = 60) => line.trim().slice(0, max);
@@ -77,11 +106,11 @@ const asTileName = (token: string) => {
 };
 
 const tileEntryFix = (name: string) =>
-   `write \`##|(markdown) ${name}\` and list \`${name} { kind=text }\` in \`tiles\``;
+   `write \`##|(markdown) ${name}\` and list \`"${name}" { kind="text" }\` in \`tiles\``;
 
 /** A text tile for prose that cannot sit on the opener line: the name goes there and the prose below it. */
 const tileBlockFix = (name: string, body: string) =>
-   `write \`##|(markdown) ${name}\`, put \`${body}\` on the line below it, and list \`${name} { kind=text }\` in \`tiles\``;
+   `write \`##|(markdown) ${name}\`, put \`${body}\` on the line below it, and list \`"${name}" { kind="text" }\` in \`tiles\``;
 
 /**
  * Findings that explain why a report file will not show what its author wrote,
@@ -145,7 +174,7 @@ export function lintNotebookText(
    const findings: NotebookLintFinding[] = [];
    const add = (
       line: number,
-      code: string,
+      code: ReportTextLintCode,
       message: string,
       severity: "warn" | "error" = "warn",
    ) =>
@@ -161,7 +190,11 @@ export function lintNotebookText(
       children.push(root.getChild(i));
 
    let artifact: { text: string; line: number } | undefined;
-   let givensEnabled = false;
+   // The compiler-flag notes, read as Malloy merges the route.
+   const flagNotes: {
+      text: string;
+      at: { url: string; range: { start: unknown; end: unknown } };
+   }[] = [];
    let firstGiven: number | undefined;
    let closerLine: number | undefined;
    const modelNotes: string[] = [];
@@ -174,7 +207,7 @@ export function lintNotebookText(
          if (closerLine !== undefined) {
             add(
                closerLine,
-               "notebook-block-closed-early",
+               "report-block-closed-early",
                closedEarly(token.line),
             );
             closerLine = undefined;
@@ -193,8 +226,16 @@ export function lintNotebookText(
             // A block note ends at its closer, which is not part of the tag text.
             const bodyText = modelNoteBody(noteText);
             modelNotes.push(bodyText);
-            if (/^##!\s*experimental\b[\s\S]*\bgivens\b/.test(noteText))
-               givensEnabled = true;
+            if (routeOfNote(bodyText) === "!") {
+               const at = { line: lineOfNode(note), character: 0 };
+               flagNotes.push({
+                  text: bodyText,
+                  at: {
+                     url: "internal://lint.malloy",
+                     range: { start: at, end: at },
+                  },
+               });
+            }
             docNotes.push({ line: lineOfNode(note), text: bodyText });
             if (!artifact && note.start && isArtifactNoteText(noteText)) {
                artifact = {
@@ -216,7 +257,7 @@ export function lintNotebookText(
          const line = keywordLine(child, "RUN");
          add(
             line,
-            "notebook-layout-run",
+            "report-layout-run",
             "a `run:` is never shown in a notebook written as tiles, whose cells are the entries in `tiles=[…]`. Fix: define the query as a `view:` on a source, list `source -> view` in `tiles`, and delete the `run:`.",
          );
       }
@@ -225,7 +266,7 @@ export function lintNotebookText(
          for (const note of notes.filter((n) => isMarkdownNote(n.text))) {
             add(
                note.line,
-               "notebook-markdown-attached-nowhere",
+               "report-markdown-attached-nowhere",
                `\`${quoted(note.text)}\` annotates no statement, since what follows it (the end of the file, an import or export, or a \`##\` model-level note) takes no annotation. Fix: ${tileEntryFix("name")}, with the text as its body, or delete it.`,
                "error",
             );
@@ -248,10 +289,13 @@ export function lintNotebookText(
    lintBlocks();
    lintHeadings();
 
-   if (firstGiven !== undefined && !givensEnabled) {
+   if (
+      firstGiven !== undefined &&
+      !experimentalFlagKeys(flagNotes).includes("givens")
+   ) {
       add(
          firstGiven,
-         "notebook-givens-not-enabled",
+         "report-givens-not-enabled",
          "`given:` needs the givens experiment, which this file does not enable, so it does not compile. Fix: add the line `##! experimental.givens` at the top of the file.",
       );
    }
@@ -317,7 +361,7 @@ export function lintNotebookText(
                : `Did you mean \`##" ${rest}\`?`;
             add(
                token.line,
-               "notebook-block-opener-spacing",
+               "report-block-opener-spacing",
                `\`${quoted(line)}\` has no space after the route, so Malloy drops the note. ${fix}`,
             );
             continue;
@@ -326,7 +370,7 @@ export function lintNotebookText(
             const fix = `Fix: ${tileEntryFix("name")}, with the text as its body.`;
             add(
                token.line,
-               "notebook-block-opener-spacing",
+               "report-block-opener-spacing",
                `\`${quoted(line)}\` has no space after the route, so Malloy drops the note. ${fix}`,
             );
             continue;
@@ -337,7 +381,7 @@ export function lintNotebookText(
          ) {
             add(
                token.line,
-               "notebook-markdown-opener",
+               "report-markdown-opener",
                `\`${quoted(line)}\` is not on the \`(markdown)\` route, so it is not shown as prose. Fix: ${tileEntryFix("name")}, with the text as its body.`,
             );
             continue;
@@ -345,7 +389,7 @@ export function lintNotebookText(
          if (isMarkdownNote(line) || routeOfNote(line) === "text") {
             add(
                token.line,
-               "notebook-markdown-block-unnamed",
+               "report-markdown-block-unnamed",
                `\`${quoted(line)}\` is a floating \`(${routeOfNote(line)})\` line, which a ${page} does not show, since its text tiles are named blocks listed in \`tiles=[…]\`. Fix: ${tileEntryFix("name")}, or delete the line.`,
             );
             continue;
@@ -361,7 +405,7 @@ export function lintNotebookText(
                : `Fix: ${tileEntryFix("name")}, with the text as its body.`;
             add(
                token.line,
-               "notebook-heading-line",
+               "report-heading-line",
                `\`${quoted(line)}\` is read as model tags, not shown as prose. ${fix}`,
             );
          }
@@ -374,7 +418,7 @@ export function lintNotebookText(
       if (/^#\(markdown\)\S/.test(line)) {
          add(
             token.line,
-            "notebook-block-opener-spacing",
+            "report-block-opener-spacing",
             `\`${quoted(line)}\` has no space after the route, so Malloy drops the note. Did you mean \`#(markdown) ${quoted(line).slice(11)}\`?${placement("#", token.line)}`,
          );
       } else if (
@@ -383,15 +427,11 @@ export function lintNotebookText(
       ) {
          add(
             token.line,
-            "notebook-markdown-opener",
+            "report-markdown-opener",
             `\`${quoted(line)}\` is not on the \`(markdown)\` route, so it is not shown as prose. Did you mean \`#(markdown)\`?${placement("#", token.line)}`,
          );
       } else if (isMarkdownNote(line) && !leadingNoteLines.has(token.line)) {
-         add(
-            token.line,
-            "notebook-markdown-nested",
-            nestedMarkdownMessage(line),
-         );
+         add(token.line, "report-markdown-nested", nestedMarkdownMessage(line));
       }
    }
 
@@ -441,11 +481,11 @@ export function lintNotebookText(
             const fix = !asTile
                ? `write \`${sigil}|${description ? '"' : "(markdown)"}\` and put \`${after}\` on the line below it`
                : TEXT_BLOCK_NAME.test(after)
-                 ? `put a space after the route, as in \`##|(markdown) ${after}\`, and list \`${after} { kind=text }\` in \`tiles\``
+                 ? `put a space after the route, as in \`##|(markdown) ${after}\`, and list \`"${after}" { kind="text" }\` in \`tiles\``
                  : tileBlockFix("name", after);
             add(
                line,
-               "notebook-block-opener-spacing",
+               "report-block-opener-spacing",
                `\`${quoted(opener)}\` has no space after the route, so Malloy drops the note. Fix: ${fix}.${asTile || glueRoute === '"' ? "" : placement(sigil, line)}`,
             );
          } else if (markdown) {
@@ -453,7 +493,7 @@ export function lintNotebookText(
             if (!topLevel) {
                add(
                   line,
-                  "notebook-markdown-nested",
+                  "report-markdown-nested",
                   nestedMarkdownMessage(opener),
                );
             } else if (
@@ -463,34 +503,34 @@ export function lintNotebookText(
             ) {
                add(
                   line,
-                  "notebook-markdown-opener-text",
+                  "report-markdown-opener-text",
                   `\`${quoted(markdown.rest)}\` is not a valid name for a \`${spelled}\` tile, which takes one bare word of letters, digits and underscores that does not start with a digit. Fix: ${tileEntryFix(asTileName(markdown.rest))}.`,
                   "error",
                );
             } else if (opensText) {
                add(
                   line,
-                  "notebook-markdown-opener-text",
+                  "report-markdown-opener-text",
                   `\`${quoted(markdown.rest)}\` follows \`${sigil}|${spelled}\` on its opener line, where only one bare word may go (a name), so the block would show it as its first line. Fix: ${dashboardTile ? tileBlockFix("name", markdown.rest) : "move it into the body, on the line below the opener"}.${placement(sigil, line)}`,
                   "error",
                );
             } else if (markdown.name && sigil === "#") {
                add(
                   line,
-                  "notebook-markdown-block-named",
+                  "report-markdown-block-named",
                   `the name \`${markdown.name}\` on this \`${spelled}\` block means nothing on a block attached to a statement, and it is not shown. Fix: remove the name.`,
                );
             } else if (!markdown.name && dashboardTile) {
                add(
                   line,
-                  "notebook-markdown-block-unnamed",
+                  "report-markdown-block-unnamed",
                   `an unnamed \`${spelled}\` block is not shown on a ${page}, whose text tiles are named blocks listed in \`tiles=[…]\`. Fix: ${tileEntryFix("name")}, or delete the block.`,
                );
             }
          } else if (/^[ \t]*\(?markdown\)?(?=[ \t]|$)/i.test(rest)) {
             add(
                line,
-               "notebook-markdown-opener",
+               "report-markdown-opener",
                `\`${opener.trim()}\` opens a block that is not on the \`(markdown)\` route, so its body is not ${sigil === "#" ? "the statement's prose" : "a text tile"}. ${dashboardTile ? `Fix: ${tileEntryFix("name")}.` : `Did you mean \`${sigil}|(markdown)\`?${placement(sigil, line)}`}`,
             );
          }
@@ -518,7 +558,7 @@ export function lintNotebookText(
          if (!end) {
             add(
                line,
-               "notebook-unterminated-block",
+               "report-unterminated-block",
                `this block is never closed, so it runs to the end of the file and everything after the opener is prose${swallowed}. Fix: add a \`${closer}\` line where the prose ends.`,
             );
             continue;
@@ -526,7 +566,7 @@ export function lintNotebookText(
          if (nested) {
             add(
                line,
-               "notebook-block-swallows-run",
+               "report-block-swallows-run",
                `this block runs to the \`${closer}\` on line ${end.line}, and line ${nested.line} inside it opens another block, so a \`${closer}\` was probably missed before it. Fix: add \`${closer}\` before line ${nested.line}.`,
             );
          }
@@ -540,7 +580,7 @@ export function lintNotebookText(
                     : `in its own text tile (${tileEntryFix("name")}), or `;
             add(
                end.line,
-               "notebook-text-after-closer",
+               "report-text-after-closer",
                `the text after the closing \`${closer}\` (\`${trailing}\`) is dropped, not shown. Fix: put it ${own}inside the block.`,
             );
          }
@@ -558,7 +598,7 @@ export function lintNotebookText(
       if (!below) return;
       add(
          below.line,
-         "notebook-description-below-artifact",
+         "report-description-below-artifact",
          `this \`"\` note below \`## artifact\` is the ${page}'s description only because nothing sits above the tag. Fix: move it above \`## artifact\`.`,
       );
    }
@@ -573,7 +613,7 @@ export function lintNotebookText(
          add(
             line,
             LAYOUT_UNKNOWN,
-            `\`layout=${declaredLayout}\` is not a layout Publisher knows (grid, linear), so the tag's other properties decide it. Fix: write \`layout=grid\` or \`layout=linear\`.`,
+            `\`layout=${declaredLayout}\` is not a layout Publisher knows (grid, linear), so the tag's other properties decide it. Fix: write \`layout="grid"\` or \`layout="linear"\`.`,
             "error",
          );
       }
@@ -596,22 +636,24 @@ export function lintNotebookText(
       };
    }
 
-   function tagFindingText(tagText: string): [code: string, message: string] {
+   function tagFindingText(
+      tagText: string,
+   ): [code: ReportTextLintCode, message: string] {
       if (tag.status === "kind-removed")
          return [
             "report-kind-removed",
-            `\`kind=${tag.kind}\` is no longer read, so this file is not a report. Fix: remove \`kind=${tag.kind}\` and write \`layout=grid\` or \`layout=linear\`.`,
+            `\`kind=${tag.kind}\` is no longer read, so this file is not a report. Fix: remove \`kind=${tag.kind}\` and write \`layout="grid"\` or \`layout="linear"\`.`,
          ];
       if (tag.status === "cells-removed")
          return tag.unknownLayout !== undefined
             ? [
                  LAYOUT_UNKNOWN,
-                 `\`layout=${tag.unknownLayout}\` is not a layout Publisher knows (grid, linear), and the tag lists no tiles, so this file is not a report. Fix: write \`layout=grid\` or \`layout=linear\`, and list the tiles in \`tiles=[…]\`.`,
+                 `\`layout=${tag.unknownLayout}\` is not a layout Publisher knows (grid, linear), and the tag lists no tiles, so this file is not a report. Fix: write \`layout="grid"\` or \`layout="linear"\`, and list the tiles in \`tiles=[…]\`.`,
               ]
             : [CELLS_REMOVED, CELLS_REMOVED_MESSAGE];
       const [parseError] = motlyParseErrors([tagText]);
       return [
-         "notebook-artifact-unparsed",
+         "report-artifact-unparsed",
          `the \`## artifact\` tag does not parse${parseError !== undefined ? ` (${parseError})` : ""}, so its properties are not read and this file is not a report. ${/\btiles\s*=/.test(tagText) ? TILE_ENTRY_FIX : "Fix: correct the tag so it parses."}`,
       ];
    }
@@ -620,7 +662,7 @@ export function lintNotebookText(
    function lintUnreferencedMarkdownBlocks(tagNote: { text: string }): void {
       if (motlyParseErrors([tagNote.text])[0] !== undefined) return;
       const entries =
-         motlyTag([tagNote.text])?.tag("artifact")?.array("tiles") ?? [];
+         routeGroup(motlyTag([tagNote.text]), "artifact")?.array("tiles") ?? [];
       const textTiles = entries
          .filter((tile) => tagText(tile, "kind") === "text")
          .map((tile) => tagText(tile));
@@ -632,10 +674,10 @@ export function lintNotebookText(
             continue;
          add(
             block.line,
-            "notebook-markdown-block-unreferenced",
+            "report-markdown-block-unreferenced",
             bare.includes(block.name)
-               ? `the \`(${block.route})\` block \`${block.name}\` is named by a tile with no \`kind=text\`, so that tile is read as a query and the block is not shown. Fix: write \`${block.name} { kind=text }\` in \`tiles\`.`
-               : `the \`(${block.route})\` block \`${block.name}\` is not named by any entry in \`tiles=[…]\`, so it is not shown on the ${page}. Fix: delete the block, or list \`${block.name} { kind=text }\` in \`tiles\`.`,
+               ? `the \`(${block.route})\` block \`${block.name}\` is named by a tile with no \`kind="text"\`, so that tile is read as a query and the block is not shown. Fix: write \`"${block.name}" { kind="text" }\` in \`tiles\`.`
+               : `the \`(${block.route})\` block \`${block.name}\` is not named by any entry in \`tiles=[…]\`, so it is not shown on the ${page}. Fix: delete the block, or list \`"${block.name}" { kind="text" }\` in \`tiles\`.`,
          );
       }
    }
@@ -645,13 +687,13 @@ export function lintNotebookText(
       if (parseError !== undefined) {
          add(
             tagNote.line,
-            "notebook-artifact-unparsed",
+            "report-artifact-unparsed",
             `the \`## artifact\` tag does not parse (${parseError}), so its properties are not read. ${/\btiles\s*=/.test(tagNote.text) ? TILE_ENTRY_FIX : "Fix: correct the tag so it parses."}`,
             "error",
          );
          return;
       }
-      const tag = motlyTag([tagNote.text])?.tag("artifact");
+      const tag = routeGroup(motlyTag([tagNote.text]), "artifact");
       if (!tag) return;
       lintLayout(tagNote.line, tagText(tag, "layout"));
       if (linear) {
@@ -666,18 +708,18 @@ export function lintNotebookText(
             if (ignored.length === 0) continue;
             add(
                tagNote.line,
-               "notebook-tile-layout-ignored",
+               "report-tile-layout-ignored",
                `\`${ignored.join("`, `")}\` on the \`${tagText(entry) ?? "a"}\` entry is ignored, since a notebook is one column and every tile fills it. Fix: remove ${ignored.length > 1 ? "them" : "it"}.`,
             );
          }
       }
-      const columns = motlyTag(modelNotes)?.tag("dashboard");
+      const columns = routeGroup(motlyTag(modelNotes), "dashboard");
       if (linear && columns?.has("columns")) {
          const width = tagNumeric(columns, "columns");
          if (width !== 1) {
             add(
                tagNote.line,
-               "notebook-columns-ignored",
+               "report-columns-ignored",
                "`dashboard { columns }` other than 1 is ignored on a notebook, which is always one column. Fix: remove `dashboard { columns }`.",
             );
          }
@@ -697,14 +739,12 @@ export function lintNotebookText(
 export function reportedByDashboardLint(
    finding: { code?: string },
    modelPath: string,
-   dashboardFindings: readonly { model?: string; message?: string }[],
+   dashboardFindings: readonly { model?: string; code?: string }[],
 ): boolean {
    return (
-      finding.code === "notebook-artifact-unparsed" &&
+      finding.code === "report-artifact-unparsed" &&
       dashboardFindings.some(
-         (f) =>
-            f.model === modelPath &&
-            isUnparsedReportTagFinding(f.message ?? ""),
+         (f) => f.model === modelPath && f.code === "report-artifact-unparsed",
       )
    );
 }

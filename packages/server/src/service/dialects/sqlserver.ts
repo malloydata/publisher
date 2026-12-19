@@ -6,30 +6,27 @@
 import { logger } from "../../logger";
 import type { Connection } from "@malloydata/malloy";
 import { standardizeRunSQLResult } from "../gcs_s3_utils";
-import { runIntrospectionSQL, sqlLiteral } from "../introspection_sql";
+import { runIntrospectionSQL, sqlLiteralForType } from "../introspection_sql";
 import {
    groupColumnRowsIntoTables,
    withIntrospectionFailure,
 } from "../introspection_helpers";
-import type {
-   ApiConnection,
-   ApiSchema,
-   ApiTable,
-   ConnectionDialect,
-   CoreConnectionEntry,
-   NamedConnection,
+import {
+   attributesOf,
+   type ApiConnection,
+   type ApiSchema,
+   type ApiTable,
+   type ConnectionDialect,
+   type CoreConnectionEntry,
+   type NamedConnection,
 } from "./types";
 
-export const SQLSERVER: ConnectionDialect = Object.freeze({
+export const SQLSERVER: ConnectionDialect<"sqlserver"> = Object.freeze({
    type: "sqlserver",
-   // The connector is read-only: it creates no tables and has no
-   // PersistSQLResults, so a database `#@ persist` on a SQL Server source is
-   // refused at load (READ_ONLY_DIALECTS in materialization_eligibility.ts)
-   // rather than failing mid-build.
-   attributes: Object.freeze({
-      dialectName: "sqlserver",
+   // `canPersist` is false: the dialect's row is `readOnly`, since the
+   // connector creates no tables and has no PersistSQLResults.
+   attributes: attributesOf("sqlserver", {
       isPool: true,
-      canPersist: false,
       canStream: true,
    }),
    validateShape: validateSqlServerShape,
@@ -39,6 +36,8 @@ export const SQLSERVER: ConnectionDialect = Object.freeze({
       tables: listTablesForSQLServer,
    }),
 });
+
+const ALLOWED_AUTHENTICATION = ["sql", "azure-service-principal"] as const;
 
 function validateSqlServerShape(connection: ApiConnection): void {
    const sqlserver = connection.sqlserverConnection;
@@ -60,6 +59,36 @@ function validateSqlServerShape(connection: ApiConnection): void {
          `Connection '${connection.name}' has an invalid sqlserverConnection.port ` +
             `${JSON.stringify(port)} (expected an integer from 1 to 65535).`,
       );
+   }
+   // The connector also takes azure-default, azure-msi, azure-access-token and
+   // ntlm. The first two sign in as the host's own identity, which a shared
+   // server must never lend to a connection, so only these two are accepted.
+   // The API enum is documentation only: no request validation enforces it.
+   const authentication: unknown = sqlserver.authentication;
+   if (
+      authentication !== undefined &&
+      authentication !== null &&
+      authentication !== "" &&
+      !(ALLOWED_AUTHENTICATION as readonly unknown[]).includes(authentication)
+   ) {
+      throw new Error(
+         `Connection '${connection.name}' has an unsupported ` +
+            `sqlserverConnection.authentication ${JSON.stringify(authentication)} ` +
+            `(expected ${ALLOWED_AUTHENTICATION.join(" or ")}).`,
+      );
+   }
+   // The connector checks these itself, but only when it first connects; a
+   // missing one is caught here so a save fails rather than the first query.
+   if (authentication === "azure-service-principal") {
+      const missing = (
+         ["tenantId", "clientId", "clientSecret"] as const
+      ).filter((field) => !sqlserver[field]);
+      if (missing.length > 0) {
+         throw new Error(
+            `Connection '${connection.name}' uses azure-service-principal ` +
+               `authentication but is missing ${missing.join(", ")}.`,
+         );
+      }
    }
    // The driver takes the instance name over the port when given both.
    if (sqlserver.instanceName && sqlserver.port) {
@@ -89,6 +118,10 @@ function buildSqlServerEntry(connection: NamedConnection): CoreConnectionEntry {
       database: sqlserver?.database,
       user: sqlserver?.user,
       password: sqlserver?.password,
+      authentication: blankAsUnset(sqlserver?.authentication),
+      tenantId: blankAsUnset(sqlserver?.tenantId),
+      clientId: blankAsUnset(sqlserver?.clientId),
+      clientSecret: blankAsUnset(sqlserver?.clientSecret),
       encrypt: sqlserver?.encrypt,
       trustServerCertificate: sqlserver?.trustServerCertificate,
       hostNameInCertificate: blankAsUnset(sqlserver?.hostNameInCertificate),
@@ -99,9 +132,14 @@ function buildSqlServerEntry(connection: NamedConnection): CoreConnectionEntry {
 /**
  * The SQL Server schemas owning at least one table or view, as a modeler
  * addresses one (`connection.table('schema.table')`). Read from
- * `information_schema.tables`: `schemata` also lists fixed-role schemas
+ * `INFORMATION_SCHEMA.TABLES`: `SCHEMATA` also lists fixed-role schemas
  * (`db_owner`, ...) that never hold a table, and `sys.tables` would miss
  * view-only schemas, which the column listing includes.
+ *
+ * The catalog views and their columns are spelled in capitals here and in
+ * {@link listTablesForSQLServer}: under a case-sensitive collation (every
+ * Microsoft Fabric warehouse and lakehouse SQL endpoint)
+ * `information_schema.tables` names no object.
  */
 async function getSchemasForSQLServer(
    connection: ApiConnection,
@@ -115,7 +153,7 @@ async function getSchemasForSQLServer(
       async () => {
          const result = await runIntrospectionSQL(
             malloyConnection,
-            "SELECT DISTINCT table_schema AS schema_name FROM information_schema.tables ORDER BY table_schema",
+            "SELECT DISTINCT TABLE_SCHEMA AS schema_name FROM INFORMATION_SCHEMA.TABLES ORDER BY schema_name",
          );
          const rows = standardizeRunSQLResult(result);
          return rows.map((row: unknown) => {
@@ -134,11 +172,10 @@ async function getSchemasForSQLServer(
 }
 
 /**
- * A SQL Server Unicode string literal, `N'…'`. Here rather than in
- * {@link sqlLiteral}, which serves dialects with no `N'…'` syntax.
+ * A SQL Server Unicode string literal, `N'…'` ({@link sqlLiteralForType}).
  */
 function sqlserverNLiteral(value: string): string {
-   return `N'${sqlLiteral(value, "sqlserver")}'`;
+   return `N${sqlLiteralForType(value, "sqlserver")}`;
 }
 
 /** {@link sqlInFilter} for SQL Server, with each value a Unicode literal. */
@@ -165,7 +202,7 @@ async function listTablesForSQLServer(
          // marks and matches nothing against the nvarchar catalog columns.
          const result = await runIntrospectionSQL(
             malloyConnection,
-            `SELECT table_name, column_name, data_type FROM information_schema.columns WHERE table_schema = ${sqlserverNLiteral(schemaName)} ${sqlserverInFilter("table_name", tableNames)} ORDER BY table_name, ordinal_position`,
+            `SELECT TABLE_NAME AS table_name, COLUMN_NAME AS column_name, DATA_TYPE AS data_type FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = ${sqlserverNLiteral(schemaName)} ${sqlserverInFilter("TABLE_NAME", tableNames)} ORDER BY TABLE_NAME, ORDINAL_POSITION`,
          );
          const rows = standardizeRunSQLResult(result);
          return groupColumnRowsIntoTables(rows, (t) => `${schemaName}.${t}`);

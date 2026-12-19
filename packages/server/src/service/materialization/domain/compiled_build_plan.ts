@@ -4,8 +4,8 @@
 /**
  * A package's compiled build plan as the run receives it: each connection's
  * build order (`SourceBuild`), the table planned for every source, the
- * connection digests and connections a build runs on, and the two pure
- * readers the run walks it with.
+ * connection digests and connections a build runs on, and the pure readers
+ * that walk it: in build order, in dependency order, and its edges by source.
  *
  * Compiled in `plan/` (`build_plan_compile.ts`); read by the run's builds,
  * its instructions, its ownership checks and its telemetry.
@@ -22,10 +22,12 @@ import type { DeclaredFreshness } from "./freshness";
 import type { Omission } from "./omitted_sources";
 import type {
    ModelGateLines,
+   PersistedQueryName,
    PersistedViewName,
    SourceBuild,
 } from "./package_plan";
 import type { MaterializePlan, TablePlan } from "./table_plans";
+import type { TargetContainer } from "./target_containers";
 import type { UpstreamSchemaReadings } from "./upstream_schemas";
 
 export type { SourceBuild } from "./package_plan";
@@ -60,10 +62,23 @@ export interface CompiledBuildPlan<Finding = unknown> {
     * Each connection's configured type, by name (`postgres`, `duckdb`,
     * `ducklake`, ...), resolved through the package, so the package's DuckDB
     * sandbox reads `duckdb`. Data, like the digests, so the plan derives the
-    * same in the package-load worker. The `storage=` gate reads it
-    * (materialization_eligibility.ts). Absent: none recorded.
+    * same in the package-load worker. Absent: none recorded.
+    *
+    * A `publisher` proxy the plan plans as the host
+    * (`planProxiesAsHost`, simulated materialization of an unversioned
+    * package) records the type of the host connection it stands for, so
+    * every type-dependent check applies the host's rules to it; it is
+    * listed in {@link proxiedConnections}. Otherwise a proxy records
+    * `publisher`.
     */
    connectionTypes?: Record<string, string>;
+   /**
+    * The `publisher` proxies whose {@link connectionTypes} entry is their
+    * host connection's type, by name, sorted: for a message that says the
+    * host would decide the same. Data, as `connectionTypes` is. Absent:
+    * proxies plan as proxies.
+    */
+   proxiedConnections?: string[];
    /**
     * The connections configured `managed` (a catalog an orchestrator
     * provisions, whose tables are built inside the catalog by SQL Malloy
@@ -89,7 +104,51 @@ export interface CompiledBuildPlan<Finding = unknown> {
     * once the folds are decided; every plan-side reader of an address reads
     * it.
     */
-   addresses?: Readonly<Record<string, string | { unaddressable: string }>>;
+   addresses?: Readonly<
+      Record<
+         string,
+         | string
+         | {
+              unaddressable: string;
+              code?: string;
+              withheld?: readonly string[];
+           }
+      >
+   >;
+   /**
+    * What each planned table's build reads, by sourceID: the inputs of its
+    * text address's upstream fold (`plan/text_addresses.ts`).
+    */
+   addressReads?: Readonly<
+      Record<
+         string,
+         {
+            reads: readonly {
+               connectionName: string;
+               kind: "table" | "virtual" | "sql";
+               handle: string;
+               columns: readonly string[] | "all";
+            }[];
+            sqlOutputs: Readonly<
+               Record<
+                  string,
+                  {
+                     columns: readonly { name: string; nativeType: string }[];
+                     dialect?: string;
+                  }
+               >
+            >;
+            input?: string;
+         }
+      >
+   >;
+   /**
+    * Each planned table's text address (`publisher-stored/1`), or why it has
+    * none, by sourceID: computed beside {@link addresses}, read by nothing
+    * until the flip. Absent when the plan was not given the package's
+    * answers (the load worker's plan).
+    */
+   textAddresses?: Readonly<Record<string, string | { untextable: string }>>;
    /** Findings on the authored `#@` annotations (see annotation_reader). */
    annotationFindings?: Finding[];
    /**
@@ -99,6 +158,8 @@ export interface CompiledBuildPlan<Finding = unknown> {
    modelGateLines?: ModelGateLines;
    /** Each persisted view's build source, named as its author wrote it. */
    persistedViews?: Record<string, PersistedViewName>;
+   /** Each persisted named query's build source, named as its author wrote it. */
+   persistedQueries?: Record<string, PersistedQueryName>;
    /**
     * Each `#(materialize)` uniqueness check's compiler over a run's compiler
     * manifest, by `keyCheckCompilerKey`; set only on a plan compiled on the thread
@@ -118,47 +179,32 @@ export interface CompiledBuildPlan<Finding = unknown> {
     */
    accessReads?: readonly string[];
    /**
-    * What the plan judged each upstream's compared strings by while its
-    * table was not bound, by {@link stringCapabilityKey}: the
-    * `capabilityFingerprint` (`string_reads.ts`) of the source capability it
-    * read. When a later read differs, the plan is derived again. Absent:
-    * none judged.
+    * The container each source refused `container_not_found` was placed in,
+    * by sourceID: what a later check reads again to tell whether it exists
+    * now (`Package.replanIfContainersAppeared`). Absent: none refused so.
     */
-   stringCapabilityReads?: Readonly<Record<string, string>>;
+   missingContainers?: Readonly<Record<string, TargetContainer>>;
    /**
-    * Each source served through another's `#@ persist` table rather than
+    * Each source served through another's stored table rather than
     * planned (an extension or rename that only inherits `#@ persist`), by
-    * its sourceID: the source whose table it reads, and its own effective
-    * freshness short of the package layer. The table takes the narrowest of
-    * its sources' declarations, as when every one was planned at its
-    * address. Absent: none.
+    * its sourceID: the source whose table it reads, and the freshness keys
+    * it writes of its own. It follows that table's freshness; for one
+    * release its own keys still fold into the table, and the plan reports
+    * them (`freshness-key-on-follower`). Absent: none.
     */
    servedThroughFreshness?: Readonly<Record<string, ServedThroughFreshness>>;
 }
 
 /** One {@link CompiledBuildPlan.servedThroughFreshness} entry. */
 export interface ServedThroughFreshness {
-   /** The sourceID of the `#@ persist` source whose table it reads. */
+   /** The sourceID of the `#@ persist` or `#(materialize)` source whose table it reads. */
    owner: string;
-   /** Its own effective freshness, source and model-file layers only. */
+   /** The freshness keys its own `#@` notes write, or null when none. */
    freshness: DeclaredFreshness | null;
-}
-
-/** The key {@link CompiledBuildPlan.stringCapabilityReads} holds an upstream in a destination by. */
-export function stringCapabilityKey(
-   sourceID: string,
-   destination: string,
-): string {
-   return JSON.stringify([sourceID, destination]);
-}
-
-/** The upstream and destination a {@link stringCapabilityKey} names. */
-export function stringCapabilityKeyParts(key: string): {
-   sourceID: string;
-   destination: string;
-} {
-   const [sourceID, destination] = JSON.parse(key) as [string, string];
-   return { sourceID, destination };
+   /** Its name, as the plan's finding names it. */
+   name?: string;
+   /** The package-relative model path that declares it. */
+   modelPath?: string;
 }
 
 /**
@@ -167,15 +213,35 @@ export function stringCapabilityKeyParts(key: string): {
  */
 export const EVERY_SOURCE = "*";
 
-/** The planned sources of `build` in build order, skipping any not in `tables`. */
+/**
+ * The planned sources of `build` in build order, each with the sourceID it
+ * is planned under, skipping any not in `tables`.
+ */
 export function* sourcesInBuildOrder(
    build: SourceBuild,
    tables: Readonly<Record<string, { source: PersistSource }>>,
-): Iterable<PersistSource> {
+): Iterable<{ sourceID: string; source: PersistSource }> {
    for (const sourceID of build.order) {
       const source = tables[sourceID]?.source;
-      if (source) yield source;
+      if (source) yield { sourceID, source };
    }
+}
+
+/**
+ * Each source's edges, by sourceID: every build that lists it, its edges
+ * concatenated in the builds' order. The plan's edges as its refusals, a run
+ * and a simulation read them.
+ */
+export function edgesBySourceID(
+   builds: readonly SourceBuild[],
+): Map<string, string[]> {
+   const out = new Map<string, string[]>();
+   for (const build of builds) {
+      for (const [sourceID, reads] of Object.entries(build.dependsOn ?? {})) {
+         out.set(sourceID, [...(out.get(sourceID) ?? []), ...reads]);
+      }
+   }
+   return out;
 }
 
 /**

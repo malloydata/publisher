@@ -26,7 +26,6 @@ ORDER BY 2 desc NULLS LAST
 -- generated files
 
 -- ==== <pkg>/m.malloy
-##! experimental.persistence
 ##! experimental { persistence }
 import "raw.malloy"
 
@@ -36,5 +35,9 @@ source: spaced is orders_raw -> {
   aggregate: `line total` is amount.sum()
 }
 
+-- ==== <pkg>/m.malloy.materialize.malloy
+##! experimental.persistence
+import { spaced__mat__base is spaced } from 'm.malloy'
+
 #@ persist name="spaced"
-source: spaced__persist is spaced
+source: spaced__mat is spaced__mat__base

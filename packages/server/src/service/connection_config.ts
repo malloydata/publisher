@@ -10,6 +10,7 @@ import {
    getExtensionFetchPolicy,
    isDuckdbSetupSqlAllowed,
 } from "../config";
+import { noteDeprecated } from "../deprecation_notes";
 import { BadRequestError } from "../errors";
 import {
    postgresStatementTimeoutMs,
@@ -21,7 +22,10 @@ import type { CoreConnectionEntry, NamedConnection } from "./dialects/types";
 import { logger } from "../logger";
 import { resolveCloudStorageCredentials } from "./gcs_s3_utils";
 import { simulationActive } from "./simulation";
+import { DUCKLAKE } from "./dialects/ducklake";
 import { PUBLISHER } from "./dialects/publisher";
+import { reservedCatalogNameRefusal } from "./reserved_catalog_names";
+import { MAX_STATEMENT_TIMEOUT_MS } from "./sessions/timeouts";
 import {
    ALLOW_UNVERIFIED_SSH_HOST_KEY_ENV,
    allowUnverifiedHostKey,
@@ -48,6 +52,14 @@ export type EnvironmentConnectionMetadata = {
    databasePath?: string;
    workingDirectory: string;
    proxy?: ApiConnection["proxy"];
+   /**
+    * A connection test's probe: its sessions log in fresh and are never
+    * lent from, or kept in, the connection's pool, so a test proves the
+    * credentials it was given.
+    */
+   probe?: boolean;
+   /** The environment the connection belongs to, as /status names it. */
+   environmentName?: string;
 };
 
 export type AssembledEnvironmentConnections = {
@@ -152,6 +164,65 @@ export function validateConnectionSqlFields(
    });
 }
 
+/**
+ * Why each name of `connection` that becomes a DuckDB catalog alias is one
+ * DuckDB reserves (reserved_catalog_names.ts): a DuckLake connection's own
+ * name, which its catalog is attached as, and each `attachedDatabases[]` name
+ * of a database type (postgres, bigquery, snowflake), which is attached under
+ * it. Nothing else is attached by its name: a Postgres connection named
+ * `main`, or a `gcs`, `s3` or `azure` entry (only a secret, named from it), is
+ * not refused.
+ */
+export function reservedAttachNameRefusals(
+   connection: Partial<ApiConnection>,
+): string[] {
+   const refusals: string[] = [];
+   if (connection.type === DUCKLAKE.type) {
+      const refusal = reservedCatalogNameRefusal(
+         connection.name,
+         `The name of DuckLake connection "${connection.name}"`,
+      );
+      if (refusal !== undefined) refusals.push(refusal);
+   }
+   const attached = connection.duckdbConnection?.attachedDatabases;
+   if (Array.isArray(attached)) {
+      attached.forEach((attachedDb, index) => {
+         const entry = attachedDb as { name?: unknown; type?: unknown } | null;
+         if (!attachesUnderItsName(entry?.type)) return;
+         const refusal = reservedCatalogNameRefusal(
+            entry?.name,
+            `attachedDatabases[${index}].name on connection "${connection.name}"`,
+         );
+         if (refusal !== undefined) refusals.push(refusal);
+      });
+   }
+   return refusals;
+}
+
+/** Whether an `attachedDatabases[]` entry of `type` is ATTACHed under its name. */
+export function attachesUnderItsName(type: unknown): boolean {
+   return (
+      typeof type === "string" &&
+      connectionDialectOf(type)?.attached !== undefined
+   );
+}
+
+/**
+ * Throws the first {@link reservedAttachNameRefusals} entry. Called where a
+ * connection is authored (a create, an update, a test, an environment write),
+ * never at config load: such a config may predate the check, and a load
+ * failure would take its whole environment down. Load only warns
+ * ({@link assembleEnvironmentConnections}); a DuckLake connection's attach
+ * then refuses its name (assertAttachableCatalogName), failing that one
+ * connection, and an attached database under one is skipped.
+ */
+export function validateReservedAttachNames(
+   connection: Partial<ApiConnection>,
+): void {
+   const [refusal] = reservedAttachNameRefusals(connection);
+   if (refusal !== undefined) throw new Error(refusal);
+}
+
 // Narrows the environment-author API surface: rejects securityPolicy,
 // allowedDirectories, etc., and admits setupSQL only behind
 // PUBLISHER_ALLOW_DUCKDB_SETUP_SQL. It is NOT a filesystem isolation boundary:
@@ -195,7 +266,7 @@ export function validateDuckdbApiSurface(connection: ApiConnection): void {
    }
    if (getExtensionFetchPolicy() === "local-only") {
       throw new Error(
-         `setupSQL is not allowed on DuckDB connection "${connection.name}" when EXTENSION_FETCH_POLICY is "local-only".`,
+         `setupSQL is not allowed on DuckDB connection "${connection.name}" when PUBLISHER_DUCKDB_EXTENSION_FETCH_POLICY is "local-only".`,
       );
    }
 }
@@ -375,12 +446,103 @@ function validateProxyShape(
    }
 }
 
+/** A connection's own pool sizes (`queryPoolSize`, `buildPoolSize`), the ones it sets. */
+export function connectionPoolSizes(api: {
+   queryPoolSize?: number | null;
+   buildPoolSize?: number | null;
+}): { query?: number; build?: number } | undefined {
+   const query =
+      typeof api.queryPoolSize === "number" ? api.queryPoolSize : undefined;
+   const build =
+      typeof api.buildPoolSize === "number" ? api.buildPoolSize : undefined;
+   if (query === undefined && build === undefined) return undefined;
+   return {
+      ...(query !== undefined ? { query } : {}),
+      ...(build !== undefined ? { build } : {}),
+   };
+}
+
+/**
+ * A connection's session fields (docs/database-sessions.md): `queryPoolSize`
+ * and `buildPoolSize`, whole numbers of sessions of at least 1;
+ * `sessionLimit`, retired (a whole number of at least 1, then ignored, with
+ * a warning at each load); and
+ * `pooler`, `none` or `transaction`.
+ */
+function validateSessionFields(connection: ApiConnection): void {
+   for (const field of ["queryPoolSize", "buildPoolSize"] as const) {
+      const size: unknown = connection[field];
+      if (
+         size !== undefined &&
+         size !== null &&
+         !(typeof size === "number" && Number.isInteger(size) && size >= 1)
+      ) {
+         throw new BadRequestError(
+            `Connection '${connection.name}' has ${field} ${JSON.stringify(size)}: expected a whole number of sessions, at least 1.`,
+         );
+      }
+   }
+   const limit: unknown = connection.sessionLimit;
+   if (limit !== undefined && limit !== null) {
+      // Ignored, but still held to the schema's minimum, as it was before.
+      if (
+         !(typeof limit === "number" && Number.isInteger(limit) && limit >= 1)
+      ) {
+         throw new BadRequestError(
+            `Connection '${connection.name}' has sessionLimit ${JSON.stringify(limit)}: expected a whole number of sessions, at least 1.`,
+         );
+      }
+      // Counted and warned at each load of the connection, as the other
+      // config warnings here are: no module state remembers it.
+      // deprecation:connection-session-limit
+      noteDeprecated("connection_session_limit", {
+         vars: { connection: String(connection.name) },
+         fields: { connection: connection.name },
+      });
+   }
+   const build: unknown = connection.buildStatementTimeoutMs;
+   if (
+      build !== undefined &&
+      build !== null &&
+      !(
+         typeof build === "number" &&
+         Number.isInteger(build) &&
+         build >= 0 &&
+         build <= MAX_STATEMENT_TIMEOUT_MS
+      )
+   ) {
+      throw new BadRequestError(
+         `Connection '${connection.name}' has buildStatementTimeoutMs ${JSON.stringify(build)}: expected a whole number of milliseconds from 0 (none) to ${MAX_STATEMENT_TIMEOUT_MS}.`,
+      );
+   }
+   const pooler: unknown = connection.pooler;
+   if (
+      pooler !== undefined &&
+      pooler !== null &&
+      pooler !== "none" &&
+      pooler !== "transaction"
+   ) {
+      throw new BadRequestError(
+         `Connection '${connection.name}' has pooler ${JSON.stringify(pooler)}: expected "none" or "transaction".`,
+      );
+   }
+}
+
 function validateConnectionShape(
    connection: ApiConnection,
    origin: ConnectionOrigin = "connection",
 ): void {
    if (connection.proxy) {
       validateProxyShape(connection, connection.proxy);
+   }
+
+   // `managed` serves a DuckLake catalog of its own tables. On another type,
+   // raw SQL would be gated as managed while builds treated it as unmanaged.
+   if (connection.managed === true && connection.type !== DUCKLAKE.type) {
+      throw new BadRequestError(
+         `Connection '${connection.name}' sets managed: true, which only a DuckLake connection takes; ` +
+            `it is type '${connection.type}'. Remove managed, or set it to false.`,
+      );
    }
 
    // A direct connection's sslmode, when set, replaces the deployment
@@ -404,6 +566,7 @@ function validateConnectionShape(
          connection.postgresConnection,
       );
    }
+   validateSessionFields(connection);
 
    // Type-specific shape checks; postgres and mysql have none of their own.
    connectionDialectOf(connection.type)?.validateShape?.(connection, origin);
@@ -449,8 +612,9 @@ function declarableDestinationTypes(): string[] {
  * connection name. A connection and a destination may share a name and a
  * config, so without separate roots they would share one pooled instance, and
  * `ATTACH OR REPLACE … AS <name>` would let one replace the other's attach and
- * a query read across the two. (If malloydata/malloy#3006 changes the share
- * key, re-check that it still excludes the name.)
+ * a query read across the two. Publisher's own isolation scope
+ * (duckdb_instance_sharing.ts) keeps them apart too, whatever the share key
+ * digests; the separate root keeps their files apart.
  *
  * Dot-prefixed like `.staging`/`.retired`, so a walk that enumerates an
  * environment for package trees cannot mistake it for one.
@@ -608,6 +772,12 @@ export function validateStorageDestinations(
          });
          continue;
       }
+      // A destination is attached on its build session as its own name.
+      const reservedName = reservedCatalogNameRefusal(name, "The name");
+      if (reservedName !== undefined) {
+         rejected.push({ name, reason: reservedName });
+         continue;
+      }
       if (seen.has(name)) {
          rejected.push({
             name,
@@ -628,8 +798,8 @@ export function validateStorageDestinations(
          // The full credential check, which validateConnectionShape cannot
          // afford (its throw fails a whole environment): a destination is only
          // attached at its first BUILD, so a missing credential would surface
-         // hours after the config change. Both arms, in the attach path's
-         // precedence (attachDuckLakeWithMode takes s3 over gcs).
+         // hours after the config change. Every arm, in the attach path's
+         // precedence (attachDuckLakeWithMode takes s3 over gcs over azure).
          const storage = destination.ducklakeConnection?.storage;
          if (storage?.s3Connection) {
             resolveCloudStorageCredentials(
@@ -649,6 +819,16 @@ export function validateStorageDestinations(
                type: "gcs",
                gcsConnection: storage.gcsConnection,
             });
+         } else if (storage?.azureConnection) {
+            resolveCloudStorageCredentials(
+               {
+                  name,
+                  type: "azure_storage",
+                  azureStorageConnection: storage.azureConnection,
+               },
+               // The operator's own configuration, as for S3 above.
+               "storage-destination",
+            );
          }
       } catch (error) {
          rejected.push({ name, reason: (error as Error).message });
@@ -784,7 +964,7 @@ function canonicalizeJsonValue(value: unknown): unknown {
  * registry (which strips nulls on its own path). A surviving `null` reaches
  * `makeDigest`, which reads `.length` off each part, and throws on the first
  * digest; the package-load worker takes that digest, so the whole package fails
- * to load ("import reference failure") while /compile still succeeds.
+ * to load while /compile still succeeds.
  *
  * Nulls come from an explicit `null` in publisher.config.json or a client
  * serializing unset optionals over POST /connections, and persist through the
@@ -817,6 +997,18 @@ function buildCoreEntry(
    return dialect.coreEntry(connection, environmentPath);
 }
 
+/**
+ * DuckDB files the server itself writes (the logs store), by absolute path.
+ * An environment `duckdb` connection on one of them is exempt from the rule
+ * that a DuckDB connection declares attachedDatabases or setupSQL.
+ */
+const publisherOwnedDuckDBFiles = new Set<string>();
+
+/** Mark `databasePath` as a DuckDB file the server owns; see {@link publisherOwnedDuckDBFiles}. */
+export function registerPublisherOwnedDuckDBFile(databasePath: string): void {
+   publisherOwnedDuckDBFiles.add(databasePath);
+}
+
 export function assembleEnvironmentConnections(
    connections: ApiConnection[] = [],
    environmentPath = "",
@@ -844,18 +1036,27 @@ export function assembleEnvironmentConnections(
 
       processedConnections.add(connection.name);
       validateDuckdbApiSurface(connection);
-      validateConnectionShape(connection, origin);
+      for (const refusal of reservedAttachNameRefusals(connection)) {
+         logger.warn(
+            `${refusal} Publisher will not attach a database under it.`,
+         );
+      }
+      const isDuckLake = connection.type === "ducklake";
+      const isDuckdb = connection.type === "duckdb";
+      const databasePath = isDuckdb
+         ? path.join(environmentPath, `${connection.name}.duckdb`)
+         : undefined;
+      // A file Publisher owns (the logs store) needs no setup to be useful:
+      // the server writes it. Every other DuckDB connection must declare one.
+      if (!(databasePath && publisherOwnedDuckDBFiles.has(databasePath))) {
+         validateConnectionShape(connection, origin);
+      }
       warnOnConnectionQueryMetadata(connection);
 
       const apiConnection = cloneApiConnection(connection);
       apiConnection.attributes = getStaticConnectionAttributes(connection.type);
       const attachedDatabases =
          connection.duckdbConnection?.attachedDatabases ?? [];
-      const isDuckLake = connection.type === "ducklake";
-      const isDuckdb = connection.type === "duckdb";
-      const databasePath = isDuckdb
-         ? path.join(environmentPath, `${connection.name}.duckdb`)
-         : undefined;
 
       metadata.set(connection.name, {
          apiConnection,

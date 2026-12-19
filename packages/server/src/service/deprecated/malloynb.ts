@@ -8,7 +8,7 @@
  */
 
 import { MalloySQLParser } from "@malloydata/malloy-sql";
-import { NOTEBOOK_FILE_SUFFIX } from "../../constants";
+import { NOTEBOOK_FILE_SUFFIX, REPORTS_DOCS_URL } from "../../constants";
 
 /**
  * `PackageWarning.code` of a `.malloynb` code cell the query route refuses for
@@ -43,10 +43,10 @@ export const MALLOYNB_CELLS_LISTED = {
 /** A refused cell's warning, as the package lint builds it. */
 interface CellFinding {
    model?: string;
-   code?: string;
+   code: string;
    reason?: string;
    severity?: "warn" | "error";
-   message?: string;
+   message: string;
 }
 
 /**
@@ -148,7 +148,7 @@ export function listMalloynbCellFindings<F extends CellFinding>(
 }
 
 const FIX_AND_RELOAD =
-   "The legacy .malloynb section of docs/reports.md gives the fix for each " +
+   `The legacy .malloynb section of ${REPORTS_DOCS_URL}#legacy-malloynb-files gives the fix for each ` +
    "reason, and a reload after fixing lists what remains.";
 
 /** `2`, `2 and 3`, `2, 3 and 4`. */

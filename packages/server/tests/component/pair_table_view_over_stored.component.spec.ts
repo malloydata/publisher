@@ -23,7 +23,8 @@
  *    the table rather than rebuilding it again.
  *  - A view that reads a measure the joined source declares does not compile
  *    over the re-root (the join carries only the stored dimensions): it is
- *    built from its definition and labelled `recomputed`, never `reused`.
+ *    refused at plan as `upstream_table_unusable`, never built from its
+ *    definition.
  *
  * DuckDB, and Postgres when `PUBLISHER_TEST_POSTGRES_URL` names one.
  */
@@ -149,7 +150,7 @@ source: orders is warehouse.table('__T__pv_orders') extend {
 }
 
 source: s is orders extend {
-  #@ persist name="__T__pv_v2"
+  #(materialize) name="__T__pv_v2"
   view: by_cust is {
     group_by: cust
     aggregate:
@@ -193,7 +194,7 @@ const MECHANISMS: Mechanism[] = [
       label: "persisted view through one join",
       model: `${ONE_LEVEL}
 source: s is orders extend {
-  #@ persist name="__T__pv_v"
+  #(materialize) name="__T__pv_v"
   view: by_cust is {
     ${ONE_LEVEL_AGGREGATES}
   }
@@ -207,7 +208,7 @@ source: s is orders extend {
    {
       label: "persisted query through one join",
       model: `${ONE_LEVEL}
-#@ persist name="__T__pv_q"
+#(materialize) name="__T__pv_q"
 query: q is orders -> {
     ${ONE_LEVEL_AGGREGATES}
 }
@@ -637,14 +638,11 @@ for (const tier of tiers) {
       });
 
       it("refuses the view as schema_incompatible, naming the upstream and the check, and never builds it from raw", () => {
-         // Recorded as failed: an entry with the error and no build.
+         // Recorded as failed, with no entry: the failure only.
          const view = Object.values(entriesOf(run)).filter((e) =>
             MECHANISMS[0].downstream.test(e.sourceName ?? ""),
-         ) as (Entry & { error?: string })[];
-         expect(view).toHaveLength(1);
-         expect(view[0].error).toEqual(expect.any(String));
-         expect(view[0].builtAt).toBeUndefined();
-         expect(view[0].contract).toBeUndefined();
+         );
+         expect(view).toHaveLength(0);
          const failures = failuresOf(run).filter((x) =>
             MECHANISMS[0].downstream.test(x.sourceName ?? ""),
          );
@@ -670,7 +668,7 @@ source: orders is warehouse.table('__T__pv_orders') extend {
 }
 
 source: s is orders extend {
-  #@ persist name="__T__pv_vm"
+  #(materialize) name="__T__pv_vm"
   view: by_cust is { group_by: cust; aggregate: item_total is items.item_total }
 }
 `;

@@ -2,8 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * An incremental extension table's refresh over its parent's table
- * (extension chains, case 2): what the parent's step in this run, and the
+ * An incremental extension table's refresh over its parent's table: what the parent's step in this run, and the
  * build of the parent's table the extension last read, allow its own step
  * ({@link coordinateWithParent}), and which build of the parent's table a
  * boundary is reached over ({@link ledgerParentOf}).
@@ -27,6 +26,7 @@
 import {
    LEDGER_ADVANCES_CAP,
    type LedgerAdvanceChain,
+   type LedgerParent,
    readAdvanceChain,
 } from "../domain/incremental";
 import type { ManifestEntry } from "../domain/types";
@@ -35,7 +35,6 @@ import {
    compareBounds,
    type ExtensionParent,
    type IncrementalLineage,
-   type LedgerParent,
    type RecordedBoundary,
    type UpstreamBounds,
    type WatermarkBound,
@@ -66,8 +65,6 @@ export interface ParentStep {
     */
    priorBuiltAt?: string;
 }
-
-export type { UnprovenGeneration } from "../domain/incremental";
 
 /**
  * The bounds the parent allows an extension's step, or undefined for a
@@ -407,8 +404,8 @@ export function incrementalEntriesOf(
 /**
  * For a standalone run: which build of each parent's table each bound entry
  * was reached over, from its ledger's `parent`, else its `builtFrom`, by the
- * entry's address. What an extension last read when the local ledger store
- * (which holds no parent) cannot say.
+ * entry's address. What an extension last read when its recorded boundary
+ * (an older entry, with no `parent`) cannot say.
  */
 export function boundParentReads(
    entries: Iterable<[string, Pick<ManifestEntry, "ledger" | "builtFrom">]>,

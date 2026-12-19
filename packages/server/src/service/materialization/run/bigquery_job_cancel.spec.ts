@@ -30,7 +30,7 @@ import {
    type BigQueryJobLister,
 } from "./passthrough/bigquery";
 import {
-   buildSourceIntoStorage,
+   buildGeneration,
    issuePassthroughRead,
    type BuildSessionDeps,
 } from "./materialization_build_session";
@@ -366,7 +366,7 @@ describe("F-22: a cancelled BigQuery read is marked and cancelled", () => {
       }
    });
 
-   it("buildSourceIntoStorage cancels its BigQuery read's job when the run is cancelled mid-read", async () => {
+   it("buildGeneration cancels its BigQuery read's job when the run is cancelled mid-read", async () => {
       const run = new AbortController();
       let readSQL = "";
       const stub = stubJobs(() => [{ id: "the-read", query: readSQL }]);
@@ -388,7 +388,7 @@ describe("F-22: a cancelled BigQuery read is marked and cancelled", () => {
       mkdirSync(storageDestinationRoot(dir), { recursive: true });
       try {
          await expect(
-            buildSourceIntoStorage({
+            buildGeneration({
                destinationName: "lake",
                destinationConnection: {
                   name: "lake",

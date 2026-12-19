@@ -43,16 +43,19 @@ import {
 import { POSTGRES_COLLATION } from "../../src/service/materialization/serve/collation/postgres";
 import { catalogIO } from "../../src/service/materialization/serve/collation/catalog_io";
 import {
-   relationProbeSql,
    tableCommentSql,
    transactionalSwapSql,
    ownedTableProbeSql,
 } from "../../src/service/materialization/run/warehouse_sql";
+import { sqlOf } from "../../src/service/dialects/sql";
 
 const url = process.env.PUBLISHER_TEST_POSTGRES_URL;
 setDefaultTimeout(120_000);
 
 import { readTargetContainer } from "../../src/service/materialization/run/target_container_read";
+
+const relationProbeSql = (segments: string[], dialect: string) =>
+   sqlOf(dialect).relationProbe(segments, dialect);
 
 const CAN = CAPABILITIES.postgres;
 
@@ -146,26 +149,41 @@ describe.skipIf(!url)("Postgres conformance", () => {
 
    it("merge: MERGE INTO updates and inserts", async () => {
       await run(`CREATE TABLE ${t("m")} (k int, v text)`);
-      await run(`INSERT INTO ${t("m")} VALUES (1, 'a'), (NULL, 'n')`);
-      const statements = deltaStatements({
-         dialect: "postgres",
-         quotedTablePath: t("m"),
-         deltaSQL: `SELECT * FROM (VALUES (1, 'b'), (2, 'c'), (NULL, 'm')) AS d(k, v)`,
-         columns: ["k", "v"],
-         mergeKeys: ["k"],
-         watermarkName: "k",
-         start: { malloyType: "number", value: "0" },
-         end: { malloyType: "number", value: "9" },
-      });
-      await applyDeltaScript((sql) => pg.runSQL(sql), "postgres", statements);
-      const merged = await rows(
-         `SELECT k, v FROM ${t("m")} ORDER BY k NULLS FIRST`,
+      await run(`INSERT INTO ${t("m")} VALUES (1, 'a')`);
+      const statements = (deltaSQL: string) =>
+         deltaStatements({
+            dialect: "postgres",
+            quotedTablePath: t("m"),
+            deltaSQL,
+            columns: ["k", "v"],
+            mergeKeys: ["k"],
+            watermarkName: "k",
+            start: { malloyType: "number", value: "0" },
+            end: { malloyType: "number", value: "9" },
+         });
+      await applyDeltaScript(
+         (sql) => pg.runSQL(sql),
+         "postgres",
+         statements(`SELECT * FROM (VALUES (1, 'b'), (2, 'c')) AS d(k, v)`),
       );
+      const merged = await rows(`SELECT k, v FROM ${t("m")} ORDER BY k`);
       expect(merged).toEqual([
-         { k: null, v: "m" },
          { k: 1, v: "b" },
          { k: 2, v: "c" },
       ]);
+      // A NULL merge key fails the merge, and nothing is written.
+      await expect(
+         applyDeltaScript(
+            (sql) => pg.runSQL(sql),
+            "postgres",
+            statements(
+               `SELECT * FROM (VALUES (3, 'd'), (NULL, 'm')) AS d(k, v)`,
+            ),
+         ),
+      ).rejects.toThrow("__merge_key_null");
+      expect(await rows(`SELECT k, v FROM ${t("m")} ORDER BY k`)).toEqual(
+         merged,
+      );
       expect(CAN.merge).toBe(true);
    });
 
@@ -180,7 +198,7 @@ describe.skipIf(!url)("Postgres conformance", () => {
             columns: ["w", "v"],
             mergeKeys: [],
             watermarkName: "w",
-            start: { malloyType: "number", value: "5" },
+            start: { malloyType: "number", value: "4" },
             end: { malloyType: "number", value: "10" },
          });
       const runner = (sql: string) => pg.runSQL(sql);
@@ -240,9 +258,10 @@ describe.skipIf(!url)("Postgres conformance", () => {
    });
 
    it("decodedTablePath: a bare and a quoted path find the table's columns through the target probe", async () => {
-      // A bare segment folds to lower case, a quoted one is kept.
+      // A plain name Publisher wrote is case-exact, as the build created it
+      // quoted; a name written as SQL keeps its quoted parts.
       await run(`CREATE TABLE ${t("MiXed")} AS SELECT 1 AS a, 2 AS "B"`);
-      await run(`CREATE TABLE ${t("plain")} AS SELECT 1 AS v`);
+      await run(`CREATE TABLE ${t("PLAIN")} AS SELECT 1 AS v`);
       const runner = async (sql: string) => ({
          rows: (await pg.runSQL(sql)).rows,
       });
@@ -438,6 +457,22 @@ describe.skipIf(!url)("Postgres conformance", () => {
       );
       expect(eq).toEqual({ d: false, c: false, n: true });
       expect(CAN.stringCollation).toBe("column");
+   });
+
+   it("caseSensitiveCollationNames: two collation names that differ only by case are two collations", async () => {
+      await run(
+         `CREATE COLLATION "${schema}"."Ci_Case" (provider = icu, locale = 'und')`,
+      );
+      const [named] = await rows(
+         `SELECT count(*)::int AS n FROM pg_collation c JOIN pg_namespace s ON s.oid = c.collnamespace WHERE s.nspname = '${schema}' AND lower(c.collname) = 'ci_case'`,
+      );
+      expect(named).toEqual({ n: 1 });
+      // The lower-cased name is another collation, which does not exist.
+      await expect(
+         run(`SELECT 'a' COLLATE "${schema}"."ci_case"`),
+      ).rejects.toThrow();
+      await run(`SELECT 'a' COLLATE "${schema}"."Ci_Case"`);
+      expect(CAN.caseSensitiveCollationNames).toBe(true);
    });
 
    it("the collation reader judges columns under C, an ICU nondeterministic collation and the default", async () => {

@@ -13,11 +13,11 @@ source: orders_tiles is orders extend {
 }
 `;
 const LINE = `##! experimental.givens
-## artifact { title="T" tiles=["orders_tiles -> by_cat"] autorun=false givens { REGION=f'US' } }
+## artifact { title="T" tiles=["orders_tiles -> by_cat"] autorun=@false givens { REGION=f'US' } }
 ${BODY}`;
 const BLOCK = `##! experimental.givens
 ##| artifact { title="T" tiles=["orders_tiles -> by_cat"]
-  autorun=false
+  autorun=@false
   givens { REGION=f'US' }
 }
 |##
@@ -49,7 +49,7 @@ describe("filter-literal givens in the artifact tag", () => {
 
    it("surfaces the tag's own syntax error when it does not parse", async () => {
       const read = await readDashboardDocument(
-         LINE.replace("tiles=[", "tiles=[[[[").replace("autorun=false", "="),
+         LINE.replace("tiles=[", "tiles=[[[[").replace("autorun=@false", "="),
       );
       if (!readFailed(read)) throw new Error("expected a refusal");
       expect(read.reason).toContain("does not parse");

@@ -54,7 +54,7 @@ export function newReportSource(
    const entry = `"${extension} -> ${tile}"`;
    return [
       "##! experimental.givens",
-      `##| artifact { layout=${layout} title=${quoted}`,
+      `##| artifact { layout="${layout}" title=${quoted}`,
       "  tiles=[",
       `    ${entry}`,
       "  ]",

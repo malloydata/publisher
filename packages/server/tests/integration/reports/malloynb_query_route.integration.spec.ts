@@ -25,6 +25,7 @@
 import { rm } from "fs/promises";
 import path from "path";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import { installVariables } from "../../../src/test_helpers/settings_env";
 import {
    fixture,
    lf,
@@ -71,12 +72,20 @@ const outcomeOf = (
    };
 };
 
-const NOT_QUERYABLE = /^Query target is not queryable\./;
+// The plain 404: the generic sentence, or one naming the caller's own run target.
+const NOT_QUERYABLE =
+   /^(Query target is not queryable\.|No published source named '[^']+' in )/;
 
 describe(".malloynb cells through the query route (E2E)", () => {
    let env: PackageEnv;
 
+   // A case runs a hidden cell over REST, which the server refuses unless
+   // rest.includeHiddenFilesAndSources is on.
+   let restoreHidden: (() => void) | undefined;
    beforeAll(async () => {
+      restoreHidden = installVariables({
+         PUBLISHER_REST_INCLUDE_HIDDEN_FILES_AND_SOURCES: "true",
+      });
       env = await startPackageEnv(
          "malloynb-query-route-env",
          {
@@ -91,7 +100,10 @@ describe(".malloynb cells through the query route (E2E)", () => {
       );
    }, 300_000);
 
-   afterAll(() => env?.stop());
+   afterAll(async () => {
+      await env?.stop();
+      restoreHidden?.();
+   });
 
    /** A notebook, as `GET …/reports/{path}` serves it. */
    const notebookOf = async (pkg: string, nb: string) => {
@@ -125,6 +137,33 @@ describe(".malloynb cells through the query route (E2E)", () => {
 
    const refusal = (outcome: Outcome) =>
       "refused" in outcome ? outcome : undefined;
+
+   /**
+    * Cell `i` of `nb` refused byte for byte as the same text is with `hidden`,
+    * a name the notebook can see but the surface does not publish, spelled as
+    * a name of the same length that nothing declares.
+    */
+   const expectAnswersAsMissing = async (
+      pkg: string,
+      nb: string,
+      i: number,
+      hidden: string,
+   ) => {
+      const query = (await cellsOf(pkg, nb))[i].runQuery!;
+      const missing = "nx_xxxxxxxxx".slice(0, hidden.length);
+      const word = new RegExp(`\\b${hidden}\\b`, "g");
+      const answer = async (text: string) => {
+         const res = await env.query(`notebooks/${nb}`, { query: text }, pkg);
+         return { status: res.status, body: await res.text() };
+      };
+      const asHidden = await answer(query);
+      const asMissing = await answer(query.replace(word, missing));
+      expect(asHidden.status).not.toBe(200);
+      expect(asHidden).toEqual({
+         status: asMissing.status,
+         body: asMissing.body.split(missing).join(hidden),
+      });
+   };
 
    it("sends the code cells that run, and only those", async () => {
       const sent = async (nb: string) =>
@@ -379,15 +418,12 @@ describe(".malloynb cells through the query route (E2E)", () => {
             rows: [[6, 6]],
          });
       }
-      // A join into a source the surface hides.
-      const hidden = refusal(await run(CURATED, nb, 4));
-      expect(hidden?.refused).toBe(404);
-      expect(hidden?.message).toMatch(NOT_QUERYABLE);
+      // A join into a source the surface hides answers as one into a name
+      // nothing declares.
+      await expectAnswersAsMissing(CURATED, nb, 4, "hidden");
       expect(await run(OPEN, nb, 4)).toEqual({ rows: [[6, 1550]] });
       // The same for a join inside the query's own `-> { … }`.
-      const hiddenInStage = refusal(await run(CURATED, nb, 7));
-      expect(hiddenInStage?.refused).toBe(404);
-      expect(hiddenInStage?.message).toMatch(NOT_QUERYABLE);
+      await expectAnswersAsMissing(CURATED, nb, 7, "hidden");
       expect(await run(OPEN, nb, 7)).toEqual({ rows: [[6, 1550]] });
       // A join a cell's `source:` declares is the author's, which a gate does
       // not follow; on the curated package that source is off the surface, so

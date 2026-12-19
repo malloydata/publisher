@@ -4,8 +4,7 @@
 // F-03: a database table whose `name=` places it in a container (a dataset,
 // a schema) its warehouse does not hold is refused at plan as
 // `container_not_found`, rather than planned and failing at build. Each
-// container is read once per connection; a read that fails refuses nothing;
-// `storage=` is never checked.
+// container is read once per connection; a read that fails refuses nothing.
 
 import { afterEach, describe, expect, it } from "bun:test";
 import { tempBuildPlanPackages } from "../../../test_helpers/incremental_test_harness";
@@ -21,20 +20,17 @@ import { compilePackageBuildPlan } from "./build_plan_compile";
 const MODEL = `##! experimental.persistence
 source: t is duckdb.sql("SELECT 'a' AS cat, 1 AS amt")
 
-#@ persist name="analytics.by_cat"
+#(materialize) name="analytics.by_cat"
 source: by_cat is t -> { group_by: cat; aggregate: s is amt.sum() }
 
-#@ persist name="analytics.by_amt"
+#(materialize) name="analytics.by_amt"
 source: by_amt is t -> { group_by: amt }
 
-#@ persist name="other_proj.reports.totals"
+#(materialize) name="other_proj.reports.totals"
 source: totals is t -> { aggregate: s is amt.sum() }
 
-#@ persist name="bare"
+#(materialize) name="bare"
 source: bare is t -> { group_by: cat }
-
-#@ persist name="lake_ds.stored" storage=lake
-source: stored is t -> { group_by: cat }
 `;
 
 const packages = tempBuildPlanPackages();
@@ -70,7 +66,7 @@ const refusals = (plan: Awaited<ReturnType<typeof planWith>>["plan"]) =>
    );
 
 describe("F-03: a database table's container is checked at plan", () => {
-   it("reads each (connection, container) once, never a storage= one or a bare name", async () => {
+   it("reads each (connection, container) once, never a bare name", async () => {
       const { calls } = await planWith(() => ({ found: true }));
       expect(calls).toHaveLength(1);
       expect(calls[0]).toEqual([
@@ -96,8 +92,8 @@ describe("F-03: a database table's container is checked at plan", () => {
       expect(names(plan)).toContain("bare");
       const found = refusals(plan);
       expect(found.map((f) => [f.code, f.subject]).sort()).toEqual([
-         ["persist-not-built", "by_amt"],
-         ["persist-not-built", "by_cat"],
+         ["materialize-not-built", "by_amt"],
+         ["materialize-not-built", "by_cat"],
       ]);
       expect(found[0].message).toContain('schema "analytics"');
       expect(found[0].message).toContain('connection "duckdb" does not hold');

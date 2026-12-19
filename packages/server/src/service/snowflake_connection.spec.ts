@@ -56,8 +56,10 @@ function applicationNameFixture(): { name: string; accepted: boolean }[] {
       path.join(__dirname, "../../adbc-shim/application_names.txt"),
       "utf8",
    );
+   // A Windows checkout may convert the file to CRLF; the "\r" is the line
+   // ending there, not part of the name.
    return text
-      .split("\n")
+      .split(/\r?\n/)
       .filter((line) => line.length > 0 && !line.startsWith("#"))
       .map((line) => ({
          accepted: line[0] === "+",

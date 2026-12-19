@@ -11,27 +11,29 @@
  * `service/report_discovery_telemetry.spec.ts`.
  */
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
+import express from "express";
 import request from "supertest";
 import { PackageController } from "./controller/package.controller";
 import { resetDeprecatedUsageMetricsForTest } from "./deprecated_usage_metrics";
+import {
+   markDeprecated,
+   noteDeprecated,
+   recordDeprecatedFindings,
+} from "./deprecation_notes";
 import { EnvironmentNotFoundError, PackageNotFoundError } from "./errors";
+import { recoverVersionFromName } from "./legacy_package_name";
 import {
    recordDeprecatedFilterUsage,
    setFilterDeprecationHeaders,
 } from "./filter_deprecation";
 import { logger } from "./logger";
 import { recordDeprecatedFormatUsage } from "./service/deprecated/lints";
-import type { DeprecatedPersistAnnotation } from "./service/deprecated/persist_annotations";
 import {
    declaredDeprecatedManifestKeys,
    recordDeprecatedManifestKeys,
+   recordSkillsDirNotRead,
 } from "./service/deprecated/manifest_keys";
-import {
-   isLegacyReportAlias,
-   recordConsoleAliasUse,
-} from "./service/legacy_report_views";
 import type { Model } from "./service/model";
-import type { Package } from "./service/package";
 import { linesMentioning } from "./test_helpers/log_lines";
 import { buildRouteApp } from "./test_helpers/route_app";
 import {
@@ -58,53 +60,6 @@ describe("publisher_deprecated_usage_total", () => {
    afterEach(async () => {
       resetDeprecatedUsageMetricsForTest();
       await harness.shutdown();
-   });
-
-   describe("the Console alias", () => {
-      const paths = [
-         "deep/sales.malloy",
-         "dashboards/q3.malloy",
-         "a/my q.malloy",
-      ];
-      const pkg = {
-         servedReportPaths: () => paths.values(),
-         isServedReport: (path: string) => paths.includes(path),
-      } as unknown as Package;
-      const packageOf = (environmentName: string, packageName: string) =>
-         environmentName === "env" && packageName === "pkg" ? pkg : undefined;
-
-      it("counts each app route that is the alias of a report, once", async () => {
-         for (const route of [
-            "/env/pkg/dashboards/sales",
-            "/env/pkg/notebooks/sales",
-            "/env/pkg/dashboards/my%20q",
-         ])
-            recordConsoleAliasUse(route, packageOf);
-         expect(await used("console_alias")).toBe(3);
-      });
-
-      it("does not count a route that is no alias in use", async () => {
-         for (const route of [
-            // No report has the name.
-            "/env/pkg/dashboards/missing",
-            // A report's own route, not an alias of it.
-            "/env/pkg/dashboards/q3",
-            // Not the alias shape.
-            "/env/pkg/sales",
-            "/env/pkg/dashboards/deep/sales",
-            "/env/pkg",
-            // A package that is not loaded.
-            "/env/other/dashboards/sales",
-         ])
-            recordConsoleAliasUse(route, packageOf);
-         expect(await used("console_alias")).toBe(0);
-      });
-
-      it("leaves the counting to the route: asking whether a path is an alias counts nothing", async () => {
-         expect(isLegacyReportAlias(pkg, "dashboards/sales")).toBe(true);
-         expect(isLegacyReportAlias(pkg, "dashboards/q3")).toBe(false);
-         expect(await used("console_alias")).toBe(0);
-      });
    });
 
    describe("the package PATCH", () => {
@@ -211,28 +166,37 @@ describe("publisher_deprecated_usage_total", () => {
    });
 
    describe("GET /environments/{env}?reload=true", () => {
-      it("marks a reload deprecated and counts it; a plain read is neither", async () => {
-         const seen: boolean[] = [];
+      it("is refused since 0.27.0 removed it; reload=false and a plain read answer", async () => {
+         let reads = 0;
          const app = buildRouteApp({
             environmentStore: {
-               getEnvironment: async (_name: unknown, reload?: boolean) => {
-                  seen.push(reload === true);
+               getEnvironment: async () => {
+                  reads++;
                   return { serialize: () => ({ name: "env" }) } as never;
                },
+               serializeEnvironment: (environment: {
+                  serialize: () => unknown;
+               }) => environment.serialize(),
             } as never,
          });
          const reload = await request(app).get(
             "/api/v0/environments/env?reload=true",
          );
-         expect(reload.status).toBe(200);
-         expect(reload.headers["deprecation"]).toBe("true");
+         expect(reload.status).toBe(400);
+         expect(reload.body.message).toContain(
+            "Environment reload was removed in 0.27.0",
+         );
+         expect(reload.headers["deprecation"]).toBeUndefined();
 
-         const plain = await request(app).get("/api/v0/environments/env");
-         expect(plain.status).toBe(200);
-         expect(plain.headers["deprecation"]).toBeUndefined();
-
-         expect(seen).toEqual([true, false]);
-         expect(await used("environment_reload")).toBe(1);
+         for (const path of [
+            "/api/v0/environments/env?reload=false",
+            "/api/v0/environments/env",
+         ]) {
+            const read = await request(app).get(path);
+            expect(read.status).toBe(200);
+            expect(read.headers["deprecation"]).toBeUndefined();
+         }
+         expect(reads).toBe(2);
       });
    });
 
@@ -263,48 +227,150 @@ describe("publisher_deprecated_usage_total", () => {
          declaredDeprecatedManifestKeys({
             explores: [],
             queryableSources: "all",
+            agents: {},
          }),
-      ).toEqual(["explores", "queryableSources"]);
+      ).toEqual(["explores", "queryableSources", "agents"]);
       expect(declaredDeprecatedManifestKeys({})).toEqual([]);
 
-      recordDeprecatedManifestKeys(["explores", "queryableSources"]);
+      recordDeprecatedManifestKeys(["explores", "queryableSources", "agents"]);
       recordDeprecatedManifestKeys(["explores"]);
       recordDeprecatedManifestKeys(undefined);
       expect(await used("explores")).toBe(2);
       expect(await used("queryable_sources")).toBe(1);
+      expect(await used("agents")).toBe(1);
    });
 
-   it("counts each .malloynb file, each source declaring #(filter), and each measure declaring #@ preaggregate", async () => {
-      const model = (
-         filtered: string[],
-         persist: DeprecatedPersistAnnotation[] = [],
-      ) =>
+   it("counts a package whose root skills/ directory no declared skill set is at or under, once per call", async () => {
+      recordSkillsDirNotRead();
+      recordSkillsDirNotRead();
+      expect(await used("skills_dir")).toBe(2);
+   });
+
+   it("counts each .malloynb file and each source declaring #(filter)", async () => {
+      const model = (filtered: string[]) =>
          ({
             declaredFilterSourceNames: () => filtered,
-            declaredDeprecatedPersistAnnotations: () => persist,
          }) as unknown as Model;
-      // Counted with materialization v2 off (the default), where the
-      // #@ preaggregate warning is not shown: the count is the evidence for
-      // when to show it.
       recordDeprecatedFormatUsage(
          new Map([
             ["a.malloynb", model([])],
             ["b.malloynb", model([])],
-            [
-               "base.malloy",
-               model(
-                  ["orders", "items"],
-                  [
-                     { kind: "preaggregate", source: "orders", measure: "a" },
-                     { kind: "preaggregate", source: "orders", measure: "b" },
-                  ],
-               ),
-            ],
+            ["base.malloy", model(["orders", "items"])],
             ["other.malloy", model([])],
          ]),
       );
       expect(await used("malloynb")).toBe(2);
       expect(await used("filter_annotation")).toBe(2);
-      expect(await used("preaggregate_annotation")).toBe(2);
+   });
+
+   describe("the uses the register added counters for", () => {
+      it("counts and marks each request to a deprecated route", async () => {
+         const app = express();
+         app.get("/watch", markDeprecated("projects_routes"), (_req, res) =>
+            res.json({}),
+         );
+         for (const path of ["/watch", "/watch"]) {
+            const res = await request(app).get(path);
+            expect(res.headers["deprecation"]).toBe("true");
+         }
+         expect(await used("projects_routes")).toBe(2);
+      });
+
+      it("counts a combined package name read as a package and version", async () => {
+         recoverVersionFromName("sales___1.2.0", undefined);
+         recoverVersionFromName("sales", undefined);
+         expect(await used("legacy_package_name")).toBe(1);
+      });
+
+      it("counts the deprecated forms a loaded package's warnings name", async () => {
+         recordDeprecatedFindings([
+            { code: "storage-rewritten" },
+            { code: "storage-rewritten" },
+            { code: "freshness-stale-ok-retired" },
+            { code: "storage-rewritten-key" },
+            { code: "deprecated-persist" },
+            { code: "deprecated-persist-keys" },
+            {},
+         ]);
+         recordDeprecatedFindings(undefined);
+         expect(await used("storage_rewrite")).toBe(2);
+         expect(await used("stale_ok")).toBe(1);
+         // A bare `#@ persist` and a keyed one: both the directive.
+         expect(await used("persist_directive")).toBe(2);
+      });
+   });
+
+   describe("the warnings the register logs", () => {
+      it("keeps each warning's text and code, and logs a lineage once", async () => {
+         const warn = spyOn(logger, "warn");
+         try {
+            const lineage = ["register-probe", "pkg", "src"];
+            for (let i = 0; i < 2; i++) {
+               noteDeprecated("build_instruction_destination", {
+                  lineage,
+                  fields: { packageName: "pkg", sourceEntityId: "src" },
+               });
+            }
+            noteDeprecated("package_patch", {
+               fields: { packageName: "pkg" },
+               vars: { packageName: "pkg" },
+            });
+            const lines = (warn.mock.calls as unknown[][]).map(
+               ([message, fields]) => [String(message), fields],
+            );
+            expect(lines).toEqual([
+               [
+                  "A build instruction names a destination for a stored table of a managed connection, which is ignored: the table is built in the connection. Deprecated in 0.26.0, refusal (400) planned for 0.28.0: omit destination for a stored table",
+                  {
+                     code: "deprecated-build-instruction-destination",
+                     packageName: "pkg",
+                     sourceEntityId: "src",
+                  },
+               ],
+               [
+                  "PATCH .../packages/pkg is deprecated and will be removed. To rebind a published version to a build manifest, use PUT .../packages/pkg/versions/{version}/manifest; to change a package's content, publish it again, as a new version when versioning is on.",
+                  { packageName: "pkg" },
+               ],
+            ]);
+         } finally {
+            warn.mockRestore();
+         }
+         expect(await used("build_instruction_destination")).toBe(2);
+         expect(await used("package_patch")).toBe(1);
+      });
+
+      it("logs the projects key's own warning, and none for another old setting name", () => {
+         const warn = spyOn(logger, "warn");
+         try {
+            noteDeprecated("config:MCP_PORT", { count: 0 });
+            noteDeprecated("config:projects", {
+               count: 0,
+               vars: { file: "publisher.config.json" },
+            });
+            expect(warn.mock.calls.map(([message]) => String(message))).toEqual(
+               [
+                  'publisher.config.json uses deprecated "projects" key; rename to "environments".',
+               ],
+            );
+         } finally {
+            warn.mockRestore();
+         }
+      });
+
+      it("fills a warning's placeholders, and leaves a route's own braces", () => {
+         const warn = spyOn(logger, "warn");
+         try {
+            noteDeprecated("package_patch", {
+               count: 0,
+               fields: { packageName: "sales" },
+               vars: { packageName: "sales" },
+            });
+            expect(String(warn.mock.calls[0][0])).toBe(
+               "PATCH .../packages/sales is deprecated and will be removed. To rebind a published version to a build manifest, use PUT .../packages/sales/versions/{version}/manifest; to change a package's content, publish it again, as a new version when versioning is on.",
+            );
+         } finally {
+            warn.mockRestore();
+         }
+      });
    });
 });

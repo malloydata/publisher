@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import * as sinon from "sinon";
 import { logger } from "../../../logger";
 import { BuildInstruction, LedgerEntry } from "../domain/types";
-import { indexCallerLedger } from "./incremental_build";
+import { indexBoundLedger, indexCallerLedger } from "./incremental_build";
 import {
    compiledWith,
    fakeSource,
@@ -77,20 +77,15 @@ describe("incremental refresh logs never carry a watermark value", () => {
       outputColumns: ["order_date", "revenue"],
    };
 
-   const LEDGER_ROW = {
-      environmentId: "env-1",
-      packageName: "pkg",
+   /** The `ledger` the bound manifest's entry for orders records. */
+   const LEDGER_ROW: LedgerEntry = {
       sourceEntityId: "abcdef1234567890",
-      coveredThroughValue: RECORDED,
+      coveredThrough: RECORDED,
       coveredThroughType: "date",
-      watermarkDimension: "order_date",
-      mergeKeyDimensions: [] as string[],
-      derivedStrategy: "range_replace" as const,
+      watermark: "order_date",
+      strategy: "range_replace",
       physicalTableName: "orders_v1",
       connectionName: "wh",
-      advancedByMaterializationId: "run-0",
-      advancedAt: new Date("2024-06-01T00:00:00Z"),
-      createdAt: new Date("2024-05-01T00:00:00Z"),
    };
 
    /** A runSQL stub that answers the probes and records every statement. */
@@ -120,41 +115,32 @@ describe("incremental refresh logs never carry a watermark value", () => {
    }
 
    function incrementalContext(overrides: {
-      ledgerEntry?: typeof LEDGER_ROW | null;
-      forceRefresh?: boolean;
+      ledgerEntry?: LedgerEntry | null;
+      reseed?: boolean;
       /**
-       * The caller-supplied ledger. Present (even `[]`) puts the run in
-       * caller-ledger mode, replacing the local store; absent reads the store.
+       * The caller-supplied ledger. Present (even `[]`) it is the whole
+       * ledger; absent, the run reads the bound manifest's (`ledgerEntry`).
        */
       ledger?: LedgerEntry[];
       now?: Date;
    }) {
-      const upsert = sinon.stub().resolves();
-      const remove = sinon.stub().resolves();
-      const read = sinon
-         .stub()
-         .resolves(
-            overrides.ledgerEntry === undefined
-               ? LEDGER_ROW
-               : overrides.ledgerEntry,
-         );
+      const recorded =
+         overrides.ledgerEntry === undefined
+            ? LEDGER_ROW
+            : overrides.ledgerEntry;
       const context = {
          environmentId: "env-1",
          packageName: "pkg",
          materializationId: "run-1",
-         forceRefresh: overrides.forceRefresh ?? false,
+         reseed: overrides.reseed ?? false,
          now: overrides.now ?? new Date(`${SNAPSHOT}T00:00:00Z`),
          declarations: { orders: DECLARATION },
          ...(overrides.ledger !== undefined
             ? { callerLedger: indexCallerLedger(overrides.ledger) }
             : {}),
-         ledger: {
-            getIncrementalLedgerEntry: read,
-            upsertIncrementalLedgerEntry: upsert,
-            deleteIncrementalLedgerEntry: remove,
-         },
+         boundLedger: indexBoundLedger(recorded ? [{ ledger: recorded }] : []),
       };
-      return { context, upsert, remove, read };
+      return { context };
    }
 
    function callBuildOneSource(params: {
@@ -217,9 +203,8 @@ describe("incremental refresh logs never carry a watermark value", () => {
    }
 
    it("logs an applied delta without its range", async () => {
-      const { context, upsert } = incrementalContext({});
+      const { context } = incrementalContext({});
       await callBuildOneSource({ runSQL: probeAwareRunSQL(), context });
-      expect(upsert.calledOnce).toBe(true);
       expect(logged.some((c) => c[1] === "Applied an incremental delta")).toBe(
          true,
       );
@@ -227,10 +212,14 @@ describe("incremental refresh logs never carry a watermark value", () => {
    });
 
    it("logs a skipped refresh by its reason code, not its boundary", async () => {
+      // The source holds no watermark, so there is no range to read.
       const { context } = incrementalContext({
-         ledgerEntry: { ...LEDGER_ROW, coveredThroughValue: SNAPSHOT },
+         ledgerEntry: { ...LEDGER_ROW, coveredThrough: SNAPSHOT },
       });
-      await callBuildOneSource({ runSQL: probeAwareRunSQL(), context });
+      await callBuildOneSource({
+         runSQL: probeAwareRunSQL(true, null),
+         context,
+      });
       const skip = logged.find(
          (c) => c[1] === "Skipping an incremental source's refresh",
       );
@@ -391,14 +380,16 @@ describe("build failure logs never carry the driver's message", () => {
    it("logs a declared-type cast that refused a value by its code", async () => {
       const { session, dispose } = createIsolatedBuildSession("never_log_cast");
       try {
-         const schema = await createTableWithDeclaredTypes(
+         const failed = await createTableWithDeclaredTypes(
             session,
             "t",
             `SELECT 'x${ROW_VALUE}' AS flag`,
             { columns: [{ name: "flag", type: "boolean" }] },
-         );
-         // The cast refused the value, so the warehouse's type is stored.
-         expect(schema).toEqual([{ name: "flag", type: "VARCHAR" }]);
+         ).catch((err: unknown) => err);
+         // The cast refused the value, so the build fails, and its error
+         // (which reaches the run's failures) does not quote it either.
+         expect(failed).toBeInstanceOf(Error);
+         expect((failed as Error).message).not.toContain(ROW_VALUE);
       } finally {
          await dispose();
       }

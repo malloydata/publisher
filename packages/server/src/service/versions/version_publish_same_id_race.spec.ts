@@ -15,6 +15,7 @@ import {
    openTempStorage,
    disposeTempStorage,
 } from "../../test_helpers/temp_storage";
+import { standaloneVersionSlots } from "../../test_helpers/version_slots";
 
 // Two publishes of the SAME version id at once, against a real registry and
 // real version folders. The same content is one publish and one placement of
@@ -56,23 +57,13 @@ function host(): VersionHost<Loaded> {
       bindVersionManifest: async () => {},
       downloaderFor: (_packageName, location) => copyFrom(location),
       admit: () => {},
+      ...standaloneVersionSlots(),
       withPackageLock: (_packageName, fn) => packageLock.runExclusive(fn),
+      assertNoPackageCaseConflict: async () => {},
       isWatchMounted: async () => false,
       holdingUnversionedReads: (_packageName, fn) => fn(),
       retireUnversioned: () => {},
-      ensurePackageRecord: async (packageName) => {
-         if (await repo.getPackageByName(ENV_ID, packageName)) return false;
-         await repo.createPackage({
-            environmentId: ENV_ID,
-            name: packageName,
-            manifestPath: "",
-         });
-         return true;
-      },
-      removePackageRecord: async (packageName) => {
-         const row = await repo.getPackageByName(ENV_ID, packageName);
-         if (row) await repo.deletePackage(row.id);
-      },
+      notePackageScope: () => {},
    };
 }
 

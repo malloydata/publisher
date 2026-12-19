@@ -4,13 +4,15 @@
 // R-13: a load's read of its upstream tables' native column types. A table
 // read once keeps its reading until an explicit refresh; a failed read keeps
 // the last reading, so a transient failure never moves an address; a table
-// never read reads `read_failed`, stable until a read succeeds.
+// never read reads what failed (`catalog_query_failed`, …), stable until a read succeeds.
 
 import { openTempDuckDB } from "../../../test_helpers/temp_storage";
 import type { Connection } from "@malloydata/malloy";
-import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import { afterAll, beforeAll, describe, expect, it, spyOn } from "bun:test";
 import * as fs from "fs";
 import * as path from "path";
+import { BadRequestError } from "../../../errors";
+import { logger } from "../../../logger";
 import { upstreamTableKey } from "../domain/upstream_schemas";
 import { readUpstreamSchemas } from "./upstream_schema_read";
 
@@ -51,15 +53,56 @@ function flaky(failing: { on: boolean }): Connection {
    });
 }
 
-const read = (tables: string[], connection: Connection, refresh: boolean) =>
+const read = (
+   tables: string[],
+   connection: Connection,
+   refresh: boolean,
+   extractBound?: boolean,
+) =>
    readUpstreamSchemas({
       tables: tables.map((table) => ({ connectionName: "duckdb", table })),
       connection: async () => connection,
       refresh,
       timeoutMs: 5_000,
+      ...(extractBound !== undefined
+         ? { extractBound: async () => extractBound }
+         : {}),
    });
 
 describe("R-13: reading the upstream tables' column types", () => {
+   it("never reads an extract's address on an extract-bound connection, which no build writes, whatever the catalog holds", async () => {
+      // A table of that name exists here: it is still not read, so a source
+      // over it is refused upstream_unread rather than folded as read.
+      await duckdb.runSQL(
+         "CREATE TABLE IF NOT EXISTS orders__x0123456789abcdef AS SELECT 1 AS n",
+      );
+      expect(
+         (await read(["orders__x0123456789abcdef"], duckdb, true, true))[
+            key("orders__x0123456789abcdef")
+         ],
+      ).toEqual({
+         unread: "not_read",
+         detail: "an extract's address, which no build writes",
+      });
+   });
+
+   it("reads an ordinary table whose name looks like an extract's address, on a connection with no extracts", async () => {
+      await duckdb.runSQL(
+         "CREATE TABLE IF NOT EXISTS orders__x0123456789abcdef AS SELECT 1 AS n",
+      );
+      for (const extractBound of [false, undefined]) {
+         const reading = (
+            await read(
+               ["orders__x0123456789abcdef"],
+               duckdb,
+               true,
+               extractBound,
+            )
+         )[key("orders__x0123456789abcdef")];
+         expect(reading).not.toHaveProperty("unread");
+      }
+   });
+
    it("reads each column's native type, precision and scale included", async () => {
       const readings = await read(["t_dec"], duckdb, true);
       expect(readings[key("t_dec")]).toEqual({
@@ -99,7 +142,7 @@ describe("R-13: reading the upstream tables' column types", () => {
       });
    });
 
-   it("reads a failed read as `read_failed`, never its last reading, for a caller that asks", async () => {
+   it("reads a failed read as failed (`catalog_query_failed`), never its last reading, for a caller that asks", async () => {
       const failing = { on: false };
       const connection = flaky(failing);
       await read(["t_flaky"], connection, true);
@@ -111,7 +154,9 @@ describe("R-13: reading the upstream tables' column types", () => {
          timeoutMs: 5_000,
          keepLastOnFailure: false,
       });
-      expect(during[key("t_flaky")]).toEqual({ unread: "read_failed" });
+      expect(during[key("t_flaky")]).toMatchObject({
+         unread: "catalog_query_failed",
+      });
       // The last reading is still there for a caller that keeps it.
       expect(
          (await read(["t_flaky"], connection, true))[key("t_flaky")],
@@ -121,12 +166,12 @@ describe("R-13: reading the upstream tables' column types", () => {
       });
    });
 
-   it("reads a table never read as `read_failed` while its read fails, then its columns", async () => {
+   it("reads a table never read as failed while its read fails, then its columns", async () => {
       const failing = { on: true };
       const connection = flaky(failing);
       expect(
          (await read(["t_cold"], connection, false))[key("t_cold")],
-      ).toEqual({ unread: "read_failed" });
+      ).toMatchObject({ unread: "catalog_query_failed" });
       // Not kept: the next load tries again.
       failing.on = false;
       expect(
@@ -173,7 +218,7 @@ describe("R-13: reading the upstream tables' column types", () => {
       });
    });
 
-   it("reads a table whose connection does not resolve as `read_failed`", async () => {
+   it("reads a table whose connection does not resolve as `connection_failed`", async () => {
       const readings = await readUpstreamSchemas({
          tables: [{ connectionName: "gone", table: "t" }],
          connection: async () => {
@@ -183,7 +228,31 @@ describe("R-13: reading the upstream tables' column types", () => {
       });
       expect(
          readings[upstreamTableKey({ connectionName: "gone", table: "t" })],
-      ).toEqual({ unread: "read_failed" });
+      ).toMatchObject({ unread: "connection_failed" });
+   });
+
+   it("F-61: keeps a failed connection's error, its credentials and storage URLs redacted", async () => {
+      const readings = await readUpstreamSchemas({
+         tables: [{ connectionName: "gone", table: "t" }],
+         connection: async () => {
+            throw new Error(
+               "postgres://admin:hunter2pg@h/db refused; password=hunter2kw; https://bucket.example.com/x?token=tokzzz",
+            );
+         },
+         refresh: true,
+      });
+      const reading = readings[
+         upstreamTableKey({ connectionName: "gone", table: "t" })
+      ] as { detail?: string };
+      expect(reading.detail).toContain("refused");
+      for (const leak of [
+         "hunter2pg",
+         "hunter2kw",
+         "tokzzz",
+         "bucket.example",
+      ]) {
+         expect(reading.detail).not.toContain(leak);
+      }
    });
 });
 
@@ -292,14 +361,75 @@ describe("R-13: what the catalog holds, read as a stable reading", () => {
       expect(reading).toEqual({ unread: "ambiguous" });
    });
 
-   it("still reads a failed catalog query as read_failed, after retrying", async () => {
+   it("still reads a failed catalog query as catalog_query_failed, after retrying", async () => {
       const { reading, calls } = await readingOf(
          "standardsql",
          "proj.ds.events",
          new Error("catalog unavailable"),
       );
-      expect(reading).toEqual({ unread: "read_failed" });
+      expect(reading).toMatchObject({ unread: "catalog_query_failed" });
       expect(calls).toBeGreaterThan(1);
+   });
+
+   // An extract-bound connection's statement gate admits one SELECT, so it
+   // refuses a DESCRIBE or a catalog read with a BadRequestError. That is the
+   // same answer every time: read once, never retried, its reason unchanged.
+   const gateRefusal = () =>
+      new BadRequestError(
+         "A statement on 'w' reads main.t, which it may not: SQL on 'w' reads one SELECT over tables named in full",
+      );
+   /** A failure a retry may clear: the database dropped the connection. */
+   const transientFailure = () =>
+      Object.assign(new Error("connection reset"), { code: "ECONNRESET" });
+
+   it("reads a catalog query the connection's gate refuses as catalog_query_failed, read once", async () => {
+      const { reading, calls } = await readingOf(
+         "standardsql",
+         "proj.ds.events",
+         gateRefusal(),
+      );
+      expect(reading).toMatchObject({ unread: "catalog_query_failed" });
+      expect(calls).toBe(1);
+   });
+
+   it("reads a DuckDB describe the connection's gate refuses as catalog_query_failed, read once", async () => {
+      const { reading, calls } = await readingOf("duckdb", "t", gateRefusal());
+      expect(reading).toMatchObject({ unread: "catalog_query_failed" });
+      expect(calls).toBe(1);
+   });
+
+   it("still retries a transient failure, a catalog query's and a describe's", async () => {
+      for (const dialect of ["standardsql", "duckdb"]) {
+         const { reading, calls } = await readingOf(
+            dialect,
+            dialect === "duckdb" ? "t" : "proj.ds.events",
+            transientFailure(),
+         );
+         expect(reading).toMatchObject({ unread: "catalog_query_failed" });
+         expect(calls).toBeGreaterThan(1);
+      }
+   });
+
+   it("still retries a bad-request error that wraps a transient failure", async () => {
+      const wrapped = new BadRequestError("the read failed", {
+         cause: transientFailure(),
+      });
+      const { calls } = await readingOf(
+         "standardsql",
+         "proj.ds.events",
+         wrapped,
+      );
+      expect(calls).toBeGreaterThan(1);
+   });
+
+   it("reads a DuckDB describe that fails to load an extension or a remote file as catalog_query_failed, never not_found", async () => {
+      for (const message of [
+         "IO Error: Extension httpfs not found",
+         "HTTP Error: HTTP GET error on 'https://x/y.parquet' (HTTP 404 Not Found)",
+      ]) {
+         const { reading } = await readingOf("duckdb", "t", new Error(message));
+         expect(reading).toMatchObject({ unread: "catalog_query_failed" });
+      }
    });
 });
 
@@ -351,8 +481,170 @@ describe("R-13: the read's one budget", () => {
       expect(calls).toBe(2);
       expect(
          readings[upstreamTableKey({ connectionName: "w", table: "p.ds.t" })],
-      ).toEqual({ unread: "read_failed" });
+      ).toMatchObject({ unread: "timed_out" });
       // Bounded by the one budget, retries included (with slack for a loaded runner).
       expect(Date.now() - started).toBeLessThan(4_000);
+   });
+});
+
+describe("a plan's reading remembered from a capture", () => {
+   it("answers a capture's not_found as itself, never the table's old columns", async () => {
+      await duckdb.runSQL("CREATE TABLE t_gone AS SELECT 1 AS n");
+      // The table's last reading, from an earlier load.
+      await read(["t_gone"], duckdb, true);
+      await duckdb.runSQL("DROP TABLE t_gone");
+      // The capture reads it unrecorded: the table is gone.
+      const captured = await readUpstreamSchemas({
+         tables: [{ connectionName: "duckdb", table: "t_gone" }],
+         connection: async () => duckdb,
+         refresh: true,
+         recordReading: false,
+         timeoutMs: 5_000,
+      });
+      expect(captured[key("t_gone")]).toEqual({ unread: "not_found" });
+      for (const refresh of [true, false]) {
+         const planned = await readUpstreamSchemas({
+            tables: [{ connectionName: "duckdb", table: "t_gone" }],
+            connection: async () => duckdb,
+            refresh,
+            remember: captured,
+            timeoutMs: 5_000,
+         });
+         expect(planned[key("t_gone")]).toEqual({ unread: "not_found" });
+      }
+   });
+
+   it("answers a capture's failed read with the table's last columns, under a refresh too, as a failed read would", async () => {
+      await duckdb.runSQL("CREATE TABLE t_kept AS SELECT 1 AS n");
+      // Another load recorded the table's columns after the capture failed.
+      await read(["t_kept"], duckdb, true);
+      const failed = { [key("t_kept")]: { unread: "timed_out" as const } };
+      for (const refresh of [true, false]) {
+         const planned = await readUpstreamSchemas({
+            tables: [{ connectionName: "duckdb", table: "t_kept" }],
+            connection: async () => duckdb,
+            refresh,
+            remember: failed,
+            timeoutMs: 5_000,
+         });
+         expect(planned[key("t_kept")]).toMatchObject({
+            columns: [{ name: "n", nativeType: "INTEGER" }],
+         });
+      }
+   });
+
+   it("is not kept when it was read on a connection since replaced", async () => {
+      await duckdb.runSQL("CREATE TABLE t_moved AS SELECT 1 AS n");
+      const digestsRead = new Map<string, string>();
+      await readUpstreamSchemas({
+         tables: [{ connectionName: "duckdb", table: "t_moved" }],
+         connection: async () => duckdb,
+         refresh: true,
+         recordReading: false,
+         digestsRead,
+         timeoutMs: 5_000,
+      });
+      const current = digestsRead.get("duckdb")!;
+      // A reading the capture made on connection A, now remembered on B.
+      const fromA = {
+         [key("t_moved")]: {
+            columns: [{ name: "n", nativeType: "VARCHAR" }],
+         },
+      };
+      const planned = await readUpstreamSchemas({
+         tables: [{ connectionName: "duckdb", table: "t_moved" }],
+         connection: async () => duckdb,
+         refresh: true,
+         remember: fromA,
+         rememberDigests: { [key("t_moved")]: `${current}-other` },
+         timeoutMs: 5_000,
+      });
+      expect(planned[key("t_moved")]).toEqual({
+         columns: [{ name: "n", nativeType: "INTEGER" }],
+         dialect: "duckdb",
+      });
+      // On the same connection, it is kept.
+      const same = await readUpstreamSchemas({
+         tables: [{ connectionName: "duckdb", table: "t_moved" }],
+         connection: async () => duckdb,
+         refresh: true,
+         remember: fromA,
+         rememberDigests: { [key("t_moved")]: current },
+         timeoutMs: 5_000,
+      });
+      expect(same[key("t_moved")]).toEqual(fromA[key("t_moved")]);
+   });
+});
+
+describe("what a failed upstream read logs", () => {
+   /** `duckdb`, whose describe fails echoing a DSN with its password. */
+   const leaking = new Proxy(duckdb, {
+      get(target, prop, receiver) {
+         if (prop === "runSQL") {
+            return () =>
+               Promise.reject(
+                  new Error(
+                     "IO Error: attach postgres://admin:hunter2pg@h/db failed; password=hunter2kw",
+                  ),
+               );
+         }
+         const value = Reflect.get(target, prop, receiver);
+         return typeof value === "function" ? value.bind(target) : value;
+      },
+   });
+
+   it("names the package, connection and table on each line, and never the driver's message; the reading's detail is redacted", async () => {
+      const warn = spyOn(logger, "warn").mockImplementation(() => logger);
+      let readings;
+      let lines: [string, Record<string, unknown>][];
+      try {
+         readings = await readUpstreamSchemas({
+            tables: [{ connectionName: "duckdb", table: "t_logged" }],
+            connection: async () => leaking,
+            refresh: true,
+            timeoutMs: 5_000,
+            packageName: "sales",
+         });
+         lines = (
+            warn.mock.calls as unknown as [string, Record<string, unknown>][]
+         ).map(([message, fields]) => [message, fields]);
+      } finally {
+         warn.mockRestore();
+      }
+      const described = lines.filter(
+         ([message]) => message === "Upstream relation could not be described",
+      );
+      // One line per attempt: the first and its two retries.
+      expect(described.map(([, fields]) => fields)).toEqual(
+         [1, 2, 3].map((attempt) => ({
+            packageName: "sales",
+            connectionName: "duckdb",
+            table: "t_logged",
+            attempt,
+            code: expect.any(String),
+         })),
+      );
+      const unread = lines.filter(([message]) =>
+         message.startsWith("Upstream table's columns could not be read"),
+      );
+      expect(unread).toHaveLength(1);
+      expect(unread[0][1]).toMatchObject({
+         packageName: "sales",
+         connectionName: "duckdb",
+         table: "t_logged",
+         reason: "describe_failed",
+         code: expect.any(String),
+      });
+      for (const [, fields] of [...described, ...unread]) {
+         expect(fields).not.toHaveProperty("detail");
+         const text = JSON.stringify(fields);
+         for (const leak of ["hunter2pg", "hunter2kw", "attach postgres"]) {
+            expect(text).not.toContain(leak);
+         }
+      }
+      const reading = readings[key("t_logged")] as { detail?: string };
+      expect(reading.detail).toContain("failed");
+      expect(reading.detail).not.toContain("hunter2pg");
+      expect(reading.detail).not.toContain("hunter2kw");
    });
 });

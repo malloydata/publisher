@@ -21,10 +21,7 @@
  */
 
 import type { ChatModel, EmbeddingModel } from "../llm/types";
-import {
-   DEFAULT_FCJ_SETTINGS,
-   type FcjSettings,
-} from "../../service/package_retrieval_settings";
+import type { FcjSettings } from "../../service/package_retrieval_settings";
 import type { PackageLookup } from "../../service/environment_ports";
 import type { DuckDBConnection } from "../../storage/duckdb/DuckDBConnection";
 import { logger } from "../../logger";
@@ -50,12 +47,8 @@ import {
 } from "./doc_parts";
 import { getDimensionValueSettings } from "../config";
 import { KeywordIndex } from "./keyword";
+import { QUESTIONS_INSTRUCTIONS } from "../llm/prompts/questions";
 import {
-   promptShowsValues,
-   questionsInstructions,
-} from "../llm/prompts/questions";
-import {
-   QUESTION_LINE_MAX_VALUES,
    QUESTIONS_PER_NODE,
    resolveQuestions,
    wantsQuestions,
@@ -66,12 +59,19 @@ import {
    type IndexValueFetcher,
    type ValueBuildReport,
 } from "./values_index";
+import type { ValueRefresh } from "./value_refresh";
 import {
    syncVectors,
    type Facet,
    type VectorProgress,
    type VectorRow,
 } from "./vectors";
+
+/**
+ * Joined copies a field of an unserved source gets on the served sources
+ * that reach it (catalog.ts, `unservedCopies`), shortest path first.
+ */
+const UNSERVED_COPIES = 3;
 
 /** What the build did, for the load log and the index-status endpoint. */
 interface FcjBuildReport {
@@ -130,6 +130,11 @@ export interface FcjIndex {
    keyword: KeywordIndex;
    /** Stored values of `#(index)` dimensions and doc value lists. */
    values: ValueIndex;
+   /**
+    * When the earliest read of a live-source `#(index)` dimension comes due
+    * again (value_refresh.ts), in epoch ms; absent with none.
+    */
+   valuesDueAt?: number;
    /** One-line summary by source key, when stored. */
    summaries: Map<string, string>;
    /** The provider the vectors were made with; null when there is none. */
@@ -144,43 +149,6 @@ interface FcjLlm {
    maxCallsPerSync: number;
    docPartsInstructions?: string;
    questionsInstructions?: string;
-}
-
-/**
- * The values each dimension's question line shows (the `values` wording): the
- * list its doc gives, then its most frequent stored values, distinct, at most
- * QUESTION_LINE_MAX_VALUES. Dimensions with neither are absent. A value stored
- * under a key is left out: the questions are shared by every caller, so they
- * must not carry one report's values.
- */
-function questionLineValues(
-   index: ValueIndex,
-   parts: ReadonlyMap<string, DocParts>,
-): Map<string, string[]> {
-   const stored = new Map<string, Array<{ value: string; count: number }>>();
-   for (const v of index.values) {
-      if (v.origin !== "data" || v.key !== undefined) continue;
-      const list = stored.get(v.dimension) ?? [];
-      list.push({ value: v.value, count: v.count });
-      stored.set(v.dimension, list);
-   }
-   const out = new Map<string, string[]>();
-   for (const key of new Set([...parts.keys(), ...stored.keys()])) {
-      const fromData = (stored.get(key) ?? [])
-         .sort((a, b) => b.count - a.count || (a.value < b.value ? -1 : 1))
-         .map((v) => v.value);
-      const seen = new Set<string>();
-      const list: string[] = [];
-      for (const v of [...(parts.get(key)?.values ?? []), ...fromData]) {
-         const k = v.trim().toLowerCase();
-         if (!k || seen.has(k)) continue;
-         seen.add(k);
-         list.push(v.trim());
-         if (list.length >= QUESTION_LINE_MAX_VALUES) break;
-      }
-      if (list.length > 0) out.set(key, list);
-   }
-   return out;
 }
 
 /** The text a node's `values` facet embeds, from the list its doc gives. */
@@ -203,6 +171,10 @@ export async function buildFcjIndex(args: {
       environmentStore: PackageLookup;
       /** The read; indexValueFetcherFor in production, a stand-in in a spec. */
       fetcher: IndexValueFetcher;
+      /** See buildValueIndex's `read.boundData`. */
+      boundData?: (node: CatalogNode) => string;
+      /** See buildValueIndex's `refresh`. */
+      refresh?: (node: CatalogNode) => ValueRefresh;
    };
    /**
     * The build's LLM request budget, shared with the steps that ran before
@@ -221,13 +193,9 @@ export async function buildFcjIndex(args: {
    const { db, environmentName, packageName, settings } = args;
    const catalog = buildCatalog({
       ...(await catalogInputOf(args.pkgIndex)),
-      collapseCopies: settings.collapseCopies,
-      joinedCopies: settings.joinedCopies ?? "indexed",
-      unservedCopies:
-         settings.unservedCopies ?? DEFAULT_FCJ_SETTINGS.unservedCopies,
+      unservedCopies: UNSERVED_COPIES,
    });
-   // A folded copy is never searched, so it gets no row and no keyword text.
-   const searched = [...catalog.nodes.values()].filter((n) => !n.copyOf);
+   const searched = [...catalog.nodes.values()];
 
    // Summaries: any model path of the source may carry the stored row.
    const summaries = new Map<string, string>();
@@ -288,6 +256,7 @@ export async function buildFcjIndex(args: {
    // Value index. Before the questions, because the `values` wording shows a
    // field's stored values on its line.
    let values = new ValueIndex([]);
+   let valuesDueAt: number | undefined;
    // The operator's switch wins over the package's: with value search off,
    // no warehouse value is read at all.
    const valueSettings = getDimensionValueSettings();
@@ -311,22 +280,25 @@ export async function buildFcjIndex(args: {
                     environmentName,
                     packageName,
                     fetcher: args.valueRead.fetcher,
+                    ...(args.valueRead.boundData
+                       ? { boundData: args.valueRead.boundData }
+                       : {}),
                  },
               }
+            : {}),
+         ...(args.valueRead?.refresh
+            ? { refresh: args.valueRead.refresh }
             : {}),
          ...(args.shouldStop ? { shouldStop: args.shouldStop } : {}),
          ...(valueGivens ? { givens: valueGivens } : {}),
       });
       values = built.index;
       valueReport = built.report;
+      valuesDueAt = built.valuesDueAt;
    }
 
    // Questions.
-   const perNode = settings.questionsPerNode ?? QUESTIONS_PER_NODE;
-   const variant = settings.questionsPrompt ?? "questions";
-   const lineValues = promptShowsValues(variant)
-      ? questionLineValues(values, parts)
-      : undefined;
+   const perNode = QUESTIONS_PER_NODE;
    const questions = new Map<string, string[]>();
    const qLlm = llmFor(settings.questions);
    const questionNodes = searched.filter(wantsQuestions);
@@ -348,18 +320,13 @@ export async function buildFcjIndex(args: {
       const run = await resolveQuestions({
          nodes: questionNodes,
          derivedOf: (n) => derived.get(n.key) ?? "",
-         ...(lineValues
-            ? { valuesOf: (n: CatalogNode) => lineValues.get(n.key) ?? [] }
-            : {}),
          perNode,
          db,
          environmentName,
          packageName,
          chat: qLlm.chat,
-         // A package prompt file wins over the variant setting.
-         instructions:
-            qLlm.questionsInstructions ??
-            questionsInstructions(variant, perNode),
+         // A package prompt file wins over the default text.
+         instructions: qLlm.questionsInstructions ?? QUESTIONS_INSTRUCTIONS,
          concurrency: qLlm.concurrency,
          budget,
          ...(args.shouldStop ? { shouldStop: args.shouldStop } : {}),
@@ -459,23 +426,27 @@ export async function buildFcjIndex(args: {
       })),
    );
 
-   try {
-      await saveCatalog(
-         db,
-         environmentName,
-         packageName,
-         catalog,
-         (k) => derived.get(k) ?? "",
-      );
-   } catch (error) {
-      logger.warn(
-         "[get_context fcj] The catalog could not be written to its tables",
-         {
+   // A stopping build may hold the model a replacement already superseded:
+   // it leaves the stored catalog to the replacement.
+   if (!args.shouldStop?.()) {
+      try {
+         await saveCatalog(
+            db,
             environmentName,
             packageName,
-            error: error instanceof Error ? error.message : String(error),
-         },
-      );
+            catalog,
+            (k) => derived.get(k) ?? "",
+         );
+      } catch (error) {
+         logger.warn(
+            "[get_context fcj] The catalog could not be written to its tables",
+            {
+               environmentName,
+               packageName,
+               error: error instanceof Error ? error.message : String(error),
+            },
+         );
+      }
    }
 
    const report: FcjBuildReport = {
@@ -518,6 +489,7 @@ export async function buildFcjIndex(args: {
       vectors,
       keyword,
       values,
+      ...(valuesDueAt !== undefined ? { valuesDueAt } : {}),
       summaries,
       provider: args.provider,
       report,

@@ -50,6 +50,8 @@ export interface RunnableNotebookCell {
    /** The 0-based inclusive lines of `text` that hold `markdown`, as the reader saw them. */
    proseLines?: [number, number][];
    codeLine?: number;
+   /** A `.malloynb` code cell's first line in the file, 0-based. */
+   line?: number;
    /** The joined text of the statement's leading `#"` lines. */
    caption?: string;
    runnable?: QueryMaterializer;
@@ -71,6 +73,8 @@ export type CompiledNotebookCell =
    | {
         type: "code";
         text: string;
+        /** The 0-based line of the file the cell's text starts on. */
+        line?: number;
         /** The model state after this cell's own declarations. */
         modelDef: ModelDef;
         /** The sources this cell adds to the namespace, imports included. */
@@ -89,7 +93,11 @@ export type CompiledNotebookCell =
 export async function compileNotebookCells(
    runtime: Runtime,
    importBaseURL: URL,
-   statements: readonly { type: MalloySQLStatementType; text: string }[],
+   statements: readonly {
+      type: MalloySQLStatementType;
+      text: string;
+      range?: { start: { line: number } };
+   }[],
 ): Promise<{
    /** The last Malloy cell's materializer: the whole notebook's model. */
    materializer: ModelMaterializer | undefined;
@@ -145,6 +153,7 @@ export async function compileNotebookCells(
       cells.push({
          type: "code",
          text: statement.text,
+         ...(statement.range ? { line: statement.range.start.line } : {}),
          modelDef,
          newSources,
          query,

@@ -15,11 +15,11 @@
  * declared name. Every name goes through `malloy_text`.
  */
 
+import { parseSourceID } from "../../source_identity";
 import * as path from "path";
 import { fileURLToPath } from "url";
 import { doubleQuotedString, identifier } from "../../malloy_text";
 import { overlayKey } from "../../overlay_key";
-import { splitSourceID } from "../domain/table_plans";
 
 /** `url` relative to `from`'s directory, for an `import`, or undefined. */
 export function relativeImport(from: URL, url: string): string | undefined {
@@ -96,7 +96,7 @@ export function authorNameImports(
          location?: { url?: unknown };
       };
       const declared =
-         typeof e.sourceID === "string" ? splitSourceID(e.sourceID) : undefined;
+         typeof e.sourceID === "string" ? parseSourceID(e.sourceID) : undefined;
       const url =
          declared?.url ??
          (typeof e.location?.url === "string" ? e.location.url : undefined);

@@ -8,17 +8,17 @@ Copyright (c) Credible Data Inc.
 SPDX-License-Identifier: MIT
 -->
 
-# A `storage=` extension table builds over its parent's stored table, never the warehouse
+# An extension table builds over its parent's stored table, never recomputing it
 
-Three `#(materialize)` sources in one destination, each extending the one
+Three `#(materialize)` sources in one warehouse, each extending the one
 before: `us_orders` adds a `where:` and a dimension to `orders`, and `us_big`
 adds a `where:` over that dimension. Each extension's build reads its parent's
-stored table in the lake, so its entry says `reused`, and its rows are a
+stored table, so its entry says `reused`, and its rows are a
 function of its parent's stored rows.
 
 That is what lets an orchestrator that must never have the warehouse do work it
 did not schedule build the extensions: every build is strict, and this one
-reads only the lake, so nothing is refused. And it shows where the rows
+reads only stored tables, so nothing is refused. And it shows where the rows
 came from: a US order added to the warehouse after `orders` was built is in
 neither extension, because they were computed from the table `orders` stored,
 not from the warehouse.
@@ -37,19 +37,19 @@ not from the warehouse.
 ```malloy
 source: orders_raw is orders_pg.table('public.mzx_orders')
 
-#(materialize) storage="lake"
+#(materialize)
 source: orders is orders_raw extend {
   dimension: order_month is order_date.month
   measure: total is amount.sum()
 }
 
-#(materialize) storage="lake"
+#(materialize)
 source: us_orders is orders extend {
   where: region = 'US'
   dimension: big is amount > 100
 }
 
-#(materialize) storage="lake"
+#(materialize)
 source: us_big is us_orders extend {
   where: big
 }
@@ -61,7 +61,7 @@ Before `orders` has a table, a strict build of `us_orders` has nothing of its
 parent's to read, so it is refused rather than recomputed from the warehouse,
 and the refusal names the parent as the author wrote it.
 
-- us_orders -> us_orders__g1 @ lake
+- us_orders -> us_orders__g1
 
 cites: persisted upstream 'orders'
 
@@ -71,7 +71,7 @@ cites: persisted upstream 'orders'
 
 Only the root is built here; the orchestrator builds the extensions below.
 
-expect binding: orders -> lake
+expect binding: orders -> orders_pg
 
 ## Mutate orders_pg.mzx_orders
 
@@ -83,12 +83,12 @@ expect binding: orders -> lake
 
 Build both extensions under strict with the warehouse recompute refused,
 reusing the `orders` table built before the new order: `us_orders` over it,
-and `us_big` over the `us_orders` this run builds. Each reads only the lake,
+and `us_big` over the `us_orders` this run builds. Each reads only stored tables,
 so nothing is refused, and each entry says its upstream was reused.
 
-- us_orders -> us_orders__g2 @ lake (reused)
+- us_orders -> us_orders__g2 (reused)
   reference: orders
-- us_big -> us_big__g2 @ lake (reused)
+- us_big -> us_big__g2 (reused)
 
 ## Bind mzx
 
@@ -100,7 +100,7 @@ Built from `orders`' stored rows, which predate order 99.
 run: us_big -> { group_by: order_month; aggregate: total; order_by: order_month }
 ```
 
-servedFrom: storage
+servedFrom: database
 
 Expect:
 
@@ -114,7 +114,7 @@ Expect:
 run: us_orders -> { aggregate: n is count(), total }
 ```
 
-servedFrom: storage
+servedFrom: database
 
 Expect:
 

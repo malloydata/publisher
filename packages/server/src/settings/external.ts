@@ -26,7 +26,11 @@ export type ExternalVariable =
    | "PGSSLCRLDIR"
    | "PGSSLMINPROTOCOLVERSION"
    // Set by GitHub Actions; check mode then also prints workflow commands.
-   | "GITHUB_ACTIONS";
+   | "GITHUB_ACTIONS"
+   // Size the native pool DuckDB's blocking calls run on (libuv reads the
+   // first; Bun both); read for statement_usage's `native_pool`.
+   | "UV_THREADPOOL_SIZE"
+   | "GOMAXPROCS";
 
 export function externalEnv(name: ExternalVariable): string | undefined {
    return process.env[name];
@@ -38,4 +42,15 @@ export function externalEnv(name: ExternalVariable): string | undefined {
  */
 export function referencedVariable(name: string): string | undefined {
    return process.env[name];
+}
+
+/** The environment a child process Publisher starts inherits, less the variables `omit` names, with `overrides` set over it. */
+export function inheritedEnv(
+   overrides: Record<string, string>,
+   omit: (name: string) => boolean = () => false,
+): Record<string, string | undefined> {
+   const inherited = Object.fromEntries(
+      Object.entries(process.env).filter(([name]) => !omit(name)),
+   );
+   return { ...inherited, ...overrides };
 }

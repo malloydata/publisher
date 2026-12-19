@@ -10,6 +10,7 @@
  * for a database table judged against its source.
  */
 
+import { unfinalizedPostgresSQL } from "../../domain/collation";
 import {
    type Collation,
    PG_COLLATION_COLUMNS,
@@ -19,6 +20,7 @@ import {
 } from "../../domain/collation";
 import { causeChain } from "../../../../driver_errors";
 import type { CollationReader, CatalogIO } from "./catalog_io";
+import { postgresLiteral } from "../../../quoting";
 
 /** Postgres rows, which Malloy's Postgres connection reads from a `row` column. */
 function pgRows(
@@ -69,22 +71,9 @@ async function postgresDefaultCollation(io: CatalogIO): Promise<Collation> {
 }
 
 /**
- * Malloy's Postgres query SQL with its final stage taken off: a compiled
- * query ends `SELECT row_to_json(finalStage) as row FROM <stage> AS
- * finalStage`, one JSON column with no collation, so the probe reads the
- * stage it wraps instead, whose `probe_value` keeps its column's collation.
- * SQL with no such stage is returned as it is.
- */
-export function unfinalizedPostgresSQL(sql: string): string {
-   return sql.replace(
-      /\bSELECT row_to_json\(finalStage\) as row FROM (__stage\d+) AS finalStage\s*$/,
-      "SELECT * FROM $1",
-   );
-}
-
-/**
  * A Postgres column's collation, read from the source's own SQL
- * (`pg_collation_for`, looked up by its OID): binary under a libc `C` or
+ * (`pg_collation_for`, looked up by its OID; `LIMIT 0` is safe as it reads only
+ * the argument's collation, never its value): binary under a libc `C` or
  * `POSIX`, deterministic under any other deterministic collation, the
  * database default included.
  */
@@ -94,7 +83,7 @@ async function postgresCollation(
 ): Promise<Collation> {
    const [row] = await pgRows(
       io,
-      `SELECT ${PG_COLLATION_COLUMNS} FROM pg_collation c, pg_database d WHERE c.oid = (pg_collation_for((SELECT q.probe_value FROM (${sql}) q LIMIT 1)))::regcollation AND d.datname = current_database()`,
+      `SELECT ${PG_COLLATION_COLUMNS} FROM pg_collation c, pg_database d WHERE c.oid = (pg_collation_for((SELECT q.probe_value FROM (${sql}) q LIMIT 0)))::regcollation AND d.datname = current_database()`,
    );
    return postgresJudged(row);
 }
@@ -106,7 +95,7 @@ async function postgresCollationIdentity(
 ): Promise<string | undefined> {
    const [row] = await pgRows(
       io,
-      `SELECT ${PG_COLLATION_IDENTITY} AS id FROM pg_collation c, pg_database d WHERE c.oid = (pg_collation_for((SELECT q.probe_value FROM (${sql}) q LIMIT 1)))::regcollation AND d.datname = current_database()`,
+      `SELECT ${PG_COLLATION_IDENTITY} AS id FROM pg_collation c, pg_database d WHERE c.oid = (pg_collation_for((SELECT q.probe_value FROM (${sql}) q LIMIT 0)))::regcollation AND d.datname = current_database()`,
    );
    return typeof row?.id === "string" ? row.id : undefined;
 }
@@ -130,10 +119,10 @@ async function postgresColumnIdentities(
    io: CatalogIO,
    tablePath: string,
 ): Promise<Map<string, string | null>> {
-   const path = tablePath.replace(/'/g, "''");
+   const path = postgresLiteral(tablePath);
    const columns = await pgRows(
       io,
-      `SELECT a.attname AS col, CASE WHEN a.attcollation = 0 THEN NULL ELSE (SELECT ${PG_COLLATION_IDENTITY} FROM pg_collation c, pg_database d WHERE c.oid = a.attcollation AND d.datname = current_database()) END AS id FROM pg_attribute a WHERE a.attrelid = '${path}'::regclass AND a.attnum > 0 AND NOT a.attisdropped`,
+      `SELECT a.attname AS col, CASE WHEN a.attcollation = 0 THEN NULL ELSE (SELECT ${PG_COLLATION_IDENTITY} FROM pg_collation c, pg_database d WHERE c.oid = a.attcollation AND d.datname = current_database()) END AS id FROM pg_attribute a WHERE a.attrelid = ${path}::regclass AND a.attnum > 0 AND NOT a.attisdropped`,
    );
    return new Map(
       columns.map((c) => [
@@ -151,10 +140,10 @@ async function postgresTableCollation(
    io: CatalogIO,
    tablePath: string,
 ): Promise<Collation> {
-   const path = tablePath.replace(/'/g, "''");
+   const path = postgresLiteral(tablePath);
    const columns = await pgRows(
       io,
-      `SELECT ${PG_COLLATION_COLUMNS} FROM pg_attribute a JOIN pg_collation c ON c.oid = a.attcollation, pg_database d WHERE a.attrelid = '${path}'::regclass AND a.attnum > 0 AND NOT a.attisdropped AND d.datname = current_database()`,
+      `SELECT ${PG_COLLATION_COLUMNS} FROM pg_attribute a JOIN pg_collation c ON c.oid = a.attcollation, pg_database d WHERE a.attrelid = ${path}::regclass AND a.attnum > 0 AND NOT a.attisdropped AND d.datname = current_database()`,
    );
    const judged = columns.map(postgresJudged);
    if (judged.includes("unknown")) return "unknown";
@@ -168,7 +157,7 @@ async function postgresTableListed(
 ): Promise<boolean> {
    const [row] = await pgRows(
       io,
-      `SELECT to_regclass('${tablePath.replace(/'/g, "''")}') IS NULL AS missing`,
+      `SELECT to_regclass(${postgresLiteral(tablePath)}) IS NULL AS missing`,
    );
    return row?.missing !== true;
 }

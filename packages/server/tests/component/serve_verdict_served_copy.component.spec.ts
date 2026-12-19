@@ -7,20 +7,16 @@
  * `served-copy-not-served` warnings give: the gtm-funnel report, where every
  * table built READY and the build reported success while every query
  * answered live, and the only signal was a package warning and each query's
- * path report. A `#(materialize)` source and a `#@ persist` one read the
- * same.
+ * path report.
  *
  * Through a real package (plan, build, bind, the served copy's compile, the
- * router), on DuckDB with a DuckDB `lake` destination:
- * - a join across connections the leave-out handles: only the source whose
- *   join could not be left out alone is not served;
- * - a model whose whole served copy is off (`cross_connection_unbuilt`):
- *   every stored table it holds is not served, `#(materialize)` and
- *   `#@ persist` alike, while a persisted view and a rollup, which the served
- *   copy does not read, carry no served-copy judgement;
- * - a source two models hold, one of whose copies is off: `serves`, with
- *   that model in `notServedIn`;
- * - a package that serves every table, and a stale table.
+ * router), on DuckDB:
+ * - a source a `.sql()` source embeds whole (`%{ x }`, `sql_embed_bare`):
+ *   only that source is not served;
+ * - a source two models hold, one of whose copies leaves it as written:
+ *   `serves`, with that model in `notServedIn`;
+ * - a package that serves every table, and a stale table;
+ * - verdicts and warnings read the moment a bind's commit returns.
  *
  * Every verdict agrees with the `served-copy-not-served` warnings (one
  * compile of record) and with where each query is answered from; a served
@@ -32,7 +28,6 @@ import { afterAll, beforeAll, describe, expect, it, spyOn } from "bun:test";
 import { installSettings } from "../../src/test_helpers/settings_env";
 import {
    freshLoadPool,
-   LAKE,
    type LoadedFixture,
    loadFixture,
    type Outcome,
@@ -42,12 +37,7 @@ import { setEventLoopYieldBudgetMsForTesting } from "../../src/service/event_loo
 import { scopeFactsOf } from "../../src/service/materialization/serve/scope_facts";
 
 type ServeVerdict = components["schemas"]["ServeVerdict"];
-type PackageWarning = {
-   model?: string;
-   subject?: string;
-   code?: string;
-   reason?: string;
-};
+type PackageWarning = components["schemas"]["PackageWarning"];
 
 const DATA = {
    "accounts.csv":
@@ -57,103 +47,56 @@ const DATA = {
    "carriers.csv": "code,region\nAA,east\nUA,west\nDL,east\n",
 };
 
-// gtm-funnel finding 2, the shape the leave-out handles: `d_stored` stays in
-// its own database and joins `crm_current`, which the served copy moves to
-// `lake`. Its join is read by a `rename:`, so it cannot be left out alone and
-// the whole source is left out.
+// `deals_sql` embeds `d_stored` whole, so the served copy leaves `d_stored`
+// as written; `crm_current` and `carriers_copy` serve.
 const LEAVE_OUT = `##! experimental { persistence }
-#@ persist name="crm_current" storage="${LAKE}"
+#(materialize) name="crm_current"
 source: crm_current is duckdb.table('accounts.csv') -> { select: * } extend {
   primary_key: id
 }
 
-#@ persist name="d_stored"
+#(materialize) name="d_stored"
 source: d_stored is duckdb.table('deals.csv') -> { select: * } extend {
   primary_key: deal_id
-  join_one: cur is crm_current with account_id
-  dimension: cur_name is cur.account_name
-  rename: account_name is cur_name
   measure: deal_total is amount.sum()
 }
 
-#@ persist name="carriers_copy" storage="${LAKE}"
+source: deals_sql is duckdb.sql("""select * from %{ d_stored }""")
+
+#(materialize) name="carriers_copy"
 source: carriers_copy is duckdb.table('carriers.csv') -> { select: * } extend {
   measure: carrier_count is count()
 }
 `;
 
-// The shape that turns the whole copy off: a model-level query reads a join
-// the re-root moves across connections, which cannot be left out, so the copy
-// does not compile and nothing in the model is served: `carriers_s`
-// (`#@ persist`) and `carriers_m` (`#(materialize)`) alike. The persisted
-// view and the rollup are read by legs of their own.
-const WHOLE_COPY_OFF = `##! experimental { persistence }
-source: accts is duckdb.table('accounts.csv') extend {
-  primary_key: id
-  measure: acct_count is count()
-}
-
-#@ persist name="deals_s" storage="${LAKE}"
-source: deals_s is duckdb.table('deals.csv') -> { select: * } extend {
-  primary_key: deal_id
-  join_one: accts with account_id
-  measure: deal_count is count()
-}
-
-#@ persist name="carriers_s" storage="${LAKE}"
-source: carriers_s is duckdb.table('carriers.csv') -> { select: * } extend {
-  measure: carrier_count is count()
-}
-
-#(materialize) name="carriers_m" storage="${LAKE}"
-source: carriers_m is duckdb.table('carriers.csv') extend {
-  measure: carrier_count is count()
-}
-
-source: deals_raw is duckdb.table('deals.csv') extend {
-  #@ persist
-  view: by_account is { group_by: account_id; aggregate: total is amount.sum() }
-  #(rollup) grain=["account_id"]
-  measure: deal_rows is count()
-}
-
-run: deals_s -> { aggregate: accts.acct_count }
-`;
-
+// acc_db declares an hour's window, so a test that ages its table past the
+// window or the bound does so by its anchor: a table's freshness is its
+// declaration's alone.
 const SERVED = `##! experimental { persistence }
-#@ persist name="acc_db"
+#(materialize) name="acc_db" freshness.window="1h" freshness.fallback="live"
 source: acc_db is duckdb.table('accounts.csv') -> { select: * } extend {
   measure: n is count()
 }
 
-#@ persist name="acc_lake" storage="${LAKE}"
-source: acc_lake is duckdb.table('accounts.csv') -> {
+#(materialize) name="acc_grouped"
+source: acc_grouped is duckdb.table('accounts.csv') -> {
   group_by: region
   aggregate: c is count()
 }
 `;
 
 // One source, two models: `a.malloy` declares and serves it; `b.malloy`
-// imports it and its own copy is off.
+// imports it and embeds it whole in a `.sql()` source, so its own copy
+// leaves it as written.
 const DECLARING = `##! experimental { persistence }
-#@ persist name="x_db"
+#(materialize) name="x_db"
 source: x_db is duckdb.table('accounts.csv') -> { select: * } extend {
   measure: n is count()
 }
 `;
-const IMPORTING_COPY_OFF = `##! experimental { persistence }
+const IMPORTING_EMBEDS_WHOLE = `##! experimental { persistence }
 import "a.malloy"
-source: accts is duckdb.table('accounts.csv') extend {
-  primary_key: id
-  measure: acct_count is count()
-}
-#@ persist name="deals_b" storage="${LAKE}"
-source: deals_b is duckdb.table('deals.csv') -> { select: * } extend {
-  primary_key: deal_id
-  join_one: accts with account_id
-  measure: deal_count is count()
-}
-run: deals_b -> { aggregate: accts.acct_count }
+source: x_sql is duckdb.sql("""select * from %{ x_db }""")
 `;
 
 type Query = { model: string; query: string };
@@ -211,9 +154,9 @@ function verdict(
 function servedCopyWarnings(
    fixture: LoadedFixture | undefined,
 ): PackageWarning[] {
-   return (
-      (fixture?.pkg.getPackageMetadata().warnings ?? []) as PackageWarning[]
-   ).filter((w) => w.code === "served-copy-not-served");
+   return (fixture?.pkg.getPackageMetadata().warnings ?? []).filter(
+      (w) => w.code === "served-copy-not-served",
+   );
 }
 
 /** Where an answer came from, and its rows as text. */
@@ -259,7 +202,8 @@ function expectAgreement(
       for (const { model, reasons } of v.notServedIn ?? []) {
          expect(reasons.length).toBeGreaterThan(0);
          for (const reason of reasons) {
-            if (reason === "not_rerooted") continue;
+            if (reason === "not_rerooted" || reason === "through_base")
+               continue;
             expect([
                v.sourceName,
                model,
@@ -300,18 +244,18 @@ const LEAVE_OUT_QUERIES = {
    ),
 };
 
-describe("a join across connections the leave-out handles", () => {
+describe("a source a .sql() source embeds whole", () => {
    const s = scenario({ "m.malloy": LEAVE_OUT }, LEAVE_OUT_QUERIES);
 
    it("built every table", () => {
       expect(s.fixture?.buildErrors).toEqual({});
    });
 
-   it("marks only the source left out whole not served, with every reason, most actionable first", () => {
+   it("marks only the source embedded whole not served, with every reason", () => {
       const reasons = servedCopyWarnings(s.fixture)
          .filter((w) => w.subject === "d_stored")
          .map((w) => w.reason);
-      expect(reasons).toContain("cross_connection_join");
+      expect(reasons).toContain("sql_embed_bare");
       const left = verdict(s.fixture, "d_stored");
       expect(left).toMatchObject({
          verdict: "live",
@@ -320,7 +264,7 @@ describe("a join across connections the leave-out handles", () => {
       });
       expect(left.notServedIn).toHaveLength(1);
       expect(left.notServedIn?.[0].model).toBe("m.malloy");
-      expect(left.notServedIn?.[0].reasons[0]).toBe("cross_connection_join");
+      expect(left.notServedIn?.[0].reasons[0]).toBe("sql_embed_bare");
       expect([...(left.notServedIn?.[0].reasons ?? [])].sort()).toEqual(
          [...new Set(reasons.map(String))].sort(),
       );
@@ -345,94 +289,21 @@ describe("a join across connections the leave-out handles", () => {
    });
 });
 
-const WHOLE_QUERIES = {
-   deals_s: inM(
-      "run: deals_s -> { group_by: account_id; aggregate: deal_count; order_by: account_id }",
-   ),
-   carriers_s: inM(
-      "run: carriers_s -> { group_by: region; aggregate: carrier_count; order_by: region }",
-   ),
-   carriers_m: inM(
-      "run: carriers_m -> { group_by: region; aggregate: carrier_count; order_by: region }",
-   ),
-};
-
-describe("a model whose whole served copy is off", () => {
-   const s = scenario({ "m.malloy": WHOLE_COPY_OFF }, WHOLE_QUERIES);
-
-   it("built every table, as the build reports", () => {
-      expect(s.fixture?.buildErrors).toEqual({});
-      for (const name of ["carriers_m", "carriers_s", "deals_s"]) {
-         expect(s.fixture?.built.map((b) => b.name)).toContain(name);
-      }
-   });
-
-   it("marks every table the model holds not served, for cross_connection_unbuilt", () => {
-      expect(servedCopyWarnings(s.fixture)).toMatchObject([
-         { model: "m.malloy", reason: "cross_connection_unbuilt" },
-      ]);
-      for (const name of ["deals_s", "carriers_s", "carriers_m"]) {
-         expect(verdict(s.fixture, name)).toMatchObject({
-            verdict: "live",
-            reason: "served_copy",
-            notServedIn: [
-               { model: "m.malloy", reasons: ["cross_connection_unbuilt"] },
-            ],
-         });
-      }
-   });
-
-   it("reads a #(materialize) source and a #@ persist source the same", () => {
-      const shape = (v: ServeVerdict) => ({
-         tier: v.tier,
-         verdict: v.verdict,
-         reason: v.reason,
-         notServedIn: v.notServedIn,
-      });
-      expect(verdict(s.fixture, "carriers_m").origin).toBe("materialize");
-      expect(verdict(s.fixture, "carriers_s").origin).toBe("persist");
-      expect(shape(verdict(s.fixture, "carriers_m"))).toEqual(
-         shape(verdict(s.fixture, "carriers_s")),
-      );
-   });
-
-   it("leaves a persisted view and a rollup, which the served copy does not read, unjudged by it", () => {
-      const others = verdictsOf(s.fixture).filter(
-         (v) => v.origin === "view" || v.origin === "rollup",
-      );
-      expect(others.map((v) => v.origin).sort()).toEqual(["rollup", "view"]);
-      for (const v of others) {
-         expect(v.notServedIn).toBeUndefined();
-         expect(v.reason).not.toBe("served_copy");
-      }
-   });
-
-   it("agrees with the warnings and every query answering live, equal to live", () => {
-      expectAgreement(s, WHOLE_QUERIES);
-      for (const name of Object.keys(WHOLE_QUERIES)) {
-         expect(answer(s.served[name]).servedBy).toBe("live");
-         expect(answer(s.served[name]).rows).toBe(answer(s.live[name]).rows);
-      }
-   });
-});
-
 const TWO_MODEL_QUERIES = {
    via_a: { model: "a.malloy", query: "run: x_db -> { aggregate: n }" },
    via_b: { model: "b.malloy", query: "run: x_db -> { aggregate: n }" },
 };
 
-describe("a source two models hold, one of whose copies is off", () => {
+describe("a source two models hold, one of whose copies leaves it as written", () => {
    const s = scenario(
-      { "a.malloy": DECLARING, "b.malloy": IMPORTING_COPY_OFF },
+      { "a.malloy": DECLARING, "b.malloy": IMPORTING_EMBEDS_WHOLE },
       TWO_MODEL_QUERIES,
    );
 
    it("serves, naming the model that answers it live", () => {
       expect(verdict(s.fixture, "x_db")).toMatchObject({
          verdict: "serves",
-         notServedIn: [
-            { model: "b.malloy", reasons: ["cross_connection_unbuilt"] },
-         ],
+         notServedIn: [{ model: "b.malloy", reasons: ["sql_embed_bare"] }],
       });
    });
 
@@ -449,8 +320,8 @@ const SERVED_QUERIES = {
    acc_db: inM(
       "run: acc_db -> { group_by: region; aggregate: n; order_by: region }",
    ),
-   acc_lake: inM(
-      "run: acc_lake -> { group_by: region; aggregate: t is c.sum(); order_by: region }",
+   acc_grouped: inM(
+      "run: acc_grouped -> { group_by: region; aggregate: t is c.sum(); order_by: region }",
    ),
 };
 
@@ -459,7 +330,7 @@ describe("a package that serves every table, then one gone stale", () => {
 
    it("marks every table served, with no models listed", () => {
       expect(servedCopyWarnings(s.fixture)).toEqual([]);
-      for (const name of ["acc_db", "acc_lake"]) {
+      for (const name of ["acc_db", "acc_grouped"]) {
          const v = verdict(s.fixture, name);
          expect(v.verdict).toBe("serves");
          expect(v.notServedIn).toBeUndefined();
@@ -476,15 +347,13 @@ describe("a package that serves every table, then one gone stale", () => {
       );
       if (!entry) throw new Error("acc_db is not planned");
       const tableName = s.fixture?.tables[entry.sourceEntityId];
-      pkg.materialization().bind({
+      await pkg.materialization().bindCompiled({
          database: {
             [entry.sourceEntityId]: {
                tableName,
                connectionName: "duckdb",
                contract: contractFor(),
                dataAsOf: "2020-01-01T00:00:00Z",
-               freshnessWindowSeconds: 60,
-               freshnessFallback: "live",
             },
          } as never,
       });
@@ -501,10 +370,10 @@ describe("a package that serves every table, then one gone stale", () => {
    });
 });
 
-// A database table, a storage table and a `#(materialize)` one, rebound by
-// hand so the verdicts can be read the moment a bind's commit returns.
+// Two `#@ persist` tables and a `#(materialize)` one, rebound by hand so the
+// verdicts can be read the moment a bind's commit returns.
 const AFTER_BIND = `${SERVED}
-#(materialize) name="carriers_m" storage="${LAKE}"
+#(materialize) name="carriers_m"
 source: carriers_m is duckdb.table('carriers.csv') extend {
   measure: carrier_count is count()
 }
@@ -515,7 +384,7 @@ const AFTER_BIND_QUERIES = {
       "run: carriers_m -> { group_by: region; aggregate: carrier_count; order_by: region }",
    ),
 };
-const AFTER_BIND_TABLES = ["acc_db", "acc_lake", "carriers_m"];
+const AFTER_BIND_TABLES = ["acc_db", "acc_grouped", "carriers_m"];
 
 describe("verdicts read the moment a bind's commit returns", () => {
    const s = scenario({ "m.malloy": AFTER_BIND }, AFTER_BIND_QUERIES);
@@ -524,18 +393,23 @@ describe("verdicts read the moment a bind's commit returns", () => {
       const pkg = s.fixture?.pkg;
       if (!pkg) throw new Error("not loaded");
       const mz = pkg.materialization();
-      const database = mz.boundDatabaseEntries();
+      const database = mz.boundTables().boundDatabaseEntries();
       if (!database) throw new Error("no database tables bound");
       const model = pkg.getModel("m.malloy");
       if (!model) throw new Error("no model");
-      return { pkg, mz, database, stored: s.fixture!.stored, model };
+      // acc_db's table alone, and the others: two binds that add up to all.
+      const accDb = Object.values(pkg.getBuildPlan()?.sources ?? {}).find(
+         (e) => e.name === "acc_db",
+      )?.sourceEntityId;
+      if (!accDb) throw new Error("acc_db is not planned");
+      const first = { [accDb]: database[accDb] };
+      return { pkg, mz, database, first, model };
    }
 
    /** Unbind every table and let the copy compile over none. */
    async function unbindAll() {
       const { mz } = bound();
       await mz.bindCompiled({ database: {} });
-      await mz.bindCompiled({ storage: {} });
    }
 
    /** Each table's verdict, `verdict[:reason]`. */
@@ -550,7 +424,7 @@ describe("verdicts read the moment a bind's commit returns", () => {
 
    const SERVING = {
       acc_db: "serves",
-      acc_lake: "serves",
+      acc_grouped: "serves",
       carriers_m: "serves",
    };
 
@@ -572,12 +446,11 @@ describe("verdicts read the moment a bind's commit returns", () => {
    });
 
    it("a bind's commit compiles the served copy before the swap: correct the moment it returns", async () => {
-      const { mz, database, stored, model } = bound();
+      const { mz, database, model } = bound();
       await unbindAll();
       // The models read the tables from before the bind until every copy
       // compiled over the new ones, so the verdicts are final when it returns.
       await mz.bindCompiled({ database: database as never });
-      await mz.bindCompiled({ storage: stored as never });
       expect(model.servedCopySourceIDs()).not.toBe("uncompiled");
       expect(shapes()).toEqual(SERVING);
       for (const v of verdictsOf(s.fixture)) {
@@ -587,11 +460,11 @@ describe("verdicts read the moment a bind's commit returns", () => {
    });
 
    it("a publish while a bind's commit records leaves the commit's scope facts", async () => {
-      const { mz, database, stored, model } = bound();
+      const { mz, database, first, model } = bound();
       await unbindAll();
-      await mz.bindCompiled({ database: database as never });
+      await mz.bindCompiled({ database: first as never });
       // A publish that fires while the commit records (a plan refresh, a
-      // storage-read retry): its copy is prepared over the snapshot the
+      // table-read retry): its copy is prepared over the snapshot the
       // models read until the swap, the one from before the bind. Its
       // scope facts must not land over the commit's. Its string-capability
       // read answers at once here, so it reads that snapshot while the
@@ -610,8 +483,10 @@ describe("verdicts read the moment a bind's commit returns", () => {
             if (!published) {
                published = true;
                (
-                  mz as unknown as { publish(models?: "installed"): void }
-               ).publish("installed");
+                  mz as unknown as {
+                     binding: { publish(models?: "installed"): void };
+                  }
+               ).binding.publish("installed");
             }
             const recording = record(snapshot);
             recordings.push(recording);
@@ -620,8 +495,9 @@ describe("verdicts read the moment a bind's commit returns", () => {
       );
       const previous = setEventLoopYieldBudgetMsForTesting(0);
       try {
-         await mz.bindCompiled({ storage: stored as never });
-         await (mz as unknown as { commitChain: Promise<void> }).commitChain;
+         await mz.bindCompiled({ database: database as never });
+         await (mz as unknown as { binding: { commitChain: Promise<void> } })
+            .binding.commitChain;
          const deadline = Date.now() + 60_000;
          while (recordings.length < 2 && Date.now() < deadline) {
             await Bun.sleep(10);
@@ -644,12 +520,12 @@ describe("verdicts read the moment a bind's commit returns", () => {
    });
 
    it("a rebind that adds a table: correct the moment it returns", async () => {
-      const { mz, database, stored } = bound();
+      const { mz, database, first } = bound();
       await unbindAll();
-      await mz.bindCompiled({ storage: stored as never });
+      await mz.bindCompiled({ database: first as never });
       expect(shapes()).toMatchObject({
-         acc_db: "awaiting_build",
-         acc_lake: "serves",
+         acc_db: "serves",
+         acc_grouped: "awaiting_build",
       });
       await mz.bindCompiled({ database: database as never });
       expect(shapes()).toEqual(SERVING);
@@ -657,65 +533,64 @@ describe("verdicts read the moment a bind's commit returns", () => {
    });
 
    it("two binds back to back: the later bind's verdicts once both return", async () => {
-      const { mz, database, stored } = bound();
+      const { mz, database, first } = bound();
       await unbindAll();
       // Neither awaited before the other starts: the commits run in order.
-      const first = mz.bindCompiled({ database: database as never });
-      const second = mz.bindCompiled({ storage: stored as never });
-      await Promise.all([first, second]);
+      const earlier = mz.bindCompiled({ database: first as never });
+      const later = mz.bindCompiled({ database: database as never });
+      await Promise.all([earlier, later]);
       expect(shapes()).toEqual(SERVING);
       await expectServedEqualLive();
    });
 });
 
 describe("a package's warnings read the moment a bind's commit returns", () => {
-   const s = scenario({ "m.malloy": WHOLE_COPY_OFF }, WHOLE_QUERIES);
+   const s = scenario({ "m.malloy": LEAVE_OUT }, LEAVE_OUT_QUERIES);
 
    it("carry the new copy's served-copy-not-served warnings, never the previous one's", async () => {
       const pkg = s.fixture?.pkg;
       if (!pkg) throw new Error("not loaded");
       const mz = pkg.materialization();
-      const stored = s.fixture!.stored;
-      expect(servedCopyWarnings(s.fixture)).toMatchObject([
-         { model: "m.malloy", reason: "cross_connection_unbuilt" },
+      const database = mz.boundTables().boundDatabaseEntries() ?? {};
+      const declined = () =>
+         servedCopyWarnings(s.fixture).filter((w) => w.subject === "d_stored");
+      expect(declined()).toMatchObject([
+         { model: "m.malloy", reason: "sql_embed_bare" },
       ]);
-      // Unbind the tables the copy failed over: what a bind response reads
-      // at once is the package's warnings.
-      await mz.bindCompiled({ storage: {} });
-      expect(servedCopyWarnings(s.fixture)).toEqual([]);
+      // Unbind the tables the copy declined: what a bind response reads at
+      // once is the package's warnings.
+      await mz.bindCompiled({ database: {} });
+      expect(declined()).toEqual([]);
       // Bound again: the new copy's own, at once.
-      await mz.bindCompiled({ storage: stored as never });
-      expect(servedCopyWarnings(s.fixture)).toMatchObject([
-         { model: "m.malloy", reason: "cross_connection_unbuilt" },
+      await mz.bindCompiled({ database: database as never });
+      expect(declined()).toMatchObject([
+         { model: "m.malloy", reason: "sql_embed_bare" },
       ]);
-      expectAgreement(s, WHOLE_QUERIES);
+      expectAgreement(s, LEAVE_OUT_QUERIES);
    });
 });
 
-describe("a rebind whose served copy ends up off", () => {
-   const s = scenario({ "m.malloy": WHOLE_COPY_OFF }, WHOLE_QUERIES);
-   const STORED = ["carriers_m", "carriers_s", "deals_s"];
+describe("a rebind whose served copy leaves a source as written", () => {
+   const s = scenario({ "m.malloy": LEAVE_OUT }, LEAVE_OUT_QUERIES);
 
-   it("judges every table it holds live/served_copy the moment the commit returns", async () => {
+   it("judges that source live/served_copy the moment the commit returns", async () => {
       const pkg = s.fixture?.pkg;
       if (!pkg) throw new Error("not loaded");
       const mz = pkg.materialization();
-      const database = mz.boundDatabaseEntries() ?? {};
-      const stored = s.fixture!.stored;
+      const database = mz.boundTables().boundDatabaseEntries() ?? {};
       await mz.bindCompiled({ database: {} });
-      await mz.bindCompiled({ storage: {} });
       await mz.bindCompiled({ database: database as never });
-      await mz.bindCompiled({ storage: stored as never });
-      for (const name of STORED) {
-         expect(verdict(s.fixture, name)).toMatchObject({
-            verdict: "live",
-            reason: "served_copy",
-         });
-      }
-      expectAgreement(s, WHOLE_QUERIES);
-      for (const [name, q] of Object.entries(WHOLE_QUERIES)) {
+      expect(verdict(s.fixture, "d_stored")).toMatchObject({
+         verdict: "live",
+         reason: "served_copy",
+      });
+      expectAgreement(s, LEAVE_OUT_QUERIES);
+      for (const [name, q] of Object.entries(LEAVE_OUT_QUERIES)) {
          const again = await s.fixture?.run(q.model, q.query);
-         expect([name, answer(again).servedBy]).toEqual([name, "live"]);
+         expect([name, answer(again).servedBy]).toEqual([
+            name,
+            name === "d_stored" ? "live" : "materialized",
+         ]);
          expect(answer(again).rows).toBe(answer(s.live[name]).rows);
       }
    });
@@ -734,29 +609,38 @@ describe("a freshness window that lapses is a commit: the served copy compiles a
          (e) => e.name === "acc_db",
       );
       if (!entry) throw new Error("acc_db is not planned");
-      const database = mz.boundDatabaseEntries() ?? {};
+      const database = mz.boundTables().boundDatabaseEntries() ?? {};
       // The model's served copy, whose compile a spec may watch or fail.
       const copy = (model as unknown as { servedCopy: object }).servedCopy as {
-         compileWithFallbacks(...args: unknown[]): Promise<unknown>;
+         compileOver(...args: unknown[]): Promise<unknown>;
          isCurrent(): boolean;
       };
       return { pkg, mz, model, entry, database, copy };
    }
 
-   /** `database` with acc_db's table given a window of `seconds`, anchored now. */
+   /** acc_db's declared window, in seconds (`SERVED`), and its bound. */
+   const WINDOW_MS = 3600_000;
+   const BOUND_MS = 2 * WINDOW_MS;
+
+   /**
+    * `database` with acc_db's table anchored so that its declared window's
+    * edge (`edge: "window"`) or its bound's (`"bound"`) falls `inMs` after
+    * `at`.
+    */
    function lapsing(
       database: object,
       sourceEntityId: string,
-      seconds: number,
-      fallback: "live" | "stale_ok",
+      edge: "window" | "bound",
+      inMs: number,
+      at = new Date(),
    ) {
+      const anchor =
+         at.getTime() + inMs - (edge === "window" ? WINDOW_MS : BOUND_MS);
       return {
          ...database,
          [sourceEntityId]: {
             ...(database as Record<string, object>)[sourceEntityId],
-            dataAsOf: new Date().toISOString(),
-            freshnessWindowSeconds: seconds,
-            freshnessFallback: fallback,
+            dataAsOf: new Date(anchor).toISOString(),
          },
       } as never;
    }
@@ -764,15 +648,16 @@ describe("a freshness window that lapses is a commit: the served copy compiles a
    it("compiles the copy over the tables read after the edge, with no query, read or bind", async () => {
       const { mz, entry, database, copy } = parts();
       await mz.bindCompiled({
-         database: lapsing(database, entry.sourceEntityId, 1, "live"),
+         database: lapsing(database, entry.sourceEntityId, "bound", 2_000),
       });
       expect(verdict(s.fixture, "acc_db").verdict).toBe("serves");
       expect(copy.isCurrent()).toBe(true);
-      const compiles = spyOn(copy, "compileWithFallbacks");
+      const compiles = spyOn(copy, "compileOver");
       try {
-         // Nothing reads the package across the edge: the commit armed at
-         // it is what compiles the copy over the tables read after it.
-         await new Promise((r) => setTimeout(r, 2_000));
+         // Nothing reads the package across the edge, its bound (twice the
+         // declared window), 2s from the bind: the commit armed at it is
+         // what compiles the copy over the tables read after it.
+         await new Promise((r) => setTimeout(r, 2_600));
          expect(compiles).toHaveBeenCalledTimes(1);
          expect(copy.isCurrent()).toBe(true);
       } finally {
@@ -782,7 +667,7 @@ describe("a freshness window that lapses is a commit: the served copy compiles a
          verdict: "live",
          reason: "stale",
       });
-      expect(verdict(s.fixture, "acc_lake").verdict).toBe("serves");
+      expect(verdict(s.fixture, "acc_grouped").verdict).toBe("serves");
       for (const [name, q] of Object.entries(SERVED_QUERIES)) {
          const o = await s.fixture?.run(q.model, q.query);
          expect(answer(o).rows).toBe(answer(s.live[name]).rows);
@@ -791,14 +676,19 @@ describe("a freshness window that lapses is a commit: the served copy compiles a
       await mz.bindCompiled({ database: database as never });
    }, 30_000);
 
-   it("arms nothing for a window whose fallback serves stale: no edge to compile at", async () => {
+   it("arms nothing at the window: past it and within its bound the table serves stale, so the edge is the bound", async () => {
       const { mz, entry, database, copy } = parts();
+      // Its window's edge 1s after `at`: checked 2.5s after `at`, whatever
+      // the bind took, past the window and an hour inside the bound.
+      const at = new Date();
       await mz.bindCompiled({
-         database: lapsing(database, entry.sourceEntityId, 1, "stale_ok"),
+         database: lapsing(database, entry.sourceEntityId, "window", 1_000, at),
       });
-      const compiles = spyOn(copy, "compileWithFallbacks");
+      const compiles = spyOn(copy, "compileOver");
       try {
-         await new Promise((r) => setTimeout(r, 1_500));
+         await new Promise((r) =>
+            setTimeout(r, Math.max(0, at.getTime() + 2_500 - Date.now())),
+         );
          expect(compiles).toHaveBeenCalledTimes(0);
       } finally {
          compiles.mockRestore();
@@ -811,7 +701,7 @@ describe("a freshness window that lapses is a commit: the served copy compiles a
       const { mz, database, copy } = parts();
       await mz.bindCompiled({ database: {} });
       await mz.bindCompiled({ database: database as never });
-      const compiles = spyOn(copy, "compileWithFallbacks");
+      const compiles = spyOn(copy, "compileOver");
       try {
          for (let i = 0; i < 25; i++) verdictsOf(s.fixture);
          expect(compiles).toHaveBeenCalledTimes(0);
@@ -823,15 +713,15 @@ describe("a freshness window that lapses is a commit: the served copy compiles a
    it("a compile that throws is compile_failed the moment the commit returns, answers live, and serves again on a later query with no bind", async () => {
       const { mz, model, database, copy } = parts();
       await mz.bindCompiled({ database: {} });
-      const thrown = spyOn(copy, "compileWithFallbacks").mockImplementation(
-         () => Promise.reject(new Error("an escaped failure")),
+      const thrown = spyOn(copy, "compileOver").mockImplementation(() =>
+         Promise.reject(new Error("an escaped failure")),
       );
       try {
          await mz.bindCompiled({ database: database as never });
          expect(model.servedCopyProblems().map((p) => p.reason)).toEqual([
             "compile_failed",
          ]);
-         for (const name of ["acc_db", "acc_lake"]) {
+         for (const name of ["acc_db", "acc_grouped"]) {
             expect(verdict(s.fixture, name)).toMatchObject({
                verdict: "live",
                reason: "served_copy",
@@ -856,7 +746,7 @@ describe("a freshness window that lapses is a commit: the served copy compiles a
          expect(answer(o).rows).toBe(answer(s.live[name]).rows);
       }
       expect(model.servedCopyProblems()).toEqual([]);
-      for (const name of ["acc_db", "acc_lake"]) {
+      for (const name of ["acc_db", "acc_grouped"]) {
          const v = verdict(s.fixture, name);
          expect(v.verdict).toBe("serves");
          expect(v.notServedIn).toBeUndefined();

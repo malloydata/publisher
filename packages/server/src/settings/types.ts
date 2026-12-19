@@ -198,23 +198,37 @@ export class EnumType<V extends string> extends SettingType<V> {
 
 /** Strings, comma-separated in a variable; in the file, a JSON array of strings. */
 export class ListType extends SettingType<string[]> {
-   readonly expected = "a list of strings";
+   readonly expected: string;
 
    /**
     * @param ordered whether the order means something, as it does for
     *    `watchEnvironments` (only the first auto-reloads). An unordered list
     *    (`mcp.corsOrigins`) given as `a,b` under one name and `b,a` under
     *    another says the same thing.
+    * @param item what each item must match, and how to say so.
     */
-   constructor(readonly ordered = true) {
+   constructor(
+      readonly ordered = true,
+      readonly item?: { pattern: RegExp; expected: string },
+   ) {
       super();
+      this.expected = item ? `a list of ${item.expected}` : "a list of strings";
+   }
+
+   private checked(items: string[]): string[] {
+      if (this.item && !items.every((i) => this.item!.pattern.test(i))) {
+         throw new Mismatch();
+      }
+      return items;
    }
 
    fromString(raw: string): string[] {
-      return raw
-         .split(",")
-         .map((item) => item.trim())
-         .filter((item) => item.length > 0);
+      return this.checked(
+         raw
+            .split(",")
+            .map((item) => item.trim())
+            .filter((item) => item.length > 0),
+      );
    }
 
    fromJson(value: unknown): string[] {
@@ -224,7 +238,20 @@ export class ListType extends SettingType<string[]> {
       ) {
          throw new Mismatch();
       }
-      return value.map((item) => item.trim()).filter((item) => item.length > 0);
+      return this.checked(
+         value.map((item) => item.trim()).filter((item) => item.length > 0),
+      );
+   }
+
+   allows(value: unknown): boolean {
+      return (
+         Array.isArray(value) &&
+         value.every(
+            (i) =>
+               typeof i === "string" &&
+               (this.item === undefined || this.item.pattern.test(i)),
+         )
+      );
    }
 }
 
@@ -288,8 +315,10 @@ export const integer = (range?: Range) => new IntegerType(range);
 export const number = (range?: Range) => new NumberType(range);
 export const oneOf = <const V extends string>(values: readonly V[]) =>
    new EnumType(values);
-export const list = (options?: { ordered?: boolean }) =>
-   new ListType(options?.ordered ?? true);
+export const list = (options?: {
+   ordered?: boolean;
+   item?: { pattern: RegExp; expected: string };
+}) => new ListType(options?.ordered ?? true, options?.item);
 export const string = (options?: {
    trim?: boolean;
    pattern?: RegExp;

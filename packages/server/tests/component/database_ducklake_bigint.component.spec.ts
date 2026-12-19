@@ -47,11 +47,11 @@ source: raw is warehouse.sql("""
 """) extend {
   #(rollup) grain=["k"]
   measure: v_total is v.sum()
-  #@ persist name="f13_by_k"
+  #(materialize) name="f13_by_k"
   view: by_k is { group_by: k; aggregate: total is v.sum() }
 }
 
-#@ persist name="f13_persist"
+#(materialize) name="f13_persist"
 source: p_sum is raw -> { group_by: k; aggregate: total is v.sum() }
 
 #(materialize) name="f13_mat"
@@ -233,7 +233,8 @@ describe.skipIf(process.platform === "win32")(
       for (const [name, query] of Object.entries(QUERIES)) {
          it(`${name}: equals live after a rebind`, async () => {
             await f.pkg.reloadAllModels(
-               f.pkg.materialization().boundDatabaseEntries() ?? {},
+               f.pkg.materialization().boundTables().boundDatabaseEntries() ??
+                  {},
             );
             const answer = await ask(f, query);
             expect(answer.rows.map((r) => String(r.total))).toEqual([SUM, SUM]);

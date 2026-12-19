@@ -26,9 +26,16 @@
  *   query may be waiting on it, and its caller compiles inline instead.
  */
 import {
+   hasUncachedSchemaRead,
+   uncachedReader,
+} from "../service/inputs/uncached_schema_read";
+import { trackBackgroundWork } from "../service/background_work";
+import { errorCodeOf } from "../error_code";
+import {
    upstreamTableKey,
    type UpstreamSchemaReader,
    type UpstreamSchemaReading,
+   type UpstreamTable,
 } from "../service/materialization/domain/upstream_schemas";
 import type { TargetContainerReader } from "../service/materialization/domain/target_containers";
 import type {
@@ -50,16 +57,30 @@ import {
    DatabaseBusyError,
    databaseBusyMarker,
    databaseRefusedRead,
+   duckDBRefusalOfMessage,
+   isLoadRefusal,
+   type LoadRefusal,
+   PackageLoadTimeoutError,
+   type PackageLoadTimeoutSetting,
 } from "../errors";
 import { logger } from "../logger";
 import { recordUnhandledRejection } from "../process_safety";
+import {
+   databaseFailureClass,
+   isTransientDatabaseMessage,
+} from "../transient_database_errors";
+import { withMetrics } from "../telemetry";
+import type { PlanDiagnostic } from "../service/materialization/domain/plan_diagnostic";
+import { reportUnreturnedPlanFindings } from "./unreturned_plan_findings";
 import { ImportOutsidePackageError, errMessage } from "../utils";
 import { Settings, settings } from "../settings";
+import { plansProxiesAsHost } from "../service/simulation";
 import type {
    PackageMaterializationConfig,
    PackageScope,
 } from "../service/package_manifest";
 import type { PackageRetrievalSettings } from "../service/package_retrieval_settings";
+import type { ApiPackageWarning } from "../service/classification";
 import type { DeprecatedManifestKey } from "../service/deprecated/manifest_keys";
 import type {
    CompileServedCopyRequest,
@@ -84,6 +105,7 @@ import type {
    SchemaForTablesResponse,
    SerializedModel,
    WorkerLogMessage,
+   WorkflowsRead,
    WorkerToMainMessage,
 } from "./protocol";
 import {
@@ -91,6 +113,18 @@ import {
    checkLoadPackageResult,
 } from "./protocol_decode";
 import {
+   destinationMoveOf,
+   extractAddressesOf,
+   extractBinderOf,
+} from "../service/extracts/extract_binding";
+import { unlessAborted } from "../service/package_sources/types";
+import {
+   boundExtractFiles,
+   withGeneratedNamesMapped,
+} from "../service/extracts/extract_scan";
+import {
+   catalogConnection,
+   isExtractBound,
    connectionTypeOf,
    managedSchemasOf,
    remoteConnectionTypeOf,
@@ -102,6 +136,22 @@ import {
    type RetryPolicy,
 } from "../service/http_retry";
 import { sqlKey } from "@malloydata/malloy";
+import {
+   inMetadataLane,
+   WAIT_DEADLINE_GRACE_MS,
+   withSessionScope,
+} from "../service/sessions/scope";
+import {
+   loadDispatchHandle,
+   loadPhaseSetter,
+   scheduleAt,
+   outsideAnyLoad,
+   packageLoadSignal,
+} from "../service/package_load_deadline";
+import {
+   outsidePackageSandboxUse,
+   withPackageSandboxUse,
+} from "../service/package_sandbox_use";
 
 // ──────────────────────────────────────────────────────────────────────
 // Configuration
@@ -134,10 +184,11 @@ export function getPackageLoadSchemaCacheBytes(): number {
 const MAIN_THREAD_WORK_BUDGET_SHARE = 0.75;
 
 /**
- * How many times `packageLoad.jobTimeoutMs` the pool lets a job run. The
- * timeout bounds the compile; the main-thread work interleaved with it starts
- * no new piece past MAIN_THREAD_WORK_BUDGET_SHARE, so a job whose compile fits
- * the timeout finishes within twice it.
+ * How many times `packageLoad.jobTimeoutMs` the pool lets a job run when its
+ * load's deadline (`packageLoad.timeoutMs`) leaves it longer. The timeout
+ * bounds the compile; the main-thread work interleaved with it starts no new
+ * piece past MAIN_THREAD_WORK_BUDGET_SHARE, so a job whose compile fits the
+ * timeout finishes within twice it.
  */
 const JOB_LIMIT_FACTOR = 2;
 
@@ -153,8 +204,33 @@ const WORKER_SPAWN_TIMEOUT_MS = 30_000;
 // ──────────────────────────────────────────────────────────────────────
 
 interface JobContext {
+   /**
+    * The upstream tables' catalog readings this job made, by
+    * `upstreamTableKey`: a later ask for the same table answers from them.
+    */
+   upstreamReadings?: Map<string, UpstreamSchemaReading>;
+   /** The binding check's own fresh readings (`UpstreamSchemasRequest.fresh`). */
+   checkReadings?: Map<string, UpstreamSchemaReading>;
+   /**
+    * Keys of {@link upstreamReadings} whose read failed and stand on the
+    * table's last reading (`UpstreamSchemasRequest.current` omits them).
+    */
+   upstreamStale?: Set<string>;
+   /**
+    * Keys of {@link upstreamReadings} a capture read without recording
+    * (`UpstreamSchemasRequest.current`): a plan that consumes one records it
+    * then, as its own read would have, and none is recorded otherwise.
+    */
+   unrecordedReadings?: Set<string>;
+   /**
+    * The digest of the connection each of {@link unrecordedReadings} was
+    * read on, by key: a plan records it only on that same connection.
+    */
+   unrecordedDigests?: Map<string, string>;
    jobId: string;
    pw: PoolWorker;
+   /** When the job is cut off, on `performance.now()`: its reads wait for a session until then. */
+   cutoffAt?: number;
    connections: LookupConnection<InfoConnection>;
    urlReader: PackageLoadUrlReader;
    /** Settles the job with its result message, checked by kind. */
@@ -163,14 +239,24 @@ interface JobContext {
    /** A package load, or a served copy's pass (which a busy database never stops early). */
    kind: "load" | "served-copy";
    /**
-    * Set once a schema read found a load's database busy: every later request
+    * Set once a lookup or schema read for a load was refused (its database
+    * busy, or its DuckDB instance being replaced or lost): every later request
     * the worker makes for the job is answered with this at once, so its
     * compile ends in moments instead of waiting on each table, and the job
     * then settles with this 503 rather than its result. The caller hears only
     * then, so its cleanup (closing the package's connections, removing its
     * directory) never runs while the worker is still reading through them.
+    * The worker boundary keeps no error class, so only this keeps the type.
     */
-   databaseBusy?: DatabaseBusyError;
+   refusal?: LoadRefusal;
+   /**
+    * Set once a read of the load failed with a fatal error that killed the
+    * DuckDB instance (not its invalidation answer): the load's own read is
+    * the cause, so it ends as its compile error. The refusals its siblings
+    * meet on the dead instance never settle it, so a package that kills
+    * DuckDB is not rerun elsewhere as a transient outage.
+    */
+   killedInstance?: boolean;
    /**
     * A served copy's pass only: each connection a schema read found busy,
     * with the database's words. A later read on it is answered with those
@@ -180,7 +266,14 @@ interface JobContext {
     * database.
     */
    busyConnections?: Map<string, string>;
-   timeout: ReturnType<typeof setTimeout>;
+   /** Stops the job's limit timer. */
+   clearTimer: () => void;
+   /**
+    * When its load's deadline passes, on `performance.now()`: the main
+    * thread's reads for the job (its upstream catalog reads) run outside the
+    * load's async context, so they are told it here.
+    */
+   deadlineAt?: number;
    /**
     * When a refreshing load was requested, on `performance.now()`: a refetch
     * begun since answers it (see SchemaRefetches).
@@ -190,6 +283,21 @@ interface JobContext {
    upstreamSchemas?: UpstreamSchemaReader;
    /** See {@link LoadPackageJob.targetContainers}. */
    targetContainers?: TargetContainerReader;
+   /**
+    * The job's signal, its load's joined with {@link cancel}: its worker
+    * requests are answered under it, so a schema read the job sent is
+    * cancelled with the load, or when the job is stopped.
+    */
+   signal: AbortSignal;
+   /** Aborted when the job is stopped (its limit, a cancel), whatever its load. */
+   cancel: AbortController;
+   /** A load's package, which its unreturned plan findings name. */
+   packageName?: string;
+   /**
+    * A load's plan findings the worker sent as it collected them: handed on
+    * when the job fails or times out, since its plan never comes back.
+    */
+   planFindings?: PlanDiagnostic[];
 }
 
 /**
@@ -227,12 +335,24 @@ type QueuedJob =
    | {
         kind: "load";
         request: LoadPackageJob;
+        /** The job's connections: the package's, its extracts bound for this compile. */
+        connections: LookupConnection<InfoConnection>;
         /** See JobContext.refreshRequestedAt. */
         refreshRequestedAt?: number;
         /** When it was queued, for {@link nextQueuedJobIndex}'s aging. */
         enqueuedAt?: number;
         resolve: (result: LoadPackageOutcome) => void;
         reject: (err: Error) => void;
+        /** See {@link LoadPackageJob.signal}. */
+        signal?: AbortSignal;
+        /**
+         * Told when a worker takes the job: the load's phase moves on, a
+         * load nobody waits on starts its deadline, and it answers when the
+         * deadline passes (on `performance.now()`).
+         */
+        onDispatched?: () => number | undefined;
+        /** Its job id once dispatched, so an abort finds the running job. */
+        jobId?: string;
      }
    | {
         kind: "served-copy";
@@ -282,7 +402,7 @@ export interface LoadPackageJob {
    /**
     * Reads the catalog types of the tables a build reads, for the address
     * fingerprint (materialization's `readUpstreamSchemas`). Absent, every
-    * table reads as `unread: "no_catalog"`: a caller that compiles no
+    * table reads as `unread: "unparseable"`: a caller that compiles no
     * materialization (a dry run, a test) need not pass it.
     */
    upstreamSchemas?: UpstreamSchemaReader;
@@ -294,18 +414,38 @@ export interface LoadPackageJob {
    targetContainers?: TargetContainerReader;
    /** Optional buildManifest passed through to Malloy Runtime. */
    buildManifest?: unknown;
+   /**
+    * The package installs what this compile produces (a load, a reload), so
+    * the extract binding it compiled under serves the package's queries once
+    * it settles (extracts/extract_binding.ts).
+    */
+   adoptExtracts?: boolean;
    /** Optional in-memory model replacement for a package compile dry-run. */
    replacement?: { modelPath: string; source: string };
    /** More in-memory files for a package compile dry-run (a request's `files` overlay). */
    overlay?: { modelPath: string; source: string }[];
+   /** See {@link LoadPackageRequest.rewrites}. */
+   rewrites?: { modelPath: string; source: string }[];
+   /** See {@link LoadPackageRequest.extractReaderStored}. */
+   extractReaderStored?: LoadPackageRequest["extractReaderStored"];
+   /** See {@link LoadPackageRequest.extractBound}. */
+   extractBound?: LoadPackageRequest["extractBound"];
    /** Return non-fatal compiler diagnostics for dry-run reporting. */
    collectProblems?: boolean;
    /** See {@link LoadPackageRequest.computeBuildPlan}. */
    computeBuildPlan?: boolean;
+   /** See {@link LoadPackageRequest.refuseInvalidAnnotations}. */
+   refuseInvalidAnnotations?: boolean;
+   /** See {@link LoadPackageRequest.withIndexFreshness}. */
+   withIndexFreshness?: boolean;
    /** See {@link LoadPackageRequest.publishedVersion}. */
    publishedVersion?: boolean;
    /** See {@link LoadPackageRequest.withEntities}. */
    withEntities?: boolean;
+   /** See {@link LoadPackageRequest.readWorkflows}. */
+   readWorkflows?: { bundledSkillNames: readonly string[] };
+   /** See {@link LoadPackageRequest.inputs}. */
+   inputs?: LoadPackageRequest["inputs"];
    /**
     * Background work (a connection edit's build-plan re-derivation): stays on
     * this thread's queue behind every foreground job, so a publish or reload
@@ -318,6 +458,12 @@ export interface LoadPackageJob {
     * {@link LoadPackageRequest.refreshTimestamp}).
     */
    refreshSchemas?: boolean;
+   /**
+    * Cancels the job: a queued one leaves the queue, a running one has its
+    * worker terminated, and the load rejects with the signal's reason. The
+    * current package load's (package_load_deadline.ts) when absent.
+    */
+   signal?: AbortSignal;
 }
 
 /** One pass of a model's served copy to compile (see CompileServedCopyRequest). */
@@ -336,6 +482,8 @@ export interface CompileServedCopyJob {
    files: ReadonlyMap<string, string>;
    /** See {@link CompileServedCopyRequest.virtualMap}. */
    virtualMap?: ReadonlyMap<string, ReadonlyMap<string, string>>;
+   /** See {@link LoadPackageRequest.extractBound}. */
+   extractBound?: LoadPackageRequest["extractBound"];
    /** Never background work: a query may be waiting on it. */
    background?: undefined;
 }
@@ -361,8 +509,10 @@ export interface LoadPackageOutcome {
       deprecatedManifestKeys?: DeprecatedManifestKey[];
       /** See {@link LoadPackageResult.packageMetadata.retrieval}. */
       retrieval?: PackageRetrievalSettings;
-      /** See {@link LoadPackageResult.packageMetadata.agents}. */
-      agents?: unknown;
+      /** See {@link LoadPackageResult.packageMetadata.manifestFindings}. */
+      manifestFindings?: ApiPackageWarning[];
+      /** See {@link LoadPackageResult.packageMetadata.workflowsRead}. */
+      workflowsRead?: WorkflowsRead;
    };
    replacementMatchedExisting?: boolean;
    models: Array<
@@ -376,8 +526,20 @@ export interface LoadPackageOutcome {
    timings: LoadPackageResult["timings"];
    /** See {@link LoadPackageResult.buildPlan}. */
    buildPlan?: LoadPackageResult["buildPlan"];
+   /** See {@link LoadPackageResult.indexReach}. */
+   indexReach?: LoadPackageResult["indexReach"];
+   /** See {@link LoadPackageResult.indexFreshness}. */
+   indexFreshness?: LoadPackageResult["indexFreshness"];
    /** See {@link LoadPackageResult.fileDigests}. */
    fileDigests?: Readonly<Record<string, string>>;
+   /** See {@link LoadPackageResult.notebookDigests}. */
+   notebookDigests?: Readonly<Record<string, string>>;
+   /** See {@link LoadPackageResult.sourceContentSha}. */
+   sourceContentSha?: string;
+   /** See {@link LoadPackageResult.refused}. */
+   refused?: LoadPackageResult["refused"];
+   /** See {@link LoadPackageResult.inputs}. */
+   inputs?: LoadPackageResult["inputs"];
 }
 
 // ──────────────────────────────────────────────────────────────────────
@@ -400,9 +562,66 @@ function resolveWorkerScript(): URL {
    return pathToFileURL(tsCandidate);
 }
 
+/**
+ * When a job started at `now` is stopped, and which setting that is: twice
+ * the compile budget (`jobLimitMs`), or its load's deadline (`deadlineAt`)
+ * when that comes first. Absolute times on `performance.now()`, so a budget
+ * longer than a timer takes is still compared as it is.
+ */
+export function jobCutoffOf(
+   now: number,
+   jobLimitMs: number,
+   deadlineAt: number | undefined,
+): { at: number; setting: PackageLoadTimeoutSetting } {
+   const jobCutoff = now + jobLimitMs;
+   return deadlineAt !== undefined && deadlineAt < jobCutoff
+      ? { at: deadlineAt, setting: "packageLoad.timeoutMs" }
+      : { at: jobCutoff, setting: "packageLoad.jobTimeoutMs" };
+}
+
 // ──────────────────────────────────────────────────────────────────────
 // The pool
 // ──────────────────────────────────────────────────────────────────────
+
+/**
+ * Note a job's new upstream readings (`UpstreamSchemasRequest`): a failed read answered from the table's last reading as
+ * stale; and a capture's (`current`) reading as unrecorded, with the digest
+ * of the connection it was read on, for a plan to record. A stale reading
+ * is never unrecorded: a plan reads it, but it never becomes a table's last
+ * reading.
+ */
+export function noteJobReadings(
+   state: {
+      upstreamStale?: Set<string>;
+      unrecordedReadings?: Set<string>;
+      unrecordedDigests?: Map<string, string>;
+   },
+   readings: Readonly<Record<string, UpstreamSchemaReading>>,
+   read: {
+      failures: ReadonlyMap<string, unknown>;
+      digestsRead: ReadonlyMap<string, string>;
+      tables: readonly UpstreamTable[];
+      fresh: boolean;
+      current: boolean;
+   },
+): void {
+   const connectionOf = new Map(
+      read.tables.map((t) => [upstreamTableKey(t), t.connectionName]),
+   );
+   for (const [key, reading] of Object.entries(readings)) {
+      // A failed read answered from the table's last reading.
+      const stale =
+         !read.fresh && read.failures.has(key) && "columns" in reading;
+      if (stale) (state.upstreamStale ??= new Set()).add(key);
+      if (read.current && !stale) {
+         (state.unrecordedReadings ??= new Set()).add(key);
+         const digest = read.digestsRead.get(connectionOf.get(key) ?? "");
+         if (digest !== undefined) {
+            (state.unrecordedDigests ??= new Map()).set(key, digest);
+         }
+      }
+   }
+}
 
 export class PackageLoadPool {
    private readonly workers: PoolWorker[] = [];
@@ -443,9 +662,8 @@ export class PackageLoadPool {
    ) {
       if (!Number.isFinite(maxWorkers) || maxWorkers < 1) {
          throw new Error(
-            `PackageLoadPool requires maxWorkers >= 1 (got ${maxWorkers}). ` +
-               `The in-process compile fallback was removed in favour of a hard ` +
-               `dependency on the worker pool; see getPackageLoadWorkerCount().`,
+            `PackageLoadPool requires maxWorkers >= 1 (got ${maxWorkers}); ` +
+               `see getPackageLoadWorkerCount().`,
          );
       }
       this.maxWorkers = maxWorkers;
@@ -484,21 +702,57 @@ export class PackageLoadPool {
       if (this.shuttingDown) {
          throw new Error("PackageLoadPool is shutting down");
       }
-      return new Promise<LoadPackageOutcome>((resolve, reject) => {
-         this.queue.push({
-            kind: "load",
-            request,
-            resolve,
-            reject,
-            enqueuedAt: Date.now(),
-            // When it is asked for, not when a worker takes it, so loads
-            // queued behind one worker share each other's refetches.
-            ...(request.refreshSchemas
-               ? { refreshRequestedAt: performance.now() }
-               : {}),
+      const signal = request.signal ?? packageLoadSignal();
+      const dispatched = loadDispatchHandle();
+      const setPhase = loadPhaseSetter();
+      signal?.throwIfAborted();
+      // Preparing the extracts can read a build manifest: the load stops
+      // waiting for it when cancelled, and a late result is never adopted.
+      const compiled = await unlessAborted(compileConnections(request), signal);
+      const { connections, adopt, mapNames } = compiled;
+      request = compiled.request;
+      signal?.throwIfAborted();
+      setPhase?.("waiting for a package-load worker");
+      let onAbort: (() => void) | undefined;
+      const outcome = await new Promise<LoadPackageOutcome>(
+         (resolve, reject) => {
+            const queued: QueuedJob & { kind: "load" } = {
+               kind: "load",
+               request,
+               connections,
+               resolve,
+               reject,
+               enqueuedAt: Date.now(),
+               // When it is asked for, not when a worker takes it, so loads
+               // queued behind one worker share each other's refetches.
+               ...(request.refreshSchemas
+                  ? { refreshRequestedAt: performance.now() }
+                  : {}),
+               ...(signal ? { signal } : {}),
+               ...(dispatched ? { onDispatched: dispatched } : {}),
+            };
+            if (signal) {
+               onAbort = () => this.cancelLoad(queued, signal.reason);
+               signal.addEventListener("abort", onAbort, { once: true });
+            }
+            this.queue.push(queued);
+            this.tryDispatch();
+         },
+      )
+         .catch((error: unknown) => {
+            throw mapNames ? withNamesMapped(error, mapNames) : error;
+         })
+         .finally(() => {
+            if (onAbort) signal?.removeEventListener("abort", onAbort);
          });
-         this.tryDispatch();
-      });
+      const result = mapNames
+         ? withDiagnosticNamesMapped(outcome, mapNames)
+         : outcome;
+      // Adopted by the caller once it accepts the models
+      // (adoptOutcomeExtracts), never here: a reload cancelled before it
+      // installs leaves the binding the served models were compiled under.
+      if (adopt) pendingExtractAdoptions.set(result, adopt);
+      return result;
    }
 
    /**
@@ -560,6 +814,35 @@ export class PackageLoadPool {
       await Promise.all(exits);
    }
 
+   /**
+    * A load's signal aborted: a job still queued leaves the queue, and one
+    * running has its worker terminated as a timed-out job's is, so no
+    * compile keeps burning CPU for a load nobody waits on. Either way the
+    * load rejects with `reason`.
+    */
+   private cancelLoad(
+      queued: QueuedJob & { kind: "load" },
+      reason: unknown,
+   ): void {
+      const error =
+         reason instanceof Error ? reason : new Error(String(reason));
+      const index = this.queue.indexOf(queued);
+      if (index >= 0) {
+         this.queue.splice(index, 1);
+         queued.reject(error);
+         return;
+      }
+      const jobId = queued.jobId;
+      const ctx = jobId === undefined ? undefined : this.jobs.get(jobId);
+      if (!ctx || jobId === undefined) {
+         // Between leaving the queue and its job's start (a worker still
+         // starting up): it rejects here, and its dispatch finds it settled.
+         queued.reject(error);
+         return;
+      }
+      this.terminateJob(ctx.pw, jobId, queued.request.packagePath, error);
+   }
+
    // ────────────────────────────────────────────────────────────────
    // Internals: dispatch / queue
    // ────────────────────────────────────────────────────────────────
@@ -600,6 +883,7 @@ export class PackageLoadPool {
       this.nextJobId += 1;
       const jobId = `job-${this.nextJobId}`;
       pw.inFlight.add(jobId);
+      if (qj.kind === "load") qj.jobId = jobId;
       try {
          await pw.ready;
       } catch (err) {
@@ -610,27 +894,64 @@ export class PackageLoadPool {
          this.tryDispatch();
          return;
       }
+      if (qj.kind === "load" && qj.signal?.aborted) {
+         // Cancelled while its worker started: it was rejected then.
+         pw.inFlight.delete(jobId);
+         this.tryDispatch();
+         return;
+      }
+      const deadlineAt = qj.kind === "load" ? qj.onDispatched?.() : undefined;
+      if (qj.kind === "load" && qj.signal?.aborted) {
+         // Its load's deadline passed while it waited for this worker: it
+         // was rejected as it expired, and the worker takes the next job.
+         pw.inFlight.delete(jobId);
+         this.tryDispatch();
+         return;
+      }
 
-      const timeout = setTimeout(() => {
-         this.handleJobTimeout(pw, jobId, qj.request.packagePath);
-      }, this.jobLimitMs);
+      // A load's job runs for twice the compile budget, or until its load's
+      // deadline when that comes first: the earlier cutoff, and the setting
+      // it belongs to, are chosen here, then waited for in steps a timer
+      // takes (scheduleAt), however long either budget is.
+      const cutoff = jobCutoffOf(
+         performance.now(),
+         this.jobLimitMs,
+         deadlineAt,
+      );
+      let timeout!: ReturnType<typeof setTimeout>;
+      scheduleAt(
+         cutoff.at,
+         () => this.handleJobTimeout(pw, jobId, qj, cutoff.setting),
+         (handle) => (timeout = handle),
+      );
+      const clearJobTimer = () => clearTimeout(timeout);
+      // Stopped with its worker: the statements its reads sent are
+      // cancelled on the database, whichever bound stopped it.
+      const cancel = new AbortController();
+      const signal =
+         qj.kind === "load" && qj.signal
+            ? AbortSignal.any([qj.signal, cancel.signal])
+            : cancel.signal;
 
       if (qj.kind === "served-copy") {
          this.jobs.set(jobId, {
             jobId,
             pw,
+            cutoffAt: cutoff.at,
+            signal,
+            cancel,
             connections: qj.request.malloyConfig.connections,
             urlReader: defaultUrlReader,
             resolve: (result) => {
-               clearTimeout(timeout);
+               clearJobTimer();
                qj.resolve(checkCompileServedCopyResult(result));
             },
             reject: (err) => {
-               clearTimeout(timeout);
+               clearJobTimer();
                qj.reject(err);
             },
             kind: "served-copy",
-            timeout,
+            clearTimer: clearJobTimer,
          });
          const message: CompileServedCopyRequest = {
             type: "compile-served-copy",
@@ -640,6 +961,9 @@ export class PackageLoadPool {
             modelPath: qj.request.modelPath,
             defaultConnectionName: qj.request.defaultConnectionName,
             files: [...qj.request.files],
+            ...(qj.request.extractBound
+               ? { extractBound: qj.request.extractBound }
+               : {}),
             ...(qj.request.virtualMap
                ? {
                     virtualMap: [...qj.request.virtualMap].map(
@@ -658,7 +982,10 @@ export class PackageLoadPool {
       this.jobs.set(jobId, {
          jobId,
          pw,
-         connections: qj.request.malloyConfig.connections,
+         cutoffAt: cutoff.at,
+         signal,
+         cancel,
+         connections: qj.connections,
          urlReader: qj.request.urlReader ?? defaultUrlReader,
          ...(qj.request.upstreamSchemas
             ? { upstreamSchemas: qj.request.upstreamSchemas }
@@ -667,17 +994,19 @@ export class PackageLoadPool {
             ? { targetContainers: qj.request.targetContainers }
             : {}),
          resolve: (result) => {
-            clearTimeout(timeout);
+            clearJobTimer();
             const checked = checkLoadPackageResult(result);
             this.forgetElsewhere(pw, checked.refreshedSchemaKeys);
             qj.resolve(adaptResult(checked));
          },
          reject: (err) => {
-            clearTimeout(timeout);
+            clearJobTimer();
             qj.reject(err);
          },
          kind: "load",
-         timeout,
+         packageName: qj.request.packageName,
+         clearTimer: clearJobTimer,
+         ...(deadlineAt !== undefined ? { deadlineAt } : {}),
          ...(qj.refreshRequestedAt !== undefined
             ? { refreshRequestedAt: qj.refreshRequestedAt }
             : {}),
@@ -693,11 +1022,33 @@ export class PackageLoadPool {
          buildManifest: qj.request.buildManifest,
          replacement: qj.request.replacement,
          overlay: qj.request.overlay,
+         ...(qj.request.rewrites ? { rewrites: qj.request.rewrites } : {}),
+         ...(qj.request.extractReaderStored
+            ? { extractReaderStored: qj.request.extractReaderStored }
+            : {}),
+         ...(qj.request.extractBound
+            ? { extractBound: qj.request.extractBound }
+            : {}),
          collectProblems: qj.request.collectProblems,
          computeBuildPlan: qj.request.computeBuildPlan,
+         ...(qj.request.refuseInvalidAnnotations
+            ? { refuseInvalidAnnotations: true }
+            : {}),
+         ...(qj.request.withIndexFreshness ? { withIndexFreshness: true } : {}),
          ...(qj.request.publishedVersion ? { publishedVersion: true } : {}),
+         // Decided here, for every load that plans, so no caller can miss it.
+         ...(qj.request.computeBuildPlan &&
+         plansProxiesAsHost({
+            publishedVersion: qj.request.publishedVersion === true,
+         })
+            ? { planProxiesAsHost: true }
+            : {}),
          withEntities: qj.request.withEntities,
+         ...(qj.request.readWorkflows
+            ? { readWorkflows: qj.request.readWorkflows }
+            : {}),
          mainThreadWorkBudgetMs: this.mainThreadWorkBudgetMs,
+         ...(qj.request.inputs ? { inputs: qj.request.inputs } : {}),
          ...(qj.request.refreshSchemas
             ? { refreshTimestamp: nextRefreshTimestamp() }
             : {}),
@@ -723,32 +1074,98 @@ export class PackageLoadPool {
       }
    }
 
-   /**
-    * Terminate the worker and reject the caller. Never fall back to compiling
-    * on this thread: the worker would keep burning CPU on the same compile.
-    */
+   /** A job past its limit: terminate its worker and reject the caller. */
    private handleJobTimeout(
       pw: PoolWorker,
       jobId: string,
-      packagePath: string,
+      qj: QueuedJob,
+      setting: PackageLoadTimeoutSetting,
    ): void {
+      const packagePath = qj.request.packagePath;
       logger.error(
-         `PackageLoadPool: job ${jobId} (${packagePath}) timed out after ${this.jobLimitMs}ms; terminating worker #${pw.id}`,
+         `PackageLoadPool: job ${jobId} (${packagePath}) reached its limit (${setting}); terminating worker #${pw.id}`,
       );
-      // Before the caller hears of the timeout: a load it retries must not be
-      // sent to this worker, which is about to exit and would fail it.
+      this.terminateJob(pw, jobId, packagePath, this.timeoutError(qj, setting));
+   }
+
+   /**
+    * Why a job past its limit failed. A load's is a 504 naming the setting
+    * that ran out: its load's deadline when that came first (the load's
+    * signal says so too), else twice the compile budget. A served copy's
+    * pass is compiled again inline, so its failure stays a plain error.
+    */
+   private timeoutError(
+      qj: QueuedJob,
+      setting: PackageLoadTimeoutSetting,
+   ): Error {
+      if (qj.kind !== "load") {
+         return new Error(
+            `Package-load worker timed out after ${this.jobLimitMs}ms (package=${qj.request.packagePath})`,
+         );
+      }
+      if (qj.signal?.aborted && qj.signal.reason instanceof Error) {
+         return qj.signal.reason;
+      }
+      return setting === "packageLoad.timeoutMs"
+         ? new PackageLoadTimeoutError(
+              qj.request.packageName,
+              "compiling",
+              "packageLoad.timeoutMs",
+              settings.get("packageLoad.timeoutMs"),
+           )
+         : new PackageLoadTimeoutError(
+              qj.request.packageName,
+              "compiling",
+              "packageLoad.jobTimeoutMs",
+              this.jobLimitMs,
+           );
+   }
+
+   /**
+    * Fail a running job with `error` and terminate its worker. Never fall
+    * back to compiling on this thread: the worker would keep burning CPU on
+    * the same compile.
+    */
+   private terminateJob(
+      pw: PoolWorker,
+      jobId: string,
+      packagePath: string,
+      error: Error,
+   ): void {
+      logger.warn(
+         `PackageLoadPool: terminating worker #${pw.id}, its job ${jobId} (${packagePath}) was stopped`,
+         // The error's class, never its text (never_log_rule.spec.ts).
+         { reason: error.name, code: errorCodeOf(error) },
+      );
+      // Before the caller hears of it: a load it retries must not be sent to
+      // this worker, which is about to exit and would fail it.
       pw.retiring = true;
-      this.failJob(
-         jobId,
-         new Error(
-            `Package-load worker timed out after ${this.jobLimitMs}ms (package=${packagePath})`,
-         ),
-      );
+      this.failJob(jobId, error, true);
       void pw.worker.terminate();
       // The exit handler fails any residual jobs and redispatches.
    }
 
+   /**
+    * A new worker, always made outside any `withoutMetrics` scope
+    * ({@link withMetrics}): a spawn reached from a simulated build's reload
+    * would otherwise leave the worker, on Node, delivering every later
+    * message, and so serving every later job and RPC, unmetered, and its
+    * exit's respawn would spread that to the next. Likewise made outside any
+    * package sandbox use ({@link outsidePackageSandboxUse}), or every later
+    * RPC would inherit the trigger of the lookup that spawned it.
+    */
    private spawnWorker(): PoolWorker {
+      // Outside any load and its signal too: the worker's messages arrive in
+      // the context it was made in, and it outlives the load that made it.
+      return outsideAnyLoad(() =>
+         outsidePackageSandboxUse(() =>
+            withMetrics(() => this.spawnWorkerMetered()),
+         ),
+      );
+   }
+
+   /** {@link spawnWorker}'s work. */
+   private spawnWorkerMetered(): PoolWorker {
       this.nextWorkerId += 1;
       const id = this.nextWorkerId;
       logger.info(
@@ -816,7 +1233,7 @@ export class PackageLoadPool {
 
       worker.on("error", (err) => {
          logger.error(`PackageLoadPool: worker #${id} errored`, {
-            error: err,
+            code: errorCodeOf(err),
          });
          clearTimeout(spawnTimer);
          // An uncaught error ends the worker; until its exit event it would
@@ -875,20 +1292,78 @@ export class PackageLoadPool {
          case "load-package-error":
             this.errorJob(pw, msg);
             return;
+         // A compile's lookups and schema reads are a package's upkeep, not
+         // its queries; an unnamed lookup says so (package_sandbox_use.ts).
+         // The trigger is set either way, so none is inherited.
          case "connection-metadata":
-            this.answerWorker(pw, msg, this.handleConnectionMetadata(pw, msg));
+            this.answerWorker(
+               pw,
+               msg,
+               this.inJobScope(msg.jobId, () =>
+                  withPackageSandboxUse(
+                     {
+                        upkeep: true,
+                        trigger: msg.defaulted ? "unnamed_default" : undefined,
+                     },
+                     () =>
+                        inMetadataLane("load", () =>
+                           this.handleConnectionMetadata(pw, msg),
+                        ),
+                  ),
+               ),
+            );
             return;
          case "schema-for-tables":
-            this.answerWorker(pw, msg, this.handleSchemaForTables(pw, msg));
+            this.answerWorker(
+               pw,
+               msg,
+               this.inJobScope(msg.jobId, () =>
+                  withPackageSandboxUse({ upkeep: true }, () =>
+                     inMetadataLane("load", () =>
+                        this.handleSchemaForTables(pw, msg),
+                     ),
+                  ),
+               ),
+            );
             return;
          case "schema-for-sql":
-            this.answerWorker(pw, msg, this.handleSchemaForSql(pw, msg));
+            this.answerWorker(
+               pw,
+               msg,
+               this.inJobScope(msg.jobId, () =>
+                  withPackageSandboxUse({ upkeep: true }, () =>
+                     inMetadataLane("load", () =>
+                        this.handleSchemaForSql(pw, msg),
+                     ),
+                  ),
+               ),
+            );
             return;
          case "upstream-schemas":
-            this.answerWorker(pw, msg, this.handleUpstreamSchemas(pw, msg));
+            this.answerWorker(
+               pw,
+               msg,
+               this.inJobScope(msg.jobId, () =>
+                  withPackageSandboxUse({ upkeep: true }, () =>
+                     inMetadataLane("upstream", () =>
+                        this.handleUpstreamSchemas(pw, msg),
+                     ),
+                  ),
+               ),
+            );
             return;
          case "target-containers":
-            this.answerWorker(pw, msg, this.handleTargetContainers(pw, msg));
+            this.answerWorker(
+               pw,
+               msg,
+               this.inJobScope(msg.jobId, () =>
+                  withPackageSandboxUse({ upkeep: true }, () =>
+                     inMetadataLane("container", () =>
+                        this.handleTargetContainers(pw, msg),
+                     ),
+                  ),
+               ),
+            );
             return;
          case "read-url":
             this.answerWorker(pw, msg, this.handleReadUrl(pw, msg));
@@ -896,6 +1371,13 @@ export class PackageLoadPool {
          case "log":
             handleWorkerLog(msg);
             return;
+         case "plan-findings": {
+            const ctx = this.jobs.get(msg.jobId);
+            if (ctx?.kind === "load") {
+               (ctx.planFindings ??= []).push(...msg.diagnostics);
+            }
+            return;
+         }
          case "unhandled-rejection":
             recordUnhandledRejection(
                { message: msg.message, stack: msg.stack },
@@ -910,6 +1392,31 @@ export class PackageLoadPool {
       }
    }
 
+   /**
+    * `fn` under the job's signal, which is the load's: a statement it sends
+    * is cancelled with the load. Set even when the job has none, so a
+    * signal of the context the worker was made in never applies.
+    */
+   /**
+    * `fn` in its job's scope: its cancel signal, and its cutoff (the
+    * compile budget or the load's deadline, the earlier) as the time its
+    * catalog reads wait for a session, never sessions.waitMs.
+    */
+   private inJobScope<T>(jobId: string, fn: () => Promise<T>): Promise<T> {
+      const job = this.jobs.get(jobId);
+      return withSessionScope(
+         {
+            signal: job?.signal,
+            // Past the cutoff by a grace, so the job's own timeout answers
+            // first rather than a race with the broker's wait.
+            ...(job?.cutoffAt !== undefined
+               ? { waitUntil: job.cutoffAt + WAIT_DEADLINE_GRACE_MS }
+               : {}),
+         },
+         fn,
+      );
+   }
+
    private completeJob(
       pw: PoolWorker,
       msg: LoadPackageResult | CompileServedCopyResult,
@@ -918,9 +1425,10 @@ export class PackageLoadPool {
       if (!ctx) return;
       this.jobs.delete(msg.requestId);
       pw.inFlight.delete(msg.requestId);
-      if (ctx.databaseBusy) {
+      if (ctx.refusal) {
          // The compile drained; its result is incomplete, so the load is the 503.
-         ctx.reject(ctx.databaseBusy);
+         handOnPlanFindings(ctx);
+         ctx.reject(ctx.refusal);
          this.tryDispatch();
          return;
       }
@@ -934,7 +1442,7 @@ export class PackageLoadPool {
             `PackageLoadPool: worker #${pw.id} sent a result this server cannot read`,
             {
                requestId: msg.requestId,
-               error: error instanceof Error ? error.message : String(error),
+               code: errorCodeOf(error),
             },
          );
          ctx.reject(error as Error);
@@ -949,8 +1457,9 @@ export class PackageLoadPool {
       if (!ctx) return;
       this.jobs.delete(msg.requestId);
       pw.inFlight.delete(msg.requestId);
+      handOnPlanFindings(ctx);
       // A compile the busy answers broke is still the 503.
-      ctx.reject(ctx.databaseBusy ?? deserializeError(msg.error));
+      ctx.reject(ctx.refusal ?? deserializeError(msg.error));
       this.tryDispatch();
    }
 
@@ -967,7 +1476,7 @@ export class PackageLoadPool {
       } catch (error) {
          logger.warn(
             `PackageLoadPool: dropped an answer to worker #${pw.id}, which has stopped`,
-            { error: error instanceof Error ? error.message : String(error) },
+            { code: errorCodeOf(error) },
          );
       }
    }
@@ -986,40 +1495,100 @@ export class PackageLoadPool {
             `PackageLoadPool: answering worker #${pw.id}'s ${msg.type} request failed`,
             {
                requestId: msg.requestId,
-               error: error instanceof Error ? error.message : String(error),
+               code: errorCodeOf(error),
             },
          );
       });
    }
 
-   /** Fail a job out-of-band (timeout, worker exit). */
-   private failJob(jobId: string, error: Error): void {
+   /**
+    * Fail a job out-of-band (timeout, cancel, worker exit). A job stopped
+    * (`stopped`: its limit, its load's deadline, a cancel) answers why it was
+    * stopped, not a refusal one of its reads recorded earlier: the load did
+    * not end because the database was busy. A worker that exited keeps the
+    * refusal, as a job that completes does.
+    */
+   private failJob(jobId: string, error: Error, stopped = false): void {
       const ctx = this.jobs.get(jobId);
       if (!ctx) return;
       this.jobs.delete(jobId);
       ctx.pw.inFlight.delete(jobId);
-      ctx.reject(ctx.databaseBusy ?? error);
+      // Its reads still running are cancelled with it (a timeout, a worker
+      // that exited): nothing waits on them now.
+      ctx.cancel.abort(error);
+      handOnPlanFindings(ctx);
+      ctx.reject(stopped ? error : (ctx.refusal ?? error));
    }
 
    /**
-    * When one of `messages`, a schema read's errors for a load, says its
-    * database is busy: mark the job so every later request for it is answered
-    * at once, and so it settles with a 503 once the worker is done with it.
-    * Without this the compile waits on each of the package's tables in turn
-    * (each up to a session wait, then a compile error), holding the worker for
-    * many minutes, and the load ends as a compile error that reads as a broken
-    * package. A served copy's pass is never marked, since a rejected pass is
-    * compiled again on this thread against the same database: it records the
-    * connection instead ({@link JobContext.busyConnections}). Returns whether
-    * the job is (now) marked.
+    * When one of `failures`, a lookup's or schema read's errors for a load,
+    * is a refusal (the typed error this thread caught, or the text a read
+    * reports: a busy database's words, or a DuckDB refusal's own): mark the
+    * job so every later request for it is answered at once, and so it settles
+    * with that 503 once the worker is done with it, unless one of the reads
+    * killed the instance ({@link JobContext.killedInstance}), which takes
+    * back every refusal and takes none, or one reports the instance lost
+    * until a restart, which replaces any other refusal
+    * ({@link databaseFailureClass} is the order). Without this the compile
+    * waits on each of the package's tables in turn (each up to a session
+    * wait, then a compile error), holding the worker for many minutes, and the
+    * load ends as a compile error that reads as a broken package. A served
+    * copy's pass is never marked, since a rejected pass is compiled again on
+    * this thread against the same database: it records a busy connection
+    * instead ({@link JobContext.busyConnections}). Returns whether the job is
+    * (now) marked.
     */
-   private noteDatabaseBusy(
+   private noteRefusal(
       ctx: JobContext,
       connectionName: string,
-      messages: readonly (string | undefined)[],
+      failures: readonly unknown[],
    ): boolean {
-      if (ctx.databaseBusy) return true;
-      const detail = messages.find((m) => databaseBusyMarker(m) !== undefined);
+      // A read that lands after its job settled marks nothing.
+      if (this.jobs.get(ctx.jobId) !== ctx) return false;
+      const messages = failures.map((failure) =>
+         failure === undefined || typeof failure === "string"
+            ? failure
+            : errMessage(failure),
+      );
+      const classes = failures.map(databaseFailureClass);
+      if (ctx.kind === "load" && classes.includes("fatal")) {
+         ctx.killedInstance = true;
+         ctx.refusal = undefined;
+      }
+      if (ctx.killedInstance) return false;
+      const lost =
+         classes.includes("unrecoverable") &&
+         databaseFailureClass(ctx.refusal) !== "unrecoverable";
+      if (ctx.refusal && !lost) return true;
+      if (ctx.kind === "load") {
+         const refusals = [
+            ...failures.filter(isLoadRefusal),
+            ...messages.map(duckDBRefusalOfMessage),
+         ].filter((found): found is LoadRefusal => found !== undefined);
+         const refusal =
+            refusals.find((r) => databaseFailureClass(r) === "unrecoverable") ??
+            refusals[0];
+         if (refusal) {
+            ctx.refusal = refusal;
+            logger.warn(
+               "PackageLoadPool: stopping a load early, its connection refused a read",
+               {
+                  jobId: ctx.jobId,
+                  workerId: ctx.pw.id,
+                  connection: connectionName,
+                  refusal: refusal.kind,
+               },
+            );
+            return true;
+         }
+         if (ctx.refusal) return true;
+      }
+      // Busy, or any other transient failure (a session lost, a connect
+      // refused or timed out): the load stops with a 503 its caller retries,
+      // rather than compiling every model against a missing schema.
+      const detail =
+         messages.find((m) => databaseBusyMarker(m) !== undefined) ??
+         messages.find((m) => isTransientDatabaseMessage(m));
       if (detail === undefined) return false;
       if (ctx.kind !== "load") {
          if (!ctx.busyConnections?.has(connectionName)) {
@@ -1027,27 +1596,26 @@ export class PackageLoadPool {
          }
          return false;
       }
-      const error = new DatabaseBusyError(connectionName, detail);
-      ctx.databaseBusy = error;
+      ctx.refusal = new DatabaseBusyError(connectionName, detail);
       logger.warn(
          "PackageLoadPool: stopping a load early, its database is busy",
          {
             jobId: ctx.jobId,
             workerId: ctx.pw.id,
             connection: connectionName,
-            marker: databaseBusyMarker(detail),
+            marker: databaseBusyMarker(detail) ?? "transient",
          },
       );
       return true;
    }
 
-   /** The answer to any request for a job already marked by {@link noteDatabaseBusy}. */
-   private busyReply(ctx: JobContext, requestId: string): RpcErrorResponse {
+   /** The answer to any request for a job already marked by {@link noteRefusal}. */
+   private refusalReply(ctx: JobContext, requestId: string): RpcErrorResponse {
       return {
          type: "rpc-error",
          requestId,
          ok: false,
-         error: serializeError(ctx.databaseBusy),
+         error: serializeError(ctx.refusal),
       };
    }
 
@@ -1057,8 +1625,12 @@ export class PackageLoadPool {
     * {@link REFUSED_READ_RETRY} (three retries, after a growing random wait),
     * each retry logged. Only a load retries: a served copy's pass reads
     * once. Stops early when the job ends or another read already found its
-    * database busy. At most 4 reads per table: no caller retries a busy load
-    * on top of these (a rebind does not; see rebindVersionFromStore).
+    * database busy. At most 4 reads per table, and none once one table has
+    * had its 4: a refusal left after them calls the load busy, so reading
+    * the others is wasted. A table `read` answered without reading it
+    * (`unread`, a pass stopped at a refusal before it) has spent none. No
+    * caller retries a busy load on top of these (a rebind does not; see
+    * rebindVersionFromStore).
     *
     * `read` takes the time a retry asks from (`performance.now()`, the clock
     * a refreshing load's `refreshRequestedAt` is read on), so a refreshing
@@ -1076,23 +1648,41 @@ export class PackageLoadPool {
       ) => Promise<{
          schemas: Record<string, unknown>;
          errors: Record<string, string>;
+         unread?: ReadonlySet<string>;
       }>,
    ): Promise<{
       schemas: Record<string, unknown>;
       errors: Record<string, string>;
    }> {
-      const result = await read(tables);
+      const reads = new Map<string, number>();
+      const counted = (
+         asked: Record<string, string>,
+         answer: Awaited<ReturnType<typeof read>>,
+      ) => {
+         for (const key of Object.keys(asked)) {
+            if (!answer.unread?.has(key)) {
+               reads.set(key, (reads.get(key) ?? 0) + 1);
+            }
+         }
+         return answer;
+      };
+      const first = counted(tables, await read(tables));
+      const result = { schemas: first.schemas, errors: first.errors };
       // A served copy's pass reads once, as the inline pass it stands in for
       // does, so its answer never depends on whether a worker was idle.
       if (ctx.kind !== "load") return result;
       const running = () =>
-         this.jobs.get(ctx.jobId) === ctx && ctx.databaseBusy === undefined;
+         this.jobs.get(ctx.jobId) === ctx && ctx.refusal === undefined;
       const policy = this.refusedReadRetry;
-      for (let n = 1; n < policy.maxAttempts; n++) {
+      for (;;) {
          const refused = Object.keys(result.errors).filter((key) =>
             databaseRefusedRead(result.errors[key]),
          );
          if (refused.length === 0 || !running()) break;
+         // Which retry this is: of the table read most, the one each pass
+         // stopped at.
+         const n = Math.max(...refused.map((key) => reads.get(key) ?? 0));
+         if (n >= policy.maxAttempts) break;
          const delay = backoffDelayMs(policy, n);
          logger.warn(
             "PackageLoadPool: database refused a schema read; retrying",
@@ -1108,10 +1698,10 @@ export class PackageLoadPool {
          );
          await policy.sleep(delay);
          if (!running()) break;
-         const again = await read(
-            Object.fromEntries(refused.map((key) => [key, tables[key]])),
-            performance.now(),
+         const asked = Object.fromEntries(
+            refused.map((key) => [key, tables[key]]),
          );
+         const again = counted(asked, await read(asked, performance.now()));
          for (const key of refused) {
             if (again.schemas[key] !== undefined) {
                result.schemas[key] = again.schemas[key];
@@ -1122,6 +1712,86 @@ export class PackageLoadPool {
          }
       }
       return result;
+   }
+
+   /**
+    * `read` of `tables` one table at a time, checking between them whether
+    * to go on: a connection reads a request's tables in turn anyway
+    * (`BaseConnection.fetchSchemaForTables`), so the request's first busy
+    * table, not its last, stops it (#2162). Each table's failures go to
+    * {@link noteRefusal} as it answers (when `noteRefusals`), save a refusal
+    * at once, which {@link retryingRefusedReads} reads again first. Once the
+    * job has ended, is marked, or (a served copy's pass) has found the
+    * connection busy, the tables not yet read are answered with that reason
+    * and never read; those already read keep their answers. A refusal at
+    * once stops the pass too: the database has no session for the next
+    * table either. The tables after it carry that refusal, `unread`, so the
+    * retry reads them, from the refused one on.
+    */
+   private async readTablesInTurn(
+      ctx: JobContext,
+      connectionName: string,
+      noteRefusals: boolean,
+      tables: Record<string, string>,
+      read: (table: Record<string, string>) => Promise<{
+         schemas: Record<string, unknown>;
+         errors: Record<string, string>;
+      }>,
+   ): Promise<{
+      schemas: Record<string, unknown>;
+      errors: Record<string, string>;
+      unread: ReadonlySet<string>;
+   }> {
+      const schemas: Record<string, unknown> = {};
+      const errors: Record<string, string> = {};
+      const unread = new Set<string>();
+      const keys = Object.keys(tables);
+      const stopAt = (i: number, reason: string) => {
+         for (const rest of keys.slice(i)) {
+            errors[rest] = reason;
+            unread.add(rest);
+         }
+      };
+      for (const [i, key] of keys.entries()) {
+         const stop = this.stoppedReading(ctx, connectionName);
+         if (stop !== undefined) {
+            stopAt(i, stop);
+            break;
+         }
+         const one = await read({ [key]: tables[key] });
+         Object.assign(schemas, one.schemas);
+         Object.assign(errors, one.errors);
+         const failures = Object.values(one.errors).filter(
+            (error) => !databaseRefusedRead(error),
+         );
+         if (noteRefusals && failures.length > 0) {
+            this.noteRefusal(ctx, connectionName, failures);
+         }
+         const refusedAtOnce = Object.values(one.errors).find((error) =>
+            databaseRefusedRead(error),
+         );
+         if (refusedAtOnce !== undefined) {
+            stopAt(i + 1, refusedAtOnce);
+            break;
+         }
+      }
+      return { schemas, errors, unread };
+   }
+
+   /**
+    * Why a job's schema read on `connectionName` stops before its next
+    * table, or undefined to go on: the job ended, was marked
+    * ({@link noteRefusal}), or found the connection busy.
+    */
+   private stoppedReading(
+      ctx: JobContext,
+      connectionName: string,
+   ): string | undefined {
+      if (this.jobs.get(ctx.jobId) !== ctx) {
+         return "The load ended before this table was read";
+      }
+      if (ctx.refusal) return errMessage(ctx.refusal);
+      return ctx.busyConnections?.get(connectionName);
    }
 
    private async handleConnectionMetadata(
@@ -1143,8 +1813,8 @@ export class PackageLoadPool {
          });
          return;
       }
-      if (ctx.databaseBusy) {
-         reply(this.busyReply(ctx, msg.requestId));
+      if (ctx.refusal) {
+         reply(this.refusalReply(ctx, msg.requestId));
          return;
       }
       try {
@@ -1153,6 +1823,8 @@ export class PackageLoadPool {
          );
          const schemas = managedSchemasOf(conn);
          const remoteType = remoteConnectionTypeOf(conn);
+         const extractAddresses = extractAddressesOf(conn);
+         const moves = destinationMoveOf(conn);
          reply({
             type: "connection-metadata-response",
             requestId: msg.requestId,
@@ -1163,6 +1835,17 @@ export class PackageLoadPool {
                connectionType: connectionTypeOf(conn),
                ...(remoteType ? { remoteConnectionType: remoteType } : {}),
                ...(schemas ? { managedSchemas: [...schemas] } : {}),
+               ...(extractAddresses
+                  ? { extractAddresses: [...extractAddresses] }
+                  : {}),
+               ...(moves
+                  ? {
+                       movesTo: {
+                          destination: moves.destination,
+                          schemas: [...moves.schemas],
+                       },
+                    }
+                  : {}),
                digest:
                   typeof conn.getDigest === "function"
                      ? conn.getDigest()
@@ -1171,6 +1854,9 @@ export class PackageLoadPool {
             },
          });
       } catch (error) {
+         // Only a typed refusal: any other lookup failure stays the compile's own.
+         if (isLoadRefusal(error))
+            this.noteRefusal(ctx, msg.connectionName, [error]);
          reply({
             type: "rpc-error",
             requestId: msg.requestId,
@@ -1203,8 +1889,8 @@ export class PackageLoadPool {
          });
          return;
       }
-      if (ctx.databaseBusy) {
-         reply(this.busyReply(ctx, msg.requestId));
+      if (ctx.refusal) {
+         reply(this.refusalReply(ctx, msg.requestId));
          return;
       }
       try {
@@ -1256,8 +1942,8 @@ export class PackageLoadPool {
          });
          return;
       }
-      if (ctx.databaseBusy) {
-         reply(this.busyReply(ctx, msg.requestId));
+      if (ctx.refusal) {
+         reply(this.refusalReply(ctx, msg.requestId));
          return;
       }
       try {
@@ -1267,19 +1953,127 @@ export class PackageLoadPool {
                Object.fromEntries(
                   tables.map((t) => [
                      upstreamTableKey(t),
-                     { unread: "no_catalog" } as UpstreamSchemaReading,
+                     { unread: "unparseable" } as UpstreamSchemaReading,
                   ]),
                ));
-         const readings = await read({
-            tables: msg.tables,
-            // The job's own connections, on this thread: real ones, which
-            // run SQL (the lookup's type is the compile's narrower view).
-            connection: async (name) =>
-               (await ctx.connections.lookupConnection(
+         // A table this job already read answers from that reading: the
+         // contract's capture and the plan share one read per table, fresh
+         // under a refreshing load (docs/inputs.md, §2).
+         // The binding check's reads are its own, fresh, and never stand in
+         // a last reading for a failed one.
+         const known = msg.fresh
+            ? (ctx.checkReadings ??= new Map())
+            : (ctx.upstreamReadings ??= new Map());
+         const unread = msg.tables.filter(
+            (t) => !known.has(upstreamTableKey(t)),
+         );
+         const failures = new Map<
+            string,
+            { transient: boolean; detail?: string }
+         >();
+         // Publisher's own catalog reads, on the connection the tables are
+         // built and read on (see catalogConnection).
+         const connection = async (name: string) =>
+            catalogConnection(
+               ctx.connections.lookupConnection(
                   name,
-               )) as unknown as Connection,
-            refresh: ctx.refreshRequestedAt !== undefined,
+               ) as unknown as Promise<Connection>,
+            );
+         // An extract's address is skipped only on a package's extract-bound
+         // view, whose readers compile to it.
+         const extractBound = async (name: string) =>
+            isExtractBound(
+               (await ctx.connections.lookupConnection(name)) as object,
+            );
+         // A plan's ask for a table a capture read unrecorded: the reading
+         // becomes the table's last one now, read for nothing.
+         if (!msg.fresh && !msg.current && ctx.unrecordedReadings?.size) {
+            const consumed = msg.tables.filter((t) =>
+               ctx.unrecordedReadings!.has(upstreamTableKey(t)),
+            );
+            if (consumed.length > 0) {
+               const kept = await read({
+                  tables: consumed,
+                  connection,
+                  extractBound,
+                  refresh: ctx.refreshRequestedAt !== undefined,
+                  remember: Object.fromEntries(
+                     consumed.map((t) => [
+                        upstreamTableKey(t),
+                        known.get(upstreamTableKey(t))!,
+                     ]),
+                  ),
+                  rememberDigests: Object.fromEntries(
+                     consumed.flatMap((t) => {
+                        const digest = ctx.unrecordedDigests?.get(
+                           upstreamTableKey(t),
+                        );
+                        return digest === undefined
+                           ? []
+                           : [[upstreamTableKey(t), digest]];
+                     }),
+                  ),
+               });
+               for (const t of consumed) {
+                  const key = upstreamTableKey(t);
+                  ctx.unrecordedReadings!.delete(key);
+                  ctx.unrecordedDigests?.delete(key);
+                  // Another job may have recorded a reading meanwhile, which
+                  // then stands (outside a refresh, no address moves): this
+                  // job's plan reads the reading the connection now keeps.
+                  if (kept[key]) known.set(key, kept[key]);
+               }
+            }
+         }
+         const digestsRead = new Map<string, string>();
+         // The load's deadline, which this main-thread handler is outside
+         // of: a catalog read the session broker turns away retries to it.
+         const deadline =
+            ctx.deadlineAt === undefined
+               ? undefined
+               : Date.now() + (ctx.deadlineAt - performance.now());
+         const fresh =
+            unread.length === 0
+               ? {}
+               : await read({
+                    failures,
+                    digestsRead,
+                    tables: unread,
+                    // The job's own connections, on this thread: real ones,
+                    // which run SQL (the lookup's type is the compile's
+                    // narrower view).
+                    connection,
+                    extractBound,
+                    ...(deadline !== undefined ? { deadline } : {}),
+                    refresh:
+                       msg.fresh === true ||
+                       ctx.refreshRequestedAt !== undefined,
+                    // The check's reads are its own: never recorded as a
+                    // table's last reading, which a later plan would read.
+                    ...(msg.fresh
+                       ? { keepLastOnFailure: false, recordReading: false }
+                       : {}),
+                    // A capture's reads are kept for this job only, until a
+                    // plan consumes them.
+                    ...(msg.current ? { recordReading: false } : {}),
+                 });
+         for (const [key, reading] of Object.entries(fresh)) {
+            known.set(key, reading);
+         }
+         noteJobReadings(ctx, fresh, {
+            failures,
+            digestsRead,
+            tables: unread,
+            fresh: msg.fresh === true,
+            current: msg.current === true,
          });
+         const readings = Object.fromEntries(
+            msg.tables
+               .map((t) => upstreamTableKey(t))
+               .filter((key) => known.has(key))
+               .filter((key) => !(msg.current && ctx.upstreamStale?.has(key)))
+               .map((key) => [key, known.get(key)!]),
+         );
          reply({
             type: "upstream-schemas-response",
             requestId: msg.requestId,
@@ -1324,8 +2118,8 @@ export class PackageLoadPool {
             Object.keys(msg.tables).map((key) => [key, detail]),
          ),
       });
-      if (ctx.databaseBusy) {
-         reply(this.busyReply(ctx, msg.requestId));
+      if (ctx.refusal) {
+         reply(this.refusalReply(ctx, msg.requestId));
          return;
       }
       const knownBusy = ctx.busyConnections?.get(msg.connectionName);
@@ -1338,8 +2132,8 @@ export class PackageLoadPool {
             msg.connectionName,
          );
          // Marked busy while the lookup was pending: do not open a session.
-         if (ctx.databaseBusy) {
-            reply(this.busyReply(ctx, msg.requestId));
+         if (ctx.refusal) {
+            reply(this.refusalReply(ctx, msg.requestId));
             return;
          }
          const busyNow = ctx.busyConnections?.get(msg.connectionName);
@@ -1348,26 +2142,44 @@ export class PackageLoadPool {
             return;
          }
          const options = buildFetchOptions(msg.options);
-         const result = await this.retryingRefusedReads(
-            ctx,
-            msg.connectionName,
-            msg.tables,
-            (tables, retryRequestedAt) =>
-               options.refreshTimestamp !== undefined &&
-               ctx.refreshRequestedAt !== undefined
-                  ? this.refetchTables(
-                       conn,
-                       tables,
-                       options,
-                       retryRequestedAt ?? ctx.refreshRequestedAt,
-                    )
-                  : conn.fetchSchemaForTables(tables, options),
+         // Counted for the memory governor until the read settles: a load's
+         // deadline ends the worker, not this main-thread read.
+         const result = await trackBackgroundWork(() =>
+            this.retryingRefusedReads(
+               ctx,
+               msg.connectionName,
+               msg.tables,
+               (tables, retryRequestedAt) =>
+                  this.readTablesInTurn(
+                     ctx,
+                     msg.connectionName,
+                     !msg.diagnostic,
+                     tables,
+                     (table) =>
+                        msg.diagnostic &&
+                        diagnosticReadRoute(
+                           conn,
+                           ctx.refreshRequestedAt !== undefined,
+                        ) !== "refetch"
+                           ? diagnosticTableRead(conn, table, options)
+                           : options.refreshTimestamp !== undefined &&
+                               ctx.refreshRequestedAt !== undefined
+                             ? this.refetchTables(
+                                  conn,
+                                  table,
+                                  options,
+                                  retryRequestedAt ?? ctx.refreshRequestedAt,
+                               )
+                             : conn.fetchSchemaForTables(table, options),
+                  ),
+            ),
          );
-         this.noteDatabaseBusy(
-            ctx,
-            msg.connectionName,
-            Object.values(result.errors),
-         );
+         if (!msg.diagnostic)
+            this.noteRefusal(
+               ctx,
+               msg.connectionName,
+               Object.values(result.errors),
+            );
          reply({
             type: "schema-for-tables-response",
             requestId: msg.requestId,
@@ -1376,7 +2188,8 @@ export class PackageLoadPool {
             errors: result.errors,
          });
       } catch (error) {
-         this.noteDatabaseBusy(ctx, msg.connectionName, [errMessage(error)]);
+         if (!msg.diagnostic)
+            this.noteRefusal(ctx, msg.connectionName, [error]);
          reply({
             type: "rpc-error",
             requestId: msg.requestId,
@@ -1462,8 +2275,8 @@ export class PackageLoadPool {
          ok: true,
          error: detail,
       });
-      if (ctx.databaseBusy) {
-         reply(this.busyReply(ctx, msg.requestId));
+      if (ctx.refusal) {
+         reply(this.refusalReply(ctx, msg.requestId));
          return;
       }
       const knownBusy = ctx.busyConnections?.get(msg.connectionName);
@@ -1476,8 +2289,8 @@ export class PackageLoadPool {
             msg.connectionName,
          );
          // Marked busy while the lookup was pending: do not open a session.
-         if (ctx.databaseBusy) {
-            reply(this.busyReply(ctx, msg.requestId));
+         if (ctx.refusal) {
+            reply(this.refusalReply(ctx, msg.requestId));
             return;
          }
          const busyNow = ctx.busyConnections?.get(msg.connectionName);
@@ -1498,6 +2311,12 @@ export class PackageLoadPool {
          }> => {
             let result: { structDef?: unknown; error?: string };
             if (
+               msg.diagnostic &&
+               diagnosticReadRoute(conn, requestedAt !== undefined) !==
+                  "refetch"
+            ) {
+               result = await diagnosticSqlRead(conn, sentence, options);
+            } else if (
                options.refreshTimestamp !== undefined &&
                requestedAt !== undefined
             ) {
@@ -1546,7 +2365,8 @@ export class PackageLoadPool {
             read.errors.sql !== undefined
                ? { error: read.errors.sql }
                : { structDef: read.schemas.sql };
-         this.noteDatabaseBusy(ctx, msg.connectionName, [result.error]);
+         if (!msg.diagnostic)
+            this.noteRefusal(ctx, msg.connectionName, [result.error]);
          if (result.error !== undefined) {
             reply({
                type: "schema-for-sql-response",
@@ -1563,7 +2383,8 @@ export class PackageLoadPool {
             });
          }
       } catch (error) {
-         this.noteDatabaseBusy(ctx, msg.connectionName, [errMessage(error)]);
+         if (!msg.diagnostic)
+            this.noteRefusal(ctx, msg.connectionName, [error]);
          reply({
             type: "rpc-error",
             requestId: msg.requestId,
@@ -1590,8 +2411,8 @@ export class PackageLoadPool {
          });
          return;
       }
-      if (ctx.databaseBusy) {
-         reply(this.busyReply(ctx, msg.requestId));
+      if (ctx.refusal) {
+         reply(this.refusalReply(ctx, msg.requestId));
          return;
       }
       try {
@@ -1647,6 +2468,84 @@ export const REFUSED_READ_RETRY: RefusedReadRetry = {
    random: Math.random,
 };
 
+/**
+ * How the binding check's (diagnostic) schema read on `conn` is made:
+ * `uncached`, past its schema cache without writing it (Malloy's base
+ * fetch); `cached`, from its cache with no refresh (a connection that
+ * overrides the fetch, outside a refreshing load); `refetch`, as a
+ * refreshing load refetches (an overriding connection inside one, which may
+ * move addresses anyway).
+ */
+export function diagnosticReadRoute(
+   conn: unknown,
+   refreshing: boolean,
+): "uncached" | "cached" | "refetch" {
+   if (uncachedReader(conn) || hasUncachedSchemaRead(conn)) return "uncached";
+   return refreshing ? "refetch" : "cached";
+}
+
+/**
+ * The binding check's (diagnostic) read of `tables`, which never changes
+ * what a later compile on the connection reads: past and without writing
+ * its schema cache where Malloy's base fetch allows ({@link uncachedReader});
+ * on a connection that overrides that fetch (an extract binding's), from
+ * its cache with no refresh, so a cached schema stays as the compile left
+ * it. Outside a refreshing load; a refreshing load may move addresses.
+ */
+export async function diagnosticTableRead(
+   conn: unknown,
+   tables: Record<string, string>,
+   options: FetchSchemaOptions,
+): Promise<{
+   schemas: Record<string, unknown>;
+   errors: Record<string, string>;
+}> {
+   const uncached = uncachedReader(conn);
+   if (uncached) return uncached.tables(tables);
+   // A connection that overrides the cached fetch (an extract binding's)
+   // reads fresh through its own resolution (docs/inputs.md).
+   if (hasUncachedSchemaRead(conn)) return conn.uncachedSchemaRead(tables);
+   notCheckedFresh(conn);
+   return (conn as InfoConnection).fetchSchemaForTables(
+      tables,
+      withoutRefresh(options),
+   );
+}
+
+/** {@link diagnosticTableRead} for an `.sql()` source's output. */
+export async function diagnosticSqlRead(
+   conn: unknown,
+   sentence: Parameters<InfoConnection["fetchSchemaForSQLStruct"]>[0],
+   options: FetchSchemaOptions,
+): Promise<{ structDef?: unknown; error?: string }> {
+   const uncached = uncachedReader(conn);
+   if (uncached) return uncached.sql(sentence);
+   if (hasUncachedSchemaRead(conn)) return conn.uncachedSqlRead(sentence);
+   notCheckedFresh(conn);
+   return (conn as InfoConnection).fetchSchemaForSQLStruct(
+      sentence,
+      withoutRefresh(options),
+   );
+}
+
+function withoutRefresh(options: FetchSchemaOptions): FetchSchemaOptions {
+   const rest = { ...options };
+   delete rest.refreshTimestamp;
+   return rest;
+}
+
+/** Logged once per connection: its binding check reads its cached schemas. */
+const cachedCheckLogged = new WeakSet<object>();
+function notCheckedFresh(conn: unknown): void {
+   if (typeof conn !== "object" || conn === null) return;
+   if (cachedCheckLogged.has(conn)) return;
+   cachedCheckLogged.add(conn);
+   logger.info(
+      "The binding check reads this connection's cached schemas, not fresh ones: its fetch is its own, and a fresh read would refresh the schemas its compiles read",
+      { connectionName: (conn as { name?: unknown }).name },
+   );
+}
+
 function buildFetchOptions(options: {
    refreshTimestamp?: number;
 }): FetchSchemaOptions {
@@ -1655,6 +2554,133 @@ function buildFetchOptions(options: {
       out.refreshTimestamp = options.refreshTimestamp;
    }
    return out;
+}
+
+/**
+ * Each outcome's adoption of the extract binding it compiled under (a load
+ * that asked `adoptExtracts`), until its caller accepts the models.
+ */
+const pendingExtractAdoptions = new WeakMap<LoadPackageOutcome, () => void>();
+
+/**
+ * Serve the extract binding `outcome` compiled under, once: its caller calls
+ * it when it accepts the outcome's models (installs them), so a load
+ * cancelled, refused or failed before that leaves the binding the served
+ * models were compiled under. A no-op for an outcome of any other load.
+ */
+export function adoptOutcomeExtracts(outcome: LoadPackageOutcome): void {
+   const adopt = pendingExtractAdoptions.get(outcome);
+   pendingExtractAdoptions.delete(outcome);
+   adopt?.();
+}
+
+/**
+ * The connections a load compiles against: the package's own, with the
+ * extracts it declares bound as its files say now. Every compile reads the
+ * targets again (extracts/extract_binding.ts), so a reload or a what-if after
+ * an edit binds the edit's targets, never the first load's. A compile of the
+ * files on disk that installs what it compiled (`adoptExtracts`) is what
+ * the package then serves, so its binding is adopted for the package's
+ * queries once its caller installs the models ({@link adoptOutcomeExtracts});
+ * any other compile's (a what-if, a build-plan
+ * refresh) is its own. A declaration that cannot be bound fails the load.
+ */
+async function compileConnections(request: LoadPackageJob): Promise<{
+   connections: LookupConnection<InfoConnection>;
+   adopt?: () => void;
+   /** A diagnostic's text with the re-roots' generated query names mapped to the views they stand for. */
+   mapNames?: (text: string) => string;
+   /** The request, with each extract target it declares re-rooted on its table. */
+   request: LoadPackageJob;
+}> {
+   const binder = extractBinderOf(request.malloyConfig);
+   if (!binder) {
+      return { connections: request.malloyConfig.connections, request };
+   }
+   const overlay = new Map<string, string>();
+   for (const file of request.overlay ?? []) {
+      overlay.set(file.modelPath, file.source);
+   }
+   if (request.replacement) {
+      overlay.set(request.replacement.modelPath, request.replacement.source);
+   }
+   const scan = await binder.scan(overlay);
+   // Running an extract's target answers from its stored copy, never live:
+   // the compile reads each declaring file with its targets re-rooted on
+   // their tables (extracts/extract_binding.ts, rerootedFiles).
+   // Applied below the text a compile records (`rewrites`), so a model's
+   // source text and file digests stay the file's own.
+   const rewrites = await binder.rerootedFiles(scan);
+   const readerStored = scan.readerStored ?? [];
+   return {
+      request: {
+         ...request,
+         ...(rewrites.length > 0 ? { rewrites } : {}),
+         extractBound: boundExtractFiles(scan),
+         ...(readerStored.length > 0
+            ? { extractReaderStored: readerStored }
+            : {}),
+      },
+      connections: binder.connectionsFor(scan),
+      mapNames: (text) => withGeneratedNamesMapped(scan, text),
+      ...(request.adoptExtracts && overlay.size === 0
+         ? { adopt: () => binder.adopt(scan) }
+         : {}),
+   };
+}
+
+/**
+ * `value` with every string in it, at any depth, read through `mapNames`;
+ * its structure, and every other value, as they were.
+ */
+function stringsMapped<T>(value: T, mapNames: (text: string) => string): T {
+   if (typeof value === "string") return mapNames(value) as T;
+   if (Array.isArray(value)) {
+      return value.map((v) => stringsMapped(v, mapNames)) as T;
+   }
+   if (value !== null && typeof value === "object") {
+      return Object.fromEntries(
+         Object.entries(value).map(([k, v]) => [k, stringsMapped(v, mapNames)]),
+      ) as T;
+   }
+   return value;
+}
+
+/**
+ * `outcome` with every model's diagnostics (its problems and compile
+ * error) read through `mapNames`, string by string: a load error never
+ * names the query a view target's call is re-rooted on. The compiled
+ * models are unchanged.
+ */
+export function withDiagnosticNamesMapped(
+   outcome: LoadPackageOutcome,
+   mapNames: (text: string) => string,
+): LoadPackageOutcome {
+   const mapped = <T>(value: T): T => stringsMapped(value, mapNames);
+   return {
+      ...outcome,
+      models: outcome.models.map((m) => ({
+         ...m,
+         ...(m.problems !== undefined ? { problems: mapped(m.problems) } : {}),
+         ...(m.compilationError !== undefined
+            ? { compilationError: mapped(m.compilationError) }
+            : {}),
+      })),
+   };
+}
+
+/** `error`, a whole-package failure, with its message and problems read through `mapNames`. */
+function withNamesMapped(
+   error: unknown,
+   mapNames: (text: string) => string,
+): unknown {
+   if (!(error instanceof Error)) return error;
+   error.message = mapNames(error.message);
+   const problems = (error as { problems?: { message?: string }[] }).problems;
+   for (const p of problems ?? []) {
+      if (typeof p?.message === "string") p.message = mapNames(p.message);
+   }
+   return error;
 }
 
 const connectionGenerations = new WeakMap<object, number>();
@@ -1676,6 +2702,16 @@ function connectionGeneration(conn: object): number {
  * the OpenTelemetry log pipeline (see WorkerLogMessage), naming the package
  * the job loads.
  */
+/**
+ * A failed load's plan findings, which no plan will bring back, to whoever
+ * logs them (`unreturned_plan_findings.ts`).
+ */
+function handOnPlanFindings(ctx: JobContext): void {
+   if (ctx.planFindings && ctx.packageName !== undefined) {
+      reportUnreturnedPlanFindings(ctx.planFindings, ctx.packageName);
+   }
+}
+
 export function handleWorkerLog(msg: WorkerLogMessage): void {
    // As one entry rather than `log(level, message, meta)`, which reads a `%`
    // in the message as a format directive and then drops the meta.
@@ -1700,7 +2736,19 @@ function adaptResult(result: LoadPackageResult): LoadPackageOutcome {
       loadDurationMs: result.loadDurationMs,
       timings: result.timings,
       buildPlan: result.buildPlan,
+      ...(result.indexReach ? { indexReach: result.indexReach } : {}),
+      ...(result.indexFreshness
+         ? { indexFreshness: result.indexFreshness }
+         : {}),
       ...(result.fileDigests ? { fileDigests: result.fileDigests } : {}),
+      ...(result.notebookDigests
+         ? { notebookDigests: result.notebookDigests }
+         : {}),
+      ...(result.sourceContentSha !== undefined
+         ? { sourceContentSha: result.sourceContentSha }
+         : {}),
+      ...(result.refused ? { refused: result.refused } : {}),
+      ...(result.inputs ? { inputs: result.inputs } : {}),
    };
 }
 
@@ -1743,7 +2791,7 @@ export function getPackageLoadPool(): PackageLoadPool {
       singleton = new PackageLoadPool(n);
       logger.info(
          `Malloy package-load worker pool enabled (size=${n}). ` +
-            `Override with PACKAGE_LOAD_WORKERS=N (N >= 1).`,
+            `Override with PUBLISHER_PACKAGE_LOAD_WORKERS=N (N >= 1).`,
       );
    }
    return singleton;

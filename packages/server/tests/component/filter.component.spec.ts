@@ -180,6 +180,30 @@ run: orders -> by_given_region
 `;
 import { QueryPrivileges } from "../../src/service/model_query_request";
 
+// One malformed note (`type=between` is no filter type) beside a well-formed
+// required filter and a well-formed optional one.
+const MODEL_ONE_MALFORMED = `
+#(filter) dimension=region type=in
+#(filter) name=tenant dimension=customer_id type=equal implicit required
+#(filter) name=bad dimension=status type=between
+source: orders is duckdb.table('orders') extend {
+   primary_key: order_id
+   measure: order_count is count()
+   view: summary is { aggregate: order_count }
+}
+`;
+
+// The required filter itself is the malformed note (`type=equl`).
+const MODEL_MALFORMED_REQUIRED = `
+#(filter) dimension=region type=in
+#(filter) name=tenant dimension=customer_id type=equl required
+source: orders is duckdb.table('orders') extend {
+   primary_key: order_id
+   measure: order_count is count()
+   view: summary is { aggregate: order_count }
+}
+`;
+
 beforeAll(async () => {
    duckdbConnection = await seededDuckdb(SEED_SQL);
    ({ dir: TEST_PKG_DIR, cleanup: removePkgDir } = writeTempPackage(
@@ -584,6 +608,52 @@ describe("filter integration", () => {
    // -----------------------------------------------------------------------
    // bypassFilters
    // -----------------------------------------------------------------------
+   describe("a malformed #(filter) note", () => {
+      beforeEach(async () => {
+         await writeFile("one_malformed.malloy", MODEL_ONE_MALFORMED);
+         await writeFile("malformed_required.malloy", MODEL_MALFORMED_REQUIRED);
+      });
+
+      async function load(file: string): Promise<Model> {
+         return Model.create("test-pkg", TEST_PKG_DIR, file, getConnections());
+      }
+
+      it("does not stop the well-formed required filter beside it from being enforced", async () => {
+         const model = await load("one_malformed.malloy");
+         await expect(
+            model.runQuery(unrecordedAudit(), {
+               sourceName: "orders",
+               queryName: "summary",
+               filterParams: { region: ["US"] },
+            }),
+         ).rejects.toThrow(/Required filter "tenant"/);
+      });
+
+      it("does not stop the well-formed filters beside it from applying", async () => {
+         const model = await load("one_malformed.malloy");
+         const { compactResult } = await model.runQuery(unrecordedAudit(), {
+            sourceName: "orders",
+            queryName: "summary",
+            filterParams: { tenant: "cust_a", region: ["US", "EU"] },
+         });
+         // cust_a has two orders, both in US; unfiltered there are six.
+         expect(Number(asRows(compactResult)[0]!.order_count)).toBe(2);
+      });
+
+      it("refuses every query on a source whose required filter does not parse, rather than answer without it", async () => {
+         const model = await load("malformed_required.malloy");
+         await expect(
+            model.runQuery(unrecordedAudit(), {
+               sourceName: "orders",
+               queryName: "summary",
+               filterParams: { tenant: "cust_a", region: ["US"] },
+            }),
+         ).rejects.toThrow(
+            /Required filter "tenant" cannot be applied: its #\(filter\) annotation is malformed/,
+         );
+      });
+   });
+
    describe("bypassFilters", () => {
       it("skips required filter validation when bypassFilters=true", async () => {
          const model = await Model.create(

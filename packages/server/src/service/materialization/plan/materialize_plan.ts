@@ -15,36 +15,36 @@
  * answers, and returns plans and refusals.
  */
 
-import { refusalKey, tierOf } from "./refusal_key";
-import { freshnessValueProblem } from "../../annotation_reader";
+import { parseSourceID } from "../../source_identity";
+import { storesOwnOutput } from "../domain/identity_build";
+import { refusalKey, type MaterializeRefusal } from "./refusal";
+import { isQueryShaped } from "../domain/query_shaped";
+import { freshnessValueProblem } from "../domain/freshness";
 import { createHash } from "crypto";
 import {
    CARRIED_KEYS,
    MATERIALIZE_ROUTE,
    PAIR_PARENT_ROW,
-   PAIR_WATERMARK,
    PAIR_LANE_COLUMN,
-   PAIR_BLOCK_WATERMARK,
    buildSourceName,
    pairKeyChecks,
    givenReadTerms,
+   storedJoinCycles,
    type SourceDefLike,
    type FieldLike,
 } from "./build_file_generator";
+import { bareFieldPath } from "../reads/read_walk";
 import {
-   readNotes,
+   materializeNotes,
    placementOf,
-   persistAnnotationFields,
    tableOwnerOf,
    EMPTY_STORAGE_REASON,
    type RouteTag,
 } from "./declaration";
 import { incrementalDeclarationRejections } from "./incremental_policy";
 import { writtenIncrementalKeys } from "./incremental_declaration";
-import {
-   ENV_REFERENCE_REASON,
-   tableNameProblem,
-} from "./persist_annotation_validation";
+import { ENV_REFERENCE_REASON } from "./persist_annotation_validation";
+import { tableNameProblem } from "../domain/table_name";
 import {
    boundInvocationReason,
    readsBoundArgument,
@@ -53,18 +53,28 @@ import {
    unboundParameterReason,
 } from "./persist_source_fields";
 import { declaredNotes } from "../../governance/ir/declared_notes";
+import { Annotations } from "@malloydata/malloy";
 import {
    routeOfNote,
-   PUBLISHER_ROUTES,
+   readRouteTag,
+   routeGroup,
+   writesPath,
    MATERIALIZE_INVALID_CODE,
-   MATERIALIZE_KEYS,
-   MATERIALIZE_NOT_BUILT_CODE,
-   nearestKey,
+   type AnnotationFinding,
    type PackageAnnotationFinding,
 } from "../../annotation_reader";
-import { Annotations, isAtomic } from "@malloydata/malloy";
 import { hiddenAccess } from "../../governance/ir/compiled_model";
-import { persistBuildSourceName } from "../text/persist_companion";
+import {
+   describeKeyType,
+   keyTypeProblem,
+   nativeBigintCast,
+   type KeySide,
+   type KeyType,
+} from "../../governance/ir/key_type";
+import {
+   argumentsOtherThanDefaults,
+   keyColumnsOf,
+} from "../../governance/ir/source_graph";
 import {
    SourceMap,
    type FieldJoinReads,
@@ -73,24 +83,29 @@ import {
 import {
    pairLeafContractKeys,
    pairLevelRowColumn,
-   splitSourceID,
    type MaterializeColumn,
    type LeftOutDimension,
    type CallerInput,
    type MaterializePair,
    type MaterializePairBlocks,
    type MaterializePlan,
+   type InlineCollationKey,
    type InlineUniquenessCheck,
+   type KeyTypeProbe,
    type ChainMode,
    type StoredParent,
-   type PersistRerootParent,
+   type JoinedStoredSide,
 } from "../domain/table_plans";
-import { UPSTREAM_TABLE_UNUSABLE_REASON } from "./downstream_upstreams";
+import {
+   optsOutOwn,
+   UPSTREAM_TABLE_UNUSABLE_REASON,
+} from "./downstream_upstreams";
 import {
    currentTimeFields,
    givenReadingFields,
    withinDeclaration,
    classifyWhereTerms,
+   relationReadsCurrentTime,
 } from "./persist_dynamic_terms";
 import { callerIndependent, type FieldDependence } from "../../probe_compiler";
 import {
@@ -101,7 +116,13 @@ import {
 } from "./materialize_read_time";
 import type { MalloyRange, TermUse } from "../domain/read_time_terms";
 import { capabilitiesOf, describeDialects } from "../domain/dialect";
+import { bigintKeySides } from "../domain/key_type_probe";
+import { dialectReadsCollations } from "../domain/column_contract";
 import type { RefusedReason } from "../domain/types";
+import {
+   PLAIN_PROPERTY,
+   readQueryMetadataGroup,
+} from "../domain/query_metadata_group";
 import {
    rollingWindowTerms,
    leftOutTermReadElsewhere,
@@ -110,18 +131,9 @@ import {
 
 /**
  * The keys carried as a group of string properties (`freshness.window="24h"`,
- * `queryMetadata.team="ops"`), as `#@ persist` reads them.
+ * `query_metadata.team="ops"`), as `#@ persist` reads them.
  */
-const CARRIED_GROUPS = ["freshness", "queryMetadata"] as const;
-
-/** The keys of a `freshness` group. */
-const FRESHNESS_PROPERTIES: ReadonlySet<string> = new Set([
-   "window",
-   "fallback",
-]);
-
-/** A property name inside a carried group that the persist line can hold bare. */
-const PLAIN_PROPERTY = /^[A-Za-z_][A-Za-z0-9_]*$/;
+const CARRIED_GROUPS = ["freshness", "query_metadata"] as const;
 
 /** A table name `#@ persist name=` accepts (see persist_annotation_validation.ts). */
 const PLAIN_TABLE_NAME = /^[A-Za-z0-9_-]+$/;
@@ -151,15 +163,13 @@ const PLANNED_KEYS = ["inline"] as const;
  */
 const MATERIALIZE_PAIR_FULL_REFRESH_CODE = "materialize-pair-full-refresh";
 /**
- * The code on the warning for an incremental extension that rebuilds in full
- * whenever its parent's table changes ({@link extensionFullRefreshFinding}).
+ * The code of the warning on an inlined join_one whose joined source holds a
+ * column live types as warehouse-native or JSON: the served copy leaves it
+ * out of the join's record, so a query reading it answers live.
  */
+const MATERIALIZE_INLINE_COLUMN_LIVE_CODE = "materialize-inline-column-live";
 const MATERIALIZE_EXTENSION_FULL_REFRESH_CODE =
    "materialize-extension-full-refresh";
-/**
- * The code on the warning for a range-replace extension of a `merge_key=`
- * parent ({@link extensionKeepsMovedRowsFinding}).
- */
 const MATERIALIZE_EXTENSION_KEEPS_MOVED_ROWS_CODE =
    "materialize-extension-keeps-moved-rows";
 
@@ -173,42 +183,41 @@ export const GENERATOR_KEYS: readonly string[] = [
    ...PLANNED_KEYS,
 ];
 
-/** The code of a `#(materialize)` key outside the route's closed set. */
-const MATERIALIZE_UNKNOWN_KEY_CODE = "materialize-unknown-key";
-
-/** What a `watermark=[…]` list anywhere but an incremental pair table is told. */
 const WATERMARK_LIST_REASON =
    "#(materialize) `watermark=` takes a list only on an incremental pair " +
    "table (an inlined join_many); name one dimension";
 
-/** The code of a `#(materialize)` key the route no longer reads. */
-const MATERIALIZE_RETIRED_KEY_CODE = "materialize-retired-key";
-
-/** The code of a `#(materialize)` line that does not parse. */
 const MATERIALIZE_UNPARSEABLE_CODE = "materialize-unparseable";
 
-/** A declaration the generator could not plan, and why. */
-export interface MaterializeRefusal {
-   sourceName: string;
-   sourceID?: string;
-   reason: string;
-   /**
-    * `malformed`: the declaration is invalid (it does not parse, has an
-    * unknown or retired key, a bad value or a contradictory combination), so
-    * the finding is `malformed` under this code and fails the publish and the
-    * load; `whenRelaxed` is the refusal record it carries.
-    * `refused`: a valid declaration Publisher cannot build, its reason and
-    * tier in `refusedSources`.
-    */
+/**
+ * A `#(materialize)` source's refusal: `malformed` under `outcome.malformed`
+ * (its record, when relaxed, `whenRelaxed`), or refused alone as
+ * `outcome.refused`, keyed by the source.
+ */
+export function materializeRefusal(
+   source: Pick<MaterializePlan, "sourceName" | "sourceID">,
+   why: string,
    outcome:
-      | { malformed: string; whenRelaxed?: TierRefusal }
-      | { refused: TierRefusal };
-}
-
-/** A refusal's reason, and the tier the table would have been built in. */
-interface TierRefusal {
-   reason: RefusedReason;
-   tier: "database" | "storage";
+      | { malformed: string; whenRelaxed?: RefusedReason }
+      | { refused: RefusedReason },
+): MaterializeRefusal {
+   const key = (reason: RefusedReason) =>
+      refusalKey(source.sourceID, source.sourceName, reason, "database");
+   return {
+      kind: "materialize",
+      sourceName: source.sourceName,
+      sourceID: source.sourceID,
+      reason: why,
+      outcome:
+         "refused" in outcome
+            ? { refused: key(outcome.refused) }
+            : {
+                 malformed: outcome.malformed,
+                 ...(outcome.whenRelaxed
+                    ? { whenRelaxed: key(outcome.whenRelaxed) }
+                    : {}),
+              },
+   };
 }
 
 /** The Malloy atomic types a stored column can hold. */
@@ -224,11 +233,36 @@ const ATOMIC_TYPES = new Set([
 ]);
 
 /**
+ * `plan`, declared with `#@ persist`: a query-shaped source stores its query's
+ * output, and its `extend` block's dimensions are computed when it is read,
+ * as its `#@ persist` table always held them. Its build is then the source
+ * itself, at the address that table has (build_file_generator.ts). Any other
+ * source, which `#@ persist` never stored, is stored as `#(materialize)`
+ * stores it.
+ */
+function asPersistSynonym(
+   plan: MaterializePlan,
+   def: SourceDefLike,
+): MaterializePlan {
+   if (
+      !isQueryShaped(def as Parameters<typeof isQueryShaped>[0]) ||
+      plan.pair ||
+      plan.pairBlocks ||
+      (plan.inline ?? []).length > 0
+   ) {
+      return plan;
+   }
+   return {
+      ...plan,
+      persistSynonym: true,
+      columns: plan.columns.filter((c) => !c.computed),
+   };
+}
+
+/**
  * The source's own `#(materialize)` declaration, read from the notes its own
  * statement declares (not inherited: an extension of a materialized source is
- * planned only when it declares its own). `contents` is the compiled model's
- * `contents`, `def` among them (see {@link declaredNotes}). Undefined when the
- * source declares none.
+ * planned only when it declares its own).
  */
 function readMaterializeDeclaration(
    def: SourceDefLike,
@@ -236,120 +270,148 @@ function readMaterializeDeclaration(
 ):
    | {
         tag: RouteTag;
+        /** The keys it sets: a deleted key (`-storage`) is not one. */
         keys: string[];
         /** Parse errors: a declaration with any is not read at all. */
         errors: string[];
         /** A line read `@env.`, which the reader dropped. */
         readsEnv: boolean;
+        /**
+         * Read off its `#@ persist`, the synonym: that route's own closed
+         * key set has already judged its keys (`persistAnnotationFindings`).
+         */
+        persistSynonym: boolean;
+        /** A retired or unknown key, from the registry's key check. */
+        keyFinding?: AnnotationFinding;
      }
    | undefined {
-   const notes = declaredNotes(def, contents).filter(
-      (note) => routeOfNote(note.text) === MATERIALIZE_ROUTE,
-   );
+   const own = declaredNotes(def, contents);
+   const notes = materializeNotes(def, own);
    if (notes.length === 0) return undefined;
-   const { tag, log } = readNotes(notes, MATERIALIZE_ROUTE);
+   const { tag, log, findings } = readRouteTag(
+      new Annotations({ notes } as ConstructorParameters<
+         typeof Annotations
+      >[0]),
+      "materialize",
+   );
    return {
       tag,
-      keys: [...tag.entries()].map(([key]) => key),
+      keys: [...tag.entries()]
+         .map(([key]) => key)
+         .filter((key) => writesPath(tag, key)),
+      ...(findings[0] ? { keyFinding: findings[0] } : {}),
       errors: log
          .filter((entry) => entry.severity === "error")
          .map((entry) => entry.message),
       readsEnv: log.some((entry) => entry.code === "env-reference-dropped"),
+      persistSynonym: !own.some(
+         (note) => routeOfNote(note.text) === MATERIALIZE_ROUTE,
+      ),
    };
-}
-
-/**
- * The declaration's retired key (`PUBLISHER_ROUTES.materialize.retiredKeys`),
- * with what to do instead, as a malformed refusal, or undefined.
- */
-function retiredKeyRefusal(
-   declaration: NonNullable<ReturnType<typeof readMaterializeDeclaration>>,
-): string | undefined {
-   const retired = PUBLISHER_ROUTES.materialize?.retiredKeys ?? {};
-   const key = declaration.keys.find((k) => Object.hasOwn(retired, k));
-   if (key === undefined) return undefined;
-   return `#(materialize) no longer reads \`${key}=\`; ${retired[key]}`;
-}
-
-/**
- * The declaration's key outside the route's closed set, as a malformed
- * refusal, or undefined. A misspelt key must never fall back to a default
- * (a misspelt `storage=` would build into the source's own warehouse), so
- * the source is not built, and the publish is refused.
- */
-function unknownKeyRefusal(
-   declaration: NonNullable<ReturnType<typeof readMaterializeDeclaration>>,
-): string | undefined {
-   const unknown = declaration.keys.filter((key) => !MATERIALIZE_KEYS.has(key));
-   if (unknown.length === 0) return undefined;
-   const near = unknown
-      .map((k) => nearestKey(k, MATERIALIZE_KEYS))
-      .find((k) => k !== undefined);
-   return (
-      `#(materialize) does not accept ${unknown.map((k) => `\`${k}=\``).join(", ")}; ` +
-      `it reads ${[...CARRIED_KEYS, ...CARRIED_GROUPS, ...PLANNED_KEYS].join(", ")}` +
-      (near ? ` (did you mean \`${near}=\`?)` : "")
-   );
 }
 
 /**
  * The declaration's `#@ persist` keys by key path, or why one cannot be
  * carried: a value of the wrong shape (an array where a string goes would
- * otherwise be dropped silently). Unknown keys are refused first
- * ({@link unknownKeyRefusal}).
+ * otherwise be dropped silently). Unknown keys are refused first, by the
+ * registry's key check.
  */
-function carriedPersistKeys(
-   declaration: NonNullable<ReturnType<typeof readMaterializeDeclaration>>,
+export function carriedPersistKeys(
+   declaration: Pick<
+      NonNullable<ReturnType<typeof readMaterializeDeclaration>>,
+      "tag" | "keys"
+   >,
 ):
-   | { persist: Record<string, string>; watermarks?: string[] }
+   | {
+        persist: Record<string, string>;
+        watermarks?: string[];
+        mergeKeys?: string[];
+     }
    | { reason: string; code?: string } {
    const persist: Record<string, string> = {};
    let watermarks: string[] | undefined;
+   let mergeKeys: string[] | undefined;
    for (const key of CARRIED_KEYS) {
       if (!declaration.keys.includes(key)) continue;
       // A list of watermark fields is a pair table's (see pairIncremental);
-      // the caller refuses it on any other source.
-      const list = key === "watermark" ? declaration.tag.array(key) : undefined;
+      // the caller refuses it on any other source. `merge_key=` is a list of
+      // columns, a scalar standing for one.
+      const list =
+         key === "watermark" || key === "merge_key"
+            ? declaration.tag.array(key)
+            : undefined;
       if (list !== undefined) {
          const names = list.map((i) => i.text());
-         if (names.some((n) => typeof n !== "string" || n.trim() === "")) {
+         if (
+            names.length === 0 ||
+            names.some((n) => typeof n !== "string" || n.trim() === "")
+         ) {
             return {
                reason:
-                  "#(materialize) `watermark=` must be a string, or a list of " +
-                  'field names such as watermark=["updated_at", "items.loaded_at"]',
+                  key === "watermark"
+                     ? "#(materialize) `watermark=` must be a string, or a list of " +
+                       'field names such as watermark=["updated_at", "items.loaded_at"]'
+                     : "#(materialize) `merge_key=` must be a column, or a list of " +
+                       'columns such as merge_key=["order_id", "region"]',
             };
          }
-         watermarks = [...new Set((names as string[]).map((n) => n.trim()))];
+         const unique = [...new Set((names as string[]).map((n) => n.trim()))];
+         if (key === "watermark") watermarks = unique;
+         else mergeKeys = unique;
          continue;
       }
       const value = declaration.tag.text(key);
       if (value === undefined) {
          return { reason: `#(materialize) \`${key}=\` must be a string` };
       }
+      if (key === "merge_key") {
+         if (value.trim() === "") {
+            return { reason: "#(materialize) `merge_key=` must name a column" };
+         }
+         mergeKeys = [value.trim()];
+         continue;
+      }
       persist[key] = value;
    }
    for (const group of CARRIED_GROUPS) {
       if (!declaration.keys.includes(group)) continue;
-      const properties = [...(declaration.tag.tag(group)?.entries() ?? [])];
+      if (group === "query_metadata") {
+         const read = readQueryMetadataGroup(
+            routeGroup(declaration.tag, group),
+         );
+         if ("problem" in read) {
+            return {
+               reason: `#(materialize) ${read.problem}`,
+               ...(read.code ? { code: read.code } : {}),
+            };
+         }
+         for (const [property, text] of Object.entries(read.queryMetadata)) {
+            persist[`query_metadata.${property}`] = text;
+         }
+         continue;
+      }
+      const written = [
+         ...(routeGroup(declaration.tag, group)?.entries() ?? []),
+      ];
+      // A deleted property (`-freshness.window`) is not written.
+      const properties = written.filter(([property]) =>
+         declaration.tag.has(group, property),
+      );
+      if (properties.length === 0 && written.length > 0) continue;
       if (properties.length === 0) {
          return {
             reason: `#(materialize) \`${group}\` takes properties, as \`${group}.<name>="…"\``,
          };
       }
       if (group === "freshness") {
-         const problem = freshnessValueProblem(declaration.tag.tag(group)!);
+         const problem = freshnessValueProblem(
+            routeGroup(declaration.tag, group)!,
+         );
          if (problem !== undefined)
             return { reason: `#(materialize) ${problem}` };
       }
       for (const [property, value] of properties) {
          const text = value.text();
-         // `freshness` is a closed group: `window` and `fallback`.
-         if (group === "freshness" && !FRESHNESS_PROPERTIES.has(property)) {
-            return {
-               reason: `#(materialize) \`freshness.${property}\` is not a key it reads; use freshness.window= or freshness.fallback=`,
-               code: MATERIALIZE_UNKNOWN_KEY_CODE,
-            };
-         }
          if (!PLAIN_PROPERTY.test(property) || text === undefined) {
             return {
                reason: `#(materialize) \`${group}.${property}\` must be a plain name with a string value`,
@@ -358,7 +420,11 @@ function carriedPersistKeys(
          persist[`${group}.${property}`] = text;
       }
    }
-   return watermarks ? { persist, watermarks } : { persist };
+   return {
+      persist,
+      ...(watermarks ? { watermarks } : {}),
+      ...(mergeKeys ? { mergeKeys } : {}),
+   };
 }
 
 /**
@@ -412,8 +478,7 @@ function storableNested(field: FieldLike): string | undefined {
  * ({@link storableNested}), less any whose value reads through a join that is
  * not inlined (a reference join is read at query time, so what reads through
  * it is computed at read). A field whose join usage is unknown is stored only
- * when the source has no join. `inline` names the inlined joins; `joins` comes
- * from the source map.
+ * when the source has no join.
  *
  * A private or internal dimension is a candidate too, marked with its
  * `access`: whether the build can select it is settled on the build
@@ -433,12 +498,23 @@ export function materializeColumns(
       leftOut?: ReadonlySet<string>;
       /** Stored computed dimensions the probe cleared of the time zone. */
       zoneFree?: ReadonlySet<string>;
+      /**
+       * The table cannot hold two column names that differ only by case
+       * ({@link foldsColumnCase}): a computed dimension the source's own
+       * `extend` writes, named like another column but for case, is left
+       * out and computed at read.
+       */
+      foldsCase?: boolean;
    } = {},
 ): MaterializeColumn[] {
    const out: MaterializeColumn[] = [];
    const perRead = currentTimeFields(def.fields);
    // A dimension that reads a given is never stored, whoever asks.
    const perCaller = givenReadingFields(def.fields);
+   const writesOwn = ownDeclarationWrites(def);
+   // Computed dimensions the served copy can compute at read if left out.
+   const leavable = new Set<string>();
+   const fieldOf = new Map<string, FieldLike>();
    for (const raw of def.fields ?? []) {
       const field = raw as FieldLike;
       const nested = storableNested(field);
@@ -470,6 +546,8 @@ export function materializeColumns(
             continue;
          }
       }
+      if (computed && writesOwn(field)) leavable.add(dimension);
+      fieldOf.set(dimension, field);
       out.push({
          dimension,
          column: dimension,
@@ -480,12 +558,177 @@ export function materializeColumns(
          ...(access ? { access } : {}),
       });
    }
-   return out;
+   if (!options.foldsCase) return out;
+   // A table that renames the second name (DuckDB) keeps both columns, and
+   // reading either reads the right values when one is only the other under
+   // another case (`order_id is ORDER_ID`): stored as before, as an
+   // inherited pair is ({@link caseFoldedInheritedDecline}), so a key or
+   // watermark naming it still finds its column.
+   if (capabilitiesOf(def.dialect).renamesCaseFoldedColumn) {
+      for (const d of [...leavable]) {
+         const field = fieldOf.get(d);
+         const twin = out.find(
+            (c) =>
+               c.dimension !== d &&
+               c.column.toLowerCase() === d.toLowerCase() &&
+               field !== undefined &&
+               (isBareReferenceTo(field, c.column) ||
+                  isBareReferenceTo(fieldOf.get(c.dimension) ?? {}, d)),
+         );
+         if (twin) leavable.delete(d);
+      }
+   }
+   return withoutCaseFoldedDuplicates(out, (c) => leavable.has(c.dimension));
 }
 
 /**
- * Which of a materialized source's computed dimensions depend on the caller
- *, from the probe compiler's answers (`probed`, by dimension; absent
+ * Whether the table a source builds cannot hold two column names that differ
+ * only by case, as its dialect says ({@link Capabilities.caseBlindColumnNames}:
+ * BigQuery refuses the second, DuckDB renames it to `name_1`, so reading
+ * the name reads the other column). A Postgres or Snowflake table holds
+ * both, and stores them as before.
+ */
+function foldsColumnCase(dialect: unknown): boolean {
+   return capabilitiesOf(dialect).caseBlindColumnNames;
+}
+
+/**
+ * `columns` less each one `leavable` allows whose name another column's
+ * equals once case is ignored (`scientific_name is SCIENTIFIC_NAME`).
+ * DuckDB and BigQuery ignore the case of a
+ * column's name, so a table holding both fails its build as ambiguous or as
+ * a duplicate. A column left out is computed at read, so only one the served
+ * copy keeps the definition of may be: a source's own computed dimension.
+ * Every other column is kept, so of two that collide and neither may be left
+ * out, both are stored as before; of two leavable, the first is kept.
+ */
+function withoutCaseFoldedDuplicates(
+   columns: MaterializeColumn[],
+   leavable: (c: MaterializeColumn) => boolean,
+): MaterializeColumn[] {
+   const taken = new Set(
+      columns.filter((c) => !leavable(c)).map((c) => c.column.toLowerCase()),
+   );
+   return columns.filter((c) => {
+      if (!leavable(c)) return true;
+      const folded = c.column.toLowerCase();
+      if (taken.has(folded)) return false;
+      taken.add(folded);
+      return true;
+   });
+}
+
+/**
+ * The refusal of a source that inherits a computed dimension named like one
+ * of its stored columns but for case (`scientific_name is SCIENTIFIC_NAME`
+ * declared in a source it extends), where its table cannot hold both names.
+ * The source's own such dimension is left out and computed at read
+ * ({@link withoutCaseFoldedDuplicates}), but an inherited one is not in the
+ * served copy's text, so the build would fail, or on DuckDB read the other
+ * column's values. The source is answered live instead, and its warning
+ * says how to rename the dimension; the rest of the package is unaffected.
+ */
+function caseFoldedInheritedDecline(
+   def: PlannedDef,
+   columns: readonly MaterializeColumn[],
+   map: SourceMap,
+): Declined | undefined {
+   const writesOwn = ownDeclarationWrites(def);
+   const fieldOf = new Map<string, FieldLike>();
+   for (const raw of def.fields ?? []) {
+      const field = raw as FieldLike;
+      const dimension = storableDimension(field);
+      if (dimension !== undefined) fieldOf.set(dimension, field);
+   }
+   // A table that renames the second name keeps both columns; reading
+   // either name then reads one of them, which is right only when the two
+   // hold the same values: one is the other under another case.
+   const renames = capabilitiesOf(def.dialect).renamesCaseFoldedColumn;
+   // A field private in the source this one extends is never stored: no
+   // extension can select it, so its build copy drops it, and it clashes
+   // with nothing in the table. One this source makes private itself
+   // (`include { private: x }`) is lifted by its build copy and stored. A
+   // base that does not resolve here counts as keeping it, so a clash is
+   // never missed.
+   const baseFields = new Map<string, FieldLike>();
+   for (const raw of map.node(def.sourceID)?.base?.def?.fields ?? []) {
+      const field = raw as FieldLike;
+      const dimension = storableDimension(field);
+      if (dimension !== undefined) baseFields.set(dimension, field);
+   }
+   const stored = columns.filter((c) => {
+      if (c.access !== "private") return true;
+      const inBase = baseFields.get(c.dimension);
+      return !(inBase !== undefined && hiddenAccess(inBase) === "private");
+   });
+   for (const c of stored) {
+      // An inlined join's columns are the joined source's, not inherited.
+      if (!c.computed || c.join !== undefined) continue;
+      const field = fieldOf.get(c.dimension);
+      if (field === undefined || writesOwn(field)) continue;
+      const folded = c.column.toLowerCase();
+      const other = stored.find(
+         (d) => d !== c && d.column.toLowerCase() === folded,
+      );
+      if (!other) continue;
+      const otherField = fieldOf.get(other.dimension);
+      if (
+         renames &&
+         (isBareReferenceTo(field, other.column) ||
+            (otherField !== undefined &&
+               isBareReferenceTo(otherField, c.dimension)))
+      ) {
+         continue;
+      }
+      const where = `a ${describeDialects(new Set([String(def.dialect)]))} table`;
+      // `rename:` renames a column, so it is advice only when the other
+      // name is one.
+      const rename = other.computed
+         ? ""
+         : `, or, if it only renames the column, replace it there with ` +
+           `\`rename: ${c.dimension} is ${other.column}\``;
+      return new Declined(
+         `it inherits dimension "${c.dimension}" from a source it extends, ` +
+            `and its stored table would also hold ` +
+            `${other.computed ? "dimension" : "column"} "${other.column}", ` +
+            `a name ${where} treats as the same, so it cannot be built. ` +
+            `Rename the dimension where it is declared (for example ` +
+            `"${c.dimension}_value")${rename}`,
+         { refused: "column_name_case_collision" },
+      );
+   }
+   return undefined;
+}
+
+/** Whether `field` is `column` itself under another name (`x is COLUMN`). */
+function isBareReferenceTo(field: FieldLike, column: string): boolean {
+   return bareFieldPath(field.e)?.join(".") === column;
+}
+
+/**
+ * Whether the source's own declaration writes a field, so the served copy
+ * keeps its definition and can compute it at read; one a base declares is
+ * not in the served copy's text.
+ */
+function ownDeclarationWrites(
+   def: SourceDefLike,
+): (field: FieldLike) => boolean {
+   const declaration = declarationOf(def);
+   return (field) => {
+      const at = (
+         field as { location?: { url?: unknown; range?: MalloyRange } }
+      ).location;
+      return (
+         typeof at?.url === "string" &&
+         at.range !== undefined &&
+         withinDeclaration([{ url: at.url, range: at.range }], declaration)
+      );
+   };
+}
+
+/**
+ * Which of a materialized source's computed dimensions depend on the caller,
+ * from the probe compiler's answers (`probed`, by dimension; absent
  * when no probe ran) and the IR walks, and which stored ones the probe
  * cleared of the time zone. A caller-dependent dimension is left out when
  * the served copy keeps its definition: one the source's own declaration
@@ -525,19 +768,9 @@ function callerDependentDimensions(
       }
    }
    const timeIR = currentTimeFields(def.fields);
-   const declaration = declarationOf(def);
    // The served copy keeps the field's definition only when the source's own
    // declaration writes it.
-   const kept = (field: FieldLike): boolean => {
-      const at = (
-         field as { location?: { url?: unknown; range?: MalloyRange } }
-      ).location;
-      return (
-         typeof at?.url === "string" &&
-         at.range !== undefined &&
-         withinDeclaration([{ url: at.url, range: at.range }], declaration)
-      );
-   };
+   const kept = ownDeclarationWrites(def);
    const leftOut: LeftOutDimension[] = [];
    const zoneFree = new Set<string>();
    for (const raw of def.fields ?? []) {
@@ -579,7 +812,6 @@ function callerDependentDimensions(
    return { leftOut, zoneFree };
 }
 
-/** {@link givenWhereNotOwnReason}, for a dimension that reads a given or the current time. */
 function dimensionNotOwnReason(
    dimension: string,
    reads: "a given" | "the current time",
@@ -593,7 +825,6 @@ function dimensionNotOwnReason(
    );
 }
 
-/** A dimension's Malloy type on a compiled source, or "" when unknown. */
 function columnType(def: SourceDefLike, dimension: string): string {
    for (const raw of def.fields ?? []) {
       const field = raw as FieldLike;
@@ -621,6 +852,7 @@ function inlinedJoinColumns(
    join: SourceJoin,
    path: readonly string[] = [join.name],
    access?: "private" | "internal",
+   foldsCase = false,
 ): MaterializeColumn[] {
    const joined = map.joinedReadsOf(join);
    const reads = joined.fieldJoins;
@@ -628,6 +860,9 @@ function inlinedJoinColumns(
    // Computed at read, like the source's own (Rolling windows).
    const perRead = currentTimeFields(join.fields);
    const out: MaterializeColumn[] = [];
+   // The joined source's computed dimensions: one left out is answered live
+   // (the served copy has no join to compute it through), never wrong.
+   const leavable = new Set<string>();
    for (const raw of join.fields) {
       const field = raw as FieldLike;
       const dimension = storableDimension(field);
@@ -641,6 +876,7 @@ function inlinedJoinColumns(
          if (r === undefined ? hasJoins : r.joins.size > 0 || r.nested) {
             continue;
          }
+         leavable.add(dimension);
       }
       out.push({
          dimension,
@@ -651,7 +887,9 @@ function inlinedJoinColumns(
          ...(access ? { access } : {}),
       });
    }
-   return out;
+   return foldsCase
+      ? withoutCaseFoldedDuplicates(out, (c) => leavable.has(c.dimension))
+      : out;
 }
 
 /** The Malloy types a pair table can store as a typed null (`null::<type>`). */
@@ -680,6 +918,8 @@ function inlinedPathOf(
    joins: readonly SourceJoin[],
    map: SourceMap,
    connection: unknown,
+   dialect: unknown,
+   own: unknown,
 ): { path: SourceJoin[] } | { reason: string; invalid?: true } {
    const names = entry.split(".");
    const quoted = quotedName(entry);
@@ -690,7 +930,7 @@ function inlinedPathOf(
          invalid: true,
       };
    }
-   const first = inlineRefusal(names[0], joins, connection);
+   const first = inlineRefusal(names[0], joins, map, connection, dialect, own);
    if (first) return { reason: first };
    const path = [joins.find((j) => j.name === names[0]) as SourceJoin];
    if (names.length === 1) return { path };
@@ -753,7 +993,7 @@ function inlinedPathOf(
                "whose every join is keyed on the joined source before it",
          };
       }
-      if (!next.sourceID || !splitSourceID(next.sourceID)) {
+      if (!next.sourceID || !parseSourceID(next.sourceID)) {
          return {
             reason:
                `inline= names ${quoted}, whose ${quotedName(names[k])} joins a ` +
@@ -761,12 +1001,19 @@ function inlinedPathOf(
                "copy can read it from the pair table",
          };
       }
+      const bound = boundArgumentsRefusal(
+         `inline= names ${quoted}, whose ${quotedName(names[k])}`,
+         next,
+         map,
+      );
+      if (bound) return { reason: bound };
+      const typed = keyTypeRefusal(entry, next, true, dialect);
+      if (typed) return { reason: typed };
       path.push(next);
    }
    return { path };
 }
 
-/** A name as a refusal message shows it, in backticks. */
 function quotedName(name: string): string {
    return "`" + name + "`";
 }
@@ -774,14 +1021,20 @@ function quotedName(name: string): string {
 /**
  * Why `inline=` cannot inline the join named `name` on a source, or undefined
  * when it can: a join_one or join_many on the source's own connection, its
- * condition reading no other join, joining a declared source; a join_one keyed
- * by one equality on a column of it (what the uniqueness check groups by).
- * What a join_many needs beyond this is {@link pairRefusal}'s.
+ * condition reading no other join, joining a declared source with the
+ * arguments its declaration reads ({@link boundArgumentsRefusal}); a join_one
+ * keyed by one equality on a column of it (what the uniqueness check groups
+ * by); any join keyed by one such equality compared in the key column's own
+ * type ({@link keyTypeRefusal}). What a join_many needs beyond this is
+ * {@link pairRefusal}'s.
  */
 function inlineRefusal(
    name: string,
    joins: readonly SourceJoin[],
+   map: SourceMap,
    connection: unknown,
+   dialect: unknown,
+   own: unknown,
 ): string | undefined {
    const join = joins.find((j) => j.name === name);
    if (!join) {
@@ -816,13 +1069,11 @@ function inlineRefusal(
          "inline only a join keyed on the source's own columns"
       );
    }
-   if (join.relationship === "one" && !join.keyColumn) {
-      return (
-         `inline= names \`${name}\`, whose condition is not one equality on a ` +
-         "column of the joined source, so its uniqueness cannot be checked"
-      );
+   if (join.relationship === "one") {
+      const shape = keyShapeRefusal(name, join);
+      if (shape) return shape;
    }
-   if (!join.sourceID || !splitSourceID(join.sourceID)) {
+   if (!join.sourceID || !parseSourceID(join.sourceID)) {
       return (
          `inline= names \`${name}\`, which joins a source defined in place; ` +
          (join.relationship === "one"
@@ -830,7 +1081,510 @@ function inlineRefusal(
             : "declare it as a source so the served copy can read it from the pair table")
       );
    }
+   const bound = boundArgumentsRefusal(
+      `inline= names \`${name}\`, which`,
+      join,
+      map,
+   );
+   if (bound) return bound;
+   if (join.relationship !== "one") {
+      return keyTypeRefusal(name, join, false, dialect);
+   }
+   const typed =
+      join.keyColumn !== undefined
+         ? keyTypeRefusal(name, join, false, dialect)
+         : compositeKeyRefusal(name, join, dialect);
+   if (typed) return typed;
+   return (
+      unprovenGroupingRefusal(name, join, dialect) ??
+      stringKeyRefusal(name, join, map, dialect, own)
+   );
+}
+
+function tablePathOf(def: unknown): string | undefined {
+   const d = def as { type?: unknown; tablePath?: unknown } | undefined;
+   return d?.type === "table" && typeof d.tablePath === "string"
+      ? d.tablePath
+      : undefined;
+}
+
+/**
+ * A plain column of a table: a field with no expression and no join, its
+ * stored name (a rename's original).
+ */
+function tableColumnOf(field: unknown): string | undefined {
+   const f = field as
+      | { name?: unknown; e?: unknown; join?: unknown }
+      | undefined;
+   return f && f.e === undefined && f.join === undefined
+      ? typeof f.name === "string"
+         ? f.name
+         : undefined
+      : undefined;
+}
+
+/**
+ * Each string column of an inlined join_one's key, as a build proves its two
+ * sides compare under one collation (`InlineUniquenessCheck.collationKeys`),
+ * or why it cannot (`unread`). Empty when no key column is a string. On a
+ * dialect whose collation is read per instance (DuckDB), a key is proven by
+ * the instance holding no collation, so either side may be any column, as
+ * long as neither source's text writes a `COLLATE`; elsewhere (per column,
+ * per dataset) both sides must be plain columns of tables, whose catalogs
+ * the build reads.
+ */
+function stringKeyColumns(
+   join: SourceJoin,
+   map: SourceMap,
+   own: unknown,
+   dialect: unknown,
+):
+   | { keys: InlineCollationKey[] }
+   | { unread: { column: string; why: string } } {
+   if (!("components" in join.keyComponents)) return { keys: [] };
+   const joinedDef = join.sourceID ? map.node(join.sourceID)?.def : undefined;
+   const strings = join.keyComponents.components.filter(
+      (c) => c.joined?.type === "string",
+   );
+   if (capabilitiesOf(dialect).stringCollation === "instance") {
+      // Each source as compiled, its SQL text included (`duckdb.sql`).
+      const writes = [own, joinedDef, join.fields].some((d) =>
+         /\bcollate\b/i.test(JSON.stringify(d) ?? ""),
+      );
+      if (writes && strings.length > 0) {
+         return {
+            unread: {
+               column: strings[0].column,
+               why: "a `COLLATE` is written in the sources it reads",
+            },
+         };
+      }
+      return {
+         keys: strings.map((c) => ({ column: c.column, scope: "instance" })),
+      };
+   }
+   const ownTable = tablePathOf(own);
+   const joinedTable = tablePathOf(joinedDef);
+   const keys: InlineCollationKey[] = [];
+   for (const c of strings) {
+      const joinedColumn = tableColumnOf(c.joinedField);
+      if (!joinedTable || !joinedColumn) {
+         return {
+            unread: {
+               column: c.column,
+               why:
+                  `${quotedName(`${join.name}.${c.column}`)} is not a column ` +
+                  "of a table, whose collation Publisher reads",
+            },
+         };
+      }
+      const joiningColumn = tableColumnOf(c.joiningField);
+      if (!ownTable || !joiningColumn) {
+         const label = c.joining.label;
+         return {
+            unread: {
+               column: c.column,
+               why:
+                  `${"field" in label ? quotedName(label.field) : "its other side"} ` +
+                  "is not a column of a table, whose collation Publisher reads",
+            },
+         };
+      }
+      keys.push({
+         column: c.column,
+         scope: "column",
+         joinedTable,
+         joinedColumn,
+         joiningTable: ownTable,
+         joiningColumn,
+      });
+   }
+   return { keys };
+}
+
+/**
+ * Why an inlined join_one's string key column may be compared under
+ * another collation than its uniqueness check groups it by, or undefined
+ * when a build can prove it is not. The check groups the joined column
+ * under its own collation; the join's `=` compares under the collation the
+ * two sides resolve to, which, when they differ, can be coarser (MySQL
+ * compares two charsets under the superset's, often case-blind), so two
+ * rows the check tells apart (`'A'`, `'a'`) can match one source row. A
+ * build reads the collations ({@link stringKeyColumns}) and fails unless
+ * they are one (`assertInlinedJoinsUnique`); here a key is refused when
+ * that read cannot be made: a dialect whose string collations Publisher
+ * does not read, a side that is not a plain column of a table where
+ * collations are read per column, or a `COLLATE` written in a DuckDB
+ * source.
+ */
+function stringKeyRefusal(
+   name: string,
+   join: SourceJoin,
+   map: SourceMap,
+   dialect: unknown,
+   own: unknown,
+): string | undefined {
+   if (!("components" in join.keyComponents)) return undefined;
+   const strings = join.keyComponents.components.filter(
+      (c) => c.joined?.type === "string",
+   );
+   if (strings.length === 0) return undefined;
+   const refused = (column: string, why: string) =>
+      `inline= names ${quotedName(name)}, whose key ` +
+      `${quotedName(`${name}.${column}`)} is a string the two sides may ` +
+      "compare under different collations, so two of its rows can match one " +
+      `source row, and ${why}; the join answers live. Key it on a column ` +
+      "that is not a string to inline it";
+   if (dialectReadsCollations(dialect) !== true) {
+      return refused(
+         strings[0].column,
+         "Publisher does not read string collations on " +
+            (typeof dialect === "string" ? dialect : "this connection"),
+      );
+   }
+   const read = stringKeyColumns(join, map, own, dialect);
+   return "unread" in read
+      ? refused(read.unread.column, read.unread.why)
+      : undefined;
+}
+
+/**
+ * Why an inlined join_one's key may be grouped by its check otherwise than
+ * the join compares it, on this dialect, or undefined when no component's
+ * type is unproven. The one guard is the dialect's `unprovenKeyGrouping`
+ * (`domain/dialect.ts`: Snowflake's `TIMESTAMP_TZ`, until the
+ * real-warehouse nightly proves GROUP BY groups one instant written at two
+ * offsets as `=` matches it); if it does not, the check is finer than the
+ * join and passes a fan-out. Applies to a single key and to each column of
+ * a key of several.
+ */
+function unprovenGroupingRefusal(
+   name: string,
+   join: SourceJoin,
+   dialect: unknown,
+): string | undefined {
+   const unproven = capabilitiesOf(dialect).unprovenKeyGrouping;
+   if (!unproven || !("components" in join.keyComponents)) return undefined;
+   for (const c of join.keyComponents.components) {
+      const t = c.joined;
+      if (
+         t &&
+         (unproven.malloy.includes(t.type) ||
+            (t.rawType !== undefined && unproven.native.test(t.rawType)))
+      ) {
+         return (
+            `inline= names ${quotedName(name)}, whose key ` +
+            `${quotedName(`${name}.${c.column}`)} is ${unproven.what}, which ` +
+            "its uniqueness check may not group as the join compares it; the " +
+            "join answers live. Key it on a UTC timestamp to inline it"
+         );
+      }
+   }
    return undefined;
+}
+
+/**
+ * The joined columns an inlined join_one's uniqueness check groups: the
+ * one {@link SourceJoin.keyColumn} of a whole-`on:` equality, or the
+ * distinct columns of a conjunction of equalities. Empty when the
+ * condition is neither, which {@link inlineRefusal} has refused.
+ */
+function inlineKeyColumns(join: SourceJoin): string[] {
+   if (join.keyColumn !== undefined) return [join.keyColumn];
+   return "components" in join.keyComponents
+      ? keyColumnsOf(join.keyComponents.components)
+      : [];
+}
+
+/**
+ * Why an inlined join_one's condition is not a key its uniqueness check can
+ * group, or undefined when it is. A whole-`on:` single equality is the key
+ * {@link SourceJoin.keyColumn} names. Otherwise the
+ * condition must be equalities joined by `and` ({@link
+ * SourceJoin.keyComponents}): each pins one joined column to one value per
+ * source row, or to NULL, which matches nothing, so at most one joined row
+ * matches a source row exactly when no combination of those columns with
+ * no NULL in it repeats, which is what the check groups. Each shape that is
+ * not one is named; a message shows field paths only, never a literal.
+ */
+function keyShapeRefusal(name: string, join: SourceJoin): string | undefined {
+   if (join.keyColumn !== undefined) return undefined;
+   const subject = `inline= names ${quotedName(name)}, whose condition`;
+   const k = join.keyComponents;
+   if ("problem" in k) {
+      const reading = (reads: readonly string[]) =>
+         reads.length > 0
+            ? ` (reading ${reads.map(quotedName).join(", ")})`
+            : "";
+      switch (k.problem.shape) {
+         case "or":
+            return (
+               `${subject} has an \`or\`, so a source row can match more than ` +
+               "one row of it; the join answers live. Inline only a join keyed " +
+               "by equalities joined by `and`"
+            );
+         case "not":
+            return (
+               `${subject} has a \`not\` or \`!=\`${reading(k.problem.reads)}, ` +
+               "which is not a key: a source row can match every row of it the " +
+               "term lets through; the join answers live. Key it by equalities " +
+               "joined by `and`, and move a filter on the joined source into a " +
+               "`where:` of its own"
+            );
+         case "joined_expression":
+            return (
+               `${subject} compares an expression of ${quotedName(name)} rather ` +
+               `than one of its fields${reading(k.problem.reads)}, which its ` +
+               "uniqueness check cannot group; the join answers live. Compare " +
+               "a field of the joined source, or declare the expression as a " +
+               "dimension of it"
+            );
+         case "term":
+            return (
+               `${subject} has a term that is not an equality between a field ` +
+               `of ${quotedName(name)} and a field of this source` +
+               `${reading(k.problem.reads)}, so its uniqueness cannot be ` +
+               "checked; the join answers live. Move a filter on the joined " +
+               "source into a `where:` of its own, or reference the join " +
+               "instead of inlining it"
+            );
+      }
+   }
+   return undefined;
+}
+
+/**
+ * Why a join_one keyed by several columns ({@link keyShapeRefusal}) may
+ * match one source row to two joined rows its check tells apart, or
+ * undefined when it cannot: each component compares the joined column to a
+ * plain field of this source, or a cast to a Malloy type, of exactly its
+ * type ({@link keyTypeRefusal}, the single key's rule, per component). Any
+ * other expression records no type to compare. A condition naming one
+ * column, parenthesised or repeated (`(j.k = k)`, `j.k = a and j.k = b`),
+ * is that one column's key, under the single key's rule for each term.
+ */
+function compositeKeyRefusal(
+   name: string,
+   join: SourceJoin,
+   dialect: unknown,
+): string | undefined {
+   if (!("components" in join.keyComponents)) return undefined;
+   const several = keyColumnsOf(join.keyComponents.components).length > 1;
+   for (const c of join.keyComponents.components) {
+      if (several && "expression" in c.joining.label) {
+         const key = quotedName(`${name}.${c.column}`);
+         return (
+            `inline= names ${quotedName(name)}, whose condition compares ` +
+            `${key} to an expression; a key of several columns compares each ` +
+            "column to a field of this source, or a cast to its type, so the " +
+            "two provably compare in one type; the join answers live. Declare " +
+            "the expression as a dimension of this source and compare to that"
+         );
+      }
+      const typed = keyTypeRefusal(name, join, false, dialect, c);
+      if (typed) return typed;
+   }
+   return undefined;
+}
+
+/**
+ * Why an inlined join's key equality may match one row on one side to two
+ * rows the build tells apart on the other, or undefined when it cannot. A
+ * join_one's uniqueness check groups the joined column in its own type, so
+ * it proves one row per value of that type; a pair table's levels and key
+ * checks take each joined row to meet the rows of one value of its key. The
+ * join's `=` compares in that type only when the other side has exactly that
+ * type too ({@link keyTypeProblem}). Otherwise the warehouse converts a side
+ * first, and two bigints the build keeps apart can both equal one double. A
+ * key of a type the checks are not proven on is refused too. `entry` is the
+ * `inline=` entry, `hop` set when `join` is a join past its first.
+ * `component` is one column of a join_one keyed by several, checked by the
+ * same rule in place of the join's single key.
+ */
+function keyTypeRefusal(
+   entry: string,
+   join: SourceJoin,
+   hop: boolean,
+   dialect: unknown,
+   component?: {
+      column: string;
+      joined: KeyType | undefined;
+      joining: KeySide;
+   },
+): string | undefined {
+   const keyColumn = component ? component.column : join.keyColumn;
+   const sides = component ?? join.keySides;
+   if (keyColumn === undefined || sides === undefined) return undefined;
+   const problem = keyTypeProblem(sides.joined, sides.joining.type);
+   if (!problem) return undefined;
+   const name = quotedName(join.name);
+   const one = join.relationship === "one";
+   const key = quotedName(`${join.name}.${keyColumn}`);
+   const joinedType = sides.joined
+      ? describeKeyType(sides.joined)
+      : "of no recorded type";
+   const named = hop
+      ? `inline= names ${quotedName(entry)}, whose ${name}`
+      : `inline= names ${name},`;
+   if (problem.problem === "unsupported") {
+      return (
+         `${named} ${hop ? "is keyed on" : "whose key"} ${key} (${joinedType}) ` +
+         "is not a string, number, boolean, date, timestamp or timestamptz, " +
+         `the types its ${one ? "uniqueness check is" : "pair table's key checks are"} ` +
+         "proven for, so the join answers live. Key it on a column of one of " +
+         "those types to inline it"
+      );
+   }
+   const { label, type } = sides.joining;
+   const other =
+      "field" in label
+         ? `${quotedName(label.field)} (${type ? describeKeyType(type) : "of no recorded type"})`
+         : "cast" in label
+           ? `a cast to ${type ? describeKeyType(type) : label.cast}`
+           : "an expression whose type the model does not record";
+   const why = problem.proven
+      ? "so the warehouse converts one to the other's type before " +
+        "comparing, and " +
+        (one
+           ? `two rows of ${name} its uniqueness check tells apart can match one source row`
+           : `one row of ${name} can match two rows its pair table keeps apart`)
+      : `so its ${one ? "uniqueness check" : "pair table"} cannot prove the two compare in one type`;
+   const ownSide = hop ? "the joined source before it" : "this source";
+   const advice =
+      "noWidth" in problem && problem.noWidth
+         ? noWidthAdvice(problem.noWidth, {
+              key,
+              keyColumn,
+              join,
+              label,
+              ownSide,
+              joined: sides.joined,
+              joining: type,
+              dialect,
+           })
+         : `Compare ${key} to a field of exactly its type, such as a dimension ` +
+           `of ${ownSide} that casts to it`;
+   return (
+      `${named} ${hop ? "has a condition that compares" : "whose condition compares"} ` +
+      `${key} (${joinedType}) to ${other}, ${why}; the join answers live. ` +
+      `${advice}, to inline it`
+   );
+}
+
+/**
+ * The advice for a key equality whose number side records no width: which
+ * side, and the native cast (in the dialect's own type name) that records
+ * one. A `::number` cast never does, so it is never the advice. The joined
+ * side's width is declared in the joined source, which is where it is said.
+ * The cast is a bigint whatever the other side's integer width (the wider
+ * of the two). When the other side is not an integer, no cast of this side
+ * matches it: a string says to compare like with like, and a fractional
+ * number, which no key is proven on, to key on integers or strings.
+ */
+function noWidthAdvice(
+   noWidth: readonly ("joined" | "joining")[],
+   at: {
+      key: string;
+      keyColumn: string;
+      join: SourceJoin;
+      label: KeySide["label"];
+      ownSide: string;
+      joined: KeyType | undefined;
+      joining: KeyType | undefined;
+      dialect: unknown;
+   },
+): string {
+   const never = "which a `::number` cast never does";
+   const cast = `\`::"${nativeBigintCast(at.dialect)}"\``;
+   const joinedSource = quotedName(
+      parseSourceID(at.join.sourceID ?? "")?.name ?? at.join.name,
+   );
+   const declare = `declare ${quotedName(at.keyColumn)} in ${joinedSource}`;
+   const fractional = (name: string, t: KeyType) =>
+      `, and ${name} is fractional (${describeKeyType(t)}), which no key is ` +
+      "proven on: key the join on integer or string columns";
+   if (noWidth.includes("joined") && noWidth.includes("joining")) {
+      return (
+         `Neither side records a number width, ${never}: ${declare}, and ` +
+         `compare ${at.key} to a dimension of ${at.ownSide}, each through the ` +
+         `same native cast, such as ${cast}`
+      );
+   }
+   const otherName =
+      "field" in at.label
+         ? quotedName(at.label.field)
+         : "cast" in at.label
+           ? "the cast"
+           : "the expression";
+   if (noWidth.includes("joined")) {
+      const head = `The joined side ${at.key} records no number width, ${never}`;
+      const other = at.joining;
+      if (other && other.type !== "number") {
+         return (
+            `${head}, and ${otherName} is a ${other.type}: compare it to a ` +
+            `number instead, declaring ${quotedName(at.keyColumn)} in ` +
+            `${joinedSource} and a dimension of ${at.ownSide} each through the ` +
+            `same native integer cast, such as ${cast}`
+         );
+      }
+      if (other?.numberType === "float") {
+         return head + fractional(otherName, other);
+      }
+      return `${head}: ${declare} through a native integer cast, ${cast}`;
+   }
+   const head =
+      ("field" in at.label
+         ? otherName
+         : otherName.charAt(0).toUpperCase() + otherName.slice(1)) +
+      ` records no number width, ${never}`;
+   const joined = at.joined;
+   if (joined && joined.type !== "number") {
+      return (
+         `${head}, and ${at.key} is a ${joined.type}: compare ${at.key} to a ` +
+         `${joined.type} dimension of ${at.ownSide}`
+      );
+   }
+   if (joined?.numberType === "float") {
+      return head + fractional(at.key, joined);
+   }
+   return (
+      `${head}: compare ${at.key} to a dimension of ${at.ownSide} through a ` +
+      `native integer cast, ${cast}`
+   );
+}
+
+/**
+ * Why a join invoking its source with arguments cannot be inlined, or
+ * undefined when it invokes it with none, or with the ones its declaration
+ * reads anyway (a parameter's default). A build checks the joined source's
+ * keys (an inlined join_one's uniqueness, a pair table's keys) over the
+ * source as declared, imported by its name, so at its defaults: with other
+ * arguments the check reads other rows than the join, and can pass while
+ * the join matches a parent twice. Fail closed: an argument whose default
+ * cannot be read counts as other. `subject` opens the reason (`inline= names
+ * \`j\`, which`).
+ */
+function boundArgumentsRefusal(
+   subject: string,
+   join: SourceJoin,
+   map: SourceMap,
+): string | undefined {
+   const bound = argumentsOtherThanDefaults(
+      join.arguments,
+      join.sourceID ? map.node(join.sourceID)?.def : undefined,
+   );
+   if (bound.length === 0) return undefined;
+   const source = quotedName(
+      parseSourceID(join.sourceID ?? "")?.name ?? join.name,
+   );
+   const params = bound.map(quotedName).join(", ");
+   return (
+      `${subject} joins ${source} with arguments (${params}), and the build ` +
+      `checks the uniqueness of its key on ${source} as declared, at its ` +
+      "default arguments, so the check could pass while the rows the join " +
+      "reads repeat a key; the join answers live. Remove the arguments to " +
+      "inline it"
+   );
 }
 
 /**
@@ -891,7 +1645,6 @@ function pairRefusal(
    const taken = new Set([...columns, ...joined].map((c) => c.column));
    const flags = [
       PAIR_PARENT_ROW,
-      PAIR_WATERMARK,
       ...path.slice(1).map((_, k) => pairLevelRowColumn(k + 1)),
    ];
    const clash = flags.find((c) => taken.has(c));
@@ -982,7 +1735,6 @@ function pairBlocksOf(
    const taken = new Set(columns.map((c) => c.column));
    const clash = [
       PAIR_LANE_COLUMN,
-      PAIR_BLOCK_WATERMARK,
       ...Array.from({ length: levels - 1 }, (_, k) =>
          pairLevelRowColumn(k + 1),
       ),
@@ -1005,7 +1757,6 @@ function pairBlocksOf(
    };
 }
 
-/** A joined source's field's Malloy type, or "" when it has none. */
 function joinedColumnType(join: SourceJoin, dimension: string): string {
    for (const raw of join.fields) {
       const field = raw as FieldLike;
@@ -1015,171 +1766,6 @@ function joinedColumnType(join: SourceJoin, dimension: string): string {
       }
    }
    return "";
-}
-
-/** The Malloy types a pair table's watermark can be built over. */
-const PAIR_WATERMARK_TYPES: ReadonlySet<string> = new Set([
-   "date",
-   "timestamp",
-   "number",
-   "string",
-]);
-
-/**
- * How an incremental pair table refreshes, or why it is rebuilt in full.
- *
- * The unit a refresh replaces is a whole parent: every pair row of each
- * parent whose watermark moved is deleted by the parent key and written
- * again, so `__parent_row` stays exactly one row per parent. The watermark
- * is {@link PAIR_WATERMARK}, per parent the greatest of the named fields
- * over the parent's row and all its child rows: the same value on every row
- * of one parent, so a watermark range selects whole parents, and the flag
- * the build's window writes over them is the full build's. A child-only
- * change (a child added to a stored parent, a late-arriving child, a child
- * restated in place) is seen only through a child field that moves with it,
- * so the declaration must name one: `watermark=["updated_at",
- * "segments.loaded_at"]`. Without one, or without a field of the source's own
- * (a new childless parent would not move it), the table is rebuilt in full,
- * with a warning. So too for a `merge_key=` other than the source's primary
- * key (the unit is the parent), and a rolling window over a child field
- * (its delete would remove part of a parent).
- *
- * A path or a table of several blocks needs a field at every level of every
- * path: a row added at a level with nothing below it moves its parent only
- * through its own level's field. Each level's row flag partitions on the keys
- * from the parent down, so replacing whole parents keeps it exact too.
- *
- * Returns nothing to do when no watermark is named: the incremental gate
- * refuses that as it refuses it on any source.
- */
-function pairIncremental(args: {
-   /** The table's paths: one, or one per block of a table of several. */
-   pairs: readonly MaterializePair[];
-   persist: Readonly<Record<string, string>>;
-   /**
-    * The watermark fields as declared: a source field, or a path to a field
-    * of a level of the inlined path (`items.loaded_at`,
-    * `items.options.loaded_at`).
-    */
-   names: readonly string[];
-   columns: readonly MaterializeColumn[];
-   columnTypeOf: (c: MaterializeColumn) => string;
-   /** The stored columns the source's rolling windows read. */
-   windowFields: readonly string[];
-}):
-   | { watermark: { column: string; parts: string[] } }
-   | { fullRefresh: string }
-   | { none: true } {
-   const { pairs, names, columns } = args;
-   const [pair] = pairs;
-   if (names.length === 0 || !pair) return { none: true };
-   const paths = pairs.map((p) => [
-      p.join,
-      ...(p.hops ?? []).map((h) => h.join),
-   ]);
-   const join = quotedName(pairs.map((p) => p.join).join("`, `"));
-   const pathName = paths.map((p) => quotedName(p.join("."))).join(", ");
-   // The level a stored column sits at: 0 for the source's own, k for a
-   // path's k-th join's joined source.
-   const levelOf = (c: MaterializeColumn): number => {
-      if (c.join === undefined) return 0;
-      const at = c.path ?? [c.join];
-      return paths.some((path) => at.every((n, i) => path[i] === n))
-         ? at.length
-         : -1;
-   };
-   const parts: MaterializeColumn[] = [];
-   for (const name of names) {
-      const segments = name.split(".");
-      const field = segments[segments.length - 1];
-      const at = segments.slice(0, -1);
-      const column = columns.find(
-         (c) =>
-            c.dimension === field &&
-            (at.length === 0
-               ? c.join === undefined
-               : levelOf(c) === at.length &&
-                 (c.path ?? [c.join]).join(".") === at.join(".")),
-      );
-      if (!column) {
-         return {
-            fullRefresh:
-               `watermark= names \`${name}\`, which is not a stored dimension ` +
-               `of the source or of a level of the inlined path ${pathName}`,
-         };
-      }
-      parts.push(column);
-   }
-   if (!parts.some((c) => c.join !== undefined)) {
-      return {
-         fullRefresh:
-            `watermark= names only the source's own fields, so a child added ` +
-            `to a stored parent through ${join} would not move it and would ` +
-            `never be stored; name a field of ${join} that moves with each ` +
-            `child as well, such as watermark=["${names[0]}", ` +
-            `"${pair.join}.loaded_at"]`,
-      };
-   }
-   if (!parts.some((c) => c.join === undefined)) {
-      return {
-         fullRefresh:
-            `watermark= names only fields of ${join}, so a new parent with ` +
-            `no children would not move it; name one of the source's own ` +
-            `fields as well`,
-      };
-   }
-   // A row added at a level moves its parent only through a field of that
-   // level: a new middle row with no rows below it carries nulls in every
-   // deeper column. Each block's path, each of its levels.
-   for (const path of paths) {
-      for (let level = 1; level <= path.length; level++) {
-         const at = path.slice(0, level).join(".");
-         if (parts.some((c) => (c.path ?? [c.join]).join(".") === at)) continue;
-         return {
-            fullRefresh:
-               `watermark= names no field of \`${at}\`, so a row added there ` +
-               `under a stored parent would not move the parent's watermark and ` +
-               `would never be stored; name one of its fields as well, such as ` +
-               `"${at}.loaded_at"`,
-         };
-      }
-   }
-   const types = new Set(parts.map((c) => args.columnTypeOf(c)));
-   const [type] = [...types];
-   if (types.size !== 1 || !PAIR_WATERMARK_TYPES.has(type)) {
-      return {
-         fullRefresh:
-            `the watermark= fields must all be of one type, a date, ` +
-            `timestamp, number or string (they are ${[...types]
-               .map((t) => t || "unknown")
-               .join(", ")})`,
-      };
-   }
-   const mergeKey = args.persist.merge_key;
-   if (mergeKey !== undefined && mergeKey.trim() !== pair.parentKey) {
-      return {
-         fullRefresh:
-            `merge_key= names \`${mergeKey}\`; a pair table replaces whole ` +
-            `parents, by the source's primary key \`${pair.parentKey}\`, so ` +
-            `name that or leave merge_key= out`,
-      };
-   }
-   const childWindow = args.windowFields.find((f) =>
-      columns.some((c) => c.column === f && c.join !== undefined),
-   );
-   if (childWindow !== undefined) {
-      return {
-         fullRefresh:
-            `its rolling window reads \`${childWindow}\` of ${join}, and ` +
-            `deleting below it would remove part of a parent`,
-      };
-   }
-   return {
-      watermark: {
-         column: PAIR_WATERMARK,
-         parts: [...new Set(parts.map((c) => c.column))],
-      },
-   };
 }
 
 /**
@@ -1216,7 +1802,6 @@ export function planModelMaterialize(
 } {
    const plans: MaterializePlan[] = [];
    const refused: MaterializeRefusal[] = [];
-   // The joins each source has, read through the source map.
    const map = SourceMap.of({ contents });
    const ctx: PlanContext = { contents, map, givens, probed, zoneFreeRows };
    // A plain code-unit order, not localeCompare: the generated text must not
@@ -1227,26 +1812,23 @@ export function planModelMaterialize(
       if (!object || typeof object !== "object") continue;
       const def = object as SourceDefLike;
       if (typeof def.sourceID !== "string") continue;
-      const declaredIn = splitSourceID(def.sourceID)?.url;
+      const declaredIn = parseSourceID(def.sourceID)?.url;
       if (declaredHere && declaredIn && !declaredHere(declaredIn)) continue;
       const planned = planSource(name, def as PlannedDef, ctx);
       if (planned instanceof Declined) {
-         refused.push({
-            sourceName: name,
-            sourceID: def.sourceID,
-            reason: planned.reason,
-            outcome:
-               "malformed" in planned.outcome
-                  ? planned.outcome
-                  : {
-                       refused: {
-                          reason: planned.outcome.refused,
-                          tier: declaredTier(def, ctx.contents),
-                       },
-                    },
-         });
+         refused.push(
+            materializeRefusal(
+               { sourceName: name, sourceID: def.sourceID },
+               planned.reason,
+               planned.outcome,
+            ),
+         );
       } else if (planned) {
-         plans.push(planned);
+         if (readMaterializeDeclaration(def, contents)?.persistSynonym) {
+            plans.push(asPersistSynonym(planned, def));
+         } else {
+            plans.push(planned);
+         }
       }
    }
    const unbuilt = new Map(
@@ -1255,14 +1837,47 @@ export function planModelMaterialize(
             "refused" in r.outcome
                ? UNBUILT_BY_REASON[r.outcome.refused.reason]
                : undefined;
-         return r.sourceID === undefined || why === undefined
+         return why === undefined
             ? []
             : [[r.sourceID, { name: r.sourceName, why }] as const];
       }),
    );
-   const chained = chainExtensionTables(plans, map, ctx.contents, unbuilt);
+   const chained = chainExtensionTables(plans, map, unbuilt);
    refused.push(...chained.refused);
-   return { plans: chained.plans, refused };
+   recordJoinedStored(chained.plans, map);
+   const cycles = storedJoinCycleRefusals(chained.plans);
+   refused.push(...cycles);
+   const onCycle = new Set(cycles.map((r) => r.sourceID));
+   return {
+      plans: chained.plans.filter((p) => !onCycle.has(p.sourceID)),
+      refused,
+   };
+}
+
+/**
+ * A refusal, `stored_join_cycle`, of each plan whose build reads, through
+ * the parent it extends and the stored sources it joins, a table built from
+ * its own ({@link storedJoinCycles}): no order builds any of them first, so
+ * each is answered live. Its message lists the cycle.
+ */
+export function storedJoinCycleRefusals(
+   plans: readonly MaterializePlan[],
+): MaterializeRefusal[] {
+   return [...storedJoinCycles(plans)].map(([sourceID, cycle]) =>
+      materializeRefusal(
+         {
+            sourceName: plans.find((p) => p.sourceID === sourceID)
+               ?.sourceName as string,
+            sourceID,
+         },
+         `its build reads stored sources that read its own table ` +
+            `(${cycle.map(quotedName).join(" reads ")}), so no order builds ` +
+            `any of them first; it is not built and is answered live. Break ` +
+            `the cycle: drop #(materialize) from one of them, or stop reading ` +
+            `one through a join`,
+         { refused: "stored_join_cycle" },
+      ),
+   );
 }
 
 /** What planning one source reads beyond the source itself. */
@@ -1288,25 +1903,6 @@ class Declined {
    ) {}
 }
 
-/** Where a declaration that is not planned would have built its table. */
-function declaredTier(
-   def: SourceDefLike,
-   contents: Record<string, unknown>,
-): "database" | "storage" {
-   try {
-      const declaration = readMaterializeDeclaration(def, contents);
-      const placed = declaration ? placementOf(declaration.tag) : undefined;
-      return tierOf(
-         placed && !("refused" in placed) && placed.placement.tier === "storage"
-            ? placed.placement.destination
-            : undefined,
-      );
-   } catch {
-      return "database";
-   }
-}
-
-/** One stage of planning a source: its value, or why the source is not planned. */
 type Staged<T> = T | Declined;
 
 /**
@@ -1339,7 +1935,8 @@ function planSource(
       free && !("malformed" in d.outcome) ? free : d;
    const inlined = inlinedJoinsOf(def, declaration, ctx.map);
    if (inlined instanceof Declined) return declined(inlined);
-   const stored = storedColumnsOf(def, inlined, ctx);
+   const foldsCase = foldsColumnCase(def.dialect);
+   const stored = storedColumnsOf(def, inlined, ctx, foldsCase);
    if (stored instanceof Declined) return declined(stored);
    const { columns } = stored;
    const terms = readTermsOf(def, columns, inlined.inline, ctx.givens);
@@ -1357,17 +1954,26 @@ function planSource(
    });
    if (layout instanceof Declined) return declined(layout);
    if (free) return free;
+   // Last, so an invalid declaration still fails the load first.
+   const folded = foldsCase
+      ? caseFoldedInheritedDecline(def, columns, ctx.map)
+      : undefined;
+   if (folded) return folded;
    const { pair, pairBlocks, pairFullRefresh } = layout;
    const build = buildSourceName(name);
    const uniquenessChecks = [
       ...inlined.ones.map((j): InlineUniquenessCheck => {
          const join = inlined.joins.find((x) => x.name === j) as SourceJoin;
+         const strings = stringKeyColumns(join, ctx.map, def, def.dialect);
          return {
             join: j,
-            keyColumn: join.keyColumn as string,
+            keyColumns: inlineKeyColumns(join),
             queryName: `${build}__unique__${j}`,
             joinedSourceID: join.sourceID as string,
             ...(join.connection ? { connectionName: join.connection } : {}),
+            ...("keys" in strings && strings.keys.length > 0
+               ? { collationKeys: strings.keys }
+               : {}),
          };
       }),
       ...(pair
@@ -1380,6 +1986,8 @@ function planSource(
            )
          : []),
    ];
+   const keyTypeProbe = keyTypeProbeOf(build, inlined, def.dialect);
+   if (keyTypeProbe instanceof Declined) return keyTypeProbe;
    const { window, readTime } = terms;
    const { inline } = inlined;
    const { dependence } = stored;
@@ -1387,8 +1995,15 @@ function planSource(
       sourceName: name,
       sourceID: def.sourceID,
       buildSourceName: build,
+      ...(relationReadsCurrentTime(def)
+         ? { buildReadsCurrentTime: true as const }
+         : {}),
       columns,
       persist,
+      // A pair table rebuilt in full has its incremental keys removed.
+      ...(placed.mergeKeys && !pairFullRefresh
+         ? { mergeKeys: placed.mergeKeys }
+         : {}),
       ...(window.terms.length + readTime.terms.length > 0
          ? { readTimeTerms: [...window.terms, ...readTime.terms] }
          : {}),
@@ -1406,11 +2021,72 @@ function planSource(
          ? { zoneFreeRows: true as const }
          : {}),
       ...(uniquenessChecks.length > 0 ? { uniquenessChecks } : {}),
+      ...(keyTypeProbe ? { keyTypeProbe } : {}),
       ...(pair ? { pair } : {}),
       ...(pairBlocks ? { pairBlocks } : {}),
       ...(pairFullRefresh ? { pairFullRefresh } : {}),
       ...(declaration.keys.includes("name") ? {} : { nameDefaulted: true }),
    };
+}
+
+/**
+ * The inlined joins' bigint key equalities whose native types a build reads
+ * ({@link KeyTypeProbe}), on a dialect where two integer types Malloy
+ * records alike compare through a DOUBLE; undefined elsewhere, or when no
+ * key compares a bigint to a bigint. A join_one's every key column, and each
+ * join of an inlined path, the other side read on the joined source before
+ * it. Declined when a bigint key's other side is not a field, which the
+ * probe cannot select.
+ */
+function keyTypeProbeOf(
+   build: string,
+   inlined: InlinedJoins,
+   dialect: unknown,
+): KeyTypeProbe | Declined | undefined {
+   if (!capabilitiesOf(dialect).mixedBigintKeys) return undefined;
+   const entries = [
+      ...inlined.ones.flatMap((name) =>
+         inlined.joins.filter((j) => j.name === name).map((j) => [j]),
+      ),
+      ...inlined.paths,
+   ];
+   const keys: KeyTypeProbe["keys"][number][] = [];
+   for (const path of entries) {
+      for (const [k, join] of path.entries()) {
+         const before = path.slice(0, k).map((j) => j.name);
+         const name = [...before, join.name].join(".");
+         const components =
+            "components" in join.keyComponents
+               ? join.keyComponents.components
+               : join.keyColumn !== undefined && join.keySides
+                 ? [{ column: join.keyColumn, ...join.keySides }]
+                 : [];
+         for (const c of components) {
+            const { label, type } = c.joining;
+            if (!bigintKeySides(c.joined, type)) continue;
+            // A bigint side the probe cannot name: its native type cannot
+            // be read, so the join is not inlined.
+            if (!("field" in label)) {
+               return new Declined(
+                  `inline= names ${quotedName(name)}, whose bigint key ` +
+                     `${quotedName(`${join.name}.${c.column}`)} is compared ` +
+                     "to something other than a field, whose native type a " +
+                     "build cannot read to rule out a HUGEINT against a " +
+                     "UHUGEINT; the join answers live",
+                  { refused: "inline_unsupported" },
+               );
+            }
+            keys.push({
+               join: name,
+               column: c.column,
+               joined: [...before, join.name, c.column],
+               joining: [...before, label.field],
+            });
+         }
+      }
+   }
+   if (keys.length === 0) return undefined;
+   return { queryName: `${build}__key_types`, keys };
 }
 
 type ReadDeclaration = NonNullable<
@@ -1420,7 +2096,7 @@ type ReadDeclaration = NonNullable<
 /**
  * The source's own `#(materialize)` declaration, read and checked for what
  * refuses it before anything else: a declaration that does not parse, a
- * retired or unknown key (malformed, refused at publish), a source that also
+ * retired or unknown key (malformed, failing publish and every load), a source that also
  * carries or inherits `#@ persist`, and a deferred key.
  */
 function materializeDeclarationOf(
@@ -1446,16 +2122,15 @@ function materializeDeclarationOf(
    // Before any other refusal: a retired key, or one outside the closed
    // set, is malformed (it fails the load), whatever else the source would
    // be refused for.
-   const retiredKey = retiredKeyRefusal(declaration);
-   if (retiredKey)
-      return new Declined(retiredKey, {
-         malformed: MATERIALIZE_RETIRED_KEY_CODE,
-      });
-   const unknownKey = unknownKeyRefusal(declaration);
-   if (unknownKey)
-      return new Declined(unknownKey, {
-         malformed: MATERIALIZE_UNKNOWN_KEY_CODE,
-      });
+   // A synonym's keys were judged by the `#@` route's own closed key set
+   // (`persistAnnotationFindings`), so they are not judged twice.
+   const key = declaration.persistSynonym ? undefined : declaration.keyFinding;
+   if (key) {
+      return new Declined(
+         `${key.message}${key.rewrite ? `; ${key.rewrite}` : ""}`,
+         { malformed: key.code },
+      );
+   }
    // Before anything else is read: the line's directives were dropped, so
    // building it would put a table where its author did not say.
    if (declaration.readsEnv) {
@@ -1545,6 +2220,23 @@ function incoherentIncrementalOf(
 }
 
 /**
+ * Why `def`'s `#(materialize)` declaration is malformed by its incremental
+ * keys as written, judged without a build source: for a source set aside
+ * before it has one (an unexported source, one under a dot-directory), so
+ * an invalid declaration still fails the load. Undefined when it is not.
+ */
+export function incoherentIncrementalReason(
+   def: unknown,
+   contents: Record<string, unknown>,
+): string | undefined {
+   const declaration = materializeDeclarationOf(def as PlannedDef, contents);
+   if (declaration === undefined || declaration instanceof Declined) {
+      return undefined;
+   }
+   return incoherentIncrementalOf(declaration)?.reason;
+}
+
+/**
  * The refusal of a source with a parameter left unbound (`free_parameter`):
  * a parameterized source is a template instantiated per query, so there is
  * no single relation to store. Fail-closed: a parameter surface that cannot
@@ -1625,11 +2317,9 @@ interface InlinedJoins {
    ones: string[];
    /** One path of join_manys below each join_many inlined (a pair table). */
    paths: SourceJoin[][];
-   /** A private or internal join's access, by name. */
    joinAccess: Map<string, "private" | "internal">;
 }
 
-/** The joins `inline=` names, or why they cannot be inlined. */
 function inlinedJoinsOf(
    def: PlannedDef,
    declaration: ReadDeclaration,
@@ -1650,7 +2340,7 @@ function inlinedJoinsOf(
    // Each entry's joins from the source down: a join, or a path of
    // join_manys (`items.options`).
    const resolved = inline.map((entry) =>
-      inlinedPathOf(entry, joins, map, def.connection),
+      inlinedPathOf(entry, joins, map, def.connection, def.dialect, def),
    );
    const inlineProblem = resolved.find(
       (r): r is { reason: string; invalid?: true } => "reason" in r,
@@ -1663,8 +2353,7 @@ function inlinedJoinsOf(
             : { refused: "inline_unsupported" },
       );
    }
-   // A private or internal join's access, by name. Its build reads the
-   // join through the build copy's lift, and its joined columns carry
+   // Its build reads the join through the build copy's lift, and its joined columns carry
    // the modifier: the served copy declares an inlined join_one's record,
    // and a pair table's (an inlined join_many's), under it, and renames
    // the stored columns behind it `private` in the record's own block.
@@ -1723,6 +2412,7 @@ function storedColumnsOf(
    def: PlannedDef,
    inlined: InlinedJoins,
    ctx: Pick<PlanContext, "map" | "probed">,
+   foldsCase: boolean,
 ): Staged<{
    columns: MaterializeColumn[];
    joinedColumns: MaterializeColumn[];
@@ -1748,8 +2438,12 @@ function storedColumnsOf(
       hasJoins: joins.length > 0,
       leftOut: new Set(dependence.leftOut.map((d) => d.dimension)),
       zoneFree: dependence.zoneFree,
+      foldsCase,
    });
-   const ownColumns = new Set(columns.map((c) => c.column));
+   // Names compare as the table compares them.
+   const nameOf = (column: string) =>
+      foldsCase ? column.toLowerCase() : column;
+   const ownColumns = new Set(columns.map((c) => nameOf(c.column)));
    const joinedColumns = [
       ...ones.flatMap((j) =>
          inlinedJoinColumns(
@@ -1757,6 +2451,7 @@ function storedColumnsOf(
             joins.find((x) => x.name === j) as SourceJoin,
             undefined,
             joinAccess.get(j),
+            foldsCase,
          ),
       ),
       ...paths.flatMap((p) =>
@@ -1766,15 +2461,27 @@ function storedColumnsOf(
                j,
                p.slice(0, k + 1).map((x) => x.name),
                joinAccess.get(p[0].name),
+               foldsCase,
             ),
          ),
       ),
    ];
-   const clash = joinedColumns.find((c) => ownColumns.has(c.column));
+   const clash = joinedColumns.find((c) => ownColumns.has(nameOf(c.column)));
    if (clash) {
+      const own = columns.find(
+         (c) => nameOf(c.column) === nameOf(clash.column),
+      );
+      // Say when only case makes them one name, or the message reads as
+      // a clash the author cannot see.
+      const byCase =
+         own !== undefined && own.column !== clash.column
+            ? ` (\`${own.column}\`): a ` +
+              `${describeDialects(new Set([String(def.dialect)]))} table ` +
+              "ignores the case of a column's name"
+            : "";
       return new Declined(
          `the inlined column \`${clash.column}\` has the name of one of the ` +
-            "source's own dimensions",
+            `source's own dimensions${byCase}`,
          { refused: "inline_unsupported" },
       );
    }
@@ -1861,7 +2568,11 @@ function placedPersistOf(
    name: string,
    def: PlannedDef,
    declaration: ReadDeclaration,
-): Staged<{ persist: Record<string, string>; watermarks?: string[] }> {
+): Staged<{
+   persist: Record<string, string>;
+   watermarks?: string[];
+   mergeKeys?: string[];
+}> {
    const carried = carriedPersistKeys(declaration);
    if ("reason" in carried) {
       return new Declined(carried.reason, {
@@ -1874,9 +2585,6 @@ function placedPersistOf(
       return new Declined(EMPTY_STORAGE_REASON, {
          malformed: MATERIALIZE_INVALID_CODE,
       });
-   }
-   if (placed.placement.tier === "storage") {
-      persist.storage = placed.placement.destination;
    }
    // Without `name=`, the source's own name (made plain when it is not, see
    // materializeTableName) is only a placeholder: the self-instructed run
@@ -1894,7 +2602,6 @@ function placedPersistOf(
    // table built into the source's own warehouse: without one the build
    // would fail on BigQuery's own error, so the source is not built.
    if (
-      persist.storage === undefined &&
       capabilitiesOf(def.dialect).needsQualifiedTable &&
       !persist.name?.includes(".")
    ) {
@@ -1908,6 +2615,7 @@ function placedPersistOf(
    return {
       persist,
       ...(carried.watermarks ? { watermarks: carried.watermarks } : {}),
+      ...(carried.mergeKeys ? { mergeKeys: carried.mergeKeys } : {}),
    };
 }
 
@@ -1972,57 +2680,15 @@ function pairLayoutOf(
          malformed: MATERIALIZE_INVALID_CODE,
       });
    }
+   // A pair table has no delta: a refresh would replace whole parents by
+   // key, which no database build applies. It is rebuilt in full every
+   // refresh, which the package says.
    let pairFullRefresh: string | undefined;
    if (pair && persist.refresh === "incremental") {
-      let incremental = pairIncremental({
-         pairs: pairBlocks?.blocks ?? [pair],
-         persist,
-         names:
-            args.watermarks ??
-            (persist.watermark !== undefined ? [persist.watermark] : []),
-         columns,
-         // A column of a path's k-th join is typed on that join's joined
-         // source.
-         columnTypeOf: (c) => {
-            if (c.join === undefined) return columnType(def, c.dimension);
-            const at = c.path ?? [c.join];
-            const path = paths.find((p) =>
-               at.every((n, i) => p[i]?.name === n),
-            );
-            const hop = path?.[at.length - 1];
-            return hop ? joinedColumnType(hop, c.dimension) : "";
-         },
-         windowFields: args.windowFields,
-      });
-      // A pair table's delta replaces whole parents in DuckDB only
-      // (pairDeltaStatements): the target of every `storage=` table, and of a
-      // database one in a DuckDB warehouse. A database one anywhere else is
-      // rebuilt in full every refresh, which the package says.
-      if (
-         "watermark" in incremental &&
-         persist.storage === undefined &&
-         !capabilitiesOf(def.dialect).pairDelta
-      ) {
-         incremental = {
-            fullRefresh:
-               `its table is in its source's warehouse (dialect ` +
-               `${String(def.dialect)}), and a pair table's delta is applied only in DuckDB ` +
-               `(a \`storage=\` destination, or a DuckDB warehouse); declare ` +
-               `storage= to refresh it incrementally`,
-         };
-      }
-      if ("watermark" in incremental) {
-         if (pairBlocks) {
-            pairBlocks = { ...pairBlocks, watermark: incremental.watermark };
-         } else {
-            pair = { ...pair, watermark: incremental.watermark };
-         }
-         persist.watermark = incremental.watermark.column;
-         persist.merge_key = pair.parentKey;
-      } else if ("fullRefresh" in incremental) {
-         pairFullRefresh = incremental.fullRefresh;
-         for (const key of INCREMENTAL_KEYS) delete persist[key];
-      }
+      pairFullRefresh =
+         `a pair table has no incremental delta (a refresh would replace ` +
+         `whole parents by their key), so each refresh rebuilds it`;
+      for (const key of INCREMENTAL_KEYS) delete persist[key];
    }
    return {
       ...(pair ? { pair } : {}),
@@ -2128,7 +2794,6 @@ const INCREMENTAL_KEYS = ["refresh", "watermark", "merge_key", "lookback"];
 function chainExtensionTables(
    plans: MaterializePlan[],
    map: SourceMap,
-   contents: Readonly<Record<string, unknown>>,
    /**
     * The `#(materialize)` sources refused for an unbound parameter or an
     * unkeyable build, by sourceID, with why: no table is built for one, so
@@ -2141,27 +2806,60 @@ function chainExtensionTables(
       declarationOf(map.node(sourceID)?.def as SourceDefLike);
    const refused: MaterializeRefusal[] = [];
    for (const plan of plans) {
-      let node = map.node(plan.sourceID);
+      // A query over a `#@ persist` source whose table is its own output
+      // (`b is a -> { … }`) reads that table, as Malloy's own persistence
+      // read it; the bare re-root keeps its build's SQL, so its address.
+      // Not when the parent's build leaves a current-time term out: the
+      // query would consume rows that term excludes (an aggregate keeps no
+      // column to apply it to again at read), so it builds from the
+      // warehouse, as over a `#(materialize)` parent.
+      const found = queryOverSynonym(plan, map, byID);
+      if (found) {
+         const over = found.parent;
+         const declaration = declarationOfID(over.sourceID);
+         const own = declarationOfID(plan.sourceID);
+         // The sources between them are carried in the build copy as
+         // written, so each must be declared in the same file.
+         const path = [...found.between].reverse().map(declarationOfID);
+         const verdict = chainVerdict(plan, storedParentOf(over), {
+            own: map.node(plan.sourceID)?.def,
+            parent: map.node(over.sourceID)?.def,
+         });
+         if (
+            declaration &&
+            own?.url === declaration.url &&
+            path.every((d) => d !== undefined && d.url === declaration.url) &&
+            !("refuse" in verdict) &&
+            !verdict.link.leftOutParentTerms?.length
+         ) {
+            plan.buildsOver = {
+               sourceID: over.sourceID,
+               sourceName: over.sourceName,
+               declaration,
+               mode: verdict.link,
+               path: path as TermUse[],
+            };
+         }
+         continue;
+      }
+      // A `#@ persist` extension is its own build from the warehouse, as its
+      // `#@ persist` table always was.
+      if (plan.persistSynonym) continue;
+      const chain = map.refinementChain(plan.sourceID);
       let parent: StoredParent | undefined;
-      let persistParent: PersistRerootParent | undefined;
       let unbuiltParent: { name: string; why: string } | undefined;
       // The sources from the extension up to just below the parent.
       const below: string[] = [];
-      for (let hops = 0; node && hops < 64 && !parent; hops++) {
-         const base = node.base;
-         if (!base || base.hop === "query" || base.sourceID === undefined) {
-            break;
-         }
-         below.push(node.sourceID);
-         unbuiltParent = unbuilt.get(base.sourceID);
+      for (let i = 1; i < chain.length && !parent; i++) {
+         const baseID = chain[i];
+         below.push(chain[i - 1]);
+         unbuiltParent = unbuilt.get(baseID);
          if (unbuiltParent !== undefined) break;
-         const planned = byID.get(base.sourceID);
-         const persisted = planned
-            ? undefined
-            : persistParentOf(map.node(base.sourceID)?.def, contents);
-         parent = planned ? storedParentOf(planned) : persisted?.stored;
-         persistParent = persisted?.reroot;
-         node = map.node(base.sourceID);
+         const planned = byID.get(baseID);
+         // A source between the extension and its parent that opts out with
+         // `#@ -persist` keeps everything built on it on the warehouse.
+         if (!planned && optsOutOwn(map, baseID)) break;
+         parent = planned ? storedParentOf(planned) : undefined;
       }
       if (unbuiltParent !== undefined) {
          refused.push(
@@ -2178,7 +2876,10 @@ function chainExtensionTables(
       ) {
          continue;
       }
-      const verdict = chainVerdict(plan, parent);
+      const verdict = chainVerdict(plan, parent, {
+         own: map.node(plan.sourceID)?.def,
+         parent: map.node(parent.sourceID)?.def,
+      });
       if ("refuse" in verdict) {
          refused.push(
             extensionRefusal(plan, parent.sourceName, verdict.refuse),
@@ -2191,11 +2892,10 @@ function chainExtensionTables(
          declaration,
          mode: verdict.link,
          path: path as TermUse[],
-         ...(persistParent ? { persistParent } : {}),
       };
    }
    // A given-reading term inherited by a source with no materialized parent
-   // is refused, as it always was: nothing re-applies it at read.
+   // is refused: nothing re-applies it at read.
    for (const plan of plans) {
       if (
          plan.buildsOver ||
@@ -2205,20 +2905,234 @@ function chainExtensionTables(
       }
       const stray = givenReadTerms(plan).find((t) => t.inherited);
       if (!stray) continue;
-      refused.push({
-         sourceName: plan.sourceName,
-         sourceID: plan.sourceID,
-         reason: givenWhereNotOwnReason(`\`where: ${stray.code}\``),
-         outcome: {
-            refused: {
-               reason: "inherited_where_with_given",
-               tier: tierOf(plan.persist.storage),
-            },
-         },
-      });
+      const reason = givenWhereNotOwnReason(`\`where: ${stray.code}\``);
+      refused.push(
+         materializeRefusal(plan, reason, {
+            refused: "inherited_where_with_given",
+         }),
+      );
    }
    const ids = new Set(refused.map((r) => r.sourceID));
    return { plans: plans.filter((p) => !ids.has(p.sourceID)), refused };
+}
+
+/** How deep {@link recordJoinedStored} follows joins of joined sources. */
+const MAX_JOIN_DEPTH = 16;
+
+/**
+ * Give each plan the planned sources its build reaches through a join, at
+ * any depth (`joinedStored`), so its build copy re-roots each on its build
+ * source and the build reads that side's table rather than recomputing it
+ * from its origin. The joins a build reads are {@link joinsTheBuildReads}'s;
+ * a join it does not read is no input of its build, so its side neither
+ * orders the build nor moves its address. Within a
+ * join it reads, every join of the joined side counts. A side is recorded
+ * when it is planned, declared in the
+ * plan's own file (the copy re-roots it in that file's text), not the plan
+ * itself or the parent it builds over (re-rooted already), not a pair table
+ * (whose re-root puts its join back, which only an extension's leaf check
+ * covers), and joined without arguments. A cross-file extension's copy
+ * re-roots only its parent, so it records none. Every other join is read
+ * from its origin.
+ *
+ * A source whose build source is the source itself ({@link storesOwnOutput},
+ * `daily__mat is daily`) also carries its reference joins: its own build
+ * never reads them, but every build that reads its table reads them through
+ * that build source, which is compiled from its copy. So their stored sides
+ * are re-rooted in its copy too, marked `carried`: no input of its
+ * own build, so no edge of it (build_plan.ts). Each is declared before the
+ * source, as Malloy requires, so carrying one closes no cycle.
+ */
+function recordJoinedStored(plans: MaterializePlan[], map: SourceMap): void {
+   const byID = new Map(plans.map((p) => [p.sourceID, p]));
+   for (const plan of plans) {
+      delete plan.joinedStored;
+      const sides = joinedSidesOf(plan, map, byID);
+      if (sides.length > 0) plan.joinedStored = sides;
+   }
+}
+
+/**
+ * `plans` with their joined stored sides ({@link recordJoinedStored}) taken
+ * again, now that the stored sources other files declare are known
+ * (`foreign`, each plan with the file that plans it): a side declared in a
+ * file the plan's own file imports is recorded too, with that file
+ * (`crossFile`), and its build copy imports that file's copy with the side
+ * re-rooted on its build source, as an extension's copy imports its
+ * parent's. Every other rule is the in-file one. A plan whose sides do not
+ * change is returned as it is.
+ */
+export function withCrossFileJoinedStored(
+   plans: readonly MaterializePlan[],
+   map: SourceMap,
+   foreign: ReadonlyMap<string, { plan: MaterializePlan; modelFile: string }>,
+): MaterializePlan[] {
+   const byID = new Map<string, MaterializePlan>([
+      ...[...foreign].map(([id, f]) => [id, f.plan] as const),
+      ...plans.map((p) => [p.sourceID, p] as const),
+   ]);
+   const fileOf = (id: string) => foreign.get(id)?.modelFile;
+   return plans.map((plan) => {
+      const sides = joinedSidesOf(plan, map, byID, fileOf);
+      if (!sides.some((j) => j.crossFile)) return plan;
+      return { ...plan, joinedStored: sides };
+   });
+}
+
+/**
+ * The sourceIDs of the sources `plans`' builds (and, for one that stores its
+ * own output, the builds reading its table) reach through a join, declared
+ * in another file than the plan's: the candidates
+ * {@link withCrossFileJoinedStored} asks their files' companions about.
+ */
+export function crossFileJoinedCandidates(
+   plans: readonly MaterializePlan[],
+   map: SourceMap,
+): Set<string> {
+   const out = new Set<string>();
+   for (const plan of plans) {
+      const own = declarationOf(map.node(plan.sourceID)?.def as SourceDefLike);
+      if (!own) continue;
+      const reached = new Set<string>();
+      joinedSidesOf(plan, map, {
+         get: (id) => {
+            reached.add(id);
+            return undefined;
+         },
+      });
+      for (const id of reached) {
+         const declaration = declarationOf(map.node(id)?.def as SourceDefLike);
+         if (declaration && declaration.url !== own.url) out.add(id);
+      }
+   }
+   return out;
+}
+
+/** The plans a join's side is looked up in. */
+type PlansByID = Pick<ReadonlyMap<string, MaterializePlan>, "get">;
+
+/** One plan's joined stored sides ({@link recordJoinedStored}). */
+function joinedSidesOf(
+   plan: MaterializePlan,
+   map: SourceMap,
+   byID: PlansByID,
+   crossFileOf?: (sourceID: string) => string | undefined,
+): JoinedStoredSide[] {
+   const reads = joinsTheBuildReads(plan, map);
+   const sides = joinedStoredSides(plan, reads, map, byID, crossFileOf);
+   if (!storesOwnOutput(plan)) return sides;
+   // Both sets at once, so a side either set joins with arguments stays on
+   // its origin for both.
+   const read = new Set(sides.map((j) => j.sourceID));
+   return joinedStoredSides(
+      plan,
+      [...reads, ...map.joinsOf(plan.sourceID)],
+      map,
+      byID,
+      crossFileOf,
+   ).map((j) => (read.has(j.sourceID) ? j : { ...j, carried: true }));
+}
+
+/**
+ * The planned sides `plan`'s build copy re-roots for `joins`, at any depth
+ * ({@link recordJoinedStored}): each declared in the plan's own file, or,
+ * given `crossFileOf`, in the file it names for the side.
+ */
+function joinedStoredSides(
+   plan: MaterializePlan,
+   joins: readonly SourceJoin[],
+   map: SourceMap,
+   byID: PlansByID,
+   crossFileOf?: (sourceID: string) => string | undefined,
+): JoinedStoredSide[] {
+   if (plan.buildsOver?.crossFile) return [];
+   const own = declarationOf(map.node(plan.sourceID)?.def as SourceDefLike);
+   if (!own) return [];
+   const sides = new Map<string, JoinedStoredSide>();
+   // A side any join reads with arguments stays on its origin for every
+   // join of it: the copy re-roots its whole declaration, so a join with
+   // arguments would read the table built with the defaults.
+   const withArguments = new Set<string>();
+   const seen = new Set<SourceJoin>();
+   const visit = (joins: readonly SourceJoin[], depth: number) => {
+      if (depth > MAX_JOIN_DEPTH) return;
+      for (const join of joins) {
+         if (seen.has(join)) continue;
+         seen.add(join);
+         visit(map.joinedReadsOf(join).joins, depth + 1);
+         const side =
+            join.sourceID === undefined ? undefined : byID.get(join.sourceID);
+         if (side && Object.keys(join.arguments).length > 0) {
+            withArguments.add(side.sourceID);
+         }
+         if (
+            !side ||
+            side.sourceID === plan.sourceID ||
+            side.sourceID === plan.buildsOver?.sourceID ||
+            side.pair !== undefined ||
+            side.pairBlocks !== undefined ||
+            Object.keys(join.arguments).length > 0 ||
+            sides.has(side.sourceID)
+         ) {
+            continue;
+         }
+         const declaration = declarationOf(
+            map.node(side.sourceID)?.def as SourceDefLike,
+         );
+         if (!declaration) continue;
+         const modelFile =
+            declaration.url === own.url
+               ? undefined
+               : crossFileOf?.(side.sourceID);
+         if (declaration.url !== own.url && modelFile === undefined) continue;
+         sides.set(side.sourceID, {
+            sourceID: side.sourceID,
+            sourceName: side.sourceName,
+            declaration,
+            ...(modelFile !== undefined ? { crossFile: { modelFile } } : {}),
+         });
+      }
+   };
+   visit(joins, 0);
+   for (const id of withArguments) sides.delete(id);
+   return [...sides.values()];
+}
+
+/**
+ * The joins `plan`'s build reads. A query source's build runs its query, so
+ * it reads the joins of the source its query reads from (its input), named
+ * or written in place (`t extend { join_one: s … } -> { … }`), and of the
+ * joins its trailing `extend` adds only those it stores (`inline=`) or its
+ * own `where:` reads, since a query over its table reads the rest. Any other
+ * source's build reads the joins its stored columns read through (`inline=`)
+ * and those its `where:` reads, or all of its joins when the compiler did not
+ * record what its `where:` reads.
+ */
+function joinsTheBuildReads(
+   plan: MaterializePlan,
+   map: SourceMap,
+): readonly SourceJoin[] {
+   const joins = map.joinsOf(plan.sourceID);
+   const stored = new Set([
+      ...(plan.inline ?? []).map((path) => path.split(".")[0]),
+      ...plan.columns.flatMap((c) =>
+         c.join === undefined ? [] : [c.path?.[0] ?? c.join],
+      ),
+   ]);
+   const node = map.node(plan.sourceID);
+   const filtered = map.filterJoinsOf(plan.sourceID);
+   if (node?.base?.hop === "query") {
+      // The build runs the source's own `where:` too, so a join it reads is
+      // read by the build.
+      const read = new Set([...(filtered?.joins ?? []), ...stored]);
+      return [
+         ...map.queryInputJoinsOf(plan.sourceID),
+         ...joins.filter((j) => read.has(j.name)),
+      ];
+   }
+   if (!filtered) return joins;
+   const read = new Set([...filtered.joins, ...stored]);
+   return joins.filter((j) => read.has(j.name));
 }
 
 /**
@@ -2231,6 +3145,11 @@ function chainExtensionTables(
 export function materializedUnbuiltReason(
    modelDef: { contents?: unknown; sourceRegistry?: unknown },
    sourceID: string,
+   /**
+    * Whether its file's `export { … }` lists name a source, when the file has
+    * lists: an unexported stored source is refused, so it builds no table.
+    */
+   exported?: (name: string) => boolean,
 ): string | undefined {
    const map = SourceMap.of(modelDef);
    const def = map.node(sourceID)?.def as PlannedDef | undefined;
@@ -2244,23 +3163,22 @@ export function materializedUnbuiltReason(
       return undefined;
    }
    if (freeParameterRefusal("", def) !== undefined) return UNBUILT_PARENT;
+   const name = parseSourceID(sourceID)?.name;
+   if (exported && name !== undefined && !exported(name)) {
+      return UNEXPORTED_PARENT;
+   }
    return unkeyableInChain(map, sourceID) !== undefined
       ? UNKEYABLE_PARENT
       : undefined;
 }
 
-/**
- * Why an extension of a `#(materialize)` parent refused for an unbound
- * parameter is refused: the parent has no table to build over.
- */
-export const UNBUILT_PARENT =
+const UNEXPORTED_PARENT =
+   "whose table is not built because its file's `export { … }` list leaves it out";
+
+const UNBUILT_PARENT =
    "whose table is not built because it has an unbound parameter";
 
-/**
- * Why an extension of a `#(materialize)` parent refused
- * `bound_invocation_unkeyable` is refused: the parent has no table.
- */
-export const UNKEYABLE_PARENT =
+const UNKEYABLE_PARENT =
    "whose table is not built because it extends a bound invocation that cannot be keyed";
 
 /** The parent refusals an extension is refused over, with why. */
@@ -2284,13 +3202,10 @@ type ChainVerdict = { link: ChainMode } | { refuse: string };
  */
 export function storedParentOf(plan: MaterializePlan): StoredParent {
    const pairParent = plan.pair !== undefined || plan.pairBlocks !== undefined;
-   const mergeKey = plan.persist.merge_key?.trim() || undefined;
+   const mergeKeys = plan.mergeKeys;
    return {
       sourceID: plan.sourceID,
       sourceName: plan.sourceName,
-      ...(plan.persist.storage !== undefined
-         ? { storage: plan.persist.storage }
-         : {}),
       columns: plan.columns.map((c) => ({
          dimension: c.dimension,
          column: c.column,
@@ -2303,7 +3218,7 @@ export function storedParentOf(plan: MaterializePlan): StoredParent {
                  ...(plan.persist.watermark !== undefined
                     ? { watermark: plan.persist.watermark }
                     : {}),
-                 ...(mergeKey !== undefined ? { mergeKey } : {}),
+                 ...(mergeKeys !== undefined ? { mergeKeys } : {}),
               },
            }
          : {}),
@@ -2314,121 +3229,83 @@ export function storedParentOf(plan: MaterializePlan): StoredParent {
 }
 
 /**
- * The {@link StoredParent} a `#@ persist` parent gives the chain rules, and
- * how a stored chain re-roots it, when `def` is a source the persist leg
- * owns (the one ownership rule); undefined otherwise. Its table holds its
- * query's output: the fields its `extend` blocks add are computed at read,
- * so they are no column of it. It builds its query whole, so it leaves no
- * term out and reads no given at build, and it is never a pair table.
+ * The planned `#@ persist` source a `#@ persist` source's query reads
+ * (`b is a -> { … }`, or a query over an extension of `a`), when that source
+ * stores its own output: its table is what Malloy's own persistence read in
+ * `b`'s build. The query may read it through sources between them that are
+ * not stored (`mid is a -> { select: * }`, `b is mid -> { … }`): each such
+ * hop, a query or a refinement, is carried as written into the build copy,
+ * where it reads the re-rooted `a`, so `b` builds over `a`'s table as the
+ * direct form does (`between`, their sourceIDs, nearest first, when the
+ * walk crossed a query hop; empty for the direct form). Undefined
+ * for any other declaration, and when a stored source that is not such a
+ * table, or a `#@ -persist`, sits between them.
  */
-export function persistParentOf(
-   def: unknown,
-   contents: Readonly<Record<string, unknown>>,
-): { stored: StoredParent; reroot: PersistRerootParent } | undefined {
-   const source = def as
-      | (SourceDefLike & {
-           name?: unknown;
-           sourceID?: unknown;
-           type?: unknown;
-           fields?: unknown;
-        })
-      | undefined;
-   if (!source || typeof source.sourceID !== "string") return undefined;
-   if (tableOwnerOf(source, contents) !== "persist") return undefined;
-   const at = splitSourceID(source.sourceID);
-   if (!at) return undefined;
-   const fields = new Annotations(
-      (source.annotations ?? {}) as ConstructorParameters<
-         typeof Annotations
-      >[0],
-   );
-   const declared = persistAnnotationFields(fields);
-   const columnTypes = (
-      Array.isArray(source.fields) ? source.fields : []
-   ).flatMap((f: unknown) => {
-      const field = f as {
-         name?: unknown;
-         as?: unknown;
-         e?: unknown;
-         type?: unknown;
-      };
-      const name = typeof field.as === "string" ? field.as : field.name;
-      if (typeof name !== "string" || field.e !== undefined) return [];
-      if (!isAtomic(f as Parameters<typeof isAtomic>[0])) return [];
-      return [{ name, type: String(field.type) }];
-   });
-   const columns: MaterializeColumn[] = columnTypes.map(({ name }) => ({
-      dimension: name,
-      column: name,
-      computed: false,
-   }));
-   const incremental = INCREMENTAL_KEYS.some((k) => k in declared);
-   const mergeKey = declared.merge_key?.trim() || undefined;
-   const storage = declared.storage?.trim() || undefined;
-   return {
-      stored: {
-         sourceID: source.sourceID,
-         sourceName: at.name,
-         ...(storage !== undefined ? { storage } : {}),
-         columns,
-         ...(incremental
-            ? {
-                 incremental: {
-                    ...(declared.watermark !== undefined
-                       ? { watermark: declared.watermark }
-                       : {}),
-                    ...(mergeKey !== undefined ? { mergeKey } : {}),
-                 },
-              }
-            : {}),
-         givenTerms: [],
-         leftOutTerms: [],
-      },
-      reroot: {
-         buildSourceName: persistBuildSourceName(at.name),
-         columns,
-         columnTypes,
-      },
-   };
+function queryOverSynonym(
+   plan: MaterializePlan,
+   map: SourceMap,
+   byID: ReadonlyMap<string, MaterializePlan>,
+): { parent: MaterializePlan; between: string[] } | undefined {
+   const between: string[] = [];
+   let base = map.node(plan.sourceID)?.base;
+   for (let hops = 0; hops < MAX_QUERY_HOPS; hops++) {
+      if (!base || base.hop !== "query" || base.sourceID === undefined) {
+         return undefined;
+      }
+      if (queryHopOptsOut(map, base.sourceID)) return undefined;
+      const chain = map.refinementChain(base.sourceID);
+      for (const id of chain) {
+         const planned = byID.get(id);
+         if (!planned) {
+            between.push(id);
+            continue;
+         }
+         // `between` is the path only past a query hop: the direct form
+         // (`b is a -> …`, `b is a_ext -> …`) keeps the path it had.
+         return planned.persistSynonym && storesOwnOutput(planned)
+            ? { parent: planned, between: hops === 0 ? [] : between }
+            : undefined;
+      }
+      // No stored source on this segment: carry it, and follow its query.
+      base = map.node(chain[chain.length - 1])?.base;
+   }
+   return undefined;
+}
+
+/** How many query hops {@link queryOverSynonym} follows to a stored parent. */
+const MAX_QUERY_HOPS = 16;
+
+/**
+ * Whether a source on the chain a query reads, from `sourceID` up, opts out
+ * of its stored table with its own `#@ -persist`: the query, and every
+ * source built on that one, recomputes from the warehouse, never reading a
+ * stored parent beyond it.
+ */
+export function queryHopOptsOut(map: SourceMap, sourceID: string): boolean {
+   return map.refinementChain(sourceID).some((id) => optsOutOwn(map, id));
 }
 
 /**
- * {@link ChainVerdict} for one extension and its stored parent. Linked
- * today: a pair on one tier (both database, whose build reads the parent's
- * table in its own warehouse, or one storage destination, whose build reads
- * the parent's table there, see `overStored`), or a `storage=` extension of
- * a database parent or of a parent in another destination, an incremental
- * side as {@link chainIncremental} coordinates it, and the parent with no
- * given-reading `where:` and no current-time `where:` its build leaves out.
- * A pair-table parent (an inlined join_many, a path, or blocks) links with
- * `pair`: the build reads it back one row per parent (text/pair_reroot.ts),
- * relying on its leaf key checks; it stays refused with an incremental side,
- * as does a `storage=` extension of several inlined paths. Every other pair
- * is refused, each with why.
+ * {@link ChainVerdict} for one extension and its stored parent. Linked:
+ * a pair whose build reads the parent's table in its own warehouse,
+ * an incremental side as {@link chainIncremental} coordinates it, and the
+ * parent with no given-reading `where:` and no current-time `where:` its
+ * build leaves out. A pair-table parent (an inlined join_many, a path, or
+ * blocks) links with `pair`: the build reads it back one row per parent
+ * (text/pair_reroot.ts), relying on its leaf key checks; it stays refused
+ * with an incremental side. Every other pair is refused, each with why.
  */
 export function chainVerdict(
    plan: MaterializePlan,
    parent: StoredParent,
+   defs: ChainDefs = {},
 ): ChainVerdict {
-   const tiers = chainTiers(plan, parent);
-   if ("refuse" in tiers) return tiers;
-   const incrementalMode = chainIncremental(plan, parent);
+   const incrementalMode = chainIncremental(plan, parent, defs);
    if ("refuse" in incrementalMode) return incrementalMode;
-   // A table of several inlined paths unions its blocks with a `conn.sql`
-   // on the source connection, which a build in a destination over the
-   // parent's stored table cannot run.
-   if (plan.pairBlocks && plan.persist.storage !== undefined) {
-      return {
-         refuse:
-            "and a storage= table of several inlined paths is not built over " +
-            "another table in its destination",
-      };
-   }
    const terms = parentTermsLeftOut(plan, parent);
    if ("refuse" in terms) return terms;
    return {
       link: {
-         ...tiers.link,
          ...(incrementalMode.incremental
             ? { incremental: incrementalMode.incremental }
             : {}),
@@ -2477,9 +3354,11 @@ function parentTermsLeftOut(
    return { leftOut: parent.leftOutTerms };
 }
 
-/** Whether a materialized plan declares an incremental refresh. */
 function isIncremental(p: MaterializePlan): boolean {
-   return Object.keys(p.persist).some((k) => INCREMENTAL_KEYS.includes(k));
+   return (
+      p.mergeKeys !== undefined ||
+      Object.keys(p.persist).some((k) => INCREMENTAL_KEYS.includes(k))
+   );
 }
 
 /**
@@ -2494,22 +3373,17 @@ function isIncremental(p: MaterializePlan): boolean {
  *    so a range of the extension's cannot be told which rows of the parent's
  *    moved: it is rebuilt in full over the parent's table whenever that
  *    table changed, and the package warns.
- * The same on every tier the chain links (`ChainMode.tier`): a `storage=`
- * extension of a database parent computes its delta in the warehouse over
- * the parent's table and applies it in its destination, as any `storage=`
- * table does; one of a parent in its own or another destination runs its
- * delta in the destination session over the parent's table, attached
- * read-only when it is another destination's.
  */
 function chainIncremental(
    plan: MaterializePlan,
    parent: StoredParent,
+   defs: ChainDefs,
 ): { incremental?: ChainMode["incremental"] } | { refuse: string } {
    const own = isIncremental(plan);
    const theirs = parent.incremental !== undefined;
    if (!own && !theirs) return {};
    // A pair delta replaces whole parents and is open above; a watermark range
-   // through a pair's re-root is unproven (extension chains, cases 3 and 4).
+   // through a pair's re-root is unproven.
    if (parent.pair || plan.pair || plan.pairBlocks) {
       return {
          refuse:
@@ -2520,78 +3394,234 @@ function chainIncremental(
    }
    if (!own) return {};
    if (!parent.incremental) return { incremental: { coordinate: "delta" } };
-   const { watermark: parentWatermark, mergeKey: parentMergeKey } =
+   const { watermark: parentWatermark, mergeKeys: parentMergeKeys } =
       parent.incremental;
    const ownWatermark = plan.persist.watermark;
    return {
       incremental: {
          coordinate:
             parentWatermark !== undefined &&
-            sameStoredColumn(plan, parent, ownWatermark, parentWatermark)
+            sameStoredColumn(plan, parent, ownWatermark, parentWatermark, defs)
                ? "delta"
                : "reseed_on_parent_change",
          ...(parentWatermark !== undefined ? { parentWatermark } : {}),
-         ...(parentMergeKey !== undefined ? { parentMergeKey } : {}),
+         ...(parentMergeKeys !== undefined ? { parentMergeKeys } : {}),
       },
    };
 }
 
 /**
+ * The compiled sources a chain's incremental rule compares a computed
+ * watermark on ({@link sameStoredColumn}): the extension's and its
+ * parent's. One that is missing proves no computed watermark the same.
+ */
+export interface ChainDefs {
+   own?: unknown;
+   parent?: unknown;
+}
+
+/**
  * Whether the extension's field `own` is its parent's field `theirs` read
  * through: one name, stored under it on both tables, computed on both or
- * neither (an extension that renames the parent's field away and declares
- * another of the name computes it). A watermark renamed on the way is not
- * proven the same column, so it reseeds: correct, at a full rebuild's cost.
+ * neither, and, when computed, defined alike ({@link sameComputedDefinition}).
+ * An extension that renames the parent's field away and declares another of
+ * the name computes it from whatever it likes: `loaded_at is event_time`
+ * over a parent's `loaded_at is ingest_time` is another column, and a delta
+ * coordinated on the parent's start would not re-read the rows the parent's
+ * refresh restated, so a late event below the extension's own start would
+ * be missed. A watermark renamed on the way, or one whose definition cannot
+ * be read, is not proven the same column, so it reseeds: correct, at a full
+ * rebuild's cost.
  */
 function sameStoredColumn(
    plan: MaterializePlan,
    parent: StoredParent,
    own: string | undefined,
    theirs: string,
+   defs: ChainDefs,
 ): boolean {
    if (own !== theirs) return false;
    const ours = plan.columns.find((c) => c.dimension === own && !c.join);
    const parents = parent.columns.find(
       (c) => c.dimension === theirs && !c.join,
    );
-   return (
-      ours !== undefined &&
-      parents !== undefined &&
-      ours.column === parents.column &&
-      ours.computed === parents.computed
-   );
+   if (
+      ours === undefined ||
+      parents === undefined ||
+      ours.column !== parents.column ||
+      ours.computed !== parents.computed
+   ) {
+      return false;
+   }
+   if (!ours.computed) return true;
+   return sameComputedDefinition(defs.own, defs.parent, own);
 }
 
 /**
- * Where the parent's table is, seen from the extension's build, or why the
- * extension cannot read it there:
- *
- *  - one tier: the build reads the parent's table where both are;
- *  - a `storage=` extension of a database parent: its build runs in the
- *    warehouse over the parent's table, as any `storage=` build reads a
- *    database upstream, and is copied into its destination;
- *  - a `storage=` extension of a parent in another destination: its build
- *    runs in its own destination's session with the parent's destination
- *    attached read-only, both DuckDB;
- *  - a database extension of a `storage=` parent: refused, since a warehouse
- *    cannot read a destination and nothing copies a stored table back.
+ * Whether `a` and `b` each compute the field `name` alike: the same type
+ * and expression, less where the source text wrote it, and the same for
+ * every computed field it reads by a bare name, down to the columns they
+ * read, and for every join it reads through (`j.ts`), compared whole, so a
+ * redefined input or join differs too. Each field and join is compared
+ * once, by its own definition with each field it reads named rather than
+ * unfolded, so a definition that reads one input many ways costs no more
+ * than its fields. False when either is not a computed field there.
  */
-function chainTiers(plan: MaterializePlan, parent: StoredParent): ChainVerdict {
-   const own = plan.persist.storage;
-   const theirs = parent.storage;
-   if (own === theirs) return { link: { tier: "same" } };
-   if (theirs === undefined) return { link: { tier: "storage_over_database" } };
-   if (own !== undefined) {
-      return {
-         link: { tier: "across_destinations", parentDestination: theirs },
-      };
+export function sameComputedDefinition(
+   a: unknown,
+   b: unknown,
+   name: string,
+): boolean {
+   const left = computedFields(a);
+   const right = computedFields(b);
+   if (left === undefined || right === undefined) return false;
+   if (left.get(name)?.e === undefined) return false;
+   const compared = new Set<string>();
+   const joinsCompared = new Set<string>();
+   const pending = [name];
+   while (pending.length > 0) {
+      const field = pending.pop()!;
+      if (compared.has(field)) continue;
+      compared.add(field);
+      const ours = localDefinition(left, field);
+      const theirs = localDefinition(right, field);
+      if (ours.text !== theirs.text) return false;
+      pending.push(...ours.reads);
+      const joins = [...ours.joins];
+      while (joins.length > 0) {
+         const join = joins.pop()!;
+         if (joinsCompared.has(join)) continue;
+         joinsCompared.add(join);
+         const oursJoin = joinDefinition(left, join);
+         if (oursJoin.text !== joinDefinition(right, join).text) return false;
+         // What its condition reads by name is the extension's own field
+         // or join, which may be defined differently under the same text.
+         pending.push(...oursJoin.reads);
+         joins.push(...oursJoin.joins);
+      }
    }
-   return {
-      refuse:
-         `whose table is in storage destination '${theirs}', which a ` +
-         `database build cannot read (declare the extension with ` +
-         `storage=, or its parent without it)`,
+   return true;
+}
+
+/**
+ * A join's whole definition as text, less where the source text wrote it,
+ * or one marked unknown when `name` is no join of the source; with the
+ * source's fields (`reads`), computed or plain, and other joins (`joins`)
+ * it names anywhere in it, such as a condition's `j.k = key_dim`, which the
+ * caller compares by their own definitions (a plain one by the column it
+ * reads, so a rename that points the name at another column differs). A
+ * name the joined source's own fields happen to share is compared too: at
+ * worst a reseed, never a wrong delta.
+ */
+function joinDefinition(
+   fields: ReadonlyMap<string, FieldLike>,
+   name: string,
+): { text: string; reads: string[]; joins: string[] } {
+   const reads: string[] = [];
+   const joins: string[] = [];
+   const f = fields.get(name);
+   if (f === undefined || f.join === undefined) {
+      return { text: JSON.stringify({ unknown: name }), reads, joins };
+   }
+   const walk = (node: unknown): void => {
+      if (Array.isArray(node)) {
+         node.forEach(walk);
+         return;
+      }
+      if (node === null || typeof node !== "object") return;
+      const n = node as Record<string, unknown>;
+      const path = n.node === "field" && Array.isArray(n.path) ? n.path : [];
+      const head = path[0];
+      if (typeof head === "string" && head !== name) {
+         const target = fields.get(head);
+         // Plain or computed: either is the extension's own field, which
+         // a rename can point at another column under the same name.
+         if (path.length === 1 && target !== undefined) reads.push(head);
+         if (path.length > 1 && target?.join !== undefined) joins.push(head);
+      }
+      Object.values(n).forEach(walk);
    };
+   walk(f);
+   return { text: JSON.stringify(locationless(f)), reads, joins };
+}
+
+function locationless(node: unknown): unknown {
+   if (Array.isArray(node)) return node.map(locationless);
+   if (node === null || typeof node !== "object") return node;
+   const n = node as Record<string, unknown>;
+   const out: Record<string, unknown> = {};
+   for (const key of Object.keys(n).sort()) {
+      if (key === "at" || key === "location") continue;
+      out[key] = locationless(n[key]);
+   }
+   return out;
+}
+
+/** `def`'s fields by the name a query reads each by. */
+function computedFields(def: unknown): Map<string, FieldLike> | undefined {
+   const fields = (def as SourceDefLike | undefined)?.fields;
+   if (!Array.isArray(fields)) return undefined;
+   const byName = new Map<string, FieldLike>();
+   for (const raw of fields) {
+      const field = raw as FieldLike;
+      const as = typeof field.as === "string" ? field.as : field.name;
+      if (typeof as === "string") byName.set(as, field);
+   }
+   return byName;
+}
+
+/**
+ * One field's definition as text, with each field it reads by a bare name
+ * left named, the computed fields among those (`reads`), and the joins it
+ * reads through by a longer path (`joins`), which the caller compares
+ * whole: a plain field is the column it reads, a missing one is marked
+ * unknown.
+ */
+function localDefinition(
+   fields: ReadonlyMap<string, FieldLike>,
+   name: string,
+): { text: string; reads: string[]; joins: string[] } {
+   const reads: string[] = [];
+   const joins: string[] = [];
+   const f = fields.get(name);
+   if (f === undefined) {
+      return { text: JSON.stringify({ unknown: name }), reads, joins };
+   }
+   if (f.e === undefined) {
+      return { text: JSON.stringify({ column: f.name }), reads, joins };
+   }
+   const canonical = (node: unknown): unknown => {
+      if (Array.isArray(node)) return node.map(canonical);
+      if (node === null || typeof node !== "object") return node;
+      const n = node as Record<string, unknown>;
+      const path = n.node === "field" && Array.isArray(n.path) ? n.path : [];
+      if (path.length > 1 && typeof path[0] === "string") {
+         joins.push(path[0]);
+         return { field: path };
+      }
+      if (path.length === 1 && typeof path[0] === "string") {
+         const read = path[0];
+         const target = fields.get(read);
+         if (target?.e !== undefined) {
+            reads.push(read);
+            return { field: read };
+         }
+         return {
+            field:
+               target === undefined
+                  ? { unknown: read }
+                  : { column: target.name },
+         };
+      }
+      const out: Record<string, unknown> = {};
+      for (const key of Object.keys(n).sort()) {
+         if (key === "at" || key === "location") continue;
+         out[key] = canonical(n[key]);
+      }
+      return out;
+   };
+   const text = JSON.stringify({ type: f.type, e: canonical(f.e) });
+   return { text, reads, joins };
 }
 
 /**
@@ -2604,20 +3634,13 @@ export function extensionRefusal(
    parentName: string | undefined,
    why: string,
 ): MaterializeRefusal {
-   return {
-      sourceName: plan.sourceName,
-      sourceID: plan.sourceID,
-      reason:
-         `it extends ${parentName ? `'${parentName}'` : "a #(materialize) parent"}, ${why}; ` +
+   return materializeRefusal(
+      plan,
+      `it extends ${parentName ? `'${parentName}'` : "a #(materialize) parent"}, ${why}; ` +
          `an extension table is built over its parent's table or not at all, ` +
          `never by recomputing its parent from the warehouse`,
-      outcome: {
-         refused: {
-            reason: UPSTREAM_TABLE_UNUSABLE_REASON,
-            tier: tierOf(plan.persist.storage),
-         },
-      },
-   };
+      { refused: UPSTREAM_TABLE_UNUSABLE_REASON },
+   );
 }
 
 /**
@@ -2644,6 +3667,8 @@ export function crossFileEntries(
    plan: MaterializePlan;
    entry: { sourceID: string; url: string };
    path: TermUse[];
+   /** A query's base, chained only over a table of its own output. */
+   queryHop?: true;
 }[] {
    const map = SourceMap.of({ ...model, contents });
    const declarationOfID = (sourceID: string) => {
@@ -2657,35 +3682,90 @@ export function crossFileEntries(
       if (plan.buildsOver) continue;
       const own = declarationOfID(plan.sourceID);
       if (!own) continue;
-      let node = map.node(plan.sourceID);
-      const below: string[] = [];
-      for (let hops = 0; node && hops < 64; hops++) {
-         const base = node.base;
-         if (!base || base.hop === "query" || base.sourceID === undefined) {
-            break;
+      // A `#@ persist` source is its own build (see chainExtensionTables): it
+      // reads another file's source's table only through its query.
+      // A query's base in another file: chained only over a `#@ persist`
+      // source whose table is its own output (crossFileParents), never
+      // refused for it.
+      const base = map.node(plan.sourceID)?.base;
+      if (base?.hop === "query" && base.sourceID !== undefined) {
+         // The query may read it through unstored query-shaped sources of
+         // this file (`mid is a -> { select: * }`), carried in the copy as
+         // written (queryOverSynonym): the walk goes on through each one,
+         // and they are the path when it does.
+         const walked: (TermUse | undefined)[] = [];
+         let from: string | undefined = base.sourceID;
+         walk: for (
+            let hops = 0;
+            from !== undefined && hops < MAX_QUERY_HOPS;
+            hops++
+         ) {
+            // A `#@ -persist` anywhere on the chain from the query's base, in
+            // this file or beyond it, keeps the query on the warehouse.
+            if (queryHopOptsOut(map, from)) break;
+            const segment = map.refinementChain(from);
+            for (const id of segment) {
+               const url = parseSourceID(id)?.url;
+               if (url === undefined) break walk;
+               if (url !== own.url) {
+                  out.push({
+                     plan,
+                     entry: { sourceID: id, url },
+                     path:
+                        hops === 0 ? [] : ([...walked].reverse() as TermUse[]),
+                     queryHop: true,
+                  });
+                  break walk;
+               }
+               if (declares(id)) break walk;
+               walked.push(declarationOfID(id));
+            }
+            const next = map.node(segment[segment.length - 1])?.base;
+            from = next?.hop === "query" ? next.sourceID : undefined;
+            // A source carried past a query hop is written in the copy, so
+            // it must be found in this file's text.
+            if (walked.some((d) => d === undefined)) break;
          }
-         below.push(node.sourceID);
-         const url = splitSourceID(base.sourceID)?.url;
+         continue;
+      }
+      if (plan.persistSynonym) continue;
+      const chain = map.refinementChain(plan.sourceID);
+      const below: string[] = [];
+      for (let i = 1; i < chain.length; i++) {
+         const baseID = chain[i];
+         below.push(chain[i - 1]);
+         const url = parseSourceID(baseID)?.url;
          if (url === undefined) break;
          if (url !== own.url) {
             const path = below.reverse().map(declarationOfID);
-            if (path.every((d) => d !== undefined && d.url === own.url)) {
+            // An opt-out from the entry up to the first stored source there
+            // keeps the extension on the warehouse.
+            const optedOut = (() => {
+               for (const id of map.refinementChain(baseID)) {
+                  if (declares(id)) return false;
+                  if (optsOutOwn(map, id)) return true;
+               }
+               return false;
+            })();
+            if (
+               !optedOut &&
+               path.every((d) => d !== undefined && d.url === own.url)
+            ) {
                out.push({
                   plan,
-                  entry: { sourceID: base.sourceID, url },
+                  entry: { sourceID: baseID, url },
                   path: path as TermUse[],
                });
             }
             break;
          }
-         if (declares(base.sourceID)) break;
-         node = map.node(base.sourceID);
+         if (declares(baseID)) break;
+         if (optsOutOwn(map, baseID)) break;
       }
    }
    return out;
 }
 
-/** A compiled model's source registry and imports, beside its contents. */
 export interface ModelContext {
    sourceRegistry?: unknown;
    imports?: unknown;
@@ -2704,22 +3784,16 @@ export function chainReachesPersisted(
    model: ModelContext = {},
 ): boolean {
    const map = SourceMap.of({ ...model, contents });
-   let sourceID: string | undefined = fromSourceID;
-   for (let hops = 0; sourceID !== undefined && hops < 64; hops++) {
+   const chain = map.refinementChain(fromSourceID);
+   for (const sourceID of chain) {
       const def = map.node(sourceID)?.def as PlannedDef | undefined;
       if (!def) return false;
-      if (
-         declaresMaterialize(map, contents, sourceID) ||
-         tableOwnerOf(def, contents) === "persist"
-      ) {
-         return true;
-      }
-      const base: { hop: string; sourceID: string | undefined } | undefined =
-         map.node(sourceID)?.base;
-      if (!base || base.hop === "query") return false;
-      sourceID = base.sourceID;
+      if (declaresMaterialize(map, contents, sourceID)) return true;
    }
-   return true;
+   // Fails closed: a refinement the walk did not follow (past the hop limit,
+   // or around a cycle) may reach one.
+   const end = map.node(chain[chain.length - 1])?.base;
+   return end !== undefined && end.hop !== "query";
 }
 
 /**
@@ -2748,10 +3822,17 @@ function declaresMaterialize(
  * only, declared in the same file. Each with its declaration and the
  * declarations from just below it down to the entry (root first), which
  * the chain's path in the importing file continues.
+ *
+ * With `throughQueries`, for a query over a `#@ persist` source, the walk
+ * also goes on through each query-shaped source of the file that is not
+ * stored (`mid is daily -> { select: * }`), to the source its query reads,
+ * as {@link queryOverSynonym} walks one file: the sources between are
+ * carried in the parent file's copy as written.
  */
 export function chainWithinFile(
    modelDef: { contents?: unknown; sourceRegistry?: unknown },
    entrySourceID: string,
+   options: { throughQueries?: boolean } = {},
 ): { sourceID: string; declaration: TermUse; path: TermUse[] }[] {
    const map = SourceMap.of(modelDef);
    const declarationOfID = (sourceID: string) => {
@@ -2759,18 +3840,24 @@ export function chainWithinFile(
       return def ? declarationOf(def) : undefined;
    };
    const out: ReturnType<typeof chainWithinFile> = [];
-   const url = splitSourceID(entrySourceID)?.url;
+   const url = parseSourceID(entrySourceID)?.url;
    const below: TermUse[] = [];
-   let sourceID: string | undefined = entrySourceID;
-   for (let hops = 0; sourceID !== undefined && hops < 64; hops++) {
-      const declaration = declarationOfID(sourceID);
-      if (!declaration || declaration.url !== url) break;
-      out.push({ sourceID, declaration, path: [...below].reverse() });
-      below.push(declaration);
-      const base: { hop: string; sourceID: string | undefined } | undefined =
-         map.node(sourceID)?.base;
-      if (!base || base.hop === "query") break;
-      sourceID = base.sourceID;
+   let from: string | undefined = entrySourceID;
+   for (let hops = 0; from !== undefined && hops < MAX_QUERY_HOPS; hops++) {
+      const segment = map.refinementChain(from);
+      for (const sourceID of segment) {
+         const declaration = declarationOfID(sourceID);
+         if (!declaration || declaration.url !== url) return out;
+         // A source that opts out with `#@ -persist` keeps everything built
+         // on it on the warehouse: the walk never passes it to a stored
+         // parent.
+         if (optsOutOwn(map, sourceID)) return out;
+         out.push({ sourceID, declaration, path: [...below].reverse() });
+         below.push(declaration);
+      }
+      if (!options.throughQueries) break;
+      const base = map.node(segment[segment.length - 1])?.base;
+      from = base?.hop === "query" ? base.sourceID : undefined;
    }
    return out;
 }
@@ -2804,45 +3891,13 @@ export function chainThroughFile(
    const base = last ? map.node(last.sourceID)?.base : undefined;
    const url =
       base && base.hop !== "query" && base.sourceID !== undefined
-         ? splitSourceID(base.sourceID)?.url
+         ? parseSourceID(base.sourceID)?.url
          : undefined;
    return {
       declarations,
       declares,
       ...(url !== undefined && url !== last?.declaration.url
          ? { next: { sourceID: base!.sourceID!, url } }
-         : {}),
-   };
-}
-
-/**
- * A refused declaration as a package warning: the source is not materialized
- * and serves live, which is the `unservable` tier, or `malformed` (it fails
- * the publish and the load) when the declaration is invalid.
- */
-export function materializeRefusalFinding(
-   refusal: MaterializeRefusal,
-   model: string,
-): PackageAnnotationFinding {
-   const { outcome, sourceName, sourceID } = refusal;
-   const key = "malformed" in outcome ? outcome.whenRelaxed : outcome.refused;
-   return {
-      route: MATERIALIZE_ROUTE,
-      ...("malformed" in outcome
-         ? {
-              tier: "malformed" as const,
-              code: outcome.malformed,
-              message: `#(materialize) on source "${sourceName}" is invalid: ${refusal.reason}.`,
-           }
-         : {
-              tier: "unservable" as const,
-              code: MATERIALIZE_NOT_BUILT_CODE,
-              message: `#(materialize) on source "${sourceName}" is not built, so the source is served live: ${refusal.reason}.`,
-           }),
-      subject: sourceName,
-      model,
-      ...(key && sourceID
-         ? { refused: refusalKey(sourceID, sourceName, key.reason, key.tier) }
          : {}),
    };
 }
@@ -2859,12 +3914,72 @@ export function pairFullRefreshFinding(
 ): PackageAnnotationFinding {
    return {
       route: MATERIALIZE_ROUTE,
-      tier: "unservable",
+      outcome: "unservable",
       code: MATERIALIZE_PAIR_FULL_REFRESH_CODE,
       message:
          `#(materialize) on source "${plan.sourceName}" declares ` +
          `refresh="incremental", but its pair table is rebuilt in full on ` +
          `every refresh: ${reason}.`,
+      subject: plan.sourceName,
+      model,
+   };
+}
+
+/**
+ * An inlined join_one whose stored columns include one live types as
+ * warehouse-native or JSON, as a package warning: it builds and serves, but
+ * no stored declaration reads that column back as live's, so the served
+ * copy leaves it out of the join's record and only a query reading it
+ * answers live; a source whose own field (a measure, say) reads it cannot
+ * compile its copy without it, so that source answers live as a whole
+ * (the `unservable` tier: well-formed, not honoured here).
+ * `contents` is the author's compiled model's.
+ */
+export function inlineColumnLiveFinding(
+   plan: Pick<MaterializePlan, "sourceName" | "sourceID" | "columns">,
+   contents: Readonly<Record<string, unknown>>,
+   model: string,
+): PackageAnnotationFinding | undefined {
+   const joined = plan.columns.filter(
+      (c) => c.join !== undefined && c.path === undefined,
+   );
+   if (joined.length === 0) return undefined;
+   const joins = SourceMap.of({ contents }).joinsOf(plan.sourceID);
+   const named: string[] = [];
+   for (const c of joined) {
+      const join = joins.find(
+         (j) => j.name === c.join && j.relationship === "one",
+      );
+      if (!join) continue;
+      const type = joinedColumnType(join, c.dimension);
+      if (type !== "sql native" && type !== "json") continue;
+      const field = join.fields.find((raw) => {
+         const f = raw as FieldLike;
+         return (typeof f.as === "string" ? f.as : f.name) === c.dimension;
+      }) as { accessModifier?: unknown; rawType?: unknown } | undefined;
+      const raw = field?.rawType;
+      named.push(
+         c.access !== undefined || field?.accessModifier !== undefined
+            ? "a hidden column"
+            : `${quotedName(`${c.join}.${c.dimension}`)} (${
+                 typeof raw === "string" ? raw : type
+              })`,
+      );
+   }
+   if (named.length === 0) return undefined;
+   return {
+      route: MATERIALIZE_ROUTE,
+      outcome: "unservable",
+      code: MATERIALIZE_INLINE_COLUMN_LIVE_CODE,
+      message:
+         `#(materialize) on source "${plan.sourceName}" stores ${named.join(", ")} ` +
+         "of an inlined join, whose type no stored column reads back as live " +
+         "answers it, so a query that reads " +
+         (named.length === 1 ? "it" : "one of them") +
+         " is answered live, or every query on the source when one of its " +
+         "own fields reads " +
+         (named.length === 1 ? "it" : "one") +
+         "; other queries are answered from its table.",
       subject: plan.sourceName,
       model,
    };
@@ -2879,31 +3994,32 @@ export function pairFullRefreshFinding(
  * row's old copy the same way.
  */
 export function extensionKeepsMovedRowsFinding(
-   plan: Pick<MaterializePlan, "sourceName" | "persist" | "buildsOver">,
+   plan: Pick<MaterializePlan, "sourceName" | "mergeKeys" | "buildsOver">,
    model: string,
 ): PackageAnnotationFinding | undefined {
    const parent = plan.buildsOver;
    const incremental = parent?.mode.incremental;
    if (
       incremental?.coordinate !== "delta" ||
-      incremental.parentMergeKey === undefined ||
-      plan.persist.merge_key?.trim()
+      incremental.parentMergeKeys === undefined ||
+      plan.mergeKeys !== undefined
    ) {
       return undefined;
    }
+   const parentKey = `merge_key=${JSON.stringify(incremental.parentMergeKeys)}`;
    return {
       route: MATERIALIZE_ROUTE,
-      tier: "unservable",
+      outcome: "unservable",
       code: MATERIALIZE_EXTENSION_KEEPS_MOVED_ROWS_CODE,
       message:
          `#(materialize) on source "${plan.sourceName}" refreshes by range ` +
          `replace (it declares no merge_key=), over its parent ` +
-         `"${parent!.sourceName}", which merges by merge_key="` +
-         `${incremental.parentMergeKey}": a row whose watermark the parent's ` +
+         `"${parent!.sourceName}", which merges by ${parentKey}: a row ` +
+         `whose watermark the parent's ` +
          `merge moves keeps its old copy in "${plan.sourceName}", since a ` +
          `range replace deletes only the range it reads. That is its own ` +
-         `contract over raw too; declare merge_key="` +
-         `${incremental.parentMergeKey}" on it to replace such a row instead.`,
+         `contract over raw too; declare ${parentKey} on it to replace ` +
+         `such a row instead.`,
       subject: plan.sourceName,
       model,
    };
@@ -2916,27 +4032,53 @@ export function extensionKeepsMovedRowsFinding(
  * that table changed (`reseed_on_parent_change`), and served.
  */
 export function extensionFullRefreshFinding(
-   plan: Pick<MaterializePlan, "sourceName" | "persist" | "buildsOver">,
+   plan: Pick<
+      MaterializePlan,
+      "sourceName" | "persist" | "buildsOver" | "columns"
+   >,
    model: string,
+   defs: ChainDefs = {},
 ): PackageAnnotationFinding | undefined {
    const parent = plan.buildsOver;
    const incremental = parent?.mode.incremental;
    if (incremental?.coordinate !== "reseed_on_parent_change") return undefined;
    const own = plan.persist.watermark;
+   // The extension stores a computed watermark of the parent's name, which
+   // the parent computes too, defined differently: it declares it again,
+   // or redefines a field or join it reads (sameStoredColumn). Anything
+   // else of one name (a watermark it does not store, say) is the generic
+   // case. Worked out here from the compiled sources, so the plan carries
+   // nothing more for it.
+   const redefined =
+      own !== undefined &&
+      own === incremental.parentWatermark &&
+      plan.columns.some((c) => c.dimension === own && !c.join && c.computed) &&
+      computedFields(defs.parent)?.get(own)?.e !== undefined &&
+      !sameComputedDefinition(defs.own, defs.parent, own);
+   const why = redefined
+      ? `its watermark "${own}" has the name of the parent's watermark but ` +
+        `not its definition (the extension defines "${own}", or a field ` +
+        `or join it reads, differently), so it is another column and a ` +
+        `delta of its own cannot tell which of its rows the parent's ` +
+        `refresh moved. To refresh it by delta, its watermark must read as ` +
+        `the parent's "${own}" does: inherit "${own}", and the fields and ` +
+        `joins it reads, as the parent defines them, keeping any other ` +
+        `computation under another name.`
+      : `its watermark ${own !== undefined ? `"${own}"` : "(none)"} is not ` +
+        `the same stored column as the parent's watermark ` +
+        `"${incremental.parentWatermark ?? "(none)"}", so a delta of its own ` +
+        `cannot tell which of its rows the parent's refresh moved. Declare ` +
+        `the parent's watermark on the extension, unrenamed, to refresh it ` +
+        `by delta.`;
    return {
       route: MATERIALIZE_ROUTE,
-      tier: "unservable",
+      outcome: "unservable",
       code: MATERIALIZE_EXTENSION_FULL_REFRESH_CODE,
       message:
          `#(materialize) on source "${plan.sourceName}" declares ` +
          `refresh="incremental", but it is rebuilt in full over its parent ` +
-         `"${parent!.sourceName}"'s table whenever that table changes: its ` +
-         `watermark ${own !== undefined ? `"${own}"` : "(none)"} is not the ` +
-         `same stored column as the parent's watermark ` +
-         `"${incremental.parentWatermark ?? "(none)"}", so a delta of its own ` +
-         `cannot tell which of its rows the parent's refresh moved. Declare ` +
-         `the parent's watermark on the extension, unrenamed, to refresh it ` +
-         `by delta.`,
+         `"${parent!.sourceName}"'s table whenever that table changes: ` +
+         why,
       subject: plan.sourceName,
       model,
    };

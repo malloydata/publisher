@@ -10,7 +10,7 @@
  * is exact and nothing is compiled for real.
  */
 
-import { describe, expect, it, spyOn } from "bun:test";
+import { describe, expect, it, mock, spyOn } from "bun:test";
 import { type Binding, makeSnapshot, type Pinned } from "../domain/binding";
 import { CompiledCopyLanes, type LaneCompiled } from "./served_copy_lanes";
 import { ServedCopyServe } from "./served_copy_serve";
@@ -22,7 +22,7 @@ function binding(name: string, fresh = "2026-11-01T00:00:00Z"): Binding {
       tier: "database",
       sourceName: name,
       sourceIDs: [`${name}@m.malloy`],
-      destinationName: "duckdb",
+      connectionName: "duckdb",
       virtualHandle: `addr-${name}`,
       tablePath: `t_${name}`,
       schema: [{ name: "id", type: "BIGINT" }],
@@ -72,7 +72,6 @@ function servedCopy() {
                      over: bindings,
                      lane,
                      rerooted: [],
-                     aliased: [],
                      modelDef: { tag },
                   }),
                fail: reject,
@@ -206,7 +205,8 @@ describe("CompiledCopyLanes", () => {
 
    describe("across a freshness edge", () => {
       const T0 = Date.parse("2026-11-01T00:00:00Z");
-      // Read until T0 + 60 s; `b` has no window.
+      // Read until T0 + 120 s, its bound (twice its 60 s window); `b` has
+      // no window.
       const lapsing = {
          ...binding("a", "2026-11-01T00:00:00Z"),
          freshnessWindowSeconds: 60,
@@ -215,8 +215,8 @@ describe("CompiledCopyLanes", () => {
       const steady = binding("b");
       const before = [lapsing, steady];
       const after = [steady];
-      const PRE = T0 + 50_000;
-      const POST = T0 + 61_000;
+      const PRE = T0 + 110_000;
+      const POST = T0 + 121_000;
 
       it("keeps the copy compiled at the edge when a query pinned before it re-keeps the old copy meanwhile", async () => {
          const { calls, compiled, kept } = servedCopy();
@@ -276,6 +276,57 @@ describe("CompiledCopyLanes", () => {
       expect(kept()).toEqual(["fresh"]);
    });
 
+   it("keeps what an invalidated copy judged readable, never reused, until a copy compiled since is kept", async () => {
+      const { serve, calls, compiled, kept } = servedCopy();
+      const a = [binding("a")];
+      const judged = () => serve.judged(0)?.modelDef.tag;
+      expect(judged()).toBeUndefined();
+      // Never judged: nothing to compile again, known without the bindings.
+      expect(serve.mayBeStale(0)).toBe(false);
+      expect(serve.stale(0, a)).toBe(false);
+      const first = compiled(pinned(a));
+      await ticks();
+      calls[0].finish("before");
+      await first;
+      expect(serve.stale(0, a)).toBe(false);
+      serve.invalidate();
+      // The verdict still reads the copy that judged; a request does not.
+      expect(kept()).toEqual([]);
+      expect(judged()).toBe("before");
+      expect(serve.stale(0, a)).toBe(true);
+      const after = compiled(pinned(a));
+      await ticks();
+      expect(calls).toHaveLength(2);
+      expect(judged()).toBe("before");
+      calls[1].finish("after");
+      expect(await after).toBe("after");
+      expect(judged()).toBe("after");
+      expect(serve.stale(0, a)).toBe(false);
+      // A bind that moved the tables makes the kept copy stale too.
+      expect(serve.stale(0, [...a, binding("b")])).toBe(true);
+   });
+
+   it("owes a compile again when an invalidation overtakes a lane's first compile", async () => {
+      const { serve, calls, compiled } = servedCopy();
+      const a = [binding("a")];
+      const first = compiled(pinned(a));
+      await ticks();
+      // Nothing has judged, and nothing was in flight at an invalidation.
+      expect(serve.stale(0, a)).toBe(false);
+      serve.invalidate();
+      calls[0].finish("overtaken");
+      await first;
+      // The overtaken compile is not kept, so nothing has judged, but the
+      // lane is owed a compile: the package compiles it again.
+      expect(serve.judged(0)).toBeUndefined();
+      expect(serve.stale(0, a)).toBe(true);
+      const again = compiled(pinned(a));
+      await ticks();
+      calls[1].finish("again");
+      expect(await again).toBe("again");
+      expect(serve.stale(0, a)).toBe(false);
+   });
+
    it("keeps each lane's copy apart: a pair table's other block compiles once, beside lane 0", async () => {
       const { calls, compiled, kept } = servedCopy();
       const pin = pinned([binding("a")]);
@@ -323,7 +374,6 @@ describe("CompiledCopyLanes", () => {
                      generation,
                      over: bindings,
                      rerooted: [],
-                     aliased: [],
                      ...(escaped ? { escaped: true } : {}),
                   }),
                );
@@ -379,5 +429,19 @@ describe("ServedCopyServe", () => {
       const invalidate = spyOn(serve, "invalidate");
       serve.setContext("/pkg", {} as never);
       expect(invalidate).toHaveBeenCalledTimes(1);
+   });
+
+   it("answers not stale without pinning the tables while its copy has never judged", () => {
+      const pinNow = mock(() => {
+         throw new Error("pinned the tables");
+      });
+      const serve = new ServedCopyServe({
+         modelPath: () => "m.malloy",
+         modelDef: () => ({ contents: {} }),
+         serveDestinationConfig: () => undefined,
+         pinned: pinNow,
+      } as never);
+      expect(serve.isStale()).toBe(false);
+      expect(pinNow).not.toHaveBeenCalled();
    });
 });

@@ -79,6 +79,62 @@ describe("compileSource checks filter given values", () => {
       );
    });
 
+   it("refuses an unreadable value for a fragment that declares and runs nothing", async () => {
+      // No `run:`, so there is no SQL to build, but the value is still
+      // checked: a bad given answers 400 whatever the text runs.
+      const error = await env
+         .compileSource(
+            "pkg",
+            "model.malloy",
+            "query: q is orders -> filtered",
+            true,
+            { FLAG: "asdf" },
+         )
+         .then(
+            () => undefined,
+            (e: unknown) => e,
+         );
+      expect(error).toBeInstanceOf(BadRequestError);
+      expect((error as Error).message).toStartWith(
+         "Invalid value for given FLAG (filter<boolean>): ",
+      );
+   });
+
+   it("surfaces an unknown given on a run: of a query the saved model names", async () => {
+      // Malloy places a reference to a saved query at the saved definition,
+      // above the caller's text. The run: is still the caller's, so its
+      // givens are bound, and an unknown one is surfaced, as for any run:.
+      await env.installPackage("named", async (stagingPath) =>
+         writePackageFiles(
+            stagingPath,
+            {
+               "model.malloy": `${MODEL}\nquery: saved_q is orders -> filtered\n`,
+            },
+            { manifest: { name: "named", description: "compile-givens" } },
+         ),
+      );
+      for (const text of [
+         "run: orders -> filtered",
+         "run: saved_q",
+         "run: saved_q + { limit: 1 }",
+      ]) {
+         const result = await env.compileSource(
+            "named",
+            "model.malloy",
+            text,
+            true,
+            { NOT_DECLARED: "x" },
+         );
+         expect(result.sql).toBeUndefined();
+         expect(result.problems).toContainEqual(
+            expect.objectContaining({
+               severity: "error",
+               code: "runtime-given-unknown",
+            }),
+         );
+      }
+   });
+
    it("checks the submitted text's givens on a model path not on disk", async () => {
       const error = await env
          .compileSource(

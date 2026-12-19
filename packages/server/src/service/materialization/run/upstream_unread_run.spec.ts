@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: MIT
 
 import { DuckDBConnection as MalloyDuckDB } from "@malloydata/db-duckdb";
-import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
+import { spyOnDuckDB } from "../../../test_helpers/duckdb_prototype_spy";
+import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import * as path from "path";
 import { __setPackageLoadPoolForTests } from "../../../package_load/package_load_pool";
 import type {
@@ -17,7 +18,7 @@ import { Environment } from "../../environment";
 import { parsePackageName } from "../../identity";
 import { QueryPrivileges } from "../../model_query_request";
 import type { Package } from "../../package";
-import { storageBindingResolverFor } from "../../versions/materialization_scope";
+import { runStoreBindingResolverFor } from "./run_history";
 import { MaterializationService } from "./materialization_service";
 import {
    openTempStorage,
@@ -82,14 +83,15 @@ describe("an upstream table whose catalog read fails", () => {
       }).restore;
       await __setPackageLoadPoolForTests(null);
       const runSQL = MalloyDuckDB.prototype.runSQL;
-      describeSpy = spyOn(MalloyDuckDB.prototype, "runSQL").mockImplementation(
-         function (this: MalloyDuckDB, ...args: Parameters<typeof runSQL>) {
-            if (failing.on && args[0] === "DESCRIBE SELECT * FROM ev") {
-               return Promise.reject(new Error("catalog unavailable"));
-            }
-            return runSQL.apply(this, args);
-         },
-      );
+      describeSpy = spyOnDuckDB("runSQL").mockImplementation(function (
+         this: MalloyDuckDB,
+         ...args: Parameters<typeof runSQL>
+      ) {
+         if (failing.on && args[0] === "DESCRIBE SELECT * FROM ev") {
+            return Promise.reject(new Error("catalog unavailable"));
+         }
+         return runSQL.apply(this, args);
+      });
       ({ root, envPath, db, repo } = await openTempStorage("upstream-unread-", {
          id: ENV_ID,
          name: ENV,
@@ -115,7 +117,7 @@ describe("an upstream table whose catalog read fails", () => {
       await env?.closeAllConnections().catch(() => undefined);
       env = await Environment.create(ENV, envPath, [WAREHOUSE as never]);
       // As at startup: a load binds the tables the local store records.
-      env.setStorageBindingResolver(storageBindingResolverFor(repo, ENV_ID));
+      env.setRunStoreBindingResolver(runStoreBindingResolverFor(repo, ENV_ID));
       env.restoreUnversionedBindingsFromLocalStore();
       await env.addPackage(PKG);
       service = serviceOverEnvironment(

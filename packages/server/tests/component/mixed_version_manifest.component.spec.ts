@@ -4,7 +4,7 @@
 /**
  * A manifest this server writes still loads and serves on the last release's
  * worker (v0.17.2), during a rolling deploy where both read one manifest.
- * The new fields (`contract`, `builtAt`, `builtFrom`, and a reference's
+ * The new fields (`contract`, `builtAt`, `builtFrom`, `builtAddress`, and a reference's
  * `schema`, `dataAsOf`, `contract` and `builtAt`) must be ignored there, and
  * no field v0.17.2 reads may be dropped or change meaning.
  *
@@ -14,10 +14,9 @@
  *  - a manifest a real run writes now: DuckDB's database tier (a `#@ persist`
  *    source, a `#(materialize)` table, a pair table and a persisted view over
  *    one), and, when `PUBLISHER_TEST_POSTGRES_URL` names a Postgres, a
- *    `storage=` table in a DuckLake destination beside a Postgres one;
- *  - a frozen golden of every tier and origin this server writes
- *    (frozen/manifest_with_contract.golden.json), so the storage tier is
- *    covered on every run.
+ *    `#@ persist` table and a `#(materialize)` one in a Postgres warehouse;
+ *  - a frozen golden of every tier and origin a release has written
+ *    (frozen/manifest_with_contract.golden.json), covered on every run.
  *
  * Every entry binds, its projection is exactly that of the same entry with
  * the new fields taken out, and each database projection names a table the
@@ -62,7 +61,7 @@ const GOLDEN = path.join(
 );
 
 /** The fields an older worker never reads: what this server added. */
-const NEW_ENTRY_FIELDS = ["contract", "builtAt", "builtFrom"];
+const NEW_ENTRY_FIELDS = ["contract", "builtAt", "builtFrom", "builtAddress"];
 
 const withoutNewFields = (entry: FrozenEntry): FrozenEntry =>
    Object.fromEntries(
@@ -168,7 +167,7 @@ source: orders is raw extend {
 }
 
 source: s is daily extend {
-  #@ persist name="__T__mv_view"
+  #(materialize) name="__T__mv_view"
   view: top is { group_by: cat; aggregate: t is total.sum() }
 }
 `;
@@ -286,6 +285,11 @@ describe("a manifest a DuckDB run writes now, on v0.17.2's loader", () => {
       expect(
          Object.values(entries).some((e) => (e.builtFrom ?? []).length > 0),
       ).toBe(true);
+      // Each stored table's entry names the address it was built at
+      // (0.26.0), a field v0.17.2 never reads.
+      for (const e of Object.values(entries)) {
+         if (!e.error) expect(e.builtAddress).toBe(e.sourceEntityId);
+      }
       expectServedByOldLoader(entries);
    });
 
@@ -308,10 +312,9 @@ describe("a manifest a DuckDB run writes now, on v0.17.2's loader", () => {
 });
 
 describe.skipIf(!POSTGRES_URL)(
-   "a manifest a Postgres run writes now, with a storage= table, on v0.17.2's loader",
+   "a manifest a Postgres run writes now, on v0.17.2's loader",
    () => {
       const token = Math.random().toString(36).slice(2, 8);
-      const catalog = `mv_lake_${token}`;
       const warehouseDb = `mv_wh_${token}`;
       let restore: () => void;
       let root: string;
@@ -340,11 +343,8 @@ source: raw is warehouse.table('public.mv_orders')
 #@ persist name="public.mv_daily"
 source: daily is raw -> { group_by: cat; aggregate: total is amount.sum() }
 
-#@ persist storage="lake" name="mv_lake_daily"
-source: lake_daily is raw -> { group_by: cat; aggregate: total is amount.sum() }
-
-#(materialize) storage="lake"
-source: lake_plain is raw extend { dimension: cat2 is cat }
+#(materialize) name="public.mv_plain"
+source: plain is raw extend { dimension: cat2 is cat }
 `,
             },
             { manifest: { name: PKG, description: "fixture" } },
@@ -353,7 +353,6 @@ source: lake_plain is raw extend { dimension: cat2 is cat }
             name: "admin",
             connectionString: POSTGRES_URL!,
          });
-         await admin.runSQL(`CREATE DATABASE ${catalog}`);
          await admin.runSQL(`CREATE DATABASE ${warehouseDb}`);
          const parsed = new URL(POSTGRES_URL!);
          const pg = {
@@ -362,31 +361,13 @@ source: lake_plain is raw extend { dimension: cat2 is cat }
             userName: decodeURIComponent(parsed.username),
             password: decodeURIComponent(parsed.password),
          };
-         const bucket = path.join(root, "bucket");
-         fs.mkdirSync(bucket);
-         env = await Environment.create(
-            ENV,
-            envPath,
-            [
-               {
-                  name: "warehouse",
-                  type: "postgres",
-                  postgresConnection: { ...pg, databaseName: warehouseDb },
-               } as never,
-            ],
-            [
-               {
-                  name: "lake",
-                  type: "ducklake",
-                  ducklakeConnection: {
-                     catalog: {
-                        postgresConnection: { ...pg, databaseName: catalog },
-                     },
-                     storage: { bucketUrl: bucket },
-                  },
-               } as never,
-            ],
-         );
+         env = await Environment.create(ENV, envPath, [
+            {
+               name: "warehouse",
+               type: "postgres",
+               postgresConnection: { ...pg, databaseName: warehouseDb },
+            } as never,
+         ]);
          const warehouse = await env.getMalloyConnection("warehouse");
          await warehouse.runSQL(
             `CREATE TABLE public.mv_orders AS ${RAW["mv_orders"]}`,
@@ -404,26 +385,21 @@ source: lake_plain is raw extend { dimension: cat2 is cat }
       afterAll(async () => {
          await env?.closeAllConnections().catch(() => undefined);
          await db?.close();
-         for (const d of [catalog, warehouseDb]) {
-            await admin
-               ?.runSQL(`DROP DATABASE IF EXISTS ${d} WITH (FORCE)`)
-               .catch(() => undefined);
-         }
+         await admin
+            ?.runSQL(`DROP DATABASE IF EXISTS ${warehouseDb} WITH (FORCE)`)
+            .catch(() => undefined);
          await admin?.close();
          fs.rmSync(root, { recursive: true, force: true });
          restore();
          await freshLoadPool();
       });
 
-      it("binds every entry on v0.17.2's loader, both tiers, as without the new fields", () => {
+      it("binds every entry on v0.17.2's loader, as without the new fields", () => {
          expect(run.status).toBe("MANIFEST_FILE_READY");
          const entries = (
             run.manifest as { entries: Record<string, FrozenEntry> }
          ).entries;
-         const storage = Object.values(entries).filter(
-            (e) => e.storageDestinationName,
-         );
-         expect(storage).toHaveLength(2);
+         expect(Object.keys(entries)).toHaveLength(2);
          expectServedByOldLoader(entries);
       });
    },

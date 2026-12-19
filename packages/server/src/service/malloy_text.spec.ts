@@ -3,9 +3,11 @@
 
 import { DuckDBConnection } from "@malloydata/db-duckdb";
 import {
+   Annotations,
    FixedConnectionMap,
    InMemoryURLReader,
    Runtime,
+   SingleConnectionRuntime,
 } from "@malloydata/malloy";
 import { afterAll, describe, expect, it } from "bun:test";
 import * as path from "path";
@@ -16,6 +18,7 @@ import {
    identifier,
    MALLOY_BARE_KEYWORDS,
    MALLOY_STATEMENT_KEYWORDS,
+   noteSource,
    quotedIdentifier,
    quotedPath,
    stringLiteral,
@@ -252,6 +255,42 @@ describe("MALLOY_BARE_KEYWORDS", () => {
       }
    });
 
+   it("quotes every lexer word, and its plural, that Malloy refuses as a bare name", async () => {
+      // The keyword table spells a timeframe once (`MINUTE`), but the lexer
+      // also reads `minutes`, so each word is compiled bare as a column name.
+      const file = path.join(
+         path.dirname(require.resolve("@malloydata/malloy")),
+         "lang/lib/Malloy/keyword-display-names.js",
+      );
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      const { KEYWORD_DISPLAY_NAMES } = require(file) as {
+         KEYWORD_DISPLAY_NAMES: Record<string, string>;
+      };
+      const words = Object.values(KEYWORD_DISPLAY_NAMES)
+         .filter((s) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(s))
+         .map((s) => s.toLowerCase());
+      const connection = new DuckDBConnection("duckdb", ":memory:");
+      const runtime = new SingleConnectionRuntime({ connection });
+      const unquoted: string[] = [];
+      try {
+         for (const word of new Set(words.flatMap((w) => [w, `${w}s`]))) {
+            if (identifier(word).startsWith("`")) continue;
+            try {
+               await runtime
+                  .loadModel(
+                     `source: x is duckdb.sql("select 1 as ${word}") extend { measure: t is ${word}.sum() }`,
+                  )
+                  .getModel();
+            } catch {
+               unquoted.push(word);
+            }
+         }
+      } finally {
+         await connection.close();
+      }
+      expect(unquoted).toEqual([]);
+   });
+
    it("MALLOY_STATEMENT_KEYWORDS covers every statement keyword, without its colon", () => {
       const file = path.join(
          path.dirname(require.resolve("@malloydata/malloy")),
@@ -291,5 +330,109 @@ describe("MALLOY_BARE_KEYWORDS", () => {
             .getModel();
       await expect(load(typed(identifier))).resolves.toBeDefined();
       await expect(load(typed((n) => n))).rejects.toThrow();
+   });
+});
+
+/**
+ * Note bodies, as Malloy reads them back, that would end a naively closed
+ * note early or read as Malloy: closers at every indent, openers, braces,
+ * quotes, and blank and whitespace-only lines.
+ */
+const HOSTILE_BODIES = [
+   "A multi-line doc\non an output field.",
+   "|#\ninjected is 42\n#|",
+   ...[0, 1, 2, 3, 4, 8].map(
+      (n) => `before\n${" ".repeat(n)}|#\n${" ".repeat(n)}injected is 42\n#|`,
+   ),
+   "\t|#\ninjected is 42",
+   "|##\n|# |#\n#| nested\n##|",
+   "} injected is 42 {\n{",
+   '"""\n`\n\'',
+   "trailing blank\n",
+   "\nleading blank",
+   "   \nwhitespace-only line above",
+   "   \n\t\n ",
+   " \n",
+];
+
+/** `text`'s note on `id`, written by noteSource: the outputs and their notes. */
+async function readBack(
+   texts: string[],
+): Promise<{ name: string; notes: string[] }[]> {
+   const url = "file:///notes.malloy";
+   const model = `query: q is duckdb.sql("SELECT 1 AS id") -> {\n  select:\n${texts.map(noteSource).join("\n")}\nid }\n`;
+   const runtime = new Runtime({
+      urlReader: new InMemoryURLReader(new Map([[url, model]])),
+      connections: new FixedConnectionMap(
+         new Map([["duckdb", duckdb]]),
+         "duckdb",
+      ),
+   });
+   const prepared = await runtime
+      .loadModel(new URL(url))
+      .loadQuery("run: q")
+      .getPreparedResult();
+   return (
+      prepared.resultExplore.structDef as {
+         fields: { name: string; annotations?: never }[];
+      }
+   ).fields.map((f) => ({
+      name: f.name,
+      notes: new Annotations(f.annotations).texts(),
+   }));
+}
+
+describe("noteSource", () => {
+   it("keeps a line note as written, without its line break", () => {
+      expect(noteSource('# label="Name"\n')).toBe('# label="Name"');
+      expect(noteSource('#(doc) "x"\r\n')).toBe('#(doc) "x"');
+   });
+
+   it("closes a block note with its own closer, its body indented under it", () => {
+      expect(noteSource("#|(doc)\nA multi-line doc\n\nholding } and {")).toBe(
+         "#|(doc)\n  A multi-line doc\n\n  holding } and {\n|#",
+      );
+      expect(noteSource("##|\nA model doc")).toBe("##|\n  A model doc\n|##");
+      expect(noteSource("#|(doc) on its opening line")).toBe(
+         "#|(doc) on its opening line\n|#",
+      );
+   });
+
+   for (const body of HOSTILE_BODIES) {
+      it(`writes a block note that reads back as its text and adds nothing to the query: ${JSON.stringify(body)}`, async () => {
+         const text = `#|(doc)\n${body}`;
+         expect(await readBack([text, '# label="Id"\n'])).toEqual([
+            { name: "id", notes: [text, '# label="Id"\n'] },
+         ]);
+      });
+   }
+
+   it("writes a model-level ##| note that a hostile body cannot end early", async () => {
+      const url = "file:///model_note.malloy";
+      const text =
+         "##|\n|##\n|#\nsource: injected is duckdb.sql('SELECT 42 AS n')\n##|";
+      const runtime = new Runtime({
+         urlReader: new InMemoryURLReader(
+            new Map([
+               [
+                  url,
+                  `${noteSource(text)}\nsource: s is duckdb.sql("SELECT 1 AS id")\n`,
+               ],
+            ]),
+         ),
+         connections: new FixedConnectionMap(
+            new Map([["duckdb", duckdb]]),
+            "duckdb",
+         ),
+      });
+      const model = await runtime.loadModel(new URL(url)).getModel();
+      expect(Object.keys(model._modelDef.contents)).toEqual(["s"]);
+      const notes = Object.values(
+         model._modelDef.modelAnnotations as Record<
+            string,
+            { ownNotes?: { notes?: { text: string }[] } }
+         >,
+      ).flatMap((a) => a.ownNotes?.notes ?? []);
+      expect(notes.map((n) => n.text)).toEqual([text]);
    });
 });

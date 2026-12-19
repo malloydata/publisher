@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 // The composition root of the main API and MCP: what `server.ts` starts when
-// `servingApiEnabled` is on, after it has checked the Node version, applied the
+// `role` is not `admin`, after it has checked the Node version, applied the
 // command line and checked which APIs the config enables. The admin listener
 // starts here too when the config leaves `adminApiEnabled` on and its port is
 // set.
@@ -24,16 +24,27 @@ import { PackageController } from "./controller/package.controller";
 import { QueryController } from "./controller/query.controller";
 import { ReportController } from "./controller/report.controller";
 import { SkillController } from "./controller/skill.controller";
-import { StorageDestinationController } from "./controller/storage_destination.controller";
 import { ThemeController } from "./controller/theme.controller";
 import { VersionController } from "./controller/version.controller";
 import { WatchModeController } from "./controller/watch-mode.controller";
-import { drainAndShutdown, registerSignalHandlers } from "./health";
-import { logListening, longTimeouts } from "./listen";
+import {
+   drainAndShutdown,
+   exitStuckProcess,
+   onShutdownBegin,
+   registerSignalHandlers,
+   whenListening,
+   setCatalogReachableProbe,
+   setMemoryStuckProbe,
+   type StoreCloser,
+} from "./health";
+import { logListening, longTimeouts, querySocketTimeoutMs } from "./listen";
 import { getPrometheusMetricsHandler } from "./instrumentation";
 import { logger } from "./logger";
 import {
    assertDuckDBResourceConfig,
+   getDuckDBDestinationCacheValidation,
+   getDuckDBDestinationMemoryLimit,
+   getDuckDBDestinationThreads,
    getDuckDBMemoryLimit,
    getDuckDBTempDirectory,
    getEmbeddingSettings,
@@ -41,16 +52,18 @@ import {
    getLlmSettings,
    getMaterializationSchedulerConfig,
    getMemoryGovernorConfig,
-   isDuckDBMemoryLimitDisabled,
+   duckDBMemoryLimitSource,
+   memoryCeiling,
    getQueryMetadataMode,
-   isPackageInlineFieldsEnabled,
    embeddingStartupNotices,
    getRetrievalConfig,
+   runShutdownWaits,
 } from "./config";
 import { setRetrievalConfig } from "./retrieval/config";
 import { checkHeapConfiguration } from "./heap_check";
 import { meterQuerySlots, QuerySlots } from "./query_concurrency";
 import { RetrievalRegistry } from "./retrieval/registry";
+import { nativePoolSize } from "./service/statement_timing";
 import { RetrievalService } from "./retrieval/service";
 import { QueryUseCase } from "./usecases/query";
 import { getModelForQuery } from "./mcp/handler_utils";
@@ -64,6 +77,18 @@ import {
    resolveClientHost,
 } from "./mcp_config";
 import { observePackageStates } from "./package_state_metrics";
+import {
+   observeDuckDBAbandonedInstances,
+   observeDuckDBInstances,
+   observeDuckDBMemory,
+} from "./duckdb_instance_metrics";
+import { readDuckDBMemory } from "./service/duckdb_instance_memory";
+import {
+   dbDuckDBInternalsMatch,
+   openDuckDBInstancesByOwner,
+} from "./service/duckdb_instance_sharing";
+import { abandonedDuckDBInstanceCount } from "./service/duckdb_hard_close";
+import { removeRetiredSharedSecretDirectory } from "./service/duckdb_lockdown";
 import { EnvironmentStore } from "./service/environment_store";
 import { removeStaleBuildDirs } from "./service/materialization";
 import { MaterializationScheduler } from "./service/materialization/run/materialization_scheduler";
@@ -73,17 +98,39 @@ import {
    simulationWatchRefusal,
 } from "./service/simulation";
 import type { Environment } from "./service/environment";
+import { environmentKeyOf, type EnvironmentKey } from "./service/registry_keys";
 import { MaterializationService } from "./service/materialization/run/materialization_service";
-import { PackageMemoryGovernor } from "./service/package_memory_governor";
+import {
+   flushDuckDBAllocator,
+   openSqueezeTargets,
+   releaseDuckDBMemory,
+} from "./service/duckdb_memory_release";
+import {
+   backgroundWorkInFlight,
+   trackBackgroundWork,
+   trackBackgroundWorkAfter,
+} from "./service/background_work";
+import { locks } from "./service/locks";
+import {
+   inFlightProbe,
+   PackageMemoryGovernor,
+} from "./service/package_memory_governor";
 import { ThemeStore } from "./service/theme_store";
-import { createAdminApp } from "./routes/admin";
+import { createAdminApp, resolveAdminAllowedHosts } from "./routes/admin";
 import { CatalogAdmin, catalogAdminConfig } from "./service/catalog_admin";
 import { createMainApp } from "./routes/main_app";
 import { createMcpApp } from "./routes/mcp";
 import type { AppServices } from "./app_services";
 import { externalEnv, type Settings } from "./settings";
-import { initFailedLine } from "./pg_helpers";
+import { initFailedLine } from "./redaction";
 import { acceptBundledExperimentalDialects } from "./service/experimental_dialects";
+
+/** What each `role` runs, in the words the startup log uses. */
+const PROCESS_ROLE_SUMMARY: Record<"serve" | "build" | "admin", string> = {
+   serve: "serve (the main API, MCP and the Console; the admin API too, on its own port, once PUBLISHER_ADMIN_PORT is set)",
+   build: "build (only the routes a build host drives; no MCP or Console)",
+   admin: "admin (only the admin API: catalogs, tables, loads; no serving, MCP or Console, and it grants nothing over serve)",
+};
 
 /** The settings the root reads directly; the config getters it calls read the installed ones. */
 export type AppSettings = Pick<Settings, "get">;
@@ -95,7 +142,8 @@ export interface BuiltApp {
    environmentStore: EnvironmentStore;
    /** The main API (REST, the Console, data apps). */
    rest: express.Express;
-   mcp: express.Express;
+   /** Null for a `build` process, which serves no MCP. */
+   mcp: express.Express | null;
    /** The admin API, or null when no admin port is configured. */
    admin: express.Express | null;
    /**
@@ -108,7 +156,7 @@ export interface BuiltApp {
 /** The listeners `listen()` bound, and the shutdown SIGTERM runs. */
 export interface RunningServers {
    rest: http.Server;
-   mcp: http.Server;
+   mcp: http.Server | null;
    admin: http.Server | null;
    /** Drain, close every listener, the OTel SDK and the worker pool, then exit, as on SIGTERM. */
    shutdown(): Promise<void>;
@@ -121,7 +169,7 @@ export interface RunningServers {
  */
 async function startSimulationWatch(
    watched: readonly string[],
-   environments: ReadonlyMap<string, Environment>,
+   environments: ReadonlyMap<EnvironmentKey, Environment>,
    watchModeController: WatchModeController,
 ): Promise<void> {
    let failure = simulationWatchRefusal(watched, [...environments.keys()]);
@@ -130,7 +178,7 @@ async function startSimulationWatch(
       try {
          await watchModeController.ensureWatching(
             first,
-            environments.get(first),
+            environments.get(environmentKeyOf(first)),
          );
       } catch (error) {
          failure = simulationWatchFailure(first, error);
@@ -144,7 +192,7 @@ async function startSimulationWatch(
 
 /**
  * Start the standalone materialization scheduler, or return null when
- * `PUBLISHER_LOCAL_MATERIALIZATION_SCHEDULER` is off (the default, so an
+ * `PUBLISHER_MATERIALIZATION_SCHEDULER_ENABLED` is off (the default, so an
  * orchestrated deployment never runs it), or when simulated materialization
  * is on, which makes no materialization write. A function so tests can drive
  * the real env-var path; buildApp calls it once.
@@ -152,6 +200,8 @@ async function startSimulationWatch(
 export function startMaterializationSchedulerFromEnv(
    store: EnvironmentStore,
    service: MaterializationService,
+   /** Where the scheduler's stop is registered; health.ts's, but for a spec. */
+   whenShutdownBegins: (hook: () => void) => void = onShutdownBegin,
 ): MaterializationScheduler | null {
    const config = getMaterializationSchedulerConfig();
    if (!config) return null;
@@ -162,7 +212,16 @@ export function startMaterializationSchedulerFromEnv(
       return null;
    }
    const scheduler = new MaterializationScheduler(store, service, config);
+   // A move of a package's `latest` re-arms its package-scoped schedule.
+   // Listeners run under the move's lock, so this one only marks the
+   // scheduler's in-memory state and returns (fire-and-forget).
+   store.addLatestMovedListener((environmentName, packageName) => {
+      scheduler.latestMoved(environmentName, packageName);
+   });
    scheduler.start();
+   // No scheduled fire may start a build a shutdown would cut, whatever began
+   // the shutdown: SIGTERM, shutdown(), or a stuck memory governor's exit.
+   whenShutdownBegins(() => scheduler.stop());
    return scheduler;
 }
 
@@ -188,7 +247,6 @@ function prometheusMetricsHandler() {
  */
 export function prepareBoot(): void {
    getQueryMetadataMode();
-   isPackageInlineFieldsEnabled();
    acceptBundledExperimentalDialects();
 }
 
@@ -200,6 +258,7 @@ export function prepareBoot(): void {
  */
 export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
    prepareBoot();
+   const buildHost = settings.get("role") === "build";
 
    const PUBLISHER_PORT = settings.get("port");
    const PUBLISHER_HOST = settings.get("host");
@@ -212,6 +271,14 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
    // here so a malformed port fails startup before anything binds.
    const ADMIN_PORT = settings.get("admin.port") ?? null;
    const ADMIN_HOST = settings.get("admin.host");
+   // Resolved here so a bad entry fails startup before storage opens.
+   const ADMIN_ALLOWED_HOSTS =
+      ADMIN_PORT === null
+         ? []
+         : resolveAdminAllowedHosts(
+              ADMIN_HOST,
+              settings.get("admin.allowedHosts"),
+           );
    // The catalog database the admin API finds catalogs in, read here so a malformed
    // storage setting fails startup. Null leaves the catalog routes answering 503.
    const ADMIN_CATALOG_CONFIG =
@@ -225,6 +292,7 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
    const SHUTDOWN_GRACEFUL_CLOSE_TIMEOUT_SECONDS = settings.get(
       "shutdown.gracefulCloseTimeoutSeconds",
    );
+   const RUN_SHUTDOWN_WAITS = runShutdownWaits();
    // The app directory sits next to this bundled file, under ESM and under npx.
    const __filename_esm = fileURLToPath(import.meta.url);
    const ROOT = path.join(path.dirname(__filename_esm), "app");
@@ -244,32 +312,79 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
    // Validated at boot so a typo fails startup rather than the first DuckDB
    // query, which matters most to an operator relying on `local-only` for a
    // no-network guarantee. The log records the posture the server booted with.
+   // `admin` reads like a privilege level; the line says it is the admin API alone.
+   logger.info(`Process role: ${PROCESS_ROLE_SUMMARY[settings.get("role")]}`);
    logger.info(`DuckDB extension-fetch policy: ${getExtensionFetchPolicy()}`);
-   logger.info(
-      `Package inline fields (PUBLISHER_PACKAGE_INLINE_FIELDS): ${isPackageInlineFieldsEnabled() ? "on" : "off"}`,
-   );
    // Validated (and the spill directory created) at boot: the health probes never
    // touch DuckDB, so a bad limit or directory would otherwise leave a pod
    // reporting ready while every query failed. `SET temp_directory` accepts a
    // missing directory and fails only at the first spill.
    assertDuckDBResourceConfig();
+   removeRetiredSharedSecretDirectory();
    const duckDBMemoryLimit = getDuckDBMemoryLimit();
-   if (duckDBMemoryLimit === undefined && !isDuckDBMemoryLimitDisabled()) {
-      // Warned rather than defaulted: no flat value suits every container size,
-      // so the operator picks it.
-      logger.warn(
-         "PUBLISHER_DUCKDB_MEMORY_LIMIT is unset: every DuckDB instance in this " +
-            "process sizes its memory_limit from the container independently, so " +
-            "their combined budget exceeds it and the process can be OOM-killed " +
-            "while each instance believes it is within budget. See " +
-            "docs/configuration.md.",
+   if (duckDBMemoryLimitSource() === "derived") {
+      // Derived rather than left to DuckDB, which sizes each instance at about
+      // 80% of the container on its own, so N instances overcommit N-fold.
+      const ceiling = memoryCeiling();
+      logger.info(
+         `DuckDB session limits: memory_limit=${duckDBMemoryLimit} (derived: half the ` +
+            `${Math.round(ceiling.bytes / (1024 * 1024))} MiB memory ceiling from ${ceiling.source}, ` +
+            `split across duckdb.memoryBudgetInstances=${settings.get("duckdb.memoryBudgetInstances")}; ` +
+            `set PUBLISHER_DUCKDB_MEMORY_LIMIT to choose it) ` +
+            `temp_directory=${getDuckDBTempDirectory() ?? "<duckdb default>"}`,
       );
+      if (ceiling.source === "host" && process.platform === "linux") {
+         // On Linux a container or a systemd unit normally bounds the process;
+         // finding neither, the derived limit assumes the whole host.
+         logger.warn(
+            "No cgroup memory limit bounds this process and memory.maxBytes is unset: " +
+               "the derived DuckDB memory_limit splits the host's whole memory. " +
+               "Set PUBLISHER_MEMORY_MAX_BYTES (or PUBLISHER_DUCKDB_MEMORY_LIMIT) " +
+               "if the process shares the host.",
+            { hostMemoryBytes: ceiling.bytes },
+         );
+      }
    } else {
       logger.info(
          `DuckDB session limits: memory_limit=${duckDBMemoryLimit ?? "off (explicitly disabled)"} ` +
             `temp_directory=${getDuckDBTempDirectory() ?? "<duckdb default>"}`,
       );
    }
+   // A storage destination's instance can be bounded apart from the rest.
+   const destinationLimits = [
+      settings.get("duckdb.destinationMemoryLimit") !== undefined
+         ? `memory_limit=${getDuckDBDestinationMemoryLimit()}`
+         : undefined,
+      getDuckDBDestinationThreads() !== undefined
+         ? `threads=${getDuckDBDestinationThreads()}`
+         : undefined,
+      getDuckDBDestinationCacheValidation() !== undefined
+         ? `validate_external_file_cache=${getDuckDBDestinationCacheValidation()}`
+         : undefined,
+   ].filter((part) => part !== undefined);
+   if (destinationLimits.length > 0) {
+      // A destination's instance is told apart by the isolation scope
+      // duckdb_instance_sharing.ts records, which it skips when db-duckdb's
+      // internals changed shape: destinations then take the general limits.
+      if (dbDuckDBInternalsMatch()) {
+         logger.info(
+            `DuckDB storage destination limits: ${destinationLimits.join(" ")}`,
+         );
+      } else {
+         logger.warn(
+            `DuckDB storage destination limits are set but not applied: @malloydata/db-duckdb's internals changed shape, so a storage destination's instance cannot be told apart and takes the general limits (${destinationLimits.join(" ")} ignored)`,
+         );
+      }
+   }
+   // Every blocking DuckDB call waits on this one process-wide pool, so it
+   // caps how many statements run at once across every instance.
+   logger.info(
+      `Native worker pool: ${nativePoolSize()} (UV_THREADPOOL_SIZE=${
+         externalEnv("UV_THREADPOOL_SIZE") ?? "unset"
+      }, GOMAXPROCS=${externalEnv("GOMAXPROCS") ?? "unset"}, ${
+         process.versions.bun ? "Bun" : "Node"
+      })`,
+   );
    // Retrieval and embedding settings are resolved once at boot, so a bad value
    // fails loudly with its fix rather than on the first question. The provider
    // getters read them back from module state. Logs name the host, never the key.
@@ -311,17 +426,26 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
       );
    } else if (retrievalConfig?.llm) {
       logger.warn(
-         `retrieval.llm names provider "${retrievalConfig.llm.provider}" but LLM_API_KEY is not set, so every LLM feature is off. ` +
-            `Fix: set LLM_API_KEY in the server's environment.`,
+         `retrieval.llm names provider "${retrievalConfig.llm.provider}" but PUBLISHER_RETRIEVAL_LLM_API_KEY is not set, so every LLM feature is off. ` +
+            `Fix: set PUBLISHER_RETRIEVAL_LLM_API_KEY in the server's environment.`,
       );
    }
    const memoryGovernorConfig = getMemoryGovernorConfig();
    const memoryGovernor = memoryGovernorConfig
-      ? new PackageMemoryGovernor(memoryGovernorConfig)
+      ? new PackageMemoryGovernor(memoryGovernorConfig, undefined, {
+           duckdbInstances: openDuckDBInstancesByOwner,
+        })
       : null;
    memoryGovernor?.start();
    environmentStore.setMemoryGovernor(memoryGovernor);
+   setMemoryStuckProbe(memoryGovernor ? () => memoryGovernor.isStuck() : null);
+   setCatalogReachableProbe(() =>
+      environmentStore.storageManager.catalogReachable(),
+   );
    observePackageStates(environmentStore);
+   observeDuckDBAbandonedInstances(abandonedDuckDBInstanceCount);
+   observeDuckDBInstances(openDuckDBInstancesByOwner);
+   observeDuckDBMemory(readDuckDBMemory);
    // The one query-slot pool: every gated REST route, the MCP tools that take a
    // slot, the query use case and retrieval's value lookups share it, so the
    // cap bounds the process's aggregate query load.
@@ -331,24 +455,22 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
    // This only queues the build. The build runs with or without an embedding
    // provider: without one it still builds the catalog, the keyword index and
    // the value index of #(index) dimensions, and skips only the vectors.
+   const retrievalRegistry = new RetrievalRegistry({
+      querySlots,
+      // A gated value lookup words a refused model the way execute_query does.
+      queryModelResolver: getModelForQuery,
+   });
    const retrieval = new RetrievalService(
       environmentStore,
       environmentStore.storageManager,
-      new RetrievalRegistry({
-         querySlots,
-         // A gated value lookup words a refused model the way execute_query does.
-         queryModelResolver: getModelForQuery,
-      }),
-   );
-   environmentStore.setPackageLoadedHook((environmentName, pkg) =>
-      retrieval.onPackageLoaded(environmentName, pkg),
+      retrievalRegistry,
    );
    // A deleted package or environment takes what retrieval derived from it along.
-   environmentStore.setPackageDeletedHook((environmentName, packageName) =>
-      retrieval.purge(environmentName, packageName),
+   environmentStore.setPackageDeletedHook((environmentName, packageName, tx) =>
+      retrieval.purge(environmentName, packageName, tx),
    );
-   environmentStore.setEnvironmentDeletedHook((environmentName) =>
-      retrieval.purge(environmentName),
+   environmentStore.setEnvironmentDeletedHook((environmentName, tx) =>
+      retrieval.purge(environmentName, undefined, tx),
    );
    const packageController = new PackageController(environmentStore, retrieval);
    const reportController = new ReportController(environmentStore);
@@ -360,20 +482,71 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
    const queryController = new QueryController(queryUseCase);
    const compileController = new CompileController(environmentStore);
    const materializationService = new MaterializationService(environmentStore);
-   const storageDestinationController = new StorageDestinationController(
-      environmentStore,
+   // Under pressure the governor gives memory back before its refusals have
+   // to hold: flush, squeeze idle DuckDB instances, and, when it lasts,
+   // unload an idle version no statement or build holds.
+   memoryGovernor?.setReleaser(({ unload }) =>
+      releaseDuckDBMemory(
+         {
+            flush: flushDuckDBAllocator,
+            squeezeTargets: openSqueezeTargets,
+            unloadCandidates: () => environmentStore.versionUnloadCandidates(),
+            unload: (candidate) =>
+               environmentStore.unloadVersionForMemory(candidate),
+            now: Date.now,
+         },
+         { unload },
+      ),
    );
+   // The work the memory governor's stuck rule waits on: while any of it runs,
+   // memory may still be in use or about to be freed. A query that begins
+   // under back-pressure counts only once it has run a second: admission
+   // refuses most of them within milliseconds.
+   querySlots.deferRunningWhile(
+      () => memoryGovernor?.isBackpressured() ?? false,
+   );
+   memoryGovernor?.setStartingProbe(() => querySlots.starting);
+   memoryGovernor?.setInFlightProbe(
+      inFlightProbe({
+         queries: () => querySlots.running,
+         packageLoads: () => environmentStore.packageLoadsInFlight(),
+         adminTableLoads: () => ADMIN_CATALOGS?.slots.active ?? 0,
+         materializationRuns: () => materializationService.runsInFlight,
+         backgroundWork: backgroundWorkInFlight,
+         retrievalJobs: () => retrievalRegistry.embeddingSyncQueue.running,
+      }),
+   );
+   environmentStore.setPackageLoadedHook((environmentName, pkg) => {
+      // A build host serves no query, so nothing would read the index.
+      if (!buildHost) retrieval.onPackageLoaded(environmentName, pkg);
+      // A load derived the package's build plan: what its swept runs owe
+      // goes, once every environment has loaded, so each loaded copy can
+      // say which tables it is bound to.
+      // Counted for the memory governor until its drops settle.
+      trackBackgroundWorkAfter(environmentStore.finishedInitialization, () =>
+         materializationService.reclaimSweptRunTables(
+            environmentName,
+            pkg.getPackageName(),
+         ),
+      );
+   });
    const materializationController = new MaterializationController(
       materializationService,
+      environmentStore,
    );
    const versionController = new VersionController(environmentStore);
    // Archiving a version reclaims the tables it alone owns, in the background.
    environmentStore.setVersionArchivedHook(
       (environmentName, packageName, versionId) => {
-         void materializationService.reclaimer.reclaimVersionTables(
-            environmentName,
-            packageName,
-            versionId,
+         // Counted for the memory governor until its drops settle.
+         locks.detach(() =>
+            trackBackgroundWork(() =>
+               materializationService.reclaimer.reclaimVersionTables(
+                  environmentName,
+                  packageName,
+                  versionId,
+               ),
+            ),
          );
       },
    );
@@ -381,16 +554,49 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
    environmentStore.setPackageRetiringHook((environmentName, packageName) =>
       materializationService.abortPackageRuns(environmentName, packageName),
    );
+   // Deleting a package (or an environment, package by package) drops the
+   // tables its auto-runs built before anything of it goes, and fails the
+   // delete with the package intact when any is left (SD-N7, SD-A7).
+   environmentStore.setPackageReclaimHook((environment, packageName) =>
+      materializationService.reclaimer.reclaimDeletingPackage(
+         environment,
+         packageName,
+      ),
+   );
+   // Moving `latest` stops the builds of the package's shared tables for
+   // every other version (SD-F9(ii)).
+   environmentStore.addLatestMovedListener(
+      (environmentName, packageName, latest) =>
+         materializationService.abortNonLatestPackageBuilds(
+            environmentName,
+            packageName,
+            latest,
+         ),
+   );
    // Deleting a version stops its builds and reclaims those tables, in the
    // background, once its row is gone.
    environmentStore.setVersionDeletedHook(
       (environmentName, packageName, versionId) => {
-         void materializationService.reclaimer.cleanUpDeletedVersion(
-            environmentName,
-            packageName,
-            versionId,
+         locks.detach(() =>
+            trackBackgroundWork(() =>
+               materializationService.reclaimer.cleanUpDeletedVersion(
+                  environmentName,
+                  packageName,
+                  versionId,
+               ),
+            ),
          );
       },
+   );
+   // An unarchive first re-checks the destination tables the version's kept
+   // runs name: a host may have dropped one while it was archived.
+   environmentStore.setVersionUnarchivedHook(
+      (environment, packageName, versionId) =>
+         materializationService.reclaimer.recheckUnarchivedVersion(
+            environment,
+            packageName,
+            versionId,
+         ),
    );
    // A publish of a version id a delete freed first reclaims what the deleted
    // version still owes, if that delete's cleanup has not run yet.
@@ -403,9 +609,9 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
    );
    // A reclaim that a crash cut short is finished once the environments have
    // loaded: nothing else would start it again.
-   void environmentStore.finishedInitialization.then(
-      () => materializationService.reclaimer.reclaimArchivedVersions(),
-      () => undefined,
+   // Counted for the memory governor until its drops settle.
+   trackBackgroundWorkAfter(environmentStore.finishedInitialization, () =>
+      materializationService.reclaimer.reclaimArchivedVersions(),
    );
    // Under simulation, every watched environment must have loaded and watch
    // mode must be running before the server reads as ready: otherwise it
@@ -423,7 +629,8 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
    // Every hook is installed: open storage and load the environments.
    void environmentStore.start();
 
-   // The sweep timer is unref'd, so it never keeps the process alive.
+   // The sweep timer is unref'd, so it never keeps the process alive; the
+   // scheduler stops itself as a shutdown begins.
    startMaterializationSchedulerFromEnv(
       environmentStore,
       materializationService,
@@ -451,23 +658,24 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
       queryController,
       compileController,
       materializationController,
-      storageDestinationController,
       versionController,
       querySlots,
    };
 
-   const mcpApp = createMcpApp(appServices);
+   const mcpApp = buildHost ? null : createMcpApp(appServices);
 
    const app = createMainApp({
       controllers: appServices,
+      role: settings.get("role"),
       dataAppRuntimePath: path.join(
          path.dirname(__filename_esm),
          "runtime",
          "publisher.js",
       ),
-      // In development the Console is proxied to the Vite dev server instead.
-      consoleRoot: isDevelopment ? undefined : ROOT,
-      proxyConsoleToDevServer: isDevelopment,
+      // In development the Console is proxied to the Vite dev server instead;
+      // a build process has none.
+      consoleRoot: isDevelopment || buildHost ? undefined : ROOT,
+      proxyConsoleToDevServer: isDevelopment && !buildHost,
       frameAncestors: settings.get("frameAncestors"),
       // Opt-in (`rateLimit`).
       rateLimitPerMinute: settings.get("rateLimit"),
@@ -488,15 +696,24 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
    const adminApp =
       ADMIN_PORT === null
          ? null
-         : createAdminApp(ADMIN_CATALOGS, watchModeController, undefined, () =>
-              environmentStore.getLoadProblems(),
-           );
+         : createAdminApp(ADMIN_CATALOGS, watchModeController, {
+              loadProblems: () => environmentStore.getLoadProblems(),
+              unrecoverable: () => environmentStore.getUnrecoverable(),
+              allowedHosts: ADMIN_ALLOWED_HOSTS,
+           });
    // Persist builds and storage cleanup open build sessions too, so sweep whether or not the admin listener is on.
    removeStaleBuildDirs();
 
    function listen(): RunningServers {
+      // A query may ask for up to query.maxTimeoutMs: its socket stays open
+      // that long, and a margin, past the ten minutes every listener keeps.
+      const querySocketMs = querySocketTimeoutMs(
+         settings.get("query.maxTimeoutMs"),
+      );
       const mainServer = longTimeouts(
          http.createServer({ maxHeaderSize: 262144 }, app),
+         undefined,
+         { requestTimeoutMs: querySocketMs },
       );
 
       // The .mcp.json write waits on this, so a process whose REST port fails to
@@ -531,7 +748,7 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
                      ", ",
                   )}); watch mode auto-reloads one at a time. Watching "${
                      watchEnvList[0]
-                  }". The others are mounted in place (their source is live) but will not auto-reload. Pass a single --watch-env (or one PUBLISHER_WATCH value) to silence this.`,
+                  }". The others are mounted in place (their source is live) but will not auto-reload. Pass a single --watch-env (or one PUBLISHER_WATCH_ENVIRONMENTS value) to silence this.`,
                );
             }
             const envName = watchEnvList[0];
@@ -550,12 +767,12 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
             }
          }
       });
-      const mcpServer = mcpApp.listen(
+      const mcpServer = mcpApp?.listen(
          MCP_PORT,
          MCP_HOST,
          function (this: import("net").Server) {
             // The bind address, deliberately not resolveClientHost, and the port
-            // read back rather than MCP_PORT: `--mcp_port 0` binds an ephemeral one.
+            // read back rather than MCP_PORT: `--mcp-port 0` binds an ephemeral one.
             const boundPort = logListening(
                "MCP server",
                this,
@@ -604,12 +821,16 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
          "error",
          fatalListenError("REST", PUBLISHER_PORT, "--port", mcpServer),
       );
-      mcpServer.on(
+      mcpServer?.on(
          "error",
-         fatalListenError("MCP", MCP_PORT, "--mcp_port", mainServer),
+         fatalListenError("MCP", MCP_PORT, "--mcp-port", mainServer),
       );
 
-      longTimeouts(mcpServer);
+      // MCP execute_query takes timeoutMs too.
+      if (mcpServer)
+         longTimeouts(mcpServer, undefined, {
+            requestTimeoutMs: querySocketMs,
+         });
 
       const adminServer =
          adminApp === null || ADMIN_PORT === null
@@ -624,23 +845,92 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
       if (adminServer) {
          adminServer.on(
             "error",
-            fatalListenError("Admin", ADMIN_PORT!, "--admin_port", mainServer),
+            fatalListenError("Admin", ADMIN_PORT!, "--admin-port", mainServer),
          );
          longTimeouts(adminServer, settings.get("admin.requestTimeoutMs"));
       }
 
       const otherServers = adminServer ? [adminServer] : [];
+      // A shutdown interrupts the materialization runs in this process, and
+      // waits for them to unwind, before the store closes: whatever began it.
+      onShutdownBegin(() =>
+         materializationService.stopRunsForShutdown(RUN_SHUTDOWN_WAITS),
+      );
+      // A stuck memory governor's exit takes the shutdown SIGTERM takes, minus
+      // the drain (readiness has been failing for memory.stuckExitAfterMs), so
+      // access records and telemetry are flushed and the store is closed.
+      // Armed once every listener has bound, so the shutdown closes them all.
+      void whenListening([
+         mainServer,
+         ...(mcpServer ? [mcpServer] : []),
+         ...otherServers,
+      ]).then(() =>
+         memoryGovernor?.setExit((code) =>
+            exitStuckProcess(
+               code,
+               // The runs' waits come before the graceful-close wait.
+               SHUTDOWN_GRACEFUL_CLOSE_TIMEOUT_SECONDS +
+                  (RUN_SHUTDOWN_WAITS.drainMs + RUN_SHUTDOWN_WAITS.cancelMs) /
+                     1000,
+               () =>
+                  // The scheduler stops as the shutdown begins (onShutdownBegin).
+                  drainAndShutdown(
+                     mainServer,
+                     mcpServer ?? null,
+                     0,
+                     SHUTDOWN_GRACEFUL_CLOSE_TIMEOUT_SECONDS,
+                     otherServers,
+                     closableStore(environmentStore),
+                     code,
+                  ),
+            ),
+         ),
+      );
+      // A boot refused because publisher.db lost rows its package folders
+      // still name, or because an interrupted write left something it cannot
+      // settle safely (#2345), has printed PUBLISHER_INIT_FAILED; it ends the
+      // process, non-zero, through the shutdown that closes the store. The
+      // close matters: a refused boot that left a log behind would read to
+      // the next boot as a crash, whose cleanup may remove a lost package's
+      // only folder, instead of being refused again.
+      void Promise.all([
+         environmentStore.finishedInitialization,
+         whenListening([
+            mainServer,
+            ...(mcpServer ? [mcpServer] : []),
+            ...otherServers,
+         ]),
+      ]).then(() => {
+         if (
+            !environmentStore.storeRowsMissing &&
+            !environmentStore.recoveryUnsettled
+         ) {
+            return;
+         }
+         process.exitCode = 1;
+         void drainAndShutdown(
+            mainServer,
+            mcpServer ?? null,
+            // Nothing was served, so nothing to drain or wait out.
+            0,
+            0,
+            otherServers,
+            closableStore(environmentStore),
+            1,
+         );
+      });
       return {
          rest: mainServer,
-         mcp: mcpServer,
+         mcp: mcpServer ?? null,
          admin: adminServer,
          shutdown: () =>
             drainAndShutdown(
                mainServer,
-               mcpServer,
+               mcpServer ?? null,
                SHUTDOWN_DRAIN_DURATION_SECONDS,
                SHUTDOWN_GRACEFUL_CLOSE_TIMEOUT_SECONDS,
                otherServers,
+               closableStore(environmentStore),
             ),
       };
    }
@@ -662,7 +952,7 @@ function fatalListenError(
    label: string,
    requestedPort: number,
    flag: string,
-   sibling: http.Server,
+   sibling: http.Server | undefined,
 ): (error: NodeJS.ErrnoException) => void {
    return (error) => {
       if (error.code === "EADDRINUSE") {
@@ -673,12 +963,22 @@ function fatalListenError(
          );
       }
       try {
-         sibling.close();
+         sibling?.close();
       } catch {
          // Best effort: the process is exiting either way.
       }
       process.exit(1);
    };
+}
+
+/**
+ * Publisher's own database as shutdown closes it, last: a store that outlives
+ * the process (a root on a persistent volume) is then reopened checkpointed
+ * instead of replaying a write-ahead log. A store that never opened closes as
+ * a no-op.
+ */
+function closableStore(environmentStore: EnvironmentStore): StoreCloser {
+   return { close: () => environmentStore.storageManager.close() };
 }
 
 /**
@@ -696,6 +996,7 @@ export async function startMainServer(
       settings.get("shutdown.drainDurationSeconds"),
       settings.get("shutdown.gracefulCloseTimeoutSeconds"),
       servers.admin ? [servers.admin] : [],
+      closableStore(app.environmentStore),
    );
    return { app, servers };
 }

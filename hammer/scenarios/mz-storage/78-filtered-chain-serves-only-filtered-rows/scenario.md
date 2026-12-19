@@ -10,7 +10,7 @@ SPDX-License-Identifier: MIT
 
 # A filtered source built ON a filtered source serves only the rows both allow
 
-The chained shape of `filtered-source-serves-only-filtered-rows`: a persisted
+The chained shape of `filtered-source-serves-only-filtered-rows-database`: a persisted
 source carrying a `where:`, and a second persisted source extending IT with a
 `where:` of its own. Both filters have to reach the answer — the child's own, and
 the parent's, which the child inherits by extending it.
@@ -47,12 +47,12 @@ sitting in the table.
 
 source: all_deals is orders_pg.sql('SELECT deal_id, amount, is_deleted, is_open FROM public.fch_deals')
 
-#@ persist name="fch_deals_tbl" storage=lake
+#@ persist name="fch_deals_tbl"
 source: deals is all_deals extend {
   where: not is_deleted
 }
 
-#@ persist name="fch_open_tbl" storage=lake
+#@ persist name="fch_open_tbl"
 source: pipeline_now is deals extend {
   where: is_open
 }
@@ -60,7 +60,7 @@ source: pipeline_now is deals extend {
 
 ## Publish
 
-expect binding: deals -> lake
+expect binding: deals -> orders_pg
 
 ## SQL what the filters select
 
@@ -104,7 +104,7 @@ Expect:
 | --------- |
 | 125       |
 
-## Connection lake_probe
+## Connection orders_pg
 
 Two declared `name=` values, two physical tables: a different `name=` is a
 different table, though with their filters set aside the two sources are the same

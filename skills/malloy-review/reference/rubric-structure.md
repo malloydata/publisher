@@ -6,9 +6,9 @@ SPDX-License-Identifier: MIT
 # Rubric: Structure
 
 **Dimension:** `structure`
-**Rules:** 5
+**Rules:** 6
 
-Applies to the organization of `.malloy` files within a package. Skip a file for structural review if it's a report (a `.malloy` file anywhere in the package whose model-level notes carry an `## artifact` tag, of either layout, `layout=grid` or `layout=linear` or the deprecated `kind=`, written as `tiles=[…]`; or a legacy query-level `# artifact` on a `query:`), which has its own conventions (the `malloy-reports` skill), or a one-off sandbox script. Do not flag a report for where it sits: no directory is required for one, and the package root is the default.
+Applies to the organization of `.malloy` files within a package. Skip a file for structural review if it's a report (a `.malloy` file anywhere in the package whose model-level notes carry an `## artifact` tag, of either layout, `layout="grid"` or `layout="linear"` or the deprecated `kind=`, written as `tiles=[…]`; or a legacy query-level `# artifact` on a `query:`), which has its own conventions (the `malloy-reports` skill), or a one-off sandbox script. Do not flag a report for where it sits: no directory is required for one, and the package root is the default.
 
 For every rule, the linked instruction-skill section is the canonical source for rationale and examples.
 
@@ -65,6 +65,16 @@ For every rule, the linked instruction-skill section is the canonical source for
 - **Detection:** count `source: X is conn.table(...)` base-source declarations per file. More than one → flag.
 - **Fix:** split each base source into its own file named after the source
 - **See:** `skill:malloy-model` § Base Source Templates (file convention is implicit; weak counterpart)
+
+---
+
+## S-06: A query stage that only adds columns
+
+- **Severity:** major (non-blocking) · **Category:** structure · machine-checkable
+- **Why:** a source built this way drops the measures, joins and views of the source it reads, and its compiled form carries a whole copy of that source. `extend` adds the same columns and keeps the rest.
+- **Detection:** `source: x is y -> { select: * } extend { ... }`, or a stage with no `group_by:`, `aggregate:`, `where:`, `calculate:` or `limit:` that lists the columns of the source it reads. A stage with any of those, or one that selects a path into an array (`v is arr.each`, a row per element), changes the rows, which `extend` would not. Skip a stage over a bound parameterized source (`s(x is 50) -> { select: * } extend { ... }`): `malloy-materialization` prescribes that shape so the source can be stored. Skip it too on a `#(materialize)` source whose base comes in under another name: that is the `served-copy-not-served` rewrite `malloy-materialization` offers, approved on its own.
+- **Fix:** `source: x is y extend { ... }`.
+- **See:** `skill:malloy-model` § Key Rules · `malloy-model/reference/query-sources.md` § Key Rules
 
 ---
 

@@ -35,6 +35,7 @@ import {
 } from "./materialization/run/storage_admin";
 import {
    isProxyDestination,
+   plansProxiesAsHost,
    refuseUnderSimulation,
    simulationActive,
    simulationStartupRefusal,
@@ -197,6 +198,32 @@ describe("a proxy destination", () => {
    });
 });
 
+describe("which loads plan proxies as the host", () => {
+   describe("with simulation on", () => {
+      useSettings(SIMULATE);
+
+      it("an unversioned package does", () => {
+         expect(plansProxiesAsHost({ publishedVersion: false })).toBe(true);
+      });
+
+      it("a published version does not, so its proxies are refused as proxies", () => {
+         expect(plansProxiesAsHost({ publishedVersion: true })).toBe(false);
+      });
+   });
+
+   describe("with simulation off", () => {
+      it("no package does", () => {
+         const { restore } = installSettings({ env: {} });
+         try {
+            expect(plansProxiesAsHost({ publishedVersion: false })).toBe(false);
+            expect(plansProxiesAsHost({ publishedVersion: true })).toBe(false);
+         } finally {
+            restore();
+         }
+      });
+   });
+});
+
 describe("with simulation on, the materialization service refuses", () => {
    useSettings(SIMULATE);
 
@@ -250,7 +277,7 @@ describe("with simulation on, the materialization service refuses", () => {
          for (const res of [
             await request(app).post(`${pkg}/materializations`).send({}),
             await request(app).delete(`${pkg}/materializations/m1`),
-            await request(app).post(`${pkg}/materializations/m1?action=stop`),
+            await request(app).post(`${pkg}/materializations/m1?action=cancel`),
             await request(app).delete(
                `${pkg}/connections/pg/materializedTables/orders`,
             ),
@@ -307,6 +334,40 @@ describe("with simulation on, the materialization service refuses", () => {
    });
 });
 
+describe("the standalone scheduler at shutdown", () => {
+   it("registers its stop to run as any shutdown begins", () => {
+      const { restore } = installSettings({
+         env: { PUBLISHER_MATERIALIZATION_SCHEDULER_ENABLED: "true" },
+      });
+      try {
+         const hooks: Array<() => void> = [];
+         let latestMoved:
+            | ((environmentName: string, packageName: string) => void)
+            | null = null;
+         const scheduler = startMaterializationSchedulerFromEnv(
+            {
+               addLatestMovedListener: (hook: typeof latestMoved) =>
+                  (latestMoved = hook),
+            } as never,
+            {} as never,
+            (hook) => hooks.push(hook),
+         );
+         expect(scheduler).not.toBeNull();
+         // A move of latest reaches the scheduler, which re-arms.
+         const rearm = sinon.spy(scheduler!, "latestMoved");
+         latestMoved!("env", "pkg");
+         expect(rearm.calledOnceWith("env", "pkg")).toBe(true);
+         const timer = () => (scheduler as unknown as { timer: unknown }).timer;
+         expect(timer()).not.toBeNull();
+         expect(hooks).toHaveLength(1);
+         hooks[0]!();
+         expect(timer()).toBeNull();
+      } finally {
+         restore();
+      }
+   });
+});
+
 describe("with simulation on, the other materialization writes refuse", () => {
    useSettings(SIMULATE);
 
@@ -314,7 +375,7 @@ describe("with simulation on, the other materialization writes refuse", () => {
       const { restore } = installSettings({
          env: {
             ...SIMULATE,
-            PUBLISHER_LOCAL_MATERIALIZATION_SCHEDULER: "true",
+            PUBLISHER_MATERIALIZATION_SCHEDULER_ENABLED: "true",
          },
       });
       try {
@@ -385,7 +446,7 @@ describe("with simulation on, the other materialization writes refuse", () => {
          serverRootPath: "/nonexistent",
       } as unknown as EnvironmentStore;
 
-      it("refuses a change on the admin API and the deprecated main routes", async () => {
+      it("refuses a change on the admin API", async () => {
          const watchMode = new WatchModeController(store);
          await expectRefused(() => watchMode.watch("dev"));
          await expectRefused(() => watchMode.unwatch());
@@ -399,24 +460,6 @@ describe("with simulation on, the other materialization writes refuse", () => {
          expect(
             (await request(admin).delete("/api/v0/watch-mode")).status,
          ).toBe(409);
-
-         const main = buildRouteApp({
-            watchModeController: watchMode,
-            environmentStore: store,
-         });
-         // The deprecated routes keep their legacy `{ error }` body.
-         for (const res of [
-            await request(main)
-               .post("/api/v0/watch-mode/start")
-               .send({ environmentName: "dev" }),
-            await request(main).post("/api/v0/watch-mode/stop"),
-         ]) {
-            expect(res.status).toBe(409);
-            expect(res.body.reason).toBeUndefined();
-            expect(res.body.error).toContain(
-               "is refused while simulated materialization is on",
-            );
-         }
       });
    });
 
@@ -426,9 +469,7 @@ describe("with simulation on, the other materialization writes refuse", () => {
 
       it("refuses a delete, an archive and a manifest binding", async () => {
          await expectRefused(() => versions.deleteVersion("pkg", "1.0.0"));
-         await expectRefused(() =>
-            versions.setArchiveStatus("pkg", "1.0.0", "archive"),
-         );
+         await expectRefused(() => versions.setArchived("pkg", "1.0.0", true));
          await expectRefused(() =>
             versions.setManifest("pkg", "1.0.0", "gs://b/manifest.json"),
          );
@@ -438,7 +479,7 @@ describe("with simulation on, the other materialization writes refuse", () => {
       it("lets an unarchive through, which reclaims nothing", async () => {
          let caught: unknown;
          try {
-            await versions.setArchiveStatus("pkg", "1.0.0", "unarchive");
+            await versions.setArchived("pkg", "1.0.0", false);
          } catch (error) {
             caught = error;
          }

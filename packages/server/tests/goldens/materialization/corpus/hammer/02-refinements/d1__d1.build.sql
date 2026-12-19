@@ -20,11 +20,10 @@ ORDER BY 1 desc NULLS LAST
 
 -- ==== <hammer>/d1/d1.malloy
 ##! experimental.persistence
-##! experimental.persistence
 
 source: orders is orders_pg.table('public.d1_orders')
 
-                                       
+                          
 source: daily_orders is orders -> {
   group_by: order_date
   aggregate:
@@ -40,5 +39,9 @@ source: daily_orders is orders -> {
   }
 }
 
-#@ persist name="d1_daily" storage=lake
-source: daily_orders__persist is daily_orders
+-- ==== <hammer>/d1/d1.malloy.materialize.malloy
+##! experimental.persistence
+import { daily_orders__mat__base is daily_orders } from 'd1.malloy'
+
+#@ persist name="d1_daily"
+source: daily_orders__mat is daily_orders__mat__base

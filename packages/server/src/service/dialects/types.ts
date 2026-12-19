@@ -17,6 +17,12 @@ import type { DuckDBConnection } from "@malloydata/db-duckdb";
 import type { Connection } from "@malloydata/malloy";
 import type { components } from "../../api";
 import type { ConnectionOrigin } from "../../config";
+import {
+   CAPABILITIES,
+   type DialectName,
+} from "../materialization/domain/dialect";
+import type { CATALOG_CONNECTION_TYPE } from "../materialization/domain/same_catalog_build";
+import type { PASSTHROUGH_SOURCE_TYPES } from "../materialization/domain/source_connection_type";
 import type { openProxy } from "../proxy";
 
 /** A connection's configured type, as the API spells it. */
@@ -27,6 +33,49 @@ export type ConnectionType = NonNullable<
 /** A connection type's static attributes, as the API reports them. */
 export type ConnectionAttributes =
    components["schemas"]["ConnectionAttributes"];
+
+/** A connection type that has a dialect of its own. */
+export type DialectedConnectionType = Exclude<ConnectionType, "publisher">;
+
+/**
+ * Malloy's dialect for each connection type that has one; a `publisher`
+ * proxy has none of its own (its dialect is the remote's). Data the
+ * registry's entries report ({@link attributesOf}) and the connection
+ * modules the registry imports read (`connection_type.ts`), so it is stated
+ * once, here, beside the entry's shape.
+ */
+export const CONNECTION_TYPE_DIALECTS: Readonly<
+   Record<DialectedConnectionType, DialectName>
+> = Object.freeze({
+   bigquery: "standardsql",
+   databricks: "databricks",
+   duckdb: "duckdb",
+   ducklake: "duckdb",
+   motherduck: "duckdb",
+   mysql: "mysql",
+   postgres: "postgres",
+   snowflake: "snowflake",
+   sqlserver: "sqlserver",
+   trino: "trino",
+});
+
+/**
+ * Connection type `type`'s attributes: its dialect
+ * ({@link CONNECTION_TYPE_DIALECTS}), and whether it can hold a table, that
+ * dialect's row's (`canPersist`, the inverse of `DialectFacts.readOnly`).
+ */
+export function attributesOf(
+   type: DialectedConnectionType,
+   own: { isPool: boolean; canStream: boolean },
+): Readonly<ConnectionAttributes> {
+   const dialectName = CONNECTION_TYPE_DIALECTS[type];
+   return Object.freeze({
+      dialectName,
+      isPool: own.isPool,
+      canPersist: !CAPABILITIES[dialectName].readOnly,
+      canStream: own.canStream,
+   });
+}
 
 /** A connection as the API carries it. */
 export type ApiConnection = components["schemas"]["Connection"];
@@ -71,8 +120,12 @@ export interface AttachedDatabaseDialect {
    secretName?(name: string): string;
 }
 
-/** A source warehouse type that exposes a native DuckDB query-passthrough. */
-export type FederatedSourceType = "bigquery" | "snowflake" | "postgres";
+/**
+ * A source warehouse type that exposes a native DuckDB query-passthrough:
+ * one of materialization's `PASSTHROUGH_SOURCE_TYPES`, whose registry entry
+ * must carry a {@link PassthroughDialect} ({@link ConnectionDialect}).
+ */
+export type FederatedSourceType = (typeof PASSTHROUGH_SOURCE_TYPES)[number];
 
 /**
  * The result of federating a source connection onto a build session: the
@@ -80,7 +133,8 @@ export type FederatedSourceType = "bigquery" | "snowflake" | "postgres";
  *  - bigquery: the resolved project id (`bigquery_query('<project>', '<sql>')`),
  *  - snowflake: the created secret name (`snowflake_query('<sql>', '<secret>')`),
  *  - postgres: the ATTACH alias (`postgres_query('<alias>', '<sql>')`), a
- *    fresh reserved name per federation, never the connection's name.
+ *    fresh reserved name per federation, never the connection's name,
+ *  - mysql: likewise its ATTACH alias (`mysql_query('<alias>', '<sql>')`).
  */
 export interface FederatedHandle {
    handle: string;
@@ -93,8 +147,9 @@ export interface FederatedHandle {
    privateAlias?: string;
    /**
     * Releases what the federation holds outside the DuckDB session (the SSH
-    * tunnel of a proxied Postgres source), which disposing the session does not
-    * close. The build session calls this in its `finally`.
+    * tunnel of a proxied Postgres source, and a Postgres source's session
+    * reservation in the session broker), which disposing the session does
+    * not close. The build session calls this in its `finally`.
     */
    close?: () => Promise<void>;
 }
@@ -111,12 +166,15 @@ export interface FederationConfig {
    bigqueryConnection?: components["schemas"]["BigqueryConnection"];
    snowflakeConnection?: components["schemas"]["SnowflakeConnection"];
    postgresConnection?: components["schemas"]["PostgresConnection"];
+   mysqlConnection?: components["schemas"]["MysqlConnection"];
    /**
     * The connection's proxy. A build must tunnel a proxied Postgres source as
     * the query path does, or the passthrough dials the database host the
     * bastion exists to keep unreachable.
     */
    proxy?: components["schemas"]["ConnectionProxy"];
+   /** The connection's own pool sizes: its build's attach reserves from its `build` pool. */
+   poolSizes?: { query?: number; build?: number };
 }
 
 /** Injection seam for tests: how a proxied federation opens its tunnel. */
@@ -170,12 +228,24 @@ export interface DestinationAttachMode {
     */
    managed?: boolean;
    /**
+    * For a managed connection: the schemas its environment's storage
+    * destinations over the same catalog write extracts into, which its
+    * storage secret reaches beside `main` and `readableSchemas`.
+    */
+   extractSchemas?: string[];
+   /**
     * First-attach settings, which DuckLake fixes in the catalog when it creates
     * it and ignores on a catalog that already exists. Only a catalog create
     * (the admin API's POST /catalogs) sets them.
     */
    encrypted?: boolean;
    dataInliningRowLimit?: number;
+   /**
+    * Called once the ATTACH statement itself has succeeded, before the setup
+    * after it (the storage secret among it), so a caller can tell a failed
+    * ATTACH from a failure that followed one.
+    */
+   onAttached?: () => void;
 }
 
 /**
@@ -213,13 +283,21 @@ export interface DestinationDialect {
 }
 
 /**
- * The environment's release of a deleted connection's local DuckDB file,
- * by the method that runs it (connection_service.ts).
+ * The environment's retirement of a deleted connection's local DuckDB file,
+ * by the method that runs it (connection_service.ts): the file moves aside at
+ * the delete, and is removed once its generation is released.
  */
-export type FileCleanup = "deleteDuckDBConnection";
+export type FileCleanup = "retireDuckDBConnectionFile";
 
 /** How one connection type lists its schemas and the tables in one schema. */
 export interface Introspector {
+   /**
+    * Whether a connection of this type reads its tables on another server
+    * (the `publisher` type, whose remote Publisher reads and quotes a table
+    * path itself), so a table read hands it the path as given rather than
+    * quoted for its dialect. Absent on a direct connection.
+    */
+   readonly forwardsTableReads?: true;
    schemas(
       connection: ApiConnection,
       malloyConnection: Connection,
@@ -231,6 +309,15 @@ export interface Introspector {
       tableNames?: string[],
    ): Promise<ApiTable[]>;
    /**
+    * Whether {@link tables} puts a catalog or database in front of
+    * `schemaName` in each table's `resource` (`<catalog>.<schema>.<table>`).
+    * Absent: it never does, and writes `<schema>.<table>`.
+    */
+   listedPathHasCatalog?(
+      connection: ApiConnection,
+      schemaName: string,
+   ): boolean;
+   /**
     * A table's stats, answered by another server: the `publisher` type
     * forwards the connection resource's `stats` route to its remote
     * connection. Absent on a direct connection, which Publisher's own
@@ -240,6 +327,8 @@ export interface Introspector {
       connection: ApiConnection,
       schemaName: string,
       tablePath: string,
+      /** Aborts the forward, besides its own introspection timeout. */
+      signal?: AbortSignal,
    ): Promise<ApiTableStats>;
    /**
     * A table's columns with their native types and collations, answered by
@@ -257,12 +346,75 @@ export interface Introspector {
 export type ApiTableStats = components["schemas"]["TableStats"];
 
 /**
+ * What a table route's relation is, as a table read with
+ * `include=collations` reports it in `relationKind`. On BigQuery `table`
+ * covers a base table, a snapshot and a clone, whose columns carry their own
+ * collations, and `foreign_table` is an external table; `relation` is a
+ * kind the catalog names but this list does not.
+ */
+export type RelationKind = NonNullable<ApiTable["relationKind"]>;
+
+/**
+ * Every {@link RelationKind}, as the API document's enum names them: a
+ * record total over the enum, so a value the document adds or drops does
+ * not compile until it is listed here.
+ */
+export const RELATION_KINDS = Object.keys({
+   table: true,
+   partitioned_table: true,
+   materialized_view: true,
+   view: true,
+   foreign_table: true,
+   index: true,
+   partitioned_index: true,
+   sequence: true,
+   toast_table: true,
+   composite_type: true,
+   relation: true,
+} satisfies Record<RelationKind, true>) as readonly RelationKind[];
+
+/**
+ * A relation kind in words, for a message: `materialized view`, `TOAST
+ * table`. On BigQuery (Malloy dialect `standardsql`) a `foreign_table` is an
+ * external table, the name BigQuery gives it.
+ */
+export function relationKindWords(
+   kind: RelationKind,
+   dialect?: string,
+): string {
+   if (kind === "toast_table") return "TOAST table";
+   if (kind === "foreign_table" && dialect === "standardsql") {
+      return "external table";
+   }
+   return kind.replace(/_/g, " ");
+}
+
+/**
+ * Where a BigQuery table read with `include=collations` read its collations,
+ * in `collationRead`: `information_schema`, the dataset's
+ * `INFORMATION_SCHEMA`, which a build reads too; `table_metadata`, the
+ * table's own metadata (BigQuery's `tables.get`), which a build does not
+ * read.
+ */
+export type CollationRead = NonNullable<ApiTable["collationRead"]>;
+
+/** Every {@link CollationRead}, total over the API document's enum. */
+export const COLLATION_READS = Object.keys({
+   information_schema: true,
+   table_metadata: true,
+} satisfies Record<CollationRead, true>) as readonly CollationRead[];
+
+/**
  * The collation fields a table read with `include=collations` carries, as a
  * proxy relays them from its remote (`method: "host"`).
  */
 export interface ForwardedCollations {
    method: "host";
    asOf: string;
+   /** What the remote read the relation as; absent when it did not read it. */
+   relationKind?: RelationKind;
+   /** BigQuery: where the remote read the collations. */
+   collationRead?: CollationRead;
    columns?: {
       name: string;
       nativeType: string;
@@ -273,10 +425,54 @@ export interface ForwardedCollations {
    collationUnsupported?: string;
 }
 
-/** One connection type's entry in the registry. */
-export interface ConnectionDialect {
-   /** The type this entry is for, as its registry key. */
-   readonly type: ConnectionType;
+/**
+ * `collationUnsupported` for a BigQuery table with more field paths than its
+ * read takes. It holds until the table changes.
+ */
+export const TOO_MANY_FIELD_PATHS =
+   "The table has too many fields to read their collations";
+
+/**
+ * `collationUnsupported` for a proxy's relayed answer whose column list it
+ * cut, or which held a column it could not relay. It holds until the table
+ * changes.
+ */
+export const RELAYED_COLUMNS_CUT =
+   "The remote's column list was too long, or held a column that could not be relayed";
+
+/**
+ * `key` is required on an entry for a type in `In`, absent on one outside it,
+ * and optional on an entry whose type is not narrowed: a registry entry
+ * carries what materialization's domain says its type has, or does not
+ * compile.
+ */
+type Carried<T, In, K extends string, V> = [T] extends [In]
+   ? { readonly [P in K]: V }
+   : [T] extends [Exclude<ConnectionType, In>]
+     ? { readonly [P in K]?: never }
+     : { readonly [P in K]?: V };
+
+/**
+ * One connection type's entry in the registry. A passthrough is carried by
+ * exactly the {@link FederatedSourceType}s and a destination by exactly the
+ * catalog type (`CATALOG_CONNECTION_TYPE`), both checked by type.
+ */
+export type ConnectionDialect<T extends ConnectionType = ConnectionType> =
+   ConnectionEntry & { readonly type: T } & Carried<
+         T,
+         FederatedSourceType,
+         "passthrough",
+         PassthroughDialect
+      > &
+      Carried<
+         T,
+         typeof CATALOG_CONNECTION_TYPE,
+         "destination",
+         DestinationDialect
+      >;
+
+/** What every connection type's entry carries. */
+interface ConnectionEntry {
    /**
     * What the API reports for a connection of this type before it is opened:
     * its Malloy dialect, whether it pools, persists and streams. Undefined
@@ -321,8 +517,4 @@ export interface ConnectionDialect {
    readonly fileCleanup?: FileCleanup;
    /** How a database of this type is attached; absent when it cannot be. */
    readonly attached?: AttachedDatabaseDialect;
-   /** How a build reads a source of this type; absent when it cannot. */
-   readonly passthrough?: PassthroughDialect;
-   /** How a catalog of this type is attached; absent when it cannot be. */
-   readonly destination?: DestinationDialect;
 }

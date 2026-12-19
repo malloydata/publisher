@@ -122,8 +122,8 @@ RUN echo "${ADBC_HEADER_SHA256}  /src/adbc-shim/adbc.h" | sha256sum -c - && \
 # `workspace:*`). Its own stage so that prod-deps copies in only the pinned
 # files: a release changes these manifests' versions, and a COPY of them
 # straight into prod-deps would change its cache key there, before any step
-# could pin them. The workspaces listed here match the builder's and the final
-# stage's lists.
+# could pin them. The workspaces listed here match the builder's list, so the
+# two resolve the same dependency versions.
 FROM oven/bun:1.4.4-slim AS prod-manifests
 WORKDIR /publisher
 COPY packages/server/package.json ./packages/server/package.json
@@ -132,41 +132,47 @@ COPY packages/sdk/package.json ./packages/sdk/package.json
 COPY scripts/set-version.mjs ./scripts/
 RUN bun scripts/set-version.mjs 0.0.0 packages/*/package.json
 
-# Production node_modules, from the dependency manifests alone. Its own stage,
-# on the plain bun base rather than base-deps, so its build cache is keyed on
-# bun.lock, patches/ and the prepared manifests: the final stage copies the
-# result with COPY --link, so the tree keeps its layer digest from one release
-# to the next until a dependency changes. An install in the final stage would
+# Production node_modules. Its own stage, on the plain bun base rather than
+# base-deps, so its build cache is keyed on bun.lock, patches/, the prepared
+# manifests, externals.ts and the prune script: the final stage copies the result
+# with COPY --link, so the tree keeps its layer digest from one release to the
+# next until one of those changes. An install in the final stage would
 # sit after the dist/ copies and on top of base-deps (which APT_REFRESH rebuilds
 # daily), so it would rerun, and its layer re-ship, on every release. The final
-# stage ships the real package.json files from the builder.
+# stage ships only packages/server/package.json from the builder.
 FROM oven/bun:1.4.4-slim AS prod-deps
 WORKDIR /publisher
 COPY package.json bun.lock ./
 COPY patches/ ./patches/
 COPY --from=prod-manifests /publisher/packages/ ./packages/
-# The committed bun.lock covers every workspace under packages/, and the image
-# carries three, so it is re-resolved for those three first, as the builder's
-# `bun install` does. `--production` then installs from it frozen. The cache is
-# locked because the builder installs into the same cache, and the two stages
-# build in parallel.
+COPY packages/server/externals.ts ./packages/server/
+COPY packages/server/scripts/prune-node-modules.ts ./packages/server/scripts/
+# bun.lock is re-resolved for the three workspaces this stage carries, as the
+# builder's `bun install` does, so versions match the builder's. Only the
+# server's dependencies are installed (dist/app compiles in the Console's), and
+# the prune, in the same RUN so no layer holds the full tree, keeps only the
+# closure of externals.ts: all the bundle loads at run time. Locked: the builder
+# installs into the same cache in parallel.
 #
 # Only the root node_modules leaves this stage. A workspace-local one (bun makes
 # packages/<name>/node_modules when a dependency's version conflicts with the
 # root's) would be left behind and fail the server at startup, so the install
 # refuses to produce one.
 RUN --mount=type=cache,target=/root/.bun/install/cache,sharing=locked \
-    bun install --lockfile-only && bun install --production && \
+    bun install --lockfile-only && bun install --production --filter @malloy-publisher/server && \
     if ls -d packages/*/node_modules >/dev/null 2>&1; then \
       echo "workspace-local node_modules the final stage would not copy:" packages/*/node_modules >&2; exit 1; \
-    fi
+    fi && \
+    bun packages/server/scripts/prune-node-modules.ts /publisher/node_modules
 
-# DuckDB extensions, baked with the same @duckdb/node-api the server runs. Keyed
+# DuckDB extensions, baked with the same @duckdb/node-api the server runs: this
+# stage is built FROM prod-deps, so it loads node-api from the pruned tree. Keyed
 # on prod-deps' inputs and the bake script, so like prod-deps it ships as a layer
-# that keeps its digest until a production dependency changes; a bake in the
-# server build would rerun, with new file timestamps, on every release. The bake is strict
-# here: with this cache key a bake that skipped an extension would be reused by
-# every later build, so any extension that fails to install fails the stage.
+# that keeps its digest until a production dependency, externals.ts or the prune
+# script changes; a bake in the server build would rerun, with new file
+# timestamps, on every release. The bake is strict here: with this cache key a
+# bake that skipped an extension would be reused by every later build, so any
+# extension that fails to install fails the stage.
 FROM prod-deps AS duckdb-extensions
 # The bake downloads from extensions.duckdb.org over TLS, and bun:slim ships no
 # CA certificates.
@@ -193,7 +199,7 @@ COPY package.json bun.lock api-doc.yaml ./
 # patchedDependencies in package.json point at patches/; bun install refuses to
 # run without the patch files, so they have to arrive before it does.
 COPY patches/ ./patches/
-COPY scripts/add-license-headers.mjs ./scripts/
+COPY scripts/add-license-headers.mjs scripts/generate-api-client.mjs ./scripts/
 COPY packages/server/package.json ./packages/server/package.json
 COPY packages/app/package.json ./packages/app/package.json
 COPY packages/sdk/package.json ./packages/sdk/package.json
@@ -202,6 +208,14 @@ COPY packages/sdk/package.json ./packages/sdk/package.json
 # prod-deps, which installs into the same cache in parallel.
 RUN --mount=type=cache,target=/root/.bun/install/cache,sharing=locked \
     bun install
+
+# The SDK build generates its API client with openapi-generator, whose npm wrapper
+# downloads the generator's JAR (the version packages/sdk/openapitools.json names,
+# ~32 MB, from the downloadUrl it names) the first time it runs. Fetched here, in a
+# layer keyed on that file and the install above, so a build reuses it instead of
+# downloading it again.
+COPY packages/sdk/openapitools.json ./packages/sdk/openapitools.json
+RUN cd packages/sdk && bunx openapi-generator-cli version
 
 # Build SDK first
 COPY packages/sdk/ ./packages/sdk/
@@ -222,6 +236,19 @@ WORKDIR /publisher/packages/server
 # edit to the admin spec would invalidate the dependency install layer.
 COPY admin-api-doc.yaml /publisher/
 COPY packages/server/ ./
+# The version the image reports, written into the manifests here rather than in
+# the checkout: the repository's read 0.0.0-dev, and a real version in the
+# manifests copied above bun install would change that layer's cache key on
+# every canary and release. The server bundle is the only build output that
+# inlines it (src/version.ts), so nothing before this step depends on it. Empty
+# in a local build, which keeps 0.0.0-dev.
+ARG PUBLISHER_VERSION=""
+COPY scripts/set-version.mjs /publisher/scripts/
+RUN if [ -n "$PUBLISHER_VERSION" ]; then \
+      bun /publisher/scripts/set-version.mjs "$PUBLISHER_VERSION" \
+        /publisher/packages/server/package.json /publisher/packages/app/package.json \
+        /publisher/packages/sdk/package.json; \
+    fi
 RUN --mount=type=cache,target=/root/.bun \
     bun run build:server-only:bundle
 
@@ -241,11 +268,10 @@ COPY --link --from=prod-deps /publisher/node_modules /publisher/node_modules
 # root-owned, so the server cannot modify one in place. The server root
 # directory itself is owned by uid 1000, because publisher.db is created
 # directly in it, and that lets the server rename aside and replace any of its
-# top-level entries: package.json, bun.lock, and the packages/ and
-# node_modules/ directories. Such a change lasts as long as the container. Some
-# storage drivers, Docker's default overlayfs among them, refuse to rename a
-# directory that comes from an image layer; that limit belongs to the driver,
-# not this image.
+# top-level entries: the packages/ and node_modules/ directories. Such a change
+# lasts as long as the container. Some storage drivers, Docker's default
+# overlayfs among them, refuse to rename a directory that comes from an image
+# layer; that limit belongs to the driver, not this image.
 #
 # publisher_data/ and ducklake_data/ are created here, owned by that user,
 # because Docker seeds a new named volume from the image's directory, ownership
@@ -263,21 +289,19 @@ RUN mkdir -p /publisher/publisher_data /publisher/ducklake_data && \
 # (Docker Hub / GHCR), and Docker Desktop. The description is kept short
 # (some tools truncate at 80–120 chars); the `documentation` URL points
 # at the root README's Docker section for build/run/mount-path details.
+# `vendor` names Credible, which maintains Publisher, since the image's ms2data
+# namespace does not. docker-image.yml's metadata step sets title, description,
+# source, url and licenses over these at release, but no vendor, so it stays.
 LABEL org.opencontainers.image.title="Malloy Publisher" \
     org.opencontainers.image.description="Open-source semantic model server for Malloy (REST :4000, MCP :4040)." \
     org.opencontainers.image.source="https://github.com/malloydata/publisher" \
     org.opencontainers.image.documentation="https://github.com/malloydata/publisher#docker" \
-    org.opencontainers.image.licenses="MIT"
+    org.opencontainers.image.licenses="MIT" \
+    org.opencontainers.image.vendor="Credible"
 
 # Copy built artifacts from builder
-COPY --from=builder /publisher/package.json /publisher/bun.lock ./
-COPY --from=builder /publisher/patches/ /publisher/patches/
-COPY --from=builder /publisher/packages/app/dist/ /publisher/packages/app/dist/
-COPY --from=builder /publisher/packages/app/package.json /publisher/packages/app/package.json
 COPY --from=builder /publisher/packages/server/dist/ /publisher/packages/server/dist/
 COPY --from=builder /publisher/packages/server/package.json /publisher/packages/server/package.json
-COPY --from=builder /publisher/packages/sdk/dist/ /publisher/packages/sdk/dist/
-COPY --from=builder /publisher/packages/sdk/package.json /publisher/packages/sdk/package.json
 
 # Carry over the DuckDB extensions baked in the duckdb-extensions stage. They
 # live in ~/.duckdb/extensions/v<version>/, which the runtime engine reads at
@@ -381,6 +405,21 @@ ENV NODE_ENV=production
 # when the host does not have the variable, which re-enables the write. The
 # image uses the current names, so a plain boot logs no deprecation warning.
 ENV PUBLISHER_MCP_CONFIG_FILE_ENABLED=false
+# The logs store is off in the image, as it is everywhere by default: a
+# container's filesystem is usually thrown away, and the store is readable by
+# anyone who can reach the server. Set here as well so the image says so. A
+# collector set with OTEL_EXPORTER_OTLP_ENDPOINT receives every event either
+# way. Pass -e PUBLISHER_LOGS_ENABLED=true, with publisher_data on a volume,
+# to keep them in the container.
+ENV PUBLISHER_LOGS_ENABLED=false
+# Every blocking DuckDB call runs on the runtime's native worker pool, which Bun
+# sizes to the container's CPUs (4 on a 4-CPU pod), so it caps how many
+# statements run at once across every DuckDB instance in the process. Mostly
+# waiting statements (a catalog round trip, an object-storage read) want more:
+# 16 leaves room for a storage destination's sessions beside package sandboxes
+# and builds, at a thread count negligible against pids.max. Read once at
+# process start, so it is set here, not by the server. See docs/deployment.md.
+ENV UV_THREADPOOL_SIZE=16
 ENV PATH="/home/bun/.duckdb/cli/${DUCKDB_VERSION}:$PATH"
 # Set rather than left to USER, which derives HOME from /etc/passwd: run as
 # `--user 0`, the server would otherwise resolve ~/.duckdb under /root and find
@@ -403,17 +442,21 @@ ENV NODE_EXTRA_CA_CERTS=/etc/ssl/certs/rds-global-bundle.pem
 # 4040); this just makes them discoverable.
 EXPOSE 4000 4040
 
-# Healthy while the server answers queries: `serving`, or `throttled`, where
-# memory back-pressure refuses new package loads but queries are still
-# answered. `initializing` and `draining` are not healthy. start-period covers a
-# first boot that loads every configured package (the same 90 s as
-# docker-compose.example.yml), so a slow start reads as "starting", not
-# "unhealthy". The port follows PUBLISHER_PORT; a `--port` passed by overriding
-# CMD is not seen here, so set PUBLISHER_PORT instead, or override the check.
+# Healthy while liveness answers 200 and the server answers queries: `serving`,
+# or `throttled`, where memory back-pressure refuses new package loads but
+# queries are still answered. `initializing` and `draining` are not healthy.
+# start-period covers a first boot that loads every configured package (the
+# same 90 s as docker-compose.example.yml), so a slow start reads as
+# "starting", not "unhealthy". The port follows PUBLISHER_PORT; a `--port`
+# passed by overriding CMD is not seen here, so set PUBLISHER_PORT instead, or
+# override the check.
+# Liveness is the strict form: a container serves one deployment, so a DuckDB
+# connection it cannot recover is worth a restart (docs/deployment.md).
 # Docker and Compose act on this; Kubernetes ignores it and uses its own probes,
-# which should hit the same endpoint.
+# where a pod shared by many tenants keeps the plain liveness probe.
 HEALTHCHECK --interval=30s --timeout=5s --start-period=90s --retries=3 \
-    CMD curl -fsS "http://127.0.0.1:${PUBLISHER_PORT:-4000}/api/v0/status" \
+    CMD curl -fsS "http://127.0.0.1:${PUBLISHER_PORT:-4000}/health/liveness?strict=true" >/dev/null \
+        && curl -fsS "http://127.0.0.1:${PUBLISHER_PORT:-4000}/api/v0/status" \
         | grep -Eq '"operationalState":"(serving|throttled)"' || exit 1
 
 # Pass --root explicitly so the zero-arg bundled-default trigger

@@ -4,10 +4,11 @@
 The audit exists because `expectedEntities.required` is what "did the agent ask
 for it" and "was it retrieved" are both computed against, so an id retrieval
 cannot deliver makes both numbers fiction -- and the case then reports a
-retrieval miss forever, which reads as the model's fault rather than the key's.
+retrieval miss forever, which reads as the model's fault rather than the golden's.
 """
 from __future__ import annotations
 
+import io
 import os
 import sys
 import unittest
@@ -79,15 +80,35 @@ class Findable(unittest.TestCase):
         self.assertIn("unknown entity kind", f[0])
 
     def test_requiredanyof_members_are_checked_too(self):
-        # A group is satisfied by any member, so a dead member is not fatal to
-        # the case -- but it is still an id nothing can deliver, and a group
-        # whose every member is dead is a case that can never score.
+        # Every member is searched. A dead member of a group another member
+        # satisfies is a route not taken, as score_retrieval reads the group:
+        # a note on its row, not a finding. A group with every member dead
+        # is a case that can never score, and is one.
         f, rows = self.run_check([case("q", any_of=[
             ["measure:flights:flight_count", "measure:flights:gone"]])])
-        # Both members are searched; only the dead one is a finding.
         self.assertEqual(len(rows), 2)
+        self.assertEqual(f, [])
+        self.assertTrue(next(r for r in rows if r["entity_id"] == "measure:flights:gone")["coveredByGroup"])
+        f, _ = self.run_check([case("q", any_of=[["measure:flights:gone", "measure:flights:lost"]])])
+        self.assertEqual(len(f), 2)
+
+    def test_a_member_is_a_finding_only_for_the_cases_whose_group_it_leaves_short(self):
+        f, _ = self.run_check([
+            case("q1", any_of=[["measure:flights:flight_count", "measure:flights:gone"]]),
+            case("q2", ["measure:flights:gone"])])
         self.assertEqual(len(f), 1)
-        self.assertIn("gone", f[0])
+        self.assertIn("(required by q2)", f[0])
+
+    def test_the_same_name_on_a_sibling_source_is_not_delivered(self):
+        # The FeederWatch shape: checklist_count named on observations, served
+        # on checklists. Since SC2 that name on another source is not delivered;
+        # the group is still met by the member that came back on its own source.
+        f, rows = self.run_check([case("q", any_of=[
+            ["measure:observations:flight_count", "measure:flights:flight_count"]])])
+        self.assertEqual(f, [])
+        self.assertEqual({r["entity_id"]: r["delivery"] for r in rows},
+                         {"measure:observations:flight_count": "missing",
+                          "measure:flights:flight_count": "exact"})
 
     def test_one_entity_required_by_six_cases_is_searched_once(self):
         cases = [case(f"q{i}", ["measure:flights:flight_count"]) for i in range(6)]
@@ -114,6 +135,57 @@ class Findable(unittest.TestCase):
         f, _ = self.run_check([case("q1", ["measure:flights:gone"]),
                                case("q2", ["measure:flights:gone"])])
         self.assertIn("q1, q2", f[0])
+
+    def test_a_golden_search_targets_ids_are_checked_too(self):
+        # An id under a search target that names nothing scores a miss on that
+        # target every run, the same defect as one in the case's own list.
+        c = {"qid": "q", "searchTargets": [
+            {"target_type": "measure", "search_text": "flight count",
+             "expectedEntities": {"required": ["measure:flights:gone"]}}]}
+        f, _ = self.run_check([c])
+        self.assertEqual(len(f), 1)
+        self.assertIn("measure:flights:gone", f[0])
+
+
+class GoldenTargetsAsWritten(unittest.TestCase):
+    """Each golden target is sent with its own type and text."""
+
+    def setUp(self):
+        self._real = check_findable.get_context
+        check_findable.get_context = fake_get_context
+
+    def tearDown(self):
+        check_findable.get_context = self._real
+
+    def targets(self, *ts):
+        return check_findable.check_targets(
+            [{"qid": "q", "searchTargets": list(ts)}], "http://x/mcp", "e", "p")
+
+    def test_a_target_whose_own_search_finds_its_key_is_silent(self):
+        f, rows = self.targets(
+            {"target_type": "measure", "search_text": "flight count",
+             "expectedEntities": {"required": ["measure:flights:flight_count"]}})
+        self.assertEqual(f, [])
+        self.assertEqual(rows[0]["missing"], [])
+
+    def test_a_target_worded_unlike_the_model_is_a_finding(self):
+        # The entity exists and is findable by its own name; the golden's
+        # wording does not reach it, so no agent searching that way can.
+        f, _ = self.targets(
+            {"target_type": "measure", "search_text": "number of flights",
+             "expectedEntities": {"required": ["measure:flights:flight_count"]}})
+        self.assertEqual(len(f), 1)
+        self.assertIn("'number of flights' does not return "
+                      "measure:flights:flight_count", f[0])
+
+    def test_a_target_whose_key_comes_back_only_from_a_sibling_source_is_a_finding(self):
+        f, _ = self.targets({"target_type": "measure", "search_text": "flight count",
+                             "expectedEntities": {"required": ["measure:observations:flight_count"]}})
+        self.assertEqual(len(f), 1)
+
+    def test_a_target_with_no_key_is_not_searched(self):
+        _, rows = self.targets({"target_type": "source", "search_text": "x"})
+        self.assertEqual(rows, [])
 
 
 class ServerCannotSearch(unittest.TestCase):
@@ -174,13 +246,18 @@ class Phrase(unittest.TestCase):
 class KindMap(unittest.TestCase):
     def test_it_inverts_the_forward_map_the_server_pins(self):
         # `score_retrieval.KINDS_BY_TARGET` is pinned against the server's own
-        # table. This is its inverse and must not drift from it.
+        # table. A kind can be returned by more than one target type (a
+        # dimension answers `dimension` and `dimensional_value`), so the
+        # inverse must name a target type that returns the kind.
         import score_retrieval
+        kinds_seen = set()
         for target, kinds in score_retrieval.KINDS_BY_TARGET.items():
             for kind in kinds:
-                self.assertEqual(check_findable.TARGET_FOR_KIND.get(kind),
-                                 target,
-                                 f"{kind} should be searched as {target}")
+                kinds_seen.add(kind)
+                inverse = check_findable.TARGET_FOR_KIND.get(kind)
+                self.assertIn(kind, score_retrieval.KINDS_BY_TARGET.get(inverse, set()),
+                              f"{kind} is searched as {inverse}, which never returns it")
+        self.assertIn("dimension", kinds_seen)
 
 
 class CompiledModel(unittest.TestCase):
@@ -211,7 +288,7 @@ class CompiledModel(unittest.TestCase):
     def test_an_implicit_column_is_NOT_a_finding(self):
         # The grep false positive: `own_type` appears zero times in the
         # .malloy and is exposed by the source. Acting on that finding deletes
-        # a good entity from the key.
+        # a good entity from the golden.
         self.assertEqual(self.find("dimension:airports:own_type"), [])
 
     def test_a_field_that_does_not_exist_is_a_finding(self):
@@ -270,6 +347,36 @@ def fake_model_doc(queries=(), fields=(("carrier", "dimension"),)):
             "queries": [dict(q) for q in queries]}
 
 
+def read_stubbed(doc, read=None, entities=None):
+    """`compiled_entities`' per-doc walk (or `read`'s), with the HTTP calls stubbed. `entities` is what the
+    package's entities route answers; with none, that route is not there (404)."""
+    import json as _json
+    import urllib.request as _u
+    real = _u.urlopen
+
+    class Resp:
+        def __init__(self, payload): self.payload = payload
+        def read(self): return _json.dumps(self.payload).encode()
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+
+    def fake(req, timeout=30):
+        url = req.full_url if hasattr(req, "full_url") else str(req)
+        if url.endswith("/entities"):
+            if entities is None:
+                import urllib.error as _e
+                raise _e.HTTPError(url, 404, "Not Found", None, None)
+            return Resp(entities)
+        return Resp([{"path": "m.malloy"}] if url.endswith("/models")
+                    else doc)
+
+    _u.urlopen = fake
+    try:
+        return (read or check_findable.compiled_entities)("http://x", "e", "p")
+    finally:
+        _u.urlopen = real
+
+
 class CompiledQueries(unittest.TestCase):
     """A model-level named query is not a field and never appears under
     `sourceInfos`; `FieldInfoType` has no `query`. Read from the response's own
@@ -277,27 +384,7 @@ class CompiledQueries(unittest.TestCase):
     the exact false positive `compiled_entities` exists to end."""
 
     def declared_from(self, doc):
-        """`compiled_entities`' per-doc walk, with the two HTTP calls stubbed."""
-        import json as _json
-        import urllib.request as _u
-        real = _u.urlopen
-
-        class Resp:
-            def __init__(self, payload): self.payload = payload
-            def read(self): return _json.dumps(self.payload).encode()
-            def __enter__(self): return self
-            def __exit__(self, *a): return False
-
-        def fake(req, timeout=30):
-            url = req.full_url if hasattr(req, "full_url") else str(req)
-            return Resp([{"path": "m.malloy"}] if url.endswith("/models")
-                        else doc)
-
-        _u.urlopen = fake
-        try:
-            return check_findable.compiled_entities("http://x", "e", "p")
-        finally:
-            _u.urlopen = real
+        return read_stubbed(doc)
 
     def test_a_named_query_is_declared(self):
         declared = self.declared_from(fake_model_doc(
@@ -326,6 +413,87 @@ class CompiledQueries(unittest.TestCase):
         declared = self.declared_from(fake_model_doc(
             queries=[{"name": "adhoc"}]))
         self.assertNotIn("query:adhoc", declared["flights"])
+
+
+class FieldFacts(unittest.TestCase):
+    """Each field's own description and value index, read from its annotations."""
+
+    def test_a_field_s_doc_and_index_lines_and_a_joined_field_by_its_path(self):
+        doc = {"sourceInfos": [{"name": "orders", "schema": {"fields": [
+            {"name": "region", "kind": "dimension",
+             "annotations": [{"value": "#(doc) Sales region\n"}, {"value": "#(index)\n"}]},
+            {"name": "total", "kind": "measure", "annotations": ["#(index)"]},
+            {"name": "status", "kind": "dimension", "annotations": [{"value": "# label=Status\n"}]},
+            {"name": "buyer", "kind": "join", "schema": {"fields": [
+                {"name": "state", "kind": "dimension", "annotations": [{"value": "#(index)\n"}]}]}}]}}]}
+        rows = read_stubbed(doc, read=check_findable.field_facts)
+        self.assertEqual([(r["name"], r["kind"], r["described"], r["indexed"]) for r in rows], [
+            ("region", "dimension", True, True), ("total", "measure", False, False),
+            ("status", "dimension", False, False), ("buyer.state", "dimension", False, True)])
+        self.assertEqual({r["model_path"] for r in rows}, {"m.malloy"})
+
+    DOC = {"sourceInfos": [{"name": "orders", "schema": {"fields": [
+        {"name": "total", "kind": "measure"},
+        {"name": "buyer", "kind": "join", "schema": {"fields": [
+            {"name": "state", "kind": "dimension"},
+            {"name": "home", "kind": "join", "schema": {"fields": [{"name": "city", "kind": "dimension"}]}}]}},
+        {"name": "lines", "kind": "join", "schema": {"fields": [{"name": "sku", "kind": "dimension"}]}}]}}]}
+    # The server's entities route: what each join field joins. `buyer` reads the source `customers`, a
+    # name no field path holds; `lines` reads a table inside the join, which has no card of its own.
+    ENTITIES = [{"modelPath": "m.malloy", "fields": [
+        {"name": "total", "source": "orders", "kind": "measure"},
+        {"name": "buyer", "source": "orders", "kind": "join",
+         "join": {"sourceName": "customers", "sourcePath": "m.malloy", "nested": False, "relationship": "one"}},
+        {"name": "lines", "source": "orders", "kind": "join", "join": {"nested": True, "relationship": "many"}}]}]
+
+    def test_a_field_reached_through_a_join_says_which_source_the_join_reads(self):
+        """From the server's own word (the entities route), never from the join's name: `buyer` reads
+        `customers`. A deeper path names the source its FIRST join reads. A join that reads no named
+        source says none."""
+        rows = read_stubbed(self.DOC, read=check_findable.field_facts, entities=self.ENTITIES)
+        self.assertEqual({r["name"]: r["joined_source"] for r in rows},
+                         {"total": "", "buyer.state": "customers", "buyer.home.city": "customers", "lines.sku": ""})
+        # Every row says the joins were read, so an empty `joined_source` means "reads no named source".
+        self.assertEqual({r["joins_read"] for r in rows}, {True})
+        self.assertEqual(read_stubbed(self.DOC, read=check_findable.join_sources, entities=self.ENTITIES),
+                         {("m.malloy", "orders", "buyer"): "customers"})
+
+    def test_a_server_without_the_entities_route_says_nothing_of_what_a_join_reads(self):
+        """Not read is not "reads nothing": the route's answer is None, and each row says the joins were
+        not read. Score then counts no field on a joined source's own card and says the joins were not
+        known (score_rules.joins_of), so a later read that succeeds is not a gain an edit made."""
+        rows = read_stubbed(self.DOC, read=check_findable.field_facts)
+        self.assertEqual({r["name"]: r["joined_source"] for r in rows},
+                         {"total": "", "buyer.state": "", "buyer.home.city": "", "lines.sku": ""})
+        self.assertEqual({r["joins_read"] for r in rows}, {False})
+        self.assertIsNone(read_stubbed(self.DOC, read=check_findable.join_sources))
+        # An answer that is no list of models is not read either. A package with no join is: {}.
+        self.assertIsNone(read_stubbed(self.DOC, read=check_findable.join_sources, entities={"error": "x"}))
+        self.assertEqual(read_stubbed(self.DOC, read=check_findable.join_sources, entities=[]), {})
+
+    def test_a_join_is_read_from_the_model_file_its_field_is_read_from(self):
+        """Two model files declare a source `orders` whose join `buyer` reads another source in each. A
+        field's row is read from one of them (`model_path` when it declares the source), and its join is
+        read from that same file, never from whichever file the entities route lists first."""
+        import io
+        import json as _json
+        entities = [{"modelPath": path, "fields": [
+            {"name": "buyer", "source": "orders", "kind": "join", "join": {"sourceName": reads, "nested": False}}]}
+            for path, reads in (("a.malloy", "customers"), ("b.malloy", "people"))]
+
+        def fake(req, timeout=30):
+            url = req.full_url if hasattr(req, "full_url") else str(req)
+            if url.endswith("/entities"):
+                return io.BytesIO(_json.dumps(entities).encode())
+            if url.endswith("/models"):
+                return io.BytesIO(_json.dumps([{"path": "a.malloy"}, {"path": "b.malloy"}]).encode())
+            return io.BytesIO(_json.dumps({**self.DOC, "path": url.rsplit("/", 1)[1]}).encode())
+        for path, reads in (("a.malloy", "customers"), ("b.malloy", "people")):
+            with mock.patch("urllib.request.urlopen", fake):
+                rows = check_findable.field_facts("http://x", "e", "p", path)
+            self.assertEqual({r["name"]: (r["model_path"], r["joined_source"]) for r in rows
+                              if r["name"].startswith("buyer.")},
+                             {"buyer.state": (path, reads), "buyer.home.city": (path, reads)}, path)
 
 
 class Staleness(unittest.TestCase):
@@ -491,6 +659,21 @@ class IndexWait(unittest.TestCase):
         self.assertIn("no embedding provider", msg)
         self.assertIn("measures the lexical matcher", msg)
 
+    def test_lexical_with_a_withheld_key_is_not_called_a_missing_provider(self):
+        msg = check_findable.index_message(
+            {"status": "lexical", "reason": "credential-withheld"}, 300)
+        self.assertNotIn("no embedding provider", msg)
+        self.assertIn("holds no key for now", msg)
+        self.assertIn("Re-run", msg)
+
+    def test_lexical_after_a_failed_rebuild_says_to_re_run(self):
+        msg = check_findable.index_message(
+            {"status": "lexical", "reason": "cooldown",
+             "lastError": {"message": "429 from provider"}}, 300)
+        self.assertNotIn("no embedding provider", msg)
+        self.assertIn("429 from provider", msg)
+        self.assertIn("Re-run", msg)
+
     def test_error_is_terminal_not_waited_on(self):
         _index, n = self.wait([{"status": "error", "reason": "cooldown"}])
         self.assertEqual(n, 1)
@@ -545,7 +728,8 @@ class EmbeddingIndexRead(unittest.TestCase):
             def __exit__(self, *a): return False
             def read(self): return _json.dumps(self.body).encode()
 
-        def urlopen(url, timeout=None):
+        def urlopen(req, timeout=None):
+            url = req.full_url
             if url.endswith("/embedding-index"):
                 if "embeddingIndex" in payload:
                     return Resp(payload["embeddingIndex"])
@@ -567,7 +751,8 @@ class EmbeddingIndexRead(unittest.TestCase):
             def __exit__(self, *a): return False
             def read(self): return _json.dumps({"embeddingIndex": idx}).encode()
 
-        def urlopen(url, timeout=None):
+        def urlopen(req, timeout=None):
+            url = req.full_url
             calls.append(url)
             if url.endswith("/embedding-index"):
                 raise check_findable.urllib.error.HTTPError(
@@ -590,6 +775,136 @@ class EmbeddingIndexRead(unittest.TestCase):
 
     def test_a_field_with_no_status_reads_as_none(self):
         self.assertIsNone(self.read({"embeddingIndex": {}}))
+
+
+class WhatTheWordListLeavesOutOfTheIndex(unittest.TestCase):
+    def test_the_copy_matches_the_server_s_word_list(self):
+        # The patterns are a copy of the server's. In this repository the server's file is beside the skills, so
+        # a change to its word list fails here until the copy follows. Outside it (an installed skill) there is
+        # nothing to compare with.
+        import pathlib
+        import re
+        server = pathlib.Path(__file__).resolve().parents[3] / "packages/server/src/retrieval/index/doc_parts.ts"
+        if not server.exists():
+            self.skipTest("no server source beside the skills")
+        text = server.read_text()
+        rule = re.search(r"const RULE =\s*/(.+)/i;", text).group(1)
+        example = re.search(r"const EXAMPLE = /(.+)/;", text).group(1)
+        self.assertEqual(check_findable.RULE_WORDS.pattern, rule)
+        self.assertTrue(check_findable.RULE_WORDS.flags & re.I)
+        self.assertEqual(check_findable.EXAMPLE_WORDS.pattern, example)
+
+    """Live, FeederWatch: `checklist_count` is written "Number of distinct checklists, valid rows only. A
+    checklist that reported no birds at all has no valid row, so it is not counted." The word "only" files
+    the first sentence as a rule, and the server (with no chat model) indexed only the second. A search for
+    "number of checklists" ranked the field fifth."""
+
+    def test_a_sentence_with_a_rule_word_is_named_with_the_word(self):
+        doc = ("Number of distinct checklists, valid rows only. A checklist that reported no birds at all has "
+               "no valid row, so it is not counted.")
+        self.assertEqual(check_findable.rule_sentences(doc), [("Number of distinct checklists, valid rows only.", "only")])
+        # A doc of one sentence is never split, whatever it says.
+        self.assertEqual(check_findable.rule_sentences("Number of distinct sites that submitted counts, valid rows only."), [])
+        self.assertEqual(check_findable.rule_sentences("Total sales. A second plain sentence."), [])
+        # Every sentence a rule: the first is kept as what the field is.
+        self.assertEqual(check_findable.rule_sentences("Never average it. Do not sum it either."),
+                         [("Do not sum it either.", "do not")])
+
+    def test_a_field_row_carries_its_doc_and_its_rule_sentences(self):
+        f = {"name": "checklist_count", "kind": "measure", "annotations": [
+            {"value": "#(doc) Number of distinct checklists, valid rows only. A checklist with no birds is not counted.\n"}]}
+        (row,) = check_findable.field_rows("observations", [f], "index.malloy")
+        self.assertEqual((row["doc"], row["rule_sentences"], row["rule_words"]),
+                         ("Number of distinct checklists, valid rows only. A checklist with no birds is not counted.",
+                          "Number of distinct checklists, valid rows only.", "only"))
+        (plain,) = check_findable.field_rows("s", [{"name": "x", "kind": "dimension"}], "m.malloy")
+        self.assertEqual((plain["doc"], plain["rule_sentences"], plain["rule_words"]), ("", "", ""))
+
+
+
+class Hosted(unittest.TestCase):
+    """A hosted server: every call carries the token, the catalog comes from
+    get_context's own listing when no REST catalog is read, and a miss says
+    which step of search lost it, or that the reply carried no trace."""
+
+    SOURCES = {0: {"sources": [{"source_info": {"resource_id": {"source": "flights", "model_path": "f.malloy"}}}],
+                   "next_offset": 1},
+               1: {"sources": [{"source_info": {"resource_id": {"source": "airports", "model_path": "a.malloy"}}}]}}
+    FIELDS = {("flights", 0): {"sources": [{"entities": [{"entity_id": "measure:flights:flight_count"}]}],
+                               "next_entity_offset": 1},
+              ("flights", 1): {"sources": [{"entities": [{"entity_id": "dimension:flights:carrier.name"}]}]},
+              ("airports", 0): {"sources": [{"entities": [{"entity_id": "dimension:airports:state"}]}]}}
+
+    def answer(self, args):
+        if args.get("search_targets"):
+            return {"sources": []}
+        scope = args["scopes"][0]
+        if "source" in scope:
+            return self.FIELDS[(scope["source"], args.get("entity_offset", 0))]
+        return self.SOURCES[args.get("offset", 0)]
+
+    def test_the_listing_is_read_page_by_page_into_the_catalog(self):
+        got = check_findable.listing_entities("u", "e", "p", call=self.answer)
+        self.assertEqual(got, {"flights": {"source:flights", "measure:flight_count", "dimension:carrier.name"},
+                               "airports": {"source:airports", "dimension:state"}})
+
+    def test_every_call_carries_the_header_and_a_missing_id_is_named_from_the_listing(self):
+        import json as _json
+        import tempfile
+        seen = []
+
+        def urlopen(req, timeout=None):
+            seen.append(dict(req.header_items()))
+            if req.get_header("Authorization") != "Bearer tok":
+                raise check_findable.urllib.error.HTTPError(req.full_url, 401, "Unauthorized", None, None)
+            args = _json.loads(req.data)["params"]["arguments"]
+            text = _json.dumps(self.answer(args))
+            body = _json.dumps({"result": {"content": [{"text": text}]}}).encode()
+            return mock.Mock(read=lambda: body)
+
+        with tempfile.TemporaryDirectory() as d:
+            c = {"qid": "q1", "question": "?", "expectedEntities": {"required": ["measure:flights:gone"]}}
+            open(os.path.join(d, "cases.jsonl"), "w").write(_json.dumps(c) + "\n")
+            out = io.StringIO()
+            with mock.patch.object(check_findable.urllib.request, "urlopen", urlopen), \
+                    mock.patch("sys.stdout", out):
+                code = check_findable.main(["--set", d, "--mcp-url", "https://host/mcp", "--environment", "e",
+                                            "--package", "p", "--mcp-header", "Authorization: Bearer tok"])
+        self.assertEqual(code, 1)
+        self.assertTrue(seen and all(h.get("Authorization") == "Bearer tok" for h in seen))
+        self.assertTrue(all(h.get("X-publisher-retrieval-trace") == "full" for h in seen))
+        self.assertIn("served catalog (get_context listing): 5 entities across 2 sources", out.getvalue())
+        self.assertIn("measure:flights:gone: get_context lists no field 'gone' on flights; it cannot tell one that "
+                      "curation hides from one that is missing", out.getvalue())
+        self.assertNotIn("compiled", out.getvalue().split("served catalog")[1])
+
+    def test_a_listing_miss_is_said_as_the_listings_and_never_blames_a_join_it_does_not_list(self):
+        declared = check_findable.listing_entities("u", "e", "p", call=self.answer)
+        cases = [{"qid": "q1", "expectedEntities": {"required": [
+            "dimension:flights:origin.city", "dimension:hangars:x"]}}]
+        self.assertEqual(check_findable.declared_findings(cases, declared, listed=True), [
+            "dimension:flights:origin.city: get_context lists no field 'origin.city' on flights; it cannot tell one "
+            "that curation hides from one that is missing (required by q1)",
+            "dimension:hangars:x: get_context lists no source 'hangars'; it cannot tell one that curation hides "
+            "from one that is missing (required by q1)"])
+
+    def trace(self, kept):
+        return {"sources": [], "retrieval_trace_full": {"fcj": {
+            "search": [{"target_index": 0, "candidates": [{"id": "measure:flights:delay", "rank": 3}]}],
+            "group": {"kept": [{"source": s, "offers": {"0": [{"id": "measure:flights:delay"}]}} for s in kept]},
+            "rerank": {"mode": "judged", "sources": []}}}}
+
+    def test_a_miss_names_the_step_that_lost_it(self):
+        self.assertEqual(check_findable.lost_at(self.trace([]), "measure:flights:delay"),
+                         "lost after search, at rank 3: " + check_findable.measure_rules.CUT_WORDS["source_not_kept"])
+        self.assertEqual(check_findable.lost_at(self.trace(["flights"]), "measure:flights:delay"),
+                         "lost after search, at rank 3: " + check_findable.measure_rules.CUT_WORDS["not_picked"])
+        self.assertEqual(check_findable.lost_at(self.trace(["flights"]), "measure:flights:other"),
+                         "lost at search: not a candidate of the search")
+
+    def test_a_reply_with_no_trace_says_the_stage_is_unknown(self):
+        self.assertEqual(check_findable.lost_at({"sources": []}, "measure:flights:delay"),
+                         "no trace: stage unknown")
 
 
 if __name__ == "__main__":

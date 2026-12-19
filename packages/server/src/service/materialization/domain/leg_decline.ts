@@ -15,6 +15,7 @@
  */
 
 import type { components } from "../../../api";
+import type { ComparisonDecline } from "./admission";
 
 /** A candidate's own account of why it did not answer (see the router's `Variant.explain`). */
 export interface VariantSkipExplanation {
@@ -32,6 +33,11 @@ export interface VariantSkipExplanation {
     * some of the tables the leg read rather than all of them.
     */
    tableIds?: readonly string[];
+   /**
+    * A comparison decline's account: the field of the queried source, how it
+    * compares, and why ({@link ComparisonDecline}), when its probe said.
+    */
+   comparison?: ComparisonDecline;
 }
 
 type SkipReason = components["schemas"]["SkipReason"];
@@ -48,24 +54,20 @@ type SkipReason = components["schemas"]["SkipReason"];
  *   the join does not carry, or one admission says the answer does not keep;
  *   `served_copy_row_level_gate`, `view_row_level_gate`,
  *   `query_row_level_gate`: a gate admission says the leg's answer does not
- *   keep, which query_serving.ts fails closed; `rollup_cross_connection`: a rollup in a storage
- *   destination, across from the query source.
- * - `rollup_stale`, `served_copy_stale`: the table the leg would read is past
- *   its freshness window, so the query's pin leaves it out.
- * - `view_destination_missing`, `query_destination_missing`: the stored
- *   result is a storage table, and no storage destination is configured to
- *   read it.
+ *   keep, which query_serving.ts fails closed.
+ * - `rollup_stale`, `served_copy_stale`, `view_stale`, `query_stale`: the
+ *   table the leg would read is past its freshness bound, so the query's pin
+ *   leaves it out (within the bound it is read, marked stale).
  * - `served_copy_time_zone`: the query sets a timezone over a stored computed
- *   dimension; `served_copy_cross_connection`: the copy waits on a join
- *   across connections, or the query reads a join it leaves out across
- *   connections; `served_copy_not_served`: the copy (or the queried source
+ *   dimension; `served_copy_not_served`: the copy (or the queried source
  *   in it) carries a `served-copy-not-served` warning; `served_copy_opt_out`:
  *   the queried source opts out with `#@ -persist`.
  * - `served_copy_count_semantics`: the query aggregates at the grain of a
  *   join the copy answers from stored columns (an inlined join_one), which
  *   only live's join computes. `served_copy_joined_annotations`: the query
- *   returns a field of such a join that the author annotated, whose notes
- *   its record cannot carry, so the table lacks the field as live returns it.
+ *   returns a field of such a join that the author annotated without its
+ *   notes (a view the copy compiled before its record was given them), so
+ *   the table lacks the field as live returns it.
  * - `served_copy_column_left_out`: the query reads a stored column the
  *   re-root leaves out of its table's type, since no cast reads what the
  *   table holds as the source declares it.
@@ -101,27 +103,17 @@ const DECLINES = {
    rollup_not_built: { reason: "NOT_BUILT" },
    rollup_stale: { reason: "STALE" },
    rollup_row_level_gate: { reason: "ROW_LEVEL_GATE" },
-   rollup_cross_connection: { reason: "CROSS_CONNECTION" },
    view_row_level_gate: { reason: "ROW_LEVEL_GATE" },
    view_missing_field: { reason: "MISSING_FIELD" },
    view_shape_mismatch: { reason: "SHAPE_MISMATCH" },
    view_not_built: { reason: "NOT_BUILT" },
    view_stale: { reason: "STALE" },
-   view_destination_missing: {
-      reason: "NOT_SERVED",
-      code: "destination_missing",
-   },
    query_row_level_gate: { reason: "ROW_LEVEL_GATE" },
    query_missing_field: { reason: "MISSING_FIELD" },
    query_shape_mismatch: { reason: "SHAPE_MISMATCH" },
    query_not_built: { reason: "NOT_BUILT" },
    query_stale: { reason: "STALE" },
-   query_destination_missing: {
-      reason: "NOT_SERVED",
-      code: "destination_missing",
-   },
    served_copy_time_zone: { reason: "TIME_ZONE" },
-   served_copy_cross_connection: { reason: "CROSS_CONNECTION" },
    served_copy_stale: { reason: "STALE" },
    // The same words as the serve verdict for a table the served copy does
    // not re-root; the `served-copy-not-served` warning says why.
@@ -193,6 +185,8 @@ export class LegDecline extends Error {
    readonly members?: ReadonlyMap<string, LegDecline>;
    /** See {@link VariantSkipExplanation.tableIds}. */
    readonly tableIds?: readonly string[];
+   /** See {@link VariantSkipExplanation.comparison}. */
+   readonly comparison?: ComparisonDecline;
 
    constructor(
       readonly code: LegDeclineCode,
@@ -204,6 +198,7 @@ export class LegDecline extends Error {
          message?: string;
          members?: ReadonlyMap<string, LegDecline>;
          tableIds?: readonly string[];
+         comparison?: ComparisonDecline;
       } = {},
    ) {
       super(options.message ?? callerDetail ?? code);
@@ -213,6 +208,7 @@ export class LegDecline extends Error {
       if (options.tableIds && options.tableIds.length > 0) {
          this.tableIds = options.tableIds;
       }
+      if (options.comparison) this.comparison = options.comparison;
       const decline: { reason: SkipReason; code?: string } = DECLINES[code];
       this.reason = decline.reason;
       this.candidateCode = decline.code;
@@ -260,6 +256,7 @@ export function withMemberDeclines(
       shapeCheck: summary.shapeCheck,
       message: summary.message,
       members,
+      ...(summary.comparison ? { comparison: summary.comparison } : {}),
    });
 }
 
@@ -270,10 +267,11 @@ export function explanationOfDecline(
    const one = (d: LegDecline) => ({
       code: d.code,
       ...(d.callerDetail ? { callerDetail: d.callerDetail } : {}),
+      ...(d.comparison ? { comparison: d.comparison } : {}),
+      ...(d.tableIds ? { tableIds: d.tableIds } : {}),
    });
    return {
       ...one(decline),
-      ...(decline.tableIds ? { tableIds: decline.tableIds } : {}),
       ...(decline.members
          ? {
               members: Object.fromEntries(

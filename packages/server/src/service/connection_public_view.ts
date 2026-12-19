@@ -1,6 +1,8 @@
 import { components } from "../api";
+import { BadRequestError } from "../errors";
 
 type ApiConnection = components["schemas"]["Connection"];
+type ApiSync = components["schemas"]["Sync"];
 
 /**
  * The public view of a connection config, which holds warehouse credentials.
@@ -40,7 +42,7 @@ const CONNECTION_ATTRIBUTES: PublicShape = {
 // Per-type shapes. Credential fields are absent by omission, not by exclusion:
 // postgres password/connectionString, bigquery serviceAccountKeyJson, snowflake
 // password/privateKey/privateKeyPass, trino password/peakaKey, databricks
-// token/oauthClientSecret, mysql and sqlserver password, motherduck and
+// token/oauthClientSecret, mysql password, sqlserver password/clientSecret, motherduck and
 // publisher accessToken.
 const POSTGRES: PublicShape = {
    host: "scalar",
@@ -102,6 +104,9 @@ const SQLSERVER: PublicShape = {
    port: "scalar",
    database: "scalar",
    user: "scalar",
+   authentication: "scalar",
+   tenantId: "scalar",
+   clientId: "scalar",
    encrypt: "scalar",
    trustServerCertificate: "scalar",
    hostNameInCertificate: "scalar",
@@ -113,7 +118,7 @@ const MOTHERDUCK: PublicShape = { database: "scalar" };
 const PUBLISHER: PublicShape = { connectionUri: "scalar" };
 
 // Object-store credentials. Key IDs are identifiers, not secrets, matching what
-// `SENSITIVE_KEY_NAMES` in logger.ts treats as safe to log; the paired secrets
+// `SECRET_FIELD_NAMES` in redaction.ts treats as safe to log; the paired secrets
 // (secretAccessKey, sessionToken, secret) are omitted. provider and chain say
 // HOW the credential is obtained (an enum and a list of provider names).
 const S3: PublicShape = {
@@ -133,6 +138,15 @@ const AZURE: PublicShape = {
    clientId: "scalar",
    accountName: "scalar",
    fileUrl: "scalar",
+};
+
+// A DuckLake catalog's Azure storage; clientSecret omitted.
+const AZURE_STORAGE: PublicShape = {
+   provider: "scalar",
+   chain: "scalar",
+   accountName: "scalar",
+   tenantId: "scalar",
+   clientId: "scalar",
 };
 
 // hostKey is the bastion's PUBLIC key, used to pin it; the client privateKey and
@@ -167,6 +181,7 @@ const DUCKLAKE: PublicShape = {
       bucketUrl: "scalar",
       s3Connection: S3,
       gcsConnection: GCS,
+      azureConnection: AZURE_STORAGE,
    },
    catalog: {
       postgresConnection: POSTGRES,
@@ -176,6 +191,18 @@ const DUCKLAKE: PublicShape = {
    destinationSchema: "scalar",
    readableSchemas: "any",
 };
+
+// `secrets` is omitted: a sync's credentials sit under keys its source
+// chooses, so they are hidden as a whole.
+const SYNC: PublicShape = {
+   name: "scalar",
+   source: "scalar",
+   package: "scalar",
+   // Documented as non-secret and round-tripped verbatim.
+   settings: "any",
+};
+
+const SYNCS: PublicShape = { syncs: listOf(SYNC) };
 
 const PUBLIC_CONNECTION: PublicShape = {
    resource: "scalar",
@@ -187,6 +214,11 @@ const PUBLIC_CONNECTION: PublicShape = {
    // reported tag against the one it would send, so a dropped tag reads as
    // divergence on every poll.
    configEtag: "scalar",
+   sessionLimit: "scalar",
+   queryPoolSize: "scalar",
+   buildPoolSize: "scalar",
+   pooler: "scalar",
+   buildStatementTimeoutMs: "scalar",
    // Free-form property bags the contract documents as non-secret and
    // round-tripped verbatim, so they cannot be enumerated field by field.
    queryMetadata: "any",
@@ -229,10 +261,12 @@ export const PUBLIC_FIELDS_BY_SCHEMA: Readonly<
    S3Connection: Object.keys(S3),
    GCSConnection: Object.keys(GCS),
    AzureConnection: Object.keys(AZURE),
+   AzureStorageConnection: Object.keys(AZURE_STORAGE),
    SshProxyConfig: Object.keys(SSH_PROXY),
    AttachedDatabase: Object.keys(ATTACHED_DATABASE),
    ConnectionProxy: Object.keys(PROXY),
    ConnectionAttributes: Object.keys(CONNECTION_ATTRIBUTES),
+   Sync: Object.keys(SYNC),
 };
 
 /**
@@ -248,7 +282,7 @@ export const PUBLIC_FIELDS_BY_INLINE_PATH: Readonly<
 };
 
 /** Keys that address an object's prototype rather than its own fields. */
-const UNSAFE_KEYS: ReadonlySet<string> = new Set([
+export const UNSAFE_KEYS: ReadonlySet<string> = new Set([
    "__proto__",
    "constructor",
    "prototype",
@@ -355,6 +389,16 @@ export function toPublicConnection(connection: ApiConnection): ApiConnection {
    flattenWithheld(hiddenFields(stored, PUBLIC_CONNECTION) ?? {}, "", withheld);
    if (withheld.length > 0) view.withheldFields = withheld.sort();
    return view as ApiConnection;
+}
+
+/** The sync as the API is allowed to return it: no `secrets`, and `withheldFields` names the set ones. */
+export function toPublicSync(sync: ApiSync): ApiSync {
+   const stored = withoutWithheldFields(sync);
+   const view = (projectShape(stored, SYNC) ?? {}) as Record<string, unknown>;
+   const withheld: string[] = [];
+   flattenWithheld(hiddenFields(stored, SYNC) ?? {}, "", withheld);
+   if (withheld.length > 0) view.withheldFields = withheld.sort();
+   return view as ApiSync;
 }
 
 export function toPublicConnections(
@@ -486,6 +530,14 @@ const EXCLUSIVE_SLOTS: readonly (readonly CredentialSlot[])[] = [
          fields: ["azureConnection"],
       },
    ],
+   // SQL Server: a SQL login versus a Microsoft Entra service principal. The
+   // connector reads only the fields of the selected authentication, so the
+   // other method's secret would sit stored with nothing using it. Selected by
+   // the secret only; tenantId and clientId are public and come back on reads.
+   [
+      { selects: ["clientSecret"], fields: ["clientSecret"] },
+      { selects: ["password"], fields: ["password"] },
+   ],
    // Databricks: the driver prefers OAuth over a PAT, so a stale OAuth secret
    // would keep authenticating as the old app. Selected by the secret only,
    // never by oauthClientId, which is public and comes back on every write.
@@ -525,9 +577,12 @@ function suppliedAt(patch: Record<string, unknown>, path: string): boolean {
  * slot. Only when exactly one slot is selected: selecting several is explicit
  * enough to take at face value, and selecting none is a plain omission.
  */
-function exclusionsFor(patch: Record<string, unknown>): ReadonlySet<string> {
+function exclusionsFor(
+   patch: Record<string, unknown>,
+   exclusive: readonly (readonly CredentialSlot[])[],
+): ReadonlySet<string> {
    const skip = new Set<string>();
-   for (const slots of EXCLUSIVE_SLOTS) {
+   for (const slots of exclusive) {
       // Which sub-object the patch actually SENT, for the group whose slots
       // are sub-objects. The credential alone is not enough there: switching
       // store with the secret box blank sends `gcsConnection: {keyId}`, which
@@ -561,7 +616,11 @@ function exclusionsFor(patch: Record<string, unknown>): ReadonlySet<string> {
  * A value the patch supplies always wins, including an explicit empty string,
  * which is how a caller clears a credential.
  */
-function reinstate(patch: unknown, hidden: unknown): unknown {
+function reinstate(
+   patch: unknown,
+   hidden: unknown,
+   exclusive: readonly (readonly CredentialSlot[])[],
+): unknown {
    if (!isPlainObject(hidden)) return patch;
    // An explicit null is a replacement, not an omission, so it clears the
    // sub-object and everything hidden inside it. `{}` keeps them: it is what a
@@ -571,7 +630,7 @@ function reinstate(patch: unknown, hidden: unknown): unknown {
    // A scalar where the stored value was an object is malformed, but a
    // supplied value still wins; validation downstream rejects it.
    if (!isPlainObject(patch)) return patch;
-   const skip = exclusionsFor(patch);
+   const skip = exclusionsFor(patch, exclusive);
    const out: Record<string, unknown> = { ...patch };
    for (const [field, hiddenValue] of Object.entries(hidden)) {
       // Never write a key that would re-parent the object being built rather
@@ -595,11 +654,11 @@ function reinstate(patch: unknown, hidden: unknown): unknown {
                (candidate) =>
                   isNamed(candidate) && candidate.name === item.name,
             );
-            return match ? reinstate(item, match) : item;
+            return match ? reinstate(item, match, exclusive) : item;
          });
          continue;
       }
-      out[field] = reinstate(patchValue, hiddenValue);
+      out[field] = reinstate(patchValue, hiddenValue, exclusive);
    }
    return out;
 }
@@ -621,9 +680,12 @@ export function mergeConnectionUpdate(
    // Read-only and server-computed, so it is not part of what gets stored.
    const incoming = withoutWithheldFields(patch);
    const current = withoutWithheldFields(stored);
-   // Top-level shallow spread: a stored field the patch does not mention
-   // survives.
-   const shallow = { ...current, ...incoming } as Record<string, unknown>;
+   const merged = mergeOverShape(
+      current,
+      incoming,
+      PUBLIC_CONNECTION,
+      EXCLUSIVE_SLOTS,
+   );
    // Except configEtag: it describes the config the writer that set it sent.
    // An update without a tag has replaced that config, so carrying the old tag
    // forward would vouch for a config nobody has seen. Dropping it also keeps a
@@ -632,13 +694,92 @@ export function mergeConnectionUpdate(
    //
    // A null or non-object patch is not a write of anything, so it clears nothing.
    if (isPlainObject(patch) && !Object.hasOwn(patch, "configEtag")) {
-      delete shallow["configEtag"];
+      delete merged["configEtag"];
    }
-   const hidden = hiddenFields(current, PUBLIC_CONNECTION);
-   if (!hidden || Object.keys(hidden).length === 0) {
-      return shallow as ApiConnection;
+   refuseDroppedServicePrincipal(current, incoming, merged);
+   return merged as ApiConnection;
+}
+
+// Each entry keeps the `secrets` it sends none of; no exclusive slots, since a sync secret named `password` selects nothing.
+export function mergeSyncs(
+   stored: readonly ApiSync[],
+   incoming: readonly ApiSync[],
+): ApiSync[] {
+   const merged = mergeOverShape(
+      { syncs: stored },
+      { syncs: incoming },
+      SYNCS,
+      [],
+   );
+   return merged["syncs"] as ApiSync[];
+}
+
+/** An entry that is exactly `{name}` keeps the stored connection or sync whole, `configEtag` included. */
+export function isBareEntry(entry: Record<string, unknown>): boolean {
+   return Object.keys(entry).length === 1 && typeof entry["name"] === "string";
+}
+
+// The shallow spread cannot reach a credential nested inside an object `incoming` replaced, so what `shape` hides is grafted back.
+function mergeOverShape(
+   current: Record<string, unknown>,
+   incoming: Record<string, unknown>,
+   shape: PublicShape,
+   exclusive: readonly (readonly CredentialSlot[])[],
+): Record<string, unknown> {
+   const shallow = { ...current, ...incoming };
+   const hidden = hiddenFields(current, shape);
+   return !hidden || Object.keys(hidden).length === 0
+      ? shallow
+      : (reinstate(shallow, hidden, exclusive) as Record<string, unknown>);
+}
+
+const SERVICE_PRINCIPAL = "azure-service-principal";
+
+/**
+ * Refuse an update that would silently turn a SQL Server service principal
+ * connection into a SQL login.
+ *
+ * `authentication`, `tenantId` and `clientId` are public, so `reinstate` does
+ * not carry them forward: a client that resends `sqlserverConnection` with only
+ * the fields it renders (the Console's edit form did) leaves `authentication`
+ * unset, which means `sql`, while the hidden `clientSecret` is kept. The result
+ * is a SQL login with a stale secret and, usually, no password.
+ *
+ * Refused rather than carried forward because the patch's intent is ambiguous:
+ * an update that sends `user` and `password` with no `authentication` may be a
+ * switch to a SQL login, and carrying the service principal forward would then
+ * refuse it as missing a secret the caller just meant to drop. Naming
+ * `authentication` in the update, either method, is what lets it through.
+ */
+function refuseDroppedServicePrincipal(
+   stored: Record<string, unknown>,
+   patch: Record<string, unknown>,
+   merged: Record<string, unknown>,
+): void {
+   const storedSql = stored["sqlserverConnection"];
+   if (
+      !isPlainObject(storedSql) ||
+      storedSql["authentication"] !== SERVICE_PRINCIPAL
+   ) {
+      return;
    }
-   // What the shallow spread cannot do is reach a credential nested inside a
-   // sub-object the patch replaced wholesale.
-   return reinstate(shallow, hidden) as ApiConnection;
+   const mergedSql = merged["sqlserverConnection"];
+   // A type change, or a sub-object cleared outright, is left to the
+   // connection's own validation.
+   if (merged["type"] !== "sqlserver" || !isPlainObject(mergedSql)) return;
+   if (mergedSql["authentication"] === SERVICE_PRINCIPAL) return;
+   const patchSql = patch["sqlserverConnection"];
+   if (isPlainObject(patchSql) && isSupplied(patchSql["authentication"])) {
+      return;
+   }
+   const name = typeof stored["name"] === "string" ? stored["name"] : "";
+   throw new BadRequestError(
+      `Connection '${name}' signs in with a Microsoft Entra service principal ` +
+         `(sqlserverConnection.authentication "${SERVICE_PRINCIPAL}"), but this ` +
+         `update's sqlserverConnection leaves authentication out, which would ` +
+         `make it a SQL login. To keep the service principal, send ` +
+         `authentication "${SERVICE_PRINCIPAL}" with tenantId and clientId ` +
+         `(clientSecret may be omitted to keep the stored one). To switch to a ` +
+         `SQL login, send authentication "sql" with user and password.`,
+   );
 }

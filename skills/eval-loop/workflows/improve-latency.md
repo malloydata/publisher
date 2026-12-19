@@ -1,0 +1,238 @@
+# Improve latency
+
+Read `concepts.md` first, then `../reference/latency-concepts.md`: the goal,
+the limits and the keep rule are there. The simulator and its options:
+`../reference/query-performance.md`, section 4b.
+
+**The forecast chooses; a build measures.** What a table really does is
+measured only by a confirm replay over the built table. Where it is built
+depends on the model server's connection:
+
+- **Direct** (local DuckDB files, or your own warehouse credentials): a local
+  Publisher builds `#(materialize)` and `#(rollup)` tables, so build and
+  confirm here (step 3.7). A warehouse build writes tables and bills it: ask
+  first.
+- **A proxy to a host** (`type: "publisher"`): the tables are the host's. The
+  candidate ends `predicted` and is confirmed on the host after a person
+  publishes. `eval.py publish`, `experiment start` and `R measure --confirm`
+  refuse here, and their Fix line says what to do.
+
+An extract needs a managed DuckLake destination
+(`../reference/optimizing-locally.md`, "An extract, dry-run locally").
+
+`R show` names the next step, command and all, and each `R` command
+prints it as `Next:`.
+
+**Goal:** materialization annotations that lower the target's latency (the
+share over 1 second, the p95, the p50) with every answer unchanged, within
+the refresh cadence and the build budget, each query's predicted time before
+and after. Until a table is built its time is predicted: never quote a
+simulated time as a table's.
+
+1. **Baseline.** `R begin --task improve-latency --target <target>` (on a
+   laptop it refuses unless the model server watches the target), then
+   replay the unchanged model twice as in `measure-latency` (`R measure`,
+   `R measure`): the second is the base, and each query's noise counts
+   every such replay (`../reference/latency-concepts.md`, "The band, the
+   floor and the noise"). Whether to ask before replaying is
+   `measure-latency.md`'s rule ("A replay costs warehouse time"); count the
+   `--count-rows` queries with the replays. When the
+   workload is too costly to replay twice again, two replays of the same
+   model from an earlier workflow run can stand in: `R candidate ...
+   --baseline-replay <first>,<second>` (oldest first, the last is the
+   base), before the edit is in the watched
+   package (it checks what the server serves now).
+2. **The goal and limits.** Keep the defaults unless the instruction names
+   others, and write them in `<set>/eval.toml` under `[performance]`
+   (`freshness_hours`, `tail_ms`, `[performance.domain.<source>]`,
+   `max_build_ms_per_day`; `../reference/query-performance.md`). Set
+   `objective = "latency"` (only that objective names its lead option
+   `fastest`), `serving` to where your host builds tables, and
+   `source_bytes` for each source whose size the catalog reports. Say which
+   limits you used.
+3. **Loop** until the stop rules end it (`concepts.md`, "Candidate states":
+   `R candidate` refuses a fourth candidate without `--max-tries N --why
+   "..."`):
+   1. **Options.** Read the dropped candidates for this target. Then `R exec
+      -- EVAL simulate --set <set> --from <baseline replay> --count-rows`
+      and `R options --simulation <its folder>` (stores each option and its
+      per-query forecast). Without `--count-rows` a stored copy is never
+      chosen. When the replay ran on a Publisher you started, add
+      `--server-log <its publisher.log>`, so a source whose collation probe
+      failed is forecast live rather than "collation unknown".
+   2. **Choose** `fastest`. Do not pick a slower option because it builds
+      less. When `fastest` is the model as it is, say why for each table
+      (the report does), name what would change it, and end: `R end
+      --reason nothing_to_do`. That is a normal end, not a stop that needs a
+      person.
+   3. **Open the candidate** before editing: `R candidate --option fastest
+      --title "..." --what "..."`. It is aimed at the queries the option is
+      forecast to answer from a stored table; name others with `--targets
+      <qid,qid>`. With neither, `R` refuses. An option already dropped in
+      this run needs `--why` saying what is different. After an earlier candidate's
+      confirm, first `R measure` the unchanged model once more, so the base
+      is replayed beside this candidate (`R` says so when it was not).
+   4. **Edit** (an agent writes it), in an editable copy: annotations only,
+      by the `malloy-materialization` skill's authoring rule.
+      - A stored copy is `#(materialize)` on the source as written. An
+        extract is `#(extract) into="<managed connection>.<name>"` on a
+        source written as a query (that skill's `reference/serving.md`;
+        simulate prints the line). Never write `storage=`.
+      - Every table annotation the edit writes (`#(materialize)`,
+        `#(rollup)`, `#(extract)`) takes `freshness.window`, from
+        `[performance] freshness_hours` (`"24h"`, or `"1h"`). A
+        package-level `materialization.schedule` cannot be combined with
+        sources that declare freshness.
+      - Before a `#(rollup)` or a stored view or query, follow the source's
+        `where:`. When it inherits a `where:` from a base declared in another
+        file, add a bare, unexported `import` of that file to the target's
+        model path (set.json `targetModelPath`) in the same edit, or
+        Publisher refuses every query routed to the table (403
+        `INHERITED_FILTER_UNVERIFIED`). Simulate prints the line
+        (`inherited_filter_unverified`). This import is the one edit that is
+        not an annotation.
+      - A stored result on a view or named query the workload already calls
+        is `#(materialize)` on that definition. An ad hoc query gets none:
+        a stored result serves only a call by name. With `--answers`,
+        simulate proposes the answer form (a new named query, its caller
+        rewritten): a model change, so put the lines it prints under `model
+        changes` in the reply for a person, not in this edit. See
+        "Rewriting callers" below.
+      - An option that stores a table where `serving` does not allow: `R
+        reject --reason serving_rule`. Never add, split or restructure a
+        source; propose a shape change in the reply.
+   5. **Dry run.** `R exec -- EVAL simulate --set <set> --from <baseline
+      replay> --candidate <copy dir> --count-rows`. Locally the copy is
+      `[model] repo`, the watched package. It loads the copy without
+      building and says whether each table would serve and each extract is
+      planned. Fix any load error it names and dry-run again.
+      **Then replay under simulated materialization** before any build that
+      writes into a warehouse (optional on a local package's own DuckDB): it
+      sends every workload query through the router and shows which table
+      answers each, and every query the router refuses, which the dry run
+      cannot. Restart the model server with `EVAL serve model --set <set>
+      --watch-env <env> --materialize-simulate` (`--stop` it first), replay
+      (`R exec -- EVAL query-replay --set <set> --queries <workload> --label
+      <sim label>`), and rerun this step with `--served <sim label>`,
+      keeping `--count-rows`. Coverage is then exact; times stay predicted.
+      Fix each `REFUSED under simulation` line in this candidate and replay
+      again. Restart without `--materialize-simulate` before 3.7.
+   6. **Decide.** The report's "dry run:" line says one of four things:
+      - **Tables would serve, or extracts are planned:** `R predict --metric
+        p95_ms --before <x> --after <y> --basis predicted --dry-run serves`.
+        Direct connection: go to 3.7. Proxy: go to step 4 (Propose it).
+      - **No table would serve,** or far less: `R reject --reason
+        no_table_serves|worse_than_predicted`, back to 3.1.
+      - **Not checkable here** (every extract refused
+        `extract-origin-unreachable`, or no build plan for an extracts-only
+        package): `R predict ... --dry-run not_checkable`, go to step 4. Never
+        reject it as `no_table_serves`.
+      - **The package does not load** (`<file>:<line>: [<code>]` findings).
+        When every finding is `extract-into-invalid` or
+        `extract-destination-unconfigured`, configure a managed DuckLake
+        destination (`../reference/optimizing-locally.md`) and dry-run
+        again, or `R predict ... --dry-run load_fails` and say no dry run
+        checked the extract. Any other finding is a mistake in the edit: fix
+        it and go back to 3.5.
+
+      `constraint` is for a limit the dry run showed broken (the build
+      budget), never for "the build takes longer than it saves".
+      **A string comparison the table cannot prove:** when a replay's path
+      report passes over the table with `ROW_LEVEL_GATE` (or
+      `COMPARISON_SEMANTICS`), no table on that source serves under that
+      filter. Reject (`--reason no_table_serves`), pass that replay to every
+      later `simulate` with `--blocked-by <replay>`, and name the Publisher
+      fix in the reply (`GATE-BLOCKED`, owned by Publisher).
+   7. **Build and confirm, on a direct connection.** The model server runs
+      without `--materialize-simulate` (`eval.py serve` does not set it; a
+      scaffold's `npm start` does). Build after the last edit: `malloy-pub
+      materialize --url <model server> --environment <env> --package
+      <target> --wait` (not installed: `npx @malloy-publisher/cli@latest`
+      in place of `malloy-pub`). Then `R measure --confirm <n>`, `<n>` the
+      candidate's number (or its id, `<workflow>_c<n>`): it replays the
+      workload its base replayed over the tables, compares, and decides by
+      the latency keep rule, and prints the decision with its numbers; both
+      are stored (`../reference/latency-data.md`). Only this replay finds a
+      query the router refuses once the table exists.
+      - Any edit to the watched copy unbinds the build: replay before the
+        next edit.
+      - Times from another session or server are not comparable: quote
+        speed against this candidate's base, replayed on the same server.
+      - Dropped for changed rows or a failed query: name each query and its
+        error or rows, and who owns it. A 403 `INHERITED_FILTER_UNVERIFIED`
+        with `unresolved_declaration` is Publisher refusing the table: add
+        the import from step 4, open a new candidate with the same option,
+        build and confirm again. Its other reasons (`redefined_field`,
+        `unrecorded_join`) are Publisher's (`malloy-source-unreachable`).
+      - Kept: write the measured numbers beside the forecast, then calibrate:
+        `R exec -- EVAL simulate --set <set> --check <the simulation>
+        --against <this confirm replay>` writes `check-<replay>.json`; pass
+        it to later runs with `--calibrate <file>`, or copy its values into
+        `[performance]`. It holds for these server settings only (another
+        `PUBLISHER_DUCKDB_THREADS` or machine needs its own).
+      - **Under load.** The replay sends one query at a time. Past
+        `PUBLISHER_QUERY_MAX_CONCURRENT` (32) queries are refused 503, and
+        one package's DuckDB queries run in turn. For a surface many people
+        open at once, run `python3 <eval-loop>/scripts/surface_load.py --set
+        <set> --queries <workload.jsonl> --surface <name> --users 1,4` on
+        the base and the candidate, and report time to last tile.
+      - Undecided for no measured gain (`no_measured_gain`): every answer
+        held and nothing got slower, and no query it was aimed at got faster
+        beyond the band, the floor and its noise. It is not kept. Replay it
+        once more when the machine is quiet, or treat it as dropped.
+      - Undecided because a query it aimed at was not measured
+        (`aim_not_measured`): the confirm replay must run every query the
+        candidate aimed at. Replay it again with no `--only` or `--slice`
+        that leaves one out.
+      Kept: calibrate (above), then go to step 4. A keep ends the loop: do
+      not simulate or open another candidate. Dropped or undecided: put the
+      model back (the watched package still holds the edit; `R measure`
+      refuses until it is back and prints the command), then back to 3.1,
+      until the stop rules end the loop.
+4. **Propose it** (`predicted`, or measured in step 7; one refused in step 7
+   is not proposed). Write up the diff; every option with p50 and p95 before
+   and after, build time a refresh and a day against the budget, cadence,
+   stored size, and why chosen or not; `fastest` query by query; and how each
+   number is known. Where your host opens a pull request, open it with that
+   body and `R pr --url <url>`; never merge it. Where sending the edit
+   publishes it, do not send it: leave it in the copy, skip `R pr`, and put
+   the write-up in the reply. Never build on a host or through a proxy.
+5. `R end` (it gives back the lock), with no `--reason` after a keep:
+   `nothing_to_do` is only for a run that ends at step 3.2.
+6. **The history app:** `R publish-recording` after `R end`, even when the
+   run stopped early (`R end` prints it as it works for this set: with
+   `--package <copy>` only when no history package holds `[storage] dir`);
+   `build-history-app.md` says whether a rebuild is needed.
+
+**Rewriting callers.** A slow ad hoc query that no rollup or copy serves
+stays slow whatever is stored. When asked, make each a stored named query
+and change its callers:
+
+1. `R exec -- EVAL simulate --set <set> --from <baseline replay>
+   --count-rows --rewrite-callers` prints the `query:` to add (and the export).
+   A result that nests, reads a given, or sits behind a row-level gate is
+   never proposed. Choose and open the candidate as in steps 3.2 and 3.3.
+2. In the copy, add each named query with `#(materialize)` and its export.
+   Copy the workload to `<set>/workloads/<name>-rewritten.jsonl` and change
+   only those queries' `query` to `run: <name>`, keeping qid, count and
+   surface. Say in the write-up who sends each query; a person changes the
+   callers.
+3. Dry run with `--candidate <copy dir> --rewritten-workload <that file>`,
+   then build as in step 3.7.
+4. `R measure --confirm <candidate> --workload <rewritten file> --rewritten
+   <qid,qid>`. Each named qid must return the baseline's rows for its old
+   text; differing rows usually mean the named query's `order_by` or `limit`
+   differs. Name every rewritten qid: one left out is never compared, and when
+   a stored table answers it the candidate stays undecided.
+
+**Offer in the reply:** publish the candidate as a test package on a
+non-production host (`<target>_test`), let the host build, then confirm with
+`R measure --confirm <candidate> --candidate-package <target>_test
+--baseline-package <target>` (`measure-latency.md`). After it is published,
+`measure-latency` with `--confirm <candidate>` measures the real effect.
+
+**Reply:** this run's page in the history app; the goal and limits used;
+each option's p50 and p95 before and after, build time against the budget,
+and why chosen or not; the chosen option's predicted (and, after step 7,
+measured) time per query; the dry run's verdicts; where the annotations are
+for a person to publish; and what could not be known before a build.

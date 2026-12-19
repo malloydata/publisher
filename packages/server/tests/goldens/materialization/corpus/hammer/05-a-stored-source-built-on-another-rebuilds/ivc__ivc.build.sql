@@ -46,47 +46,53 @@ ORDER BY 2 desc NULLS LAST
 
 -- generated files
 
--- ==== <hammer>/ivc/ivc.malloy (text 1 of 2)
-##! experimental.persistence
+-- ==== <hammer>/ivc/ivc.malloy
 ##! experimental.persistence
 
 source: orders is orders_pg.table('public.ivc_orders')
 
-                                                                                  
+                                                                     
 source: batch_totals is orders -> {
   group_by: batch
   aggregate: total_amount is amount.sum()
 }
 
-                                                                                  
+                                                                     
 source: doubled is batch_totals -> {
   group_by: batch
   aggregate: doubled_total is total_amount.sum() * 2
 }
 
-#@ persist name="ivc_batches" storage=lake refresh="incremental" watermark="batch"
-source: batch_totals__persist is batch_totals
-
-#@ persist name="ivc_doubled" storage=lake refresh="incremental" watermark="batch"
-source: doubled__persist is doubled
-
--- ==== <hammer>/ivc/ivc.malloy (text 2 of 2)
-##! experimental.persistence
+-- ==== <hammer>/ivc/ivc.malloy.0.materialize-build.malloy
 ##! experimental.persistence
 
+import { batch_totals__mat } from 'ivc.malloy.0.materialize-level.malloy'
 source: orders is orders_pg.table('public.ivc_orders')
 
-#@ persist name="ivc_batches" storage=lake refresh="incremental" watermark="batch"
-source: batch_totals is orders -> {
-  group_by: batch
-  aggregate: total_amount is amount.sum()
-}
+                                                                     
+source: batch_totals is batch_totals__mat
 
-                                                                                  
+                                                                     
 source: doubled is batch_totals -> {
   group_by: batch
   aggregate: doubled_total is total_amount.sum() * 2
 }
 
-#@ persist name="ivc_doubled" storage=lake refresh="incremental" watermark="batch"
-source: doubled__persist is doubled
+-- ==== <hammer>/ivc/ivc.malloy.0.materialize-level.malloy
+##! experimental.persistence
+import { batch_totals__mat__base is batch_totals } from 'ivc.malloy'
+
+#@ persist name="ivc_batches" refresh="incremental" watermark="batch"
+source: batch_totals__mat is batch_totals__mat__base
+
+-- ==== <hammer>/ivc/ivc.malloy.1.materialize-level.malloy
+##! experimental.persistence
+import { doubled__mat__base is doubled } from 'ivc.malloy.0.materialize-build.malloy'
+
+#@ persist name="ivc_doubled" refresh="incremental" watermark="batch"
+source: doubled__mat is doubled__mat__base
+
+-- ==== <hammer>/ivc/ivc.malloy.materialize.malloy
+##! experimental.persistence
+import { batch_totals__mat } from 'ivc.malloy.0.materialize-level.malloy'
+import { doubled__mat } from 'ivc.malloy.1.materialize-level.malloy'

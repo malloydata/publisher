@@ -42,7 +42,22 @@ stands in front of Publisher and does all of the following:
 3. Is the only network path to Publisher's ports. REST (`:4000`) and MCP (`:4040`) are not exposed to
    untrusted callers.
 4. Blocks the routes a gated package's callers must not use:
-   - raw SQL against a connection;
+   - raw SQL against a connection: `sqlQuery`, `sqlSource` and `sqlTemporaryTable`
+     (`…/connections/{connectionName}/sqlQuery` and its siblings, environment- and package-scoped,
+     on every prefix). Each runs the caller's SQL with the connection's own credentials, and no
+     model gate applies. On a connection whose driver accepts more than one statement, or anything
+     but a SELECT, that SQL can modify data or the schema as far as those credentials allow; only a
+     DuckDB-backed connection and a managed database hold it to a single SELECT (below). Restrict
+     these routes to callers you would give the connection's credentials. They are the one
+     exception to the rule that every query reaching SQL goes through policy first
+     ([policy over data](materialization-architecture.md#policy-over-data-rule-k-1)): they
+     compile no model, so there is no gate for policy to apply. These routes, and the
+     table and listing routes below, read whatever the connection reaches: for a managed DuckLake
+     connection, its `main` schema, the schemas its `readableSchemas` lists, and the schema each
+     storage destination over its catalog writes into (`destinationSchema`), read-only. Publisher's
+     own stored tables and extracts are no exception: Publisher hides none of its own tables from
+     them, at environment or package scope, and time travel (`AT (VERSION => n)`) is allowed.
+     Restricting who may call them is the gateway's job;
    - a connection's table stats route (`…/connections/{connectionName}/schemas/{schemaName}/tables/{tablePath}/stats`,
      on every prefix, from the release that adds it). It returns no row value, but it describes
      the size of any table the connection can read, the model's gates aside. On DuckDB and
@@ -51,11 +66,16 @@ stands in front of Publisher and does all of the following:
      metadata and writes none. The table read's `include=collations` adds only the
      columns' types and collations, and is allowed or blocked with the table read itself;
    - the MCP `search_database_schema` tool given a `tableName`, which returns the same stats for
-     that table (exact DuckLake and BigQuery row counts and bytes, Postgres and Snowflake catalog
-     figures; never a counted DuckDB or MotherDuck one), the model's gates aside, as the stats
-     route does;
+     that table (BigQuery's exact row counts and bytes, DuckLake's from its catalog, exact unless a
+     `rowCountBand` marks an estimate, Postgres and Snowflake catalog figures, DuckDB's row-group
+     estimate for a DuckDB or MotherDuck table; never a counted one), the model's gates aside, as
+     the stats route does;
    - `/compile` at `file` or `package` scope, and the MCP `compile_model` tool at the same scopes;
    - the `x-publisher-bypass-authorize` header;
+   - the `includeHiddenFilesAndSources` query parameter on the model, query and entities routes,
+     which lifts a package's curation for one request: strip it, or allow it only for trusted
+     callers (the Console's editor sends it). The gates on the source a query enters through still
+     apply;
    - the operator write routes: creating, updating or deleting an environment or package, writing a
      model (`PUT …/models/{path}`), and managing connections. A caller who can write a package can
      publish an ungated source over the same connection. Block them at the gateway, or set
@@ -66,6 +86,13 @@ stands in front of Publisher and does all of the following:
      including ones the model marks private or internal, with its warehouse type. No row value is
      returned, but the names and types describe your warehouse, so restrict these routes to
      operators.
+   - the binding-record push (`PUT …/packages/{packageName}/versions/{versionId}/inputs`, from
+     0.25.0). It refuses a version's sources, or serves a refused one again, with no reload, so
+     it is a governance write: admit it on the host's path only, never from a client
+     ([who may rebind](inputs.md#who-may-rebind)). Publisher cannot tell a host's call from a
+     client's; it checks only that the record's generation is newer than the one applied. The
+     same record rides a publish and a manifest bind as `bindingRecord`: admit that field on the
+     host's path only, too.
    - the materialized-table drop
      (`DELETE …/packages/{packageName}/connections/{connectionName}/materializedTables/{tableName}`,
      from 0.16.0). It drops a table in the warehouse, so allow it only to the operator that owns
@@ -81,7 +108,9 @@ stands in front of Publisher and does all of the following:
      `COMMENT ON` but not `DROP`. Grant comment and description edits accordingly. It never
      drops one that a committed run of the package, a loaded package's binding or an active run
      still uses, or that another package marked
-     ([the drop route](materialization.md#the-drop-route)). Two limits remain. The in-use check
+     ([the drop route](materialization.md#the-drop-route)). An extract's generation and head
+     tables carry the same mark, so the admin API's table writes refuse them too
+     (`409 TABLE_OWNED_ELSEWHERE`). Two limits remain. The in-use check
      sees only this server's records and loaded packages: not an unloaded package bound through a
      host manifest or `manifestLocation`, a reader outside Malloy, another environment or server
      on the same schema, or a re-pointed connection. And the answer tells a caller whether a
@@ -93,14 +122,25 @@ stands in front of Publisher and does all of the following:
    the [access record](access-record.md) names the caller.
 
 **Headers a gateway must strip.** `x-publisher-bypass-authorize` is the one request header that
-changes what Publisher enforces: carrying the value of `PUBLISHER_BYPASS_AUTHORIZE_SECRET`, it skips
-`#(authorize)` and `#(access_filter)` on a query or a compile check. Remove it from every inbound
+changes what Publisher enforces: carrying the value of `PUBLISHER_AUTHORIZE_BYPASS_SECRET` (or, during a
+rotation, of `PUBLISHER_AUTHORIZE_BYPASS_SECRET_PREVIOUS`), it skips
+`#(authorize)` and `#(access_filter)` on a query. A compile check, and every MCP tool, ignores it.
+Remove it from every inbound
 request at the gateway, so only an internal service behind the gateway (an indexer) can set it. The
 `/api/v1` spec states the same rule in its overview rather than as a parameter or a security scheme,
 so no generated client offers it.
 
+`includeHiddenFilesAndSources` is not a header but belongs beside it: it decides what a request may
+reach, past the package's curation. Strip it at the gateway, or allow it only for trusted callers.
+
 Without that tier the controls are advisory. Anyone who can reach the port can set their own givens
 and pass any gate. The rest of this page is the detail behind that rule.
+
+**A `role: build` process limits what is read back, not what runs.** It answers only the
+[host-driven routes](configuration.md#process-roles), refuses every other with `403 ROLE_NOT_SERVING`, and
+mounts no MCP and no Console, so it returns no query result. A caller that reaches it can still create
+environments and connections, publish a package and start builds, which execute the package's SQL. Only the host may reach it, and the routes it does answer are as
+unauthenticated as any other ([deployment.md](deployment.md#process-roles)).
 
 ## The trust boundary
 
@@ -109,10 +149,38 @@ authenticate end users.**
 
 Concretely:
 
+- **Operator diagnostics carry what end users should not see.** An extract finding's `detail`
+  (on `/status`, on a publish or reload refusal, in `loadErrors`) may hold the SQL sent to the
+  warehouse, its literals, physical table and schema names, and the warehouse's error; only
+  credentials (and, on `/status`, storage URLs) are redacted. Restrict `/status` and refusals to
+  operators at the gateway ([extracts](extracts.md#findings)).
 - **The API is unauthenticated.** REST on `:4000` and MCP on `:4040` have no authn or authz.
   Anyone who can reach the port can list packages, compile Malloy, and run queries against every
   connected database. This is deliberate and documented — network isolation or an authenticating
   gateway is the intended control, not anything in the process.
+- **The admin listener refuses a page that reaches it by a name or an origin that is not its own.** It
+  answers only a `Host` that is loopback or in `PUBLISHER_ADMIN_ALLOWED_HOSTS`, and refuses a request
+  whose `Origin` is another origin or whose `Sec-Fetch-Site` is not `same-origin` or `none`, so a
+  DNS-rebinding page and a cross-origin page cannot drive it from a browser on the same machine or
+  network. A request with neither header (a script, `curl`, the control plane) passes: this is not
+  authentication. What stays readable to a request with neither header is `/health*`, with strict
+  readiness's package names, and, on an admin-only process, `/metrics`, but only on an IP-literal
+  `Host` (a probe or scrape by pod IP); on a name, loopback and listed names included, and on any
+  request with one of the headers, the listener's checks apply, because a rebinding page served
+  over plain http sends neither header and its `Host` is a name. The main API and MCP have no Host check, so a
+  rebinding page can still reach them. A proxy that rewrites `Host` owns the host check, and a
+  browser behind one is refused ([ducklake.md](ducklake.md#managing-ducklake-catalogs-the-admin-api)).
+- **A publish can make the server fetch an https URL.** A package `location` that is an `https://` URL of
+  a `.zip`, or a `manifestLocation` that is an `https://` URL, makes the server download from any host the
+  caller names, so a caller who can publish can reach whatever the server's network can. (A GitHub
+  `https://` location is cloned by git instead, which none of what follows applies to.) Link-local addresses (169.254.0.0/16, fe80::/10) and the
+  cloud metadata names and addresses are refused where the host is resolved, on the first request and on
+  every redirect hop, and the connection goes to the address checked. Private and loopback ranges are
+  allowed, since operators host packages on internal servers, so the egress policy of the network the
+  server runs in is the control for the rest. The download connects to the host directly and does not
+  use `HTTPS_PROXY`, so it does not pass through a proxy that would apply a policy of its own; a server
+  whose only egress is a proxy cannot fetch an https location. A download is cut off after five minutes
+  without a byte and after an hour in all, so an origin that trickles bytes cannot hold a publish open.
 - **A query reaches the host, not just the warehouse.** DuckDB runs in-process with its own
   defaults, so a model can read and write local files and open network connections. That is what
   lets a package read the Parquet beside it, and on a single-tenant deployment it is ordinary. It
@@ -122,8 +190,36 @@ Concretely:
 - **Package content is first-party code.** A package's models, notebooks, and `public/` files are
   treated as code the operator chose to run, the same way you would treat your own web app
   deployed on your own origin. Publisher does not scan, sandbox, or vet them.
-  Package-authored skill and agent text is served unauthenticated over MCP and REST too, bounded
-  by the realpath rule (nothing that resolves outside the package) and the per-file size caps.
+  A package's workflow instructions and skills are served without authentication too. Every file
+  of a skill in a declared skill set is listed and served over REST and MCP (`get_skill_set`,
+  `get_workflow`, `get_skill`, the `…/skill-sets`, `…/workflows` and `…/skills` routes), not only its text: Markdown inline, any
+  other text file on request, a binary file as its size and a message. The exceptions are what the
+  skill's `.skillignore` matches, dotfiles and dot-folders, `node_modules/` and `__pycache__/` (no
+  pattern brings those back), `.malloy` and `.malloynb` files, and, withheld because an agent
+  computer reads them with authority, a `SKILL.md` below a skill's root and `CLAUDE.md`,
+  `CLAUDE.local.md`, `AGENTS.md` and `publisher.json` anywhere in a skill. A file under `assets/`
+  is served like any other, so an asset is as readable as the skill's Markdown; a link, a `..`
+  name or a case collision under `assets/` sets the whole skill aside instead. `.skillignore`
+  curates what is served and hides nothing from someone with the package, so keep a secret out of
+  a skill directory. The caps in the [Budgets](agent-skills/authoring-skills.md#budgets) table bound it, as do
+  the realpath rule at load (nothing that resolves outside the package is listed) and a re-check of each listed file
+  on every read. A read opens the file once without following a link, refuses anything that is not
+  a regular file within the cap, reads at most its size plus one byte through that descriptor, and
+  serves it only if it still hashes to its recorded sha256. That hash is also the guard against a
+  parent directory swapped for a link after the load, which a path check on the read would not
+  catch, so a swapped directory serves nothing.
+- **A `SKILL.md` is served as written, so a skill can carry `hooks` or `allowed-tools`.** No route strips
+  frontmatter, so an author's `allowed-tools`, `hooks` or `model` key reaches whoever installs the file
+  unchanged. Publishing is unauthenticated, so on a shared Publisher anyone who can publish a package
+  reaches the people who install its skills. What protects an installing user is the install rule, which
+  the `get_workflow` and `get_skill_set` descriptions and the bundled `malloy-run-workflow` skill state:
+  write only `name` and `description` into the installed file's frontmatter, taken from the entry's
+  fields, then the text after the file's own frontmatter, and name any other key the file carried to the
+  user. An installer that keeps the file's frontmatter gives up the bounded reader's protection (the server's own size-capped, expansion-limited read of the frontmatter, whose `name` and `description` the installer writes instead of parsing the file's own), and the
+  server cannot enforce the rule for it. Publisher itself runs nothing from a definition, but an
+  installer writes a skill's package-authored `scripts/` (and any other listed file) to the user's
+  disk, where the skill tells the agent to run it: the install copies the bytes unread, so the user
+  is trusting the package author, and the sha256 only proves the file arrived as listed.
 - **A package's Malloy reads only its own package's files.** The same realpath rule bounds every
   file the compiler reads for a package's models (an `import`, a `.malloynb`, a data-styles
   file) on every compile: the load and its worker, a reload, `/compile` and MCP `compile_model`
@@ -173,8 +269,8 @@ Concretely:
   gets the same refusal, and a target outside the package that does not exist is refused exactly
   like one that does. Every lookup Publisher makes through a path a package author controls uses this
   walk: model and notebook reads, the package listing and its data probe, `publisher.json`,
-  the content hash, the retrieval prompt files, package skills and agent skills and their
-  assets, the report write path, and the files of an HTML data app. When the walk stops at a
+  the content hash, the retrieval prompt files, workflow instructions and skill sets and
+  their files, the report write path, and the files of an HTML data app. When the walk stops at a
   missing directory, only that point and the next name are opened, never the rest of the
   spelled path, so a directory appearing there afterwards cannot carry the open out. (A symlink
   appearing there, or at a component already checked, between the check and the open still
@@ -221,8 +317,8 @@ Concretely:
     `/compile`, so a save that declares a real `#(authorize)` or `#(access_filter)` gate outside
     prose is refused with 400; gates live in the model file.
 - **Error bodies name the server's own paths, deliberately.** A filesystem access the server
-  cannot make (`EACCES`, `EPERM`, `EROFS`) answers 500 naming the errno, the operation and the
-  path, and `/api/v0/status` names a server root it cannot write in `initError` and the failing
+  cannot make (`EACCES`, `EPERM`, `EROFS`), or a write that runs out of space (`ENOSPC`, `EDQUOT`),
+  answers 500 naming the errno, the operation and the path, and `/api/v0/status` names a server root it cannot write in `initError` and the failing
   path in a `loadErrors` entry. Those are the server's own paths -- a mount the operator has to fix -- and
   the message is composed from the errno's fields, never copied from a driver or an SDK. Every
   other 5xx keeps the generic body, because its message can carry a warehouse host, caller SQL
@@ -240,8 +336,18 @@ Concretely:
   path the environment configures, and `PATH_ACCESS_DENIED` for a path the query or model reads
   itself. The full text, bucket and path included, is in the server
   log.
-- **A `managed` DuckLake connection reads only its catalog's `main` schema and the schemas its
-  `readableSchemas` lists.** Its storage credential reaches only those schemas' files, and because
+- **A storage destination keeps signed request headers in DuckDB's in-memory log by default.** To
+  measure what each extract read fetched, every storage destination's DuckDB instance logs its HTTP
+  requests, URL and headers included, so a signed request's `Authorization` signature and session
+  token sit in that log until it is emptied. The log stays in memory: it is never written to disk or
+  to the server log, and the instance's lockdown refuses the logging functions to every statement
+  but Publisher's own. `duckdb.storageReadStats` (`PUBLISHER_DUCKDB_STORAGE_READ_STATS=false`,
+  `--no-duckdb-storage-read-stats`) turns the logging off. It is read when a destination's instance
+  opens, so the change takes effect after a restart or a destination edit. See
+  [access-record.md](access-record.md#storageread).
+- **A `managed` DuckLake connection reads only its catalog's `main` schema, the schemas its
+  `readableSchemas` lists, and the schema each storage destination over the same catalog writes
+  into.** Its storage credential reaches only those schemas' files, and because
   DuckLake answers some reads from catalog metadata alone (columns, row counts, file statistics,
   listings, inlined rows), SQL on it is also held to those schemas before it runs: a `.table()` or
   `.sql()` source when the model compiles, a raw SQL expression when the package loads, and raw SQL
@@ -259,7 +365,7 @@ Concretely:
   real, and they are the right place to put data policy. They are not end-user authentication:
   a given is whatever the caller sends.
   One request-level exception, and it is load-bearing: `x-publisher-bypass-authorize` carrying
-  the value of `PUBLISHER_BYPASS_AUTHORIZE_SECRET` skips gate evaluation on BOTH routes outright —
+  the value of `PUBLISHER_AUTHORIZE_BYPASS_SECRET` skips gate evaluation on BOTH routes outright —
   the `#(authorize)` lock as well as the `#(access_filter)` filter — for trusted data-management
   callers (indexers). With that variable unset the bypass is refused, so
   the default is closed; a deployment that configures the secret removes the header from every
@@ -272,6 +378,50 @@ sandboxing it if an equivalent capability is available unsandboxed next to it.**
 worth building when it closes a boundary, not when it decorates one of several open doors. This
 is why the custom JSX dashboard sandbox was cut after it was built and working — see
 [malloyyo-dashboards-design.md](malloyyo-dashboards-design.md#custom-jsx-components-cut).
+
+## A package location's fetch
+
+A package location, and a signed `manifestLocation`, is a URL the server fetches (an https `.zip`, a
+`gs://` or `s3://` prefix). Who names it, and what the fetch refuses. Everything below about addresses,
+connection pinning and `HTTPS_PROXY` is the guarded downloader's, which reads an https `.zip` and an https
+build manifest; a GitHub `https://` location is cloned by git (`GitPackageSource`), which has none of those
+guards and is as exposed as git is to the network it runs in.
+
+- **The URL comes from an admin route.** A publish, a configured package and a manifest bind are made by
+  the gateway's operator or by the host it authenticates, never by a tenant's model, so the caller is
+  already trusted to name where a package comes from. Package content does not name an `https://`
+  manifest: a version's manifest is the one a request binds it to, so its `publisher.json` is never read for one,
+  and a package with no versions, which does read the field, never binds an https one it names (it is logged and
+  the package serves live), so no package content causes a fetch of an https URL, a private address included. A
+  reload keeps the manifest the package bound, so the rule holds there too. (A `gs://`, `s3://`, Azure identity
+  or local `manifestLocation` in a package's own `publisher.json` is a known gap, below.)
+- **Metadata ranges are refused.** An https fetch refuses link-local addresses (`169.254.0.0/16`, which
+  holds the AWS, GCP, Azure and EKS Pod Identity endpoints, and `fe80::/10`), Alibaba's and Oracle's
+  metadata addresses, Azure's WireServer (`168.63.129.16`), the EC2 and GCP IPv6 metadata addresses,
+  and `metadata.google.internal`, on the first request and on every redirect hop, whether the address is written
+  or reached by name. An IPv6 form that carries one of those IPv4 addresses is refused by what it carries
+  (mapped, SIIT, compatible, the well-known NAT64 prefix and 6to4), so private IPv4 behind a NAT64 gateway
+  is still reachable, as it is directly. The local-use NAT64 prefix `64:ff9b:1::/48` is refused whole, private
+  IPv4 behind it included: RFC 6052 embeds the address four ways in it, so a decode of one layout would let
+  the metadata address through another.
+- **DNS rebinding is closed.** The guard checks the address the connection is made to, not a lookup made
+  beforehand, so a host that answers one address to a check and another to the connection reaches only
+  the checked one.
+- **Private ranges are allowed, by design.** Packages are hosted on internal servers, so a loopback,
+  RFC 1918 or other private address is fetched. This differs from `allow.proxyConnections`, whose
+  Publisher-to-Publisher connections are denied unless an operator turns them on: those connections are
+  authored by tenants in their own connection config, where a private address is an attack on the network
+  the server sits in, while this URL is supplied by the admin who runs the server. A deployment that
+  cannot trust the callers of the admin routes does not expose them.
+- **The answer names no upstream status.** A refused or unreachable package archive is answered with its
+  class (`PACKAGE_FETCH_FAILED`, 424 or 502, for an Azure Blob Storage archive as for the others), and a refused or unreachable build manifest with
+  `MANIFEST_UNAVAILABLE` (400 or 503 with `Retry-After: 5`), and neither names the status, errno or
+  response body the host gave, so the route is no probe of what an internal host answers; the server log
+  keeps the detail. A manifest that does not parse answers a fixed "not a JSON manifest" for every source
+  (https, object store or file), never the parser's text, which quotes the body.
+- **Certificates are always checked.** The guarded request sets `rejectUnauthorized: true` itself, so
+  `NODE_TLS_REJECT_UNAUTHORIZED=0`, set for anything else, does not turn certificate checks off for the one
+  path that puts a bearer credential in the URL.
 
 ## Row-level access: rows are protected, the schema is not
 
@@ -321,18 +471,46 @@ a source that should not answer schema questions to outsiders wants a lock as we
   because the row-level change is what made it reachable — a whole-source gate denied on the source
   name before compiling anything.
 - **A stored table holds every caller's rows, with no gate.** A materialized source under its own
-  row-level gate (an `#(access_filter)`, an `#(authorize)` lock, or both) is built, database or in
-  a `storage=` destination, with every row, and the gate is re-applied each time Publisher reads
-  the table. Only reads through Publisher are gated. Anyone who reads the table directly reads
-  every row: in the author's own warehouse for a database table, in the destination for a
-  `storage=` one ([materialization.md](materialization.md#the-served-copy-materialization-v2)).
-  Tables are named predictably, by package and source. So **never configure a storage
-  destination's catalog, schema, data path or DuckDB file as an environment connection that models
-  can name**: through it, any package could read another package's gated rows by table name.
-  Publisher warns at environment load when a DuckLake connection names the same catalog and
-  metadata schema as a destination, or a data path that overlaps the destination's. That check is
-  not exhaustive (a DuckDB connection attaching the destination in its `setupSQL` is not caught),
-  so treat it as a backstop, not the control. The destination's own credentials are the control.
+  row-level gate (an `#(access_filter)`, an `#(authorize)` lock, or both) is built in the author's
+  own warehouse with every row, and the gate is re-applied each time Publisher reads the table. Only
+  reads through Publisher are gated. Anyone who reads the table directly reads every row
+  ([materialization.md](materialization.md#the-served-copy-materialization-v2)). An extract's copy
+  in a storage destination holds the rows of a query read for no caller, and its gates are enforced
+  per caller over the copy ([extracts.md](extracts.md)). Tables are named predictably, by package
+  and source. Gates apply only to reads through the model. Model text is held to its own package:
+  a `.table()` path, a `.sql()` source or a `sql_*` expression reads no table of a destination's
+  schema but its own package's extracts, through their targets, at the bound snapshot: never
+  another package's extract, a stored table there, or a table at a version its package does not
+  bind. Anything else fails the load, or the statement, `extract-read-out-of-scope`
+  ([extracts.md](extracts.md#what-model-text-reads-in-a-destinations-schema)). Model text cannot
+  read another package's extracts; to share them, read through the owning package's sources, over
+  its API, where its gates apply. That holds on a `managed` connection and on the connection a
+  package extracts into; a connection that reaches a destination's catalog any other way (a DuckLake
+  or DuckDB connection an operator configures over it, or a `setupSQL` that attaches it) reads its
+  tables as any reader of the database may, so keep such a connection away from packages. Raw SQL is not held so: a `managed` connection's raw SQL routes and table routes read
+  the destination's schema, and any connection that reaches a destination's catalog, data path or
+  DuckDB file reads its tables by name, every caller's rows, with no gate. So who may reach such a
+  connection through raw SQL or a table route is the gateway's and the operator's to decide, as it
+  is for the destination's own credentials. Publisher warns at environment load when a DuckLake connection other than a
+  read-only `managed` view names the same catalog and metadata schema as a destination, or a data
+  path that overlaps the destination's; that check is not exhaustive (a DuckDB connection attaching the
+  destination in its `setupSQL` is not caught).
+
+- **No stored table is built over a gate reached through a join.** A build goes past only the
+  gates it keeps on every read: the entry point's own proven row filter, or an `#(authorize)` lock
+  on its own `extend`/`->` chain (declared on it, or inherited from a source it extends or derives
+  from), and, for a `#(rollup)`, its base's own gates over grain dimensions and locks that read no
+  row field. No materialization mechanism (`#@ persist`, `#(materialize)`, a persisted view or named
+  query, a `#(rollup)`, on either tier) builds a table over any other `#(access_filter)` or
+  `#(authorize)` gate it can reach, and a gate reached only through a join is always one of those
+  others: the source is refused and answered live. This is deliberate, although a live query on the joining
+  source does not apply the joined source's gate (a gate follows the entry point's `extend` and
+  `->` chain, never a join). The table would hold the joined source's rows at rest, where readers
+  outside Publisher's governed path can reach them (a storage destination's files, another package,
+  a data app). It would keep the rows an old gate admitted until its next build, however the gate
+  changed in between. And `#(carries)` and classification would have to treat it as exposing the
+  joined source's fields. See
+  [materialization.md](materialization.md#a-gate-reached-through-a-join-is-never-frozen).
 
 - **Inlined rows are not files.** A DuckLake catalog that records a `data_inlining_row_limit` above 0
   keeps a small table as rows in its catalog database, where a read-only view or storage secret
@@ -379,6 +557,13 @@ layout, or a legacy `.malloynb`) is Malloy, markdown and renderer tags. It is de
 is what makes them reviewable in a pull request and agent-authorable. Keeping them that way is a
 deliberate property, not an accident of scope. It is not absolute today: gap 3 below is where a
 declarative artifact still carries author-controlled HTML.
+
+**Ingest's dlt sources (proposed, not shipped; [ingest](ingest-design.md#7-execution-and-security)).** Once ingest lands,
+a dlt child runs Python, but never a package's: a sync names its source as `builtin:<name>`, inside the `-dlt`
+image, or as a file inside `sync.sourcesDir`. Every `sync.*` setting is a launch setting the operator sets by
+environment variable or flag, never by the config file, REST or a push. A path is refused when the sync is written, and with the setting unset
+only built-in sources run. So publishing a package never runs code on the server. Standalone, the child runs as
+Publisher's own user and is not a sandbox: install only sources you trust.
 
 **Process backstop.** An unhandled promise rejection, whether from a connection driver (a fire-and-forget cancel, for one) or from Publisher's own code, is logged at error and counted on `publisher_unhandled_rejection_total`, and the server keeps running, including a rejection inside a package-load worker. An uncaught synchronous exception still ends the process, because it can leave state half-written.
 
@@ -435,7 +620,7 @@ them and lists each one's connections. That is deliberate (an agent with no prio
 to start somewhere) and it is correct on a deployment serving one tenant. It is a tenant
 directory on a deployment serving several. The transport defaults now make MCP harder to reach
 (loopback bind, no cross-origin by default), but neither narrows what a caller who does reach it
-can enumerate, and `MCP_HOST=0.0.0.0` is exactly the setting an operator reaches for to use MCP
+can enumerate, and `PUBLISHER_MCP_HOST=0.0.0.0` is exactly the setting an operator reaches for to use MCP
 remotely. Publisher has no tenant model to scope these tools against, so until it has one the
 control is a deployment constraint rather than code: a worker reachable by more than one tenant
 must not expose MCP. The REST surface has no equivalent: every route is addressed under a
@@ -454,7 +639,7 @@ of two policies, chosen by what the instance legitimately needs
 | An environment `duckdb` connection with `attachedDatabases`               | Its own setupSQL, attaches and secrets, then an allowlist (the environment directory and the URL scheme of each attached bucket), external access off, and the lock |
 | A `ducklake` connection, and a storage destination served from one        | Its catalog ATTACH and scoped secret, then an allowlist of exactly its data path, external access off, and the lock          |
 | A `motherduck` connection                                                 | Locked after open, like the networked readers                                                                                |
-| A build, load or copy session                                             | Its own attaches, then the allowlist and external access off; not configuration-locked, and no caller or author SQL runs in DuckDB on it |
+| A build session, or an admin table load                                   | Its own attaches, then the allowlist and external access off; not configuration-locked, and no caller or author SQL runs in DuckDB on it |
 
 Under every policy: no file outside the allowlist (`..` and symlinks included), no ambient `AWS_*`
 credentials (httpfs's env-seeded settings are blanked and its global S3 fallback is off), no
@@ -507,13 +692,21 @@ What it does not cover, so a multi-tenant deployment still has to:
   prefixes that credential can read. Isolating orgs inside one bucket requires credentials the host
   scopes per org (a GCS Credential Access Boundary, AWS STS session policies, or a bucket per org),
   so the credential itself cannot read another org's prefix.
+- **A remote path's `.` and `..` segments.** DuckDB's allowlist and a secret's scope compare a
+  remote path's text, and the object store resolves `.` and `..` after, so `…/dir/../other/` passes
+  a check for `…/dir/`. On a locked instance Publisher refuses a statement whose literal remote path
+  has such a segment, percent-encoded or not, and refuses a configured location or secret scope
+  with one. That is defence in depth: a path built at run time (concatenation, `chr(46)`,
+  `replace()`) is not a literal and still reaches DuckDB. The boundary for a remote read is the
+  credential's own scope: the SAS's container or path, the IAM policy, the role assignment.
 - **Network reach through a database extension.** An instance whose own setup loads a database
   extension (the Postgres catalog of a DuckLake connection, an attached Postgres, BigQuery or
   Snowflake database) keeps that extension's own client, which DuckDB's external-access setting does
   not govern. Egress policy is the control.
 - **The host's credential chain.** An instance whose own setup resolves the host's identity
   (`provider: credential_chain`) can resolve it again; the allowlist still bounds what it can read
-  with it. `S3_CREDENTIAL_CHAIN_POLICY` restricts which connections may use the chain at all.
+  with it. `PUBLISHER_ALLOW_S3_CREDENTIAL_CHAIN` and `PUBLISHER_ALLOW_AZURE_CREDENTIAL_CHAIN` restrict
+  which connections may use the S3 and Azure chains at all.
 - **Relative reads in the sandbox** resolve against the process working directory for DuckDB's
   permission check, so the package's top-level names are allowed there too, unless the working
   directory already holds that name. A sandbox may therefore create, but never overwrite or read
@@ -543,6 +736,34 @@ request that names an older version with `versionId` is answered under that vers
 until it is archived, and moving `latest` back rolls the rules back too. The MCP tools serve
 `latest` only. Archive a version whose rules must no longer apply
 ([package-versions.md](package-versions.md#limits-worth-knowing)).
+
+**8. The logs store, when on, is readable by anyone who can reach the server.** It is off by
+default. With `PUBLISHER_LOGS_ENABLED=true`, Publisher keeps its own events in
+`publisher_data/logs/logs.duckdb` and serves them through the built-in `logs` environment
+([local-state.md](local-state.md#the-logs-store)). That includes every environment's callers, the
+queries they ran (with the gates a refused query failed), and each MCP tool call's arguments,
+which hold what users searched for and the Malloy an agent wrote. `#(secure)` given values, the
+values of a tool call's `givens` and filter parameters, and error messages are not stored. A
+literal written into Malloy text, such as `where: region = 'West'` in an `execute_query` query, is
+kept as written, and so is the rest. The
+environment has no gate of its own, and a path rule at a gateway does not cover it: the legacy
+`/api/v0/projects/logs` routes reach it too, and the one `/mcp` endpoint takes the environment as a
+tool argument, so `execute_query` on `logs` answers there. Turn it on only where every caller may
+read every environment's activity, such as a server you run for yourself. To keep the history
+without serving it, leave the store off and send the events to a collector with
+`OTEL_EXPORTER_OTLP_ENDPOINT`: every event goes there whether the store is on or off, and with
+the store off a tool call's record carries no arguments. `PUBLISHER_LOGS_TOOL_ARGUMENTS_ENABLED=false`
+drops tool arguments only.
+
+**9. The main listener has no Host or Origin check.** The admin listener refuses a rebinding or
+cross-origin page (see [the trust boundary](#the-trust-boundary)); the main API and MCP do not. The
+main API no longer serves copies of admin operations: 0.27.0 removed the storage destination's
+`fileCleanups` and `POST /watch-mode/start` and `/stop`, so the operations an operator uses exist
+only where the guard already is. The main listener is deliberately not guarded today: it serves a
+cross-origin development Console (`routes/main_app.ts`). The target is the same guard on every
+listener, each with its own allowed list.
+
+**10. A package's own `publisher.json` can name a non-https manifest, which the server reads with its own identity.** For a package with no versions, `manifestLocation` is read from the package content and bound at every load, so content can name a `gs://`, `s3://` or Azure blob location (read with the server's own cloud credentials) or a local path (a file read). This predates the https manifest, which such a package never binds (above); reading `manifestLocation` from package content is deprecated ([the register](deprecations.md#content-manifest-location)), and 0.28.0 stops reading it (as `location` already is not), leaving only a request to this server to name one. That removal waits on Publisher's install record, which keeps a location a request named apart from content: an unversioned `PATCH` writes `manifestLocation` into `publisher.json` (and stays until 1.0.0), so stopping the content read before the record lands would also stop binding what a request named. A slip edits `removeIn` in the register. The rule for an https manifest is made where an unversioned package binds, so it covers a tree an earlier release (0.26) installed and a local directory, a `file://` location or an absolute path alike.
 
 ## If isolation gets built
 

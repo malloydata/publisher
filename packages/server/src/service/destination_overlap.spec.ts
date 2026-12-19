@@ -4,9 +4,13 @@
 import { describe, expect, it } from "bun:test";
 import type { components } from "../api";
 import { BadRequestError } from "../errors";
+import { managedReadSchemas } from "./connection_type";
 import {
    destinationOverlaps,
+   extractSchemasCurrent,
+   destinationsInManagedMain,
    refuseListedDestinationSchema,
+   withExtractSchemas,
 } from "./destination_overlap";
 
 type ApiConnection = components["schemas"]["Connection"];
@@ -335,6 +339,48 @@ describe("refuseListedDestinationSchema", () => {
       }
    });
 
+   it("refuses a destination that builds into main on a managed connection's catalog, and never counts main as an extract schema (0.26.0)", () => {
+      const managedView = { ...lake("view", catalog), managed: true };
+      for (const schema of [undefined, "", "main", "MAIN"]) {
+         expect(() =>
+            refuseListedDestinationSchema([managedView], [builds(schema)]),
+         ).toThrow(/sets ducklakeConnection\.destinationSchema/);
+         expect([
+            schema,
+            destinationsInManagedMain([managedView], [builds(schema)]),
+         ]).toEqual([schema, [{ connection: "view", destination: "dest" }]]);
+         // main is never a Publisher schema, so the package's own main
+         // reads keep loading.
+         expect([
+            schema,
+            (
+               withExtractSchemas([managedView], [builds(schema)])[0] as {
+                  extractSchemas?: string[];
+               }
+            ).extractSchemas,
+         ]).toEqual([schema, undefined]);
+      }
+      // Its own schema, an unmanaged connection, or a managed one on another
+      // catalog, is not named.
+      expect(
+         destinationsInManagedMain([managedView], [builds("materialized")]),
+      ).toEqual([]);
+      expect(
+         destinationsInManagedMain([lake("view", catalog)], [builds()]),
+      ).toEqual([]);
+      expect(
+         destinationsInManagedMain(
+            [
+               {
+                  ...lake("apart", { host: "pg", databaseName: "x" }),
+                  managed: true,
+               },
+            ],
+            [builds()],
+         ),
+      ).toEqual([]);
+   });
+
    it("lets through a list that omits the schema, a connection on another catalog, and main", () => {
       refuseListedDestinationSchema(
          [listing("stripe")],
@@ -346,5 +392,129 @@ describe("refuseListedDestinationSchema", () => {
       );
       refuseListedDestinationSchema([listing("main")], [builds()]);
       refuseListedDestinationSchema([listing("materialized")], []);
+   });
+});
+
+describe("withExtractSchemas", () => {
+   const destination = (name: string, destinationSchema: string) => {
+      const dest = lake(name, {
+         host: "pg",
+         databaseName: "cat",
+         metadataSchema: "lake",
+      });
+      dest.ducklakeConnection!.destinationSchema = destinationSchema;
+      return dest;
+   };
+   const view = (name: string, databaseName = "cat") =>
+      Object.assign(
+         lake(name, { host: "pg", databaseName, metadataSchema: "lake" }),
+         { managed: true },
+      );
+
+   it("gives a managed view the schemas destinations over its own catalog write extracts into, and nothing else", () => {
+      const destinations = [
+         destination("d1", "Extracts"),
+         destination("d2", "stored"),
+      ];
+      const [same, other, plain] = withExtractSchemas(
+         [
+            view("same"),
+            view("other", "elsewhere"),
+            lake("plain", {
+               host: "pg",
+               databaseName: "cat",
+               metadataSchema: "lake",
+            }),
+         ],
+         destinations,
+      ) as (ApiConnection & { extractSchemas?: string[] })[];
+      expect(same.extractSchemas).toEqual(["extracts", "stored"]);
+      expect(other.extractSchemas).toBeUndefined();
+      expect(plain.extractSchemas).toBeUndefined();
+      expect([...managedReadSchemas(same)].sort()).toEqual([
+         "extracts",
+         "main",
+         "stored",
+      ]);
+      expect(extractSchemasCurrent([same], destinations)).toBe(true);
+      expect(extractSchemasCurrent([same], [])).toBe(false);
+   });
+
+   it("drops a value a config carried: only the destinations decide", () => {
+      const forged = Object.assign(view("v"), { extractSchemas: ["crm"] });
+      const [held] = withExtractSchemas([forged], []) as (ApiConnection & {
+         extractSchemas?: string[];
+      })[];
+      expect(held.extractSchemas).toBeUndefined();
+      expect([...managedReadSchemas(held)]).toEqual(["main"]);
+   });
+});
+
+describe("an unset metadataSchema is public, where DuckLake keeps the catalog (0.26.0)", () => {
+   const managedImplicit = {
+      ...lake("models", { host: "pg", databaseName: "cat" }),
+      managed: true,
+   } as ApiConnection;
+   const destinationOn = (metadataSchema?: string, schema?: string) => {
+      const d = lake("dest", {
+         host: "pg",
+         databaseName: "cat",
+         metadataSchema,
+      });
+      return (
+         schema
+            ? {
+                 ...d,
+                 ducklakeConnection: {
+                    ...d.ducklakeConnection,
+                    destinationSchema: schema,
+                 },
+              }
+            : d
+      ) as ApiConnection;
+   };
+
+   it("refuses a destination naming public that builds into main on a managed connection with none, as one naming it on both sides is", () => {
+      expect(() =>
+         refuseListedDestinationSchema(
+            [managedImplicit],
+            [destinationOn("public")],
+         ),
+      ).toThrow(
+         /Storage destination "dest" builds into main, the schema managed connection "models" reads/,
+      );
+      expect(
+         destinationOverlaps([managedImplicit], [destinationOn("public")])[0]
+            ?.sameCatalog,
+      ).toBe(true);
+   });
+
+   it("refuses the other way round: a destination with none, on a managed connection naming public", () => {
+      const managedPublic = {
+         ...lake("models", {
+            host: "pg",
+            databaseName: "cat",
+            metadataSchema: "public",
+         }),
+         managed: true,
+      } as ApiConnection;
+      expect(() =>
+         refuseListedDestinationSchema([managedPublic], [destinationOn()]),
+      ).toThrow(BadRequestError);
+   });
+
+   it("passes a destination naming another schema, or building into a schema of its own", () => {
+      expect(() =>
+         refuseListedDestinationSchema(
+            [managedImplicit],
+            [destinationOn("lake")],
+         ),
+      ).not.toThrow();
+      expect(() =>
+         refuseListedDestinationSchema(
+            [managedImplicit],
+            [destinationOn("public", "materialized")],
+         ),
+      ).not.toThrow();
    });
 });

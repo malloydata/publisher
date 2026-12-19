@@ -1,0 +1,200 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+/**
+ * A `#(rollup)` keyed through a join on DuckDB's `HUGEINT` against
+ * `UHUGEINT`, end to end. Malloy records both as a `bigint` number, so the
+ * key type rule passed them, and DuckDB's `=` compares the pair as DOUBLE:
+ * keys 9007199254740992 and 9007199254740993 both equal the other side's
+ * 9007199254740992. Two wrong answers followed:
+ *
+ *  - a join to a rolled-up source: the rollup's one row per key met source
+ *    rows the join does not (a grand total of 9 miles and 3 segments served,
+ *    18 and 6 live);
+ *  - a rollup whose grain reads through a join_one: its grain join key check
+ *    grouped the joined key in its own type and passed, so a query that reads
+ *    nothing through the join summed partials the join had repeated (3 orders
+ *    and 21 served, 2 and 11 live).
+ *
+ * Now the join to a rollup whose key column its build stored as a 128-bit
+ * integer (or whose type it did not record) answers live, and a grain join
+ * key check whose two sides are that pair records the key repeated. Keys of
+ * one type are served from the rollup as before.
+ */
+
+import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import {
+   buildScenario,
+   disposeScenarios,
+   rowDifference,
+   type R4Fixture,
+   type R4Run,
+} from "./harness";
+
+/** Live answered, equal to live. */
+function expectLive(run: R4Run): void {
+   expect(rowDifference(run.live, run.served)).toBeUndefined();
+   expect(run.servedBy?.kind).not.toBe("rollup");
+}
+
+/** A served run read a rollup and answered as live did. */
+function expectServedFromRollup(run: R4Run): void {
+   expect(rowDifference(run.live, run.served)).toBeUndefined();
+   expect(run.servedBy?.kind).toBe("rollup");
+}
+
+/** A scenario of `m.malloy` over `seedSql`, its rollups built and checked. */
+function scenario(model: string, seedSql: string[]) {
+   let fixture: R4Fixture;
+   beforeAll(async () => {
+      fixture = await buildScenario({
+         files: { "m.malloy": model },
+         seedSql,
+         preaggregate: true,
+      });
+   });
+   afterAll(async () => {
+      await disposeScenarios();
+   });
+   return () => fixture;
+}
+
+const SEGMENTS = `source: segments is duckdb.table('segs_raw') extend {
+  primary_key: seg_id
+  #(rollup) grain=["flight_id"]
+  measure: seg_miles is miles.sum()
+  #(rollup) grain=["flight_id"]
+  measure: seg_count is count()
+}
+
+source: flights is duckdb.table('flights_raw') extend {
+  primary_key: id
+  join_many: segments on segments.flight_id = id
+}
+`;
+
+const TOTAL =
+   "run: flights -> { aggregate: segments.seg_miles, segments.seg_count }";
+const BY_CARRIER =
+   "run: flights -> { group_by: carrier; aggregate: segments.seg_miles, segments.seg_count; order_by: carrier }";
+
+describe("R4: a join to a rollup keyed UHUGEINT against HUGEINT answers live", () => {
+   const fixture = scenario(SEGMENTS, [
+      `CREATE TABLE flights_raw AS SELECT * FROM (VALUES
+         (9007199254740992::UHUGEINT, 'AA'), (9007199254740993::UHUGEINT, 'BB')
+       ) AS t(id, carrier)`,
+      `CREATE TABLE segs_raw AS SELECT * FROM (VALUES
+         (1, 9007199254740992::HUGEINT, 2.0), (2, 9007199254740992::HUGEINT, 3.0),
+         (3, 9007199254740993::HUGEINT, 4.0)
+       ) AS t(seg_id, flight_id, miles)`,
+   ]);
+
+   it("answers a grand total live (18 and 6; the rollup gave 9 and 3)", async () => {
+      const run = await fixture().run({ name: TOTAL, malloy: TOTAL });
+      expectLive(run);
+      expect(
+         run.live.map((r) => [Number(r.seg_miles), Number(r.seg_count)]),
+      ).toEqual([[18, 6]]);
+   });
+
+   it("answers by carrier live", async () => {
+      expectLive(await fixture().run({ name: BY_CARRIER, malloy: BY_CARRIER }));
+   });
+
+   it("says why: the rollup stores the key as a 128-bit integer", async () => {
+      fixture().setBindings(fixture().bindings);
+      const { path } = await fixture().runAsIs(TOTAL);
+      const details = (path?.considered ?? [])
+         .filter((c) => c.kind === "rollup")
+         .map((c) => (c as { detail?: string }).detail ?? "");
+      expect(details.join("\n")).toContain(
+         "the rollup's key `segments.flight_id` is a 128-bit integer (HUGEINT), whose comparison with the query's key can't be checked",
+      );
+   });
+});
+
+describe("R4: a join to a rollup keyed BIGINT against BIGINT past 2^53 is served from the rollup", () => {
+   const fixture = scenario(SEGMENTS, [
+      `CREATE TABLE flights_raw AS SELECT * FROM (VALUES
+         (9007199254740992::BIGINT, 'AA'), (9007199254740993::BIGINT, 'BB')
+       ) AS t(id, carrier)`,
+      `CREATE TABLE segs_raw AS SELECT * FROM (VALUES
+         (1, 9007199254740992::BIGINT, 2.0), (2, 9007199254740992::BIGINT, 3.0),
+         (3, 9007199254740993::BIGINT, 4.0)
+       ) AS t(seg_id, flight_id, miles)`,
+   ]);
+
+   it("serves a grand total and by carrier from the rollup, equal to live", async () => {
+      expectServedFromRollup(
+         await fixture().run({ name: TOTAL, malloy: TOTAL }),
+      );
+      expectServedFromRollup(
+         await fixture().run({ name: BY_CARRIER, malloy: BY_CARRIER }),
+      );
+   });
+});
+
+const ORDERS = `source: carriers is duckdb.table('carriers_raw') extend { primary_key: code }
+source: orders is duckdb.table('orders_raw') extend {
+  primary_key: id
+  join_one: carriers on carriers.code = ck
+  #(rollup) grain=["carriers.name"]
+  measure: n is count()
+  #(rollup) grain=["carriers.name"]
+  measure: amt is amount.sum()
+}
+`;
+
+const ORDERS_TOTAL = "run: orders -> { aggregate: n, amt }";
+const BY_NAME =
+   "run: orders -> { group_by: carriers.name; aggregate: n, amt; order_by: name }";
+
+describe("R4: a rollup grouped through a join_one keyed UHUGEINT against HUGEINT answers a query that reads nothing through the join live", () => {
+   const fixture = scenario(ORDERS, [
+      `CREATE TABLE carriers_raw AS SELECT * FROM (VALUES
+         (9007199254740992::HUGEINT, 'x'), (9007199254740993::HUGEINT, 'y')
+       ) AS t(code, name)`,
+      `CREATE TABLE orders_raw AS SELECT * FROM (VALUES
+         (1, 9007199254740992::UHUGEINT, 10.0), (2, 5::UHUGEINT, 1.0)
+       ) AS t(id, ck, amount)`,
+   ]);
+
+   it("answers the total live (2 and 11; the rollup gave 3 and 21)", async () => {
+      const run = await fixture().run({
+         name: ORDERS_TOTAL,
+         malloy: ORDERS_TOTAL,
+      });
+      expectLive(run);
+      expect(run.live.map((r) => [Number(r.n), Number(r.amt)])).toEqual([
+         [2, 11],
+      ]);
+   });
+
+   it("still serves a query that reads through the join, equal to live", async () => {
+      expectServedFromRollup(
+         await fixture().run({ name: BY_NAME, malloy: BY_NAME }),
+      );
+   });
+});
+
+describe("R4: a rollup grouped through a join_one keyed HUGEINT against HUGEINT serves the total from the rollup", () => {
+   const fixture = scenario(ORDERS, [
+      `CREATE TABLE carriers_raw AS SELECT * FROM (VALUES
+         (9007199254740992::HUGEINT, 'x'), (9007199254740993::HUGEINT, 'y')
+       ) AS t(code, name)`,
+      `CREATE TABLE orders_raw AS SELECT * FROM (VALUES
+         (1, 9007199254740992::HUGEINT, 10.0), (2, 5::HUGEINT, 1.0)
+       ) AS t(id, ck, amount)`,
+   ]);
+
+   it("serves the total from the rollup, equal to live", async () => {
+      const run = await fixture().run({
+         name: ORDERS_TOTAL,
+         malloy: ORDERS_TOTAL,
+      });
+      expectServedFromRollup(run);
+      expect(run.live.map((r) => [Number(r.n), Number(r.amt)])).toEqual([
+         [2, 11],
+      ]);
+   });
+});

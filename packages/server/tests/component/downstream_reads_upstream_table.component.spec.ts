@@ -73,25 +73,26 @@ source: a is raw -> { select: cat, amt }
 
 const MECHANISMS: Mechanism[] = [
    {
-      label: "#@ persist over #@ persist",
+      // A `#(materialize)` extension builds over its `#@ persist` parent's
+      // table (a query over it would build from the warehouse).
+      label: "#(materialize) extension over #@ persist",
       files: {
          "m.malloy": `${HEAD}${PERSIST_A}
-#@ persist name="dr_b"
-source: b is a -> { group_by: cat; aggregate: total is amt.sum() }
+#(materialize) name="dr_b"
+source: b is a extend { dimension: big is amt > 5 }
 `,
       },
       upstream: "a",
       downstream: /^b$/,
-      query: `run: b ${AS_TEXT}`,
+      query: `run: b -> { group_by: cat; aggregate: total is amt.sum() } ${AS_TEXT}`,
       servedBy: "materialized",
-      storesTotal: true,
    },
    {
       label: "persisted view",
       files: {
          "m.malloy": `${HEAD}${PERSIST_A}
 source: s is a extend {
-  #@ persist name="dr_v"
+  #(materialize) name="dr_v"
   view: by_cat is { group_by: cat; aggregate: total is amt.sum() }
 }
 `,
@@ -106,7 +107,7 @@ source: s is a extend {
       label: "persisted query",
       files: {
          "m.malloy": `${HEAD}${PERSIST_A}
-#@ persist name="dr_q"
+#(materialize) name="dr_q"
 query: q is a -> { group_by: cat; aggregate: total is amt.sum() }
 `,
       },
@@ -125,7 +126,7 @@ source: a is raw extend {
 }
 
 source: s is a extend {
-  #@ persist name="dr_v"
+  #(materialize) name="dr_v"
   view: by_cat is { group_by: cat; aggregate: total is amt.sum() }
 }
 `,
@@ -144,7 +145,7 @@ source: a is raw extend {
   dimension: cat2 is cat
 }
 
-#@ persist name="dr_q"
+#(materialize) name="dr_q"
 query: q is a -> { group_by: cat; aggregate: total is amt.sum() }
 `,
       },
@@ -157,9 +158,7 @@ query: q is a -> { group_by: cat; aggregate: total is amt.sum() }
    {
       label: "persisted view over a #(materialize) source that inlines a join_one",
       files: {
-         "m.malloy": `${HEAD}source: cats is warehouse.sql("""
-  SELECT 'a' AS cat, 'Alpha' AS label UNION ALL SELECT 'b', 'Beta'
-""") extend { primary_key: cat }
+         "m.malloy": `${HEAD}source: cats is warehouse.table('__CATS__') extend { primary_key: cat }
 
 #(materialize) inline=["k"]
 source: a is raw extend {
@@ -167,7 +166,7 @@ source: a is raw extend {
 }
 
 source: s is a extend {
-  #@ persist name="dr_v"
+  #(materialize) name="dr_v"
   view: by_cat is {
     group_by: cat is k.label
     aggregate: total is amt.sum()
@@ -368,7 +367,6 @@ interface Entry {
    sourceName?: string;
    physicalTableName: string;
    upstreamReuse?: string;
-   upstreamRecomputeReason?: string;
    builtAt?: string;
    builtFrom?: {
       sourceEntityId: string;
@@ -376,6 +374,12 @@ interface Entry {
       builtAt?: string;
    }[];
 }
+
+/**
+ * The categories a join_one reads, a warehouse table rather than SQL: an
+ * inlined string key's collations are read from its columns' catalog.
+ */
+const CATS_ROWS = `SELECT * FROM (VALUES ('a', 'Alpha'), ('b', 'Beta')) AS t(cat, label)`;
 
 const entriesOf = (m: Materialization): Record<string, Entry> =>
    (m.manifest as { entries?: Record<string, Entry> }).entries ?? {};
@@ -449,6 +453,7 @@ for (const [tier, mechanism] of tiers.flatMap((t) =>
                   f,
                   text
                      .replace("__RAW__", tier.raw)
+                     .replace("__CATS__", tier.raw.replace("dr_raw", "dr_cats"))
                      .replace(/name="dr_/g, `name="${tier.tablePrefix}dr_`),
                ]),
             ),
@@ -469,6 +474,9 @@ for (const [tier, mechanism] of tiers.flatMap((t) =>
          env = await Environment.create(ENV, envPath, [w.config as never], []);
          const warehouse = await env.getMalloyConnection("warehouse");
          await warehouse.runSQL(`CREATE TABLE ${tier.raw} AS ${RAW_ROWS}`);
+         await warehouse.runSQL(
+            `CREATE TABLE ${tier.raw.replace("dr_raw", "dr_cats")} AS ${CATS_ROWS}`,
+         );
          await env.addPackage(PKG);
          pkg = await env.getPackage(parsePackageName(PKG), false);
          service = serviceOverEnvironment(
@@ -544,7 +552,7 @@ for (const [tier, mechanism] of tiers.flatMap((t) =>
       it("binds every table a build wrote as its contract recorded it: none incompatible or missing its contract", async () => {
          // The bind every run's commit, a manifest bind and a restart take.
          await pkg.reloadAllModels(
-            pkg.materialization().boundDatabaseEntries() ?? {},
+            pkg.materialization().boundTables().boundDatabaseEntries() ?? {},
          );
          const judged = pkg
             .materialization()

@@ -15,22 +15,24 @@
  * source's own, over the stored columns; a run that does not compile in the
  * source's file falls back as an extension table does.
  *
- * One walk for both sides. The build-file generator plans from the compiled
- * model (no text), and its build copy confirms the plan against the file's
- * text; the served copy walks again with the text. Both stop where the walk
- * stops here, so a term or dimension the build leaves out because a kept
- * block re-applies it is in the served copy's kept blocks.
+ * Only the served copy walks here. The build side decides its chain on its
+ * own: an extension's `buildsOver` (plan/materialize_plan.ts) and the
+ * generator's rules for what a base declares (plan/build_file_generator.ts).
+ * That a term or dimension the build leaves out because a kept block
+ * re-applies it is in the served copy's kept blocks is held by those rules
+ * agreeing with this walk, not by one walk shared by both sides.
  *
  * Pure.
  */
 
+import { fieldNameOf, fieldNames, fieldsOf } from "../../governance/ir/fields";
+import { mkSourceID, parseSourceID } from "../../source_identity";
 import { declarationSpans, declaredBaseName } from "./declaration_text";
 import { lexAll, statementStarts, type Token } from "../../malloy_lexer_core";
 import { doubleQuotedString, identifier } from "../../malloy_text";
 import { offsetOf } from "./malloy_lexer";
 import { detachedNode, type SourceMap, type SourceNode } from "./source_map";
 import {
-   splitSourceID,
    type KeptAlias,
    type KeptAncestor,
    type KeptRange,
@@ -91,7 +93,7 @@ function plainRenamesOf(
 
 /** The name a sourceID was declared with (`name@url`). */
 function declaredName(sourceID: string): string | undefined {
-   return splitSourceID(sourceID)?.name;
+   return parseSourceID(sourceID)?.name;
 }
 
 /**
@@ -273,8 +275,10 @@ function declaredTableBase(
    if (!parentURL || !parentRange) return undefined;
    // What the source has and did not declare itself, the base has.
    const baseNames = new Set(fieldNames(base));
-   const inherited = fieldList(own).filter((f) => !declaredIn(f, url, range));
-   if (!inherited.every((f) => baseNames.has(fieldName(f) ?? ""))) {
+   const inherited = fieldsOf<unknown>(own).filter(
+      (f) => !declaredIn(f, url, range),
+   );
+   if (!inherited.every((f) => baseNames.has(fieldNameOf(f) ?? ""))) {
       return undefined;
    }
    return { sourceID: parent.sourceID, url: parentURL, range: parentRange };
@@ -298,22 +302,8 @@ function declaredBaseID(
    nodeOf: (sourceID: string) => SourceNode | undefined,
 ): string | undefined {
    const bound = fileScope(text, url, fileText)?.bindings.get(name);
-   const id = bound ? `${bound.name}@${bound.file}` : undefined;
+   const id = bound ? mkSourceID(bound.name, bound.file) : undefined;
    return id !== undefined && nodeOf(id) !== undefined ? id : undefined;
-}
-
-function fieldList(def: TableDef): unknown[] {
-   return Array.isArray(def.fields) ? def.fields : [];
-}
-
-function fieldName(field: unknown): string | undefined {
-   const f = field as { as?: unknown; name?: unknown } | undefined;
-   const name = f?.as ?? f?.name;
-   return typeof name === "string" ? name : undefined;
-}
-
-function fieldNames(def: TableDef): string[] {
-   return fieldList(def).flatMap((f) => fieldName(f) ?? []);
 }
 
 /** Whether a compiled field was declared inside the statement at `range` in `url`. */
@@ -364,7 +354,7 @@ export function confirmedAncestors(
       ) {
          break;
       }
-      const declared = splitSourceID(ancestor.sourceID);
+      const declared = parseSourceID(ancestor.sourceID);
       const bindsAncestor = (name: string) => {
          const b = fileScope(childText, childURL, fileText)?.bindings.get(name);
          return (

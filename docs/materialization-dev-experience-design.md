@@ -1,15 +1,17 @@
 # Materialization developer experience (design)
 
-Status: decided 2026-11-28; choices in [Decisions](#decisions-decided-2026-11-28). Step 2's guard
-(part 7) and its core over direct connections (parts 1 to 6) are implemented; predicting a host
-through a `publisher` proxy and its DuckLake lake, and Steps 1, 3 and 4, are not. What works is in
-[materialization.md](materialization.md#simulated-materialization).
-One question is open: the database tier on a DuckLake branch. Phases and dependencies only, no
-estimates. Examples
-follow the authoring rule (#2065): `#(materialize)` for sources, `#@ persist` only for named queries
-and views, `#(rollup)`, never `#@ preaggregate`.
+Status: decided 2026-11-28; choices in [Decisions](#decisions-decided-2026-11-28). The local
+journey over direct connections has shipped: the check and the summary (#1934), the stats API
+(#2086, #2107, #2125), simulation (#2097, scaffolded on by default in #2121), the dry-run summary
+(#2113), `servedFrom` in MCP (#2094), the CLI and `not_rerooted` (#2099), and the skills (#2065). What
+works is in [materialization.md](materialization.md#simulated-materialization). What remains is
+Credible's side of predicting a host, one simulated-contract gap, and the later items; see
+[what remains](#the-authoring-journey-what-remains). One question is open: the database tier on a
+DuckLake branch. Phases and dependencies only, no estimates. Examples follow the authoring rule
+(#2065): `#(materialize)` for sources, `#@ persist` only for named queries and views, `#(rollup)`,
+never `#@ preaggregate`.
 
-Citations: `origin/main` at `b6a73523f`, by symbol where possible. `server/` is
+Citations: `origin/main` at `8448af8ad`, by symbol where possible. `server/` is
 `packages/server/src/`, `mat/` is `server/service/materialization/`, `cli/` is `packages/cli/src/`.
 
 ---
@@ -36,7 +38,7 @@ through the [connection stats API](#the-connection-stats-api).
 | [3. Worth it](#step-3-worth-it)                                   | Is it worth building?         | An `estimating` skill reference over existing tools              |
 | [4. Skills](#step-4-skills-land-with-2065-in-2039s-shape)         | How does an agent drive it?   | Skill content shipping with #2065, in #2039's shape              |
 
-Kyle builds the simulation mode and the estimating reference. The ladder: local simulation (no data),
+The maintainers build the simulation mode and the estimating reference. The ladder: local simulation (no data),
 then a [draft on a DuckLake branch](#next-rung-a-draft-on-a-branch-future) (real tables, isolated),
 then publish as a merge. An earlier design that wrote tables locally is withdrawn.
 
@@ -57,7 +59,7 @@ pure function, `materializationSummary(pkg)`, joins them into a row per `#(mater
 | `name`, `destination` |                                                               |
 | `tier`                | `database`, `storage`                                         |
 | `mode`                | see [step 2.3](#3-bind-and-serve-through-the-real-router)     |
-| `state`               | `built`, `awaiting_build`, `refused`, `failed`, in every mode |
+| `state`               | `bound`, `awaiting_build`, `refused`, `failed`, in every mode |
 | `serves`              | `serves`, `live`, or `not_judged` for a refused item          |
 | `reason`, `fix`       | from the verdict                                              |
 | `facts`               | what a simulation [fills in](#5-gaps-and-how-each-is-filled)  |
@@ -78,8 +80,8 @@ It feeds four surfaces:
 
 ## The connection stats API
 
-Only the build reads warehouse metadata today: the collation readers (`COLLATION_READERS` and
-`bigquery_build.ts` in `mat/serve/collation/`), the contract capture
+Only the build reads warehouse metadata today: the collation readers (`COLLATION_READERS`, keyed by a dialect's `stringCollation`
+scope rather than by dialect, and `bigquery_build.ts` in `mat/serve/collation/`), the contract capture
 (`mat/run/column_contract_capture.ts`) and `nativeTypeCatalogRead` (`mat/run/warehouse_sql.ts`). That
 code moves behind the connection resource, for the build, simulation and estimating alike.
 
@@ -93,7 +95,8 @@ code moves behind the connection resource, for the build, simulation and estimat
 **Envelope:** `method` (`catalog`, `counted`, `sampled`, `history`, `host`), `asOf`, and a band where
 the number is approximate (Postgres `reltuples`, not BigQuery's exact count). An operation a connection
 cannot answer returns `unsupported` with a reason, so there is no capabilities call. Collation is read
-only for DuckDB, Postgres and BigQuery (`COLLATION_READERS`), so Snowflake, MySQL, Trino and the rest
+only for a dialect whose `stringCollation` scope has a reader in `COLLATION_READERS` (DuckDB's
+`instance`, Postgres's `column`, BigQuery's `dataset`), so Snowflake, MySQL, Trino and the rest
 answer `unsupported` for it. Neither response can hold a row, unlike `run-sql`, which is recorded as
 `ungated`.
 
@@ -162,15 +165,16 @@ host's existing tables, their columns and row counts.
 ## Step 2: Simulated materialization
 
 Simulation is the real serving code over placeholder tables, so it cannot drift and every surface
-shows it. #1611 (Kyle's parked what-if) proved the core against real builds; its `routeWithoutRunning`
+shows it. #1611 (a parked what-if) proved the core against real builds; its `routeWithoutRunning`
 and Malloy-typed bindings move into this mode, and it closes.
 
 ### 1. Load and plan, predicting the host
 
-Only a proxy connection plans differently. Today a `storage=` source on one fails the first
-eligibility check (`assertStorageBuildReadsConnection`, `mat/plan/materialization_eligibility.ts`)
+Only a proxy connection plans differently. Before the source side shipped, a `storage=` source on
+one failed the first eligibility check (`assertStorageBuildReadsConnection`, `mat/plan/materialization_eligibility.ts`)
 with `storage_source_unsupported`, so the later checks (parameters, givens, merge keys, gates, the
-served copy) never run and every reason the host would refuse is hidden.
+served copy) never ran and every reason the host would refuse was hidden. A published version, or a
+server not simulating, still does.
 
 Under simulation it is planned as the host would plan it: from the remote connection **type**, which
 `connection_type.ts` records for every proxy from `getConnection`, never from the dialect, and from the
@@ -181,6 +185,15 @@ refuses author SQL only for `ducklake`, so a DuckLake source and a DuckDB one pl
 the same dialect. With no lake proxy,
 or none matching the destination `storage=` names, the verdicts that need the destination are
 `not_knowable_locally` and the rest is still predicted.
+
+**Shipped (source side).** When its caller asks it to plan proxies as the host, the plan records each
+proxy's remote type in `connectionTypes` in place of `publisher`, and lists it in `proxiedConnections`
+for the messages. The caller is the package load pool, for every load that plans (publish, reload,
+package-scope compile, a connection edit's re-derivation): under simulation, for an unversioned
+package, decided on the main thread and sent to the load worker, since `plan/` reads no setting. A proxy's simulated stats go through its stats forward
+(`method: "host"`), except a bare table name on a host other than DuckLake, which the host would
+qualify by a schema this side does not know, so its catalog is read through the proxy. A destination `storage=` names that this server does not declare is reported in a
+`destination` fact, and the table's queries are answered live. Reading the lake proxy is still to come.
 
 **Same-catalog and managed verdicts** (`sameCatalogTablesReadable`, `managedTablePathRefusal`,
 `isSameCatalog`, `managedConnections`) compare connection configs this server cannot see, so they are
@@ -302,8 +315,12 @@ query per key, `count()` against `count(distinct key)`, and labels it `predicted
 
 - **Each check reads its own input**, as the build's does (`pairKeyChecks` and `emitUniquenessCheck`
   in `mat/plan/build_file_generator.ts`): a pair table's level-0 check reads the build copy, with
-  given terms and rolling-window bounds left out; an inline `join_one` check, and a pair level above
-  0, reads the joined source from the file that declares it.
+  given terms and rolling-window bounds left out; a pair level above 0 reads the joined source from
+  the file that declares it.
+- **The inline `join_one` check is not predicted.** `plannedKeyChecks` predicts rollup, grain-join,
+  parent, pair-leaf and stored keys only, so a simulated build of an inlined `join_one` (keyed by one
+  column or several) whose joined source repeats its key is predicted to build, where a real build
+  fails on it. A real build is the only check of that key today.
 - **A null key fails**, as it does in the build: `count()` counts the null row and
   `count(distinct key)` does not, so any null key makes them differ.
 - **The binding records both** `primaryKeys` and `primaryKeyColumns`, since `checkedKeyIs`
@@ -360,13 +377,12 @@ the `Reclaimer` (`mat/run/reclaimer.ts`) drops tables at startup and on delete. 
   `server/controller/storage_destination.controller.ts`) answer 409 `SIMULATION_ACTIVE`;
 - all admin catalog API writes (`server/routes/admin.ts`, `server/service/catalog_admin.ts`) answer
   409 `SIMULATION_ACTIVE`;
-- a version delete or archive (`DELETE …/versions/{v}`, `PATCH …/versions/{v}` with `archiveStatus`),
+- a version delete or archive (`DELETE …/versions/{v}`, `PATCH …/versions/{v}` with `archived`),
   a package delete of a package with versions (`DELETE …/packages/{pkg}`, which calls the
   version-deleted hook for each version it removes), and an environment delete (whose cascade drops
   its packages' rows) answer 409 `SIMULATION_ACTIVE`, since the reclaimer is skipped and its debt
   would be orphaned;
-- a runtime watch-mode change (`PUT` and `DELETE /watch-mode` on the admin API, and the deprecated
-  `…/watch-mode/start` and `…/watch-mode/stop` on the main API) answers 409 `SIMULATION_ACTIVE`,
+- a runtime watch-mode change (`PUT` and `DELETE /watch-mode` on the admin API) answers 409 `SIMULATION_ACTIVE`,
   since the watched set is fixed at startup;
 - a manifest binding (`PATCH …/packages/{pkg}`, and `PUT …/versions/{v}/manifest`, which exists
   today) answers 409 `SIMULATION_ACTIVE`;
@@ -428,7 +444,7 @@ come in two tiers:
 2. **Last resort, shape changes:** a child-grain source, a selective extension, a domain rollup source,
    any restructuring; each with its diff, approved one by one.
 
-**Kept from #945** (Girish's skills, minus v1 tag placement and the probe package): the
+**Kept from #945** (the skills from #945, minus v1 tag placement and the probe package): the
 **narrow-table rule** (a narrow table backs a source only if the source statically pins everything it
 narrows on, or a caller-varied filter returns empty); **measure first** (per-entity rows, filter
 selectivity, then grain and fan-out censuses); and **honesty** (catalog facts apart from counted ones,
@@ -440,9 +456,9 @@ labelled table-stats band.
 
 ---
 
-## Step 4: Skills land with #2065, in #2039's shape
+## Step 4: Skills, shipped in #2065, in #2039's shape
 
-The content ships with #2065 (held) or stacked on it. In #2039's shape a new bundled skill name is a
+The content shipped in #2065. In #2039's shape a new bundled skill name is a
 breaking change, so it goes into existing skills: the **validate-before-publish workflow** is a section
 of `malloy-materialization/SKILL.md`, reached from `malloy-modeling` once a model works and run by
 `malloy-publish`. A package can make it a named job: a `workflows` entry following that section, with
@@ -463,16 +479,16 @@ annotations approved as a set, and any shape change individually with its diff; 
   - the workflow;
   - the "why does this answer live" ladder, each rung with its field and fix: `refused` with
     `refusedSources`, `awaiting_build`, `served_copy` with `notServedIn`, `upstream_table_unusable`,
-    `upstream_contract_insufficient` (#2076), `upstream_contract_unread` (#2077), `free_parameter`
+    `upstream_contract_insufficient` (#2076, merged), `upstream_contract_unread` (#2077, merged), `free_parameter`
     (#2080, a `#(materialize)` source with an unbound parameter), collation refusals, and
     `storage_source_unsupported` with what simulation shows instead;
   - the standalone-build guidance ("Trigger one explicitly (`malloy-pub materialize …`)" and rung 0,
     "Did a build actually run?"): with simulation on in a scaffold, those builds answer 409, so say to
     restart with `--no-materialize-simulate` for a real local build;
-  - one line on the `#@ preaggregate` synonym (#2069): it is read as `#(rollup)` and warns, so write
+  - one line on the `#@ preaggregate` synonym (designed in #2069, shipped in the persist flip, #2085): it is read as `#(rollup)` and warns, so write
     `#(rollup)`.
 - `reference/chaining.md`: the named-base rule (below). The fix has landed: `chainedStringReads`
-  (`mat/plan/build_plan.ts`, through `chainBuildBaseOf` in `mat/serve/result_reads.ts`) follows a
+  (`mat/plan/build_plan.ts`, through `chainBuildBaseOf` in `mat/reads/result_reads.ts`) follows a
   field an inline extend declares through its expression to the named upstream's columns (the build
   side of #2073's `stringPaths` fix), so the rule and its shape-change approval now cover only reads
   still untraced, and the named-base remedy only an unnamed or ambiguous base.
@@ -529,26 +545,50 @@ source: orders_by_region is (orders_base extend { dimension: r is sql_string("lo
 
 ## The authoring journey: what remains
 
-Simulation depends only on the first.
+**Shipped** (on `origin/main`):
 
-- **`servedFrom` and a compact `path` in MCP `execute_query`** (`servedBy`, and a live answer's first
-  skipped candidate's reason): `server/mcp/` returns neither, so an agent cannot see a simulation.
-- **Refusals that say what, why and what to do:** "its string reads were not recorded"
-  (`stringReadsRefusal`, `mat/domain/string_reads.ts`) names the downstream, the upstream and the
-  named-base remedy; the collation refusals there name the upstream and destination.
-- **`not_rerooted` as a defect signal:** a counter, a WARN log, and a conservation test that every
-  bound materialized source gets `serves` or a named reason.
-- **The CLI for real builds** (`cli/commands/materializations.ts`): `materialize --wait` prints the
-  summary; `--source <name>` is sent as `sourceNames` (today only `forceRefresh` and `reseed` are);
-  the `--wait` default rises from 120 s to 900 s; `BUILT_NOT_SERVED_EXIT_CODE` (2) also covers a built
-  item that answers `live`.
-- **Dry run on the serving worker (done, already met for hosted cells):** hosted cells run
-  `frozenConfig: false` ([the guard](#7-the-guard)), and Credible's control plane already previews on
-  the serving worker: `PackageDryRunService` calls `POST …/packages?dryRun=true`, preferring the
-  workers serving the package's current version (any healthy worker at Publisher 0.12.3 or later is a
-  fallback, in rendezvous order, up to `kMaxDryRunAttempts`), for PR package checks. The dry-run
-  response now carries `materializationSummary` (#2113). A frozen-worker preview setting is out of
-  scope unless a self-hosted user asks; it would need a location allow-list.
+- **Settings cleanup:** `persist.storageMode`, `persist.collisionEnforcementEnabled` and
+  `materialize.gatedSources` removed (#2087); the settings batch (#2102). A scaffolded `npm start`
+  passes `--materialize-simulate`, and `npm start -- --no-materialize-simulate` opts out (#2121).
+- **Step 1:** `--check`, the strict readiness probe and one `materializationSummary` (#1934).
+- **MCP `execute_query`** returns `servedFrom` and a compact `path` (#2094).
+- **The stats API:** column metadata (collations included) and table stats (#2086); DuckLake table
+  stats from the catalog (#2107); the DuckDB and MotherDuck row estimate (#2125).
+- **Step 2, simulation over direct connections:** plan, simulated build, bind, live rows, facts,
+  watch mode (#2097), with follow-ups (#2120, #2129, #2134).
+- **The dry-run publish** carries `materializationSummary` (#2113), on the serving worker as Credible's
+  `PackageDryRunService` already calls it.
+- **`not_rerooted` as a defect signal** and **the CLI:** `materialize --wait` prints the summary, sends
+  `--source` as `sourceNames`, waits 900 s by default, and exits 2 for a built item answering live
+  (#2099).
+- **Step 4, the skills:** the authoring rule and the validate-before-publish workflow (#2065), with
+  `reference/estimating.md`.
+
+**Remains:**
+
+- **Credible, for predicting the host** through a `publisher` proxy: forward `include=collations`
+  on `getTable`; the metadata-only DuckLake proxy in `storageDestinations`
+  ([above](#the-hosts-ducklake-as-a-metadata-only-proxy)); forward the stats GETs; and turn `cred dev`
+  simulation on by default from the release that ships #2097. Until each lands, its facts are
+  `not_knowable_locally`.
+- **Refusals that say what, why and what to do:** shipped for the string-read refusals
+  (`mat/domain/string_reads.ts` and its callers in `plan/build_plan.ts` and
+  `run/storage_build_strategy.ts`). Each names the column and the upstream whose table records it,
+  says why the byte-exact destination cannot answer as live does (a collation the table records,
+  reads never recorded, no contract on record, a warehouse table nothing stores), and ends in the
+  author's action: rebuild the upstream, make the upstream's read find byte order (Postgres: a `C`
+  collation; DuckDB: no `default_collation` and no `COLLATE` in any table, view or macro the instance
+  holds; BigQuery: no collation on the tables it reads and no `COLLATE` in its SQL), materialize the warehouse source (declaring an
+  inline table as a named source first), or drop `storage=` so the chain builds in the warehouse;
+  one awaiting a capability read says the plan is derived again once it lands, and reads Publisher
+  did not record, or could not trace to a given upstream, say to report it (a source under a
+  dot-directory records none, which moving its file clears).
+- **The simulated stacked-build contract:** shipped. A simulated `storage=` build stacked on stored
+  tables applies `gateExactThrough` (`mat/domain/column_contract.ts`) to its stacked-on contracts as
+  a real build does, so it reports a gate kept only where the real build would. Its string verdicts
+  still come from the live read rather than from the stacked-on contracts (`weakestStringVerdict`).
+- **Later** ([out of scope](#later-out-of-scope)): `compare`, a SQL cost estimate (`estimate-sql`),
+  build-cost calibration, and the open [DuckLake-branch question](#next-rung-a-draft-on-a-branch-future).
 
 ---
 
@@ -612,30 +652,22 @@ abandoned-branch cleanup; author-and-reviewer access through the gateway; the pl
 ## Phasing and critical path
 
 ```
-settings cleanup (storageMode et al.) ───────┐
+settings cleanup (#2087, #2102) ─────────────┐
 #1934 + summary ─────────────────────────────┤
-  (one seam with #1577)                      │
-execute_query servedFrom + compact path ─────┼──> simulation over direct connections ──> skills with #2065
-stats API: column metadata ───────────────────┘      (plan, simulated build, bind,         (estimating.md,
-             ──> table stats                         live rows, watch mode, guard)         workflow, ladder)
+execute_query servedFrom + path (#2094) ─────┼──> simulation over direct connections (#2097) ──> skills (#2065)
+stats API (#2086, #2107, #2125) ─────────────┘                                    shipped ─────────┘
                     │
-                    └──> Credible: the two GETs (v0) + metadata-only lake proxy ──> predicting the host
+                    └──> Credible: forward collations + stats, metadata-only lake proxy,
+                         cred dev simulation on ──> predicting the host           remains
 ```
 
-- **Critical path:** the settings cleanup, column metadata (the build moves onto it) and `servedFrom`,
-  then simulation over direct connections (nothing from Credible), then the skills.
-- **Predicting the host** needs Credible to forward `include=collations` on `getTable`, and the metadata-only lake connection
-  first, then `stats`; until each lands, its facts are `not_knowable_locally`.
-- **Settings cleanup, a prerequisite:** removing `persist.storageMode` (always on) and
-  `persist.collisionEnforcementEnabled` (always enforced), and hardcoding `materialize.gatedSources`
-  off.
-- **#2077** (`compareFrom`, `upstream_contract_unread`), which the simulated contract uses, is merged.
-- Table stats can follow simulation; build-cost and row facts wait on them. The refusal, `not_rerooted`
-  and CLI items are independent. The draft rung needs all this plus DuckLake branches.
-- The `chainedStringReads` fix ships in the same release as the persist flip (#2085), after it:
-  #2069's flip release, in which the v2 planner plans `#@ persist` natively. That release also removes
-  `materialize.enabled` (its D9), so materialization v2 is always on, and hosted prod cells that ran
-  it `false` move to v2 with it. Simulation assumes v2 and adds no off position.
+- **Shipped:** everything left of Credible's arrow, plus the dry-run summary (#2113), the CLI and
+  `not_rerooted` (#2099), and the scaffolded simulate default (#2121).
+- **Next:** Credible's forwarding and lake proxy. Publisher still owes reading the lake proxy: the
+  planner does not read a `publisher` destination entry yet, so a host's destination is reported as
+  not declared here, or as a proxy when one is declared.
+- **After:** `compare`, `estimate-sql` and build-cost calibration; the draft rung needs DuckLake
+  branches and an answer for the database tier.
 
 ---
 

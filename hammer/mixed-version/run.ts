@@ -20,7 +20,7 @@
 // 3. Change the source data, so a stored answer and a live one differ, and
 //    stop this checkout's server.
 // 4. Start the released server on a server root of its own, with the same
-//    connections and destination, and bind the package to that manifest
+//    connections, and bind the package to that manifest
 //    (`manifestLocation`).
 // 5. Assert: it reaches `serving` with no load errors, binds the manifest, and
 //    answers every probe from its stored table on the expected tier with the
@@ -31,8 +31,7 @@
 // packages/server/tests/component/mixed_version_manifest.component.spec.ts:
 // it runs such a manifest through a frozen copy of the release's loader.
 //
-// What it needs: Docker, for a throwaway Postgres that is both the source
-// warehouse and the DuckLake catalog, and npm. No warehouse credentials.
+// What it needs: Docker, for a throwaway Postgres source warehouse, and npm. No warehouse credentials.
 //
 // With HAMMER_LOG_DIR set (CI sets it), writes mixed-version-report.json (the
 // upgrade report's shape, rendered by `bun hammer/upgrade/summary.ts`), both
@@ -80,7 +79,7 @@ interface Probe {
    id: string;
    route: string;
    /** The tier it must be answered from. */
-   tier: "storage" | "database";
+   tier: "database";
    query: string;
    /** The same answer computed live, from the unannotated source. */
    live: string;
@@ -100,20 +99,6 @@ const PROBES: Probe[] = [
       tier: "database",
       query: "run: pg_by_category -> { select: category, total_amount; order_by: category asc }",
       live: "run: live_orders -> { group_by: category; aggregate: total_amount is amount.sum(); order_by: category asc }",
-   },
-   {
-      id: "persist-storage",
-      route: "#@ persist storage=lake",
-      tier: "storage",
-      query: "run: lake_daily -> { select: order_date, total_amount; order_by: order_date asc }",
-      live: "run: live_orders -> { group_by: order_date; aggregate: total_amount is amount.sum(); order_by: order_date asc }",
-   },
-   {
-      id: "materialize-storage",
-      route: '#(materialize) storage="lake"',
-      tier: "storage",
-      query: "run: lake_by_region -> { select: region, total_amount; order_by: region asc }",
-      live: "run: live_orders -> { group_by: region; aggregate: total_amount is amount.sum(); order_by: region asc }",
    },
    {
       id: "view-over-pair-table",
@@ -249,8 +234,7 @@ async function main(): Promise<void> {
 
       await buildServerIfNeeded(repoRoot);
 
-      // The data both servers read: one Postgres (the warehouse and the
-      // DuckLake catalog) and the lake's data directory. Each server has a
+      // The data both servers read: one Postgres warehouse. Each server has a
       // server root of its own: only the manifest passes between them.
       const pg = await startPostgres({
          keep: args.keep,
@@ -262,11 +246,9 @@ async function main(): Promise<void> {
             : {}),
       });
       stops.push(() => (args.keep ? Promise.resolve() : pg.stop()));
-      await pg.resetDbs(["mv_source", "mv_catalog"]);
+      await pg.resetDbs(["mv_source"]);
       await pg.sql("mv_source", SEED);
       const dataDir = path.join(workdir, "data");
-      const lakeDir = path.join(dataDir, "lake");
-      mkdirSync(lakeDir, { recursive: true });
       const pkgDir = path.join(dataDir, "packages", PACKAGE);
       await cp(path.join(import.meta.dir, "fixture", PACKAGE), pkgDir, {
          recursive: true,
@@ -290,21 +272,6 @@ async function main(): Promise<void> {
                      name: "orders_pg",
                      type: "postgres",
                      postgresConnection: pgConn,
-                  },
-               ],
-               storageDestinations: [
-                  {
-                     name: "lake",
-                     type: "ducklake",
-                     ducklakeConnection: {
-                        catalog: {
-                           postgresConnection: {
-                              ...pgConn,
-                              databaseName: "mv_catalog",
-                           },
-                        },
-                        storage: { bucketUrl: lakeDir },
-                     },
                   },
                ],
             },

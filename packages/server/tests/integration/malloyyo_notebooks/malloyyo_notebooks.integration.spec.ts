@@ -238,7 +238,7 @@ describe("Linear .malloy reports through the real server (E2E)", () => {
          const { problems, document } = await compile(
             PLAIN,
             "models/orders.malloy",
-            "## artifact { layout=linear }\n##(markdown) Prose\nrun: orders -> kpis\n",
+            '## artifact { layout="linear" }\n##(markdown) Prose\nrun: orders -> kpis\n',
             "append",
          );
          expect(document).toBeUndefined();

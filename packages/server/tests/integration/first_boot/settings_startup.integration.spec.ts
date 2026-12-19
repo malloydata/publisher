@@ -51,7 +51,7 @@ describe("settings at startup", () => {
       const flagPort = await getFreePort();
       const flagMcpPort = await getFreePort();
       server = await spawnServer({
-         args: ["--port", String(flagPort), "--mcp_port", String(flagMcpPort)],
+         args: ["--port", String(flagPort), "--mcp-port", String(flagMcpPort)],
          // "Settings given" is info, whatever LOG_LEVEL the shell exports.
          env: { LOG_LEVEL: "info" },
       });
@@ -65,39 +65,37 @@ describe("settings at startup", () => {
       expect(server.output()).toContain("Settings given: ");
       expect(server.output()).toContain(`port=${flagPort} from --port`);
       expect(server.output()).toContain(
-         `mcp.port=${flagMcpPort} from --mcp_port`,
+         `mcp.port=${flagMcpPort} from --mcp-port`,
       );
    });
 
-   it("warns about a flag it does not know and a flag missing its value, and starts", async () => {
+   it("refuses a flag it does not know and a flag missing its value, naming both", async () => {
       server = await spawnServer({
          // A misspelled flag, then a known flag with nothing after it.
          args: ["--mcp_prot", "1", "--admin_port"],
       });
 
-      const line = await waitForReady();
-      expect(line).toContain(`mcp=http://127.0.0.1:${server.mcpPort} `);
-      await server.waitUntilServing();
-      expect(server.output()).toContain(
-         "Unknown flag --mcp_prot, so it is ignored. Did you mean --mcp-port?",
+      expect(await server.waitForExit()).not.toBe(0);
+      const stderr = server.stderr();
+      expect(stderr).toContain(
+         "Unknown flag --mcp_prot. Did you mean --mcp-port?",
       );
-      expect(server.output()).toContain(
-         "--admin_port has no value after it, so it is ignored.",
-      );
+      expect(stderr).toContain("--admin_port has no value after it.");
+      expect(stderr).toContain("PUBLISHER_INIT_FAILED");
    });
 
    it("fails startup on bad values, naming every one, before anything binds", async () => {
       server = await spawnServer({
-         env: { MCP_PORT: "40a0", PUBLISHER_MAX_QUERY_ROWS: "-1" },
+         env: { PUBLISHER_MCP_PORT: "40a0", PUBLISHER_QUERY_MAX_ROWS: "-1" },
       });
 
       expect(await server.waitForExit()).not.toBe(0);
       const stderr = server.stderr();
       expect(stderr).toContain(
-         'mcp.port from MCP_PORT: expected an integer from 0 to 65535, got "40a0"',
+         'mcp.port from PUBLISHER_MCP_PORT: expected an integer from 0 to 65535, got "40a0"',
       );
       expect(stderr).toContain(
-         'query.maxRows from PUBLISHER_MAX_QUERY_ROWS: expected an integer of at least 0, got "-1"',
+         'query.maxRows from PUBLISHER_QUERY_MAX_ROWS: expected an integer of at least 0, got "-1"',
       );
       expect(stderr).toContain("PUBLISHER_INIT_FAILED");
       expect(stderr).not.toContain("PUBLISHER_READY");
@@ -182,9 +180,7 @@ describe("--help from the real entry point", () => {
          expect(run.exitCode).toBe(0);
          const out = run.stdout.toString();
          expect(out).toContain("Usage: malloy-publisher [options]");
-         expect(out).toContain(
-            "--serving-api-enabled, --no-serving-api-enabled",
-         );
+         expect(out).toContain("--role <value>");
          expect(out).toContain("--admin-port <n>");
          expect(out).toContain("(was --admin_port)");
          expect(out).not.toContain("PUBLISHER_READY");

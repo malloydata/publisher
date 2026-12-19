@@ -199,7 +199,7 @@ describe("MaterializationController.createMaterialization validation", () => {
       expect(await parse({ buildInstructions: null })).toEqual({});
    });
 
-   it("parses referenceManifest alongside sources, and drops the deprecated strictUpstreams", async () => {
+   it("parses referenceManifest alongside sources", async () => {
       const parsed = await parse({
          buildInstructions: {
             sources: [
@@ -213,7 +213,6 @@ describe("MaterializationController.createMaterialization validation", () => {
             referenceManifest: [
                { sourceEntityId: "b1", physicalTableName: "upstream_table" },
             ],
-            strictUpstreams: true,
          },
       });
       expect(parsed).toEqual({
@@ -286,7 +285,110 @@ describe("MaterializationController.createMaterialization validation", () => {
       }
    });
 
-   it("carries a reference's schema, dataAsOf, builtAt and contract, and refuses a malformed schema or instant", async () => {
+   it("carries a reference's builtAddress, reads null as absent, and refuses one that is not a string", async () => {
+      const body = (builtAddress: unknown) => ({
+         buildInstructions: {
+            sources: [
+               {
+                  sourceEntityId: "b2",
+                  materializedTableId: "mt-2",
+                  physicalTableName: "downstream_v1",
+               },
+            ],
+            referenceManifest: [
+               {
+                  sourceEntityId: "b1",
+                  physicalTableName: "upstream_table",
+                  builtAddress,
+               },
+            ],
+         },
+      });
+      const refsOf = async (raw: unknown) =>
+         ((await parse(body(raw))) as { referenceManifest: unknown[] })
+            .referenceManifest;
+      expect(await refsOf("b0")).toEqual([
+         {
+            sourceEntityId: "b1",
+            physicalTableName: "upstream_table",
+            builtAddress: "b0",
+         },
+      ]);
+      expect(await refsOf(null)).toEqual([
+         { sourceEntityId: "b1", physicalTableName: "upstream_table" },
+      ]);
+      const { controller } = build();
+      let err: unknown;
+      try {
+         await controller.createMaterialization("env", "pkg", body(7));
+      } catch (e) {
+         err = e;
+      }
+      expect(err).toBeInstanceOf(BadRequestError);
+      expect(String((err as Error).message)).toContain("'builtAddress'");
+   });
+
+   it("carries a reference's generation, and drops one that is not a generation, never refusing it", async () => {
+      const body = (generation: unknown) => ({
+         buildInstructions: {
+            sources: [
+               {
+                  sourceEntityId: "b2",
+                  materializedTableId: "mt-2",
+                  physicalTableName: "downstream_v1",
+               },
+            ],
+            referenceManifest: [
+               {
+                  sourceEntityId: "b1",
+                  physicalTableName: "upstream_table",
+                  generation,
+               },
+            ],
+         },
+      });
+      const refsOf = async (raw: unknown) =>
+         ((await parse(body(raw))) as { referenceManifest: unknown[] })
+            .referenceManifest;
+      expect(await refsOf(7)).toEqual([
+         {
+            sourceEntityId: "b1",
+            physicalTableName: "upstream_table",
+            generation: 7,
+         },
+      ]);
+      for (const bad of [undefined, null, 0, 1.5, "7", {}]) {
+         expect(await refsOf(bad)).toEqual([
+            { sourceEntityId: "b1", physicalTableName: "upstream_table" },
+         ]);
+      }
+   });
+
+   it("forwards a stored table's instruction generation as it came, and none when absent", async () => {
+      const parsed = await parse({
+         buildInstructions: {
+            sources: [
+               {
+                  sourceEntityId: "b1",
+                  materializedTableId: "mt-1",
+                  physicalTableName: "orders_v1",
+                  generation: 12,
+               },
+               {
+                  sourceEntityId: "b2",
+                  materializedTableId: "mt-2",
+                  physicalTableName: "events_v1",
+               },
+            ],
+         },
+      });
+      expect(parsed.buildInstructions?.[0]).toMatchObject({ generation: 12 });
+      expect("generation" in (parsed.buildInstructions?.[1] as object)).toBe(
+         false,
+      );
+   });
+
+   it("carries a reference's dataAsOf, builtAt and contract, drops the retired schema, and refuses a malformed instant", async () => {
       const body = (ref: Record<string, unknown>) => ({
          buildInstructions: {
             sources: [
@@ -322,14 +424,26 @@ describe("MaterializationController.createMaterialization validation", () => {
             sourceEntityId: "b1",
             physicalTableName: "upstream_table",
             storageDestinationName: "lake",
-            schema,
             dataAsOf: "2026-11-20T00:00:00.000Z",
             builtAt: "2026-11-20T00:05:00.000Z",
             contract,
          },
       ]);
+      // `schema` is off the wire type: not read, so never validated.
+      expect(
+         (
+            (await parse(body({ schema: [{ name: "cat" }] }))) as {
+               referenceManifest: unknown[];
+            }
+         ).referenceManifest,
+      ).toEqual([
+         {
+            sourceEntityId: "b1",
+            physicalTableName: "upstream_table",
+            storageDestinationName: "lake",
+         },
+      ]);
       for (const [bad, field] of [
-         [{ schema: [{ name: "cat" }] }, "schema"],
          [{ dataAsOf: "yesterday" }, "dataAsOf"],
          [{ builtAt: 7 }, "builtAt"],
       ] as const) {
@@ -391,10 +505,9 @@ describe("MaterializationController.createMaterialization validation", () => {
       }
    });
 
-   it("preserves the storage `destination` on a build instruction", async () => {
-      // Regression: `destination` is the orchestrated `storage=` axis. Dropping it
-      // here silently downgrades an orchestrated build to a database
-      // build, so it never materializes into the storage destination.
+   it("preserves an extract's `destination` on a build instruction", async () => {
+      // Dropping it here would leave an extract's instruction with no
+      // destination, and hide a stored table's from the create's refusal.
       const parsed = await parse({
          buildInstructions: {
             sources: [
@@ -418,6 +531,33 @@ describe("MaterializationController.createMaterialization validation", () => {
             destination: "lake",
          },
       ]);
+   });
+
+   it("refuses an empty or non-string `destination` on a build instruction, never dropping it", async () => {
+      for (const bad of ["", 7, null, { name: "lake" }]) {
+         const { controller } = build();
+         let err: unknown;
+         try {
+            await controller.createMaterialization("env", "pkg", {
+               buildInstructions: {
+                  sources: [
+                     {
+                        sourceEntityId: "b2",
+                        materializedTableId: "mt-2",
+                        physicalTableName: "downstream_v1",
+                        destination: bad,
+                     },
+                  ],
+               },
+            });
+         } catch (e) {
+            err = e;
+         }
+         expect(err).toBeInstanceOf(BadRequestError);
+         expect(String((err as Error).message)).toContain(
+            "Build instruction 'destination' must be a non-empty string when present",
+         );
+      }
    });
 
    it("preserves `reseed` on a build instruction, per source", async () => {
@@ -515,10 +655,8 @@ describe("MaterializationController.createMaterialization validation", () => {
       });
       expect(parsed.ledger).toEqual([entry]);
 
-      // A boundary on a table in a storage destination names that destination,
-      // which is part of the table's identity. Carried with the same weight as
-      // the table name: an entry indexed without it is never found by the source
-      // that owns it, so the source rebuilds in full on every refresh.
+      // A retired storageDestinationName is carried as sent, like any key:
+      // the service refuses it, 400, before the run starts.
       const stored = { ...entry, storageDestinationName: "lake" };
       expect(
          (await parse({ buildInstructions: { sources, ledger: [stored] } }))
@@ -665,16 +803,6 @@ describe("MaterializationController.createMaterialization validation", () => {
          [{ ...valid, strategy: "upsert" }, "'strategy'", "orders_v1"],
          [{ ...valid, mergeKeys: "order_id" }, "'mergeKeys'", "orders_v1"],
          [{ ...valid, mergeKeys: [1] }, "'mergeKeys'", "orders_v1"],
-         [
-            { ...valid, storageDestinationName: "" },
-            "'storageDestinationName'",
-            "orders_v1",
-         ],
-         [
-            { ...valid, storageDestinationName: 7 },
-            "'storageDestinationName'",
-            "orders_v1",
-         ],
       ];
       const warn = spyOn(logger, "warn");
       try {
@@ -856,44 +984,37 @@ describe("MaterializationController.createMaterialization validation", () => {
             expect("warehouseReach" in parsed).toBe(false);
          }
       });
-
-      it("still accepts strictUpstreams, ignores it, and warns once per request", async () => {
-         const warn = spyOn(logger, "warn");
-         try {
-            const parsed = await parse({
-               buildInstructions: { sources: [SOURCE], strictUpstreams: true },
-            });
-            expect("strictUpstreams" in parsed).toBe(false);
-            const deprecations = warn.mock.calls.filter((c) =>
-               String(c[0]).includes("deprecated and ignored"),
-            );
-            expect(deprecations).toHaveLength(1);
-            expect((deprecations[0] as unknown[])[1]).toMatchObject({
-               options: ["strictUpstreams"],
-            });
-         } finally {
-            warn.mockRestore();
-         }
-      });
    });
 
-   it("rejects a non-boolean strictUpstreams", async () => {
-      const { controller } = build();
-      await expect(
-         controller.createMaterialization("env", "pkg", {
-            buildInstructions: {
-               sources: [
-                  {
-                     sourceEntityId: "b2",
-                     materializedTableId: "mt-2",
-                     physicalTableName: "downstream_v1",
-                     realization: "COPY",
-                  },
-               ],
-               strictUpstreams: "yes",
-            },
-         }),
-      ).rejects.toThrow(BadRequestError);
+   // Removed in 0.27.0, after Credible's service stopped sending it.
+   describe("strictUpstreams", () => {
+      const SOURCE = {
+         sourceEntityId: "b2",
+         materializedTableId: "mt-2",
+         physicalTableName: "downstream_v1",
+         realization: "COPY",
+      };
+
+      it("refuses any value by name with a 400: the option was removed", async () => {
+         for (const strictUpstreams of [true, false, "yes"]) {
+            const { controller } = build();
+            const created = controller.createMaterialization("env", "pkg", {
+               buildInstructions: { sources: [SOURCE], strictUpstreams },
+            });
+            await expect(created).rejects.toThrow(BadRequestError);
+            await expect(created).rejects.toThrow(
+               /buildInstructions\.strictUpstreams was removed/,
+            );
+         }
+      });
+
+      it("reads null and absent alike, as absent", async () => {
+         const parsed = await parse({
+            buildInstructions: { sources: [SOURCE], strictUpstreams: null },
+         });
+         expect("strictUpstreams" in parsed).toBe(false);
+         expect(parsed.buildInstructions).toHaveLength(1);
+      });
    });
 
    it("rejects buildInstructions without a non-empty sources array", async () => {

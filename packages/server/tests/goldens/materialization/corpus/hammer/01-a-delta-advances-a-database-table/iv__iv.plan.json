@@ -13,9 +13,52 @@
       }
     ],
     "kinds": {
-      "batch_totals@<hammer>/iv/iv.malloy": "persist"
+      "batch_totals@<hammer>/iv/iv.malloy": "materialize"
     },
-    "materializePlans": {},
+    "materializePlans": {
+      "batch_totals@<hammer>/iv/iv.malloy": {
+        "buildSourceName": "batch_totals__mat",
+        "columns": [
+          {
+            "column": "batch",
+            "computed": false,
+            "dimension": "batch"
+          },
+          {
+            "column": "order_count",
+            "computed": false,
+            "dimension": "order_count"
+          },
+          {
+            "column": "total_amount",
+            "computed": false,
+            "dimension": "total_amount"
+          }
+        ],
+        "persist": {
+          "name": "iv_batches",
+          "refresh": "incremental",
+          "watermark": "batch"
+        },
+        "sourceID": "batch_totals@<hammer>/iv/iv.malloy",
+        "sourceName": "batch_totals",
+        "storedColumns": [
+          {
+            "name": "batch",
+            "type": "DOUBLE"
+          },
+          {
+            "name": "order_count",
+            "type": "BIGINT"
+          },
+          {
+            "name": "total_amount",
+            "type": "DOUBLE"
+          }
+        ],
+        "zoneFreeRows": true
+      }
+    },
     "rollupPlans": {},
     "sourceGateOutcomes": {
       "batch_totals@<hammer>/iv/iv.malloy": {
@@ -71,7 +114,7 @@
         "freshness": null,
         "modelPath": "iv.malloy",
         "name": "batch_totals",
-        "origin": "persist",
+        "origin": "materialize",
         "preaggregate": null,
         "queryMetadata": null,
         "reads": [
@@ -81,9 +124,9 @@
           }
         ],
         "refresh": "incremental",
-        "sourceEntityId": "d65ae9ee11b57b7d107f13ee2d927f72dc168a89d40988000f1c8bb68ea1a0bb",
+        "sourceEntityId": "3ddfe1d6eff9bf21a9363636057c83700dd19d6e3d63d9ba4c7c080fe3721da5",
         "sourceID": "batch_totals@<hammer>/iv/iv.malloy",
-        "sql": "sha256:07845d5a5de2dec8"
+        "sql": "sha256:9160573ed1726c5a"
       }
     }
   }

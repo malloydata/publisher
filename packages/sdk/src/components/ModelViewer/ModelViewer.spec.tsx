@@ -1,7 +1,13 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import {
+   act,
+   fireEvent,
+   render,
+   screen,
+   waitFor,
+} from "@testing-library/react";
 import { beforeEach, describe, expect, it, mock } from "bun:test";
 import {
    cacheKeys,
@@ -9,6 +15,7 @@ import {
    mockServerProvider,
    serverWrapper,
 } from "../../../test/serverProvider";
+import { globalQueryClient } from "../../utils/queryClient";
 
 const string = { kind: "string_type" };
 const number = { kind: "number_type" };
@@ -68,7 +75,18 @@ const getModel = mock(
 const executeQueryModel = mock((..._args: unknown[]) =>
    Promise.resolve({ data: { result } }),
 );
-mockServerProvider({ models: { getModel, executeQueryModel } });
+// An older server has no entities route: the page reads code from the text.
+const notFound = () =>
+   Promise.reject(
+      Object.assign(new Error("Not Found"), { response: { status: 404 } }),
+   );
+const getPackageEntities = mock(
+   (..._args: unknown[]): Promise<{ data: unknown }> => notFound(),
+);
+mockServerProvider({
+   models: { getModel, executeQueryModel },
+   packages: { getPackageEntities },
+});
 
 const { ModelViewer } = await import("./ModelViewer");
 
@@ -82,6 +100,8 @@ beforeEach(() => {
    clearCache();
    getModel.mockClear();
    executeQueryModel.mockClear();
+   getPackageEntities.mockClear();
+   getPackageEntities.mockImplementation(notFound);
 });
 
 describe("ModelViewer", () => {
@@ -157,6 +177,42 @@ describe("ModelViewer", () => {
          await screen.findByRole("button", { name: /Open source other/ }),
       );
       expect(onSourceChange.mock.calls).toEqual([["other"]]);
+   });
+
+   it("keeps a loaded model when a refetch fails", async () => {
+      // The model stays in the cache when a background refetch fails, and the
+      // reader was looking at it: an error card in its place threw it away
+      // over a request the reader never made.
+      render(<ModelViewer resourceUri={URI} />, { wrapper: serverWrapper });
+      expect(
+         await screen.findByRole("heading", { name: "items", level: 1 }),
+      ).toBeTruthy();
+
+      getModel.mockImplementation(() =>
+         Promise.reject(new Error("Network Error")),
+      );
+      try {
+         await act(async () => {
+            await globalQueryClient.refetchQueries();
+            // Let the failed refetch's state reach the render.
+            await new Promise((resolve) => setTimeout(resolve, 0));
+         });
+         expect(getModel).toHaveBeenCalledTimes(2);
+         console.log(
+            "DBG",
+            globalQueryClient
+               .getQueryCache()
+               .getAll()
+               .map((q) => JSON.stringify(q.queryKey) + ":" + q.state.status),
+            document.body.textContent?.slice(0, 300),
+         );
+         expect(
+            screen.getByRole("heading", { name: "items", level: 1 }),
+         ).toBeTruthy();
+         expect(screen.queryByText(/Failed to load model/)).toBeNull();
+      } finally {
+         getModel.mockImplementation(() => Promise.resolve(model));
+      }
    });
 
    it("says what the server said when the model isn't there", async () => {
@@ -376,6 +432,104 @@ describe("ModelViewer host props", () => {
       ).toBeTruthy();
    });
 
+   it("shows a view the model imports with its code from the server's entities", async () => {
+      // `imported_view` is declared in a file this model imports, so this
+      // file's text doesn't hold it; the server's entities carry it.
+      const withImported = {
+         ...items,
+         schema: {
+            fields: [
+               ...items.schema.fields,
+               { kind: "view", name: "imported_view", schema: { fields: [] } },
+            ],
+         },
+      };
+      getModel.mockImplementation(() =>
+         Promise.resolve({
+            data: {
+               ...model.data,
+               sourceInfos: [JSON.stringify(withImported)],
+            },
+         }),
+      );
+      getPackageEntities.mockImplementation(() =>
+         Promise.resolve({
+            data: [
+               {
+                  modelPath: "shop.malloy",
+                  fields: [
+                     {
+                        name: "imported_view",
+                        source: "items",
+                        kind: "view",
+                        code: "imported_view is { group_by: name }",
+                        annotations: [],
+                        table: {},
+                     },
+                  ],
+               },
+            ],
+         }),
+      );
+      try {
+         render(<ModelViewer resourceUri={URI} />, { wrapper: serverWrapper });
+         fireEvent.click(
+            await screen.findByRole("button", { name: /^imported_view/ }),
+         );
+         fireEvent.click(await screen.findByRole("button", { name: "Malloy" }));
+         expect(
+            (await screen.findByTestId("model-viewer-definition")).textContent,
+         ).toContain("view: imported_view is { group_by: name }");
+         // Read under the page's own surface rules: not the hidden files.
+         expect(getPackageEntities.mock.calls[0].slice(0, 4)).toEqual([
+            "env",
+            "pkg",
+            undefined,
+            undefined,
+         ]);
+      } finally {
+         getModel.mockImplementation(() => Promise.resolve(model));
+      }
+   });
+
+   it("shows the SQL its result ran, once it has run", async () => {
+      executeQueryModel.mockImplementationOnce(() =>
+         Promise.resolve({
+            data: {
+               result: JSON.stringify({
+                  ...JSON.parse(result),
+                  sql: "SELECT upper(raw_name) AS name FROM items\n",
+               }),
+            },
+         }),
+      );
+      render(<ModelViewer resourceUri={URI} />, { wrapper: serverWrapper });
+      fireEvent.click(await screen.findByRole("button", { name: /by_name/ }));
+      // Until the run is back, SQL says why it can't be shown yet.
+      expect(
+         screen.getByRole("button", {
+            name: "Its SQL shows once this view has run",
+         }),
+      ).toBeTruthy();
+      fireEvent.click(await screen.findByRole("button", { name: "SQL" }));
+      expect((await screen.findByTestId("model-viewer-sql")).textContent).toBe(
+         "SELECT upper(raw_name) AS name FROM items",
+      );
+      // The SQL is the run's own: no second request compiles it.
+      expect(executeQueryModel).toHaveBeenCalledTimes(1);
+   });
+
+   it("says so when a run's result carries no SQL", async () => {
+      // The default result has no `sql`.
+      render(<ModelViewer resourceUri={URI} />, { wrapper: serverWrapper });
+      fireEvent.click(await screen.findByRole("button", { name: /by_name/ }));
+      fireEvent.click(await screen.findByRole("button", { name: "SQL" }));
+      expect(
+         await screen.findByText("Publisher sent no SQL for this view."),
+      ).toBeTruthy();
+      expect(screen.queryByTestId("model-viewer-sql")).toBeNull();
+   });
+
    it("sends its labels with every run and reports each run that settles", async () => {
       const onQueryRun = mock((_event: unknown) => {});
       render(
@@ -467,6 +621,8 @@ describe("ModelViewer host props", () => {
                'a[href="/models/makers.malloy?source=makers"]',
             ),
          ).toBeTruthy();
+         // A host's entities stand in for the server's: none are read.
+         expect(getPackageEntities).not.toHaveBeenCalled();
       } finally {
          getModel.mockImplementation(() => Promise.resolve(model));
       }

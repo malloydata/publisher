@@ -23,6 +23,28 @@ export function simulationActive(): boolean {
 }
 
 /**
+ * Whether a package's plan plans each `publisher` proxy as the host
+ * connection it stands for, so a proxy `storage=` source meets the host's
+ * rules instead of being refused as a proxy: under simulation, for an
+ * unversioned package. A published version keeps planning proxies as
+ * proxies. The one rule for every load that plans (a publish, a reload, a
+ * package-scope compile, a connection edit's re-derivation): the package
+ * load pool applies it to each job, so no caller passes it.
+ *
+ * Deliberately broader than which packages simulation serves
+ * (`Environment.simulates`: also not bound to a `manifestLocation`, and
+ * watch-mounted). The plan says what the host would do with the package,
+ * and an author reads it at compile, reload and `/status` whether or not
+ * this server simulates the package; one that is not simulated builds
+ * nothing here either way, since every write refuses under simulation.
+ */
+export function plansProxiesAsHost(package_: {
+   publishedVersion: boolean;
+}): boolean {
+   return !package_.publishedVersion && simulationActive();
+}
+
+/**
  * Throw 409 `SIMULATION_ACTIVE` when simulation is on. `action` names the
  * write as the message reads it ("dropping a materialized table").
  */

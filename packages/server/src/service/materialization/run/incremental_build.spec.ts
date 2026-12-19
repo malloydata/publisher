@@ -17,6 +17,7 @@ import {
    type IncrementalRunContext,
 } from "./incremental_build";
 import type { DeltaTarget } from "./incremental_apply";
+import { recordedTableKey } from "../domain/physical_table";
 import type { IncrementalDeclaration } from "../domain/incremental";
 
 const DIMENSION = { kind: "dimension" as const, malloyType: "date" };
@@ -48,18 +49,14 @@ function lineage(
    overrides: {
       declaration?: IncrementalDeclaration | undefined;
       dialect?: string;
-      targetDialect?: string;
-      storageDestinationName?: string;
    } = {},
 ) {
    return incrementalLineage({
       declaration:
          "declaration" in overrides ? overrides.declaration : declaration(),
       dialect: overrides.dialect ?? "postgres",
-      targetDialect: overrides.targetDialect ?? overrides.dialect ?? "postgres",
       physicalTableName: "orders_v1",
       connectionName: "wh",
-      storageDestinationName: overrides.storageDestinationName,
       sourceEntityId: "addr-1",
    });
 }
@@ -119,43 +116,11 @@ describe("incrementalLineage", () => {
    });
 
    it("declines a dialect off the allowlist", () => {
-      expect(lineage({ dialect: "duckdb" })).toBeUndefined();
-   });
-
-   it("describes a storage= build, whose table lives in the destination", () => {
-      // The destination is part of the boundary's table identity, so the same
-      // source materialized in the database tier and stored yields two distinct lineages.
-      const stored = lineage({
-         targetDialect: "duckdb",
-         storageDestinationName: "lake",
-      });
-      expect(stored?.storageDestinationName).toBe("lake");
-      expect(lineage()?.storageDestinationName).toBeUndefined();
-   });
-
-   it("describes a pair table, replaced by its parent key in DuckDB", () => {
-      const pair = declaration({
-         declaredMergeKey: true,
-         mergeKeys: [{ name: "id", ...DIMENSION, malloyType: "number" }],
-         strategy: "merge",
-         pair: { parentKey: "id", parentRow: "__parent_row" },
-      });
-      expect(
-         lineage({ declaration: pair, targetDialect: "duckdb" })?.pair,
-      ).toEqual({ parentKey: "id", parentRow: "__parent_row" });
-      // Anywhere else, or keyed on anything but the parent, it seeds.
-      expect(lineage({ declaration: pair })).toBeUndefined();
-      expect(
-         lineage({
-            declaration: { ...pair, mergeKeys: [] },
-            targetDialect: "duckdb",
-         }),
-      ).toBeUndefined();
-      expect(lineage()).not.toHaveProperty("pair");
+      expect(lineage({ dialect: "trino" })).toBeUndefined();
    });
 
    it("declines a target engine whose transactional apply is unproven", () => {
-      expect(lineage({ targetDialect: "mysql" })).toBeUndefined();
+      expect(lineage({ dialect: "mysql" })).toBeUndefined();
    });
 
    it("declines a watermark that is not a materialized dimension", () => {
@@ -216,7 +181,6 @@ describe("planSourceRefresh: a boundary measured under a partition= address", ()
    const lineage = {
       physicalTableName: "daily",
       connectionName: "wh",
-      storageDestinationName: "lake",
       sourceEntityId: makeDigest("conn-digest", SQL),
       watermarkName: "d",
       watermarkType: "date",
@@ -233,25 +197,22 @@ describe("planSourceRefresh: a boundary measured under a partition= address", ()
       derivedStrategy: "range_replace" as const,
       physicalTableName: "daily",
       connectionName: "wh",
-      storageDestinationName: "lake",
    };
    const context = (overrides: Partial<IncrementalRunContext> = {}) =>
       ({
          environmentId: "env",
          packageName: "pkg",
          materializationId: "run",
-         forceRefresh: false,
+         reseed: false,
          now: new Date("2026-03-01T00:00:00Z"),
          declarations: {},
-         ledger: {
-            getIncrementalLedgerEntry: async () => measured,
-         },
+         boundLedger: new Map([[recordedTableKey(lineage), measured]]),
          ...overrides,
       }) as unknown as IncrementalRunContext;
    const target = {
-      dialect: "duckdb",
-      quotedTablePath: '"lake"."daily"',
-      logicalTablePath: "lake.daily",
+      dialect: "postgres",
+      quotedTablePath: '"public"."daily"',
+      logicalTablePath: "public.daily",
    } as unknown as DeltaTarget;
 
    it("seeds a standalone run, as a changed definition", async () => {
@@ -278,7 +239,6 @@ describe("planSourceRefresh: a boundary measured under a partition= address", ()
             strategy: measured.derivedStrategy,
             physicalTableName: measured.physicalTableName,
             connectionName: measured.connectionName,
-            storageDestinationName: measured.storageDestinationName,
          } as never,
       ]);
       await expect(
@@ -302,6 +262,67 @@ describe("planSourceRefresh: a boundary measured under a partition= address", ()
    });
 });
 
+describe("planSourceRefresh: whether a bound merge-key finding is of the build a refresh starts from", () => {
+   const lineage = {
+      physicalTableName: "daily",
+      connectionName: "wh",
+      sourceEntityId: "addr",
+      watermarkName: "d",
+      watermarkType: "date",
+      mergeKeys: ["id"],
+      scopeColumns: [] as string[],
+      strategy: "merge" as const,
+   };
+   // A boundary under another definition: planned as a seed, which is
+   // enough to note what the refresh starts from.
+   const recorded = (advancedBy: string) => ({
+      sourceEntityId: "other",
+      coveredThroughValue: "2026-02-01",
+      coveredThroughType: "date",
+      watermarkDimension: "d",
+      mergeKeyDimensions: ["id"],
+      derivedStrategy: "merge" as const,
+      physicalTableName: "daily",
+      connectionName: "wh",
+      extensions: { advancedBy },
+   });
+   const startsFromBound = async (advancedBy: string) => {
+      const context = {
+         environmentId: "env",
+         packageName: "pkg",
+         materializationId: "run",
+         reseed: false,
+         now: new Date("2026-03-01T00:00:00Z"),
+         declarations: {},
+         boundLedger: new Map([
+            [recordedTableKey(lineage), recorded(advancedBy)],
+         ]),
+         // The finding's build, from the bound snapshot; boundEntries,
+         // merged with a newer store entry, names another build.
+         priorMergeKeysNotUnique: new Map([
+            ["addr", { finding: { mergeKeys: ["id"] }, advancedBy: "run-1" }],
+         ]),
+         boundEntries: new Map([["addr", { ledger: { advancedBy: "run-2" } }]]),
+      } as unknown as IncrementalRunContext;
+      await planSourceRefresh({
+         context,
+         lineage,
+         target: {
+            dialect: "postgres",
+            quotedTablePath: '"public"."daily"',
+            logicalTablePath: "public.daily",
+         } as unknown as DeltaTarget,
+         columns: ["d", "id"],
+      });
+      return context.boundIsPriorBuild?.has("addr") ?? false;
+   };
+
+   it("notes the source when the recorded boundary is the finding's build, and not when another run advanced it, whatever boundEntries names", async () => {
+      expect(await startsFromBound("run-1")).toBe(true);
+      expect(await startsFromBound("run-2")).toBe(false);
+   });
+});
+
 describe("indexCallerLedger and ledgerFields: the entry is opaque to hosts", () => {
    const ENTRY = {
       connectionName: "wh",
@@ -321,6 +342,20 @@ describe("indexCallerLedger and ledgerFields: the entry is opaque to hosts", () 
       expect(absent?.mergeKeyDimensions).toEqual([]);
       expect(empty).toEqual(absent);
       expect(absent?.extensions).toBeUndefined();
+   });
+
+   it("reads an echoed markRule, and a missing or unknown one as none", () => {
+      const read = (entry: Record<string, unknown>) =>
+         [...indexCallerLedger([entry as never]).values()][0];
+      expect(read({ ...ENTRY, markRule: "zoneless_clock_minus_12h" })).toEqual(
+         expect.objectContaining({ markRule: "zoneless_clock_minus_12h" }),
+      );
+      expect(read(ENTRY)?.markRule).toBeUndefined();
+      expect(read({ ...ENTRY, markRule: "unknown" })?.markRule).toBeUndefined();
+      // A rule a later release adds is neither trusted nor an extension.
+      const later = read({ ...ENTRY, markRule: "a_later_rule" });
+      expect(later?.markRule).toBeUndefined();
+      expect(later?.extensions).toBeUndefined();
    });
 
    it("carries keys it does not know as extensions, untouched", () => {
@@ -349,21 +384,29 @@ describe("indexCallerLedger and ledgerFields: the entry is opaque to hosts", () 
       };
       const bound = { value: "2024-07-01", malloyType: "date" };
       expect(
-         ledgerFields(lineage as never, bound as never, {
+         ledgerFields(lineage as never, bound as never, "newest_value", {
             parentGeneration: { g: 2 },
             coveredThrough: "spoofed",
+            markRule: "spoofed",
          }),
       ).toEqual({
          ledger: {
             ...ENTRY,
             coveredThrough: "2024-07-01",
+            markRule: "newest_value",
             parentGeneration: { g: 2 },
          },
       });
       // Without extensions, the entry is exactly the known fields.
-      expect(ledgerFields(lineage as never, bound as never)).toEqual({
-         ledger: { ...ENTRY, coveredThrough: "2024-07-01" },
-      });
+      expect(ledgerFields(lineage as never, bound as never, "unknown")).toEqual(
+         {
+            ledger: {
+               ...ENTRY,
+               coveredThrough: "2024-07-01",
+               markRule: "unknown",
+            },
+         },
+      );
    });
 
    describe("ledgerExtensionKeys", () => {
@@ -380,11 +423,11 @@ describe("indexCallerLedger and ledgerFields: the entry is opaque to hosts", () 
       const bound = { value: "2024-07-01", malloyType: "date" };
       function refresh(
          ledger: Record<string, unknown>[] | undefined,
-         forceRefresh = false,
+         reseed = false,
       ) {
          return {
             context: {
-               forceRefresh,
+               reseed,
                ...(ledger
                   ? { callerLedger: indexCallerLedger(ledger as never) }
                   : {}),
@@ -396,7 +439,7 @@ describe("indexCallerLedger and ledgerFields: the entry is opaque to hosts", () 
       describe("the history since the last full rebuild (seededBy, advances)", () => {
          const withStep = (step: Record<string, unknown> | undefined) => ({
             context: {
-               forceRefresh: false,
+               reseed: false,
                materializationId: "run-now",
                parentSteps: new Map(step ? [["addr", step]] : []),
             } as unknown as IncrementalRunContext,
@@ -552,12 +595,14 @@ describe("indexCallerLedger and ledgerFields: the entry is opaque to hosts", () 
             ledgerFields(
                lineage as never,
                bound as never,
+               "zoneless_clock_minus_12h",
                ledgerExtensionKeys(r, undefined, "this-run", undefined),
             ),
          ).toEqual({
             ledger: {
                ...ENTRY,
                coveredThrough: "2024-07-01",
+               markRule: "zoneless_clock_minus_12h",
                future: "g1",
                advancedBy: "this-run",
             },
@@ -578,7 +623,7 @@ describe("indexCallerLedger and ledgerFields: the entry is opaque to hosts", () 
          });
       });
 
-      it("carries nothing for a reseed, a forced run, the local store, or another table", () => {
+      it("carries nothing for a source's reseed, a run's reseed, the local store, or another table", () => {
          const echoed = [{ ...ENTRY, future: "g1" }];
          expect(
             ledgerExtensionKeys(refresh(echoed), true, undefined, undefined),

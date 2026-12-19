@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * The value index: the stored values of `#(index)` dimensions on ungated
- * sources, plus every value list a doc gives, searchable by spelling.
+ * The value index: the stored values of `#(index)` dimensions, plus every
+ * value list a doc gives, searchable by spelling.
  *
  * Only a `dimensional_value` target reads it: its text ("Denver") nominates
  * the dimensions that store that value and answers with the stored string. A
@@ -19,7 +19,15 @@
  * its key: a search returns it only to a caller whose givens name that key
  * and whom the source's own `#(authorize)` admits. Any other gated source is
  * reachable only through the query-time lookup with the caller's givens
- * (../search/values.ts). Tagging a dimension `#(index)` is the author's
+ * (../search/values.ts).
+ *
+ * A joined copy (`species.species_name` on `obs`, held when the package does
+ * not serve `species`) is read through the source that holds it, as
+ * `run: obs -> { group_by: species.species_name }`, so only that source's
+ * gate decides, by the rules above: a gate on `species` does not fire
+ * through a join the model declares (docs/authorize.md). A copy whose join
+ * path passes a source whose gate denies every caller is never read.
+ * Tagging a dimension `#(index)` is the author's
  * consent for its values to be searched, so the stored values go to
  * whatever provider the operator configured: the judge sees those that
  * matched, `retrieval.fcj.valueEmbeddings` (on by default) embeds them, and
@@ -45,6 +53,7 @@
  */
 
 import type { GivenValue } from "@malloydata/malloy";
+import { readDueAt, type ValueRefresh } from "./value_refresh";
 import { createHash } from "crypto";
 import { QueryTimeoutError, ServiceUnavailableError } from "../../errors";
 import { logger } from "../../logger";
@@ -63,11 +72,14 @@ import {
    type ValueQueryDeps,
 } from "../search/values";
 import type { Catalog, CatalogNode, PartitionKey } from "../model/catalog";
+import { fieldPathOf } from "../model/package_entities";
 import type { DocParts } from "./doc_parts";
 import { dot } from "./vectors";
+import { type DesiredRow, type RowDiffSpec, writeRowDiff } from "./row_diff";
+import { withPackageSandboxUse } from "../../service/package_sandbox_use";
 
 /** One stored value of one dimension. */
-interface IndexedValue {
+export interface IndexedValue {
    value: string;
    normalized: string;
    /** Rows holding the value; 0 for a value a doc lists. */
@@ -101,6 +113,8 @@ export function partitionKeyPart(
    raw: unknown,
    type: string,
 ): string | undefined {
+   // MALLOY-GAP(unfiled): Model.bindGivens (the bound literal for a given's
+   // value). Its own normalization of a caller's value, apart from Malloy's.
    const v = Array.isArray(raw) && raw.length === 1 ? raw[0] : raw;
    if (v === null || v === undefined || Array.isArray(v)) return undefined;
    if (v instanceof Date) {
@@ -201,7 +215,8 @@ export interface IndexValueRequest {
    packageName: string;
    modelPath: string;
    source: string;
-   dimension: string;
+   /** The dimension's name, or its path through a join (`["species", "species_name"]`). */
+   dimension: string | readonly string[];
    /** Most values to read; one more is asked for to learn whether there are more. */
    limit: number;
    timeoutMs: number;
@@ -229,15 +244,16 @@ const VALUE_READ_TIMEOUT_MS = 60_000;
 const VALUE_READ_BUDGET_MS = 300_000;
 
 /**
- * How long a stored read is reused while its source's definition is
- * unchanged (`dimension_value_reads`). A model edit, a reload and a restart
- * all reuse it; past this age the data is read again, so values still follow
- * the warehouse.
+ * How long a stored read is reused while its source's definition, and the
+ * bound tables it reads, are unchanged (`dimension_value_reads`). A model
+ * edit, a reload and a restart all reuse it; a run that binds new data for
+ * a table it reads does not; past this age the data is read again, so
+ * values still follow the warehouse.
  */
 const VALUE_REUSE_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 
 /** One stored read: one dimension under one combination of givens. */
-interface StoredRead {
+export interface StoredRead {
    dimension: string;
    /** The combination as JSON, "" with none (givensId). */
    givens: string;
@@ -256,14 +272,18 @@ interface StoredRead {
 export const indexValueFetcherFor =
    (deps: ValueQueryDeps): IndexValueFetcher =>
    async (request) => {
-      const rows = await queryDistinctValues(
-         {
-            ...request,
-            counted: true,
-            system: true,
-            routeLabel: "mcp:getContext:valueIndex",
-         },
-         deps,
+      // Publisher's own read, not a caller's query: it leaves a package
+      // sandbox's last-query time alone (package_sandbox_use.ts).
+      const rows = await withPackageSandboxUse({ upkeep: true }, () =>
+         queryDistinctValues(
+            {
+               ...request,
+               counted: true,
+               system: true,
+               routeLabel: "mcp:getContext:valueIndex",
+            },
+            deps,
+         ),
       );
       const values: CountedValues["values"] = [];
       const keyCount = request.partitionColumns?.length ?? 0;
@@ -292,6 +312,8 @@ export interface ValueMatch {
    score: number;
    /** Spelling: exact, words or ngram. Meaning: the score is the cosine. */
    how: "exact" | "words" | "ngram" | "meaning";
+   /** On a nomination's match: the phrase it matched (the first, if several did). */
+   phrase?: string;
 }
 
 /** A dimension a phrase nominated, with the values that did it. */
@@ -556,7 +578,11 @@ export class ValueIndex {
       phrases: readonly string[],
       allow: ValueAllow = () => true,
    ): ValueNomination[] {
-      return this.nominateFrom(phrases.map((p) => this.search(p, allow)));
+      return this.nominateFrom(
+         phrases.map((p) =>
+            this.search(p, allow).map((m) => ({ ...m, phrase: p })),
+         ),
+      );
    }
 
    /**
@@ -568,7 +594,12 @@ export class ValueIndex {
       allow: ValueAllow = () => true,
    ): ValueNomination[] {
       return this.nominateFrom(
-         phrases.map((p) => this.searchByMeaning(p.phrase, p.vec, allow)),
+         phrases.map((p) =>
+            this.searchByMeaning(p.phrase, p.vec, allow).map((m) => ({
+               ...m,
+               phrase: p.phrase,
+            })),
+         ),
       );
    }
 
@@ -727,7 +758,18 @@ function readable(
    packageName: string | undefined,
 ): { ok: true } | { ok: false; reason: string } {
    if (!node.indexed) return { ok: false, reason: "not tagged #(index)" };
-   if (node.joinPath) return { ok: false, reason: "a field of a join" };
+   // A joined copy (`joinPath`) is read through the source that holds it, so
+   // only that source's gate decides: the joined source's own gate does not
+   // fire on a query that enters through a join (docs/authorize.md). The one
+   // exception is a deny-all source on the path: the catalog blanks the
+   // copy's doc, so its values stay out too.
+   if (node.passesDenyAll) {
+      return {
+         ok: false,
+         reason:
+            "a field reached through a join to a source whose gate denies every caller; its values are not read",
+      };
+   }
    const owner = catalog.sources.get(node.sourceKey);
    const unlisted = owner?.partitionKey
       ?.map((p) => p.given)
@@ -766,12 +808,20 @@ export async function buildValueIndex(args: {
       packageName: string;
       /** The read; indexValueFetcherFor in production, a stand-in in a spec. */
       fetcher: IndexValueFetcher;
+      /**
+       * Which bound data a dimension's values are read from now, as text
+       * that changes when a run binds new data on its reach (a new extract
+       * generation, a rebuilt stored table); "" when it reads none. Part of
+       * the read key, so a stored read is read again once what it read from
+       * is replaced, and kept while it is not.
+       */
+      boundData?: (node: CatalogNode) => string;
    };
    /**
     * Where the index is written, and where each read is stored and found
     * again: a read stored by an earlier build is reused while its source's
-    * definition, the dimension, the cap and the givens are unchanged and it
-    * is younger than {@link VALUE_REUSE_MAX_AGE_MS}.
+    * definition, the dimension, the cap, the givens and the bound data it
+    * read are unchanged and it is younger than {@link VALUE_REUSE_MAX_AGE_MS}.
     */
    db?: DuckDBConnection;
    shouldStop?: () => boolean;
@@ -780,12 +830,24 @@ export async function buildValueIndex(args: {
    /** Test seam for {@link VALUE_REUSE_MAX_AGE_MS}. */
    reuseMaxAgeMs?: number;
    /**
+    * When a dimension over a live source re-reads (value_refresh.ts): a
+    * stored read of one is reused only until it comes due. Absent, such a
+    * read is reused for {@link VALUE_REUSE_MAX_AGE_MS}, as one over a stored
+    * table is, whose re-read follows the table's builds.
+    */
+   refresh?: (node: CatalogNode) => ValueRefresh;
+   /**
     * `retrieval.dimensionValues.givens` for this package: every dimension is
     * read once per combination of these values, with that combination as
     * its givens.
     */
    givens?: Readonly<Record<string, readonly unknown[]>>;
-}): Promise<{ index: ValueIndex; report: ValueBuildReport }> {
+}): Promise<{
+   index: ValueIndex;
+   report: ValueBuildReport;
+   /** When the earliest live-source read comes due again; absent with none. */
+   valuesDueAt?: number;
+}> {
    const started = Date.now();
    const budgetMs = args.readBudgetMs ?? VALUE_READ_BUDGET_MS;
    const maxAgeMs = args.reuseMaxAgeMs ?? VALUE_REUSE_MAX_AGE_MS;
@@ -802,6 +864,12 @@ export async function buildValueIndex(args: {
    const connections = args.read ? await connectionsDigest(args.read) : "";
    const values: IndexedValue[] = [];
    const givenCombinations = combinationsOf(args.givens);
+   /**
+    * When the earliest read of a dimension over a live source comes due
+    * again (value_refresh.ts), in epoch ms. Kept off the report, which the
+    * build logs and replays compare: it is a clock reading.
+    */
+   let valuesDueAt: number | undefined;
    const report: ValueBuildReport = {
       dimensionsRead: 0,
       dimensionsReused: 0,
@@ -813,7 +881,7 @@ export async function buildValueIndex(args: {
       ms: 0,
    };
    for (const node of args.catalog.nodes.values()) {
-      if (node.kind !== "dimension" || node.copyOf) continue;
+      if (node.kind !== "dimension") continue;
       for (const value of args.parts.get(node.key)?.values ?? []) {
          const normalized = normalizeText(value);
          if (!normalized) continue;
@@ -847,6 +915,7 @@ export async function buildValueIndex(args: {
       if (args.shouldStop?.()) break;
       const source = args.catalog.sources.get(node.sourceKey);
       const partitionKey = source?.partitionKey;
+      const boundData = args.read.boundData?.(node) ?? "";
       const readKey = source?.readDefinition
          ? readKeyOf(
               source.readDefinition,
@@ -854,8 +923,17 @@ export async function buildValueIndex(args: {
               args.cap,
               partitionKey,
               connections,
+              boundData,
            )
          : undefined;
+      // A dimension over a live source re-reads on its refresh rule; one
+      // over a stored table follows the table's builds (its read key).
+      const rule =
+         boundData === "" && args.reuseMaxAgeMs === undefined
+            ? args.refresh?.(node)
+            : undefined;
+      const dueAt = (readAt: number) =>
+         rule ? readDueAt(rule, readAt) : readAt + maxAgeMs;
       const combinations = combinationsFor(
          givenCombinations,
          source?.readGivens,
@@ -865,14 +943,25 @@ export async function buildValueIndex(args: {
       const now = Date.now();
       const kept = givenIds.map((id) => {
          const old = stored.get(`${node.key}\u0000${id}`);
-         return readKey &&
-            old?.readKey === readKey &&
-            now - old.readAt < maxAgeMs
+         return readKey && old?.readKey === readKey && now < dueAt(old.readAt)
             ? old
             : undefined;
       });
+      // When each combination was read: a kept read's own time, a new
+      // read's once it completes. One not read (failed, or past the
+      // budget) keeps this build's start, so it is tried again a window on.
+      const readAts = kept.map((k) => k?.readAt ?? now);
+      // The earliest of this dimension's reads to come due again.
+      const noteDue = () => {
+         if (!rule) return;
+         const due = Math.min(...readAts.map(dueAt));
+         if (valuesDueAt === undefined || due < valuesDueAt) {
+            valuesDueAt = due;
+         }
+      };
       const allKept = kept.every((k) => k !== undefined);
       if (!allKept && Date.now() - started >= budgetMs) {
+         noteDue();
          report.failed.push({
             dimension: node.key,
             reason: `not read: this build's value reads used their ${Math.round(budgetMs / 1000)} s budget`,
@@ -899,7 +988,9 @@ export async function buildValueIndex(args: {
                   packageName: args.read!.packageName,
                   modelPath: node.modelPaths[0],
                   source: node.source,
-                  dimension: node.name,
+                  dimension: node.joinPath
+                     ? (node.fieldPath ?? fieldPathOf(node.entities[0] ?? node))
+                     : node.name,
                   limit: args.cap,
                   timeoutMs: VALUE_READ_TIMEOUT_MS,
                   ...(givens ? { givens } : {}),
@@ -910,6 +1001,8 @@ export async function buildValueIndex(args: {
                        }
                      : {}),
                });
+               const readAt = Date.now();
+               readAts[i] = readAt;
                if (readKey) {
                   reads.push({
                      dimension: node.key,
@@ -917,7 +1010,7 @@ export async function buildValueIndex(args: {
                      readKey,
                      truncated: fresh.truncated,
                      values: fresh.values,
-                     readAt: Date.now(),
+                     readAt,
                   });
                }
                return fresh;
@@ -968,9 +1061,15 @@ export async function buildValueIndex(args: {
                ? `the read needs the given ${unset[1]}, which has no default. Fix: name its values for this package in publisher.config.json, "retrieval": { "dimensionValues": { "givens": { "${args.read.packageName}": { "${unset[1]}": [...] } } } }`
                : `the read failed: ${message.slice(0, 200)}`,
          });
+      } finally {
+         noteDue();
       }
    }
-   if (args.db && args.read) {
+   // A build that stopped (its package was replaced or removed) read only
+   // part of what it wanted, and saving makes the stored rows equal to what
+   // it read: it saves nothing, so a replacement under the same name reuses
+   // every stored read.
+   if (args.db && args.read && !args.shouldStop?.()) {
       try {
          await saveValues(
             args.db,
@@ -994,7 +1093,11 @@ export async function buildValueIndex(args: {
       }
    }
    report.ms = Date.now() - started;
-   return { index: new ValueIndex(values), report };
+   return {
+      index: new ValueIndex(values),
+      report,
+      ...(valuesDueAt !== undefined ? { valuesDueAt } : {}),
+   };
 }
 
 /** A combination of givens as text that does not depend on key order. */
@@ -1069,13 +1172,18 @@ async function connectionsDigest(read: {
    }
 }
 
-/** What a stored read of `node` must match to be reused. */
+/**
+ * What a stored read of `node` must match to be reused. `boundData` is
+ * appended only when the dimension reads bound data, so the key of one that
+ * reads none is the one stored before it was added.
+ */
 function readKeyOf(
    readDefinition: string,
    node: CatalogNode,
    cap: number,
    partitionKey: PartitionKey | undefined,
    connections: string,
+   boundData: string,
 ): string {
    return createHash("sha256")
       .update(
@@ -1087,6 +1195,7 @@ function readKeyOf(
             cap,
             (partitionKey ?? []).map((p) => [p.column, p.type]),
             connections,
+            ...(boundData ? [boundData] : []),
          ]),
          "utf8",
       )
@@ -1144,84 +1253,95 @@ async function loadReads(
    return out;
 }
 
-/** Replace the package's stored reads with this build's. */
-async function saveReads(
+const READ_SPEC: RowDiffSpec = {
+   table: "dimension_value_reads",
+   keyColumns: ["dimension_key", "givens"],
+   valueColumns: [
+      { name: "read_key" },
+      { name: "truncated" },
+      { name: "read_values" },
+      { name: "read_at" },
+   ],
+};
+
+/**
+ * Make the package's stored reads equal this build's, as a diff in one
+ * transaction: a read that was reused is not written, a read made again is
+ * updated, a dimension that is gone is deleted.
+ * @internal exported for the specs
+ */
+export async function saveReads(
    db: DuckDBConnection,
    environmentName: string,
    packageName: string,
    reads: readonly StoredRead[],
 ): Promise<void> {
-   await db.run(
-      `DELETE FROM dimension_value_reads WHERE environment_name = ? AND package_name = ?`,
-      [environmentName, packageName],
-   );
    const seen = new Set<string>();
-   const rows: unknown[][] = [];
+   const rows: DesiredRow[] = [];
    for (const r of reads) {
       const id = `${r.dimension}\u0000${r.givens}`;
       if (seen.has(id)) continue;
       seen.add(id);
-      rows.push([
-         environmentName,
-         packageName,
-         r.dimension,
-         r.givens,
-         r.readKey,
-         r.truncated,
-         JSON.stringify(
-            r.values.map((v) =>
-               v.key === undefined
-                  ? [v.value, v.count]
-                  : [v.value, v.count, v.key],
-            ),
+      const values = JSON.stringify(
+         r.values.map((v) =>
+            v.key === undefined
+               ? [v.value, v.count]
+               : [v.value, v.count, v.key],
          ),
-         new Date(r.readAt).toISOString(),
-      ]);
-   }
-   for (let i = 0; i < rows.length; i += 50) {
-      const batch = rows.slice(i, i + 50);
-      await db.run(
-         `INSERT INTO dimension_value_reads (environment_name, package_name, dimension_key, givens, read_key, truncated, read_values, read_at)
-          VALUES ${batch.map(() => "(?, ?, ?, ?, ?, ?, ?, ?)").join(", ")}`,
-         batch.flat(),
       );
+      rows.push({
+         key: [r.dimension, r.givens],
+         params: [
+            r.readKey,
+            r.truncated,
+            values,
+            new Date(r.readAt).toISOString(),
+         ],
+      });
    }
+   await db.transaction(async (tx) => {
+      await writeRowDiff(tx, READ_SPEC, environmentName, packageName, rows);
+   });
 }
 
-async function saveValues(
+const VALUE_SPEC: RowDiffSpec = {
+   table: "dimension_values",
+   keyColumns: ["dimension_key", "value", "origin"],
+   valueColumns: [{ name: "normalized" }, { name: "count" }],
+   stampColumns: ["updated_at"],
+};
+
+/**
+ * Make the package's stored values equal this build's, as a diff in one
+ * transaction. The natural key is (dimension, value, origin), the same one the
+ * build dedupes on; the table declares no primary key for it.
+ * @internal exported for the specs
+ */
+export async function saveValues(
    db: DuckDBConnection,
    environmentName: string,
    packageName: string,
    values: readonly IndexedValue[],
 ): Promise<void> {
-   await db.run(
-      `DELETE FROM dimension_values WHERE environment_name = ? AND package_name = ?`,
-      [environmentName, packageName],
-   );
-   const now = new Date().toISOString();
    const seen = new Set<string>();
-   const rows: unknown[][] = [];
+   const rows: DesiredRow[] = [];
    for (const v of values) {
       const id = `${v.dimension}\u0000${v.value}\u0000${v.origin}`;
       if (seen.has(id)) continue;
       seen.add(id);
-      rows.push([
+      rows.push({
+         key: [v.dimension, v.value, v.origin],
+         params: [v.normalized, v.count],
+      });
+   }
+   const now = new Date().toISOString();
+   await db.transaction(async (tx) => {
+      await writeRowDiff(
+         tx,
+         { ...VALUE_SPEC, stampParams: [now] },
          environmentName,
          packageName,
-         v.dimension,
-         v.value,
-         v.normalized,
-         v.count,
-         v.origin,
-         now,
-      ]);
-   }
-   for (let i = 0; i < rows.length; i += 500) {
-      const batch = rows.slice(i, i + 500);
-      await db.run(
-         `INSERT INTO dimension_values (environment_name, package_name, dimension_key, value, normalized, count, origin, updated_at)
-          VALUES ${batch.map(() => "(?, ?, ?, ?, ?, ?, ?, ?)").join(", ")}`,
-         batch.flat(),
+         rows,
       );
-   }
+   });
 }

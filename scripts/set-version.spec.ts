@@ -1,13 +1,12 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-// Tests for scripts/set-version.mjs, the release workflow's version-stamping
-// step.
+// Tests for scripts/set-version.mjs, which gives each canary its version.
 //
-// Like release-notes.mjs, this runs on a release path that cannot be exercised
-// in CI: `prepare` calls it on the release branch before npm publishes. A bug
-// there is discovered by finding the OLD version published under the new tag,
-// which npm's immutability makes unfixable.
+// It runs on a publishing path that cannot be exercised in CI: `release.yml`'s
+// `prerelease` job calls it before npm publishes. A bug there is discovered by
+// finding the wrong version published, which npm's immutability makes
+// unfixable.
 //
 // The two cases that are not obvious are the two silent failures the shell
 // function it replaced actually had: a file whose "version" field the regex did
@@ -125,10 +124,7 @@ describe("setting the version", () => {
   });
 
   it("accepts a prerelease, because prereleases are a release shape here", () => {
-    // npm-sdk.yml routes a hyphenated version to the `next` dist-tag, so
-    // `-f version=0.2.0-rc.1` is a supported dispatch and must not be
-    // refused. release.yml's own guard is stricter on purpose: it guards
-    // arithmetic, and nothing is computed from the version here.
+    // Every canary is a prerelease version, so one must not be refused.
     const { "package.json": file } = workspace({ "package.json": MANIFEST });
 
     expect(run("0.2.0-rc.1", file)).toMatchObject({ code: 0 });

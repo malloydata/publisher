@@ -4,7 +4,7 @@
 import { beforeEach, describe, expect, it, spyOn } from "bun:test";
 import * as metrics from "../../../materialization_metrics";
 import { MaterializationUpdate } from "../../../storage/DatabaseInterface";
-import { MaterializationStatus } from "../domain/types";
+import { MaterializationStatus, type RunManifestLoad } from "../domain/types";
 import { makeMaterialization } from "../../../test_helpers/materialization_test_fixtures";
 import { createMocks } from "../../../test_helpers/materialization_service_harness";
 import type { MaterializationService } from "./materialization_service";
@@ -75,17 +75,11 @@ beforeEach(() => {
  * load and running the commit as the real one does (under its lock, after the
  * load).
  */
-function loader(
-   outcome:
-      | { loaded: true }
-      | { loaded: false; step: "reload" | "bind"; error: string } = {
-      loaded: true,
-   },
-) {
+function loader(outcome: RunManifestLoad = { loaded: true }) {
    const calls: {
       packageName: string;
       database: Record<string, unknown>;
-      storage: Record<string, unknown>;
+      extracts: Record<string, unknown>;
    }[] = [];
    return {
       calls,
@@ -93,7 +87,7 @@ function loader(
          loadRunManifest: async (params: {
             packageName: string;
             database: Record<string, unknown>;
-            storage: Record<string, unknown>;
+            extracts: Record<string, unknown>;
             commit: (o: typeof outcome) => Promise<void>;
          }) => {
             calls.push(params);
@@ -124,27 +118,30 @@ describe("autoLoadManifest", () => {
       });
    });
 
-   it("does not bind a failed source mirrored into entries", async () => {
-      // During the `ManifestEntry.error` deprecation window a failed source is
-      // also written into `entries`, under the physical name it was headed for.
-      // Auto-run names are stable, so that name is the previous generation's
-      // table: binding it would serve stale rows as though this run built them.
+   it("carries each entry's builtAddress into the bind, which declines one filed under another", async () => {
       const { env, calls } = loader();
       await manifestMethods(ctx.service).autoLoadManifest(env, "pkg", {
-         ok: {
-            sourceEntityId: "ok",
-            sourceName: "healthy",
-            physicalTableName: "ok_v1",
+         b1: {
+            sourceEntityId: "b1",
+            physicalTableName: "orders_v1",
+            connectionName: "duckdb",
+            builtAddress: "b1",
          },
-         bad: {
-            sourceEntityId: "bad",
-            sourceName: "broken",
-            physicalTableName: "bad",
-            error: "Permission denied while writing to dataset analytics",
+         b2: {
+            sourceEntityId: "b2",
+            physicalTableName: "orders_v2",
+            connectionName: "duckdb",
          },
       });
-      expect(Object.keys(calls[0].database)).toEqual(["ok"]);
-      expect(Object.keys(calls[0].storage)).toEqual(["ok"]);
+      expect(calls[0].database).toEqual({
+         b1: {
+            tableName: "orders_v1",
+            connectionName: "duckdb",
+            builtAddress: "b1",
+         },
+         // An entry with none binds with none.
+         b2: { tableName: "orders_v2", connectionName: "duckdb" },
+      });
    });
 
    it("finishes the run with the load that took", async () => {
@@ -185,6 +182,41 @@ describe("autoLoadManifest", () => {
          );
       },
    );
+
+   it("says a failed bind serves the database tables and not the extracts'", async () => {
+      const finished: Served[] = [];
+      await manifestMethods(ctx.service).autoLoadManifest(
+         loader({ loaded: false, step: "bind", error: "boom" }).env,
+         "pkg",
+         { b1: { sourceEntityId: "b1", physicalTableName: "t" } },
+         undefined,
+         async (served) => {
+            finished.push(served);
+         },
+      );
+      expect(finished[0].error).toBe(
+         "Built, but not served (bind): boom; the run's database tables are " +
+            "served and its extracts' tables are not, until the package's " +
+            "next reload or restart binds this run's manifest",
+      );
+   });
+
+   it("appends no consequence to a host-owned outcome, which serves none of the run's tables", async () => {
+      const finished: Served[] = [];
+      const error =
+         "a host owns this version: this run's tables are not served";
+      await manifestMethods(ctx.service).autoLoadManifest(
+         loader({ loaded: false, step: "bind", error, hostOwned: true }).env,
+         "pkg",
+         { b1: { sourceEntityId: "b1", physicalTableName: "t" } },
+         undefined,
+         async (served) => {
+            finished.push(served);
+         },
+      );
+      expect(finished[0].metadata.autoLoadStep).toBe("bind");
+      expect(finished[0].error).toBe(`Built, but not served (bind): ${error}`);
+   });
 });
 
 describe("commitManifest", () => {
@@ -410,7 +442,7 @@ describe("commitManifest", () => {
             20,
          );
          await lateFinish?.({ metadata: { autoLoad: "loaded" } });
-         expect(counted.mock.calls).toEqual([["failure"]]);
+         expect(counted.mock.calls).toEqual([["failed"]]);
       } finally {
          counted.mockRestore();
       }
@@ -510,47 +542,6 @@ describe("getMostRecentManifestEntries", () => {
       );
 
       expect(result).toEqual({});
-   });
-
-   it("does not return a legacy failed entry from a persisted manifest", async () => {
-      // This is the read boundary for reuse (skip-if-unchanged) and for reference
-      // resolution. A manifest written by 0.0.245-0.0.246 records a failed source
-      // among its entries, and returning one has two distinct consequences: it is
-      // carried forward as a reused table, which retires the source from every
-      // later run so a transient warehouse error is never retried; and it seeds a
-      // downstream FROM against a table that was never created. Delete this test
-      // with the field it tolerates.
-      ctx.repository.listMaterializations.resolves([
-         makeMaterialization({
-            id: "mat-prior",
-            status: "MANIFEST_FILE_READY",
-            manifest: {
-               entries: {
-                  healthy: {
-                     sourceEntityId: "healthy",
-                     sourceName: "good",
-                     physicalTableName: "good_v1",
-                     connectionName: "duckdb",
-                  },
-                  legacyFailed: {
-                     sourceEntityId: "legacyFailed",
-                     sourceName: "broken",
-                     physicalTableName: "broken_v1_prior_generation",
-                     connectionName: "duckdb",
-                     error: "Permission denied while writing to dataset analytics",
-                  },
-               },
-            },
-         }),
-      ]);
-
-      const entries = await mostRecentEntries(ctx.service)(
-         "env-1",
-         "pkg",
-         "mat-current",
-      );
-
-      expect(Object.keys(entries)).toEqual(["healthy"]);
    });
 
    it("reads a scope: version version's own runs, never another version's newer one", async () => {

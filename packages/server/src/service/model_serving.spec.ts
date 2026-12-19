@@ -25,10 +25,29 @@ import {
    runManifestOf,
    servedFromOf,
 } from "./materialization/serve/leg";
-import { InvalidQueryRequestError } from "../errors";
+import {
+   AccessDeniedError,
+   extractUnavailable,
+   internalErrorToHttpError,
+   InvalidQueryRequestError,
+   SourceRefusedError,
+} from "../errors";
+import { classifyToolError } from "../mcp/handler_utils";
+import {
+   extractUnavailableFinding,
+   tableExpiredFinding,
+} from "./inputs/binding_check";
+import { resetMaterializationTelemetryForTesting } from "../materialization_metrics";
+import { startMetricsHarness } from "../test_helpers/metrics_harness";
 import { DuckLakeCatalogUnavailableError } from "./ducklake_catalog_unavailable";
-import { ModelServing, type ModelServingHost } from "./model_serving";
+import {
+   ModelServing,
+   type ModelServingHost,
+   querySpanAttributes,
+   servedByExtracts,
+} from "./model_serving";
 import type { QueryPrivileges } from "./model_query_request";
+import { queryTargetOf } from "./query_target";
 
 const runnable = (tag: string) => ({ tag }) as unknown as QueryMaterializer;
 const virtualMap = new Map() as unknown as VirtualMap;
@@ -36,11 +55,11 @@ const virtualMap = new Map() as unknown as VirtualMap;
 const binding = (sourceName: string, extra: Partial<Binding> = {}): Binding =>
    ({
       kind: "persist",
-      tier: "storage",
+      tier: "database",
       sourceName,
-      destinationName: "lake",
+      connectionName: "pg",
       virtualHandle: `eid-${sourceName}`,
-      tablePath: `lake.t_${sourceName}`,
+      tablePath: `pg.t_${sourceName}`,
       schema: [],
       ...extra,
    }) as unknown as Binding;
@@ -148,19 +167,23 @@ interface Stages {
 const stages = (h: ModelServingHost) =>
    new ModelServing(h) as unknown as Stages;
 
-const ctxOf = (request: Record<string, unknown> = {}) => ({
-   audit: {},
-   request: { query: "run: orders -> by_day", ...request },
-   privileges: NO_PRIVILEGES,
-   startTime: 0,
-});
+const ctxOf = (request: Record<string, unknown> = {}) => {
+   const full = { query: "run: orders -> by_day", ...request };
+   return {
+      audit: {},
+      request: full,
+      target: queryTargetOf(full),
+      privileges: NO_PRIVILEGES,
+      startTime: 0,
+   };
+};
 const prepared = {
    queryString: "\nrun: orders -> by_day",
    liveRunnable: {
       ...runnable("live"),
       // The author's compile the router reads a source's gates and row
       // scope from: an ungated source with no `where:`, so a leg reading a
-      // storage table is judged on nothing it scopes.
+      // stored table is judged on nothing it scopes.
       getPreparedQuery: async () => ({
          _query: { structRef: "orders", pipeline: [] },
          _modelDef: {
@@ -216,9 +239,9 @@ describe("the query pipeline over a fake leg list", () => {
          ),
       ).toBe("\nrun: `or ders` -> `v`");
       expect(s.queryStringOf(ctxOf())).toBe("\nrun: orders -> by_day");
-      expect(() =>
-         s.queryStringOf(ctxOf({ query: undefined, sourceName: "orders" })),
-      ).toThrow(InvalidQueryRequestError);
+      expect(() => ctxOf({ query: undefined, sourceName: "orders" })).toThrow(
+         InvalidQueryRequestError,
+      );
    });
 
    it("route: legs in order, the first that answers wins, each skip recorded with its decline", async () => {
@@ -309,6 +332,75 @@ describe("the query pipeline over a fake leg list", () => {
          graftScope: undefined,
          routedPastEntryPointGate: false,
       });
+   });
+
+   it("govern: a routed answer governance refuses counts its leg denied, and a live one counts nothing", async () => {
+      const harness = await startMetricsHarness();
+      resetMaterializationTelemetryForTesting();
+      try {
+         const fake = host([]);
+         const denying = {
+            ...(fake.host.governor as object),
+            govern: async () => {
+               throw AccessDeniedError.forSource("orders");
+            },
+         };
+         const s = stages({
+            ...fake.host,
+            governor: denying,
+         } as unknown as ModelServingHost);
+         const ctx = ctxOf({
+            query: undefined,
+            sourceName: "orders",
+            queryName: "v",
+         });
+         const routedAnswer: Answer = {
+            leg: "rollup",
+            considered: [],
+            answer: answer(),
+            pastEntryPointGate: false,
+            runFailed: false,
+            databaseRead: new Set(),
+         };
+         await expect(
+            s.govern(ctx, admitted, prepared, routedAnswer),
+         ).rejects.toBeInstanceOf(AccessDeniedError);
+         await expect(
+            s.govern(ctx, admitted, prepared, LIVE_ANSWER),
+         ).rejects.toBeInstanceOf(AccessDeniedError);
+         expect(
+            await harness.collectAttributes("publisher_query_route_total"),
+         ).toEqual([{ leg: "rollup", outcome: "denied", reason: "NONE" }]);
+      } finally {
+         resetMaterializationTelemetryForTesting();
+         await harness.shutdown();
+      }
+   });
+
+   it("span: names how a query was served as the metrics do, with what it was measured on", () => {
+      expect(
+         querySpanAttributes({
+            servedFrom: "database",
+            mode: "local",
+            measuredOn: "table",
+         }),
+      ).toEqual({
+         "malloy.model.query.served_from": "database",
+         "malloy.materialization.mode": "local",
+         "malloy.model.query.measured_on": "table",
+      });
+      // A simulated answer is never a stored hit: no served_from.
+      expect(
+         querySpanAttributes({
+            servedFrom: "database",
+            mode: "simulated",
+            measuredOn: "live",
+         }),
+      ).toEqual({
+         "malloy.materialization.mode": "simulated",
+         "malloy.model.query.measured_on": "live",
+      });
+      expect(querySpanAttributes({ measuredOn: "live" })).toEqual({});
    });
 
    it("run: a stored run that fails is retried live when every binding it read allows it", async () => {
@@ -429,6 +521,104 @@ describe("the query pipeline over a fake leg list", () => {
          } else {
             await expect(ran).rejects.toThrow(/Catalog "credible"/);
          }
+      });
+   }
+
+   it("run: an extract past its bound refused as its statement is admitted answers its 409 SOURCE_REFUSED, never a 400", async () => {
+      // As ExtractBoundConnection's admit throws it from inside the run.
+      const refused = new SourceRefusedError(
+         "duckdb.orders",
+         tableExpiredFinding(
+            "duckdb.orders",
+            { environment: "e", package: "p" },
+            new Date(0),
+         ),
+      );
+      const live = {
+         getPreparedResult: async () => ({
+            resultExplore: { limit: undefined },
+            connectionName: "duckdb",
+         }),
+         run: async () => {
+            throw refused;
+         },
+      } as unknown as QueryMaterializer;
+      const s = stages(host([]).host);
+      const ran = s.execute(ctxOf(), {
+         pinned: s.pin(),
+         viewManifest: undefined,
+         admitted,
+         prepared: { ...prepared, liveRunnable: live },
+         answer: LIVE_ANSWER,
+         governed: {
+            runnable: live,
+            request: { ceiling: undefined },
+            decision: { grafts: [], enforced: [] },
+            compiledSource: "orders",
+         },
+      });
+      await expect(ran).rejects.toBe(refused);
+   });
+
+   for (const [reason, code, finding] of [
+      ["EXTRACT_REFUSED", "extract-type-unmapped", "extract-type-unmapped"],
+      ["EXTRACT_AWAITING_BUILD", undefined, "load-table-unbuilt"],
+   ] as const) {
+      it(`run: an extract whose reader is refused (${reason}) answers 409 SOURCE_REFUSED through the query path, with its finding and no detail`, async () => {
+         // As ExtractBoundConnection's admit throws it from inside the run.
+         const refused = extractUnavailable(
+            reason,
+            "duckdb.orders",
+            { modelPath: "m.malloy", queryName: "orders_extract" },
+            extractUnavailableFinding(
+               reason,
+               "duckdb.orders",
+               code,
+               { environment: "e", package: "p" },
+               new Date(),
+            ),
+            undefined,
+            code ? { findingCode: code } : {},
+         );
+         const live = {
+            getPreparedResult: async () => ({
+               resultExplore: { limit: undefined },
+               connectionName: "duckdb",
+            }),
+            run: async () => {
+               throw refused;
+            },
+         } as unknown as QueryMaterializer;
+         const s = stages(host([]).host);
+         const error = await s
+            .execute(ctxOf(), {
+               pinned: s.pin(),
+               viewManifest: undefined,
+               admitted,
+               prepared: { ...prepared, liveRunnable: live },
+               answer: LIVE_ANSWER,
+               governed: {
+                  runnable: live,
+                  request: { ceiling: undefined },
+                  decision: { grafts: [], enforced: [] },
+                  compiledSource: "orders",
+               },
+            })
+            .then(
+               () => undefined,
+               (e: unknown) => e,
+            );
+         const http = internalErrorToHttpError(error as Error, { log: false });
+         expect([http.status, http.json.reason]).toEqual([
+            409,
+            "SOURCE_REFUSED",
+         ]);
+         expect(http.json).not.toHaveProperty("detail");
+         expect(http.json.finding?.code).toBe(finding);
+         // The MCP advice still says not to rewrite the query.
+         expect(
+            classifyToolError("query", "m.malloy", error).suggestions[0],
+         ).toContain("Do not rewrite it");
       });
    }
 
@@ -560,18 +750,107 @@ describe("the query pipeline over a fake leg list", () => {
          runFailed: false,
          databaseRead: new Set(),
       });
-      const database = binding("orders", { tier: "database" });
       expect(servedFromOf(LIVE_ANSWER)).toBeUndefined();
       expect(
          servedFromOf(routed("served", { tablesRead: [binding("orders")] })),
-      ).toBe("storage");
-      expect(servedFromOf(routed("served", { tablesRead: [database] }))).toBe(
-         "database",
-      );
+      ).toBe("database");
       expect(servedFromOf(routed("rollup", {}))).toBe("database");
       expect(
          servedFromOf({ ...LIVE_ANSWER, databaseRead: new Set(["a"]) }),
       ).toBe("database");
-      expect(servedFromOf(routed("view", { virtualMap }))).toBe("storage");
+      expect(servedFromOf(routed("view", { virtualMap }))).toBe("database");
+   });
+
+   it("is extract whenever the run read an extract: alone, beside a database table, or after a stored run fell back", () => {
+      expect(servedFromOf(LIVE_ANSWER, true)).toBe("extract");
+      expect(
+         servedFromOf({ ...LIVE_ANSWER, databaseRead: new Set(["a"]) }, true),
+      ).toBe("extract");
+      const served: Answer = {
+         leg: "served",
+         considered: [],
+         answer: answer({ tablesRead: [binding("orders")] }),
+         pastEntryPointGate: false,
+         runFailed: true,
+         databaseRead: new Set(),
+      };
+      expect(servedFromOf(served)).toBe("live_fallback");
+      expect(servedFromOf(served, true)).toBe("extract");
+      expect(servedFromOf(LIVE_ANSWER, false)).toBeUndefined();
+   });
+});
+
+describe("the path report of a query that read extracts", () => {
+   const read = {
+      target: "credible.orders",
+      address: "orders__x0000000000000001",
+      physicalTableName: "orders__x0000000000000001__g1",
+      generation: 1,
+      snapshot: 7,
+   } as never;
+
+   it("lists the database table that answered beside the extracts, without its dataAsOf or what it was measured on", () => {
+      expect(
+         servedByExtracts(
+            {
+               kind: "materialized",
+               tableId: "database:credible.main.kept",
+               tier: "database",
+               origin: "materialize",
+               dataAsOf: "2026-12-04T00:00:00.000Z",
+               via: "served_copy",
+               measuredOn: "table",
+               tableSql: "SELECT * FROM kept",
+            },
+            [read],
+            "published",
+         ),
+      ).toEqual({
+         kind: "extract",
+         extracts: [read],
+         tableId: "database:credible.main.kept",
+         tier: "database",
+         origin: "materialize",
+         via: "served_copy",
+         tableSql: "SELECT * FROM kept",
+         mode: "published",
+      });
+   });
+
+   it("keeps the stale marker of a table read past its window beside the extracts", () => {
+      expect(
+         servedByExtracts(
+            {
+               kind: "materialized",
+               tableId: "database:credible.main.kept",
+               tier: "database",
+               stale: true,
+            },
+            [read],
+            undefined,
+         ),
+      ).toMatchObject({ kind: "extract", stale: true });
+   });
+
+   it("is the extract report alone when a stored attempt fell back live", () => {
+      expect(
+         servedByExtracts(
+            {
+               kind: "materialized",
+               tableId: "database:credible.main.kept",
+               tier: "database",
+               measuredOn: "live",
+               tableSql: "SELECT * FROM kept",
+            },
+            [read],
+            undefined,
+         ),
+      ).toEqual({ kind: "extract", extracts: [read] });
+   });
+
+   it("is the report as it was when no extract was read", () => {
+      const live = { kind: "live" as const };
+      expect(servedByExtracts(live, [], undefined)).toBe(live);
+      expect(servedByExtracts(live, undefined, undefined)).toBe(live);
    });
 });

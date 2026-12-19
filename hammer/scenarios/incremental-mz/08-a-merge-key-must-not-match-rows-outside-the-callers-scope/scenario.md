@@ -28,9 +28,8 @@ tenant's refresh overwrites another tenant's stored rows.
 
 The rule is that a refresh may only write rows the author's filter admits.
 
-Database on purpose (`#@ persist` with no `storage=`). The database gate has
-never refused a given reference, and incremental runs on database tables, so this
-combination needs nothing from the storage tier to be reachable.
+The database gate has never refused a given reference, and incremental runs on
+database tables, so this combination is reachable.
 
 ## Publisher
 
@@ -87,12 +86,12 @@ Expect:
 
 ## Mutate orders_pg.xt_orders
 
-**Org 1 restates ITS order 1**, and nothing about org 2 changes. A later batch
-arrives alongside it so the restatement falls inside the next refresh's range.
+**Org 1 restates ITS order 1**, and nothing about org 2 changes. The restated row
+is the new frontier, so it falls inside the next refresh's range, `[1, 2]`. That
+range also reads batch 1 again, org 2's order 1 among it.
 
 ```sql
 UPDATE xt_orders SET batch = 2, amount = 111 WHERE order_id = 1 AND org_id = 1;
-INSERT INTO xt_orders (order_id, org_id, batch, amount) VALUES (9, 1, 3, 1);
 ```
 
 ## Publish
@@ -102,9 +101,9 @@ MERGE on `order_id`.
 
 ## Query what org 2 owns (again)
 
-**Unchanged: 900.** Org 2 was not restated, was not refreshed, and appears nowhere
-in the delta. A different answer here means org 1's refresh matched org 2's row on
-the shared `order_id` and wrote over it.
+**Unchanged: 900.** Org 2 was not restated; its row is read again with batch 1 and
+matched to its own stored copy. A different answer here means org 1's restated row
+matched org 2's row on the shared `order_id` and wrote over it.
 
 ```malloy
 run: order_rows -> { select: order_id, amount_total }
@@ -148,5 +147,5 @@ Expect:
 >
 > Before the fix this build FAILED rather than corrupting: Postgres raises
 > `MERGE command cannot affect row a second time` on the ambiguous match. That
-> guard is the target warehouse's and not ours, which is why the storage sibling
-> exists — DuckDB has no such guard and corrupted both tenants silently.
+> guard is the target warehouse's and not ours: DuckDB has no such guard and
+> corrupted both tenants silently.

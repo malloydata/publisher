@@ -7,10 +7,6 @@ import { hostname } from "node:os";
 import { logger } from "../logger";
 import { installSettings } from "../test_helpers/settings_env";
 import { prepareAndRun } from "./query_execution";
-import {
-   destinationOfAlias,
-   servedCopyAlias,
-} from "./materialization/serve/served_copy_config";
 import { buildQueryMetadataInput } from "./query_metadata";
 import {
    emitStatementUsage,
@@ -133,6 +129,31 @@ describe("statement usage records", () => {
 
       expect(records()[0].threads).toBe(3);
       expect(records()[1]).not.toHaveProperty("threads");
+   });
+
+   it("reports a storage destination's own thread count for a statement on it", () => {
+      const settings = installSettings({
+         env: { PUBLISHER_DUCKDB_THREADS: "3" },
+      });
+      const { spy, records } = captureUsage();
+      restore = () => {
+         spy.mockRestore();
+         settings.restore();
+      };
+      const timing = { gateWaitMs: 0, execMs: 1, nativePool: 16 };
+      const usage = {
+         environment: "acme___prod",
+         connection: "credible",
+         surface: "serve" as const,
+         durationMs: 1,
+         status: "ok" as const,
+      };
+
+      emitStatementUsage({ ...usage, timing: { ...timing, threads: 16 } });
+      emitStatementUsage({ ...usage, timing });
+
+      expect(records()[0].threads).toBe(16);
+      expect(records()[1].threads).toBe(3);
    });
 
    it("gives every record a statement_id of its own", () => {
@@ -302,292 +323,164 @@ describe("which connections are metered", () => {
       });
    });
 
-   describe("a read served from a storage destination", () => {
-      // The served copy, a stored rollup and a persisted view or query each
-      // read a destination under an alias only this process knows; their
-      // statement carries the alias, never the destination's name.
-      const alias = servedCopyAlias("credible");
-      /** The hosted shape: destination `credible`, managed connection `credible`. */
-      const hosted = (destinationCatalog = "lake_catalog") =>
-         input({
-            getApiConnection: (name: string) => {
-               if (name === "credible") {
-                  return { managed: true, ...ducklake("view_catalog") };
-               }
-               throw new Error("not a connection");
-            },
-            getStorageDestination: (name: string) => {
-               if (name !== "credible") throw new Error("not a destination");
-               return ducklake(destinationCatalog);
-            },
-            storageDestinationOfServedAlias: (name: string) =>
-               destinationOfAlias(name),
-         }).meteredSource!;
+   describe("bytes_out and a record that waits for its response", () => {
+      let restore: (() => void) | undefined;
+      afterEach(() => restore?.());
+      const base = {
+         environment: "acme___prod",
+         connection: "sales",
+         surface: "serve" as const,
+      };
 
-      it("is the destination, by its configured name and its own catalog, never the alias", () => {
-         expect(hosted()(alias)).toEqual({
-            connection: "credible",
-            catalog: "lake_catalog",
+      it("counts a response's UTF-8 bytes, not its characters", () => {
+         expect(responseBytes('{"a":"x"}')).toBe(9);
+         expect(responseBytes('{"a":"é"}')).toBe(10);
+      });
+
+      it("emits bytes_out, rounded, when a response size is given, and leaves it out when none is", () => {
+         const { spy, records } = captureUsage();
+         restore = () => spy.mockRestore();
+         emitStatementUsage({
+            ...base,
+            durationMs: 1,
+            bytesOut: 10.4,
+            status: "ok",
+         });
+         emitStatementUsage({ ...base, durationMs: 1, status: "ok" });
+         expect(records()[0].bytes_out).toBe(10);
+         expect(records()[1]).not.toHaveProperty("bytes_out");
+      });
+
+      it("a statement that answered emits one record, with the size its caller gives, once", async () => {
+         const { spy, records } = captureUsage();
+         restore = () => spy.mockRestore();
+         const { result, usage } = await meterStatement(
+            base,
+            async () => ({ rows: [1, 2, 3] }),
+            (r) => r.rows.length,
+         );
+         expect(result.rows).toHaveLength(3);
+         expect(records()).toEqual([]);
+         usage.emit(responseBytes(JSON.stringify(result)));
+         usage.emit();
+         expect(records()).toHaveLength(1);
+         expect(records()[0]).toMatchObject({
+            rows: 3,
+            bytes_out: 16,
+            status: "ok",
          });
       });
 
-      it("names the catalog the destination is configured, and so attached, with: a legacy one before cutover", () => {
-         // Before an environment's cutover the destination can still point at
-         // a legacy catalog while the managed connection points at the new one.
-         expect(hosted("legacy_catalog")(alias)?.catalog).toBe(
-            "legacy_catalog",
-         );
+      it("the duration is the statement's, not the time until its record is emitted", async () => {
+         const { spy, records } = captureUsage();
+         restore = () => spy.mockRestore();
+         const { usage } = await meterStatement(base, async () => ({}));
+         await new Promise((resolve) => setTimeout(resolve, 60));
+         usage.emit(5);
+         expect(records()[0].duration_ms as number).toBeLessThan(50);
       });
 
-      it("is never the managed connection that shares the destination's name", () => {
-         // One statement, one source: the served read is the destination's,
-         // and a live statement through the connection is the connection's.
-         const source = hosted();
-         expect(source(alias)?.catalog).toBe("lake_catalog");
-         expect(source("credible")?.catalog).toBe("view_catalog");
+      it("a statement that fails emits its record at once, with no bytes_out, and rethrows", async () => {
+         const { spy, records } = captureUsage();
+         restore = () => spy.mockRestore();
+         await expect(
+            meterStatement(base, async () => {
+               throw new Error("boom");
+            }),
+         ).rejects.toThrow("boom");
+         expect(records()).toHaveLength(1);
+         expect(records()[0]).toMatchObject({ status: "error" });
+         expect(records()[0]).not.toHaveProperty("bytes_out");
       });
 
-      it("meters nothing for an alias of a destination this environment does not hold", () => {
-         const source = input({
-            getApiConnection: () => {
-               throw new Error("not a connection");
-            },
-            getStorageDestination: () => {
-               throw new Error("not a destination");
-            },
-            storageDestinationOfServedAlias: (name: string) =>
-               destinationOfAlias(name),
-         }).meteredSource!;
-         expect(source(alias)).toBe(undefined);
-      });
-
-      it("meters nothing for an alias when the route reads no destinations", () => {
-         const source = input({
-            getApiConnection: () => {
-               throw new Error("not a connection");
-            },
-            storageDestinationOfServedAlias: (name: string) =>
-               destinationOfAlias(name),
-         }).meteredSource!;
-         expect(source(alias)).toBe(undefined);
-      });
-   });
-});
-
-describe("bytes_out and a record that waits for its response", () => {
-   let restore: (() => void) | undefined;
-   afterEach(() => restore?.());
-   const base = {
-      environment: "acme___prod",
-      connection: "sales",
-      surface: "serve" as const,
-   };
-
-   it("counts a response's UTF-8 bytes, not its characters", () => {
-      expect(responseBytes('{"a":"x"}')).toBe(9);
-      expect(responseBytes('{"a":"é"}')).toBe(10);
-   });
-
-   it("emits bytes_out, rounded, when a response size is given, and leaves it out when none is", () => {
-      const { spy, records } = captureUsage();
-      restore = () => spy.mockRestore();
-      emitStatementUsage({
-         ...base,
-         durationMs: 1,
-         bytesOut: 10.4,
-         status: "ok",
-      });
-      emitStatementUsage({ ...base, durationMs: 1, status: "ok" });
-      expect(records()[0].bytes_out).toBe(10);
-      expect(records()[1]).not.toHaveProperty("bytes_out");
-   });
-
-   it("a statement that answered emits one record, with the size its caller gives, once", async () => {
-      const { spy, records } = captureUsage();
-      restore = () => spy.mockRestore();
-      const { result, usage } = await meterStatement(
-         base,
-         async () => ({ rows: [1, 2, 3] }),
-         (r) => r.rows.length,
-      );
-      expect(result.rows).toHaveLength(3);
-      expect(records()).toEqual([]);
-      usage.emit(responseBytes(JSON.stringify(result)));
-      usage.emit();
-      expect(records()).toHaveLength(1);
-      expect(records()[0]).toMatchObject({
-         rows: 3,
-         bytes_out: 16,
-         status: "ok",
+      it("withStatementUsage emits at once, with no bytes_out: a build or load answers no rows", async () => {
+         const { spy, records } = captureUsage();
+         restore = () => spy.mockRestore();
+         await withStatementUsage({ ...base, surface: "build" }, async () => 1);
+         expect(records()).toHaveLength(1);
+         expect(records()[0]).not.toHaveProperty("bytes_out");
       });
    });
 
-   it("the duration is the statement's, not the time until its record is emitted", async () => {
-      const { spy, records } = captureUsage();
-      restore = () => spy.mockRestore();
-      const { usage } = await meterStatement(base, async () => ({}));
-      await new Promise((resolve) => setTimeout(resolve, 60));
-      usage.emit(5);
-      expect(records()[0].duration_ms as number).toBeLessThan(50);
-   });
+   describe("prepareAndRun emits usage only for a metered connection", () => {
+      const runnable = (connectionName: string) =>
+         ({
+            getPreparedResult: async () => ({
+               connectionName,
+               resultExplore: { limit: undefined },
+            }),
+            run: async () => ({ data: { rowCount: 2 } }),
+         }) as never;
 
-   it("a statement that fails emits its record at once, with no bytes_out, and rethrows", async () => {
-      const { spy, records } = captureUsage();
-      restore = () => spy.mockRestore();
-      await expect(
-         meterStatement(base, async () => {
-            throw new Error("boom");
-         }),
-      ).rejects.toThrow("boom");
-      expect(records()).toHaveLength(1);
-      expect(records()[0]).toMatchObject({ status: "error" });
-      expect(records()[0]).not.toHaveProperty("bytes_out");
-   });
+      for (const [name, expected] of [
+         ["sales", 1],
+         ["warehouse", 0],
+      ] as const) {
+         it(`${name}: ${expected} record`, async () => {
+            const { spy, records } = captureUsage();
+            try {
+               const run = await prepareAndRun(
+                  runnable(name),
+                  {},
+                  {
+                     abortSignal: undefined,
+                     maxRows: 10,
+                     queryMetadata: () => undefined,
+                     usage: {
+                        source: (n: string) =>
+                           n === "sales"
+                              ? { connection: n, catalog: `db_${n}` }
+                              : undefined,
+                        environment: "e",
+                        package: "p",
+                     },
+                  },
+               );
+               // The record waits for the response's size: nothing yet.
+               expect(records()).toEqual([]);
+               expect(run.usage !== undefined).toBe(expected === 1);
+               run.usage?.emit(42);
+               run.usage?.emit(7);
+               expect(records().length).toBe(expected);
+               if (expected) {
+                  expect(records()[0]).toMatchObject({
+                     connection: "sales",
+                     catalog: "db_sales",
+                     surface: "serve",
+                     rows: 2,
+                     bytes_out: 42,
+                  });
+               }
+            } finally {
+               spy.mockRestore();
+            }
+         });
+      }
 
-   it("withStatementUsage emits at once, with no bytes_out: a build or load answers no rows", async () => {
-      const { spy, records } = captureUsage();
-      restore = () => spy.mockRestore();
-      await withStatementUsage({ ...base, surface: "build" }, async () => 1);
-      expect(records()).toHaveLength(1);
-      expect(records()[0]).not.toHaveProperty("bytes_out");
-   });
-});
-
-describe("prepareAndRun emits usage only for a metered connection", () => {
-   const runnable = (connectionName: string) =>
-      ({
-         getPreparedResult: async () => ({
-            connectionName,
-            resultExplore: { limit: undefined },
-         }),
-         run: async () => ({ data: { rowCount: 2 } }),
-      }) as never;
-
-   for (const [name, expected] of [
-      ["sales", 1],
-      ["warehouse", 0],
-   ] as const) {
-      it(`${name}: ${expected} record`, async () => {
+      it("a metering lookup that throws never fails the query, and records nothing", async () => {
          const { spy, records } = captureUsage();
          try {
-            const run = await prepareAndRun(
-               runnable(name),
+            const result = await prepareAndRun(
+               runnable("sales"),
                {},
                {
                   abortSignal: undefined,
                   maxRows: 10,
                   queryMetadata: () => undefined,
                   usage: {
-                     source: (n: string) =>
-                        n === "sales"
-                           ? { connection: n, catalog: `db_${n}` }
-                           : undefined,
+                     source: () => {
+                        throw new Error("lookup failed");
+                     },
                      environment: "e",
-                     package: "p",
                   },
                },
             );
-            // The record waits for the response's size: nothing yet.
+            expect(result.result).toEqual({ data: { rowCount: 2 } } as never);
+            expect(result.usage).toBe(undefined);
             expect(records()).toEqual([]);
-            expect(run.usage !== undefined).toBe(expected === 1);
-            run.usage?.emit(42);
-            run.usage?.emit(7);
-            expect(records().length).toBe(expected);
-            if (expected) {
-               expect(records()[0]).toMatchObject({
-                  connection: "sales",
-                  catalog: "db_sales",
-                  surface: "serve",
-                  rows: 2,
-                  bytes_out: 42,
-               });
-            }
          } finally {
             spy.mockRestore();
          }
       });
-   }
-
-   it("a statement on a served-copy alias is recorded once, under the destination, and the alias appears nowhere", async () => {
-      const alias = servedCopyAlias("credible");
-      const { meteredSource } = buildQueryMetadataInput({
-         environmentName: "e",
-         environment: {
-            getApiConnection: (name: string) => {
-               if (name === "credible") {
-                  return {
-                     managed: true,
-                     ducklakeConnection: {
-                        catalog: { metadataSchema: "view_catalog" },
-                     },
-                  };
-               }
-               throw new Error("not a connection");
-            },
-            getStorageDestination: (name: string) => {
-               if (name !== "credible") throw new Error("not a destination");
-               return {
-                  ducklakeConnection: {
-                     catalog: { metadataSchema: "lake_catalog" },
-                  },
-               };
-            },
-            storageDestinationOfServedAlias: destinationOfAlias,
-         },
-         pkg: { getDeclaredQueryMetadata: () => null },
-         noLayersLogMessage: "x",
-      });
-      const { spy, records } = captureUsage();
-      try {
-         const run = await prepareAndRun(
-            runnable(alias),
-            {},
-            {
-               abortSignal: undefined,
-               maxRows: 10,
-               queryMetadata: () => undefined,
-               usage: { source: meteredSource!, environment: "e" },
-            },
-         );
-         run.usage?.emit(3);
-         expect(records()).toHaveLength(1);
-         expect(records()[0]).toMatchObject({
-            connection: "credible",
-            catalog: "lake_catalog",
-            surface: "serve",
-            status: "ok",
-         });
-         expect(JSON.stringify(records())).not.toContain(
-            "__publisher_storage_",
-         );
-      } finally {
-         spy.mockRestore();
-      }
-   });
-
-   it("a metering lookup that throws never fails the query, and records nothing", async () => {
-      const { spy, records } = captureUsage();
-      try {
-         const result = await prepareAndRun(
-            runnable("sales"),
-            {},
-            {
-               abortSignal: undefined,
-               maxRows: 10,
-               queryMetadata: () => undefined,
-               usage: {
-                  source: () => {
-                     throw new Error("lookup failed");
-                  },
-                  environment: "e",
-               },
-            },
-         );
-         expect(result.result).toEqual({ data: { rowCount: 2 } } as never);
-         expect(result.usage).toBe(undefined);
-         expect(records()).toEqual([]);
-      } finally {
-         spy.mockRestore();
-      }
    });
 });

@@ -58,8 +58,7 @@
         ],
         "nameDefaulted": true,
         "persist": {
-          "name": "orders",
-          "storage": "lake"
+          "name": "orders"
         },
         "sourceID": "orders@<hammer>/mzx/mzx.malloy",
         "sourceName": "orders",
@@ -103,14 +102,7 @@
             },
             "url": "<hammer>/mzx/mzx.malloy"
           },
-          "mode": {
-            "tier": "same"
-          },
-          "overStored": {
-            "declarations": "source: us_orders is us_orders__mat extend {\n  where: region = 'US'\n}\nsource: us_big is us_orders extend {\n  where: big\n}",
-            "flags": [],
-            "parentBuildSourceName": "us_orders__mat"
-          },
+          "mode": {},
           "path": [
             {
               "range": {
@@ -165,8 +157,7 @@
         ],
         "nameDefaulted": true,
         "persist": {
-          "name": "us_big",
-          "storage": "lake"
+          "name": "us_big"
         },
         "sourceID": "us_big@<hammer>/mzx/mzx.malloy",
         "sourceName": "us_big",
@@ -214,14 +205,7 @@
             },
             "url": "<hammer>/mzx/mzx.malloy"
           },
-          "mode": {
-            "tier": "same"
-          },
-          "overStored": {
-            "declarations": "source: orders is orders__mat extend {\n  measure: total is amount.sum()\n}\nsource: us_orders is orders extend {\n  where: region = 'US'\n  dimension: big is amount > 100\n}",
-            "flags": [],
-            "parentBuildSourceName": "orders__mat"
-          },
+          "mode": {},
           "path": [
             {
               "range": {
@@ -276,8 +260,7 @@
         ],
         "nameDefaulted": true,
         "persist": {
-          "name": "us_orders",
-          "storage": "lake"
+          "name": "us_orders"
         },
         "sourceID": "us_orders@<hammer>/mzx/mzx.malloy",
         "sourceName": "us_orders",
@@ -364,8 +347,7 @@
     "sources": {
       "orders@<hammer>/mzx/mzx.malloy": {
         "annotationFields": {
-          "name": "orders",
-          "storage": "lake"
+          "name": "orders"
         },
         "columns": [
           {
@@ -410,8 +392,7 @@
       },
       "us_big@<hammer>/mzx/mzx.malloy": {
         "annotationFields": {
-          "name": "us_big",
-          "storage": "lake"
+          "name": "us_big"
         },
         "columns": [
           {
@@ -460,8 +441,7 @@
       },
       "us_orders@<hammer>/mzx/mzx.malloy": {
         "annotationFields": {
-          "name": "us_orders",
-          "storage": "lake"
+          "name": "us_orders"
         },
         "columns": [
           {

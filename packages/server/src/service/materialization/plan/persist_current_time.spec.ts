@@ -14,7 +14,7 @@ import {
    compilePersistSources,
    duckdbTestConnections,
 } from "../../../test_helpers/incremental_test_harness";
-import { collectSourceEligibility } from "./eligibility_collect";
+import { collectDatabaseSourceEligibility } from "./eligibility_collect";
 import { assertTierEligible } from "./materialization_eligibility";
 import {
    buildReadsCurrentTime,
@@ -204,12 +204,11 @@ describe("buildReadsCurrentTime", () => {
 /** The refusal assertTierEligible throws for `source`, or undefined. */
 function refusalOf(
    source: PersistSource,
-   storage: boolean,
-   plan?: Parameters<typeof assertTierEligible>[2],
+   plan?: Parameters<typeof assertTierEligible>[1],
 ): MaterializationEligibilityError | undefined {
    try {
       // A closure computed and found empty, unless the case names one.
-      assertTierEligible(source, storage, { accessReads: [], ...plan });
+      assertTierEligible(source, { accessReads: [], ...plan });
       return undefined;
    } catch (err) {
       expect(err).toBeInstanceOf(MaterializationEligibilityError);
@@ -218,31 +217,28 @@ function refusalOf(
 }
 
 describe("assertTierEligible: a source whose build reads now", () => {
-   for (const [annotation, storage] of [
-      [`#@ persist name="p"`, false],
-      [`#@ persist name="p" storage=lake`, true],
-   ] as const) {
-      const tier = storage ? "storage=" : "database";
+   {
+      const annotation = `#@ persist name="p"`;
 
-      it(`builds an ungated one on ${tier}, stored as of its build`, async () => {
+      it(`builds an ungated one, stored as of its build`, async () => {
          const source = await persistSource(
             `${annotation}\nsource: p is ev -> { where: ts < now; select: * }`,
          );
-         expect(refusalOf(source, storage)).toBeUndefined();
+         expect(refusalOf(source)).toBeUndefined();
          expect(storedAsOfBuild(source, "persist")).toBe(true);
          expect(currentTimeReadsOf(source)).toEqual(["`where: ts < now`"]);
       });
 
-      it(`refuses an incremental one on ${tier} as current_time`, async () => {
+      it(`refuses an incremental one as current_time`, async () => {
          const source = await persistSource(
             `${annotation} refresh="incremental" watermark="ts"\nsource: p is ev -> { where: ts < now; select: * }`,
          );
-         const refusal = refusalOf(source, storage);
+         const refusal = refusalOf(source);
          expect(refusal?.reason).toBe("current_time");
          expect(refusal?.message).toContain("refreshes incrementally");
       });
 
-      it(`refuses one scoped by a given (an access input) on ${tier} as current_time`, async () => {
+      it(`refuses one scoped by a given (an access input) as current_time`, async () => {
          const { sources } = await compilePersistSources(
             connections,
             `##! experimental { persistence givens }
@@ -252,16 +248,16 @@ ${annotation}
 source: p is ev -> { where: ts < now; select: * } extend { where: id = $ORG }
 `,
          );
-         const refusal = refusalOf(sources["p"], storage);
+         const refusal = refusalOf(sources["p"]);
          expect(refusal?.reason).toBe("current_time");
          expect(refusal?.message).toContain("feed an access decision");
       });
 
-      it(`admits now in its own extend block on ${tier}, not stored as of its build`, async () => {
+      it(`admits now in its own extend block, not stored as of its build`, async () => {
          const source = await persistSource(
             `${annotation}\nsource: p is ev extend { where: ts < now }`,
          );
-         expect(refusalOf(source, storage)).toBeUndefined();
+         expect(refusalOf(source)).toBeUndefined();
          expect(storedAsOfBuild(source, "persist")).toBe(false);
       });
    }
@@ -281,7 +277,7 @@ source: p is ev -> { where: ts < now; select: * } extend {}
       // Its own row-level gate, which a database table keeps at read: only
       // the clock refuses it.
       const gate = { classification: "row_level" as const, attributed: true };
-      const refusal = refusalOf(p, false, {
+      const refusal = refusalOf(p, {
          tables: { [p.sourceID]: { kind: "persist", source: p, gate } },
       });
       expect(refusal?.reason).toBe("current_time");
@@ -290,7 +286,7 @@ source: p is ev -> { where: ts < now; select: * } extend {}
          `#@ persist name="p"\nsource: p is ev -> { where: ts < now; select: * } extend {}`,
       );
       expect(
-         refusalOf(ungated, false, {
+         refusalOf(ungated, {
             tables: {
                [ungated.sourceID]: { kind: "persist", source: ungated },
             },
@@ -302,18 +298,16 @@ source: p is ev -> { where: ts < now; select: * } extend {}
       const source = await persistSource(
          `#@ persist name="p"\nsource: p is ev -> { where: ts < now; select: * }`,
       );
-      const read = refusalOf(source, false, { accessReads: [source.sourceID] });
+      const read = refusalOf(source, { accessReads: [source.sourceID] });
       expect(read?.reason).toBe("current_time");
       expect(read?.message).toContain("feed an access decision");
-      expect(refusalOf(source, false, { accessReads: ["*"] })?.reason).toBe(
+      expect(refusalOf(source, { accessReads: ["*"] })?.reason).toBe(
          "current_time",
       );
-      expect(refusalOf(source, false, { accessReads: undefined })?.reason).toBe(
+      expect(refusalOf(source, { accessReads: undefined })?.reason).toBe(
          "current_time",
       );
-      expect(
-         refusalOf(source, false, { accessReads: ["other@x"] }),
-      ).toBeUndefined();
+      expect(refusalOf(source, { accessReads: ["other@x"] })).toBeUndefined();
    });
 
    it("leaves a rollup and a #(materialize) table to their own planners", async () => {
@@ -326,34 +320,36 @@ source: p is ev -> { where: ts < now; select: * } extend {}
    });
 });
 
-describe("collectSourceEligibility: an ungated source over now is eligible", () => {
+describe("collectDatabaseSourceEligibility: an ungated source over now is eligible", () => {
    it("lists it as eligible, so its table is bound and served", async () => {
       const { sources } = await compilePersistSources(
          connections,
          `${HEAD}
-#@ persist name="p" storage=lake
+#@ persist name="p"
 source: p is ev -> { where: ts < now; select: * }
-#@ persist name="ok" storage=lake
+#@ persist name="ok"
 source: ok is ev -> { select: * } extend { where: ts < now }
 `,
       );
-      const byID = Object.fromEntries(
-         Object.values(sources).map((s) => [s.sourceID, s]),
-      );
-      const eligibility = collectSourceEligibility({
+      const eligibility = collectDatabaseSourceEligibility({
          tables: Object.fromEntries(
-            Object.entries(byID).map(([id, source]) => [
-               id,
+            [sources["p"], sources["ok"]].map((source) => [
+               source.sourceID,
                { kind: "persist" as const, source },
             ]),
          ),
          connectionDigests: {},
-         addresses: {},
+         addresses: {
+            [sources["p"].sourceID]: "addr_p",
+            [sources["ok"].sourceID]: "addr_ok",
+         },
          accessReads: [],
       });
-      expect([...eligibility.eligible].sort()).toEqual(
-         [sources["p"].sourceID, sources["ok"].sourceID].sort(),
-      );
+      expect(eligibility.refused).toEqual({});
+      expect([...eligibility.eligibleEntityIds].sort()).toEqual([
+         "addr_ok",
+         "addr_p",
+      ]);
    });
 });
 
@@ -370,7 +366,7 @@ source: p is ev -> { where: ts < $CUTOFF; select: * }
       );
       let caught: unknown;
       try {
-         assertTierEligible(sources["p"], false, undefined);
+         assertTierEligible(sources["p"], undefined);
       } catch (err) {
          caught = err;
       }
@@ -527,21 +523,19 @@ describe("buildReadsCurrentTime: filter strings", () => {
       });
    }
 
-   it("builds a relative filter on both tiers, stored as of its build, and names it", async () => {
-      for (const storage of [false, true]) {
-         const { sources } = await compilePersistSources(
-            connections,
-            `${FILTER_HEAD}
-#@ persist name="p"${storage ? " storage=lake" : ""}
+   it("builds a relative filter, stored as of its build, and names it", async () => {
+      const { sources } = await compilePersistSources(
+         connections,
+         `${FILTER_HEAD}
+#@ persist name="p"
 source: p is ev -> { where: ts ~ f'last 7 days'; select: * }
 `,
-         );
-         expect(refusalOf(sources["p"], storage)).toBeUndefined();
-         expect(storedAsOfBuild(sources["p"], "persist")).toBe(true);
-         expect(currentTimeReadsOf(sources["p"])).toEqual([
-            "`where: ts ~ f'last 7 days'`",
-         ]);
-      }
+      );
+      expect(refusalOf(sources["p"])).toBeUndefined();
+      expect(storedAsOfBuild(sources["p"], "persist")).toBe(true);
+      expect(currentTimeReadsOf(sources["p"])).toEqual([
+         "`where: ts ~ f'last 7 days'`",
+      ]);
    });
 
    it("refuses a relative filter on an incremental source as current_time", async () => {
@@ -552,7 +546,7 @@ source: p is ev -> { where: ts ~ f'last 7 days'; select: * }
 source: p is ev -> { where: ts ~ f'last 7 days'; select: * }
 `,
       );
-      expect(refusalOf(sources["p"], false)?.reason).toBe("current_time");
+      expect(refusalOf(sources["p"])?.reason).toBe("current_time");
    });
 
    it("names a field the persisted query computes", async () => {
@@ -574,7 +568,7 @@ source: p is ev -> { where: ts ~ $WINDOW; select: * }
       );
       let caught: unknown;
       try {
-         assertTierEligible(sources["p"], false, undefined);
+         assertTierEligible(sources["p"], undefined);
       } catch (err) {
          caught = err;
       }

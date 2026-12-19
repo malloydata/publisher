@@ -15,7 +15,7 @@ For full setup details per connection type, see [docs.malloydata.dev/documentati
 
 ## SQL Server (`type: "sqlserver"`)
 
-A SQL Server login over TCP, through `@malloydata/db-sqlserver`. The fields are the connector's own:
+A SQL Server login or Microsoft Entra service principal over TCP, through `@malloydata/db-sqlserver`. The fields are the connector's own:
 
 ```json
 {
@@ -46,18 +46,88 @@ A SQL Server login over TCP, through `@malloydata/db-sqlserver`. The fields are 
 - `port`, when given, must be an integer from 1 to 65535; anything else fails the config at load,
   naming the value.
 
+`authentication` picks how the connection signs in: `sql` (the default) is the SQL Server login
+above, and `azure-service-principal` signs in as a Microsoft Entra application, which Azure SQL and a
+Microsoft Fabric warehouse or lakehouse SQL analytics endpoint require. No other kind is accepted: the
+connector's `azure-default` and `azure-msi` would sign in as the Publisher host's own identity.
+
+```json
+{
+  "name": "fabric_lakehouse",
+  "type": "sqlserver",
+  "sqlserverConnection": {
+    "server": "<id>.datawarehouse.fabric.microsoft.com",
+    "port": 1433,
+    "database": "sales_lakehouse",
+    "authentication": "azure-service-principal",
+    "tenantId": "<directory (tenant) ID>",
+    "clientId": "<application (client) ID>",
+    "clientSecret": "…"
+  }
+}
+```
+
+The application needs at least Viewer on the Fabric workspace. `clientSecret` is secret like
+`password`: never returned on a read, kept when an update leaves it out, and dropped when an update
+switches the connection to a SQL login (as `password` is when it switches to a service principal). A
+secret Entra refuses answers 424 like a wrong password.
+
 A database holds schemas, `dbo` by default, and a table is addressed `schema.table`:
 `warehouse_mssql.table('dbo.orders')`. The schema browser lists the schemas that own a table or a
 view.
 
+Every session Publisher opens on a SQL Server database comes from the connection's own pools, as for
+Postgres ([sizing database sessions](#sizing-database-sessions)): a `query` pool
+(`queryPoolSize`, default 4), a `build` pool (`buildPoolSize`, default 2), and a catalog connection
+on the same login whose `query` pool carries its schema and catalog reads and its connection tests.
+This replaces the driver's own pool of up to 4 per connection.
+
+- **Size it against the instance.** SQL Server's `user connections` limit is the instance's, not a
+  database's: sum every connection's pools (query + build + catalog query) over every Publisher
+  process that reaches the instance, and leave headroom for its other clients. Azure SQL's session
+  limits are per database or per elastic pool instead.
+- **Reuse.** A session is reused and reset between callers with `sp_reset_connection`, which rolls
+  back an open transaction and drops temporary tables and session settings, `SESSION_CONTEXT` and
+  `CONTEXT_INFO` included, so nothing a statement sets reaches the next caller and no session is
+  closed for it (a Postgres session that set a custom setting is). A session whose reset fails (one
+  left inside `EXECUTE AS`, say) is closed, and the next caller gets a fresh one.
+- **Lane settings.** A lent session carries a statement timeout (`sessions.queryStatementTimeoutMs`
+  for a query, or its request's own `timeoutMs`; `sessions.metadataStatementTimeoutMs` for a catalog
+  read; `sessions.buildStatementTimeoutMs` for an extract's read). A connection's own
+  `requestTimeoutMs` (or its connection string's `Request Timeout`) wins when it is lower; a
+  connection that sets none is not held to the connector's 10 min default, so a query runs to the
+  `timeoutMs` it asked for, up to `query.maxTimeoutMs`. SQL Server has no server-side statement
+  timeout, so Publisher times the whole statement on the wall clock, while its rows stream and while
+  its reader is paused: at the deadline it fails with `ETIMEOUT`, an attention cancels it on the
+  server, and the session is closed. A query that ends this way answers 504, as a timeout, like
+  Postgres's statement timeout. A catalog read, on the catalog connection, also gets `SET
+  LOCK_TIMEOUT 5000`. The pool and path go in `CONTEXT_INFO` (`malloy-publisher/query/query`, or
+  `malloy-publisher/catalog/schema` for a catalog read), set again after the
+  connection's `setupSQL` on every batch, since the program name (`APP_NAME()`, `program_name`) is
+  fixed at login: it is `malloy-publisher` unless the connection sets an `applicationName`.
+- **Cancel.** A cancelled statement's session is closed, not reused.
+- **`pooler`** means nothing for SQL Server: `pooler: "transaction"` is ignored, with a warning, and
+  sessions are reused and lent with their lane's settings as above.
+- **From load.** A configured SQL Server connection joins the broker before its first statement,
+  as a Postgres one does: `GET /api/v0/status` lists it under `connections`, with its environment.
+  No session opens until a statement asks for one.
+- **No federated builds.** DuckDB does not attach SQL Server, so a SQL Server connection holds no
+  attach: an extract reads it from its `build` pool, one session per read.
+
 A login the server refuses answers as rejected credentials (424, `CONNECTION_AUTH_FAILED`), and a
 server that cannot be reached as unreachable (502, `CONNECTION_FAILED`). Two limits:
 
-- The driver reports every login refusal the same way and drops the server's error number, so a
-  transient refusal also answers 424 once the driver's own retries are spent. On Azure SQL that
-  includes a serverless database that is paused or resuming (errors 40613, 40501, 40197): if
-  credentials that worked before start answering 424, check the database's state before the
-  password.
+- The driver reports every login refusal the same way and drops the server's error number, so most
+  refusals answer 424. Two kinds are read from the number the server sent instead. A refusal for
+  lack of room (17809, or Azure SQL's 10928, 10929 or 10936) opens the database's breaker, and a
+  statement that cannot get a session then answers `503 CONNECTION_POOL_EXHAUSTED` with a
+  `Retry-After`, the one to back off on. An Azure SQL database being moved, throttled or not
+  available (40197, 40501, 40613; a paused or resuming serverless database among them) answers as
+  unreachable (502, `CONNECTION_FAILED`), never as rejected credentials. The driver retries those
+  logins itself first, three times half a second apart. SQL Server 2022 answers 17809 by closing the
+  socket during the login, so the breaker also opens when a connection that has logged in before is
+  hung up on during a later login; a failover does that too, and the breaker's cool-down then holds
+  logins back for 5 s.
 - On the single-table lookup (`…/schemas/{schema}/tables/{table}`) the driver returns its failure as
   text with the code dropped. An unreachable server is still recognized from the text and answers
   502, and a table that does not exist answers 404, but a refused login answers as a plain driver
@@ -135,6 +205,8 @@ Set `dbmeta` to copy BigQuery table and column descriptions onto the schema Mall
 ```
 
 Malloy annotates each described table and column with `#(dbmeta) description="..."`.
+`description=` is the only key the route reads, so a `#(dbmeta)` written in a model with any other
+key fails the load as `dbmeta-unknown-key`.
 In `get_context`, a source, join or field with no `#(doc)` or `#"` doc string of its own takes its
 table's or column's description, marked `docs_source` or `description_source` `"dbmeta"` in the
 response. That text is doc text like any other: it is embedded when an embedding provider is
@@ -160,7 +232,7 @@ An env-level DuckDB connection must declare at least one of the two. If you need
 
 ### `setupSQL`
 
-`setupSQL` runs arbitrary DuckDB statements on the server, which can write files on the host and install and load extensions, so a deployment has to turn it on. Set `PUBLISHER_ALLOW_DUCKDB_SETUP_SQL=true` ([configuration.md](configuration.md)) to accept it. Unset, a connection carrying `setupSQL` is refused at config load, on create and update, and by the connection test. Under `EXTENSION_FETCH_POLICY=local-only` it is refused either way.
+`setupSQL` runs arbitrary DuckDB statements on the server, which can write files on the host and install and load extensions, so a deployment has to turn it on. Set `PUBLISHER_ALLOW_DUCKDB_SETUP_SQL=true` ([configuration.md](configuration.md)) to accept it. Unset, a connection carrying `setupSQL` is refused at config load, on create and update, and by the connection test. Under `PUBLISHER_DUCKDB_EXTENSION_FETCH_POLICY=local-only` it is refused either way.
 
 ```json
 {
@@ -178,14 +250,15 @@ The script runs whenever the connection is opened, and again after it has been i
 - **Use absolute paths.** A relative path resolves against the directory the server was started from, not the environment directory. A read-write `ATTACH` of a path that does not exist there does not fail: DuckDB creates a new, empty database, and queries then run against no tables. Attach with `READ_ONLY` where you can, so a wrong path fails instead.
 - **Don't name an attachment after the connection.** The connection's own database already has its name, so `ATTACH … AS orca` on a connection named `orca` fails with `database with name "orca" already exists`.
 - **The script is withheld from API responses**, as credentials are, since it may hold them. Reads list it in `withheldFields` as `duckdbConnection.setupSQL`. An update that leaves it out keeps the stored script; to remove it, send `"setupSQL": ""`. See [Credentials in API responses](#credentials-in-api-responses).
+- **Editing the script does not move a stored table's address.** The script may hold credentials, so it is not part of the connection's digest, which every stored table's address hashes. This holds for a Databricks connection's `setupSQL` too. After an edit that changes the data the connection reads (a different `ATTACH`, a secret, a search path), run a full build, so no table built from the old data keeps serving. See [materialization.md](materialization.md#what-moves-an-address).
 
 ## DuckLake connections (`type: "ducklake"`)
 
 A `ducklake` connection attaches a [DuckLake](https://ducklake.select) lakehouse — a Postgres catalog plus an object-storage (S3/GCS) data path. Publisher attaches it lazily (on first use, never on the startup path), guarantees a derived catalog-format compatibility range, and can run fully offline. See **[ducklake.md](ducklake.md)** for the connection shape, the compatibility contract, and the DuckDB extension-provisioning / air-gapped story.
 
-The same shape also describes a storage **destination** — where a `#(materialize) storage="<name>"` source is built and served from — but a destination is **not** a connection and is declared in its own list. See [Storage destinations](#storage-destinations) below and [persist-storage-tutorial.md](persist-storage-tutorial.md).
+The same shape also describes a storage **destination** — where an extract's copy is built and served from — but a destination is **not** a connection and is declared in its own list. See [Storage destinations](#storage-destinations) below and [extracts.md](extracts.md).
 
-A `ducklake` connection pairs a **catalog** — a metadata database, typically Postgres — with **storage** — a `bucketUrl` for the Parquet data (an `s3://`/`gs://` URL in the cloud, or a local directory for dev):
+A `ducklake` connection pairs a **catalog** — a metadata database, typically Postgres — with **storage** — a `bucketUrl` for the Parquet data (an `s3://`/`gs://` URL, or an Azure `abfss://<container>@<account>.dfs.core.windows.net/` URL, in the cloud, or a local directory for dev):
 
 ```json
 {
@@ -206,14 +279,48 @@ A `ducklake` connection pairs a **catalog** — a metadata database, typically P
 }
 ```
 
-Materialized data always lands as **Parquet** in the storage bucket (Publisher disables DuckLake small-table inlining on the write path, so it never accumulates in the catalog database). A `storage=` source is always built into its destination and served from it; there is no setting that turns the tier off.
+Materialized data always lands as **Parquet** in the storage bucket (Publisher disables DuckLake small-table inlining on the write path, so it never accumulates in the catalog database).
 
-The storage credential reaches only the catalog's data path. Publisher scopes the DuckDB secret it creates to `bucketUrl` (or, when the config leaves it out, to the path the catalog recorded), and on S3 turns off DuckDB's fallback to the host's `AWS_*` keys, so a read of any other object through this connection is unsigned. See [What the storage credential reaches](ducklake.md#what-the-storage-credential-reaches).
+The storage credential reaches only the catalog's data path. Publisher scopes the DuckDB secret it creates to `bucketUrl` (or, when the config leaves it out, to the path the catalog recorded), and on S3 turns off DuckDB's fallback to the host's `AWS_*` keys, so a read of any other object through this connection is unsigned. DuckDB's Azure extension has no such fallback: an Azure read no secret covers is unsigned, whatever `AZURE_*` variables the host sets. See [What the storage credential reaches](ducklake.md#what-the-storage-credential-reaches).
+
+## Syncs (`syncs`)
+
+A sync is a [dlt](https://dlthub.com) source with its settings and credentials, held by the environment: `syncs` is a sibling of `connections` and `storageDestinations`, keyed by `(environment, name)`. No connection holds one, and deleting a connection leaves the syncs. A sync is a record of its own, not part of any connection's configuration, and its name is the lake schema its streams land in. Nothing runs a sync yet.
+
+```json
+{
+  "name": "shop_env",
+  "connections": [{ "name": "lake", "type": "ducklake", "managed": true, "ducklakeConnection": { "…": "…" } }],
+  "syncs": [
+    {
+      "name": "stripe",
+      "source": "builtin:stripe",
+      "package": "shop",
+      "settings": { "start_date": "2024-01-01" },
+      "secrets": { "api_key": "${STRIPE_API_KEY}" }
+    }
+  ]
+}
+```
+
+- `name` is lowercase letters, digits and underscores, starting with a letter, at most 63 characters, and not `main`, `memory`, `system`, `temp`, `information_schema`, `pg_catalog`, `materialized` or `staging`.
+- `source` is `builtin:<name>`, a source the dlt child ships (`stripe`, `github` or `url`; the name rule is `[a-z][a-z0-9_]*`). Anything else is refused with a 400 whose message names `source`: a path, `..`, an absolute path, and a file source (`<name>.py:<function>`), which arrives with the hosted dlt child. A write may change `source`, and the stored sync takes the new one with none of its stored secrets, since a credential was given for the source it was given to: the entry sends the ones the new source needs.
+- `package` is the package that owns the sync, a package name, required on a new sync (a 400 without, or with an empty one; a config file that omits it fails to load). It is not a secret and a read returns it. Nothing reads it yet: it is what later lets a declaration refuse a sync another package owns.
+- `settings` is an object of non-secret settings, returned on a read as written. A key that names a credential (`password`, `token`, `api_key`, …) is refused whatever it holds; so is a string, of any length, under a key that contains one or anywhere below one, in an object or a list (`stripe_api_key`, `db_password`, `dbpassword`, `api_tokens: ["…"]`), while a number or flag there (`bypass_cache: true`) is allowed. A short list of harmless compounds (`token_type`, `max_tokens`, `tokenizer`, `sasl_mechanism`, `cookie_domain`, `cookie_path`, `compass_mode`, `bypass_cache`, `bypass_ssl`, `passenger_type`, `cookie_name`, `token_location`, `api_key_location`, `api_key_in`, `credential_type`, `authorization_type`, `private_key_format` and `sasl_mechanisms`, in any spelling that normalises the same) is allowed with any value; the list is `HARMLESS_KEYS` in `packages/server/src/service/sync_service.ts`. `token_url` and `access_token_url` are allowed when they hold an http(s) URL. An object hint in a dlt `columns` map keyed by a column name that contains a secret's name (`password_hash: {"data_type": "text"}`) is allowed; a column named as a secret (`password`), or a string directly under a column name, is refused. A string that a redaction pass would mask (a token, a `password=…`, an `Authorization` value: any `Bearer …`, or a token-shaped `Basic …`, `Digest …` or `Token …`), a `value`, `header_value` or `val` beside a `name`, `key`, `header`, `header_name` or `param` that contains a secret's name, in any case (`{"name": "X-Api-Key", "value": …}`), the second of a pair whose first item contains a secret's name (`["X-Api-Key", …]`) when the pair is a list item or its name is hyphenated, or, under a key ending in `header` or `headers`, when its name is a credential's exact name (`Authorization`), and a URL with a query string, userinfo or fragment (`https://user:pw@host/…`, `user:pw@host`, `…?token=…`, `…#access_token=…`; a drive-letter path such as `C:/exports/x@1.csv` is not one) are refused too. Each is a 400 naming the key and pointing to `secrets`. The check is best-effort: redaction knows the shapes it knows and not a provider's own token prefix such as `sk_live_` or `ghp_`, so a credential belongs in `secrets` whatever the key.
+- `secrets` is an object of credentials under the keys the source reads, whatever they are called but `__proto__`, `constructor` and `prototype` (a 400: a secret under one could not be stored). A value is at least 8 characters (use the source's API token or a longer secret) and at most 128 KiB less 64 bytes, the values total at most 1 MiB once merged with the stored ones, and none holds a NUL byte: a run of the sync, which arrives with the hosted dlt child, is to hand each one to its child as an environment variable and to refuse any event field that holds one, which a shorter value would make impossible to tell from the data it guards. They are stored in the store's `secrets` table, named by the sync's `secret_ref`, and never in the sync's own row. They are write-only like a connection's credentials: no read returns them, `withheldFields` lists them (`secrets.account_sid`), and no log line or error message carries them.
+- A sync has no `configEtag`: an entry that carries one is refused with a 400 naming it as a field a sync does not define. A serving push carries no secrets, so a host has no credential to see converge.
+
+Secrets merge as a connection's credentials do ([how an update treats a credential it cannot read](#credentials-in-api-responses)): an entry that leaves `secrets` out (or sends `{}`) keeps them, one that sends a key replaces that key, an empty key is cleared, `secrets: null` clears them all, and a read sent back keeps them. An entry that changes `source` is the exception: it starts with no stored secrets. Removing a sync is accepted: it deletes the sync's stored secrets and leaves the tables it landed. The posture is a connection's: write access to a sync is as good as read access to its secrets, so a deployment that gates reads and writes separately should gate sync writes as tightly as it gates credential reads (the last paragraph of that section).
+
+A sync reaches Publisher in `syncs` of the environment in `publisher.config.json`, or in `syncs` of an environment `POST` or `PATCH`. A `syncs` list the config file declares replaces the environment's syncs when the environment is first created from the file (a first boot, or `--init`) and at a reload alike, as a push's does: a sync it leaves out is removed with its secrets. A restart that finds the environment in the store keeps its stored syncs, as it keeps its connections and storage destinations, so a file edited to `syncs: []` takes effect at a reload. A file that declares none leaves the stored syncs as they are. A push to a running environment writes its `syncs`, `connections`, `storageDestinations` and `readme` in one transaction: if the store cannot save it, the request answers a `ConnectionSaveError` and none of it changed, and repeating the request converges. A connection or storage destination entry that carries `syncs` is refused with a 400. In a push, a `syncs` list replaces the environment's syncs; an entry merges into its stored sync by `name`, as a connection entry does: a `source` or `settings` it leaves out is kept, an entry that is exactly `{name}` keeps the sync whole, `settings: null` clears them, a new sync needs a `source` and a `package` (400 without), an entry that leaves out `secrets` keeps them, a key sent replaces that secret, a key sent as an empty string or `null` removes it, and `secrets: null` removes them all. Leaving `syncs` out keeps the syncs as they are. The environment's own `GET`, `POST` and `PATCH` show each sync without its `secrets`; `/status` and the environment list omit syncs.
+
+**The sync's schema.** A [managed](ducklake.md) DuckLake connection reads a sync's streams from the schema the sync is named for, which the connection lists in `readableSchemas`. When a storage destination writes the same catalog, Publisher creates that schema if it is missing, as the environment loads and when a push adds the sync, before the managed connection attaches. It never alters a schema that exists. A schema that cannot be created is logged, and Publisher tries again on the next load or the next push that carries `syncs`, `connections` or `storageDestinations`.
 
 ## Storage destinations
 
-A `#(materialize) storage="<name>"` source is built into, and served from, a
-**storage destination**. Destinations are declared in
+An [extract](extracts.md)'s copy is built into, and served from, a
+**storage destination** over its target catalog. A `storage=` declaration names a destination
+too, and is [rewritten into an extract](extracts.md#rewritten-storage-declarations) at load. Destinations are declared in
 `storageDestinations`, a sibling of `connections`:
 
 ```jsonc
@@ -240,8 +347,7 @@ list it lives in, and that difference is the point:
 - **A destination is not resolvable from a model.** `connection.table(...)` /
   `connection.sql(...)`, a notebook cell, and query text all resolve against
   `connections`, so a model naming a destination does not compile — the name is
-  not in scope. Only the build path and the materialized-serve path resolve
-  destinations.
+  not in scope. Only an extract's build and its readers resolve destinations.
 - **A destination has no endpoint.** It is absent from
   `GET /connections` and `GET /connections/{name}` (404, exactly as for a name
   that does not exist), and the connection SQL endpoints cannot address it.
@@ -267,9 +373,45 @@ omit the field to leave them untouched. In the config file, or in rows restored 
 unusable entry is instead dropped with a warning: nothing can be asked to fix it
 there, and one bad entry must not take an environment offline.
 
-A `storage=` build naming a destination that is not configured fails with HTTP
-422. It does **not** fall back to a connection of that name: that fallback would
-materialize a tenant's data into a warehouse nobody chose.
+### A managed connection writes with its destination's credentials
+
+A stored source (`#(materialize)`, `#@ persist`, a rollup) on a `managed` DuckLake
+connection is built inside that connection's catalog, where the connection reads it:
+a bare `name=` in the catalog's `main`, a qualified one in `main` or a
+`readableSchemas` schema. Publisher builds into `main` when asked, but a host may
+refuse `main` as a build target and keep built tables in a schema of its own,
+leaving `main` to users' own tables. The connection's serve attach is read-only, so its build,
+the ownership mark that follows it and a drop of its tables run on a session of
+their own that holds the catalog read-write. That session attaches with the
+**catalog and storage credentials of the storage destination over the same
+catalog** (matched as an extract's destination is: the catalog database's host,
+port and `databaseName`, the `metadataSchema`, and the data path when both state
+one). So a host can give the connection a catalog role that only reads, for
+serving, and keep the writing role on the destination.
+
+- Only the credentials are the destination's: its `postgresConnection` and its
+  `storage` keys. Where the table lands is decided by the connection, never by the
+  destination's `destinationSchema`. The data path is the connection's too: its
+  `bucketUrl` when it states one, else the path the catalog recorded, never the
+  destination's, so the files land where the catalog's own cleanup looks. A
+  failed build's recorded reason is redacted against the destination's secrets
+  as well as the connection's.
+- With **no** destination over the catalog, the connection's own credentials are
+  used, as in 0.19.0. A read-only role then fails the build (`permission denied
+  for table ducklake_snapshot`), and the source answers live.
+- With **more than one** destination over the catalog, Publisher picks the one that
+  also states the connection's data path when exactly one does; it never picks by
+  name. Otherwise that source alone is refused at build time: its
+  `SourceFailure` carries `refused: true` and `refusalReason:
+  managed_build_destination_ambiguous`, its message names the destinations, the
+  rest of the run builds, and the source answers live. A drop or ownership mark of
+  that connection's tables is refused the same way (HTTP 422,
+  `MATERIALIZATION_REFUSED`).
+
+A `storage=` declaration whose destination has no managed DuckLake connection over
+its catalog fails the package's load (`extract-destination-unconfigured`). Nothing
+falls back to a connection of that name: that would materialize a tenant's data
+into a warehouse nobody chose.
 
 ## Connection naming rules
 
@@ -355,8 +497,9 @@ Both also answer under `…/packages/{pkg}/connections/{conn}/…` (the
 per-package `duckdb` sandbox) and on the legacy
 `/api/v0/projects/{p}/connections/{c}/…` path. The `search_database_schema` MCP
 tool returns both when given a `tableName`, but never counts rows: on DuckDB and
-MotherDuck its stats answer `unsupported`, and the stats route counts on
-request. DuckLake's stats never count, so the tool answers them too.
+MotherDuck its stats answer DuckDB's own row estimate as a band from 0 to the
+estimate (`unsupported` for a view or a foreign catalog), and the stats route
+counts on request. DuckLake's stats never count, so the tool answers them too.
 
 ### Collations on the table read
 
@@ -385,18 +528,39 @@ only one, and any other value, or a repeated parameter, is a 400.
 - **Collations** are the identities a materialization's column contract
   records: `binary` for byte order, else the engine's (`postgres:…`,
   `bigquery:und:ci`, `duckdb:nocase`). A column that is not a string reads
-  `null`; a record's members carry neither field. The columns come from the
-  same read a build's contract is captured from, so they answer what a build
-  would record.
+  `null`. A record's members carry neither field, except on BigQuery (below).
+  The columns come from the same read a build's contract is captured from, so
+  they answer what a build would record.
+- **On a BigQuery table**, every field below a `STRUCT` column, or an array of
+  one, is listed too, by dotted path (`hits.page.pagePath`), with its
+  `nativeType` and, for a string, its own `collation`. A `STRUCT` carries no
+  collation of its own. A field the plain listing leaves out is listed too: a
+  name that is not a plain identifier, or a field nested deeper than the
+  listing goes. It is typed as Malloy would type it (`sql native` for a type
+  Malloy does not know), and it follows its record and the members listed
+  under it. It is listed for its collation, and a query may not be able to
+  name it by that path.
+- **`relationKind`** says what the catalog says the relation is (`table`,
+  `view`, `materialized_view`, `foreign_table`, ...). On BigQuery only a
+  `table` reports collations; a view, a materialized view or an external table
+  (`foreign_table`) answers `collationUnsupported` with its columns typed.
+- **`collationRead`**, on BigQuery only, says where the collations were read:
+  `information_schema` (the dataset's `INFORMATION_SCHEMA`, which a build
+  reads) or `table_metadata` (the table's own metadata, for an account refused
+  the dataset's `INFORMATION_SCHEMA`). A `publisher` proxy trusts a host's
+  answer only when it says `relationKind: "table"` and
+  `collationRead: "information_schema"`.
 - **`collationUnsupported`** with a reason replaces `defaultCollation` when
   collations are not reported: the connection has no collation reader
   (Snowflake reports `nativeType` and this), the relation is not one the
-  catalog lists (a DuckDB file path, a view), or the read failed. The rest of
-  the table read still answers.
+  catalog lists (a DuckDB file path, a view), or the read failed, including a
+  BigQuery table with a `STRUCT` column, or an array of one, whose fields
+  could not be read. The rest of the table read still answers.
 
 The collation read runs after the table itself was read, on the same path, and
 is held to what the connection's own reads allow: a `managed` DuckLake
-connection reads only its `main` schema and its `readableSchemas`, and a DuckDB
+connection reads only its `main` schema, its `readableSchemas` and the schema
+each storage destination over its catalog writes into, and a DuckDB
 connection only a table or view its catalog lists as its own, never a file or
 one of DuckDB's own relations.
 
@@ -423,7 +587,9 @@ one of DuckDB's own relations.
   the spread of `reltuples`, that value scaled to the table's current pages, and
   the statistics collector's live-row count; on DuckLake, where the catalog
   leaves deletes unaccounted, `rowCount` (those deletes counted as nothing) down
-  to the most they could remove. It is not a confidence interval.
+  to the most they could remove; on DuckDB and MotherDuck where the count is
+  declined (`search_database_schema`), DuckDB's `estimated_size`, which no
+  delete lowers, down to 0. It is not a confidence interval.
 - **`status: "unsupported"`** with a `reason` answers what the connection
   cannot give: another dialect, or a relation with no size of its own (a view,
   an index, an external table). There is no separate capabilities call.
@@ -456,8 +622,8 @@ never replaced by a later snapshot that may be another table's.
 | Connection                   | Collations                                                                                          | Stats                                                                                                                                    |
 | ---------------------------- | --------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
 | Postgres                     | `pg_attribute` types and collations; the database default; not for an index or a sequence          | `reltuples` (banded), total relation size, a partitioned table's partitions summed; a table, partitioned table or materialized view only |
-| BigQuery                     | the dataset's `INFORMATION_SCHEMA`; the table's default collation                                   | the dataset's `__TABLES__`: exact rows, bytes, last modified; not for a view or an external table                                        |
-| DuckDB, MotherDuck           | `DESCRIBE` and the table's definition; the session's default; a table the catalog lists             | `count(*)` (`method: "counted"`) of a table the catalog lists                                                                            |
+| BigQuery                     | the dataset's `INFORMATION_SCHEMA`; the table's default collation; not for a view                   | the dataset's `__TABLES__`: exact rows, bytes, last modified; not for a view or an external table                                        |
+| DuckDB, MotherDuck           | `DESCRIBE` and the table's definition; the session's default; a table the catalog lists             | `count(*)` (`method: "counted"`) of a table the catalog lists; declined, `estimated_size` (`method: "catalog"`, banded from 0)           |
 | DuckLake                     | as DuckDB                                                                                           | the catalog's metadata tables (`method: "catalog"`): live rows net of deletes, file bytes, last row change; never a count                |
 | Snowflake                    | `information_schema.columns` types; `collationUnsupported`                                          | `INFORMATION_SCHEMA.TABLES` `ROW_COUNT`, `BYTES`, `LAST_ALTERED`, for a base table                                                       |
 | `publisher` proxy            | the remote's table read with `include=collations`, `method: "host"`                                 | the remote's stats route, `method: "host"`                                                                                               |
@@ -562,7 +728,7 @@ local forward endpoint (`127.0.0.1`), not the real database host, so the certifi
   plus `NODE_EXTRA_CA_CERTS`. No bundle is required when the target's CA is publicly trusted.
 - `disable` — no TLS.
 
-A `storage=` build of a proxied source reaches it through its own tunnel with libpq rather
+An extract's build of a proxied source reaches it through its own tunnel with libpq rather
 than the query driver, and every mode above keeps its meaning there: libpq dials the tunnel
 endpoint as `hostaddr` while `host` stays the database's own name, so `verify-full` checks the
 certificate against the real host through the tunnel, with the same trust set the query path
@@ -594,17 +760,206 @@ applies `statementTimeoutMilliseconds`, the same way; its `sslmode` is described
   already in them is replaced by this field, with a warning logged. A connection pooler in
   transaction mode may not carry a session setting from one statement to the next. The timeout
   bounds every statement on the connection, including persisted-source builds: a database
-  materialization build and a federated `storage=` build run on sessions that carry it, so size it
+  materialization build and an extract's build run on sessions that carry it, so size it
   for the longest build, not only for interactive queries. It bounds a package load's schema
   reads too, and a schema read it cancels counts as a busy database (below).
 
 When a package load reads a schema while its database has no room (this server's sessions for
 the connection are all taken, or the database answers too many connections, out of shared
-memory, starting up, shutting down or in recovery, or a statement timeout), the whole package fails to load with a
-`database_busy` 503, its models on other connections included. A package that is already
+memory, starting up, shutting down or in recovery, or a statement timeout), or the session is
+lost or the connect refused or timed out, the whole package fails to load with a
+503, its models on other connections included: `reason` `CONNECTION_POOL_EXHAUSTED` when this server's
+sessions for the connection were all taken, `DATABASE_BUSY` otherwise (the load's status is `database_busy`
+either way). A package that is already
 serving keeps serving the models it compiled before, reported stale, until a reload compiles.
-Publisher does not retry the load itself, so whatever loads it (an operator, a script) retries
-later. A statement timeout shorter than the schema read never passes, so size it above that read.
+A statement timeout shorter than the schema read never passes, so size it above that read.
+
+Most of these are transient: the database out of sessions (`53300`), shutting down or not yet
+accepting them (`57P01`, `57P02`, `57P03`), a session lost (`08003`, `08006`, `ECONNRESET`),
+a connect refused or timed out (`08001`, `ECONNREFUSED`, a host such as `localhost` with
+several addresses included, `ETIMEDOUT`, `EAI_AGAIN`), no free session in this server's own
+pool, a DuckDB instance being replaced, or a lost DuckLake catalog. Work a transient error
+stops is tried again in the background, with backoff (2 s, doubling to at most 60 s
+apart), for about five minutes from the first failure: long enough for a Postgres restart
+or a managed database's failover.
+
+- A package's **first load**: until the window passes it is a load not yet done, listed as
+  not serving, with nothing in `loadErrors`.
+- A version's **rebind from the store** after its own run commits: the version keeps serving
+  its previous binding (its files never change). A rebind before a run rewrites the tables
+  several versions share takes the version out of service on any failure instead, so it never
+  reads rows another definition built; it loads again, from the store, when next read.
+- A **manifest bind**: the package serves as it did (`bind_failed`). That includes a bind whose
+  read of the columns of a table it serves from a stored table now fails on a transient error:
+  the bind applies nothing, so the tables bound before keep serving rather than answering live,
+  and the whole bind is tried again (a new bind of a different manifest, not a retry, starts a window of its own). A
+  refusable bind (`PUT …/versions/{version}/manifest`, or a `PATCH` naming a `manifestLocation`)
+  answers 503 `MANIFEST_UNAVAILABLE` with `Retry-After` instead, with nothing applied, and is the
+  caller's to send again. A table served live now binds as before, answering live until a read
+  of it succeeds.
+- A configured package's **boot publish** (the first load outside watch mode), from a local
+  directory or a remote location (GitHub, `gs://`, `s3://`): until the window passes it is a load
+  not yet done. A remote one is published again from the copy boot fetched, so the location is
+  not fetched again, and that copy is removed once it publishes or fails for another reason.
+- A **refresh** (`?reload=true`, or a publish) that cannot read a table a stored source was
+  built from, on a transient error: that stored table keeps serving, and the table is read
+  again in the background (and at the next manifest bind or rebind). A read that finds its
+  columns changed then stops serving it. A refresh whose read fails for a permanent reason
+  stops serving it at once.
+
+Once the window passes, `/status` reports the work under `loadErrors` with `transient: true`,
+`attempts` and `lastError`: on its own for a first load (the package is not serving), with
+`stale: true` for a rebind or a bind (it still serves). Stored tables kept over an unread
+upstream are reported the whole time they are kept, with `stale: true`, `transient: true`,
+their `sources` and `lastError`. A wrong host or port reads as transient too, which is why the
+retries stop: a lasting entry whose `lastError` is a refused or timed-out connect is most often
+the connection's configuration. A refused login (`28xxx`), a database that does not exist
+(`3D000`), a full disk (`53100`) and a statement timeout (`57014`) are never transient, and
+fail at once.
+
+### Sizing database sessions
+
+Publisher keeps its sessions per Postgres or SQL Server **connection**, by its environment and
+name: one connection's traffic never waits on another's, and nothing is shared per database, within
+`sessions.total` (64 by default), this server's backstop across every connection: when it is reached
+and no connection has an idle session to close, a statement of any connection waits, `pool.cause`
+`total`. Each
+connection has two pools, `query` (`queryPoolSize`, default 4) and `build` (`buildPoolSize`, default
+2), each with a hard size and its own first-in, first-out queue, and a **catalog connection**: a
+second set of sessions on the same login (the same credentials, role, `setupSQL`, SSL settings,
+pooler and SSH tunnel) whose `query` pool, of the same size, carries the connection's schema,
+catalog and collation reads and its connection tests, so catalog reads never wait behind queries or
+builds. `sessions.queryPoolSize` and `sessions.buildPoolSize` are the defaults a connection's own
+fields replace; `sessions.total` (default 64) caps every session one Publisher process holds. The
+design is in [database-sessions.md](database-sessions.md).
+
+A connection test always logs in fresh: it is never lent an idle session of a live connection with
+the same login, so it proves the credentials it was given, and its session is closed after the
+test. It takes one of its catalog connection's login tokens and no pool slot, so it never waits
+behind the connection's queries, builds or catalog reads; with no token left it answers `503
+CONNECTION_POOL_EXHAUSTED` at once, `pool.cause` `login_rate`. A draft connection under test gets a
+throwaway catalog connection with a bucket of its own. A wrong password or an unreachable host still
+answers `200` with `status: "failed"`.
+
+A build's or an extract's DuckDB attach of a Postgres source reserves two slots of that
+connection's `build` pool for as long as the build holds it: the attach's session (DuckDB's pool
+for the attach is capped at 1) and a slot for the build's own statement, which runs under that
+reservation, so a build never waits behind its own attach. At the default `build` pool of 2 one
+federated build runs per connection and a second waits; at a pool of 1 a federated build is refused
+at once with `sessions-cap-too-small`, naming the connection and `buildPoolSize`. A DuckDB
+connection's attached Postgres database holds one session per host it may reach for as long as it
+is attached, under the DuckDB connection's own name, held only to `sessions.total`: when the total
+has no room within `sessions.waitMs`, the attach is refused at load with `sessions-cap-too-small`,
+reported under the DuckDB connection in `/status` and on its environment's packages until it
+attaches or the connection is removed. Not counted yet, so count them beside the pools: a
+DuckLake catalog kept in Postgres (DuckDB opens at most 2 sessions to it), the admin API's DuckLake
+table lock, and each admin catalog read running at once.
+
+- **Pools.** A statement takes a slot of its connection's `query` pool, or of its `build` pool for a
+  materialization or extract build; a catalog read takes its catalog connection's `query` pool. No
+  pool lends past its size, and no pool borrows from another.
+- **Reuse.** A session goes back to its connection after each statement, reset (Postgres: `ROLLBACK`,
+  `DISCARD ALL`, the connection's setup again; SQL Server: `sp_reset_connection`, which rolls back
+  an open transaction and drops temporary tables and session settings), and closes after 10 s idle
+  (`sessions.idleMs`) or 30 min of life (`sessions.maxLifetimeMs`). Idle sessions are never lent to
+  another connection, even one with the same login. A Postgres session on which a
+  statement set a custom (dotted) setting
+  (`set_config(...)`, `SET app.tenant = ...`) is closed instead of reset: Postgres keeps such a
+  setting's name past `DISCARD ALL`, so the next caller would read `''` where a fresh session reads
+  null. A setting set inside a function the statement calls is not seen. A connection behind a transaction-mode pooler (PgBouncer in
+  transaction mode, a cloud proxy) sets `pooler: "transaction"`, which turns reuse and every
+  per-session setting off, the connection's own setup (`setupSQL`, its statement timeout) included:
+  a session setting would land on whichever backend the pooler hands the statement, then on no one.
+  The log says so once for the connection.
+- **Logins** go through a token bucket per connection, and another for its catalog connection: 5
+  a second, a burst of 5 (`sessions.loginsPerSecond`, `sessions.loginBurst`). A failed login spends
+  its token. A connection with `pooler: "transaction"` logs in to its pooler once per statement and
+  skips the bucket; its pools and the breaker still apply to it.
+- **Edits.** An edit that keeps a connection's session group (only its pool sizes or description
+  change) keeps its pools and idle sessions. One that changes it (its login, host, port, database or
+  SSL settings, or its `setupSQL`, `pooler` or `buildStatementTimeoutMs`) opens full pools for the
+  new configuration at once
+  while the old configuration's statements finish, never cancelled: until they do, the connection
+  may hold up to twice its pool sizes.
+- **Waiting.** A statement that finds no slot waits in its pool's queue, of at most 100
+  (`sessions.queueMax`), up to 10 s (`sessions.waitMs`); a package load's, a publish's or a bind's
+  catalog read waits until its own deadline instead, and a load or publish that reaches it answers
+  `504 PACKAGE_LOAD_TIMEOUT`. Otherwise it fails with `503
+  CONNECTION_POOL_EXHAUSTED` and a `Retry-After`, whose body's `pool` names the connection, the
+  pool's `class` (`query` or `build`), `catalogConnection: true` for a catalog read, `lane` (kept for
+  a release, `metadata` for a catalog read), the pool's size in force (`cap`), its slots in use and
+  statements waiting, the wait and its cause. `pool.cause` is a stable value to act on: `breaker`
+  (the database refused this connection a login and no other is tried until the `Retry-After`;
+  another server would meet the same database, so answer rather than retry elsewhere), `cap` and
+  `queue_full` (the pool is full, or too many statements wait in it), `login_rate` (the login token
+  bucket) and `total` (this server's sessions across every connection). The message always starts
+  `Connection '<name>' has no free database session`. A statement whose own login to the database
+  is still running at the deadline is not short of a session: it fails with `502
+  CONNECTION_FAILED`, `Connection '<name>' did not finish logging in to its database within 10 s
+  (sessions.waitMs)`, as an unreachable database does (a package load stops with `503
+  DATABASE_BUSY`, and a build's failure is retryable). The login carries on, and its session joins
+  the pool if it succeeds.
+- **Refusals.** When the database refuses a login for lack of connections (Postgres `53300`, a
+  role's `CONNECTION LIMIT` included, or a pooler's refusal; SQL Server 17809 for its `user
+  connections` limit, and Azure SQL's resource limits 10928, 10929 and 10936), that connection's
+  breaker opens (`sessions.breaker`): its two pools drop, in proportion, to the sessions it has open
+  less one, at least one, and no other login is tried for it for a cool-down of 5 s. During it, a
+  statement that can take a session of its connection that is idle or comes free gets one; one
+  that would need a new login fails at once with `503 CONNECTION_POOL_EXHAUSTED` (cause `breaker`),
+  its `Retry-After` the cool-down left. The pools climb back by one after each cool-down and with
+  each login that succeeds. Another connection to the same database is not lowered: it trips its
+  own breaker if it meets the refusal too.
+- **Fixed timings and per-session settings.** A login gives up after 30 s from connect to ready (and
+  is abandoned after 35 s with its setup); a session's reset or its settings after 10 s, the
+  session then destroyed and its slot freed. A lent session gets `statement_timeout` by pool:
+  `sessions.queryStatementTimeoutMs` for queries (30 s less than the query's timeout, so the
+  database cancels it first, which answers `504` as a timeout: 270 s at the default 300 s; under 60 s,
+  half; never under 1 s),
+  `sessions.metadataStatementTimeoutMs` (30 s) for catalog reads, `sessions.buildStatementTimeoutMs`
+  (60 min) for builds, which a connection's `buildStatementTimeoutMs` replaces, higher or lower (a
+  build statement past it is cancelled on the database, its session destroyed, and the build fails
+  as a timed-out build does), and a
+  connection's own `statementTimeoutMilliseconds` when lower; `lock_timeout` 5 s and read-only on
+  the catalog connection only; `idle_in_transaction_session_timeout` 60 s on every session; and an
+  `application_name` naming its pool and path (`malloy-publisher/catalog/schema` for a catalog
+  read). A session behind a transaction-mode pooler, or a connection test's, is lent none of these:
+  its catalog reads run in a read-only transaction of their own with the catalog statement and lock
+  timeouts set for it. A pooler's sessions run no setup of the connection's at all; a connection
+  test's runs it.
+  A SQL Server session's settings differ, as [SQL Server](#sql-server-type-sqlserver) says: its
+  login gives up after 15 s, its timeout is a wall-clock deadline Publisher keeps on the whole
+  statement, its catalog reads get `SET LOCK_TIMEOUT 5000`, and its pool and path go in
+  `CONTEXT_INFO`.
+
+`GET /api/v0/status` reports each connection under `connections` from when its environment loads,
+before any statement, one entry per connection as `{ environment, connection, sessions }`, where
+`sessions` holds its `query` and `build` pools (`open`, `inUse`, `waiting`, `size`, `sizeEffective`),
+its breaker, and its catalog connection's `query` pool and breaker. `databases` is still served for
+a release, now one entry per connection too. The `publisher_db_session*` metrics carry the same
+numbers, labelled by the connection's own name, `class` (`query` or `build`) and `catalog` (`true`
+for the catalog connection), with `lane` kept beside them for a release.
+
+**Size it against the database.** Sizing is the host's job; Publisher makes no database-wide check.
+A database's total follows from its connections, the servers that run them and their pool sizes:
+
+```
+for each connection that reaches the database, per server:
+    query + build + query (its catalog connection's; it opens no build sessions)
+summed over connections and servers, plus build runners, the uncounted sessions above,
+connection tests in flight (each a fresh login outside every pool, with no budget of its own:
+headroom inside sessions.total), and headroom
+    <=  max_connections  (and each role's CONNECTION LIMIT)
+```
+
+At the defaults that is 4 + 2 + 4 = 10 per connection per server: 3 connections on 2 servers can
+hold 60. During a rollout old and new servers run together, so "servers" is the peak, and an edit
+that changes a connection's login may hold twice that connection's sessions until its old
+statements finish. When a database runs short, lower the connections' `queryPoolSize` and
+`buildPoolSize` (or `sessions.queryPoolSize` and `sessions.buildPoolSize` for every connection), or
+run fewer connections to it; statements beyond a pool wait in Publisher instead of being refused by
+the database. For a large fleet, put a pooler in front of the database and let it hold the
+connections. `sessions.perDatabase`, `postgres.poolMax` and `sessions.statementsPerDatabase`, and a
+connection's `sessionLimit`, are retired in 0.27.0: warned about and ignored, nothing translated.
 
 A DuckLake catalog connection given as fields applies `sslmode` (when unset, the deployment
 `PGSSLMODE` applies) but not `statementTimeoutMilliseconds`.
@@ -624,7 +979,7 @@ source on a connection without a `fingerprint`.
 
 A connection's credentials are write-only. `password`, `connectionString`, `serviceAccountKeyJson`,
 `privateKey`, `privateKeyPass`, `token`, `oauthClientSecret`, `accessToken`, `peakaKey`,
-`secretAccessKey`, `sessionToken`, `secret`, `clientSecret`, `sasUrl` and a DuckDB connection's `setupSQL` are accepted when you create
+`secretAccessKey`, `sessionToken`, `secret`, `clientSecret`, `sasUrl`, a DuckDB connection's `setupSQL` and a [sync](#syncs-syncs)'s `secrets` are accepted when you create
 or update a connection, and no read returns them. The connection, environment and status endpoints
 return the non-secret fields only: host, port, database, user, region, an object store's key ID, a
 bastion's public host key.

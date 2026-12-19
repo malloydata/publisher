@@ -6,9 +6,9 @@
 import { typed__rollup__g__b3e24831__built is typed__rollup__g__b3e24831 } from "m.malloy.preaggregate.malloy"
 source: typed__rollup__g__b3e24831__served is typed__rollup__g__b3e24831__built extend {
   measure:
-    #@ preaggregate grain="g"
+    #(rollup) grain=["g"]
     big_sum is big_sum__partial.sum()
-    #@ preaggregate grain="g"
+    #(rollup) grain=["g"]
     dec_sum is dec_sum__partial.sum()
 }
 source: typed is typed__rollup__g__b3e24831__served include { internal: big_sum__partial, dec_sum__partial public: * }
@@ -19,7 +19,7 @@ source: typed is typed__rollup__g__b3e24831__served include { internal: big_sum_
 import { typed__rollup__dec__dadb73aa__built is typed__rollup__dec__dadb73aa } from "m.malloy.preaggregate.malloy"
 source: typed__rollup__dec__dadb73aa__served is typed__rollup__dec__dadb73aa__built extend {
   measure:
-    #@ preaggregate grain="dec"
+    #(rollup) grain=["dec"]
     n_by_dec is n_by_dec__partial.sum()
 }
 source: typed is typed__rollup__dec__dadb73aa__served include { internal: n_by_dec__partial public: * }
@@ -30,7 +30,7 @@ source: typed is typed__rollup__dec__dadb73aa__served include { internal: n_by_d
 import { typed__rollup__tstz__7a053bfd__built is typed__rollup__tstz__7a053bfd } from "m.malloy.preaggregate.malloy"
 source: typed__rollup__tstz__7a053bfd__served is typed__rollup__tstz__7a053bfd__built extend {
   measure:
-    #@ preaggregate grain="tstz"
+    #(rollup) grain=["tstz"]
     n_by_tstz is n_by_tstz__partial.sum()
 }
 source: typed is typed__rollup__tstz__7a053bfd__served include { internal: n_by_tstz__partial public: * }
@@ -85,13 +85,13 @@ source: typed is duckdb.sql("""
      TIMESTAMPTZ '2024-06-30 23:30:00+00', 'b', {'k': 3}, MAP {'z': 3})
   ) AS t(big, dec, tstz, g, st, mp)
 """) extend {
-  #@ preaggregate grain="g"
+  #(rollup) grain=["g"]
   measure: big_sum is big.sum()
-  #@ preaggregate grain="g"
+  #(rollup) grain=["g"]
   measure: dec_sum is dec.sum()
-  #@ preaggregate grain="dec"
+  #(rollup) grain=["dec"]
   measure: n_by_dec is count()
-  #@ preaggregate grain="tstz"
+  #(rollup) grain=["tstz"]
   measure: n_by_tstz is count()
 }
 

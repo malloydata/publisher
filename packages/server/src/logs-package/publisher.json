@@ -1,0 +1,5 @@
+{
+  "name": "logs",
+  "version": "1.0.0",
+  "description": "This server's own events: the queries it answered, the MCP tool calls it took and the materialization builds it ran, from the logs store."
+}

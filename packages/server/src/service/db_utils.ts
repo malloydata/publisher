@@ -18,16 +18,17 @@ import {
    sqlInFilter,
    type SchemaField,
 } from "./introspection_helpers";
-import { sqlLiteral } from "./introspection_sql";
+import { sqlLiteralForType } from "./introspection_sql";
 import { ApiConnection } from "./model";
 import { RECORD_COLUMN_TYPE } from "./record_column_type";
+import { inMetadataLane, withStatementDeadline } from "./sessions/scope";
 
 export {
    assertSafeSqlIdentifier,
    columnsOfSchema,
    extractErrorDataFromError,
    sqlInFilter,
-   sqlLiteral,
+   sqlLiteralForType,
 };
 
 type ApiSchema = components["schemas"]["Schema"];
@@ -305,19 +306,29 @@ async function withRecordMembers(
       const worker = async () => {
          while (!expired && next < toRead.length) await readOne(toRead[next++]);
       };
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      await Promise.race([
-         Promise.all(
-            Array.from(
-               { length: Math.min(SCHEMA_READ_CONCURRENCY, toRead.length) },
-               worker,
+      // At the deadline a read still running on a brokered session is
+      // cancelled on the database, and one waiting for a session stops.
+      const deadline = new Error("the schema reads ran past the deadline");
+      await withStatementDeadline(
+         schemaReadLimits.deadlineMs,
+         () =>
+            inMetadataLane("schema-search", () =>
+               Promise.all(
+                  Array.from(
+                     {
+                        length: Math.min(
+                           SCHEMA_READ_CONCURRENCY,
+                           toRead.length,
+                        ),
+                     },
+                     worker,
+                  ),
+               ).then(() => Promise.all(joined)),
             ),
-         ).then(() => Promise.all(joined)),
-         new Promise<void>((resolve) => {
-            timer = setTimeout(resolve, schemaReadLimits.deadlineMs);
-         }),
-      ]);
-      clearTimeout(timer);
+         () => deadline,
+      ).catch((err: unknown) => {
+         if (err !== deadline) throw err;
+      });
       expired = true;
       // A table read neither in time nor successfully is listed flat and
       // marked. No cached read stands in: a table is only read when its
@@ -370,7 +381,9 @@ export async function getSchemasForConnection(
    connection: ApiConnection,
    malloyConnection: Connection,
 ): Promise<ApiSchema[]> {
-   return introspectorFor(connection).schemas(connection, malloyConnection);
+   return inMetadataLane("catalog", () =>
+      introspectorFor(connection).schemas(connection, malloyConnection),
+   );
 }
 
 export async function listTablesForSchema(
@@ -379,11 +392,13 @@ export async function listTablesForSchema(
    malloyConnection: Connection,
    tableNames?: string[],
 ): Promise<ApiTable[]> {
-   const tables = await introspectorFor(connection).tables(
-      connection,
-      schemaName,
-      malloyConnection,
-      tableNames,
+   const tables = await inMetadataLane("catalog", () =>
+      introspectorFor(connection).tables(
+         connection,
+         schemaName,
+         malloyConnection,
+         tableNames,
+      ),
    );
    // BigQuery's introspector reads the Malloy schema already, members
    // included; a `publisher` connection lists what the remote Publisher
@@ -391,6 +406,11 @@ export async function listTablesForSchema(
    return connection.type === "bigquery" || connection.type === "publisher"
       ? tables
       : withRecordMembers(tables, malloyConnection);
+}
+
+/** Whether a connection reads its tables on another server ({@link Introspector.forwardsTableReads}). */
+export function forwardsTableReads(connection: ApiConnection): boolean {
+   return introspectorFor(connection).forwardsTableReads === true;
 }
 
 /**
@@ -402,9 +422,12 @@ export async function forwardedTableStats(
    connection: ApiConnection,
    schemaName: string,
    tablePath: string,
+   signal?: AbortSignal,
 ): Promise<ApiTableStats | undefined> {
    const forward = introspectorFor(connection).tableStats;
-   return forward ? forward(connection, schemaName, tablePath) : undefined;
+   return forward
+      ? forward(connection, schemaName, tablePath, signal)
+      : undefined;
 }
 
 /**

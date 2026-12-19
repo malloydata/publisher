@@ -4,7 +4,7 @@
 import { describe, expect, it } from "bun:test";
 
 import { issuePassthroughRead } from "./materialization/run/materialization_build_session";
-import { BilledReadNotCapturedError } from "./materialization/run/passthrough/bigquery";
+import { BilledReadNotCapturedError } from "./materialization/run/billed_read_error";
 
 /** A build session that records what it was asked to run and replays canned rows. */
 function fakeSession(replies: Record<string, unknown>[][] = []) {

@@ -4,7 +4,7 @@
 import { logger } from "../logger";
 import type { components } from "../api";
 import { BuildInstructionsInvalidError, PackageVersionError } from "../errors";
-import { Materialization } from "../storage/DatabaseInterface";
+import { toApiRun } from "../storage/mappers/run";
 import {
    BuildInstruction,
    LedgerEntry,
@@ -14,32 +14,37 @@ import {
 import { MaterializationService } from "../service/materialization/run/materialization_service";
 import { VersionRef } from "../service/identity";
 import { isUsableTableName } from "../service/materialization";
+import { isGeneration } from "../service/materialization/domain/extract_generation";
 import { queryMetadataViolations } from "../service/query_metadata";
+import {
+   refuseBuiltinEnvironment,
+   type WriteCheckHost,
+} from "../service/logs/builtin_environment";
 
 type RunContext = components["schemas"]["RunContext"];
 
 const RUN_TRIGGERS = ["publish", "on_demand", "scheduler"] as const;
 
-/**
- * A run as the API answers it. The record keeps the version a run built for
- * the server's own use, but the wire Materialization has no `version` field:
- * the version goes out in `metadata.versionId`. So it is left off here, for
- * every package, with versioning on or off.
- */
-function toWire(run: Materialization): Omit<Materialization, "version"> {
-   const { version: _version, ...wire } = run;
-   return wire;
-}
-
 export class MaterializationController {
-   constructor(private materializationService: MaterializationService) {}
+   constructor(
+      private materializationService: MaterializationService,
+      /** The environment store, for the built-in environment's refusal. A frozen config does not stop a build. */
+      private readonly writeCheck: WriteCheckHost = {
+         publisherConfigIsFrozen: false,
+      },
+   ) {}
+
+   private refuseBuiltin(environmentName: string, action: string) {
+      return refuseBuiltinEnvironment(this.writeCheck, environmentName, action);
+   }
 
    async createMaterialization(
       environmentName: string,
       packageName: string,
       body: Record<string, unknown>,
    ) {
-      return toWire(
+      await this.refuseBuiltin(environmentName, "starting a materialization");
+      return toApiRun(
          await this.materializationService.createMaterialization(
             environmentName,
             packageName,
@@ -104,14 +109,6 @@ export class MaterializationController {
          result.buildInstructions = parsed.sources;
          if (parsed.referenceManifest !== undefined) {
             result.referenceManifest = parsed.referenceManifest;
-         }
-         const deprecated = parsed.deprecatedOptions;
-         if (deprecated.length > 0) {
-            // Once per request that sends it; it does not change the run.
-            logger.warn(
-               "buildInstructions options are deprecated and ignored: every build is strict",
-               { ...context, options: deprecated },
-            );
          }
          if (parsed.ledger !== undefined) {
             result.ledger = parsed.ledger;
@@ -199,9 +196,9 @@ export class MaterializationController {
 
    /**
     * Validate the orchestrated `buildInstructions` payload (BuildInstructions:
-    * `{ sources: BuildInstruction[], referenceManifest?, strictUpstreams? }`)
-    * into the parts the service consumes: the flattened instruction list, the
-    * optional upstream reference manifest, and the strict flag.
+    * `{ sources: BuildInstruction[], referenceManifest?, ledger? }`) into the
+    * parts the service consumes: the flattened instruction list, the optional
+    * upstream reference manifest, and the caller's ledger.
     */
    private validateBuildInstructions(
       raw: unknown,
@@ -209,8 +206,6 @@ export class MaterializationController {
    ): {
       sources: BuildInstruction[];
       referenceManifest?: ManifestReference[];
-      /** The deprecated options the payload sent, which are ignored. */
-      deprecatedOptions: "strictUpstreams"[];
       ledger?: LedgerEntry[];
       malformedLedger?: MalformedLedgerEntry[];
    } {
@@ -229,14 +224,12 @@ export class MaterializationController {
       const result: {
          sources: BuildInstruction[];
          referenceManifest?: ManifestReference[];
-         deprecatedOptions: "strictUpstreams"[];
          ledger?: LedgerEntry[];
          malformedLedger?: MalformedLedgerEntry[];
       } = {
          sources: sources.map((instruction) =>
             this.validateInstruction(instruction),
          ),
-         deprecatedOptions: [],
       };
       if (
          obj.referenceManifest !== undefined &&
@@ -251,17 +244,15 @@ export class MaterializationController {
             this.validateManifestReference(ref, context),
          );
       }
-      if (obj.strictUpstreams !== undefined) {
-         if (typeof obj.strictUpstreams !== "boolean") {
-            throw new BuildInstructionsInvalidError(
-               "buildInstructions.strictUpstreams must be a boolean",
-            );
-         }
-         result.deprecatedOptions.push("strictUpstreams");
-      }
       // Removed, and refused by name so a caller learns it is gone. Null is
       // read as absent: Credible's clients drop null fields, so null and
       // absent must mean the same.
+      if (obj.strictUpstreams !== undefined && obj.strictUpstreams !== null) {
+         throw new BuildInstructionsInvalidError(
+            "buildInstructions.strictUpstreams was removed: every build is " +
+               "strict, so there is nothing for it to choose; omit it",
+         );
+      }
       if (obj.warehouseReach !== undefined && obj.warehouseReach !== null) {
          throw new BuildInstructionsInvalidError(
             "buildInstructions.warehouseReach was removed: every build is " +
@@ -269,7 +260,7 @@ export class MaterializationController {
                "warehouse, so there is nothing for it to choose",
          );
       }
-      // Null is read as absent ("use the local store"), not as an empty ledger:
+      // Null is read as absent ("read the bound manifest"), not as an empty ledger:
       // the two mean opposite things, and a caller that means "I own the ledger
       // and it is empty" says so with `[]`.
       if (obj.ledger !== undefined && obj.ledger !== null) {
@@ -280,8 +271,9 @@ export class MaterializationController {
          }
          // A malformed entry is dropped, so its source seeds: hosts courier
          // entries whole, and one corrupted entry must not wedge every build
-         // of the package. Errors about the REQUEST (duplicates, a table not
-         // instructed, a moved definition) stay 400s in validateInstructions.
+         // of the package. A stale entry (a table not instructed, a moved
+         // definition) is dropped the same way in validateInstructions; only
+         // a duplicate, an error about the REQUEST, stays a 400.
          const ledger: LedgerEntry[] = [];
          const malformed: MalformedLedgerEntry[] = [];
          for (const entry of obj.ledger) {
@@ -344,10 +336,10 @@ export class MaterializationController {
          ...(typeof ref.connectionName === "string"
             ? { connectionName: ref.connectionName }
             : {}),
-         // Where a stored upstream's table lives. Without it a reference to
-         // a stored table reads as a warehouse table, and a chained
-         // `storage=` build over it refuses it. The service
-         // checks it names a configured destination.
+         // Retired, and off the wire type: carried so the service refuses
+         // an older host's reference into a storage destination by name
+         // (a stored table lives only in its source's own connection),
+         // never read as a warehouse table.
          ...(referenceDestination(ref.storageDestinationName) !== undefined
             ? {
                  storageDestinationName: referenceDestination(
@@ -360,17 +352,24 @@ export class MaterializationController {
          validReferenceSchema(ref.nativeSchema).length > 0
             ? { nativeSchema: validReferenceSchema(ref.nativeSchema) }
             : {}),
-         // A stored upstream's columns, as its build reported them.
-         ...(ref.schema !== undefined &&
-         validReferenceSchema(ref.schema, "schema").length > 0
-            ? { schema: validReferenceSchema(ref.schema, "schema") }
-            : {}),
          ...(ref.dataAsOf !== undefined
             ? { dataAsOf: referenceInstant(ref.dataAsOf, "dataAsOf") }
             : {}),
          ...(ref.builtAt !== undefined
             ? { builtAt: referenceInstant(ref.builtAt, "builtAt") }
             : {}),
+         // The upstream entry's generation, carried with the reference and
+         // read for nothing else. One that is not a generation is dropped,
+         // never refused.
+         ...(isGeneration(ref.generation)
+            ? { generation: ref.generation }
+            : {}),
+         // The address its table was built at: a reference filed under
+         // another seeds nothing (`address_moved`, manifest_committer.ts).
+         ...referenceBuiltAddress(
+            ref.builtAddress,
+            ref.sourceEntityId as string,
+         ),
          // Carried unparsed, as a host stores it: a contract that does not
          // read is none (domain/column_contract.ts).
          ...(ref.contract !== undefined && ref.contract !== null
@@ -419,7 +418,7 @@ export class MaterializationController {
          return { ledger: checked.entry };
       }
       logger.warn(
-         "Dropped a referenceManifest entry's ledger; extensions over it fall back to the bound or local ledger",
+         "Dropped a referenceManifest entry's ledger; extensions over it fall back to the bound ledger",
          {
             ...context,
             table: ref.physicalTableName,
@@ -472,6 +471,18 @@ export class MaterializationController {
             "Build instruction 'reseed' must be a boolean",
          );
       }
+      // Present means a destination: an empty or non-string one is refused,
+      // never dropped, or a host's extract instruction would read as having
+      // none and a stored table's would pass the create's check unseen.
+      if (
+         instruction.destination !== undefined &&
+         (typeof instruction.destination !== "string" ||
+            instruction.destination === "")
+      ) {
+         throw new BuildInstructionsInvalidError(
+            "Build instruction 'destination' must be a non-empty string when present",
+         );
+      }
       return {
          sourceEntityId: instruction.sourceEntityId as string,
          sourceID:
@@ -483,17 +494,59 @@ export class MaterializationController {
          ...(instruction.realization !== undefined
             ? { realization: instruction.realization }
             : {}),
-         // The `storage=` destination. Must be carried through, or an
-         // orchestrated build silently falls back to a database build.
-         ...(typeof instruction.destination === "string"
-            ? { destination: instruction.destination }
+         // An extract's destination (`ExtractInstruction`). Carried so the
+         // run's create holds it to the extract's plan, and refuses it on
+         // any other instruction.
+         ...(instruction.destination !== undefined
+            ? { destination: instruction.destination as string }
             : {}),
          // Per-source full rebuild, OR-ed with the request-level `reseed`;
          // without it a host cannot rebuild one source without all of them.
          ...(typeof instruction.reseed === "boolean"
             ? { reseed: instruction.reseed }
             : {}),
+         // The generation this build writes: an extract's, or a stored
+         // table's, written back on its entry. Checked by the run's create
+         // (domain/extract_instructions.ts), which reads
+         // `extract.generation` as an extract's deprecated alias.
+         // deprecation:extract-generation
+         ...(instruction.generation !== undefined
+            ? { generation: instruction.generation as number }
+            : {}),
+         // An extract's mode and starting entries (`ExtractInstruction`),
+         // checked against the extract's plan by the run's create
+         // (domain/extract_generation.ts).
+         ...(instruction.extract !== undefined
+            ? { extract: this.extractInstructionShape(instruction.extract) }
+            : {}),
       };
+   }
+
+   /** An `ExtractInstruction`'s shape: an object, its entries objects; the rest is the create's check. */
+   private extractInstructionShape(
+      raw: unknown,
+   ): NonNullable<BuildInstruction["extract"]> {
+      const isObject = (v: unknown): v is Record<string, unknown> =>
+         typeof v === "object" && v !== null && !Array.isArray(v);
+      if (!isObject(raw)) {
+         throw new BuildInstructionsInvalidError(
+            "Build instruction 'extract' must be an object, as extract: {generation: <n>}",
+         );
+      }
+      if (raw.base !== undefined && !isObject(raw.base)) {
+         throw new BuildInstructionsInvalidError(
+            "Build instruction 'extract.base' must be an object, as base: {generation: <n>, entry: {…}}",
+         );
+      }
+      if (
+         raw.upstreams !== undefined &&
+         (!Array.isArray(raw.upstreams) || !raw.upstreams.every(isObject))
+      ) {
+         throw new BuildInstructionsInvalidError(
+            "Build instruction 'extract.upstreams' must be a list of manifest entries",
+         );
+      }
+      return raw as unknown as NonNullable<BuildInstruction["extract"]>;
    }
 
    /**
@@ -551,18 +604,9 @@ export class MaterializationController {
       ) {
          return malformed("'mergeKeys' must be an array of strings");
       }
-      if (
-         entry.storageDestinationName !== undefined &&
-         (typeof entry.storageDestinationName !== "string" ||
-            entry.storageDestinationName === "")
-      ) {
-         return malformed(
-            "'storageDestinationName' must be a non-empty string when present",
-         );
-      }
       // Absent and empty `mergeKeys` both mean a keyless (range-replace)
-      // source; absent `storageDestinationName` means database. Both stay as
-      // sent, like every other key.
+      // source; it stays as sent, like every other key. A retired
+      // `storageDestinationName` is refused by the service, with a 400.
       return { entry: { ...entry } as LedgerEntry };
    }
 
@@ -572,7 +616,8 @@ export class MaterializationController {
       materializationId: string,
       versionId: VersionRef = VersionRef.LATEST,
    ) {
-      return toWire(
+      await this.refuseBuiltin(environmentName, "stopping a materialization");
+      return toApiRun(
          await this.materializationService.stopMaterialization(
             environmentName,
             packageName,
@@ -593,7 +638,7 @@ export class MaterializationController {
             packageName,
             options,
          )
-      ).map(toWire);
+      ).map(toApiRun);
    }
 
    async getMaterialization(
@@ -602,7 +647,7 @@ export class MaterializationController {
       materializationId: string,
       versionId: VersionRef = VersionRef.LATEST,
    ) {
-      return toWire(
+      return toApiRun(
          await this.materializationService.getMaterialization(
             environmentName,
             packageName,
@@ -625,10 +670,39 @@ export class MaterializationController {
       tableName: string,
       options: { materializationId?: string; versionId?: VersionRef } = {},
    ): Promise<void> {
+      await this.refuseBuiltin(
+         environmentName,
+         "dropping a materialized table",
+      );
       await this.materializationService.dropMaterializedTable(
          environmentName,
          packageName,
          connectionName,
+         tableName,
+         options,
+      );
+   }
+
+   /**
+    * `drop-storage-materialized-table`: drop one table a run of the package
+    * built in a storage destination, when Publisher can prove it is the
+    * package's and unused (MaterializationService.dropStorageMaterializedTable).
+    */
+   async dropStorageMaterializedTable(
+      environmentName: string,
+      packageName: string,
+      destinationName: string,
+      tableName: string,
+      options: { materializationId?: string; versionId?: VersionRef } = {},
+   ): Promise<void> {
+      await this.refuseBuiltin(
+         environmentName,
+         "dropping a materialized table",
+      );
+      await this.materializationService.dropStorageMaterializedTable(
+         environmentName,
+         packageName,
+         destinationName,
          tableName,
          options,
       );
@@ -640,6 +714,7 @@ export class MaterializationController {
       materializationId: string,
       options: { versionId?: VersionRef } = {},
    ) {
+      await this.refuseBuiltin(environmentName, "deleting a materialization");
       return this.materializationService.deleteMaterialization(
          environmentName,
          packageName,
@@ -667,10 +742,7 @@ function assertUsableTableName(name: string, what: string): void {
  * each a name and a type, both non-empty strings. Anything else is refused
  * (400), so a malformed list never reads as "no types recorded".
  */
-function validReferenceSchema(
-   raw: unknown,
-   field: "nativeSchema" | "schema" = "nativeSchema",
-): { name: string; type: string }[] {
+function validReferenceSchema(raw: unknown): { name: string; type: string }[] {
    if (
       !Array.isArray(raw) ||
       !raw.every(
@@ -684,7 +756,7 @@ function validReferenceSchema(
       )
    ) {
       throw new BuildInstructionsInvalidError(
-         `Manifest reference '${field}' must be an array of { name, type } objects with non-empty string fields`,
+         "Manifest reference 'nativeSchema' must be an array of { name, type } objects with non-empty string fields",
       );
    }
    return raw.map((c: { name: string; type: string }) => ({
@@ -705,6 +777,24 @@ function referenceInstant(raw: unknown, field: string): string {
       );
    }
    return raw;
+}
+
+/**
+ * A reference's `builtAddress`: absent (null reads as absent), or a string
+ * (refused otherwise, 400). Whether it is the reference's own address is the
+ * service's check, which declines one that is not.
+ */
+function referenceBuiltAddress(
+   raw: unknown,
+   sourceEntityId: string,
+): { builtAddress?: string } {
+   if (raw === undefined || raw === null) return {};
+   if (typeof raw !== "string") {
+      throw new BuildInstructionsInvalidError(
+         `Manifest reference for '${sourceEntityId}': 'builtAddress' must be a string when present`,
+      );
+   }
+   return { builtAddress: raw };
 }
 
 /**

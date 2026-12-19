@@ -38,7 +38,7 @@ function facade(): PackageMaterialization {
 describe("asOfBuild on a database manifest entry", () => {
    it("is read from the serving plan, so a failed refresh keeps it", async () => {
       const m = facade();
-      await m.applyLoadBuildPlan(
+      await m.plan.load(
          okWorkerPlan(
             makePlanOutcome({
                asOfBuild: { "orders@m.malloy": { name: "orders", reads: [] } },
@@ -46,22 +46,21 @@ describe("asOfBuild on a database manifest entry", () => {
          ),
       );
       // The bound database table, as a bind leaves it.
-      (m as unknown as { databaseEntries: FreshnessManifest }).databaseEntries =
-         {
-            [ADDRESS]: {
-               tableName: "public.orders_t",
-               contract: contractFor(),
-            },
-         };
-      expect(m.snapshot().entries[ADDRESS]?.asOfBuild).toBe(true);
+      (
+         m as unknown as { binding: { databaseEntries: FreshnessManifest } }
+      ).binding.databaseEntries = {
+         [ADDRESS]: {
+            tableName: "public.orders_t",
+            contract: contractFor(),
+         },
+      };
+      expect(m.binding.snapshot().entries[ADDRESS]?.asOfBuild).toBe(true);
 
-      m.markBuildPlanStale(["duckdb"]);
-      expect(await m.refreshBuildPlan(async () => failedWorkerPlan())).toBe(
-         false,
-      );
+      m.plan.markStale(["duckdb"]);
+      expect(await m.plan.refresh(async () => failedWorkerPlan())).toBe(false);
       expect(
          (m as unknown as { plan: { buildPlan: unknown } }).plan.buildPlan,
       ).toBeNull();
-      expect(m.snapshot().entries[ADDRESS]?.asOfBuild).toBe(true);
+      expect(m.binding.snapshot().entries[ADDRESS]?.asOfBuild).toBe(true);
    });
 });

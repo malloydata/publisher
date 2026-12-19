@@ -42,7 +42,6 @@ const instruction = (
    materializedTableId: `mt-${physicalTableName}`,
    physicalTableName,
    realization: "COPY",
-   destination: "lake",
 });
 
 /** A run over a plan holding only `daily`; `rollup` is not in it. */
@@ -69,7 +68,6 @@ function harness() {
             sourceName: source.name,
             physicalTableName: i.physicalTableName,
             materializedTableId: i.materializedTableId,
-            storageDestinationName: i.destination,
             connectionName: "duckdb",
             realization: "COPY",
          } as ManifestEntry;
@@ -78,7 +76,6 @@ function harness() {
    const build = new InstructedBuild({
       buildOneSource: buildOneSource as never,
       tableNotOwned: async () => undefined,
-      reclaimStorageTablesFromFailedRun: async () => {},
    });
    const environment = {
       getApiConnection: () => {
@@ -105,11 +102,11 @@ function harness() {
 const rollupRefusal: RefusedSource = {
    sourceID: "rollup@file:///pkg/m.malloy",
    name: "rollup",
-   tier: "storage",
+   tier: "database",
    reason: "upstream_table_unusable",
    message:
-      "it reads the source warehouse (regions) through 'daily_regional', " +
-      "which no stored table can stand in for",
+      "it reads 'regions' from the warehouse through 'daily_regional', " +
+      "whose table could not be read, so no stored table can stand in for it",
 };
 
 /** Each instruction's outcome: exactly one of built or failed. */
@@ -148,7 +145,6 @@ describe("every instructed source ends in entries or failures", () => {
       expect(result.failures["addr-rollup"]).toMatchObject({
          sourceName: "rollup",
          physicalTableName: "rollup_g2",
-         storageDestinationName: "lake",
          refused: true,
          refusalReason: "upstream_table_unusable",
          retryable: false,

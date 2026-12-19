@@ -14,6 +14,7 @@ export declare const MATERIALIZATION_UNIMPORTED_EXPORTS: Record<string, Step>;
 export declare const MATERIALIZATION_TEST_SEAMS: Record<string, string>;
 export declare const RATCHET_ANNOTATION_READS: Counted;
 export declare const RATCHET_IR_READS: Counted;
+export declare const RATCHET_IR_WALKS: Counted;
 export declare const RATCHET_CLOCK_READS: Counted;
 export declare const RATCHET_DIALECT_LITERALS: Counted;
 export declare const RATCHET_CONNECTION_TYPE_LITERALS: Counted;

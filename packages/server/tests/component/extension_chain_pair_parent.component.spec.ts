@@ -485,7 +485,7 @@ for (const tier of tiers) {
          first = await f.build({});
          // The bind every run's commit, a manifest bind and a restart take.
          await f.pkg.reloadAllModels(
-            f.pkg.materialization().boundDatabaseEntries() ?? {},
+            f.pkg.materialization().boundTables().boundDatabaseEntries() ?? {},
          );
          replanned = await compilePackageBuildPlan(f.pkg);
          second = await f.build({});
@@ -503,12 +503,11 @@ for (const tier of tiers) {
       });
 
       it("refuses the extension at build in the run that built the parent, as schema_incompatible, never from raw", () => {
+         // No entry: the failure is reported in failures only.
          const ext = Object.values(entriesOf(first)).filter(
             (e) => e.sourceName === "ext",
          );
-         expect(ext).toHaveLength(1);
-         expect(ext[0].error).toEqual(expect.any(String));
-         expect(ext[0].builtAt).toBeUndefined();
+         expect(ext).toHaveLength(0);
          const failures = failuresOf(first).filter(
             (x) => x.sourceName === "ext",
          );
@@ -553,7 +552,7 @@ for (const tier of tiers) {
          await f.open();
          await f.build({});
          await f.pkg.reloadAllModels(
-            f.pkg.materialization().boundDatabaseEntries() ?? {},
+            f.pkg.materialization().boundTables().boundDatabaseEntries() ?? {},
          );
          // The parent's raw rows fixed out of band, its definition unchanged:
          // its bound contract still records the failed check.

@@ -36,7 +36,7 @@ const ROWS = `duckdb.sql("""SELECT * FROM (VALUES (1, 'A', 10), (2, 'B', 20)) AS
 /** A persisted view whose incremental declaration is invalid: no watermark=. */
 const VIEW_INCREMENTAL = `${HEADER}source: orders is ${ROWS} extend {
   measure: total is amount.sum()
-  #@ persist refresh="incremental"
+  #(materialize) refresh="incremental"
   view: by_category is { group_by: category; aggregate: total }
 }
 `;
@@ -108,9 +108,9 @@ describe("the load gate's text on the load and on a derived plan", () => {
    usePackageLoadPool();
    afterAll(() => settings.restore());
 
-   it("names a persisted view's invalid incremental line by the author's view, under persist-view-invalid, on both", async () => {
+   it("names a persisted view's invalid incremental line by the author's view, under materialize-view-invalid, on both", async () => {
       const load = await loadText(VIEW_INCREMENTAL);
-      expect(load).toContain("[persist-view-invalid]");
+      expect(load).toContain("[materialize-view-invalid]");
       expect(load).toContain('view "by_category" of source "orders"');
       expect(load).not.toContain("orders__by_category__view");
       expect(await planText(VIEW_INCREMENTAL)).toBe(load);

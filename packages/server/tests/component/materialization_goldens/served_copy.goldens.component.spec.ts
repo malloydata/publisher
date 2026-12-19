@@ -64,12 +64,12 @@ const V1_CONTAINMENT_MODEL = `##! experimental { persistence }
 
 source: events is duckdb.table('events')
 
-#@ persist storage="lake"
+#@ persist
 source: p_kept is events -> { select: org, amount } extend {
   measure: total is amount.sum()
 }
 
-#@ persist storage="lake"
+#@ persist
 source: p_broken is events -> { select: org, amount } extend {
   measure: total is amount.sum()
 }
@@ -80,23 +80,23 @@ const CONTAINMENT_MODEL = `
 source: events is duckdb.table('events')
 source: customers is duckdb.table('customers') extend { primary_key: id }
 
-#(materialize) storage="lake"
+#(materialize)
 source: m_kept is events extend {
   measure: total is amount.sum()
 }
 
-#(materialize) storage="lake"
+#(materialize)
 source: m_broken is events extend {
   measure: total is amount.sum()
 }
 
-#(materialize) storage="lake" inline=["c"]
+#(materialize) inline=["c"]
 source: i_broken is events extend {
   join_one: c is customers with customer_id
   measure: total is amount.sum()
 }
 
-#(materialize) storage="lake"
+#(materialize)
 source: e_broken is m_kept extend {
   measure: top is amount.max()
 }
@@ -113,7 +113,7 @@ const CAST_SEED = [
 const CAST_MODEL = `##! experimental { persistence sql_functions }
 source: ev is duckdb.table('ev')
 
-#@ persist name="typed" storage="lake"
+#@ persist name="typed"
 source: typed is ev -> {
   select:
     id, big, ts, tz, code,
@@ -124,7 +124,7 @@ source: typed is ev -> {
     code_num is sql_number("\${code}")
 }
 
-#(materialize) storage="lake"
+#(materialize)
 source: wide is ev extend {
   measure: n is count()
 }
@@ -183,11 +183,10 @@ const CASES: ServedCopyCase[] = [
    },
    {
       name: "cast plan",
-      // An older build's table: every column as the warehouse typed it.
+      // A database table: every column as the warehouse typed it.
       scenario: {
          files: { "m.malloy": CAST_MODEL },
          seedSql: CAST_SEED,
-         uncast: true,
       },
       queries: [
          {
@@ -267,6 +266,17 @@ describe("served-copy goldens", () => {
 
          it("matches its golden", async () => {
             const normalizer = new Normalizer().addRoot(fixture.packagePath);
+            // A database table's handle is its source's address in this
+            // run's scratch package: named by the first source it binds.
+            const handles = new Map<string, string>();
+            for (const b of fixture.bindings) {
+               if (b.tier === "database" && !handles.has(b.virtualHandle)) {
+                  handles.set(b.virtualHandle, `<table of ${b.sourceName}>`);
+               }
+            }
+            for (const [handle, label] of handles) {
+               normalizer.addReplacement(handle, label);
+            }
             const problems = await recordingOverlays(served, () =>
                fixture.servedCopyProblems(),
             );

@@ -1,37 +1,30 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import { describe, expect, it } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
+import * as fs from "fs";
+import * as fsp from "fs/promises";
+import * as os from "os";
+import * as path from "path";
+import { createMocks } from "../../../test_helpers/materialization_service_harness";
 import type { ManifestEntry } from "../domain/types";
+import { MANIFEST_HTTPS_FOR_TESTS } from "./manifest_loader";
 import {
    ManifestCommitter,
+   movedReferences,
    referenceManifestToEntries,
 } from "./manifest_committer";
+import * as manifestLoader from "./manifest_loader";
 
-// ms2data/service#7087: a stored table's reference names the source's
-// WAREHOUSE connection, so only an explicit destination says it is stored.
 describe("referenceManifestToEntries", () => {
-   it("carries a reference's storage destination onto the seeded entry", () => {
+   it("seeds a reference as a table on its warehouse connection", () => {
       const entries = referenceManifestToEntries([
-         {
-            sourceEntityId: "up",
-            physicalTableName: "up__g004__e9c3ad40",
-            connectionName: "warehouse",
-            storageDestinationName: "lake",
-         },
          {
             sourceEntityId: "co",
             physicalTableName: "analytics.co_v1",
             connectionName: "warehouse",
          },
       ]);
-      expect(entries.up).toEqual({
-         sourceEntityId: "up",
-         physicalTableName: "up__g004__e9c3ad40",
-         connectionName: "warehouse",
-         storageDestinationName: "lake",
-      });
-      // A reference without one is a warehouse table, as before.
       expect(entries.co).toEqual({
          sourceEntityId: "co",
          physicalTableName: "analytics.co_v1",
@@ -47,12 +40,11 @@ describe("referenceManifestToEntries", () => {
       expect(entries.up.nativeSchema).toEqual(nativeSchema);
    });
 
-   it("carries a reference's schema, dataAsOf, builtAt and contract onto the seeded entry", () => {
+   it("carries a reference's dataAsOf, builtAt and contract onto the seeded entry", () => {
       const ref = {
          sourceEntityId: "up",
          physicalTableName: "up_t",
-         storageDestinationName: "lake",
-         schema: [{ name: "cat", type: "VARCHAR" }],
+         connectionName: "warehouse",
          dataAsOf: "2026-11-20T00:00:00.000Z",
          builtAt: "2026-11-20T00:05:00.000Z",
          contract: { v: 1, dialect: "duckdb", columns: [] },
@@ -147,5 +139,699 @@ describe("a reference's ledger over this worker's own entry", () => {
          "this-run",
       );
       expect(carried.up.builtAt).toBe(local.builtAt);
+   });
+});
+
+/** A package bound to a manifest read from a signed link, recorded without its signature. */
+const signedHttps = {
+   getReadableManifestLocation: () =>
+      "https://signed.example.test/manifest.json",
+};
+
+describe("a bound manifest's repeated merge key on an entry a run carries", () => {
+   /** `carried` after seeding from a bound manifest holding `up`. */
+   async function seeded(
+      carried: Record<string, ManifestEntry>,
+      building: string[] = [],
+   ): Promise<Record<string, ManifestEntry>> {
+      await new ManifestCommitter({} as never).seedFromBoundManifest(
+         carried,
+         signedHttps,
+         {
+            tableNameManifest: {
+               up: {
+                  tableName: "up_t",
+                  connectionName: "warehouse",
+                  builtAt: "2026-11-19T00:00:00.000Z",
+                  ledger: {
+                     connectionName: "warehouse",
+                     physicalTableName: "up_t",
+                     coveredThrough: "2026-11-19 00:00:00",
+                     coveredThroughType: "timestamp",
+                     watermark: "ts",
+                     strategy: "merge",
+                     sourceEntityId: "up",
+                     advancedBy: "run-1",
+                  },
+                  mergeKeyNotUnique: { mergeKeys: ["id"] },
+                  schema: [{ name: "id", type: "number" }],
+               },
+            },
+            extractEntries: {},
+            credentialed: true,
+         },
+         building.map((sourceEntityId) => ({ sourceEntityId }) as never),
+      );
+      return carried;
+   }
+
+   it("keeps it on a source the run does not build, so every replica still warns", async () => {
+      const carried = await seeded({}, ["other"]);
+      expect(carried.up?.mergeKeyNotUnique).toEqual({ mergeKeys: ["id"] });
+   });
+
+   it.each([
+      ["names the bound build's run", "run-1", true],
+      ["names another run", "run-2", false],
+      ["names no run", undefined, false],
+   ] as const)(
+      "keeps it under a reference whose ledger %s only when that is the bound build",
+      async (_label, advancedBy, kept) => {
+         const carried = await seeded(
+            referenceManifestToEntries([
+               {
+                  sourceEntityId: "up",
+                  physicalTableName: "up_t",
+                  connectionName: "warehouse",
+                  ledger: {
+                     connectionName: "warehouse",
+                     physicalTableName: "up_t",
+                     coveredThrough: "2026-11-20 00:00:00",
+                     coveredThroughType: "timestamp",
+                     watermark: "ts",
+                     strategy: "merge",
+                     sourceEntityId: "up",
+                     ...(advancedBy ? { advancedBy } : {}),
+                  },
+               },
+            ]),
+         );
+         expect(carried.up?.mergeKeyNotUnique).toEqual(
+            kept ? { mergeKeys: ["id"] } : undefined,
+         );
+      },
+   );
+
+   it("drops it when the host's reference names another table or connection", async () => {
+      for (const ref of [
+         { physicalTableName: "up_t2", connectionName: "warehouse" },
+         { physicalTableName: "up_t", connectionName: "other" },
+      ]) {
+         const carried = await seeded(
+            referenceManifestToEntries([{ sourceEntityId: "up", ...ref }]),
+         );
+         expect(carried.up?.mergeKeyNotUnique).toBeUndefined();
+      }
+      // The same table and connection, no build named: kept.
+      const same = await seeded(
+         referenceManifestToEntries([
+            {
+               sourceEntityId: "up",
+               physicalTableName: "up_t",
+               connectionName: "warehouse",
+            },
+         ]),
+      );
+      expect(same.up?.mergeKeyNotUnique).toEqual({ mergeKeys: ["id"] });
+   });
+
+   it("never pairs another table a reference names with the bound table's columns", async () => {
+      for (const ref of [
+         { physicalTableName: "up_t2", connectionName: "warehouse" },
+         { physicalTableName: "up_t", connectionName: "other" },
+      ]) {
+         const carried = await seeded(
+            referenceManifestToEntries([{ sourceEntityId: "up", ...ref }]),
+         );
+         expect(carried.up?.schema).toBeUndefined();
+      }
+      const same = await seeded(
+         referenceManifestToEntries([
+            {
+               sourceEntityId: "up",
+               physicalTableName: "up_t",
+               connectionName: "warehouse",
+            },
+         ]),
+      );
+      expect(same.up?.schema?.map((c) => c.name)).toEqual(["id"]);
+   });
+
+   it("drops it when the host's reference names another build of the table", async () => {
+      const carried = await seeded(
+         referenceManifestToEntries([
+            {
+               sourceEntityId: "up",
+               physicalTableName: "up_t",
+               connectionName: "warehouse",
+               builtAt: "2026-11-20T00:00:00.000Z",
+            },
+         ]),
+      );
+      expect(carried.up?.builtAt).toBe("2026-11-20T00:00:00.000Z");
+      expect(carried.up?.mergeKeyNotUnique).toBeUndefined();
+   });
+});
+
+describe("seedFromBoundManifest", () => {
+   const bound = {
+      tableNameManifest: {
+         up: { tableName: "up_t", connectionName: "warehouse" },
+      },
+      extractEntries: {},
+      digest: "d",
+   };
+   const signed = { ...bound, credentialed: true as const };
+   const seededUp = {
+      sourceEntityId: "up",
+      physicalTableName: "up_t",
+      connectionName: "warehouse",
+   };
+   const packageAt = (manifestLocation: string | null) => ({
+      getReadableManifestLocation: () => manifestLocation,
+   });
+
+   it("seeds a signed https manifest from the snapshot the bind fetched, reading no location", async () => {
+      const carried: Record<string, ManifestEntry> = {};
+      // The location is unreachable here: only the snapshot can seed it.
+      await new ManifestCommitter({} as never).seedFromBoundManifest(
+         carried,
+         signedHttps,
+         signed,
+         [],
+      );
+      expect(carried.up).toEqual(seededUp);
+   });
+
+   it("reads a bound manifest at any other location again, as the base did, whatever the snapshot holds", async () => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "seed-bound-"));
+      try {
+         const file = path.join(dir, "manifest.json");
+         fs.writeFileSync(
+            file,
+            JSON.stringify({
+               entries: {
+                  up: {
+                     physicalTableName: "up_now",
+                     connectionName: "warehouse",
+                  },
+               },
+            }),
+         );
+         for (const location of [file, `file://${file}`]) {
+            const carried: Record<string, ManifestEntry> = {};
+            await new ManifestCommitter({} as never).seedFromBoundManifest(
+               carried,
+               packageAt(location),
+               bound,
+               [],
+            );
+            expect(carried.up?.physicalTableName, location).toBe("up_now");
+         }
+      } finally {
+         fs.rmSync(dir, { recursive: true, force: true });
+      }
+   });
+
+   it("drops a re-read holding an entry the bind refuses, and seeds from the snapshot instead", async () => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "seed-bound-"));
+      try {
+         const file = path.join(dir, "manifest.json");
+         // Rewritten after the bind: one usable entry and one the bind refuses.
+         fs.writeFileSync(
+            file,
+            JSON.stringify({
+               entries: {
+                  up: { physicalTableName: "up_now", connectionName: "w" },
+                  evil: { physicalTableName: "a\\b", connectionName: "w" },
+               },
+            }),
+         );
+         const carried: Record<string, ManifestEntry> = {};
+         await new ManifestCommitter({} as never).seedFromBoundManifest(
+            carried,
+            packageAt(file),
+            bound,
+            [],
+         );
+         expect(carried).toEqual({ up: seededUp });
+      } finally {
+         fs.rmSync(dir, { recursive: true, force: true });
+      }
+   });
+
+   it("drops a re-read that leaves an entry out for want of a table name, and seeds from the snapshot instead", async () => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "seed-bound-"));
+      try {
+         const file = path.join(dir, "manifest.json");
+         fs.writeFileSync(
+            file,
+            JSON.stringify({
+               entries: {
+                  up: { physicalTableName: "up_now", connectionName: "w" },
+                  failed: { connectionName: "w" },
+               },
+            }),
+         );
+         const carried: Record<string, ManifestEntry> = {};
+         await new ManifestCommitter({} as never).seedFromBoundManifest(
+            carried,
+            packageAt(file),
+            bound,
+            [],
+         );
+         expect(carried).toEqual({ up: seededUp });
+      } finally {
+         fs.rmSync(dir, { recursive: true, force: true });
+      }
+   });
+
+   it("reads the scheme of a signed https location in any case", async () => {
+      const carried: Record<string, ManifestEntry> = {};
+      await new ManifestCommitter({} as never).seedFromBoundManifest(
+         carried,
+         packageAt("HTTPS://signed.example.test/manifest.json"),
+         signed,
+         [],
+      );
+      expect(carried.up).toEqual(seededUp);
+   });
+
+   it("falls back to reading the location when the https manifest has no snapshot", async () => {
+      const carried: Record<string, ManifestEntry> = {};
+      // The stripped location answers nothing here; the failure is ignored.
+      await new ManifestCommitter({} as never).seedFromBoundManifest(
+         carried,
+         packageAt("/nonexistent/manifest.json"),
+         undefined,
+         [],
+      );
+      expect(carried).toEqual({});
+   });
+
+   it("reads an https manifest with no snapshot again, through the same fetch the bind uses", async () => {
+      const real = MANIFEST_HTTPS_FOR_TESTS.fetch;
+      MANIFEST_HTTPS_FOR_TESTS.fetch = async () =>
+         Response.json({
+            entries: {
+               up: { physicalTableName: "up_https", connectionName: "w" },
+            },
+         });
+      try {
+         const carried: Record<string, ManifestEntry> = {};
+         await new ManifestCommitter({} as never).seedFromBoundManifest(
+            carried,
+            signedHttps,
+            undefined,
+            [],
+         );
+         expect(carried.up?.physicalTableName).toBe("up_https");
+      } finally {
+         MANIFEST_HTTPS_FOR_TESTS.fetch = real;
+      }
+   });
+
+   it("reads an ordinary https manifest again, whatever the snapshot holds, as it does any other location", async () => {
+      const real = MANIFEST_HTTPS_FOR_TESTS.fetch;
+      MANIFEST_HTTPS_FOR_TESTS.fetch = async () =>
+         Response.json({
+            entries: {
+               up: { physicalTableName: "up_now", connectionName: "warehouse" },
+            },
+         });
+      try {
+         const carried: Record<string, ManifestEntry> = {};
+         await new ManifestCommitter({} as never).seedFromBoundManifest(
+            carried,
+            signedHttps,
+            bound,
+            [],
+         );
+         expect(carried.up?.physicalTableName).toBe("up_now");
+      } finally {
+         MANIFEST_HTTPS_FOR_TESTS.fetch = real;
+      }
+   });
+
+   it("seeds nothing when the package has no bound manifest", async () => {
+      const carried: Record<string, ManifestEntry> = {};
+      await new ManifestCommitter({} as never).seedFromBoundManifest(
+         carried,
+         packageAt(null),
+         bound,
+         [],
+      );
+      expect(carried).toEqual({});
+   });
+});
+
+describe("a reference built at another address than its own", () => {
+   let dir: string;
+   beforeEach(async () => {
+      dir = await fsp.mkdtemp(path.join(os.tmpdir(), "ref-built-address-"));
+   });
+   afterEach(async () => {
+      await fsp.rm(dir, { recursive: true, force: true }).catch(() => {});
+   });
+
+   // `moved`: the pre-edit table of a source whose filter edit moved its
+   // address, sent under the new one. `legacy` predates the field; `own`
+   // was built at its key.
+   const refs = [
+      {
+         sourceEntityId: "moved",
+         physicalTableName: "t_old",
+         builtAddress: "before",
+      },
+      { sourceEntityId: "legacy", physicalTableName: "t_legacy" },
+      {
+         sourceEntityId: "own",
+         physicalTableName: "t_own",
+         builtAddress: "own",
+      },
+   ];
+
+   it("seeds no build and is not carried; one with no builtAddress or its own is", () => {
+      const entries = referenceManifestToEntries(refs);
+      expect(Object.keys(entries).sort()).toEqual(["legacy", "own"]);
+      // Carried onto the run's manifest with the entry.
+      expect(entries.own.builtAddress).toBe("own");
+      expect([...movedReferences(refs)]).toEqual(["moved"]);
+   });
+
+   it("reads a null builtAddress, which the schema allows, as absent: it seeds, and carries no address", () => {
+      const nulled = [
+         {
+            sourceEntityId: "nulled",
+            physicalTableName: "t_n",
+            builtAddress: null,
+         },
+      ];
+      const entries = referenceManifestToEntries(nulled);
+      expect(Object.keys(entries)).toEqual(["nulled"]);
+      expect(entries.nulled).not.toHaveProperty("builtAddress");
+      expect([...movedReferences(nulled)]).toEqual([]);
+   });
+
+   it("is not stood in for by the bound manifest, which never seeds a moved entry either", async () => {
+      const file = path.join(dir, "manifest.json");
+      await fsp.writeFile(
+         file,
+         JSON.stringify({
+            entries: {
+               // A bound entry at the declined reference's address.
+               moved: {
+                  sourceEntityId: "moved",
+                  physicalTableName: "t_bound",
+                  connectionName: "warehouse",
+               },
+               // A bound entry itself filed under another address.
+               stale: {
+                  sourceEntityId: "stale",
+                  physicalTableName: "t_stale",
+                  connectionName: "warehouse",
+                  builtAddress: "elsewhere",
+               },
+               // A bound entry built at its own.
+               up: {
+                  sourceEntityId: "up",
+                  physicalTableName: "t_up",
+                  connectionName: "warehouse",
+                  builtAddress: "up",
+               },
+            },
+         }),
+         "utf8",
+      );
+      // As an orchestrated run seeds; this worker's store holds nothing.
+      const committer = new ManifestCommitter({} as never);
+      (
+         committer as unknown as { mostRecentEntries: () => Promise<object> }
+      ).mostRecentEntries = async () => ({});
+      const carried = await committer.seedFromReferences(
+         refs,
+         { getReadableManifestLocation: () => file },
+         undefined,
+         [],
+         { environmentId: "e", packageName: "p", excludeId: "r" },
+      );
+      expect(Object.keys(carried).sort()).toEqual(["legacy", "own", "up"]);
+      expect(carried.up.builtAddress).toBe("up");
+   });
+});
+
+describe("seedFromBoundManifest's fetch", () => {
+   it("is bounded by the manifest fetch deadline, so a blackholed store cannot hold the run", async () => {
+      const fetch = spyOn(
+         manifestLoader,
+         "fetchManifestEntries",
+      ).mockImplementation(async () => {
+         throw new manifestLoader.ManifestFetchTimeoutError(
+            "gs://bucket/m.json",
+            manifestLoader.MANIFEST_FETCH_TIMEOUT_MS,
+         );
+      });
+      try {
+         const carried: Record<string, ManifestEntry> = {};
+         // Best-effort: the timeout is logged and the run goes on unseeded.
+         await new ManifestCommitter({} as never).seedFromBoundManifest(
+            carried,
+            {
+               getReadableManifestLocation: () => "gs://bucket/m.json",
+            },
+            undefined,
+            [],
+         );
+         expect(carried).toEqual({});
+         expect(fetch).toHaveBeenCalledWith("gs://bucket/m.json", {
+            timeoutMs: manifestLoader.MANIFEST_FETCH_TIMEOUT_MS,
+         });
+      } finally {
+         fetch.mockRestore();
+      }
+   });
+});
+
+describe("an orchestrated run's seed from the bound manifest", () => {
+   const ADDRESS = "orders__x0123456789abcdef";
+
+   it("leaves out an extract the run rebuilds, as it does a source it builds, and keeps the upstream it does not build", async () => {
+      const mocks = createMocks();
+      const extract = {
+         sourceEntityId: ADDRESS,
+         sourceID: "orders_extract@a.malloy",
+         target: "credible.orders",
+         connection: "credible",
+         table: "orders",
+         address: ADDRESS,
+         queryName: "orders_extract",
+         modelPath: "a.malloy",
+         line: 0,
+         destination: { name: "lake", schema: "main" },
+         originConnection: "pg",
+         originDialect: "postgres",
+         sql: "SELECT 1",
+         columns: [],
+         upstreams: [],
+         upstreamAddresses: {},
+         exactCompare: [],
+      };
+      const snapshot = {
+         tableNameManifest: {
+            up: { tableName: "up_t", connectionName: "warehouse" },
+         },
+         extractEntries: {
+            [ADDRESS]: {
+               sourceEntityId: ADDRESS,
+               physicalTableName: `${ADDRESS}__g1`,
+               generation: 1,
+            },
+         },
+         digest: "d",
+         credentialed: true as const,
+      };
+      const derive = (
+         mocks.service as unknown as {
+            deriveRunInstructions(
+               run: unknown,
+               target: unknown,
+               incremental: undefined,
+            ): Promise<{ carried: Record<string, ManifestEntry> }>;
+         }
+      ).deriveRunInstructions.bind(mocks.service);
+      const derived = await derive(
+         {
+            id: "run-1",
+            environmentName: "my-env",
+            packageName: "pkg",
+            orchestrated: true,
+            opts: {
+               buildInstructions: [
+                  {
+                     sourceEntityId: ADDRESS,
+                     materializedTableId: "m-2",
+                     physicalTableName: `${ADDRESS}__g2`,
+                     destination: "lake",
+                     extract: { generation: 2 },
+                  },
+               ],
+            },
+         },
+         {
+            environmentId: "env-1",
+            environment: { boundManifestSnapshot: () => snapshot },
+            pkg: {
+               getExtractPlan: () => [extract],
+               getReadableManifestLocation: () => "https://h.test/m.json",
+            },
+            reader: undefined,
+         },
+         undefined,
+      );
+      expect(Object.keys(derived.carried)).toEqual(["up"]);
+   });
+});
+
+describe("builtAddress over a reference that names another table or build", () => {
+   let dir: string;
+   beforeEach(async () => {
+      dir = await fsp.mkdtemp(path.join(os.tmpdir(), "built-address-merge-"));
+   });
+   afterEach(async () => {
+      await fsp.rm(dir, { recursive: true, force: true });
+   });
+
+   /** `carried` after seeding from a bound manifest whose `up` was built at `up`. */
+   async function seededOverBuilt(
+      carried: Record<string, ManifestEntry>,
+   ): Promise<Record<string, ManifestEntry>> {
+      const file = path.join(dir, "manifest.json");
+      await fsp.writeFile(
+         file,
+         JSON.stringify({
+            entries: {
+               up: {
+                  sourceEntityId: "up",
+                  physicalTableName: "up_t",
+                  connectionName: "warehouse",
+                  builtAt: "2026-11-19T00:00:00.000Z",
+                  builtAddress: "up",
+               },
+            },
+         }),
+         "utf8",
+      );
+      await new ManifestCommitter({} as never).seedFromBoundManifest(
+         carried,
+         { getReadableManifestLocation: () => file },
+         undefined,
+         [],
+      );
+      return carried;
+   }
+
+   it("is not taken from the bound manifest onto another table, or another build", async () => {
+      for (const ref of [
+         { physicalTableName: "up_t2", connectionName: "warehouse" },
+         { physicalTableName: "up_t", connectionName: "other" },
+         {
+            physicalTableName: "up_t",
+            connectionName: "warehouse",
+            builtAt: "2026-11-20T00:00:00.000Z",
+         },
+      ]) {
+         const carried = await seededOverBuilt(
+            referenceManifestToEntries([{ sourceEntityId: "up", ...ref }]),
+         );
+         expect(carried.up?.builtAddress).toBeUndefined();
+      }
+      // The same table and build: its address stands.
+      const same = await seededOverBuilt(
+         referenceManifestToEntries([
+            {
+               sourceEntityId: "up",
+               physicalTableName: "up_t",
+               connectionName: "warehouse",
+            },
+         ]),
+      );
+      expect(same.up?.builtAddress).toBe("up");
+   });
+
+   it("is not taken from this worker's newest run onto another table", async () => {
+      const committer = new ManifestCommitter({} as never);
+      committer.mostRecentEntries = async () => ({
+         up: {
+            sourceEntityId: "up",
+            physicalTableName: "up_t",
+            connectionName: "warehouse",
+            builtAddress: "up",
+         },
+      });
+      const carried = referenceManifestToEntries([
+         {
+            sourceEntityId: "up",
+            physicalTableName: "up_t2",
+            connectionName: "warehouse",
+         },
+      ]);
+      await committer.resolveReferencesFromStore(
+         carried,
+         "env-1",
+         "pkg",
+         "this-run",
+      );
+      expect(carried.up.physicalTableName).toBe("up_t2");
+      expect(carried.up.builtAddress).toBeUndefined();
+   });
+});
+
+describe("a reference's generation", () => {
+   const ref = {
+      sourceEntityId: "up",
+      physicalTableName: "up_t",
+      connectionName: "warehouse",
+      builtAt: "2026-11-20T00:05:00.000Z",
+   };
+
+   it("is carried onto the seeded entry as it came, and changes nothing else", () => {
+      const without = referenceManifestToEntries([ref]);
+      const withIt = referenceManifestToEntries([{ ...ref, generation: 7 }]);
+      expect(withIt.up).toEqual({ ...without.up, generation: 7 });
+      expect(without.up.generation).toBeUndefined();
+   });
+
+   /** A committer whose newest local manifest holds `local`. */
+   const committerWith = (local: Record<string, ManifestEntry>) => {
+      const committer = new ManifestCommitter({} as never);
+      committer.mostRecentEntries = async () => local;
+      return committer;
+   };
+
+   it("is never taken from this worker's own entry onto another build of the table", async () => {
+      const local: ManifestEntry = {
+         ...ref,
+         builtAt: "2026-11-19T00:00:00.000Z",
+         generation: 3,
+      };
+      const carried = referenceManifestToEntries([ref]);
+      await committerWith({ up: local }).resolveReferencesFromStore(
+         carried,
+         "env-1",
+         "pkg",
+         "this-run",
+      );
+      expect(carried.up.builtAt).toBe(ref.builtAt);
+      expect(carried.up.generation).toBeUndefined();
+   });
+
+   it("keeps this worker's own for the same build, and the reference's over it", async () => {
+      const local: ManifestEntry = { ...ref, generation: 3 };
+      const same = referenceManifestToEntries([ref]);
+      await committerWith({ up: local }).resolveReferencesFromStore(
+         same,
+         "env-1",
+         "pkg",
+         "this-run",
+      );
+      expect(same.up.generation).toBe(3);
+      const named = referenceManifestToEntries([{ ...ref, generation: 4 }]);
+      await committerWith({ up: local }).resolveReferencesFromStore(
+         named,
+         "env-1",
+         "pkg",
+         "this-run",
+      );
+      expect(named.up.generation).toBe(4);
    });
 });

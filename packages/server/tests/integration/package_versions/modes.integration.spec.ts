@@ -479,7 +479,7 @@ describe("package versions across promotion modes and package kinds", () => {
             await fetch(`${api()}/versions/1.0.0`, {
                method: "PATCH",
                headers: json,
-               body: JSON.stringify({ archiveStatus: "archive" }),
+               body: JSON.stringify({ archived: true }),
             }),
             await fetch(`${api()}/versions/1.0.0/manifest`, {
                method: "PUT",
@@ -539,18 +539,18 @@ describe("package versions across promotion modes and package kinds", () => {
       });
 
       it("refuses an archived version on every route, and serves it again once unarchived", async () => {
-         const archive = (archiveStatus: string) =>
+         const archive = (archived: boolean) =>
             fetch(`${pkgApi("ver")}/versions/1.0.0`, {
                method: "PATCH",
                headers: json,
-               body: JSON.stringify({ archiveStatus }),
+               body: JSON.stringify({ archived }),
             });
-         expect((await archive("archive")).status).toBe(200);
+         expect((await archive(true)).status).toBe(200);
          expectEveryRoute(
             await probeAll(pkgApi("ver"), "1.0.0"),
             refused(410, "VERSION_ARCHIVED"),
          );
-         expect((await archive("unarchive")).status).toBe(200);
+         expect((await archive(false)).status).toBe(200);
          expectEveryRoute(
             await probeAll(pkgApi("ver"), "1.0.0"),
             servedVersion("1.0.0", 1),

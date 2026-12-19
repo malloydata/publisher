@@ -14,10 +14,8 @@ SPDX-License-Identifier: MIT
 The persist leg compiles a build source for each persisted source in a companion
 of its declaring file. A parameterized source's build source forwards every
 parameter with its type and default, a date and a timestamp default included, so
-the source plans at the address Malloy keys it by, and a parameter with a
-default plans in a `storage=` destination too. One with no default is unbound,
-and in a `storage=` destination is refused `free_parameter`, as before: there is
-no single relation to store.
+the source plans at the address Malloy keys it by. One with no default is
+unbound, and is refused `free_parameter`: there is no single relation to store.
 
 ## Publisher
 
@@ -42,13 +40,13 @@ source: by_region(since::date is @2026-01-01, at::timestamp is @2026-01-01 00:00
   aggregate: total is amount.sum()
 }
 
-#@ persist name="ppd_lake" storage=lake
+#@ persist name="ppd_lake"
 source: by_region_lake(since::date is @2026-01-01) is orders -> {
   group_by: region
   aggregate: total is amount.sum()
 }
 
-#@ persist name="ppd_unbound" storage=lake
+#@ persist name="ppd_unbound"
 source: by_region_unbound(tenant::string) is orders -> {
   group_by: region
   aggregate: total is amount.sum()
@@ -72,7 +70,7 @@ Expect:
 
 | source            | tier    | reason         |
 | ----------------- | ------- | -------------- |
-| by_region_unbound | storage | free_parameter |
+| by_region_unbound | database | free_parameter |
 
 ## Query by_region
 

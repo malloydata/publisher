@@ -58,8 +58,8 @@ FROM (
 GROUP BY 1
 ORDER BY 2 desc NULLS LAST
 
--- ==== source orders__rollup__m_region__7877d8b1
--- sourceID: orders__rollup__m_region__7877d8b1@<pkg>/m.malloy.preaggregate.malloy
+-- ==== source orders__rollup__m_region__75e7c0f9
+-- sourceID: orders__rollup__m_region__75e7c0f9@<pkg>/m.malloy.preaggregate.malloy
 -- connection: duckdb
 -- sourceEntityId: 14db554405415a132affe4fd532e2a9bb42a117547176c6284f76a93f28d2356
 -- compiler key: 14db554405415a132affe4fd532e2a9bb42a117547176c6284f76a93f28d2356 (the sourceEntityId)
@@ -112,8 +112,8 @@ source: orders__rollup__region__409e9efb is orders__rollup_base -> {
     total__partial is amount.sum()
 }
 
-#@ persist storage="lake"
-source: orders__rollup__m_region__7877d8b1 is orders__rollup_base -> {
+#@ persist
+source: orders__rollup__m_region__75e7c0f9 is orders__rollup_base -> {
   group_by:
     m
     region

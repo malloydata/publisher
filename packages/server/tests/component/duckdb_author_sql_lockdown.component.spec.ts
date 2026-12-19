@@ -21,6 +21,7 @@ import {
    runAsInternalStatement,
    sandboxedDuckDBOptions,
 } from "../../src/service/duckdb_lockdown";
+import { authorSqlInventory } from "../../src/service/author_sql_inventory";
 import { Environment } from "../../src/service/environment";
 import { parsePackageName } from "../../src/service/identity";
 import { DuckDBConnection } from "../../src/storage/duckdb/DuckDBConnection";
@@ -76,7 +77,10 @@ describe("the load check reads each argument back as a value", () => {
          ["1 -- ", "\n"],
       ]) {
          expect(
-            await authorSqlRefusals("m.malloy", expression(src, 1)),
+            await authorSqlRefusals(
+               "m.malloy",
+               authorSqlInventory(expression(src, 1)),
+            ),
          ).toHaveLength(1);
       }
    });
@@ -92,7 +96,10 @@ describe("the load check reads each argument back as a value", () => {
          [["1 - ", ""], 1],
       ] as const) {
          expect(
-            await authorSqlRefusals("m.malloy", expression([...src], args)),
+            await authorSqlRefusals(
+               "m.malloy",
+               authorSqlInventory(expression([...src], args)),
+            ),
          ).toEqual([]);
       }
    });
@@ -162,7 +169,7 @@ for (const tier of ["env", "sandbox"] as const) {
                `source: raw is ${connection}.sql("SELECT 1 AS a, 2 AS __arg_0__") extend {`,
                ...body(target),
                "}",
-               '#@ persist name="probe_tbl"',
+               '#(materialize) name="probe_tbl"',
                "source: built is raw -> { group_by: d }",
                "",
             ].join("\n");

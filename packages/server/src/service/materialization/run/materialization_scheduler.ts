@@ -9,20 +9,39 @@
  * is configured; exported through index.ts.
  *
  * Arming state is in memory, re-anchored after a restart from the newest
- * recorded scheduler fire. Logs and counts each fire.
+ * recorded scheduler fire. Counts each fire, and logs each step as a
+ * `materialization.schedule.*` event (`started`, `fired`, `skipped` with its
+ * `reason`, `failed`, `retry_due`, `sweep_failed` with its `stage`,
+ * `armed_from_now`).
+ *
+ * An occurrence is never lost: one that comes due while a run holds its
+ * slot stays due, held behind that run, and fires once when the run settles;
+ * one whose create failed in a way that clears on its own stays due and is
+ * tried again with a backoff, until the next instant takes it over; and a
+ * run it fired that fails in a way a retry could help is fired once more
+ * before the next instant ({@link RUN_RETRY_DELAY_MS}).
  */
 
 import { errorCodeOf } from "../../../error_code";
 import type { MaterializationSchedulerConfig } from "../../../config";
-import { MaterializationConflictError } from "../../../errors";
+import {
+   errorRetry,
+   MaterializationConflictError,
+   MaterializationNotFoundError,
+} from "../../../errors";
 import { logger } from "../../../logger";
-import { recordScheduledFire } from "../../../materialization_metrics";
+import {
+   recordScheduledFire,
+   recordSchedulerFireSkipped,
+} from "./run_telemetry";
 import { CronEvaluator } from "./cron_evaluator";
 import type { MaterializationEnvironment, MaterializationHost } from "../host";
 import type { MaterializationService } from "./materialization_service";
 import { VersionRef } from "../../identity";
-import { resolvePackageScope } from "../../package_manifest";
 import type { Version } from "../../../storage/DatabaseInterface";
+import { scheduledVersions, scopeOf } from "./schedule_eligibility";
+import { locks } from "../../locks";
+import { isActiveRun } from "../domain/types";
 
 /**
  * Per-schedule arming state, keyed by `${environmentName}::${packageName}`,
@@ -34,15 +53,111 @@ interface ScheduleState {
    schedule: string;
    /** Epoch ms of the next due fire (`cron.nextAfter`, strictly future when armed). */
    nextFireAtMs: number;
-   /** Epoch ms of the last fire attempt, or null if never fired. */
-   lastFiredAtMs: number | null;
+   /**
+    * A published version's package-scoped schedule, armed because the
+    * version is its package's `latest`: a move of `latest` re-arms it.
+    */
+   followsLatest?: boolean;
+   /** Its package (`${environmentName}::${packageName}`), when it follows `latest`. */
+   packageKey?: string;
+   /**
+    * The run that held the slot when the due occurrence fired: the
+    * occurrence stays due (`nextFireAtMs` does not move) until that run
+    * settles, then fires once. `dueAtMs` is the occurrence it holds.
+    */
+   heldBy?: { runId: string; dueAtMs: number };
+   /**
+    * After a create that failed in a way that clears on its own: the due
+    * occurrence is tried again no earlier than `retryAtMs`, and `failures`
+    * creates in a row have failed so (see {@link CREATE_RETRY_BASE_MS}).
+    * `beforeMs` is the cron instant the backoff runs up to: a dispatch at or
+    * past it fires that instant afresh.
+    */
+   createRetry?: { retryAtMs: number; failures: number; beforeMs: number };
+   /**
+    * The run this schedule's last fire created, read on each sweep until it
+    * settles; `retried` when that fire was already the occurrence's retry.
+    */
+   watching?: { runId: string; retried: boolean };
+   /** The failed run the next fire retries, when it is a retry. */
+   retryOf?: string;
+   /**
+    * The cron instant the retry was brought forward from: a dispatch at or
+    * past it fires that instant, not the retry.
+    */
+   retryBeforeMs?: number;
+   /**
+    * Its last fire was refused because a host owns the package or version:
+    * the next refusal in a row is logged at debug, not warned again.
+    */
+   hostOwned?: boolean;
 }
+
+/**
+ * Whether a run built everything a scheduled fire builds: all the package's
+ * sources (no `sourceNames`), into its own tables (not a host's instructed
+ * run). Only such a run can stand in for a fire.
+ */
+function buildsWholePackage(metadata: Record<string, unknown> | null): boolean {
+   const sourceNames = metadata?.sourceNames;
+   return (
+      !(Array.isArray(sourceNames) && sourceNames.length > 0) &&
+      metadata?.mode !== "orchestrated"
+   );
+}
+
+/** How a fire ended, for the caller that moves the schedule on. */
+type FireOutcome =
+   /** A run was created. */
+   | { kind: "fired"; runId: string }
+   /** A run holds the slot: the occurrence waits for it to settle. */
+   | { kind: "held"; runId: string }
+   /** The create failed in a way that clears on its own: try it again. */
+   | { kind: "transient" }
+   /** Refused or failed: the occurrence passes to the next instant. */
+   | { kind: "failed" }
+   /**
+    * Refused because a host owns the package or version: the occurrence
+    * passes to the next instant, which asks again, since the binding can
+    * be cleared.
+    */
+   | { kind: "host_owned" };
 
 /**
  * Most packages one tick fires, a stampede guard: a burst of due packages
  * fires over several ticks, and a capped package fires on a later one.
  */
 const MAX_FIRES_PER_TICK = 10;
+
+/**
+ * The first wait before a due occurrence whose create failed transiently is
+ * tried again. Each further failure in a row doubles it (1, 2, 4 … minutes),
+ * and a wait that would reach the cron's next instant is not taken: that
+ * instant's fire takes the occurrence over.
+ */
+const CREATE_RETRY_BASE_MS = 60_000;
+
+/**
+ * Each retry wait is lengthened by up to this fraction of itself, at random,
+ * so schedules that failed together (the losers of one exhausted pool) do
+ * not all try again in the same sweep.
+ */
+const RETRY_JITTER = 0.25;
+
+/**
+ * How long after a scheduled run fails retryably (its record's
+ * `errorRetryable`) its occurrence is fired once more. The retry is fired
+ * only when it leaves at least this long again before the cron's next
+ * instant; otherwise that instant is the retry. One retry per occurrence, so
+ * a run that keeps failing costs at most two builds per instant.
+ */
+export const RUN_RETRY_DELAY_MS = 2 * 60_000;
+
+/**
+ * How many sweeps in a row may fail to read a schedule's last fire before it
+ * arms from now, giving up the catch-up of a fire missed while it was down.
+ */
+const ANCHOR_READ_ATTEMPTS = 3;
 
 /**
  * Standalone materialization scheduler: fires a loaded package's
@@ -52,7 +167,7 @@ const MAX_FIRES_PER_TICK = 10;
  * **Orchestration safety (two independent guards):**
  *   1. Disabled by default: only constructed when
  *      {@link getMaterializationSchedulerConfig} returns non-null
- *      (`PUBLISHER_LOCAL_MATERIALIZATION_SCHEDULER`), which an orchestrated
+ *      (`PUBLISHER_MATERIALIZATION_SCHEDULER_ENABLED`), which an orchestrated
  *      deployment never sets.
  *   2. A package with a `manifestLocation` (control-plane-driven) is skipped;
  *      the control plane already fires it.
@@ -64,7 +179,9 @@ const MAX_FIRES_PER_TICK = 10;
  * Sweeps **already-loaded** unversioned packages (never forces their load) and
  * every published version in service of a versioned package: a version's
  * schedule is read from its publisher.json without loading it, and the version
- * loads (through the memory governor) only when its cron comes due. Archiving a
+ * loads (through the memory governor) only when its cron comes due. A
+ * package-scoped schedule fires for the package's `latest` only, and a move
+ * of `latest` re-arms it ({@link latestMoved}). Archiving a
  * version takes it out of the sweep; unarchiving arms it again. Only packages
  * whose persistence policy is valid fire (the publish rule). Arming state is in
  * memory, re-anchored after a restart from the newest recorded `scheduler` fire
@@ -72,38 +189,97 @@ const MAX_FIRES_PER_TICK = 10;
  */
 export class MaterializationScheduler {
    private timer: ReturnType<typeof setInterval> | null = null;
+   /**
+    * Set by {@link stop}: a sweep already past its awaits must not fire once
+    * the scheduler is stopped (a shutdown has begun).
+    */
+   private stopped = false;
    private readonly cron: CronEvaluator;
    private readonly state = new Map<string, ScheduleState>();
+   /** Per schedule key, the sweeps in a row that failed to read its anchor. */
+   private readonly anchorReadFailures = new Map<string, number>();
    /** Versions whose unreadable publisher.json was already warned about. */
    private readonly unreadableVersions = new Set<string>();
    private readonly maxFiresPerTick: number;
+   /**
+    * Fires running now, by schedule key, with when each began and how many
+    * times its schedule came due again meanwhile: a schedule whose fire has
+    * not returned is skipped, not fired again (see sweepOne).
+    */
+   private readonly firing = new Map<
+      string,
+      { startedAtMs: number; skipped: number }
+   >();
+   /**
+    * Per package (`${environmentName}::${packageName}`), the number of the
+    * last move of its `latest` {@link latestMoved} heard, from
+    * {@link movesHeard}: a sweep that read `latest` before a move (it holds
+    * a lower number) fires none of its package-scoped schedules. Cleared
+    * once no sweep is running, since only a running sweep compares.
+    */
+   private readonly latestMoves = new Map<string, number>();
+   /** Every move of `latest` heard, numbered from 1. */
+   private movesHeard = 0;
+   /** Sweeps running now: they can overlap (see {@link tick}). */
+   private sweepsRunning = 0;
 
    constructor(
       private readonly host: Pick<MaterializationHost, "getLoadedEnvironments">,
       private readonly materializationService: MaterializationService,
       private readonly config: MaterializationSchedulerConfig,
       cron?: CronEvaluator,
+      /** The retry jitter's source, in [0, 1); fixed by a test. */
+      private readonly random: () => number = Math.random,
+      /** The clock a fire's duration is read from; a test's own. */
+      private readonly clock: () => number = Date.now,
    ) {
       this.cron = cron ?? new CronEvaluator();
       this.maxFiresPerTick = config.maxFiresPerTick ?? MAX_FIRES_PER_TICK;
    }
 
+   /** `ms`, lengthened by up to {@link RETRY_JITTER} of itself at random. */
+   private jittered(ms: number): number {
+      return Math.round(ms * (1 + RETRY_JITTER * this.random()));
+   }
+
    /** Begin the periodic sweep. Idempotent; the interval is `unref`'d. */
    public start(): void {
+      this.stopped = false;
       if (this.timer !== null) return;
+      // A timer is an adapter: each tick starts holding nothing.
       this.timer = setInterval(() => {
-         void this.tick();
+         locks.detach(() => this.tick());
       }, this.config.tickIntervalMs);
       (
          this.timer as ReturnType<typeof setInterval> & { unref?: () => void }
       ).unref?.();
-      logger.info(
-         `MaterializationScheduler started (interval=${this.config.tickIntervalMs}ms, maxFiresPerTick=${this.maxFiresPerTick})`,
-      );
+      logger.info("materialization.schedule.started", {
+         intervalMs: this.config.tickIntervalMs,
+      });
+   }
+
+   /**
+    * A package's `latest` moved (a `PUT …/latest`, or a publish that
+    * promoted its version): re-arm its package-scoped schedule. The arming
+    * of the version it moved from is dropped, and a sweep that read
+    * `latest` before the move fires none of the package's package-scoped
+    * schedules; the next sweep arms the new `latest`, from its own last
+    * scheduled fire. In memory only: a restart's first sweep reads `latest`
+    * afresh.
+    */
+   public latestMoved(environmentName: string, packageName: string): void {
+      const pkgKey = `${environmentName}::${packageName}`;
+      this.latestMoves.set(pkgKey, ++this.movesHeard);
+      for (const [key, armed] of this.state) {
+         if (armed.followsLatest && armed.packageKey === pkgKey) {
+            this.state.delete(key);
+         }
+      }
    }
 
    /** Stop the periodic sweep. Idempotent. */
    public stop(): void {
+      this.stopped = true;
       if (this.timer !== null) {
          clearInterval(this.timer);
          this.timer = null;
@@ -114,14 +290,36 @@ export class MaterializationScheduler {
     * One sweep: arm newly-seen schedules, fire due ones (capped per tick), and
     * prune state for packages no longer loaded/scheduled. Exposed so tests can
     * drive it synchronously. Never throws — per-package errors are isolated.
+    *
+    * A sweep can outlast the interval (a version due to fire compiles first,
+    * and up to `maxFiresPerTick` fire in turn), so the next tick can start
+    * beside it. A schedule's next fire time moves only once its fire returns,
+    * so each schedule is guarded on its own: one still firing is skipped and
+    * counted (sweepOne), never fired twice, and a fire that never returns
+    * stalls only its own schedule.
     */
    public async tick(nowMs: number = Date.now()): Promise<void> {
+      this.sweepsRunning++;
+      try {
+         await this.sweepAll(nowMs);
+      } finally {
+         // No sweep holds a read of `latest` to compare a move against.
+         if (--this.sweepsRunning === 0) this.latestMoves.clear();
+      }
+   }
+
+   /** {@link tick}'s sweep. */
+   private async sweepAll(nowMs: number): Promise<void> {
       const seen = new Set<string>();
       const sweep = { fired: 0 };
 
+      // Each step checks `stopped`: once a shutdown begins, the sweep reads
+      // no more of a store that is closing.
       for (const env of this.host.getLoadedEnvironments()) {
+         if (this.stopped) return;
          const environmentName = env.getEnvironmentName();
          for (const pkg of env.getLoadedPackages()) {
+            if (this.stopped) return;
             const packageName = pkg.getPackageName();
             await this.sweepOne(
                { environmentName, packageName },
@@ -131,35 +329,81 @@ export class MaterializationScheduler {
                nowMs,
             );
          }
+         if (this.stopped) return;
          const versions = env.getVersionService();
          if (!versions) continue;
          let active: Version[];
          try {
             active = await versions.activeVersions();
          } catch (err) {
-            logger.warn("MaterializationScheduler: could not list versions", {
+            logger.warn("materialization.schedule.sweep_failed", {
+               stage: "list_versions",
                environmentName,
                code: errorCodeOf(err),
             });
             continue;
          }
+         // Read after the moves heard so far: a move after this read
+         // stops the sweep firing what it chose from it.
+         const moves = new Map<string, number>();
+         const latest = new Map<string, string | null | undefined>();
+         for (const packageName of new Set(active.map((v) => v.packageName))) {
+            const pkgKey = `${environmentName}::${packageName}`;
+            moves.set(pkgKey, this.movesHeard);
+            latest.set(
+               packageName,
+               await versions.latestOf(packageName).catch((err: unknown) => {
+                  // Unknown: the newest active version, as before any
+                  // `latest`; a run of another version refuses itself.
+                  logger.warn("materialization.schedule.sweep_failed", {
+                     stage: "read_latest",
+                     environmentName,
+                     packageName,
+                     code: errorCodeOf(err),
+                  });
+                  return undefined;
+               }),
+            );
+         }
+         const chosen = scheduledVersions(active, (name) => latest.get(name));
          for (const version of active) {
+            if (this.stopped) return;
+            const pkgKey = `${environmentName}::${version.packageName}`;
+            const choice = { followsLatest: false };
             await this.sweepOne(
                {
                   environmentName,
                   packageName: version.packageName,
                   versionId: version.versionId,
                },
-               () => this.versionCron(env, version),
+               () =>
+                  this.versionCron(
+                     env,
+                     version,
+                     chosen.get(version.packageName) === version,
+                     choice,
+                  ),
                seen,
                sweep,
                nowMs,
+               {
+                  followsLatest: () => choice.followsLatest,
+                  stillChosen: () =>
+                     (this.latestMoves.get(pkgKey) ?? 0) <=
+                     (moves.get(pkgKey) ?? 0),
+               },
             );
          }
       }
 
       for (const key of [...this.state.keys()]) {
          if (!seen.has(key)) this.state.delete(key);
+      }
+      // A schedule that left the sweep starts its count afresh if it comes
+      // back, so its catch-up is not given up early. A read still in flight
+      // for it may count once more; the next sweep's prune drops that too.
+      for (const key of [...this.anchorReadFailures.keys()]) {
+         if (!seen.has(key)) this.anchorReadFailures.delete(key);
       }
    }
 
@@ -177,7 +421,14 @@ export class MaterializationScheduler {
       seen: Set<string>,
       sweep: { fired: number },
       nowMs: number,
+      /**
+       * A published version's: whether its schedule is the package-scoped
+       * one, armed for `latest`, and whether `latest` is still what the
+       * sweep read.
+       */
+      latest?: { followsLatest(): boolean; stillChosen(): boolean },
    ): Promise<void> {
+      if (this.stopped) return;
       const { environmentName, packageName, versionId } = target;
       const key =
          versionId === undefined
@@ -185,10 +436,14 @@ export class MaterializationScheduler {
             : `${environmentName}::${packageName}@${versionId}`;
       try {
          const schedule = await cronOf();
+         // A stop() while the schedule was read (a version's manifest)
+         // arms nothing: arming reads the store.
+         if (this.stopped) return;
          if (schedule === null) {
             // Not a standalone-schedulable package (no cron, orchestrated,
             // or invalid policy/cron) — drop any stale arming state.
             this.state.delete(key);
+            this.anchorReadFailures.delete(key);
             return;
          }
          seen.add(key);
@@ -201,22 +456,111 @@ export class MaterializationScheduler {
             nowMs,
             versionId,
          );
+         // Its last fire could not be read: arm on a later sweep.
+         if (armed === null) return;
+         if (latest?.followsLatest()) {
+            armed.followsLatest = true;
+            armed.packageKey = `${environmentName}::${packageName}`;
+         }
+         // The run its last fire created: a retryable failure brings the
+         // occurrence's retry forward.
+         if (armed.watching) await this.watchRun(target, armed, nowMs);
+         // Sweeps overlap: one that re-armed this schedule meanwhile (its
+         // cron was edited) owns it now, and this sweep's arming is stale.
+         if (this.stopped || this.state.get(key) !== armed) return;
+         // Held behind a run: still due, and it waits for that run.
+         if (armed.heldBy && !(await this.heldRunSettled(target, armed))) {
+            return;
+         }
+         if (this.stopped || this.state.get(key) !== armed) return;
          if (nowMs < armed.nextFireAtMs) return; // not due yet
+         // A retry, or a create backoff, belongs to the occurrence before
+         // the instant it was armed against. A dispatch that only comes at
+         // or past that instant (a stalled or capped sweep) fires the
+         // instant itself, which keeps its own one retry and starts its
+         // backoff afresh.
+         if (
+            armed.retryBeforeMs !== undefined &&
+            nowMs >= armed.retryBeforeMs
+         ) {
+            delete armed.retryOf;
+            delete armed.retryBeforeMs;
+         }
+         if (armed.createRetry && nowMs >= armed.createRetry.beforeMs) {
+            delete armed.createRetry;
+         }
+         // Due, and waiting out the backoff after a transient create error.
+         if (armed.createRetry && nowMs < armed.createRetry.retryAtMs) return;
 
          if (sweep.fired >= this.maxFiresPerTick) {
             // Stampede guard: leave it due; it fires on a later tick.
             return;
          }
-         await this.fire(environmentName, packageName, versionId);
+         // A sweep that resumed after stop() fires nothing.
+         if (this.stopped) return;
+         // `latest` moved since the sweep read it: this version may no
+         // longer be the one a package-scoped run builds, and the move
+         // dropped its arming. The next sweep arms the new `latest`.
+         if (latest?.followsLatest() && !latest.stillChosen()) return;
+         // Checked and set with no await between, so two sweeps never both
+         // fire one schedule.
+         const running = this.firing.get(key);
+         if (running) {
+            recordSchedulerFireSkipped();
+            running.skipped += 1;
+            const runningForMs = this.clock() - running.startedAtMs;
+            if (running.skipped === 1) {
+               // Never cleared by a timeout: the fire may still be running,
+               // and a second beside it would build the same thing twice. A
+               // fire that never returns therefore stops its own schedule
+               // (only), so the first skip says so at warn.
+               logger.warn(
+                  "MaterializationScheduler: skipped a due schedule; its previous fire is still running. If this repeats, that fire is stuck and this schedule does not fire again until it returns or the server restarts; other schedules are not affected",
+                  { environmentName, packageName, versionId, runningForMs },
+               );
+            } else {
+               logger.debug(
+                  "MaterializationScheduler: skipped a due schedule; its previous fire is still running",
+                  { environmentName, packageName, versionId, runningForMs },
+               );
+            }
+            return;
+         }
+         const entry = { startedAtMs: this.clock(), skipped: 0 };
+         this.firing.set(key, entry);
+         const retryOf = armed.retryOf;
+         let outcome: FireOutcome;
+         try {
+            outcome = await this.fire(
+               environmentName,
+               packageName,
+               versionId,
+               retryOf,
+            );
+         } finally {
+            this.firing.delete(key);
+            if (entry.skipped > 0) {
+               logger.warn(
+                  "MaterializationScheduler: the fire that caused skipped schedules has finished; it fires again on its cron",
+                  {
+                     environmentName,
+                     packageName,
+                     versionId,
+                     skippedFires: entry.skipped,
+                     ranForMs: this.clock() - entry.startedAtMs,
+                  },
+               );
+            }
+         }
          sweep.fired++;
-         // Advance regardless of outcome so a persistent failure retries on
-         // the next cron occurrence (cron cadence), never every tick.
-         armed.nextFireAtMs = this.cron
-            .nextAfter(schedule, new Date(nowMs))
-            .getTime();
-         armed.lastFiredAtMs = nowMs;
+         this.settleFire(target, armed, schedule, outcome, {
+            nowMs,
+            dispatchedAtMs: entry.startedAtMs,
+            retryOf,
+         });
       } catch (err) {
-         logger.warn("MaterializationScheduler: package sweep failed", {
+         logger.warn("materialization.schedule.sweep_failed", {
+            stage: "package",
             environmentName,
             packageName,
             versionId,
@@ -226,21 +570,269 @@ export class MaterializationScheduler {
    }
 
    /**
+    * Move a schedule on after its fire: what the occurrence waits for next,
+    * by how the fire ended. A create that failed transiently stays due
+    * behind a backoff; one held by a run in the slot waits for that run;
+    * anything else passes to the next instant, and a run that was created
+    * is watched until it settles.
+    */
+   private settleFire(
+      target: {
+         environmentName: string;
+         packageName: string;
+         versionId?: string;
+      },
+      armed: ScheduleState,
+      schedule: string,
+      outcome: FireOutcome,
+      fire: {
+         /** The sweep's time. */
+         nowMs: number;
+         /** The clock when the fire began, to count how long it took. */
+         dispatchedAtMs: number;
+         /** The failed run the fire retried, if it was a retry. */
+         retryOf: string | undefined;
+      },
+   ): void {
+      const { environmentName, packageName, versionId } = target;
+      const { nowMs, dispatchedAtMs, retryOf } = fire;
+      const nextInstantMs = this.cron
+         .nextAfter(schedule, new Date(nowMs))
+         .getTime();
+      if (outcome.kind === "transient") {
+         // Still due: tried again after a backoff, counted from when the
+         // create failed (a create can take minutes: a version load),
+         // unless the backoff would reach the next instant after that,
+         // which then takes it over.
+         const failedAtMs = nowMs + (this.clock() - dispatchedAtMs);
+         const beforeMs = this.cron
+            .nextAfter(schedule, new Date(failedAtMs))
+            .getTime();
+         const failures = (armed.createRetry?.failures ?? 0) + 1;
+         const retryAtMs =
+            failedAtMs +
+            this.jittered(CREATE_RETRY_BASE_MS * 2 ** (failures - 1));
+         if (retryAtMs < beforeMs) {
+            armed.createRetry = { retryAtMs, failures, beforeMs };
+            return;
+         }
+      }
+      delete armed.createRetry;
+      if (outcome.kind === "held") {
+         // The occurrence stays due behind the run that holds the slot,
+         // so it is coalesced, never dropped: it fires once that run
+         // settles (heldRunSettled), however many instants pass meanwhile.
+         armed.heldBy = {
+            runId: outcome.runId,
+            dueAtMs: armed.nextFireAtMs,
+         };
+         return;
+      }
+      // Fired, or failed: a persistent failure retries on the next cron
+      // occurrence (cron cadence), never every tick.
+      armed.nextFireAtMs = nextInstantMs;
+      delete armed.retryOf;
+      delete armed.retryBeforeMs;
+      if (outcome.kind === "host_owned") {
+         // Warned once, when the refusals begin; each instant asks again.
+         const fields = {
+            reason: "host_owned",
+            environmentName,
+            packageName,
+            versionId,
+         };
+         if (armed.hostOwned) {
+            logger.debug("materialization.schedule.skipped", fields);
+         } else {
+            logger.warn("materialization.schedule.skipped", fields);
+         }
+         armed.hostOwned = true;
+         return;
+      }
+      delete armed.hostOwned;
+      if (outcome.kind === "fired") {
+         armed.watching = {
+            runId: outcome.runId,
+            retried: retryOf !== undefined,
+         };
+      }
+   }
+
+   /**
+    * Read the run this schedule's last fire created. Once it has settled it
+    * is no longer watched; if it FAILED and its record says a retry could
+    * help (`errorRetryable`), and it was not itself the retry, the
+    * occurrence is due again {@link RUN_RETRY_DELAY_MS} from now, when that
+    * leaves as long again before the next instant. A failed read is tried
+    * again on the next sweep.
+    */
+   private async watchRun(
+      target: {
+         environmentName: string;
+         packageName: string;
+         versionId?: string;
+      },
+      armed: ScheduleState,
+      nowMs: number,
+   ): Promise<void> {
+      const watching = armed.watching!;
+      const { environmentName, packageName, versionId } = target;
+      let run;
+      try {
+         run = await this.materializationService.getMaterialization(
+            environmentName,
+            packageName,
+            watching.runId,
+         );
+      } catch (err) {
+         if (armed.watching !== watching) return;
+         if (err instanceof MaterializationNotFoundError) {
+            delete armed.watching;
+            return;
+         }
+         logger.warn("materialization.schedule.sweep_failed", {
+            stage: "read_run",
+            environmentName,
+            packageName,
+            versionId,
+            code: errorCodeOf(err),
+         });
+         return;
+      }
+      // Sweeps overlap: one whose read returns after another sweep has
+      // already handled this run (and perhaps fired its retry) changes
+      // nothing, or it would arm a second retry.
+      if (armed.watching !== watching) return;
+      if (isActiveRun(run.status)) return;
+      delete armed.watching;
+      if (
+         run.status !== "FAILED" ||
+         run.metadata?.errorRetryable !== true ||
+         watching.retried
+      ) {
+         return;
+      }
+      const delayMs = this.jittered(RUN_RETRY_DELAY_MS);
+      const retryAtMs = nowMs + delayMs;
+      if (retryAtMs + delayMs > armed.nextFireAtMs) return;
+      armed.retryBeforeMs = armed.nextFireAtMs;
+      armed.nextFireAtMs = retryAtMs;
+      armed.retryOf = run.id;
+      logger.info("materialization.schedule.retry_due", {
+         environmentName,
+         packageName,
+         versionId,
+         retryOf: run.id,
+         retryAt: new Date(retryAtMs).toISOString(),
+      });
+   }
+
+   /**
+    * Whether the run a due occurrence is held behind has settled, so the
+    * occurrence may fire. A run created at or after the occurrence came due
+    * that committed, and built what a fire builds ({@link buildsWholePackage}),
+    * covers it: the schedule moves to the first instant after
+    * that run began and fires only if that one has passed too. A run that is
+    * gone no longer holds anything. A failed read leaves it held, to read
+    * again on the next sweep. Sweeps can overlap, so one whose read returns
+    * after another sweep has already released this hold (and perhaps held
+    * the occurrence again) changes nothing.
+    */
+   private async heldRunSettled(
+      target: {
+         environmentName: string;
+         packageName: string;
+         versionId?: string;
+      },
+      armed: ScheduleState,
+   ): Promise<boolean> {
+      const held = armed.heldBy!;
+      const { environmentName, packageName, versionId } = target;
+      let run;
+      try {
+         run = await this.materializationService.getMaterialization(
+            environmentName,
+            packageName,
+            held.runId,
+         );
+      } catch (err) {
+         if (armed.heldBy !== held) return false;
+         if (err instanceof MaterializationNotFoundError) {
+            delete armed.heldBy;
+            return true;
+         }
+         logger.warn("materialization.schedule.sweep_failed", {
+            stage: "read_held_run",
+            environmentName,
+            packageName,
+            versionId,
+            code: errorCodeOf(err),
+         });
+         return false;
+      }
+      if (armed.heldBy !== held) return false;
+      if (isActiveRun(run.status)) return false;
+      delete armed.heldBy;
+      if (
+         run.status === "MANIFEST_FILE_READY" &&
+         run.createdAt.getTime() >= held.dueAtMs &&
+         buildsWholePackage(run.metadata)
+      ) {
+         armed.nextFireAtMs = this.cron
+            .nextAfter(armed.schedule, run.createdAt)
+            .getTime();
+         // The occurrence is consumed: a retry or a backoff armed for it
+         // does not carry over to the next one.
+         delete armed.retryOf;
+         delete armed.retryBeforeMs;
+         delete armed.createRetry;
+         logger.info("materialization.schedule.skipped", {
+            reason: "covered_by_run",
+            environmentName,
+            packageName,
+            versionId,
+            runId: run.id,
+         });
+      }
+      return true;
+   }
+
+   /**
     * A published version's schedulable cron, or null. Read from the loaded
     * version when it is in memory (as for a package), otherwise from its
     * publisher.json, without loading it. A version bound to a host's
     * manifest, or bound by one before (`hostOwned`), is the host's to build
     * (Guard 2). Publishing refuses an invalid
     * persistence policy, so an unloaded version needs only the schedule's own
-    * conditions: `scope: version`, and a cron that parses.
+    * condition: a cron that parses.
     */
    private async versionCron(
       env: MaterializationEnvironment,
       version: Version,
+      /**
+       * Whether it is the version its package's package-scoped schedule
+       * fires for: its `latest` (scheduledVersions).
+       */
+      chosen: boolean,
+      /** Set when it arms its package's package-scoped schedule. */
+      choice: { followsLatest: boolean },
    ): Promise<string | null> {
-      if (version.manifestPath || version.hostOwned) return null;
+      if (
+         version.manifestPath ||
+         (env.isVersionHostOwned?.(version) ?? version.hostOwned)
+      ) {
+         return null;
+      }
       const loaded = env.peekVersion(version.packageName, version.versionId);
-      if (loaded) return this.schedulableCron(loaded);
+      if (loaded) {
+         const cron = this.schedulableCron(loaded);
+         const metadata = loaded.getPackageMetadata();
+         const scope = scopeOf(metadata.scope, metadata.materialization);
+         if (cron === null || scope === null) return null;
+         if (scope === "version") return cron;
+         choice.followsLatest = chosen;
+         return chosen ? cron : null;
+      }
       const manifest = await env
          .getVersionService()
          ?.publishedManifestOf(version);
@@ -252,14 +844,14 @@ export class MaterializationScheduler {
       if (!manifest) {
          if (!this.unreadableVersions.has(unreadableKey)) {
             this.unreadableVersions.add(unreadableKey);
-            logger.warn(
-               "MaterializationScheduler: a published version's publisher.json cannot be read, so its schedule is skipped until it loads; a read of the version fetches its tree again from where it was published",
-               {
-                  environmentName: env.getEnvironmentName(),
-                  packageName: version.packageName,
-                  versionId: version.versionId,
-               },
-            );
+            // Skipped until it loads; a read of the version fetches its
+            // tree again from where it was published.
+            logger.warn("materialization.schedule.skipped", {
+               reason: "publisher_json_unreadable",
+               environmentName: env.getEnvironmentName(),
+               packageName: version.packageName,
+               versionId: version.versionId,
+            });
          }
          return null;
       }
@@ -270,21 +862,24 @@ export class MaterializationScheduler {
          | undefined;
       const schedule = materialization?.schedule;
       if (typeof schedule !== "string" || schedule === "") return null;
-      let scope: string;
-      try {
-         scope = resolvePackageScope(manifest?.scope, materialization).scope;
-      } catch {
-         return null;
-      }
-      if (scope !== "version" || !this.cron.isValid(schedule)) return null;
+      // A scope a publish would refuse arms nothing. Under scope
+      // `version` each version fires its own schedule over its own tables;
+      // under scope `package` the versions share their tables, so only
+      // `latest`'s schedule fires (the one version whose auto-run may build
+      // them), never one per version.
+      const scope = scopeOf(manifest?.scope, materialization);
+      if (scope === null) return null;
+      if (scope !== "version" && !chosen) return null;
+      if (!this.cron.isValid(schedule)) return null;
+      choice.followsLatest = scope !== "version";
       return schedule;
    }
 
    /**
     * The package's schedulable cron, or null when it must be skipped: no
     * `materialization.schedule`; a `manifestLocation` (control-plane-driven —
-    * Guard 2); an invalid persistence policy (e.g. schedule without
-    * `scope: version`, or schedule + freshness — the publish-gate rules); or an
+    * Guard 2); an invalid persistence policy (e.g. a schedule beside a
+    * freshness window — the publish-gate rules); or an
     * unparseable cron. Skips are debug-logged (the policy issues are already
     * warned at package load), not warned each tick.
     */
@@ -292,6 +887,7 @@ export class MaterializationScheduler {
       getPackageMetadata(): {
          materialization?: { schedule?: string | null } | null;
          manifestLocation?: string | null;
+         scope?: string | null;
       };
       persistencePolicyWarnings(): string[];
       getPackageName(): string;
@@ -301,14 +897,15 @@ export class MaterializationScheduler {
       if (!schedule) return null;
       if (metadata.manifestLocation) return null; // orchestrated — CP fires it
       if (pkg.persistencePolicyWarnings().length > 0) {
-         logger.debug(
-            "MaterializationScheduler: skipping package with invalid persistence policy",
-            { packageName: pkg.getPackageName() },
-         );
+         logger.debug("materialization.schedule.skipped", {
+            reason: "invalid_policy",
+            packageName: pkg.getPackageName(),
+         });
          return null;
       }
       if (!this.cron.isValid(schedule)) {
-         logger.debug("MaterializationScheduler: skipping invalid cron", {
+         logger.debug("materialization.schedule.skipped", {
+            reason: "invalid_cron",
             packageName: pkg.getPackageName(),
             schedule,
          });
@@ -339,7 +936,7 @@ export class MaterializationScheduler {
       schedule: string,
       nowMs: number,
       versionId?: string,
-   ): Promise<ScheduleState> {
+   ): Promise<ScheduleState | null> {
       const existing = this.state.get(key);
       if (existing && existing.schedule === schedule) {
          return existing;
@@ -350,15 +947,25 @@ export class MaterializationScheduler {
             ? await this.recoveryAnchor(
                  environmentName,
                  packageName,
+                 key,
                  nowMs,
                  versionId,
               )
             : new Date(nowMs);
+      // Sweeps overlap: another may have armed this schedule while this one
+      // read its anchor. Arming it again would fire its catch-up twice, and
+      // an arming from a cron edited since this sweep read it is newer than
+      // this sweep's: it is never replaced. With a different cron this
+      // sweep arms nothing, and the next reads the schedule afresh.
+      const armedMeanwhile = this.state.get(key);
+      if (armedMeanwhile !== existing) {
+         return armedMeanwhile?.schedule === schedule ? armedMeanwhile : null;
+      }
+      if (anchor === null) return null;
 
       const armed: ScheduleState = {
          schedule,
          nextFireAtMs: this.cron.nextAfter(schedule, anchor).getTime(),
-         lastFiredAtMs: existing?.lastFiredAtMs ?? null,
       };
       this.state.set(key, armed);
       return armed;
@@ -366,16 +973,19 @@ export class MaterializationScheduler {
 
    /**
     * The instant to compute the first `nextFireAt` from after a (re)start: the
-    * newest recorded `scheduler` fire if any, else `now`. Any lookup failure
-    * degrades to `now` (no catch-up) so arming always succeeds.
+    * newest recorded `scheduler` fire if any, else `now`. A failed read is
+    * tried again on the next sweep (null: not armed yet), so a store blip at
+    * boot does not give up the catch-up; only after
+    * {@link ANCHOR_READ_ATTEMPTS} sweeps in a row fail does it arm from `now`.
     */
    private async recoveryAnchor(
       environmentName: string,
       packageName: string,
+      key: string,
       nowMs: number,
       // A published version's own fires; undefined, the package's.
       versionId?: string,
-   ): Promise<Date> {
+   ): Promise<Date | null> {
       try {
          const last =
             await this.materializationService.getLatestScheduledFireAt(
@@ -383,27 +993,39 @@ export class MaterializationScheduler {
                packageName,
                versionId,
             );
+         this.anchorReadFailures.delete(key);
          return last ?? new Date(nowMs);
       } catch (err) {
-         logger.warn(
-            "MaterializationScheduler: could not read last scheduled fire; arming from now",
-            {
+         const failures = (this.anchorReadFailures.get(key) ?? 0) + 1;
+         if (failures < ANCHOR_READ_ATTEMPTS) {
+            this.anchorReadFailures.set(key, failures);
+            logger.warn("materialization.schedule.sweep_failed", {
+               stage: "read_last_fire",
                environmentName,
                packageName,
+               versionId,
                code: errorCodeOf(err),
-            },
-         );
+            });
+            return null;
+         }
+         this.anchorReadFailures.delete(key);
+         logger.warn("materialization.schedule.armed_from_now", {
+            reason: "last_fire_unread",
+            environmentName,
+            packageName,
+            code: errorCodeOf(err),
+         });
          return new Date(nowMs);
       }
    }
 
    /**
-    * Fire a whole-package rebuild via the `createMaterialization` auto-run path
-    * (identical to an on-demand run but for the `trigger` label). An
-    * already-active materialization coalesces (the in-flight build covers this
-    * occurrence); any other error is logged and metered but never propagated.
-    * Standalone fires build tables only; the indexed-dimension pass is a hosted
-    * two-phase job concern.
+    * Fire a whole-package rebuild via the `createMaterialization` auto-run path:
+    * an on-demand run with the `scheduler` trigger and `forceRefresh` set, so
+    * no table is skipped as unchanged. A run already holding the slot holds
+    * the occurrence (`held`): it fires once that run settles. Any other error
+    * is logged and metered but never propagated. Standalone fires build
+    * tables only; the indexed-dimension pass is a hosted two-phase job concern.
     */
    private async fire(
       environmentName: string,
@@ -411,9 +1033,11 @@ export class MaterializationScheduler {
       // A published version, built under its own slot; undefined for a
       // package with no versions.
       versionId?: string,
-   ): Promise<void> {
+      /** The failed run this fire retries, for its log; undefined on the cron. */
+      retryOf?: string,
+   ): Promise<FireOutcome> {
       try {
-         await this.materializationService.createMaterialization(
+         const run = await this.materializationService.createMaterialization(
             environmentName,
             packageName,
             {
@@ -425,29 +1049,52 @@ export class MaterializationScheduler {
             },
          );
          recordScheduledFire("fired");
-         logger.info("MaterializationScheduler: fired scheduled rebuild", {
+         logger.info("materialization.schedule.fired", {
             environmentName,
             packageName,
             ...(versionId !== undefined ? { versionId } : {}),
+            ...(retryOf !== undefined ? { retryOf } : {}),
          });
+         return { kind: "fired", runId: run.id };
       } catch (err) {
+         if (err instanceof MaterializationConflictError && !err.clears) {
+            // The one conflict an auto-run meets that does not clear: the
+            // package or version serves a host's manifest, or a host has
+            // bound or built it, so a local run would build tables it
+            // cannot serve. Not a run in the slot.
+            recordScheduledFire("conflict");
+            return { kind: "host_owned" };
+         }
          if (err instanceof MaterializationConflictError) {
             recordScheduledFire("conflict");
-            // Warn, not debug: a conflict that persists across fires is a
-            // stuck run, and this is the only place it shows.
-            logger.warn(
-               "MaterializationScheduler: skipped fire; a materialization is already active",
-               { environmentName, packageName, versionId },
-            );
-            return;
+            const heldBy = err.active?.materializationId;
+            // Warn, not debug: a run that holds the slot across fires is
+            // stuck, and this is the only place it shows. Once per hold.
+            logger.warn("materialization.schedule.skipped", {
+               reason: "run_active",
+               environmentName,
+               packageName,
+               versionId,
+               ...(heldBy !== undefined ? { heldBy } : {}),
+            });
+            if (heldBy !== undefined) return { kind: "held", runId: heldBy };
+            // A conflict that clears with no run named (a table another
+            // run is writing) is tried again like any transient error.
+            return { kind: "transient" };
          }
          recordScheduledFire("error");
-         logger.warn("MaterializationScheduler: scheduled fire failed", {
+         // The error taxonomy's retry class: `same_target` clears on its own
+         // (a busy store, an exhausted pool, the memory governor's refusal),
+         // so the occurrence stays due; anything else waits for the cron.
+         const transient = errorRetry(err) === "same_target";
+         logger.warn("materialization.schedule.failed", {
             environmentName,
             packageName,
             versionId,
             code: errorCodeOf(err),
+            transient,
          });
+         return transient ? { kind: "transient" } : { kind: "failed" };
       }
    }
 }

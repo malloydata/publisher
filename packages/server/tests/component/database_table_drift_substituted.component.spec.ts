@@ -393,7 +393,7 @@ for (const tier of tiers) {
          }
          // The bind every run, manifest and restart takes.
          await f.pkg.reloadAllModels(
-            f.pkg.materialization().boundDatabaseEntries() ?? {},
+            f.pkg.materialization().boundTables().boundDatabaseEntries() ?? {},
          );
       }, 300_000);
       afterAll(async () => {
@@ -420,7 +420,19 @@ for (const tier of tiers) {
          }
       });
 
+      // A view's or a query's own table whose number column widened from
+      // INTEGER to BIGINT holds as built: a lossless widening keeps every
+      // value, so it serves on, equal to live.
+      const WIDENED = new Set(["view num", "query num"]);
       for (const name of Object.keys(QUERIES)) {
+         if (WIDENED.has(name)) {
+            it(`${name}: served from its widened table, equal to live`, async () => {
+               const after = await ask(f, QUERIES[name]);
+               expect(after.rows).toEqual(live[name].rows);
+               expect(after.kind).not.toBe("live");
+            });
+            continue;
+         }
          it(`${name}: answered live, its table incompatible with its contract, equal to live`, async () => {
             const after = await ask(f, QUERIES[name]);
             expect(after.rows).toEqual(live[name].rows);
@@ -438,12 +450,6 @@ for (const tier of tiers) {
             expect(v.table?.physicalTableName).toBeTruthy();
             expect(v.incompatibility?.columns.length).toBeGreaterThan(0);
          }
-         // The old drift warning, which cast or left a column out, is gone.
-         expect(
-            (f.pkg.getPackageMetadata().warnings ?? []).filter(
-               (w) => w.code === "database-column-type-mismatch",
-            ),
-         ).toEqual([]);
       });
    });
 }
@@ -524,8 +530,8 @@ describe("a stored read that finds its table gone since the bind (the drift hand
       expect(["incompatible", "stale", undefined]).toContain(verdict.reason);
       // And the build plan was derived again, from what the rebind bound.
       expect(staleMarks).toBeGreaterThan(0);
-      await f.pkg.materialization().whenBuildPlanCurrent(20_000);
-      expect(f.pkg.materialization().isBuildPlanStale()).toBe(false);
+      await f.pkg.materialization().plan.whenCurrent(20_000);
+      expect(f.pkg.materialization().plan.isStale()).toBe(false);
       const again = await ask(f, QUERY);
       expect(again.rows).toEqual(live.before.rows);
       expect(again.kind).toBe("live");

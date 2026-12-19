@@ -14,13 +14,13 @@ import { exploreOf } from "../../governance/ir/compiled_model";
 import { errorCodeOf } from "../../../error_code";
 import type { AtomicField, PersistSource } from "@malloydata/malloy";
 import {
-   destinationOf,
    persistAnnotationFields,
    placementOf,
    readRouteIfAny,
 } from "./declaration";
+import type { AnnotationFields } from "../domain/types";
 import { components } from "../../../api";
-import { logger } from "../../../logger";
+import { reportPlanDiagnostic } from "./plan_diagnostics";
 
 type WireColumn = components["schemas"]["Column"];
 
@@ -34,42 +34,36 @@ export function deriveColumns(persistSource: PersistSource): WireColumn[] {
             type: String((f as AtomicField).type),
          }));
    } catch (err) {
-      logger.warn("Failed to derive columns for persist source", {
-         sourceID: persistSource.sourceID,
-         code: errorCodeOf(err),
-      });
+      reportPlanDiagnostic(
+         "warn",
+         "persist_columns_underived",
+         "Failed to derive columns for persist source",
+         {
+            sourceID: persistSource.sourceID,
+            code: errorCodeOf(err),
+         },
+      );
       return [];
    }
 }
 
 /**
  * All scalar key=value fields of a source's `#@ persist` annotation, with
- * `storage=` and `name=` read by the placement rule; {} if absent or
+ * `name=` read by the placement rule; {} if absent or
  * unparseable. The control plane uses `name` as the table name (it may carry
  * a container path like `dataset.table`). The full set is returned so new
  * directives flow through without a publisher change.
  */
 export function deriveAnnotationFields(
    persistSource: PersistSource,
-): Record<string, string> {
+): AnnotationFields {
    return persistAnnotationFields(persistSource.annotations);
-}
-
-/**
- * The `storage=` destination a persist source declares, trimmed; undefined
- * for none, and for one that names nothing (refused at eligibility).
- */
-export function declaredStorage(
-   persistSource: PersistSource,
-): string | undefined {
-   const tag = readRouteIfAny(persistSource.annotations, "@");
-   return tag ? destinationOf(tag, "persist") : undefined;
 }
 
 /** Whether a persist source's `storage=` names nothing, which refuses it. */
 export function declaresEmptyStorage(persistSource: PersistSource): boolean {
    const tag = readRouteIfAny(persistSource.annotations, "@");
-   return tag !== undefined && "refused" in placementOf(tag, "persist");
+   return tag !== undefined && "refused" in placementOf(tag);
 }
 
 /**
@@ -198,14 +192,10 @@ export function unkeyableInChain(
    map: SourceMap,
    sourceID: string,
 ): string | undefined {
-   let node = map.node(sourceID);
-   for (let hops = 0; node && hops < 64; hops++) {
-      if (readsBoundArgument(node.def)) return node.sourceID;
-      const base = node.base;
-      if (!base || base.hop === "query" || base.sourceID === undefined) {
-         return undefined;
-      }
-      node = map.node(base.sourceID);
+   for (const id of map.refinementChain(sourceID)) {
+      const node = map.node(id);
+      if (!node) return undefined;
+      if (readsBoundArgument(node.def)) return id;
    }
    return undefined;
 }

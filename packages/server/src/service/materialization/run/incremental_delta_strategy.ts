@@ -13,7 +13,7 @@
  */
 
 import { transactsInScriptingBlock } from "./warehouse_sql";
-import { quoteTablePath } from "../../quoting";
+import { TablePath } from "../../quoting";
 import { ManifestEntry } from "../domain/types";
 import type { DatabaseBuildRequest } from "./tier";
 import { warehouseDeltaTarget } from "./incremental_apply";
@@ -48,7 +48,7 @@ export async function buildDatabaseDelta(
          dialect,
          runner: (sql, options) =>
             connection.runSQL(sql, { ...runOptions, ...options }),
-         quotedTablePath: quoteTablePath(
+         quotedTablePath: TablePath.renderManifest(
             instruction.physicalTableName,
             dialect,
          ),
@@ -64,8 +64,12 @@ export async function buildDatabaseDelta(
          ...(request.signal && !transactsInScriptingBlock(dialect)
             ? { abortSignal: request.signal }
             : {}),
+         // Checked before the delta commits on every warehouse, Snowflake
+         // too: a cancel that arrived before the script starts stops it.
+         ...(request.signal ? { runSignal: request.signal } : {}),
       }),
       manifest,
       upstreamReuse: request.upstreamReuse,
+      schemaReader: connection,
    });
 }

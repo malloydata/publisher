@@ -149,6 +149,19 @@ async function main(): Promise<number> {
    console.log(`baseline:  ${baselineSpec} -> ${sides.baseline}`);
    console.log(`candidate: ${candidateSpec} -> ${sides.candidate}`);
 
+   // An anchor baseline brings the ranges it was calibrated at (anchor.json).
+   const anchor = (await Bun.file(path.join(HERE, "anchor.json")).json()) as {
+      commit: string;
+      calibrated?: {
+         statusP90Ms: [number, number];
+         maxBlockMs: [number, number];
+      };
+   };
+   const baselineSha = baselineSpec.startsWith("git:")
+      ? git(["rev-parse", "--verify", `${baselineSpec.slice(4)}^{commit}`])
+      : undefined;
+   const anchored = baselineSha === anchor.commit;
+
    const set = await buildFixtures(path.join(out, "fixtures"));
    const fixturesJson = path.join(out, "fixtures", "fixtures.json");
 
@@ -170,12 +183,23 @@ async function main(): Promise<number> {
       ]);
       loaded[side] = (await Bun.file(file).json()) as PreflightResult;
    }
+   // Against the anchor release, the fixtures its calibration predates
+   // stay out of the storm (Fixture.notWithAnchor), and their checks with them.
+   const notWithAnchor = anchored
+      ? set.fixtures.filter((f) => f.notWithAnchor).map((f) => f.name)
+      : [];
+   if (notWithAnchor.length) {
+      console.log(
+         `left out against the anchor release (its storm was calibrated without them): ${notWithAnchor.join(", ")}`,
+      );
+   }
    const only = set.fixtures
       .map((f) => f.name)
+      .filter((n) => !notWithAnchor.includes(n))
       .filter((n) => Object.values(loaded).every((p) => p.loaded.includes(n)));
    const dropped = set.fixtures
       .map((f) => f.name)
-      .filter((n) => !only.includes(n));
+      .filter((n) => !only.includes(n) && !notWithAnchor.includes(n));
    if (dropped.length) {
       console.log(`left out (a side refuses them): ${dropped.join(", ")}`);
       for (const [side, p] of Object.entries(loaded)) {
@@ -223,22 +247,10 @@ async function main(): Promise<number> {
       }
    }
 
-   // An anchor baseline brings the ranges it was calibrated at (anchor.json).
-   const anchor = (await Bun.file(path.join(HERE, "anchor.json")).json()) as {
-      commit: string;
-      calibrated?: {
-         statusP90Ms: [number, number];
-         maxBlockMs: [number, number];
-      };
-   };
-   const baselineSha = baselineSpec.startsWith("git:")
-      ? git(["rev-parse", "--verify", `${baselineSpec.slice(4)}^{commit}`])
-      : undefined;
    const verdict = judge(results.baseline, results.candidate, limits, {
       cpus: os.availableParallelism(),
       expectCpus: flag("expect-cpus") ? Number(flag("expect-cpus")) : undefined,
-      baselineRange:
-         baselineSha === anchor.commit ? anchor.calibrated : undefined,
+      baselineRange: anchored ? anchor.calibrated : undefined,
    });
    const summary = summarize(verdict, results.baseline, results.candidate, {
       baseline: baselineSpec,

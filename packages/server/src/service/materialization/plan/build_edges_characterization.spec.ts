@@ -1,0 +1,164 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+/**
+ * Characterization of the wire build graph's edges: for each shape, the exact
+ * `BuildPlan.graphs`, every graph's node order and every node's `dependsOn`
+ * in the order the plan writes it, not sorted.
+ *
+ * Credible reads these edges (`BuildPlanGraphProjector`,
+ * `PersistDependencyRecorder`, `ScopedTargets`). They come from Malloy's
+ * targets narrowed by each table's structural read set (`targetUpstreams`)
+ * and the edges the targets leave out, added from the read set
+ * (`withReadEdges`). The hammer goldens hold only four nodes with two or
+ * more edges, and the plan-diff sorts `dependsOn` before it compares, so a
+ * reordered or dropped edge on a multi-upstream source went unseen.
+ *
+ * `#@ persist` on a source is `#(materialize)`'s synonym, so each `p*`
+ * source here is a `#(materialize)` table. A stored source whose query
+ * refines another inline in its own statement (`pc`, `pq`, `pr`) names no
+ * source over it, so it builds the refined source from the warehouse: no
+ * edge to it. (A query over a named query-shaped `#@ persist` source reads
+ * its table instead, bare_persist_synonym.spec.ts.) The joins that inline
+ * refinement adds are its input's joins, read by its build as a named
+ * input's are: each stored side's table is read and named (`pc <- pa`,
+ * `pq <- pz`, `pr <- pa, pz`). An extension (`ma` over
+ * `pa`) builds over its parent's table, and so does an inlined join's
+ * stored source (`pb` in `ma`): the build reads its table and names it,
+ * after the parent (docs/inputs.md, Appendix D, I10); a join the build only
+ * references adds none. A
+ * persisted view and a rollup on an extension that only inherits its base's
+ * declaration read the base's table. A change to any of these is a plan
+ * change to list, made here in the commit that says why.
+ */
+
+import { afterAll, describe, expect, it } from "bun:test";
+import { tempBuildPlanPackages } from "../../../test_helpers/incremental_test_harness";
+import { computePackageBuildPlan } from "./build_plan_compile";
+
+const RAW = `##! experimental { persistence composite_sources }
+source: raw is duckdb.sql("""SELECT 1 AS id, DATE '2024-01-01' AS d, 'A' AS c""") extend { primary_key: id }
+source: raw2 is duckdb.sql("""SELECT 1 AS id, 'B' AS e""") extend { primary_key: id }
+`;
+
+const PA = `#@ persist name="pa"
+source: pa is raw -> { group_by: id, c }
+`;
+const PB = `#@ persist name="pb"
+source: pb is raw2 -> { group_by: id, e }
+`;
+
+/** One graph: each node as `sourceID <- dependsOn, in order`. */
+type Graph = string[];
+
+const SHAPES: { name: string; model: string; graphs: Graph[] }[] = [
+   {
+      name: "a persisted query joining two persisted sources",
+      model: `${RAW}${PA}${PB}#@ persist name="pc"
+source: pc is pb extend { join_one: pa on pa.id = id } -> { group_by: id, c is pa.c, e }
+`,
+      graphs: [["pa <-", "pb <-", "pc <- pa"]],
+   },
+   {
+      name: "a chain of persisted queries, each joining persisted sources",
+      model: `${RAW}#@ persist name="pz"
+source: pz is raw2 -> { group_by: id, e }
+${PA}#@ persist name="pq"
+source: pq is pa extend { join_one: pz on pz.id = id } -> { group_by: id, e is pz.e }
+#@ persist name="pr"
+source: pr is pq extend { join_one: pz on pz.id = id join_one: pa on pa.id = id } -> { group_by: id, c is pa.c, e2 is pz.e }
+`,
+      graphs: [["pa <-", "pz <-", "pq <- pz", "pr <- pa, pz"]],
+   },
+   {
+      // current behaviour, not a requirement — see header
+      name: "a #(materialize) chain over a #@ persist source",
+      model: `${RAW}${PA}#(materialize) name="ma"
+source: ma is pa extend { where: id > 0 }
+#(materialize) name="mb"
+source: mb is ma extend { where: id > 1 }
+`,
+      graphs: [["pa <-", "ma <- pa", "mb <- ma"]],
+   },
+   {
+      name: "a #(materialize) over a #@ persist source inlining a join to another",
+      model: `${RAW}${PA}#@ persist name="pb"
+source: pb is raw2 -> { group_by: id, e } extend { primary_key: id }
+#(materialize) name="ma" inline=["pb"]
+source: ma is pa extend { join_one: pb on pb.id = id
+  dimension: e2 is pb.e
+}
+`,
+      graphs: [["pa <-", "pb <-", "ma <- pa, pb"]],
+   },
+   {
+      name: "a #(materialize) over a #@ persist source referencing a join to another",
+      model: `${RAW}${PA}${PB}#(materialize) name="ma"
+source: ma is pa extend { join_one: pb on pb.id = id
+  dimension: e2 is pb.e
+}
+`,
+      graphs: [["pa <-", "pb <-", "ma <- pa"]],
+   },
+   {
+      name: "a persisted view and a rollup on an extension that only inherits #@ persist",
+      model: `${RAW}${PA}source: ext is pa extend {
+  dimension: c2 is upper(c)
+  #(rollup) grain=["c2"]
+  measure: n is count()
+  #(materialize) name="ev"
+  view: by_c2 is { group_by: c2, aggregate: n2 is count() }
+}
+`,
+      graphs: [
+         ["pa <-"],
+         ["ext__by_c2__view <- pa"],
+         ["ext__rollup__c2 <- pa"],
+      ],
+   },
+];
+
+/** `id` without its `@<file>` part. */
+const nameOf = (id: string) => id.split("@")[0];
+
+/**
+ * A rollup's generated name ends in `__<8 hex>`, a digest of its inputs. The
+ * graphs compare the name without it, so a change to what the digest hashes
+ * does not move this gate; that the suffix is there is asserted on its own.
+ */
+const ROLLUP_SUFFIX = /^(.+__rollup__.+)__[0-9a-f]{8}$/;
+const stableNameOf = (id: string) => {
+   const name = nameOf(id);
+   return ROLLUP_SUFFIX.exec(name)?.[1] ?? name;
+};
+
+describe("the wire build graph's edges, in the order the plan writes them", () => {
+   const packages = tempBuildPlanPackages();
+   afterAll(() => packages.cleanup());
+
+   for (const shape of SHAPES) {
+      it(shape.name, async () => {
+         const pkg = await packages.create(shape.model);
+         const outcome = await computePackageBuildPlan(pkg);
+         expect(Object.keys(outcome.plan?.refusedSources ?? {})).toEqual([]);
+         expect(outcome.plan?.omittedSources ?? []).toEqual([]);
+         // Every rollup keeps its digest suffix, which the graphs leave out.
+         for (const graph of outcome.plan?.graphs ?? []) {
+            for (const node of graph.nodes.flat()) {
+               const name = nameOf(node.sourceID);
+               if (name.includes("__rollup__")) {
+                  expect(name).toMatch(ROLLUP_SUFFIX);
+               }
+            }
+         }
+         const graphs = (outcome.plan?.graphs ?? []).map((graph) =>
+            graph.nodes.flatMap((level) =>
+               level.map((node) =>
+                  `${stableNameOf(node.sourceID)} <- ${(node.dependsOn ?? []).map(stableNameOf).join(", ")}`.trimEnd(),
+               ),
+            ),
+         );
+         expect(graphs).toEqual(shape.graphs);
+      });
+   }
+});

@@ -3,7 +3,7 @@
 
 /**
  * Where a persist source's givens sit, and whether that lets the source be
- * materialized into a storage destination and served per caller.
+ * materialized and served per caller.
  *
  * The rule this module turns on (established by probing Malloy): a persist
  * source's build SQL is the persisted relation ALONE. Its own `filterList`
@@ -15,11 +15,16 @@
  * default, so every caller is served one caller's slice:
  * {@link buildSubstitutesAGiven}, a hard refusal on both tiers.
  *
- * Of the read-time positions only two are admitted: an extend-block `where:`,
- * and a join to a given-scoped source itself materialized into storage
- * ({@link JoinedDynamicTerms}). The others are not in the build either, but
- * they are refused (fail closed), each with its own reason so the refusal
- * names the position.
+ * Of the read-time positions only an extend-block `where:` is a stripped term,
+ * which the build plan reports and the incremental merge scopes by. A given
+ * anywhere else at read (a field, a join's `on:`, a source joined that is
+ * itself scoped by a given) is not in the build either: the served copy keeps
+ * it as written, so the database tier answers it per caller, as live does
+ * (persist_join_given_scoped_target.component.spec.ts). {@link
+ * admitGivenPositions} classifies such a source `reads_given`, naming the
+ * position, which is what marks it an access input to the current-time check
+ * (materialization_eligibility.ts) and leaves its stripped terms off the
+ * plan. Neither use serves or refuses it.
  *
  * Surface: `admitGivenPositions`, `buildSubstitutesAGiven`,
  * `inheritedGivenWhereRefusal` and `readTimeDynamicTerms` for the eligibility
@@ -36,8 +41,8 @@
 import { sourceDefOf } from "../../governance/ir/compiled_model";
 import { Annotations, type PersistSource } from "@malloydata/malloy";
 import { TemporalFilterExpression } from "@malloydata/malloy-filter";
-import { destinationOf, readRouteIfAny } from "./declaration";
 import { collectGivenRefs } from "../../given";
+import { sigilLineOpens } from "../../annotation_reader";
 import { readsAGiven } from "../../probe_compiler";
 import { forEachFieldPath } from "../../governance/ir/array_query";
 import {
@@ -48,7 +53,6 @@ import {
    type RollingWindow,
    type TermUse,
 } from "../domain/read_time_terms";
-import { splitSourceID } from "../domain/table_plans";
 
 /**
  * Why a read-time position of a given is refused. A given the stored relation
@@ -75,21 +79,8 @@ export interface DynamicTerm {
    columns: string[];
 }
 
-/**
- * A join on the persisted source to a source itself scoped by a given, admitted
- * because per-caller filtering rides the JOINED source: the served copy keeps
- * the join as written, and the joined source, read live or from its own
- * table, re-applies `terms` with the caller's values. `alias` is dotted for a
- * nested admitted join (`grant.team`).
- */
-interface JoinedDynamicTerms {
-   alias: string;
-   source: string;
-   terms: DynamicTerm[];
-}
-
 type DynamicTermClassification =
-   | { ok: true; terms: DynamicTerm[]; joinedTerms?: JoinedDynamicTerms[] }
+   | { ok: true; terms: DynamicTerm[] }
    | { ok: false; reason: DynamicTermRefusal; detail: string };
 
 type FieldRefusal = { ok: false; reason: DynamicTermRefusal; detail: string };
@@ -97,7 +88,6 @@ type FieldRefusal = { ok: false; reason: DynamicTermRefusal; detail: string };
 /** Max IR depth to walk; deep enough for real sources, a hang backstop. */
 const MAX_WALK_DEPTH = 200;
 
-/** The given names referenced anywhere in a slice of IR, in first-seen order. */
 function givenNames(node: unknown): string[] {
    const names = new Set<string>();
    collectGivenRefs(node, names);
@@ -124,7 +114,6 @@ export function buildSubstitutesAGiven(persistSource: PersistSource): boolean {
    return defSubstitutesAGiven(def);
 }
 
-/** {@link buildSubstitutesAGiven} over a compiled source definition. */
 function defSubstitutesAGiven(def: unknown): boolean {
    try {
       if (def === null || typeof def !== "object") {
@@ -199,7 +188,21 @@ function argumentBindsAGiven(node: unknown, depth = 0): boolean {
  */
 export function buildReadsCurrentTime(persistSource: PersistSource): boolean {
    try {
-      const def = sourceDefOf(persistSource) as unknown;
+      return relationReadsCurrentTime(sourceDefOf(persistSource) as unknown);
+   } catch {
+      return true;
+   }
+}
+
+/**
+ * {@link buildReadsCurrentTime} over a compiled source definition: its query
+ * when it is query-shaped, else everything but its `filterList` and
+ * `fields`, which are applied at every read. For a `#(materialize)` source,
+ * whose own `where:` the served copy applies again at read, this is the
+ * relation nothing applies again. Fails closed: unreadable IR reads it.
+ */
+export function relationReadsCurrentTime(def: unknown): boolean {
+   try {
       if (def === null || typeof def !== "object") return true;
       const query = (def as { query?: unknown }).query;
       if (query !== null && typeof query === "object") {
@@ -221,9 +224,9 @@ export function buildReadsCurrentTime(persistSource: PersistSource): boolean {
  * source, a persisted view or a persisted query (`kind` `persist` or `view`)
  * whose build reads the current time ({@link buildReadsCurrentTime}). Such a
  * table is rebuilt on every run, never carried forward as unchanged, and its
- * package says its answers are as of its build. A `#(materialize)` table
- * stores a rolling window and applies it again at read, and a rollup that
- * reads the clock is refused, so neither is one.
+ * package says its answers are as of its build. A `#(materialize)` table is
+ * judged by its plan's `buildReadsCurrentTime` instead (build_plan.ts), and
+ * a rollup that reads the clock is refused, so neither is one here.
  */
 export function storedAsOfBuild(
    persistSource: PersistSource,
@@ -412,7 +415,11 @@ function stagesReadPaths(stages: readonly unknown[]): string[] {
  * The baked check runs FIRST: a baked given is the one position nothing at
  * read can rescue, so reporting anything else would send the author to the wrong
  * line. Fails closed: a given in a position this pass does not know is
- * refused, since the failure mode is serving one tenant's rows to another.
+ * classified `reads_given`, so the source counts as an access input.
+ *
+ * A baked given refuses the source (see the eligibility gates); every other
+ * `reads_given` here names a read-time position the served copy keeps as
+ * written and evaluates per caller (see the module comment).
  */
 export function admitGivenPositions(
    persistSource: PersistSource,
@@ -423,15 +430,10 @@ export function admitGivenPositions(
    } catch (err) {
       return unreadable(err, "which givens the build would bake in");
    }
-   return classifyDef(def, 0);
+   return classifyDef(def);
 }
 
-/**
- * {@link admitGivenPositions} over a compiled source definition. Separate so a
- * joined source can be held to the same rule as the source joining it: `depth`
- * counts the admitted joins between here and the persisted source.
- */
-function classifyDef(def: unknown, depth: number): DynamicTermClassification {
+function classifyDef(def: unknown): DynamicTermClassification {
    if (defSubstitutesAGiven(def)) {
       return {
          ok: false,
@@ -455,14 +457,13 @@ function classifyDef(def: unknown, depth: number): DynamicTermClassification {
    const record = def as Record<string, unknown>;
 
    try {
-      const joinedTerms: JoinedDynamicTerms[] = [];
-      const fieldRefusal = classifyFields(record.fields, joinedTerms, depth);
+      const fieldRefusal = classifyFields(record.fields);
       if (fieldRefusal) return fieldRefusal;
 
       // Only the persisted source's own declaration is re-applied at read
       // by the served copy, so a given-reading `where:` it inherits from a
       // base is refused (the source answers live, under the term).
-      const inherited = depth === 0 ? inheritedGivenTerm(record) : undefined;
+      const inherited = inheritedGivenTerm(record);
       if (inherited !== undefined) {
          return {
             ok: false,
@@ -492,9 +493,7 @@ function classifyDef(def: unknown, depth: number): DynamicTermClassification {
                `build leaves it out`,
          };
       }
-      return joinedTerms.length > 0
-         ? { ok: true, terms, joinedTerms }
-         : { ok: true, terms };
+      return { ok: true, terms };
    } catch (err) {
       return unreadable(err, "the build leaves every given out");
    }
@@ -607,13 +606,12 @@ function persistAnnotationAt(
          (at, i): at is TermUse =>
             at !== undefined &&
             typeof notes[i].text === "string" &&
-            /^#@\s*persist\b/.test(notes[i].text as string),
+            sigilLineOpens(notes[i].text as string, "@", "persist"),
       );
    const here = persists.filter(
       (at) => at.url === own.url && notBefore(own.range.start, at.range.end),
    );
    if (here.length > 0) {
-      // In the source's own file: the one written last ahead of it.
       return here.reduce((last, at) =>
          notBefore(at.range.start, last.range.start) ? at : last,
       );
@@ -621,7 +619,6 @@ function persistAnnotationAt(
    return persists[persists.length - 1];
 }
 
-/** Whether position `a` is at or after position `b`. */
 function notBefore(
    a: { line: number; character: number },
    b: { line: number; character: number },
@@ -629,7 +626,6 @@ function notBefore(
    return a.line > b.line || (a.line === b.line && a.character >= b.character);
 }
 
-/** A compiled declaration's `location`, when it has a readable one. */
 function declarationLocation(location: unknown): TermUse | undefined {
    const at = location as { url?: unknown; range?: MalloyRange } | undefined;
    return typeof at?.url === "string" &&
@@ -672,24 +668,14 @@ function unreadable(err: unknown, cannotProve: string): FieldRefusal {
 }
 
 /**
- * The first field position carrying a given that is not admitted, or undefined.
- * Admitted given-scoped joins are appended to `joinedTerms`.
- *
- * No field is in the build SQL, so admission is decided by what is applied at
- * read. A join to a given-scoped source is admitted: the served copy keeps it
- * as written, and the joined source re-applies its own `where:` per caller.
- * See {@link joinedSourceRefusal}.
- *
- * Refused, as `reads_given` with the position in its detail: a
- * given in a join's `on:`, which nothing re-binds per caller, and a dimension
- * or measure reading a given itself. A field reading a given only THROUGH an admitted join
- * carries none of its own (Malloy's summaries do not cross a join path).
+ * The first field position carrying a given, or undefined, as `reads_given`
+ * with the position in its detail: a given in a join's `on:`; a join to a
+ * source itself scoped by a given; and a dimension or measure reading a given
+ * itself. No field is in the build SQL, and the served copy keeps each as
+ * written, evaluated per caller at read; the classification only says the
+ * source's answer depends on the caller (see the module comment).
  */
-function classifyFields(
-   fields: unknown,
-   joinedTerms: JoinedDynamicTerms[],
-   depth: number,
-): FieldRefusal | undefined {
+function classifyFields(fields: unknown): FieldRefusal | undefined {
    if (!Array.isArray(fields)) return undefined;
    for (const field of fields) {
       if (field === null || typeof field !== "object") continue;
@@ -716,9 +702,13 @@ function classifyFields(
          // Everything else under the join: its target's own `where:`, and its
          // target's fields.
          if (readsAGiven(f, new WeakSet())) {
-            const joined = joinedSourceRefusal(f, label, depth);
-            if (!joined.ok) return joined;
-            joinedTerms.push(...joined.joinedTerms);
+            return {
+               ok: false,
+               reason: "reads_given",
+               detail:
+                  `the source joined as '${label}' is itself scoped by a ` +
+                  `given, so which of its rows join depends on the caller`,
+            };
          }
          continue;
       }
@@ -734,113 +724,6 @@ function classifyFields(
       }
    }
    return undefined;
-}
-
-/**
- * Keys a join field carries beyond the joined source's own definition, stripped
- * so the target is classified as it would be persisted (the `on:` is checked
- * separately, and `refSummary` covers the condition and target together).
- */
-const JOIN_ONLY_KEYS = [
-   "join",
-   "onExpression",
-   "matrixOperation",
-   "refSummary",
-   "referenceID",
-] as const;
-
-/**
- * Whether a join to a given-scoped source can be admitted, and the terms its
- * target re-applies when it can. Each failing condition is already fail-closed
- * at serve time (the query serves live); it is refused here to name the reason:
- *
- * 1. Joined BY NAME. A join target with any refinement of its own
- *    (`g extend { … }`) is compiled as an anonymous source with no `sourceID`,
- *    so nothing maps it to a binding and it can never be re-emitted.
- * 2. Declared `#@ persist … storage=`. Only a storage binding is on the serve
- *    shape, so a join to a source that is not materialized there is dropped.
- * 3. Admissible itself, by this same classification. That is what makes the
- *    rule transitive: a target that joins a further given-scoped source is held
- *    to the rule this source is, one level down.
- */
-function joinedSourceRefusal(
-   f: Record<string, unknown>,
-   label: string,
-   depth: number,
-): FieldRefusal | { ok: true; joinedTerms: JoinedDynamicTerms[] } {
-   const refuse = (why: string): FieldRefusal => ({
-      ok: false,
-      reason: "reads_given",
-      detail: `the source joined as '${label}' is itself scoped by a given, ${why}`,
-   });
-
-   if (depth >= MAX_JOIN_DEPTH) {
-      return refuse(`and is joined more than ${MAX_JOIN_DEPTH} levels deep`);
-   }
-   const sourceID = f.sourceID;
-   if (typeof sourceID !== "string" || sourceID.length === 0) {
-      return refuse(
-         `and is joined through a refinement (\`… extend { … }\`) rather than ` +
-            `by name, so the served copy cannot bind the join to that source's ` +
-            `stored table. Declare the refinement on a named source and join ` +
-            `that`,
-      );
-   }
-   const source = splitSourceID(sourceID)?.name || sourceID;
-   if (!declaresStorage(f.annotations)) {
-      return refuse(
-         `and '${source}' is not materialized into a storage destination, so ` +
-            `the join has no stored table to read per caller. Give '${source}' ` +
-            `\`#@ persist … storage=\`, or drop \`storage=\` from this source`,
-      );
-   }
-
-   const target: Record<string, unknown> = { ...f };
-   for (const key of JOIN_ONLY_KEYS) delete target[key];
-   const inner = classifyDef(target, depth + 1);
-   if (!inner.ok) {
-      return refuse(
-         `and '${source}' could not itself be materialized per caller: ` +
-            inner.detail,
-      );
-   }
-   return {
-      ok: true,
-      joinedTerms: [
-         { alias: label, source, terms: inner.terms },
-         ...(inner.joinedTerms ?? []).map((nested) => ({
-            ...nested,
-            alias: `${label}.${nested.alias}`,
-         })),
-      ],
-   };
-}
-
-/**
- * How many admitted given-scoped joins may nest. Real grant chains are one or
- * two deep; the bound stops a pathological model recursing without limit.
- */
-const MAX_JOIN_DEPTH = 4;
-
-/**
- * Whether compiled annotations declare `#@ persist … storage=<non-empty>`, read
- * the way Malloy's own `checkPersistAnnotation` reads `#@ persist`. Fails closed:
- * unreadable annotations do not declare storage.
- */
-function declaresStorage(annotations: unknown): boolean {
-   if (annotations === undefined || annotations === null) return false;
-   try {
-      const tag = readRouteIfAny(
-         new Annotations(
-            annotations as ConstructorParameters<typeof Annotations>[0],
-         ),
-         "@",
-      );
-      if (!tag?.has("persist")) return false;
-      return destinationOf(tag, "persist") !== undefined;
-   } catch {
-      return false;
-   }
 }
 
 /**
@@ -1004,12 +887,11 @@ function dynamicTerm(entry: object): DynamicTerm {
 }
 
 // ---------------------------------------------------------------------------
-// The one `where:` term classifier (materialization v2 plan, Consolidation):
+// The one `where:` term classifier:
 // every term of a compiled source by what it depends on beside the stored
 // columns: nothing (fixed), a given, the current time, or both.
 // ---------------------------------------------------------------------------
 
-/** What one `where:` term of a compiled source depends on. */
 type WhereTermDependency =
    /** Neither a given nor the current time: built once, never re-applied. */
    | { kind: "fixed" }
@@ -1037,7 +919,6 @@ type WhereTermDependency =
     */
    | { kind: "given_and_current_time"; term: DynamicTerm };
 
-/** One `where:` term of a compiled source, classified. */
 export interface ClassifiedWhereTerm {
    /** The author's text of the term, or "" when the compiler recorded none. */
    code: string;
@@ -1275,7 +1156,6 @@ function readNow(
    };
 }
 
-/** A one-segment field reference's name, or undefined. */
 function readField(e: NowExpr | undefined): string | undefined {
    if (!e || e.node !== "field" || !Array.isArray(e.path)) return undefined;
    if (e.path.length !== 1 || typeof e.path[0] !== "string") return undefined;
@@ -1365,7 +1245,6 @@ function dependsOnCurrentTime(
    return false;
 }
 
-/** Whether an expression reads a field whose value depends on the current time. */
 function readsTimeField(e: unknown, timeFields: ReadonlySet<string>): boolean {
    if (timeFields.size === 0) return false;
    const paths = new Set<string>();

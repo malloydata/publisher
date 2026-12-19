@@ -27,35 +27,45 @@ import type {
 } from "@malloydata/malloy";
 import type { components } from "../../api";
 import { errorCodeOf } from "../../error_code";
+import { withoutMetrics } from "../../telemetry";
 import { SERVER_VERSION } from "../../version";
 import { exploreOf, outputColumnsOf } from "../governance/ir/compiled_model";
-import { quoteTablePath } from "../quoting";
-import type { Collation, TableCollations } from "./domain/collation";
-import type { ColumnContract } from "./domain/column_contract";
+import { TablePath } from "../quoting";
+import { parseSourceID } from "../source_identity";
+import {
+   BINARY_COLLATION,
+   type Collation,
+   type TableCollations,
+} from "./domain/collation";
+import {
+   type ColumnContract,
+   dialectReadsCollations,
+} from "./domain/column_contract";
 import { underCompilerKeys } from "./domain/binding";
 import type { ManifestEntry, ObservedColumns } from "./domain/types";
-import { instructionTier } from "./domain/placement";
 import { upstreamTypesOf } from "./domain/upstream_schemas";
-import type { Tier } from "./domain/vocabulary";
+import { sourcesInDependencyOrder } from "./domain/compiled_build_plan";
 import {
    builtCollationIdentities,
    describedNativeTypes,
    liveCollationsOf,
 } from "./run/column_contract_capture";
-import { capabilitiesOf } from "./domain/dialect";
+import { capabilitiesOf, readsCollationsPerDataset } from "./domain/dialect";
 import {
-   readsCollations,
-   readsDescribedNativeTypes,
-} from "./run/warehouse_sql";
-import {
-   buildSQLOf,
-   compileRunPlan,
-   projectToStoredColumns,
-   type RunPlan,
-} from "./run/run_plan";
+   containerOfTableName,
+   type TargetContainerReading,
+} from "./domain/target_containers";
+import { readTargetContainer } from "./run/target_container_read";
+import { connectionConfigOf } from "../connection_type";
+import { PUBLISHER } from "../dialects/publisher";
+import { BigQueryCatalog, columnKey } from "./serve/collation/bigquery";
+import { catalogIO } from "./serve/collation/catalog_io";
+import { readsDescribedNativeTypes } from "./run/warehouse_sql";
+import { buildSQLOf, compileRunPlan, type RunPlan } from "./run/run_plan";
+import { strictMissSourceId } from "./run/build_upstreams";
+import { overStoredSource } from "./run/rollup_key_checks";
 import { deriveSelfInstructions } from "./run/run_instructions";
-import { pairLeafRefusal } from "./run/pair_leaf_gate";
-import type { TablePlan } from "./domain/table_plans";
+import { pairLeafRefusal, pairLeafReliance } from "./run/pair_leaf_gate";
 import {
    predictedCollations,
    predictedObservedColumns,
@@ -64,8 +74,8 @@ import {
    type PredictionMethod,
    simulatedContract,
 } from "./simulated_columns";
-import { persistSourceQueryTimezone } from "./stored_column_types";
 import {
+   predictInlineRefusal,
    predictKeys,
    type PredictedKey,
    ReadBudget,
@@ -87,15 +97,12 @@ interface SimulatedTable {
    address: string;
    sourceID: string;
    sourceName: string;
-   tier: Tier;
    /** The source's warehouse connection. */
    connectionName: string;
    /** The source's warehouse dialect. */
    dialect: string;
-   /** The storage destination, on the storage tier. */
-   destinationName?: string;
    physicalTableName: string;
-   /** What a build would run: the CTAS's SELECT, or the destination's read. */
+   /** What a build would run: the CTAS's SELECT. */
    buildSQL: string;
    /**
     * The SQL its reads were made over: the build SQL with every stored
@@ -110,6 +117,11 @@ interface SimulatedTable {
    method: PredictionMethod;
    /** Each string column's live collation, when the build SQL's were read. */
    liveCollations?: ReadonlyMap<string, Collation>;
+   /**
+    * BigQuery: each string column's collation as a build's contract would
+    * record it, from a dry run; a column absent is unknown.
+    */
+   recordedCollations?: ReadonlyMap<string, string>;
    /** The key checks a build would record, predicted. */
    keys: readonly PredictedKey[];
    /** What simulation states of the table, each with its basis. */
@@ -129,6 +141,8 @@ export interface SimulatedBuild {
    entries: Record<string, ManifestEntry>;
    /** The reads it could not make, for the caller to log. */
    notes: readonly SimulationNote[];
+   /** What its warehouse reads came to, for the caller to count. */
+   reads: ReadBudget["tally"];
 }
 
 /** What a simulated build read of one table, kept until an explicit reload. */
@@ -139,6 +153,11 @@ interface CachedRead {
    live: ReadonlyMap<string, Collation> | undefined;
    /** A database table's: each string column's collation identity. */
    identities?: ReadonlyMap<string, string | null>;
+   /**
+    * BigQuery: each string column's collation as a build's contract records
+    * it, from a dry run of the build SQL; a column absent is unknown.
+    */
+   recorded?: ReadonlyMap<string, string>;
    /** Each column's native type, as the warehouse types the output. */
    natives?: ReadonlyMap<string, string>;
 }
@@ -190,7 +209,9 @@ export class SimulationCache {
       }
       for (const key of [...this.values.keys()]) {
          const [kind, address] = key.split("\u0000");
-         if (kind === "key" && !addresses.has(address)) this.values.delete(key);
+         if ((kind === "key" || kind === "inline") && !addresses.has(address)) {
+            this.values.delete(key);
+         }
       }
    }
 }
@@ -203,30 +224,25 @@ interface SimulateBuildRequest {
    packageName: string;
    packagePath: string;
    cache: SimulationCache;
-   /**
-    * Whether a storage destination's catalog does not exist locally (no
-    * build created it), so its tables cannot be re-rooted onto and are
-    * answered live: such a table says so in a fact.
-    */
-   destinationCatalogMissing?: (destinationName: string) => Promise<boolean>;
    /** The simulated build's time; now when absent. */
    now?: Date;
 }
 
 /** One instruction's table in the compiled plan. */
-interface PlannedInstruction {
+export interface PlannedInstruction {
    address: string;
    sourceID: string;
    source: PersistSource;
-   tier: Tier;
-   destinationName?: string;
    physicalTableName: string;
    materializedTableId: string;
 }
 
 /**
  * The tables an auto-run would build, each with its compiled source: the
- * instructions the run derives with no prior run to carry from.
+ * instructions the run derives with no prior run to carry from, in the order
+ * the run's stored builder walks them (`sourcesInDependencyOrder`), each
+ * table at the first source that routes to it, as the run builds it there
+ * and skips every other route.
  */
 function plannedInstructions(
    runPlan: RunPlan,
@@ -244,25 +260,19 @@ function plannedInstructions(
       },
       { forceRefresh: true },
    );
-   const sourceIDOf = new Map<string, string>();
-   for (const [sourceID, address] of Object.entries(runPlan.addresses ?? {})) {
-      if (typeof address === "string" && runPlan.tables[sourceID]) {
-         if (!sourceIDOf.has(address)) sourceIDOf.set(address, sourceID);
-      }
-   }
-   return instructions.flatMap((instruction) => {
-      const sourceID = sourceIDOf.get(instruction.sourceEntityId);
-      const table = sourceID ? runPlan.tables[sourceID] : undefined;
-      if (!sourceID || !table) return [];
+   const byAddress = new Map(instructions.map((i) => [i.sourceEntityId, i]));
+   return sourcesInDependencyOrder(runPlan.builds).flatMap(({ sourceID }) => {
+      const address = runPlan.addresses?.[sourceID];
+      const table = runPlan.tables[sourceID];
+      const instruction =
+         typeof address === "string" ? byAddress.get(address) : undefined;
+      if (!instruction || !table) return [];
+      byAddress.delete(instruction.sourceEntityId);
       return [
          {
             address: instruction.sourceEntityId,
             sourceID,
             source: table.source,
-            tier: instructionTier(instruction),
-            ...(instruction.destination
-               ? { destinationName: instruction.destination }
-               : {}),
             physicalTableName: instruction.physicalTableName,
             materializedTableId: instruction.materializedTableId,
          },
@@ -331,31 +341,34 @@ async function describedFields(
 }
 
 /**
- * The SQL each table's build would run, over `databaseEntries`: the database
- * tables the run builds before it, or none, for the SQL its reads are made
- * over (every stored upstream inlined, so no read reaches a table the
- * simulation never creates, nor an earlier local run's at the same name).
+ * The SQL a table's build would run, rendered strictly over
+ * `databaseEntries`, the database tables predicted built before it, as a run
+ * renders over the tables it built so far, so an upstream it reads that is
+ * not among them is a strict miss; or, with none, permissively, for the SQL
+ * its reads are made over (every stored upstream inlined, so no read
+ * reaches a table the simulation never creates, nor an earlier local run's
+ * at the same name).
  */
 function renderedSQL(
    planned: PlannedInstruction,
-   databaseEntries: Record<string, { tableName: string }>,
+   databaseEntries: Record<string, { tableName: string }> | undefined,
    compilerKeys: Record<string, string> | undefined,
    runPlan: RunPlan,
 ): string {
-   // A warehouse SQL reads no `storage=` table: a storage upstream is
-   // inlined, as a run's warehouse render inlines it.
    const manifest = underCompilerKeys(
-      { entries: databaseEntries, strict: false },
+      { entries: databaseEntries ?? {}, strict: databaseEntries !== undefined },
       compilerKeys,
    );
-   const buildSQL = buildSQLOf(
-      planned.source,
-      manifest,
-      runPlan.tables[planned.sourceID]?.target,
-   );
-   return planned.tier === "storage"
-      ? projectToStoredColumns(planned.source, buildSQL)
-      : buildSQL;
+   // The build compiles what the run's does: over its upstreams' tables
+   // when the plan builds it so.
+   const over = databaseEntries && overStoredSource(runPlan, planned.sourceID);
+   return over
+      ? buildSQLOf(over, manifest)
+      : buildSQLOf(
+           planned.source,
+           manifest,
+           runPlan.tables[planned.sourceID]?.target,
+        );
 }
 
 /** The note of a collation read that answered not every string column. */
@@ -414,6 +427,102 @@ async function noted<T>(
    }
 }
 
+/**
+ * One run's BigQuery reads, by key, shared by every table the run simulates
+ * so a canary dry run, a dataset's catalog and a destination dataset are
+ * each read once per run. Never kept between runs: a read that failed stays
+ * failed in the map, and the next save asks again.
+ */
+export type RunReads = Map<string, Promise<unknown>>;
+
+/**
+ * BigQuery: the collation each of `columns` of `sql` would hold in the table
+ * a build writes at `tableName`, named as a build's contract records it
+ * (`binary`, or `bigquery:<name>`), read without running `sql`, from one dry
+ * run of it. It is the query-time check's own read
+ * (`BigQueryCatalog.resultCollations`): a `CREATE TABLE AS` keeps each
+ * column's collation, which the dry run's result schema names. A column
+ * reads `binary` only when the result schema names no collation for it,
+ * every table the dry run references lists no collated column in its
+ * dataset's catalog, and the destination dataset sets no default collation
+ * (which a column created with none takes). A column left unproved is
+ * absent, which the caller reads as unknown, never as binary.
+ *
+ * Throws when a read a later save may answer failed: the dry run itself (a
+ * rate limit, the network, a refused job), a referenced dataset's catalog,
+ * or the destination dataset's metadata. The caller notes it and reads
+ * again. A `publisher` proxy runs no dry run here (the host holds the
+ * warehouse connection), so every column is absent.
+ */
+export async function dryRunCollations(args: {
+   connection: MalloyConnection;
+   sql: string;
+   columns: readonly string[];
+   /** The table a build writes, unquoted: its container is the destination dataset. */
+   tableName: string;
+   reads: RunReads;
+}): Promise<Map<string, string>> {
+   const { connection, columns, reads } = args;
+   const config = connectionConfigOf(connection) as
+      | { type?: unknown }
+      | undefined;
+   if (columns.length === 0 || config?.type === PUBLISHER.type) {
+      return new Map();
+   }
+   const read = await new BigQueryCatalog(
+      reads,
+      catalogIO(connection),
+      connection.name,
+   ).resultCollations(
+      args.sql,
+      columns.map((c) => [c]),
+   );
+   if (read.gap === "dry_run_failed") {
+      throw new Error("the build SQL's dry run failed");
+   }
+   if (read.gap === "referenced_table_unread") {
+      throw new Error("a dataset the build SQL reads could not be read");
+   }
+   const out = new Map(
+      columns.flatMap((c) => {
+         const identity = read.identities.get(columnKey([c]));
+         return identity === undefined ? [] : [[c, identity] as const];
+      }),
+   );
+   const binary = [...out].filter(([, id]) => id === BINARY_COLLATION);
+   if (
+      binary.length > 0 &&
+      !(await createsBinaryStrings(connection, args.tableName, reads))
+   ) {
+      for (const [c] of binary) out.delete(c);
+   }
+   return out;
+}
+
+/**
+ * Whether a string column a build creates with no collation at `tableName`
+ * is byte-wise: its dataset was read and sets no default collation. Read
+ * once per run and dataset. False for a name with no dataset, and for a
+ * dataset not found or not read; throws when the read fails.
+ */
+async function createsBinaryStrings(
+   connection: MalloyConnection,
+   tableName: string,
+   reads: RunReads,
+): Promise<boolean> {
+   const container = containerOfTableName(tableName);
+   if (container === undefined) return false;
+   const key = JSON.stringify([connection.name, "destination", container]);
+   let reading = reads.get(key) as Promise<TargetContainerReading> | undefined;
+   if (!reading) {
+      reading = readTargetContainer(connection, container);
+      reading.catch(() => undefined);
+      reads.set(key, reading);
+   }
+   const found = await reading;
+   return "found" in found && found.defaultCollation === undefined;
+}
+
 /** What one table's metadata reads found, from the cache or read now. */
 async function tableReads(
    planned: PlannedInstruction,
@@ -423,6 +532,7 @@ async function tableReads(
       cache: SimulationCache;
       note: (note: SimulationNote) => void;
       budget: ReadBudget;
+      bigqueryReads: RunReads;
    },
 ): Promise<CachedRead> {
    const cached = context.cache.read(planned.address, readSQL);
@@ -433,6 +543,7 @@ async function tableReads(
    let natives: ReadonlyMap<string, string> | undefined;
    let live: ReadonlyMap<string, Collation> | undefined;
    let identities: ReadonlyMap<string, string | null> | undefined;
+   let recorded: ReadonlyMap<string, string> | undefined;
    // A read that failed, or never started because the budget was spent, is
    // not kept: a later save reads it again, so each save makes progress
    // through a large package. One that started and ran out of time is kept
@@ -460,7 +571,31 @@ async function tableReads(
             retry,
          );
       }
-      if (planned.tier === "database") {
+      if (readsCollationsPerDataset(connection.dialectName)) {
+         recorded = await noted(
+            context.budget,
+            noteOf("collations"),
+            () =>
+               dryRunCollations({
+                  connection,
+                  sql: readSQL,
+                  columns: names.strings,
+                  tableName: planned.physicalTableName,
+                  reads: context.bigqueryReads,
+               }),
+            retry,
+         );
+         // Every string is judged, the ones the dry run left unproved (or
+         // the whole read, when it failed and is asked again next save)
+         // unknown. Never unread: a BigQuery string recorded with no
+         // collation would read as byte-wise.
+         live = new Map(
+            names.strings.map((c) => [
+               c,
+               recorded?.get(c) === BINARY_COLLATION ? "binary" : "unknown",
+            ]),
+         );
+      } else {
          identities = await noted(
             context.budget,
             noteOf("collations"),
@@ -473,19 +608,19 @@ async function tableReads(
                ),
             retry,
          );
-      }
-      live = await noted(
-         context.budget,
-         noteOf("collations"),
-         () => liveCollationsOf(connection, readSQL)(names.strings),
-         retry,
-      );
-      // A collation read that fails answers no column rather than throwing
-      // (`liveCollationsOf`): a string it left out was not read, so the
-      // read failed and is asked again next save.
-      if (live && !answersEvery(live, names.strings)) {
-         retry.any = true;
-         noteOf("collations")()(COLLATIONS_UNREAD);
+         live = await noted(
+            context.budget,
+            noteOf("collations"),
+            () => liveCollationsOf(connection, readSQL)(names.strings),
+            retry,
+         );
+         // A collation read that fails answers no column rather than
+         // throwing (`liveCollationsOf`): a string it left out was not read,
+         // so the read failed and is asked again next save.
+         if (live && !answersEvery(live, names.strings)) {
+            retry.any = true;
+            noteOf("collations")()(COLLATIONS_UNREAD);
+         }
       }
    }
    const read: CachedRead = {
@@ -494,13 +629,14 @@ async function tableReads(
       live,
       ...(natives ? { natives } : {}),
       ...(identities ? { identities } : {}),
+      ...(recorded ? { recorded } : {}),
    };
    if (!retry.any) context.cache.keep(planned.address, read);
    return read;
 }
 
-/** One table's prediction, entry included. */
-async function simulateTable(
+/** One table's prediction, entry included. Exported for its spec. */
+export async function simulateTable(
    planned: PlannedInstruction,
    context: {
       runPlan: RunPlan;
@@ -512,7 +648,7 @@ async function simulateTable(
       packagePath: string;
       note: (note: SimulationNote) => void;
       budget: ReadBudget;
-      destinationCatalogMissing?: (destinationName: string) => Promise<boolean>;
+      bigqueryReads: RunReads;
    },
 ): Promise<SimulatedTable> {
    const { runPlan, sql, builtAt } = context;
@@ -538,11 +674,9 @@ async function simulateTable(
    const method: PredictionMethod =
       reads.fields && !typesGuessed ? "described" : "declared";
    const columns = predictStoredColumns({
-      tier: planned.tier,
       dialect,
       fields: reads.fields ?? declaredFields(source),
       declared: declaredTypes(source),
-      queryTimezone: persistSourceQueryTimezone(source),
       natives: {
          ...(reads.natives ? { described: reads.natives } : {}),
          ...(upstreamTypes ? { upstream: upstreamTypes } : {}),
@@ -551,8 +685,7 @@ async function simulateTable(
    // A database table's strings, on an engine whose collations are read,
    // whose read did not answer: unread, never a read `none`.
    const collationsUnread =
-      planned.tier === "database" &&
-      readsCollations(dialect) &&
+      dialectReadsCollations(dialect) === true &&
       (capabilitiesOf(dialect).stringCollation === "column"
          ? reads.identities === undefined
          : reads.live === undefined ||
@@ -561,54 +694,37 @@ async function simulateTable(
               columns.filter((c) => c.isString).map((c) => c.name),
            ));
    const collations = predictedCollations({
-      tier: planned.tier,
       columns,
       ...(reads.live && !collationsUnread ? { live: reads.live } : {}),
       ...(reads.identities ? { identities: reads.identities } : {}),
+      ...(reads.recorded ? { recorded: reads.recorded } : {}),
    });
    const base = {
       address: planned.address,
       sourceID: planned.sourceID,
       sourceName: source.name,
-      tier: planned.tier,
       connectionName: source.connectionName,
       dialect,
-      ...(planned.destinationName
-         ? { destinationName: planned.destinationName }
-         : {}),
       physicalTableName: planned.physicalTableName,
       buildSQL: sql,
       readSQL: context.readSQL,
       columns,
       collations,
       observed: predictedObservedColumns({
-         tier: planned.tier,
          sourceDialect: dialect,
          columns,
          collations,
       }),
       method,
       ...(reads.live ? { liveCollations: reads.live } : {}),
+      ...(reads.recorded ? { recordedCollations: reads.recorded } : {}),
    };
    const keys = await predictKeys(base, runPlan, context);
    const facts = await simulationFacts(base, source, keys, context);
-   if (
-      planned.destinationName &&
-      (await context.destinationCatalogMissing?.(planned.destinationName))
-   ) {
-      facts.push({
-         fact: "destination",
-         value: `no catalog of storage destination "${planned.destinationName}" exists locally, so the served copy cannot re-root onto this table and its queries are reported answered live; against a destination whose catalog exists (the host's), it may serve`,
-         basis: "not_knowable_locally",
-      });
-   }
    const contract = simulatedContract({
-      tier: planned.tier,
       sourceDialect: dialect,
       columns,
       collations,
-      ...(reads.live ? { live: reads.live } : {}),
-      upstreamTypes,
       ...(collationsUnread
          ? {
               collationsUnread: new Set(
@@ -638,134 +754,106 @@ async function simulateTable(
       materializedTableId: planned.materializedTableId,
       physicalTableName: planned.physicalTableName,
       connectionName: source.connectionName,
-      ...(planned.destinationName
-         ? { storageDestinationName: planned.destinationName }
-         : {}),
       realization: "COPY",
       schema,
-      ...(planned.tier === "database"
-         ? {
-              nativeSchema: columns.map((c) => ({
-                 name: c.name,
-                 type: c.nativeType,
-              })),
-           }
-         : {}),
+      nativeSchema: columns.map((c) => ({ name: c.name, type: c.nativeType })),
       rowCount: null,
       buildDurationMs: null,
       queryCostBytes: null,
       contract,
       builtAt,
+      builtAddress: planned.address,
       mode: "simulated",
    };
    return { ...base, keys, facts, contract, entry };
 }
 
 /**
- * The pair tables a table's build reads with the join put back
- * (text/pair_reroot.ts), each with the leaf key checks the build relies on:
- * a database view or query over one (`overStoredBase`), a `storage=` one
- * over one in its destination (`storedInDestination`), and an extension
- * table over a pair parent (`buildsOver.mode.pair`).
+ * Why a run would refuse to build `planned` before it renders, in the run's
+ * order: a pair table it builds over does not record its leaf key check
+ * passed ({@link pairLeafReliance}, as the upstream's predicted contract
+ * says), or one of its inlined join_ones fails the run's own check
+ * ({@link predictInlineRefusal}). Undefined when the run would build it.
  */
-function pairLeafReliance(
-   table: TablePlan | undefined,
-): { sourceID: string; leafKeys: readonly string[] }[] {
-   const out: { sourceID: string; leafKeys: readonly string[] }[] = [];
-   const over = table?.kind === "view" ? table.overStoredBase : undefined;
-   if (over?.pairLeafKeys && over.rerootedSourceID) {
-      out.push({
-         sourceID: over.rerootedSourceID,
-         leafKeys: over.pairLeafKeys,
-      });
-   }
-   const stored =
-      table?.kind === "view" || table?.kind === "persist"
-         ? table.storedInDestination
-         : undefined;
-   for (const u of stored?.upstreams ?? []) {
-      if (u.pairLeafKeys) {
-         out.push({ sourceID: u.sourceID, leafKeys: u.pairLeafKeys });
+async function refusedBeforeRender(
+   planned: PlannedInstruction,
+   runPlan: RunPlan,
+   entries: Readonly<Record<string, ManifestEntry>>,
+   context: Parameters<typeof predictInlineRefusal>[3],
+): Promise<SimulationNote | undefined> {
+   const sourceName = planned.source.name;
+   for (const upstream of pairLeafReliance(runPlan.tables, planned.sourceID)) {
+      const address =
+         upstream.sourceID === undefined
+            ? undefined
+            : runPlan.addresses?.[upstream.sourceID];
+      const entry = typeof address === "string" ? entries[address] : undefined;
+      if (
+         pairLeafRefusal(sourceName, upstream.name, upstream.leafKeys, entry)
+      ) {
+         return {
+            step: "pair_leaf",
+            sourceName,
+            code: "schema_incompatible",
+            upstreamName: upstream.name,
+         };
       }
    }
-   const parent = table?.materialize?.buildsOver;
-   if (parent?.mode.pair) {
-      out.push({
-         sourceID: parent.sourceID,
-         leafKeys: parent.mode.pair.leafKeys,
-      });
-   }
-   return out;
-}
-
-/**
- * Each simulated table a run would refuse because a pair table it builds
- * over does not record its leaf key check passed (pair_leaf_gate.ts), as its
- * predicted contract says, taken out of `tables` and `entries`, so its source
- * is predicted answered live, as one a run refuses is, never served. In run
- * order, so a table over one taken out is judged without it.
- */
-function withoutUncheckedPairBuilds(
-   planned: readonly PlannedInstruction[],
-   runPlan: RunPlan,
-   tables: Map<string, SimulatedTable>,
-   entries: Record<string, ManifestEntry>,
-   note: (note: SimulationNote) => void,
-): void {
-   for (const p of planned) {
-      if (!entries[p.address]) continue;
-      const refused = pairLeafReliance(runPlan.tables[p.sourceID]).some(
-         ({ sourceID, leafKeys }) => {
-            const address = runPlan.addresses?.[sourceID];
-            const upstream =
-               typeof address === "string" ? entries[address] : undefined;
-            return (
-               pairLeafRefusal(p.source.name, sourceID, leafKeys, upstream) !==
-               undefined
-            );
-         },
-      );
-      if (!refused) continue;
-      delete entries[p.address];
-      tables.delete(p.address);
-      note({
-         step: "pair_leaf",
-         sourceName: p.source.name,
-         code: "schema_incompatible",
-      });
-   }
+   const inline = await predictInlineRefusal(
+      { address: planned.address, sourceID: planned.sourceID, sourceName },
+      planned.source.connectionName,
+      runPlan,
+      context,
+   );
+   return inline && { step: "inline_join", sourceName, code: inline.code };
 }
 
 /**
  * Simulate `request.pkg`'s build: every table an auto-run would build, with
  * its build SQL, address, physical name, predicted columns, predicted key
  * checks, facts, contract and manifest entry.
+ *
+ * Records no metric ({@link withoutMetrics}): its plan, renders and reads
+ * reach code a run counts (an eligibility refusal, a key check, a contract
+ * capture), and a simulated table is never built.
  */
-export async function simulateBuild(
+export function simulateBuild(
+   request: SimulateBuildRequest,
+): Promise<SimulatedBuild> {
+   return withoutMetrics(() => simulateBuildUnmetered(request));
+}
+
+/** {@link simulateBuild}'s work. */
+async function simulateBuildUnmetered(
    request: SimulateBuildRequest,
 ): Promise<SimulatedBuild> {
    const builtAt = (request.now ?? new Date()).toISOString();
-   const { runPlan, packagePlan } = await compileRunPlan(request.pkg);
+   const { runPlan, packagePlan } = await compileRunPlan(
+      request.pkg,
+      undefined,
+      request.packageName,
+   );
    const planned = plannedInstructions(runPlan, request);
-   // Every database table the run builds, under the name its build writes:
-   // a downstream's SQL reads each from its table, as a run in dependency
-   // order reads it.
-   const databaseEntries: Record<string, { tableName: string }> = {};
-   for (const p of planned) {
-      if (p.tier !== "database") continue;
-      const dialect =
-         runPlan.connections.get(p.source.connectionName)?.dialectName ??
-         p.source.dialect.name;
-      databaseEntries[p.address] = {
-         tableName: quoteTablePath(p.physicalTableName, dialect),
-      };
-   }
    const tables = new Map<string, SimulatedTable>();
    const entries: Record<string, ManifestEntry> = {};
+   // The database tables predicted built so far, under the names their
+   // builds write: a downstream's build reads each from its table, and one
+   // it reads that is not here fails its strict render, as in a run.
+   const databaseEntries: Record<string, { tableName: string }> = {};
    const notes: SimulationNote[] = [];
    const note = (n: SimulationNote) => notes.push(n);
    const budget = new ReadBudget(READ_BUDGET_MS, READ_TIMEOUT_MS);
+   const bigqueryReads: RunReads = new Map();
    for (const p of planned) {
+      const refused = await refusedBeforeRender(p, runPlan, entries, {
+         cache: request.cache,
+         note,
+         budget,
+      });
+      if (refused) {
+         note(refused);
+         continue;
+      }
       let sql: string;
       let readSQL: string;
       try {
@@ -775,15 +863,26 @@ export async function simulateBuild(
             packagePlan.compilerKeys,
             runPlan,
          );
-         readSQL = renderedSQL(p, {}, packagePlan.compilerKeys, runPlan);
+         readSQL = renderedSQL(p, undefined, packagePlan.compilerKeys, runPlan);
       } catch (err) {
          // A table whose build would not render is not simulated: its
-         // source answers live, as an unbuilt one does.
-         note({
-            step: "render",
-            sourceName: p.source.name,
-            code: errorCodeOf(err),
-         });
+         // source answers live, as an unbuilt one does. A strict miss is
+         // an upstream the run would not have built before it.
+         const missed = strictMissSourceId(err);
+         note(
+            missed
+               ? {
+                    step: "upstream_not_built",
+                    sourceName: p.source.name,
+                    code: "chained_upstream_missing",
+                    upstreamName: nameOfSourceID(runPlan, missed.sourceID),
+                 }
+               : {
+                    step: "render",
+                    sourceName: p.source.name,
+                    code: errorCodeOf(err),
+                 },
+         );
          continue;
       }
       const origin = packagePlan.plan?.sources?.[p.sourceID]?.origin as
@@ -799,14 +898,30 @@ export async function simulateBuild(
          packagePath: request.packagePath,
          note,
          budget,
-         ...(request.destinationCatalogMissing
-            ? { destinationCatalogMissing: request.destinationCatalogMissing }
-            : {}),
+         bigqueryReads,
       });
       tables.set(p.address, table);
       entries[p.address] = table.entry;
+      databaseEntries[p.address] = {
+         tableName: TablePath.renderManifest(
+            p.physicalTableName,
+            table.dialect,
+         ),
+      };
    }
-   withoutUncheckedPairBuilds(planned, runPlan, tables, entries, note);
    request.cache.retain(new Set(planned.map((p) => p.address)));
-   return { builtAt, tables, entries, notes };
+   return { builtAt, tables, entries, notes, reads: { ...budget.tally } };
+}
+
+/** A source's name, as a note gives it: the plan's, else its sourceID's. */
+function nameOfSourceID(
+   runPlan: RunPlan,
+   sourceID: string | undefined,
+): string | undefined {
+   if (sourceID === undefined) return undefined;
+   return (
+      runPlan.tables[sourceID]?.source.name ??
+      parseSourceID(sourceID)?.name ??
+      sourceID
+   );
 }

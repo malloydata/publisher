@@ -3,11 +3,15 @@
 
 import type { PackageLookup } from "../service/environment_ports";
 import {
+   countDuckDBRefusal,
    EnvironmentNotFoundError,
+   errorDetailFields,
+   errorRetry,
+   errorScope,
    errorMapping,
    errorReason,
    logInternalFailure,
-   ModelNotFoundError,
+   modelNotQueryable,
    type ErrorMapping,
 } from "../errors";
 import {
@@ -49,9 +53,17 @@ export function classifyToolError(
    identifier: string,
    error: unknown,
 ): ErrorDetails {
+   countDuckDBRefusal(error);
    const details = toolErrorDetails(operation, identifier, error);
    const reason = errorReason(error);
-   return reason ? { ...details, reason } : details;
+   const fields = errorDetailFields(error);
+   return {
+      ...details,
+      ...(reason ? { reason } : {}),
+      retry: errorRetry(error),
+      scope: errorScope(error),
+      ...(fields ? { details: fields } : {}),
+   };
 }
 
 function toolErrorDetails(
@@ -110,8 +122,8 @@ export const MCP_MODEL_RESOLUTION = {
    resolveModel: resolveCommandModel,
    refuseNotebook: true,
    eagerCompile: true,
-   modelNotFound: (ids: QueryModelIds) =>
-      new ModelNotFoundError(modelNotFoundDetails(ids).message),
+   modelNotFound: ({ modelPath }: QueryModelIds) =>
+      modelNotQueryable(modelPath),
 } satisfies QueryResolutionOptions;
 
 /** MCP's refusal of a model the package does not serve as queryable (a notebook, or no such file). */
@@ -148,7 +160,7 @@ export function mapQuerySetupError(
          "[MCP Server Error] Error accessing package/model for query",
          { ...fields, error },
       );
-      return getInternalError("executeQuery (Setup)", error);
+      return getInternalError("executeQuery (Setup)", error, { logged: true });
    }
    logger.warn("[MCP Tool executeQuery] model setup refused", {
       ...fields,
@@ -183,7 +195,7 @@ export async function getModelForQuery(
             ...MCP_MODEL_RESOLUTION,
             modelNotFound: () => {
                refusal = modelNotFoundDetails(fields);
-               return new ModelNotFoundError(refusal.message);
+               return modelNotQueryable(modelPath);
             },
          },
       );

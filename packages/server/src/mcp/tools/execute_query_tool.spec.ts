@@ -30,7 +30,7 @@ import {
    PackageVersionError,
    QueryTimeoutError,
    ResultTruncatedError,
-   ServiceUnavailableError,
+   AdmissionRefusedError,
 } from "../../errors";
 
 // Capture the handler registerExecuteQueryTool passes to McpServer.registerTool, so it
@@ -81,10 +81,12 @@ function captureTool(
    const fakeServer = {
       registerTool: (
          _name: string,
-         { inputSchema: s }: { inputSchema: Record<string, unknown> },
+         {
+            inputSchema: s,
+         }: { inputSchema: { shape: Record<string, unknown> } },
          h: Handler,
       ) => {
-         shape = s;
+         shape = s.shape;
          handler = h;
       },
    };
@@ -123,7 +125,7 @@ function parse(result: { content: Array<{ resource?: { text: string } }> }) {
  * `environment.assertCanAdmitQuery()`, which runs outside it, so a test that
  * trips that path passes even with the catch's classifyToolError call reverted.
  * Failing at runQuery puts the error where QuerySlots.tryAcquire's
- * ServiceUnavailableError lands, which is the case that was reported.
+ * AdmissionRefusedError lands, which is the case that was reported.
  */
 function storeWhoseQueryThrows(error: unknown): Partial<EnvironmentStore> {
    return {
@@ -139,7 +141,9 @@ function storeWhoseQueryThrows(error: unknown): Partial<EnvironmentStore> {
                getModel: () => ({
                   getType: () => "model",
                   getCompilationError: () => undefined,
+                  isFileOnSurface: () => true,
                   carriesReportTag: () => false,
+                  assertFileOnSurface: () => {},
                   getModel: async () => ({}),
                   runQuery: async () => {
                      throw error;
@@ -190,7 +194,9 @@ function storeCapturingMetadata(
                getModel: () => ({
                   getType: () => "model",
                   getCompilationError: () => undefined,
+                  isFileOnSurface: () => true,
                   carriesReportTag: () => false,
+                  assertFileOnSurface: () => {},
                   getModel: async () => ({}),
                   runQuery: async (
                      _audit: unknown,
@@ -255,13 +261,13 @@ describe("execute_query error classification", () => {
 
    it("tells an at-capacity caller to retry, not to check its Malloy", async () => {
       // The reported bug. The slot is taken inside the tool's try, so at
-      // the concurrency cap its ServiceUnavailableError landed in a catch that
+      // the concurrency cap its AdmissionRefusedError landed in a catch that
       // funnelled everything through the Malloy helper: a 503 told the agent to
       // go verify its syntax. This is the assertion that fails if the catch
       // stops routing through classifyToolError.
       const handler = captureHandler(
          storeWhoseQueryThrows(
-            new ServiceUnavailableError("Memory limit reached"),
+            new AdmissionRefusedError("Memory limit reached"),
          ),
       );
       const parsed = parse(await handler(args));
@@ -349,21 +355,19 @@ describe("execute_query error classification", () => {
       expect(parsed.error).toContain("14000 of the 99000 rows");
    });
 
-   it("reports a query-boundary denial as not-found, not as a server fault", async () => {
-      // NotQueryableError is a deliberate 404: a hidden source should look like
-      // a missing one. Reporting it as an internal error tells the caller to
-      // contact support about a boundary that is working correctly.
+   it("reports a query-boundary denial with its own message, not as a server fault", async () => {
+      // NotQueryableError is a deliberate 404 whose message reads the same for
+      // a hidden source and a missing one. It names only the caller's own word
+      // and the published sources, as the REST body does.
+      const message =
+         "No published source named 'salaries' in index.malloy. Published sources: orders. Fix: query one of those.";
       const handler = captureHandler(
-         storeWhoseQueryThrows(
-            new NotQueryableError('No queryable source "salaries".'),
-         ),
+         storeWhoseQueryThrows(new NotQueryableError(message)),
       );
       const parsed = parse(await handler(args));
-      expect(parsed.error).toContain("Resource not found");
+      expect(parsed.error).toBe(message);
       expect(parsed.error).not.toContain("unexpected internal error");
-      // The class exists so a hidden target is indistinguishable from a missing
-      // one; echoing the name back would undo that.
-      expect(parsed.error).not.toContain("salaries");
+      expect(JSON.stringify(parsed.suggestions)).toContain("get_context");
    });
 
    it("passes an off-surface refusal through with its reason, not as a typo", async () => {
@@ -540,13 +544,12 @@ describe("execute_query includeHiddenFilesAndSources", () => {
    it("is not offered, and true is ignored, unless the config turns it on", async () => {
       // No config file is what every server without the block gets, an
       // eval's included: an agent answering over the curated surface must not
-      // be able to leave it. A non-boolean value is warned about and ignored.
+      // be able to leave it. A non-boolean value fails startup instead, which
+      // the settings contract covers.
       for (const mcp of [
          undefined,
          {},
          { includeHiddenFilesAndSources: false },
-         { includeHiddenFilesAndSources: "true" },
-         "on",
       ]) {
          for (const call of calls) {
             const { store, capturedPrivileges } = storeCapturingMetadata();
@@ -726,7 +729,9 @@ describe("execute_query on a package with published versions", () => {
                      getModel: () => ({
                         getType: () => "model",
                         getCompilationError: () => undefined,
+                        isFileOnSurface: () => true,
                         carriesReportTag: () => false,
+                        assertFileOnSurface: () => {},
                         getModel: async () => ({}),
                         runQuery: async () => {
                            if (options.queryError) throw options.queryError;

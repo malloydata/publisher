@@ -7,7 +7,8 @@
  * and the per-tier eligibility records the serve side requires.
  */
 
-import { refusalKey, tierOf } from "./refusal_key";
+import type { AnnotationFields } from "../domain/types";
+import { refusalKey } from "./refusal";
 import { errorCodeOf } from "../../../error_code";
 import { components } from "../../../api";
 import { MaterializationEligibilityError } from "../../../errors";
@@ -18,7 +19,7 @@ import {
    tableNamesMeet,
 } from "../domain/table_name";
 import type { PersistSource } from "@malloydata/malloy";
-import { logger } from "../../../logger";
+import { reportPlanDiagnostic } from "./plan_diagnostics";
 import { errMessage } from "../../../utils";
 import {
    planAddressOf,
@@ -26,37 +27,27 @@ import {
    type TableFolds,
 } from "./addressing";
 import {
-   assertBuildReadsNoCurrentTime,
    assertDatabasePersistNotAuthorizeGated,
-   assertMaterializationEligible,
    assertNoUnboundParameter,
    assertPlacementNamed,
    assertTierEligible,
-   gateEnforcedAtRead,
-   holdsOnlyUngatedRows,
-   storageKeepsOwnGate,
    type TierGateInputs,
 } from "./materialization_eligibility";
 import {
    MATERIALIZATION_TABLE_COLLISION_CODE,
-   MATERIALIZE_INVALID_CODE,
-   PERSIST_INVALID_CODE,
-   PERSIST_QUERY_INVALID_CODE,
-   PERSIST_VIEW_INVALID_CODE,
    type PackageAnnotationFinding,
 } from "../../annotation_reader";
 import { MATERIALIZE_ROUTE } from "./build_file_generator";
 import type { SourceBuild } from "../domain/compiled_build_plan";
-import type {
-   DatabaseSourceEligibility,
-   SourceEligibility,
-} from "../domain/package_plan";
-import { materializeRefusalFinding } from "./materialize_plan";
+import type { DatabaseSourceEligibility } from "../domain/package_plan";
+import { materializeRefusal } from "./materialize_plan";
+import { refusalCodesOf, refusalFinding } from "./refusal";
 import {
    isPersistedResultSourceID,
    type TablePlan,
 } from "../domain/table_plans";
 import { deriveAnnotationFields } from "./persist_source_fields";
+import { resultOfBuildName } from "../domain/table_name";
 import { rollupGateEnforcedAtRead } from "./rollup_plan";
 
 type WireRefusedSource = components["schemas"]["RefusedSource"];
@@ -68,16 +59,14 @@ type WireRefusedSource = components["schemas"]["RefusedSource"];
 interface EligibilityPlan {
    tables: Record<string, TablePlan>;
    connectionDigests: Record<string, string>;
-   /** The plan's table folds (CompiledBuildPlan.tableFolds). */
    tableFolds?: TableFolds;
-   /** The plan's addresses (CompiledBuildPlan.addresses). */
    addresses: PlanAddresses;
-   /** See `CompiledBuildPlan.connectionTypes`. */
-   connectionTypes?: Record<string, string>;
-   /** See `CompiledBuildPlan.managedConnections`. */
    managedConnections?: readonly string[];
-   /** See `CompiledBuildPlan.accessReads`. */
    accessReads?: readonly string[];
+   persistedViews?: Readonly<
+      Record<string, { sourceName: string; viewName: string }>
+   >;
+   persistedQueries?: Readonly<Record<string, { queryName: string }>>;
    /** See `CompiledBuildPlan.versionScoped` ({@link persistTableTarget}). */
    versionScoped?: boolean;
 }
@@ -104,7 +93,7 @@ interface EligibilityPlan {
  * identity, the source's `sourceID`.
  */
 export function persistTableTarget(
-   fields: { name?: string; storage?: string },
+   fields: { name?: string },
    sourceName: string,
    connectionName: string,
    written: {
@@ -126,8 +115,7 @@ export function persistTableTarget(
    written?: string;
 } {
    const name = (fields.name || sourceName).trim();
-   const storage = fields.storage?.trim();
-   const destination = storage || connectionName;
+   const destination = connectionName;
    const readable =
       written.versionScoped || (written.defaulted ?? !fields.name?.trim());
    if (readable) {
@@ -137,7 +125,7 @@ export function persistTableTarget(
          destination,
       };
    }
-   const folded = tableNamesFoldCase(written.dialect, !!storage)
+   const folded = tableNamesFoldCase(written.dialect)
       ? name.toLowerCase()
       : name;
    // Keyed by the table segment: `main.t` and `t` may be one table, which
@@ -255,13 +243,13 @@ function sharedTableGroups(
  * `<query>__query`) as that view or query, every other source by its name.
  */
 export function authorNameOf(sourceID: string, name: string): string {
-   if (isPersistedResultSourceID(sourceID)) {
-      const view = /^(.+)__(.+)__view$/.exec(name);
-      if (view) return `view ${view[2]} of ${view[1]}`;
-      const query = /^(.+)__query$/.exec(name);
-      if (query) return `query ${query[1]}`;
+   const result = isPersistedResultSourceID(sourceID)
+      ? resultOfBuildName(name)
+      : undefined;
+   if (result?.leg === "view") {
+      return `view ${result.viewName} of ${result.sourceName}`;
    }
-   return name;
+   return result ? `query ${result.queryName}` : name;
 }
 
 /** The text a collision's message names a member by: `#@ persist source "x"`. */
@@ -276,7 +264,6 @@ function collisionSubjectOf(sourceID: string, name: string): string {
    return `#@ persist source "${name}"`;
 }
 
-/** Each member as `"name" (model)`, sorted, for a collision's message. */
 export function describeMembers(
    members: readonly { name: string; model?: string }[],
 ): string {
@@ -304,7 +291,7 @@ export function sharedTables(
          shared.set(
             member.sourceID,
             `Sources ${describeMembers(members)} all write the table ` +
-               `"${table}" in destination "${destination}", so it holds ` +
+               `"${table}" on connection "${destination}", so it holds ` +
                `whichever was built last; none is served from it, and queries ` +
                `on them are answered live. Give each a distinct name=.`,
          );
@@ -325,12 +312,11 @@ export function sharedTables(
  * collision. What still shares a table afterwards (v1 sources only) is
  * {@link sharedTables}', served live, and a load failure.
  */
-export function refuseCollidingMaterialize<
-   T extends EligibilityPlan & {
-      builds: SourceBuild[];
+export function collidingMaterialize(
+   compiled: EligibilityPlan & {
       annotationFindings?: PackageAnnotationFinding[];
    },
->(compiled: T): T {
+): Refusals {
    const refused = new Map<string, PackageAnnotationFinding>();
    for (const { table, destination, members } of sharedTableGroups(compiled)) {
       // Only a group a `#(materialize)` source is in: one of v1 sources alone
@@ -345,37 +331,35 @@ export function refuseCollidingMaterialize<
             ? `with no name=, its table takes the source's name \`${table}\``
             : `its name= \`${table}\` is a table`;
          const reason =
-            `${named} in "${destination}", which ${describeMembers(others)} also ` +
+            `${named} on connection "${destination}", which ${describeMembers(others)} also ` +
             `${others.length > 1 ? "write" : "writes"}, so each build would ` +
             `overwrite the other and one source would read the other's rows; ` +
             `give each source a distinct name=`;
          const model = compiled.tables[member.sourceID]?.modelPath ?? "";
-         const tier = tierOf(
-            destination ===
-               compiled.tables[member.sourceID]?.source.connectionName
-               ? undefined
-               : destination,
-         );
+         const tier = "database";
          // An author's names collide: invalid, which fails the load. A
          // `#@ persist` partner is refused with it, so neither side is built.
          refused.set(
             member.sourceID,
             plan
-               ? materializeRefusalFinding(
-                    {
-                       sourceName: compiled.tables[member.sourceID].source.name,
-                       sourceID: member.sourceID,
-                       reason,
-                       outcome: {
-                          malformed: MATERIALIZATION_TABLE_COLLISION_CODE,
-                          whenRelaxed: { reason: "table_name_collision", tier },
+               ? refusalFinding(
+                    materializeRefusal(
+                       {
+                          sourceName:
+                             compiled.tables[member.sourceID].source.name,
+                          sourceID: member.sourceID,
                        },
-                    },
+                       reason,
+                       {
+                          malformed: MATERIALIZATION_TABLE_COLLISION_CODE,
+                          whenRelaxed: "table_name_collision",
+                       },
+                    ),
                     model,
                  )
                : {
                     route: "@",
-                    tier: "malformed",
+                    outcome: "malformed",
                     code: MATERIALIZATION_TABLE_COLLISION_CODE,
                     message: `${collisionSubjectOf(member.sourceID, compiled.tables[member.sourceID].source.name)} is invalid: ${reason}.`,
                     subject: compiled.tables[member.sourceID].source.name,
@@ -390,12 +374,7 @@ export function refuseCollidingMaterialize<
          );
       }
    }
-   if (refused.size === 0) return compiled;
-   return withoutSources(
-      compiled,
-      [...refused.values()],
-      new Set(refused.keys()),
-   );
+   return { findings: [...refused.values()], dropped: new Set(refused.keys()) };
 }
 
 /**
@@ -410,13 +389,12 @@ export function refuseCollidingMaterialize<
  * (rollup_container.ts). Elsewhere a `name=` is the table's exact
  * name and is not rewritten.
  */
-export function refuseRewrittenNames<
-   T extends EligibilityPlan & {
-      builds: SourceBuild[];
+export function rewrittenNames(
+   compiled: EligibilityPlan & {
       annotationFindings?: PackageAnnotationFinding[];
    },
->(compiled: T): T {
-   if (!compiled.versionScoped) return compiled;
+): Refusals {
+   if (!compiled.versionScoped) return NO_REFUSALS;
    const findings: PackageAnnotationFinding[] = [];
    const drop = new Set<string>();
    for (const [sourceID, table] of Object.entries(compiled.tables)) {
@@ -433,40 +411,38 @@ export function refuseRewrittenNames<
       const sourceName = table.materialize?.sourceName ?? table.source.name;
       const author = authorNameOf(sourceID, sourceName);
       const view = /^view (.+) of (.+)$/.exec(author);
+      const materializeSpelled =
+         table.kind === "view" && table.spelling === "materialize";
+      const spelled = materializeSpelled ? "#(materialize)" : "#@ persist";
       const query = /^query (.+)$/.exec(author);
-      const [who, subject, code] = table.materialize
-         ? [
-              `#(materialize) on source "${sourceName}"`,
-              sourceName,
-              MATERIALIZE_INVALID_CODE,
-           ]
+      const [who, subject] = table.materialize
+         ? [`#(materialize) on source "${sourceName}"`, sourceName]
          : view
            ? [
-                // malloy-text: names quoted in a finding's message, not generated Malloy
-                `#@ persist on view "${view[1]}" of source "${view[2]}"`,
+                `${spelled} on view "${view[1]}" of source "${view[2]}"`,
                 `${view[2]} -> ${view[1]}`,
-                PERSIST_VIEW_INVALID_CODE,
              ]
            : query
-             ? [
-                  // malloy-text: names quoted in a finding's message, not generated Malloy
-                  `#@ persist on query "${query[1]}"`,
-                  query[1],
-                  PERSIST_QUERY_INVALID_CODE,
-               ]
-             : [
-                  // malloy-text: names quoted in a finding's message, not generated Malloy
-                  `#@ persist on source "${sourceName}"`,
-                  sourceName,
-                  PERSIST_INVALID_CODE,
-               ];
+             ? [`${spelled} on query "${query[1]}"`, query[1]]
+             : // malloy-text: names quoted in a finding's message, not generated Malloy
+               [`#@ persist on source "${sourceName}"`, sourceName];
+      const { invalid: code } = refusalCodesOf(
+         table.materialize
+            ? "materialize"
+            : view
+              ? "view"
+              : query
+                ? "query"
+                : "persist",
+         materializeSpelled ? "materialize" : undefined,
+      );
       // One finding per mistake: a `name=` an earlier check already found
       // invalid (an unquoted identifier path, say) is not reported again.
       const model = table.modelPath ?? "";
       if (
          (compiled.annotationFindings ?? []).some(
             (f) =>
-               f.tier === "malformed" &&
+               f.outcome === "malformed" &&
                f.subject === subject &&
                (f.model ?? "") === model,
          )
@@ -475,7 +451,7 @@ export function refuseRewrittenNames<
       }
       findings.push({
          route: table.materialize ? MATERIALIZE_ROUTE : "@",
-         tier: "malformed",
+         outcome: "malformed",
          code,
          message:
             `${who} is invalid: its name="${name}" starts its table's name ` +
@@ -488,8 +464,23 @@ export function refuseRewrittenNames<
       });
       drop.add(sourceID);
    }
-   return withoutSources(compiled, findings, drop);
+   return { findings, dropped: drop };
 }
+
+/** What one refusal pass refuses: the sources it drops, and why. */
+export interface Refusals {
+   findings: PackageAnnotationFinding[];
+   dropped: ReadonlySet<string>;
+   /**
+    * Of `dropped`, those left out without a refusal (a check that could not
+    * finish), each with its omission's reason (`BuildPlan.omittedSources`).
+    */
+   omitted?: ReadonlyMap<string, string>;
+   /** Sources a pass above left out unrefused that this pass refuses: their omissions are withdrawn. */
+   unomitted?: ReadonlySet<string>;
+}
+
+export const NO_REFUSALS: Refusals = { findings: [], dropped: new Set() };
 
 /**
  * The compiled plan less the sources in `drop` (neither built nor served:
@@ -531,36 +522,24 @@ export function withoutSources<
 export function tierGateInputs(
    compiled: Pick<
       EligibilityPlan,
-      "tables" | "connectionTypes" | "managedConnections" | "accessReads"
+      | "tables"
+      | "managedConnections"
+      | "accessReads"
+      | "persistedViews"
+      | "persistedQueries"
    >,
 ): TierGateInputs {
    return {
       tables: compiled.tables,
-      connectionTypes: compiled.connectionTypes,
       managedConnections: compiled.managedConnections,
       accessReads: compiled.accessReads,
+      ...(compiled.persistedViews
+         ? { persistedViews: compiled.persistedViews }
+         : {}),
+      ...(compiled.persistedQueries
+         ? { persistedQueries: compiled.persistedQueries }
+         : {}),
    };
-}
-
-export function collectSourceEligibility(
-   compiled: EligibilityPlan,
-   verdicts: ReadonlyMap<string, TableVerdict> = planVerdicts(compiled),
-): SourceEligibility {
-   const eligible: string[] = [];
-   const gateKept: string[] = [];
-   const ungated: string[] = [];
-   const refused: Record<string, string> = {};
-   for (const sourceID of Object.keys(compiled.tables)) {
-      const storage = verdicts.get(sourceID)!.storage;
-      if ("refused" in storage) {
-         refused[sourceID] = storage.refused;
-         continue;
-      }
-      eligible.push(sourceID);
-      if (storage.gateKept) gateKept.push(sourceID);
-      if (storage.ungated) ungated.push(sourceID);
-   }
-   return { eligible, refused, gateKept, ungated };
 }
 
 export function collectDatabaseSourceEligibility(
@@ -581,9 +560,11 @@ export function collectDatabaseSourceEligibility(
          try {
             sourceEntityId = planAddressOf(compiled, sourceID);
          } catch (idErr) {
-            // No id to key the refusal under; the log is the only record that
-            // it was examined and refused.
-            logger.warn(
+            // No id to key the refusal under; the finding is the only record
+            // that it was examined and refused.
+            reportPlanDiagnostic(
+               "warn",
+               "refused_source_unaddressable",
                "Dropping a refused database source: its content address could not be computed",
                {
                   sourceID,
@@ -605,7 +586,9 @@ export function collectDatabaseSourceEligibility(
       try {
          sourceEntityId = planAddressOf(compiled, sourceID);
       } catch (err) {
-         logger.warn(
+         reportPlanDiagnostic(
+            "warn",
+            "eligible_source_unaddressable",
             "Dropping an eligible database source: its content address could not be computed",
             { sourceID, sourceName: source.name, code: errorCodeOf(err) },
          );
@@ -647,11 +630,9 @@ function refusalOf(
  * What the eligibility gates decide for one planned table in the wire plan:
  * its refusal, if any, and whether it stays in `sources`.
  *
- * Tier-appropriate, BEFORE computeSourceEntityId(), which fails for a refused
- * source. Mirrors the build path: `storage=` gets the storage-destination
- * gate; plain `#@ persist` gets the database gate, which admits a resolved,
- * fully-attributed gate. The storage gate for every source would misreport
- * buildable database sources as refused.
+ * Decided BEFORE computeSourceEntityId(), which fails for a refused source.
+ * Mirrors the build path: the database gate admits a resolved,
+ * fully-attributed gate.
  *
  * A rollup over a gated base is refused UNCONDITIONALLY, but that governs
  * only whether it MATERIALIZES (enforced at build time); the plan still
@@ -660,7 +641,7 @@ function refusalOf(
  */
 function eligibilityOf(
    table: TablePlan,
-   annotationFields: Record<string, string>,
+   annotationFields: AnnotationFields,
    ctx: {
       gateInputs: TierGateInputs;
       /** The database gate's refusal of this table, decided once. */
@@ -668,7 +649,6 @@ function eligibilityOf(
    },
 ): WireVerdict {
    const { source, modelPath, rollup } = table;
-   const declaresStorage = !!annotationFields.storage;
    const refusal = (
       err: MaterializationEligibilityError,
       tier: WireRefusedSource["tier"],
@@ -680,46 +660,35 @@ function eligibilityOf(
       tier,
       reason: err.reason || fallback,
       message: errMessage(err),
+      // `neverLive` is derived from its resolved fallback where the plan
+      // attaches freshness (build_plan.ts, markNeverLive).
    });
    if (!rollup) {
       const err = refusalOf(() => {
          assertPlacementNamed(source);
          assertNoUnboundParameter(source);
-         if (declaresStorage) {
-            assertTierEligible(source, true, ctx.gateInputs, annotationFields);
-         } else if (ctx.database !== undefined) {
-            // The database gate, as decided for the table once.
+         if (ctx.database !== undefined) {
             throw ctx.database;
          }
       });
       return err
          ? {
-              refused: refusal(
-                 err,
-                 declaresStorage ? "storage" : "database",
-                 "authorize",
-              ),
+              refused: refusal(err, "database", "authorize"),
               refusal: err,
               inPlan: false,
            }
          : { inPlan: true };
    }
-   // A storage rollup runs BOTH gates; neither subsumes the other. The
-   // authorize refusal is unconditional for rollups (they group ACROSS the
-   // gated column, so cannot be row-filtered afterwards).
-   //
-   // An AUTHORIZE refusal leaves the rollup in `sources` too (Malloy
-   // synthesized it) — the coexistence the spec permits for this tier alone.
-   // A STORAGE refusal removes it: the rollup can never be written, and
-   // `Package.storageWarnings` and the auto-run would otherwise treat it as
-   // materialized/buildable.
+   // The authorize refusal is unconditional for rollups (they group ACROSS
+   // the gated column, so cannot be row-filtered afterwards). It leaves the
+   // rollup in `sources` too (Malloy synthesized it).
    //
    // Its tier is where its table would live; `origin: rollup` (set on
    // the plan's records) marks it a rollup, the one mechanism whose refusal
    // may coexist with a `sources` entry. Which gate refused is in `reason`.
    //
    // A `#(rollup)` rollup over a gated base whose gates the variant
-   // grafts at read (rows 1 and 21) is not refused for them; a v1 rollup
+   // grafts at read is not refused for them; a v1 rollup
    // always is.
    let keepsGate = false;
    const authorize = refusalOf(() => {
@@ -736,29 +705,12 @@ function eligibilityOf(
    });
    if (authorize) {
       return {
-         refused: refusal(
-            authorize,
-            declaresStorage ? "storage" : "database",
-            "authorize",
-         ),
+         refused: refusal(authorize, "database", "authorize"),
          refusal: authorize,
          inPlan: true,
       };
    }
-   if (!declaresStorage) return { inPlan: true };
-   const storage = refusalOf(() =>
-      assertMaterializationEligible(source, deriveAnnotationFields(source), {
-         gateEnforcedAtRead: keepsGate,
-         connectionTypes: ctx.gateInputs.connectionTypes,
-      }),
-   );
-   return storage
-      ? {
-           refused: refusal(storage, "storage", "authorize"),
-           refusal: storage,
-           inPlan: false,
-        }
-      : { inPlan: true };
+   return { inPlan: true };
 }
 
 /** What the wire plan keeps of one table's eligibility ({@link eligibilityOf}). */
@@ -774,7 +726,7 @@ interface WireVerdict {
 /**
  * One planned table's eligibility, decided once per plan
  * ({@link planVerdicts}): the wire plan's `refusedSources`, the bind's
- * {@link SourceEligibility} and {@link DatabaseSourceEligibility}, and the
+ * {@link DatabaseSourceEligibility}, and the
  * database sibling rule are each projected from it.
  */
 export interface TableVerdict {
@@ -783,10 +735,8 @@ export interface TableVerdict {
     * projection from deciding (thrown again where it is projected).
     */
    wire:
-      | (WireVerdict & { annotationFields: Record<string, string> })
+      | (WireVerdict & { annotationFields: AnnotationFields })
       | { failed: unknown };
-   /** Whether it may be served from a stored table ({@link SourceEligibility}). */
-   storage: { refused: string } | { gateKept: boolean; ungated: boolean };
    /**
     * The database gate's refusal, before any table it shares
     * ({@link DatabaseSourceEligibility}, the database sibling rule).
@@ -813,7 +763,7 @@ export function planVerdicts(
       const { source } = table;
       let database: unknown;
       try {
-         assertTierEligible(source, false, gateInputs);
+         assertTierEligible(source, gateInputs);
       } catch (err) {
          database = err;
       }
@@ -831,7 +781,6 @@ export function planVerdicts(
          wire = { failed: err };
       }
       const sharing = shared.get(sourceID);
-      const storage = storageVerdict(sourceID, compiled, gateInputs, sharing);
       const refusal = "failed" in wire ? database : wire.refusal;
       const counted =
          refusal instanceof MaterializationEligibilityError
@@ -839,55 +788,12 @@ export function planVerdicts(
             : undefined;
       verdicts.set(sourceID, {
          wire,
-         storage,
          ...(database !== undefined ? { database } : {}),
          ...(sharing !== undefined ? { shared: sharing } : {}),
          ...(counted ? { counted } : {}),
       });
    }
    return verdicts;
-}
-
-/**
- * Whether the table may be served from a stored table: not one it shares
- * with another source, and admitted by the storage-destination gate.
- */
-function storageVerdict(
-   sourceID: string,
-   compiled: EligibilityPlan,
-   gate: TierGateInputs,
-   sharing: string | undefined,
-): TableVerdict["storage"] {
-   if (sharing !== undefined) return { refused: sharing };
-   const { source } = compiled.tables[sourceID];
-   try {
-      const kept = gateEnforcedAtRead(sourceID, compiled, true);
-      assertMaterializationEligible(source, deriveAnnotationFields(source), {
-         gateEnforcedAtRead: kept,
-         connectionTypes: compiled.connectionTypes,
-      });
-      // A table whose build reads the current time is not served, however it
-      // was built.
-      assertBuildReadsNoCurrentTime(source, gate);
-      // A rollup's base gates are grafted on its variant, not read off the
-      // rollup's own source: one admitted past them is kept as a stored
-      // source past its own gate is.
-      const rollup = compiled.tables[sourceID].rollup;
-      return {
-         gateKept:
-            kept &&
-            (rollup !== undefined
-               ? "baseGated" in rollup && rollup.baseGated === true
-               : storageKeepsOwnGate(source, compiled)),
-         // A persisted view's or query's table is read only by its own
-         // leg, which decides a gate itself: never marked.
-         ungated:
-            !isPersistedResultSourceID(sourceID) &&
-            holdsOnlyUngatedRows(source),
-      };
-   } catch (err) {
-      return { refused: errMessage(err) };
-   }
 }
 
 /**
