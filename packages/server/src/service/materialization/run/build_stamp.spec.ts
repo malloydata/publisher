@@ -70,6 +70,31 @@ describe("the build stamp", () => {
       ).toEqual({ ...build, address: "7e489f685eb7" });
    });
 
+   it("says a host instructed the build, and when the stamp was written, in seconds base 36", () => {
+      const build = {
+         address: ADDRESS,
+         generation: 7,
+         reseed: true,
+         host: true,
+         at: 1797645515,
+         run: "r-1",
+      };
+      expect(buildStampField(build)).toBe(
+         `build=7e489f685eb7:7:r:h:t${(1797645515).toString(36)}@r-1`,
+      );
+      expect(
+         parseBuildStampComment(
+            `malloy-publisher:table owner=e ${buildStampField(build)}`,
+         ),
+      ).toEqual({ ...build, address: "7e489f685eb7" });
+      // A standalone run's stamp says neither host nor, before 0.28.0, a time.
+      expect(
+         parseBuildStampComment(
+            "malloy-publisher:table owner=e build=7e489f685eb7:7",
+         ),
+      ).toEqual({ address: "7e489f685eb7", generation: 7, reseed: false });
+   });
+
    it("refuses a malformed stamp as it refuses any malformed mark", () => {
       for (const comment of [
          "malloy-publisher:table owner=a build=",

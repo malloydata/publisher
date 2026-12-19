@@ -9,21 +9,26 @@
  * an incremental table could write a key twice. It succeeds without building
  * when either proves the build:
  *
- * - **a record**: a `swapped` target of another run in this run store names
- *   the build, with its entry. That entry is committed again, marked
- *   `reused: "already_built"`, while the table's build stamp still names
- *   the build; a table rebuilt or dropped since builds again.
- *
- * Neither adopts a table a swap cut short left its backup beside
- * (`<name>_o…`): the re-send settles the cut first (cut_swap.ts), and
- * builds; one it cannot settle is refused, retryably.
+ * - **a record**: a `swapped` target of another host-instructed run in this
+ *   run store names the build, with its entry. That entry is committed
+ *   again, marked `reused: "already_built"`, while the table's build stamp
+ *   still names the build; a table rebuilt or dropped since builds again.
  * - **the warehouse**: with no record (another runner built it), the table's
- *   build stamp names the build (table_mark_sql.ts). The entry is read back
- *   from the table: its columns, warehouse types and contract. An
- *   incremental table is not taken from its stamp: its boundary cannot be
- *   proven from it, so it is rebuilt in full (a reseed).
+ *   build stamp names the build, as a host-instructed one (`:h`), with the
+ *   time it was written (table_mark_sql.ts). The entry is read back from the
+ *   table: its columns, warehouse types and contract, and that time as its
+ *   `builtAt`, never later than the build's. An incremental table is not
+ *   taken from its stamp: its boundary cannot be proven from it, so it is
+ *   rebuilt in full (a reseed).
  *
- * Anything else, including a stamp that cannot be read, builds.
+ * A standalone run's build never proves a re-send: its generations are its
+ * own store's, and can meet a host's numbers. Neither adopts a table a swap
+ * cut short left its backup beside (`<name>_o…`): the re-send settles the
+ * cut first (cut_swap.ts), and builds; one it cannot settle is refused,
+ * retryably. A source over a stored table this run built (not one it
+ * answered "already built") builds again: its table was built over the
+ * earlier copy. Anything else, including a stamp that cannot be read,
+ * builds.
  */
 
 import type { Connection as MalloyConnection } from "@malloydata/malloy";
@@ -68,6 +73,12 @@ export async function alreadyBuilt(args: {
    /** The source is refreshed incrementally. */
    incremental: boolean;
    /**
+    * A stored table the source reads was built in this run (not carried,
+    * not answered "already built"): its table was built over the earlier
+    * copy, so it builds again.
+    */
+   upstreamBuilt?: boolean;
+   /**
     * A host instructed the run. Only a host re-sends an instruction: a
     * standalone run mints a generation of its own, and resuming one a crash
     * cut short is not this (a run's resume on boot is its own feature).
@@ -101,7 +112,7 @@ export async function alreadyBuilt(args: {
          settled.refuse,
       );
    }
-   if (settled.found) return undefined;
+   if (settled.found || args.upstreamBuilt) return undefined;
    const recorded = await args.targets?.swappedEntry(
       address,
       generation,
@@ -126,11 +137,24 @@ export async function alreadyBuilt(args: {
          },
       };
    }
-   if (typeof stamp !== "object" || !stampNames(stamp, address, generation)) {
+   // Only a host-instructed build proves a host's re-send, and only one
+   // whose stamp says when it was written can say when it was built.
+   if (
+      typeof stamp !== "object" ||
+      !stampNames(stamp, address, generation) ||
+      stamp.host !== true ||
+      stamp.at === undefined
+   ) {
       return undefined;
    }
    if (args.incremental) return { reseed: true };
-   return { entry: await entryReadBack(args, generation) };
+   return {
+      entry: await entryReadBack(
+         args,
+         generation,
+         new Date(stamp.at * 1000).toISOString(),
+      ),
+   };
 }
 
 /**
@@ -177,11 +201,12 @@ async function settleResentCut(
 /**
  * The entry of a table its stamp proves was built: what a build would have
  * reported of it, read back from the table, with no cost or duration (this
- * run spent none).
+ * run spent none), and `builtAt` the time its stamp was written.
  */
 async function entryReadBack(
    args: Parameters<typeof alreadyBuilt>[0],
    generation: number,
+   builtAt: string,
 ): Promise<ManifestEntry> {
    const { instruction, persistSource, connection } = args;
    const physicalTableName = instruction.physicalTableName;
@@ -221,6 +246,7 @@ async function entryReadBack(
       connectionName: persistSource.connectionName,
       realization: "COPY",
       generation,
+      builtAt,
       rowCount: null,
       buildDurationMs: null,
       queryCostBytes: null,

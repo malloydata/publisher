@@ -18133,10 +18133,13 @@ components:
             Set when this run built nothing for the entry because the build
             it was instructed already happened: `already_built`, a re-sent
             instruction for the same generation of the same address into the
-            same table. Either a run on this server recorded that build (the
-            entry is that run's), or the table's build stamp names it (the
+            same table. Either a host-instructed run on this server recorded
+            that build (the entry is that run's, its `builtAt` kept), or the
+            table's build stamp names it as a host-instructed build (the
             entry is read back from the table, with `buildDurationMs` and
-            `queryCostBytes` null). An incremental table that only its stamp
+            `queryCostBytes` null, and `builtAt` the time the stamp was
+            written, never later than the build's). A standalone run's build
+            never proves a re-send. An incremental table that only its stamp
             proves is rebuilt in full instead, and carries no `reused`.
             `resumed`: a run that resumes an interrupted one
             (`metadata.resumeOf`) kept the table that run had already

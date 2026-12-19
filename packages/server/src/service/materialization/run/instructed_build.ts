@@ -144,7 +144,7 @@ import {
 } from "../domain/build_resolution";
 import { selfAssignTableName } from "./build_table_names";
 import { statementRunOptions } from "./build_query_tag";
-import { packageOwner } from "./table_mark_sql";
+import { packageOwner, stampSecondsNow } from "./table_mark_sql";
 import { atTableSite, type TableSiteContext } from "./table_site";
 import {
    LockOrderError,
@@ -165,6 +165,7 @@ import type { KeyCheckRecord } from "./tier";
 import {
    buildKindOf,
    reportSourceBuilt,
+   reportSourceReused,
    reportSourceFailed,
    reportSourceRefused,
 } from "./run_telemetry";
@@ -299,6 +300,8 @@ function buildStampOf(
    built: ManifestEntry,
    instruction: BuildInstruction,
    address: string,
+   /** A host instructed the build. */
+   host: boolean,
 ): BuildStamp | undefined {
    const generation = withInstructedGeneration(built, instruction).generation;
    if (!isGeneration(generation)) return undefined;
@@ -306,7 +309,32 @@ function buildStampOf(
       address,
       generation,
       reseed: built.refresh === "full" || instruction.reseed === true,
+      ...(host ? { host: true } : {}),
+      at: stampSecondsNow(),
    };
+}
+
+/**
+ * Whether a stored table this source reads was built in this run, rather
+ * than carried, seeded or answered "already built": the source's own table
+ * was built over the earlier copy, so a re-send of it builds again
+ * (already_built.ts).
+ */
+function upstreamBuiltThisRun(
+   run: InstructedRun,
+   sourceID: string,
+   address: string,
+): boolean {
+   const upstreams = new Set<string>(run.readFrom?.get(address) ?? []);
+   for (const id of run.upstreamsBySourceID.get(sourceID) ?? []) {
+      const upstream = run.planFacts.addressBySourceId[id];
+      if (upstream !== undefined) upstreams.add(upstream);
+   }
+   for (const upstream of upstreams) {
+      if (upstream === address || !run.builtAddresses.has(upstream)) continue;
+      if (run.entries[upstream]?.reused !== ALREADY_BUILT) return true;
+   }
+   return false;
 }
 
 /**
@@ -1022,16 +1050,24 @@ export class InstructedBuild {
          instruction,
       );
       run.builtSources.push(persistSource.name);
-      reportSourceBuilt(
-         {
-            kind: buildKindOf(compiled, persistSource.sourceID),
-            tier: "database",
-            sourceEntityId,
-            sourceName: persistSource.name,
-            physicalTableName: instruction.physicalTableName,
-         },
-         entry,
-      );
+      if (entry.reused === ALREADY_BUILT) {
+         // Built by an earlier run: counted as reused, never as a build.
+         reportSourceReused(
+            buildKindOf(compiled, persistSource.sourceID),
+            "database",
+         );
+      } else {
+         reportSourceBuilt(
+            {
+               kind: buildKindOf(compiled, persistSource.sourceID),
+               tier: "database",
+               sourceEntityId,
+               sourceName: persistSource.name,
+               physicalTableName: instruction.physicalTableName,
+            },
+            entry,
+         );
+      }
       run.entries[sourceEntityId] = entry;
       run.builtAddresses.add(sourceEntityId);
       run.writtenTargets.set(target, {
@@ -1225,6 +1261,24 @@ export class InstructedBuild {
          sourceEntityId,
          graphConnectionName,
       );
+      // What a built entry says beyond the build itself; an entry answered
+      // "already built" says it too.
+      const decorateBuilt = (built: ManifestEntry): ManifestEntry => {
+         // A manifest travels without its build plan, so this is the only
+         // signal that a table belongs to a rollup in no model file; served
+         // as an ordinary binding it would be silently dropped.
+         if (compiled.tables[persistSource.sourceID]?.rollup) {
+            built = { ...built, origin: "rollup" as const };
+         }
+         // The upstream tables' column types its address folds in, so a host
+         // keeps what each table was built from.
+         const upstreamSchemas = upstreamSchemasOfSource(
+            persistSource,
+            compiled.upstreamSchemas,
+         );
+         if (upstreamSchemas) built = { ...built, upstreamSchemas };
+         return built;
+      };
       const checkBuildAndMark = async (): Promise<ManifestEntry> => {
          // A `name=` another package holds fails the source before anything
          // is written, the uniqueness check included.
@@ -1277,8 +1331,23 @@ export class InstructedBuild {
                   physicalTableName: instruction.physicalTableName,
                   sourceEntityId,
                }) !== undefined,
+            upstreamBuilt: upstreamBuiltThisRun(
+               run,
+               persistSource.sourceID,
+               sourceEntityId,
+            ),
          });
-         if (proof && "entry" in proof) return proof.entry;
+         if (proof && "entry" in proof) {
+            // Read by this run's downstreams as a table built now would be,
+            // under the quoted path a build's CREATE uses.
+            run.manifest.update(sourceEntityId, {
+               tableName: TablePath.renderManifest(
+                  instruction.physicalTableName,
+                  persistSource.dialectName,
+               ),
+            });
+            return decorateBuilt(proof.entry);
+         }
          const buildInstruction: BuildInstruction = proof?.reseed
             ? { ...instruction, reseed: true }
             : instruction;
@@ -1329,24 +1398,13 @@ export class InstructedBuild {
             stampAs: {
                owner: packageOwnerOf(run),
                address: sourceEntityId,
+               ...(run.planFacts.hostInstructed === true ? { host: true } : {}),
                ...(run.buildMetadata?.publisherRunId
                   ? { run: run.buildMetadata.publisherRunId }
                   : {}),
             },
          });
-         // A manifest travels without its build plan, so this is the only
-         // signal that a table belongs to a rollup in no model file; served
-         // as an ordinary binding it would be silently dropped.
-         if (compiled.tables[persistSource.sourceID]?.rollup) {
-            built = { ...built, origin: "rollup" as const };
-         }
-         // The upstream tables' column types its address folds in, so a host
-         // keeps what each table was built from.
-         const upstreamSchemas = upstreamSchemasOfSource(
-            persistSource,
-            compiled.upstreamSchemas,
-         );
-         if (upstreamSchemas) built = { ...built, upstreamSchemas };
+         built = decorateBuilt(built);
          // Every database table a build writes carries the package's mark,
          // whoever named it (an author's name=, Publisher, or a host's
          // instruction), so a caller's drop can prove the table is this
@@ -1359,7 +1417,12 @@ export class InstructedBuild {
                persistSource,
                markTarget,
                connection,
-               buildStampOf(built, instruction, sourceEntityId),
+               buildStampOf(
+                  built,
+                  instruction,
+                  sourceEntityId,
+                  run.planFacts.hostInstructed === true,
+               ),
             );
          }
          return built;

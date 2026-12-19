@@ -68,7 +68,7 @@ import {
 import { readTargetContainerOrUnread } from "./target_container_read";
 import type { TargetCheckpoint } from "./target_checkpoints";
 import { ownedTableMarkSql, stampStagingTable } from "./table_ownership";
-import type { BuildStamp } from "./table_mark_sql";
+import { stampSecondsNow, type BuildStamp } from "./table_mark_sql";
 import { databaseTableSite } from "./table_site";
 
 /**
@@ -438,6 +438,8 @@ function stagingStamp(request: DatabaseBuildRequest): BuildStamp | undefined {
       ...(request.stampAs.run !== undefined
          ? { run: request.stampAs.run }
          : {}),
+      ...(request.stampAs.host ? { host: true } : {}),
+      at: stampSecondsNow(),
    };
 }
 
@@ -814,7 +816,8 @@ export { isTableNotFound };
  *   staging is dropped; when that restore fails too, both are kept (an error
  *   names them) and nothing is dropped.
  * - dropping the backup fails: the new table is already served; the backup is
- *   left (a warning names it) and the next build drops it.
+ *   left (a warning names it). Named for its run, no later build drops it:
+ *   an operator does.
  *
  * A backup with no table under the physical name is what a crash between the
  * two renames leaves: it is the last served copy, so it is restored if this
@@ -917,7 +920,7 @@ async function swapByRenamingAside({
       await run(`DROP TABLE IF EXISTS ${quotedBackup}`);
    } catch (dropErr) {
       logger.warn(
-         "Failed to drop the previous copy of a rebuilt materialized table; the next build drops it",
+         "Failed to drop the previous copy of a rebuilt materialized table; it is left under its backup name for an operator to drop",
          {
             physicalTableName,
             backupTableName,

@@ -164,7 +164,16 @@ async function planted(): Promise<{ rows: unknown[]; comment: unknown }> {
          "SELECT comment FROM duckdb_tables() WHERE table_name = 'named_t'",
       )
    )[0]?.comment;
-   return { rows, comment };
+   return { rows, comment: withoutStampTime(comment) };
+}
+
+/** A mark without its stamp's write time (`:t…`), which no test can know. */
+function withoutStampTime<T>(text: T): T {
+   return (
+      typeof text === "string"
+         ? text.replace(/(build=[0-9a-z]+:\d+(?::r)?(?::h)?):t[0-9a-z]+/g, "$1")
+         : text
+   ) as T;
 }
 
 /** What `source` answers, and whether a stored table answered it. */
@@ -329,11 +338,13 @@ describe("the database tier: a refused name= refuses its own source, and a twin 
       for (const entry of Object.values(
          (m.manifest as { entries: Record<string, ManifestEntry> }).entries,
       )) {
-         const comment = (
-            await sql(
-               `SELECT comment FROM duckdb_tables() WHERE table_name = '${entry.physicalTableName}'`,
-            )
-         )[0]?.comment;
+         const comment = withoutStampTime(
+            (
+               await sql(
+                  `SELECT comment FROM duckdb_tables() WHERE table_name = '${entry.physicalTableName}'`,
+               )
+            )[0]?.comment,
+         );
          expect([entry.sourceName, comment]).toEqual([
             entry.sourceName,
             ownedTableComment(
@@ -443,7 +454,7 @@ describe("the build loop: one ownership decision per shared table", () => {
                         : [{ kind: "BASE TABLE", comment: holder }],
                };
             }
-            statements.push(text);
+            statements.push(withoutStampTime(text));
             return { rows: [] };
          },
       } as unknown as MalloyConnection;
@@ -554,7 +565,7 @@ describe("the build loop: one ownership decision per shared table", () => {
          expect(
             h.statements.filter((sql) => !sql.startsWith("SELECT 1 FROM ")),
          ).toEqual([
-            `COMMENT ON TABLE "named_t" IS '${ownedTableComment(`${ENV}/${PKG}`, "memory.main.named_t", STAMP)}'`,
+            `COMMENT ON TABLE "named_t" IS '${ownedTableComment(`${ENV}/${PKG}`, "memory.main.named_t", { ...STAMP, ...(hostInstructed ? { host: true } : {}) })}'`,
          ]);
       });
    }

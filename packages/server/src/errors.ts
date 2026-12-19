@@ -2514,14 +2514,6 @@ export class ChainedShapeNotCarriedError extends Error {
 }
 
 /**
- * A build wrote its table but could not read back the table's column
- * contract (`ManifestEntry.contract`), which a table must carry to be served
- * from. The source fails with SourceFailure code `contract_capture_failed`
- * (non-terminal: a retry reads it again), and its previous table, if any, is
- * left as it was: the read runs before the write is swapped in or committed
- * wherever the build has a staging table or a transaction.
- */
-/**
  * A re-sent build refused because a swap another runner cut short left the
  * previous table beside the table at its name, and this run could not put
  * it back, nor tell whether the table there is a committed build: building
@@ -2547,6 +2539,14 @@ export class CutSwapUnsettledError extends Error {
    }
 }
 
+/**
+ * A build wrote its table but could not read back the table's column
+ * contract (`ManifestEntry.contract`), which a table must carry to be served
+ * from. The source fails with SourceFailure code `contract_capture_failed`
+ * (non-terminal: a retry reads it again), and its previous table, if any, is
+ * left as it was: the read runs before the write is swapped in or committed
+ * wherever the build has a staging table or a transaction.
+ */
 export class ContractCaptureFailedError extends Error {
    get kind(): "contract_capture_failed" {
       return "contract_capture_failed";

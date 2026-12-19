@@ -97,5 +97,11 @@ export interface DatabaseBuildRequest {
     * the build before its swap (table_mark_sql.ts, `BuildStamp`). Absent, or
     * an instruction with no generation, stamps nothing.
     */
-   stampAs?: { owner: string; address: string; run?: string };
+   stampAs?: {
+      owner: string;
+      address: string;
+      run?: string;
+      /** A host instructed the build: its stamp says so (`:h`). */
+      host?: boolean;
+   };
 }

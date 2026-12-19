@@ -57,6 +57,9 @@ const MODEL = `##! experimental.persistence
 #@ persist
 source: drawn is duckdb.sql("""SELECT random() AS r""")
 
+#@ persist
+source: down is drawn -> { select: r }
+
 source: ev is duckdb.table('ev')
 
 #(materialize) refresh="incremental" watermark="loaded_at" merge_key="id"
@@ -128,21 +131,28 @@ describe("a re-sent instruction", () => {
       generation: number,
       ledger: unknown[] = [],
    ): Promise<Materialization> {
+      return instructAll([[name, generation]], ledger);
+   }
+
+   /** One run of the host's instructions, each source `name` into `host_<name>` at its generation. */
+   async function instructAll(
+      builds: [name: string, generation: number][],
+      ledger: unknown[] = [],
+   ): Promise<Materialization> {
       const pkg = await env.getPackage(parsePackageName(PKG), false);
-      const source = Object.values(pkg.getBuildPlan()!.sources).find(
-         (s) => s.name === name,
-      )!;
+      const sources = Object.values(pkg.getBuildPlan()!.sources);
       const created = await service.createMaterialization(ENV, PKG, {
-         buildInstructions: [
-            {
+         buildInstructions: builds.map(([name, generation]) => {
+            const source = sources.find((s) => s.name === name)!;
+            return {
                sourceEntityId: source.sourceEntityId,
                sourceID: source.sourceID,
                materializedTableId: `mt-${name}`,
                generation,
                physicalTableName: `host_${name}`,
                realization: "COPY",
-            },
-         ],
+            };
+         }),
          ...(ledger.length > 0 ? { ledger } : {}),
       } as never);
       const deadline = Date.now() + 60_000;
@@ -189,7 +199,9 @@ describe("a re-sent instruction", () => {
       const address = (entryOf(first, "drawn").builtAddress as string)
          .replace(/-/g, "")
          .slice(0, 12);
-      expect(await comment("host_drawn")).toContain(`build=${address}:3`);
+      expect(await comment("host_drawn")).toMatch(
+         new RegExp(`build=${address}:3:h:t[0-9a-z]+`),
+      );
    });
 
    it("commits the recorded build's entry for a re-sent instruction, building nothing", async () => {
@@ -261,8 +273,8 @@ describe("a re-sent instruction", () => {
          .replace(/-/g, "")
          .slice(0, 12);
       const stamped = (await comment("host_drawn")).replace(
-         `build=${address}:3`,
-         `build=${address}:${generation}@${runId}`,
+         new RegExp(`build=${address}:3((?::h)?(?::t[0-9a-z]+)?)`),
+         `build=${address}:${generation}$1@${runId}`,
       );
       await sql(`COMMENT ON TABLE host_drawn IS '${stamped}'`);
       const swappedIn = await drawn();
@@ -282,7 +294,7 @@ describe("a re-sent instruction", () => {
    }
 
    it("on a runner with no record, takes the build from the table's stamp and reads its entry back", async () => {
-      await instruct("drawn", 3);
+      const first = entryOf(await instruct("drawn", 3), "drawn");
       const before = await drawn();
       await forgetRecords();
       const entry = entryOf(await instruct("drawn", 3), "drawn");
@@ -291,6 +303,58 @@ describe("a re-sent instruction", () => {
       expect(entry.buildDurationMs).toBeNull();
       expect(entry.schema).toEqual([{ name: "r", type: "DOUBLE" }]);
       expect(await drawn()).toBe(before);
+      // When the stamp was written: never after the build finished, so the
+      // entry never reads fresher than its build.
+      const builtAt = Date.parse(entry.builtAt as string);
+      const firstBuiltAt = Date.parse(first.builtAt as string);
+      expect(builtAt).toBeLessThanOrEqual(firstBuiltAt);
+      expect(firstBuiltAt - builtAt).toBeLessThan(60_000);
+   });
+
+   it("a downstream re-sent beside its already-built upstream reads that upstream's table", async () => {
+      await instruct("drawn", 3);
+      const before = await drawn();
+      const m = await instructAll([
+         ["drawn", 3],
+         ["down", 1],
+      ]);
+      expect(entryOf(m, "drawn").reused).toBe("already_built");
+      expect(entryOf(m, "down").reused).toBeUndefined();
+      expect((await sql("SELECT r FROM host_down"))[0]?.r).toBe(before);
+   });
+
+   it("a downstream whose upstream the re-send built again builds again, never answered already built", async () => {
+      await instructAll([
+         ["drawn", 3],
+         ["down", 1],
+      ]);
+      await sql("DROP TABLE host_drawn");
+      const m = await instructAll([
+         ["drawn", 3],
+         ["down", 1],
+      ]);
+      expect(entryOf(m, "drawn").reused).toBeUndefined();
+      expect(entryOf(m, "down").reused).toBeUndefined();
+      expect((await sql("SELECT r FROM host_down"))[0]?.r).toBe(await drawn());
+   });
+
+   it("a standalone run's build never proves a re-send: neither its record nor its stamp", async () => {
+      const first = await instruct("drawn", 3);
+      const before = await drawn();
+      // As a standalone run would have left it: its record's mode, and a
+      // stamp with no host mark.
+      await db.run("UPDATE materializations SET mode = 'auto' WHERE id = ?", [
+         first.id,
+      ]);
+      const unhosted = (await comment("host_drawn")).replace(
+         /:h(?=[:@'\s]|$)/,
+         "",
+      );
+      expect(unhosted).not.toContain(":h");
+      await sql(`COMMENT ON TABLE host_drawn IS '${unhosted}'`);
+      const entry = entryOf(await instruct("drawn", 3), "drawn");
+      expect(entry.reused).toBeUndefined();
+      expect(await drawn()).not.toBe(before);
    });
 
    it("builds again when the table was rebuilt since by another generation", async () => {
