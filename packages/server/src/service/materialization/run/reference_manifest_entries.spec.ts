@@ -923,4 +923,29 @@ describe("a reference's generation", () => {
       );
       expect(named.up.generation).toBe(4);
    });
+
+   it("names another build when it differs from this worker's own: none of that build's builtAt or ledger is kept beside it", async () => {
+      const thin = {
+         sourceEntityId: "up",
+         physicalTableName: "up_t",
+         connectionName: "warehouse",
+         generation: 5,
+      };
+      const local: ManifestEntry = {
+         ...thin,
+         builtAt: "2026-11-19T00:00:00.000Z",
+         generation: 4,
+         ledger: { advancedBy: "run-4" } as never,
+      };
+      const carried = referenceManifestToEntries([thin]);
+      await committerWith({ up: local }).resolveReferencesFromStore(
+         carried,
+         "env-1",
+         "pkg",
+         "this-run",
+      );
+      expect(carried.up.generation).toBe(5);
+      expect(carried.up.builtAt).toBeUndefined();
+      expect(carried.up.ledger).toBeUndefined();
+   });
 });

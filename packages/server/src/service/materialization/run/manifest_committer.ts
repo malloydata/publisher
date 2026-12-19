@@ -914,7 +914,8 @@ export function referenceManifestToEntries(
          ...(ref.dataAsOf ? { dataAsOf: ref.dataAsOf } : {}),
          // Which build of it a downstream's builtFrom names.
          ...(ref.builtAt ? { builtAt: ref.builtAt } : {}),
-         // Its generation, as the host echoed it: carried, read for nothing.
+         // Its generation, as the host echoed it: which build of it a
+         // downstream's builtFrom, and an extract's upstream, name.
          ...(ref.generation !== undefined
             ? { generation: ref.generation }
             : {}),
