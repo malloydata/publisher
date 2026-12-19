@@ -316,6 +316,9 @@ describe("computeServeVerdicts", () => {
          })[0];
       const held = verdictOf("refuse");
       expect(held.message).toContain("409 SOURCE_REFUSED");
+      expect(held.message).toBe(
+         "Refused (409 SOURCE_REFUSED, load-table-unbuilt): x",
+      );
       expect(held.readsThrough).toBeUndefined();
       const live = verdictOf("live");
       expect(live.message).not.toContain("SOURCE_REFUSED");

@@ -2157,9 +2157,9 @@ function withRefusedFreshness(
  * A held refusal's message: its finding said what answers it live, which a
  * held refusal never is, so that clause says it is refused instead.
  */
-function heldMessage(message: string): string {
+export function heldMessage(message: string): string {
    return message.replace(
-      /, so the (?:source is served|view is served|query is answered) live:/,
+      /, so (?:the (?:source|view) is served|the query is answered|it is (?:served|answered)|its measures are answered) live:/,
       ", so queries on it are refused until a plan addresses it (its " +
          "freshness.fallback is refuse):",
    );

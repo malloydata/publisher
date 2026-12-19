@@ -16,7 +16,7 @@ import {
    upstreamTableKey,
 } from "../domain/upstream_schemas";
 import { plannedAddressOf } from "./addressing";
-import { derivePackagePlan } from "./build_plan";
+import { derivePackagePlan, heldMessage } from "./build_plan";
 import { compilePackageBuildPlan } from "./build_plan_compile";
 
 const MODEL = `##! experimental.persistence
@@ -248,7 +248,7 @@ source: r is ${from}
       expect(refused.message).toContain(
          "so queries on it are refused until a plan addresses it",
       );
-      expect(refused.message).not.toContain("live");
+      expect(refused.message).not.toContain(" live:");
    });
 
    it("is not held when the unread table is an extract's address, which no read resolves", async () => {
@@ -273,4 +273,22 @@ source: r is ${from}
       expect(refused.message).not.toContain("an extract's address");
       expect(refused.neverLive).toBe(true);
    });
+});
+
+describe("a held refusal's message", () => {
+   for (const clause of [
+      "so the source is served live",
+      "so the view is served live",
+      "so the query is answered live",
+      "so it is served live",
+      "so it is answered live",
+      "so its measures are answered live",
+   ]) {
+      it(`says it is refused in place of "${clause}"`, () => {
+         const held = heldMessage(`X is not built, ${clause}: why.`);
+         expect(held).toBe(
+            "X is not built, so queries on it are refused until a plan addresses it (its freshness.fallback is refuse): why.",
+         );
+      });
+   }
 });
