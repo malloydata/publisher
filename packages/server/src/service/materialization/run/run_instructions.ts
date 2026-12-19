@@ -12,6 +12,7 @@
  * refuses. A source the eligibility gate refuses is returned as refused and serves live.
  */
 
+import { STORED_ADDRESS_SCHEME } from "../../address/stored_address";
 import { parseSourceID } from "../../source_identity";
 import { contractDigest } from "../../address/contract_digest";
 import {
@@ -1572,7 +1573,12 @@ export function validateInstructions(
             reseeds: {
                physicalTableName: target.physicalTableName,
                connectionName: target.connectionName,
-               reasonCode: "lineage_changed",
+               // One recorded before the text address reseeds once, at
+               // the flip.
+               reasonCode:
+                  entry.addressScheme === STORED_ADDRESS_SCHEME
+                     ? "lineage_changed"
+                     : "address_scheme_changed",
             },
          });
          continue;
@@ -1595,7 +1601,10 @@ export interface StaleLedgerEntry {
    reseeds?: {
       physicalTableName: string;
       connectionName: string;
-      reasonCode: "lineage_changed" | "table_renamed";
+      reasonCode:
+         | "lineage_changed"
+         | "address_scheme_changed"
+         | "table_renamed";
    };
 }
 

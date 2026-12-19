@@ -15548,7 +15548,11 @@ components:
             any depth (declared ones included, used or not), query stages and
             `%{}` embeds (`#@ persist` and `#(materialize)`), plus every rollup over a source on that reach.
             Sorted. An over-approximation: an extra entry costs a needless
-            re-embed, never a stale index. `[]`: no run changes this index.
+            re-embed, never a stale index. Every entry moved once at 0.28.0,
+            when stored tables took their text addresses: a reseed counted as
+            `address_scheme_changed` rebuilds the same values, so it is no
+            reason to re-embed; re-embed only when `sqlHash` or
+            `requiredFilterDimensions` change. `[]`: no run changes this index.
             `null`: not known, so re-embed it after every run; today that is a
             `compose()` source on the reach, an upstream whose build is
             refused or reads a given, and anything the plan could not place.
@@ -16889,8 +16893,9 @@ components:
         declare `refresh="incremental"`, is ignored, and one whose
         `sourceEntityId` is no longer the source's (routine after a publish
         or rollback that changes the source) makes that source seed under
-        `lineage_changed`. So one corrupted or stale entry cannot wedge every
-        build of the package.
+        `lineage_changed`, or under `address_scheme_changed` when it carries
+        no `addressScheme` (recorded before 0.28.0's text address). So one
+        corrupted or stale entry cannot wedge every build of the package.
       additionalProperties: true
       required:
         [
@@ -16972,11 +16977,24 @@ components:
           type: string
           description: >-
             The publisher's CONTENT address for the source when the boundary was
-            measured (`PersistSourcePlan.sourceEntityId`, a fingerprint of the
-            build SQL) — NOT the caller-assigned
+            measured (`PersistSourcePlan.sourceEntityId`, its text address
+            from 0.28.0) — NOT the caller-assigned
             `BuildInstruction.sourceEntityId`. The match is what guarantees a
             boundary is never applied to a table whose definition has moved on
             since it was measured.
+        addressScheme:
+          x-audience: host
+          type: string
+          description: >-
+            From 0.28.0: the scheme `sourceEntityId` was computed under,
+            `publisher-stored/1`, written on every boundary a 0.28.0 run
+            reports. Returned verbatim. A boundary without it was measured
+            under a stored address from before the text address: its source
+            reseeds once, counted under the step reason
+            `address_scheme_changed` rather than `lineage_changed`, since the
+            table's values are the same and only its address moved. A host
+            must not read that reseed as a change of data (it never
+            re-embeds an index over it).
         advancedBy:
           type: string
           description: >-

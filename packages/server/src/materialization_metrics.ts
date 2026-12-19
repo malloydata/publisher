@@ -243,6 +243,11 @@ export const INCREMENTAL_STEP_REASONS = [
    "forced",
    "no_boundary",
    "lineage_changed",
+   // A boundary recorded under a stored address from before the text
+   // address (publisher-stored/1): every incremental reseeds once at
+   // 0.28.0. The same values as before, by R4: a host must not read it as a
+   // change of data (re-embedding an index over it, say).
+   "address_scheme_changed",
    "table_renamed",
    "merge_unsupported",
    "table_unreadable",

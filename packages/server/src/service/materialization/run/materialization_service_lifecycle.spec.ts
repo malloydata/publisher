@@ -563,6 +563,7 @@ describe("MaterializationService", () => {
             watermark: "order_date",
             strategy: "range_replace",
             sourceEntityId: "build-orders",
+            addressScheme: "publisher-stored/1",
             ...overrides,
          });
 
