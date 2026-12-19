@@ -90,7 +90,7 @@ LOOKBACK = timedelta(hours=1)
 FLOOR = datetime(2000, 1, 1, tzinfo=UTC)
 IDENTIFIER = re.compile(r"^[a-z_][a-z0-9_]{0,62}$")
 IDENTIFIER_TEXT = "lowercase letters, digits and underscores, at most 63"
-RESERVED_COLUMNS = ("file_row_number", "rowid")  # what Publisher's keyed merge calls a staged row (incremental_apply.ts), as admin loads refuse them
+RESERVED_COLUMNS = ("file_row_number", "rowid")  # what Publisher's keyed merge calls a staged row (storage_table_load.ts RESERVED_NAMES), which admin loads refuse
 RESERVED_COLUMN_PREFIX = "__publisher_"
 INTEGER_TEXT = re.compile(r"[+-]?[0-9]+")
 HEX_TEXT = re.compile(r"0x[0-9a-fA-F]+")
@@ -758,15 +758,6 @@ class Budget:
 
 
 CHILD_HOME: str | None = None  # `sync`'s fresh directory: dlt's project directory, as it is HOME and the working directory, so no `.dlt/` of an operator's is read
-
-
-STAGING_BUDGET: Budget | None = None  # the running child's, for the check a built-in makes while it downloads
-
-
-def check_staging() -> None:
-    """Fails the stream `staging-full` when staging, scratch included, is past `staging.maxBytes`; a built-in calls it as a download grows."""
-    if STAGING_BUDGET:
-        STAGING_BUDGET.check()
 
 
 @dataclass(frozen=True)
@@ -1881,7 +1872,6 @@ def check_command(args: argparse.Namespace) -> int:
     """What `sync` does with a source, in a temporary staging directory and with no Publisher: plan, stage and type-check each stream, load nothing.
 
     A stream's types are inferred from the values it yields, and `--type` overrides a column's."""
-    global STAGING_BUDGET
     start = start_command(args)
     workdir, window, given = start.workdir, start.window, start.given
     try:
@@ -1891,7 +1881,6 @@ def check_command(args: argparse.Namespace) -> int:
         found, _ = open_author_source(run, start.source, start.sources_dir, collect_secrets())  # a source reads its settings from dlt's config, so there are none to give its settings check
         opened = plan_streams(found, args, given, normalize, "check")
         budget = Budget(run.max_bytes, scratch=workdir / "scratch", local=True)
-        STAGING_BUDGET = budget
         streams = []
         for name, planned in opened.items():
             columns: dict[str, str] = {}
@@ -1915,7 +1904,6 @@ def check_command(args: argparse.Namespace) -> int:
         run_sync(run, report, opened, make_pull(run, workdir / "scratch", budget), budget)
         return 1 if report.failures else 0
     finally:
-        STAGING_BUDGET = None
         shutil.rmtree(workdir, ignore_errors=True)
 
 
@@ -2564,7 +2552,6 @@ def run_command(args: argparse.Namespace) -> int:
     """Pull a source in this process, as `check` does, and commit each range of each stream to Publisher by an admin load.
 
     Progress is read from each table before its pull, so the run keeps no state of its own."""
-    global STAGING_BUDGET
     start = start_command(args)
     now, given, source, sources_dir = start.now, start.given, start.source, start.sources_dir
     lock = None
@@ -2609,7 +2596,6 @@ def run_command(args: argparse.Namespace) -> int:
             streams.append(ChildStream(name, columns, kind, state.boundary, start.interval, partial=bool(columns), stored=state.columns))  # `--type` types the columns it names and leaves the rest as they come
         run = ChildRun(now, args.network, False, source, {}, secrets, sources_dir, str(staging_base), RUN_MAX_BYTES, tuple(streams))
         budget = Budget(RUN_MAX_BYTES, scratch=start.workdir / "scratch", local=True)
-        STAGING_BUDGET = budget
         events = RunEvents(admin, api, args, sync, run_id, stage_root, states, budget)
         run_sync(run, events, opened, make_pull(run, start.workdir / "scratch", budget), budget)
         with contextlib.suppress(OSError):
@@ -2617,7 +2603,6 @@ def run_command(args: argparse.Namespace) -> int:
             staging_base.rmdir()
         return 1 if events.failures else 0
     finally:
-        STAGING_BUDGET = None
         shutil.rmtree(start.workdir, ignore_errors=True)
         if lock:
             lock.close()
@@ -2651,7 +2636,7 @@ def claim_stdout() -> TextIO:
 
 def child_main(stdin: BinaryIO, stdout: TextIO) -> int:
     """Publisher's child (docs/dlt-child-protocol.yaml): the protocol line, one RunInput line in, events out, then `done` or `failed`."""
-    global STAGING_BUDGET, CHILD_HOME
+    global CHILD_HOME
     os.umask(0o002)  # first: the host removes staging as the child's group, so what is created here must be group-writable
     die_with_parent()
     wire = Wire(stdout)
@@ -2703,7 +2688,6 @@ def child_main(stdin: BinaryIO, stdout: TextIO) -> int:
         for message in check_pins(*versions()):
             warn(message)
         budget = Budget(run.max_bytes, scratch=workdir)
-        STAGING_BUDGET = budget
         run_sync(run, wire, open_source(run, snake_case()), make_pull(run, workdir, budget), budget)
         return 0
     except Exception as error:  # noqa: BLE001 - the run cannot go on; the code says why, the text stays on stderr
@@ -2711,7 +2695,6 @@ def child_main(stdin: BinaryIO, stdout: TextIO) -> int:
         wire.failed(child_code(error))
         return 1
     finally:
-        STAGING_BUDGET = None
         clean()
         CHILD_HOME = None
 

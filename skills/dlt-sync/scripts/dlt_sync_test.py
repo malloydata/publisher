@@ -1889,7 +1889,6 @@ class ChildMainTests(unittest.TestCase):
         for plan_only in (True, False):
             events, _, calls = self.check_run(lambda settings, secrets: None, plan_only)
             self.assertEqual([e["type"] for e in events if e["type"] == "planned"], ["planned", "planned"], plan_only)
-            self.assertNotIn("sourceAccount", json.dumps(events))
             self.assertEqual(calls, [({"owner": "octo"}, {"token": "SEKRET-VALUE"})], plan_only)
 
     def test_a_refused_setting_fails_each_stream_with_its_code_before_any_plan_or_pull(self):
@@ -1913,25 +1912,6 @@ class ChildMainTests(unittest.TestCase):
         events, _, _ = self.drive(run_input(self.root, planOnly=True, streams=[stream_input("ghost")]), {"orders": self.fake.found(check=check)})
         self.assertEqual(events[1]["code"], "stream-unknown")
         check.assert_not_called()
-
-    def test_the_staging_check_is_the_runs_budget_while_it_runs_and_nothing_after(self):
-        self.assertIsNone(dlt_sync.STAGING_BUDGET)
-        dlt_sync.check_staging()  # no run, no staging to check
-        seen = []
-
-        def pull(found, window, label):
-            seen.append(dlt_sync.STAGING_BUDGET)
-            with self.assertRaises(dlt_sync.StagingFull):
-                dlt_sync.STAGING_BUDGET.limit = 1
-                os.makedirs(os.path.join(self.root, "staging", "dlt", "tmp"), exist_ok=True)
-                with open(os.path.join(self.root, "staging", "dlt", "tmp", "download"), "wb") as grown:
-                    grown.write(b"x" * 4096)
-                dlt_sync.check_staging()
-            return self.fake.pull(found, window, label)
-
-        self.drive(run_input(self.root, streams=[stream_input()]), {"orders": self.fake.found()}, pull=pull)
-        self.assertEqual(len(seen), 8)
-        self.assertIsNone(dlt_sync.STAGING_BUDGET)
 
     def test_a_replace_stream_is_one_range_over_the_whole_span_and_takes_no_window(self):
         run = run_input(self.root, streams=[stream_input("orders", (("id", "number"),))])

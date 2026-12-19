@@ -213,7 +213,7 @@ class LiveRunTests(unittest.TestCase):
         self.assertIn("staged files kept in", err)
         self.assertEqual(self.count("orders"), 14)
 
-        # 7. A source that now returns nothing empties a replace table within the row allowance, as the builder's replace does (docs/ingest-design.md, Appendix F: the skill and the builder are one rule).
+        # 7. A source that now returns nothing empties a replace table within the row allowance, by the rule docs/ingest-design.md §4 gives the hosted builder as well.
         out = self.ok(SOURCES__SHOP__PRODUCT_COUNT="0", SOURCES__SHOP__ORDER_COUNT="14")
         self.assertEqual(self.count("products"), 0, out)
         self.assertEqual(self.count("orders"), 14)

@@ -52,9 +52,10 @@ info:
       stream has no `cursorType`. Any other bound fails the event.
     - Every row of a range has `from <= cursor < to`, or a NULL cursor.
       A `date` cursor's bounds are compared as dates, rounded up (the wire bounds stay RFC 3339 instants); the run's first `from` is floored to its date instead, so a row
-      that lands late on the previous boundary's day is pulled again, and the keyed merge absorbs the overlap. A stream with
+      that lands late on the previous boundary's day is pulled again, and the keyed merge absorbs the overlap. A merge with
       a cursor and no key fails `type-mismatch` before any range is pulled, whatever its cursor type: the child is stateless, so
-      only a keyed merge absorbs the overlap each run pulls again. A stream with no key is a replace.
+      only a keyed merge absorbs the overlap each run pulls again. A merge with no cursor, and a replace that names a cursor
+      (it takes none), fail `source-error`.
     - The child resolves `source` inside `sources.dir`, never outside it, or, for `builtin:<name>`, among its own
       sources, never in `sources.dir`; it stages only under `staging.dir/out`.
       `sources.dir` is a copy of the directory holding the sync's source file, made by the host before the child
@@ -77,8 +78,8 @@ info:
       files, so the disk needs `maxBytes` plus up to one range's normalized files.
     - Every `objects[].path` is absolute and inside `staging.dir/out`. The host checks it after the range completes and
       fails the range `ingest-path-outside-staging`; it is not refused when the line is read. The host moves each
-      object out of `staging.dir` into a directory the child cannot reach, and checks it there, before reading it:
-      a symbolic link, or a file replaced by one, fails the range.
+      object out of `staging.dir` into a directory the child cannot reach (a copy, when another user owns it), and checks it there, before reading it:
+      a symbolic link, or a file replaced by one, fails the range, and so does a file with other links (`st_nlink != 1`).
     - Stateless and pure: nothing is held between runs, and a rerun of one input plans the same ranges.
 paths: {}
 components:

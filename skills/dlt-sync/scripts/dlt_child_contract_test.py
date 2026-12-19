@@ -312,20 +312,6 @@ def tempdir():
     return where
 '''
 
-VMPROBE = '''
-import dlt
-
-
-@dlt.source(name="vmprobe")
-def vmprobe():
-    @dlt.resource(name="probe", write_disposition="replace")
-    def probe():
-        with open("/proc/self/status") as status:
-            yield {"vm": next(int(line.split()[1]) * 1024 for line in status if line.startswith("VmSize:"))}
-
-    return probe
-'''
-
 SCHEMAS = {}
 
 
@@ -420,7 +406,7 @@ class ChildContractTests(unittest.TestCase):
             directory.mkdir()
         for directory in (self.staging, self.out, self.staging / "dlt"):
             directory.chmod(0o775)  # the host makes staging group-writable whatever its own umask
-        for name, text in (("shop", SHOP), ("reach", REACH), ("boom", BOOM), ("chatty", CHATTY), ("typed", TYPED), ("dated", DATED), ("vault", VAULT), ("stuck", STUCK), ("nested", NESTED), ("bulky", BULKY), ("kinds", KINDS), ("keyless", KEYLESS), ("tempdir", TEMPDIR), ("vmprobe", VMPROBE)):
+        for name, text in (("shop", SHOP), ("reach", REACH), ("boom", BOOM), ("chatty", CHATTY), ("typed", TYPED), ("dated", DATED), ("vault", VAULT), ("stuck", STUCK), ("nested", NESTED), ("bulky", BULKY), ("kinds", KINDS), ("keyless", KEYLESS), ("tempdir", TEMPDIR)):
             (self.sources / f"{name}.py").write_text(text)
         self.child_env = {}  # what a test adds to the child's allowlisted environment
 
