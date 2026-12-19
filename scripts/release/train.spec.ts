@@ -8,10 +8,14 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import {
   assertTree,
+  boardingOrder,
+  boardMessage,
+  checksGreen,
   costsOf,
   defaultSh,
   endsWithSkipCi,
   headMessage,
+  isBoarded,
   isGreen,
   mergeBody,
   mergePlan,
@@ -20,6 +24,7 @@ import {
   osOf,
   parsePrs,
   renderMarkdown,
+  rerereResolved,
   stepMessage,
   Train,
   wrapMessage,
@@ -521,5 +526,345 @@ describe("build on a real repository", () => {
       dir: path.join(root, "m2"),
     });
     expect(() => t.build({ base: "origin/main", prs: [1] })).toThrow("train/");
+  });
+});
+
+describe("the incremental train: pure parts", () => {
+  it("boardMessage carries [skip ci] in its subject and the PR as trailers", () => {
+    const msg = boardMessage({
+      branch: "train/x",
+      pr: 7,
+      title: "T",
+      sha: "a".repeat(40),
+    });
+    expect(msg.split("\n")[0]).toBe("train(train/x): board #7 T [skip ci]");
+    expect(msg).toContain(`Train-PR: 7\nTrain-PR-Head: ${"a".repeat(40)}`);
+    expect(
+      boardMessage({ branch: "b", pr: 7, title: "T", sha: "s", delta: true }),
+    ).toContain("delta");
+  });
+
+  it("checksGreen wants every check passed or skipped, and at least one", () => {
+    expect(checksGreen([{ name: "a", bucket: "pass" }]).green).toBe(true);
+    expect(
+      checksGreen([
+        { name: "a", bucket: "pass" },
+        { name: "b", bucket: "skipping" },
+      ]).green,
+    ).toBe(true);
+    expect(
+      checksGreen([
+        { name: "a", bucket: "pass" },
+        { name: "b", bucket: "pending" },
+        { name: "c", bucket: "fail" },
+      ]),
+    ).toEqual({ green: false, bad: ["b (pending)", "c (fail)"] });
+    expect(checksGreen([]).green).toBe(false);
+  });
+
+  it("boardingOrder: build steps first, first position kept, latest head taken", () => {
+    const m = {
+      steps: [step(1), step(2)],
+      boardings: [
+        {
+          pr: 200,
+          title: "new",
+          headRef: "f/200",
+          baseRef: "main",
+          sha: "s200",
+        },
+        {
+          pr: 101,
+          title: "PR 1",
+          headRef: "feat/1",
+          baseRef: "main",
+          sha: "s101b",
+        },
+        {
+          pr: 200,
+          title: "new",
+          headRef: "f/200",
+          baseRef: "main",
+          sha: "s200b",
+        },
+      ],
+    };
+    expect(boardingOrder(m).map((e) => [e.step, e.pr, e.prHead])).toEqual([
+      [1, 101, "s101b"],
+      [2, 102, step(2).prHead],
+      [3, 200, "s200b"],
+    ]);
+    expect(isBoarded(m, 200, "s200")).toBe(true);
+    expect(isBoarded(m, 102, step(2).prHead)).toBe(true);
+    expect(isBoarded(m, 200, "s200c")).toBe(false);
+  });
+
+  it("rerereResolved reads the files git says rerere resolved", () => {
+    expect(
+      rerereResolved(
+        "Auto-merging a.txt\nCONFLICT (content)\nStaged 'a.txt' using previous resolution.\nResolved 'b c.txt' using previous resolution.\n",
+      ),
+    ).toEqual(["a.txt", "b c.txt"]);
+  });
+
+  it("merge refuses a train that boarded since its build", async () => {
+    const t = new Train({
+      sh: (() => ({ status: 0, out: "", err: "" })) as never,
+      log: () => {},
+      branch: "train/x",
+      dir: "/x",
+    });
+    t.load = () => ({ ...manifest(2), status: "boarding" });
+    await expect(t.merge({ execute: false })).rejects.toThrow("boarding");
+  });
+});
+
+// add, a conflict, add --resume, a delta, main merged in, then replay from a
+// newer main with an empty rerere cache: the replay ends on the train's tree.
+describe("add and replay on a real repository", () => {
+  let root: string;
+  let origin: string;
+  let seed: string;
+  let work: string;
+  const git = (cwd: string, ...args: string[]) => {
+    const r = spawnSync("git", args, { cwd, encoding: "utf8" });
+    if (r.status !== 0) throw new Error(`git ${args.join(" ")}: ${r.stderr}`);
+    return r.stdout.trim();
+  };
+  const prs = new Map<
+    number,
+    { title: string; head: string; ref: string; checks: string }
+  >();
+  const configure = (dir: string) => {
+    for (const [k, v] of [
+      ["user.email", "t@example.test"],
+      ["user.name", "T"],
+      ["commit.gpgsign", "false"],
+    ]) {
+      git(dir, "config", k, v);
+    }
+  };
+  const commitOn = (
+    n: number,
+    file: string,
+    text: string,
+    { from = "main", checks = "pass" } = {},
+  ) => {
+    const ref = `pr${n}`;
+    if (prs.has(n)) git(seed, "checkout", "-q", ref);
+    else git(seed, "checkout", "-q", "-b", ref, from);
+    writeFileSync(path.join(seed, file), text);
+    git(seed, "add", file);
+    git(seed, "commit", "-q", "-m", `pr ${n}: ${file}`);
+    git(seed, "push", "-q", "-f", "origin", `${ref}:refs/pull/${n}/head`);
+    git(seed, "push", "-q", "-f", "origin", `${ref}:refs/heads/${ref}`);
+    prs.set(n, {
+      title: `PR ${n}`,
+      head: git(seed, "rev-parse", "HEAD"),
+      ref,
+      checks,
+    });
+  };
+
+  beforeAll(() => {
+    root = mkdtempSync(path.join(tmpdir(), "train-add-spec-"));
+    origin = path.join(root, "origin.git");
+    seed = path.join(root, "seed");
+    git(root, "init", "-q", "--bare", "-b", "main", origin);
+    git(root, "init", "-q", "-b", "main", seed);
+    configure(seed);
+    writeFileSync(path.join(seed, "a.txt"), "one\ntwo\nthree\n");
+    writeFileSync(path.join(seed, "b.txt"), "one\n");
+    git(seed, "add", ".");
+    git(seed, "commit", "-q", "-m", "base");
+    git(seed, "remote", "add", "origin", origin);
+    git(seed, "push", "-q", "origin", "main");
+    commitOn(1, "a.txt", "one\nTWO from 1\nthree\n");
+    commitOn(2, "a.txt", "one\ntwo from 2\nthree\n"); // conflicts with 1
+    commitOn(3, "b.txt", "one\nfrom 3\n", { checks: "fail" });
+    work = path.join(root, "work");
+    git(root, "clone", "-q", origin, work);
+    configure(work);
+  });
+  afterAll(() => rmSync(root, { recursive: true, force: true }));
+
+  const runs = new Set<string>();
+  const sh = (cmd: string, args: string[], opts?: { allowFail?: boolean }) => {
+    const ok = (out: unknown) => ({
+      status: 0,
+      err: "",
+      out: JSON.stringify(out),
+    });
+    if (cmd === "gh" && args[0] === "run") {
+      const sha = args[args.indexOf("--commit") + 1];
+      return ok(
+        runs.has(sha)
+          ? [{ headSha: sha, conclusion: "success", databaseId: 1 }]
+          : [],
+      );
+    }
+    if (cmd === "gh") {
+      const p = prs.get(Number(args[2]))!;
+      if (args[1] === "checks") {
+        return ok([
+          { name: "build", bucket: "pass" },
+          { name: "test", bucket: p.checks },
+        ]);
+      }
+      return ok({
+        number: Number(args[2]),
+        title: p.title,
+        state: "OPEN",
+        headRefName: p.ref,
+        headRefOid: p.head,
+        baseRefName: "main",
+        isCrossRepository: false,
+      });
+    }
+    const prev = process.cwd();
+    process.chdir(work);
+    try {
+      return defaultSh(cmd, args, opts);
+    } finally {
+      process.chdir(prev);
+    }
+  };
+
+  it("boards, resolves once, boards a delta, and replays to the same tree", async () => {
+    const dir = path.join(root, "manifest");
+    const lines: string[] = [];
+    const t = new Train({
+      sh: sh as never,
+      log: (l: string) => lines.push(l),
+      branch: "train/test",
+      dir,
+    });
+    const now = () => new Date("2026-12-19T00:00:00Z");
+
+    expect(t.add({ pr: 1, now }).status).toBe("boarded");
+    expect(git(work, "config", "--local", "rerere.enabled")).toBe("true");
+    expect(git(work, "config", "--local", "rerere.autoupdate")).toBe("true");
+    expect(() => t.add({ pr: 1, now })).toThrow("already boarded");
+    expect(() => t.add({ pr: 3, now })).toThrow("not all green");
+
+    expect(t.add({ pr: 2, now })).toMatchObject({
+      status: "conflict",
+      files: ["a.txt"],
+    });
+    expect(() => t.add({ pr: 3, now })).toThrow("add --resume");
+    writeFileSync(
+      path.join(work, "a.txt"),
+      "one\nTWO from 1, two from 2\nthree\n",
+    );
+    git(work, "add", "a.txt");
+    expect(t.addResume().status).toBe("boarded");
+
+    expect(t.add({ pr: 3, force: true, now }).status).toBe("boarded");
+
+    // A fix to #1, boarded again: only its delta.
+    commitOn(1, "c.txt", "fix\n");
+    expect(t.add({ pr: 1, now }).status).toBe("boarded");
+
+    const m = t.load();
+    expect(
+      m.boardings.map((b: { pr: number; delta: boolean }) => [b.pr, b.delta]),
+    ).toEqual([
+      [1, false],
+      [2, false],
+      [3, false],
+      [1, true],
+    ]);
+    expect(m.boardings[1].resolution).toEqual({ files: ["a.txt"], by: "hand" });
+    expect(m.boardings[0].boardedAt).toBe("2026-12-19T00:00:00.000Z");
+    expect(m.tip).toBe(git(work, "rev-parse", "HEAD"));
+    for (const b of m.boardings) {
+      const msg = git(work, "log", "-1", "--format=%B", b.commit);
+      expect(msg.split("\n")[0]).toContain("[skip ci]");
+      expect(
+        git(
+          work,
+          "log",
+          "-1",
+          "--format=%(trailers:key=Train-PR-Head,valueonly)",
+          b.commit,
+        ),
+      ).toBe(b.sha);
+      expect(git(work, "rev-parse", `${b.commit}^2`)).toBe(b.sha);
+    }
+    expect(readFileSync(path.join(dir, "MANIFEST.md"), "utf8")).toContain(
+      "## Boardings",
+    );
+
+    // A patch lands on main, and main is merged into the train once.
+    git(seed, "checkout", "-q", "main");
+    writeFileSync(path.join(seed, "d.txt"), "patch\n");
+    git(seed, "add", "d.txt");
+    git(seed, "commit", "-q", "-m", "patch");
+    git(seed, "push", "-q", "origin", "main");
+    git(work, "fetch", "-q", "origin");
+    git(work, "merge", "-q", "--no-edit", "origin/main");
+    const checkpoint = git(work, "rev-parse", "HEAD");
+    const tree = git(work, "rev-parse", "HEAD^{tree}");
+    git(work, "push", "-q", "origin", "HEAD:refs/heads/train/test");
+
+    // A checkpoint whose runs are not green is refused; a green one recorded.
+    expect(() => t.checkpoint({ ref: checkpoint, now })).toThrow("no passing");
+    runs.add(checkpoint);
+    expect(t.checkpoint({ now }).sha).toBe(checkpoint);
+
+    // Replay with no rerere cache at all: it learns from the train's merges.
+    rmSync(
+      git(
+        work,
+        "rev-parse",
+        "--path-format=absolute",
+        "--git-path",
+        "rr-cache",
+      ),
+      {
+        recursive: true,
+        force: true,
+      },
+    );
+    const r = await t.replay({});
+    expect(r.status).toBe("dry-run");
+    expect(r.replay.headTree).toBe(tree);
+    expect(r.replay.base.sha).toBe(git(work, "rev-parse", "origin/main"));
+    expect(r.replay.steps.map((s: { pr: number }) => s.pr)).toEqual([1, 2, 3]);
+    expect(r.replay.steps[0].prHead).toBe(prs.get(1)!.head);
+    expect(r.replay.steps[1].rerere).toEqual(["a.txt"]);
+    expect(lines.join("\n")).toContain("gh pr merge 2 --squash --admin");
+    expect(git(work, "worktree", "list").split("\n").length).toBe(1);
+    expect(git(work, "status", "--porcelain", "--untracked-files=no")).toBe("");
+
+    // What --execute does with each step: a squash of the wrap is the step tree.
+    git(work, "checkout", "-q", "-B", "sim", "origin/main");
+    for (const s of r.replay.steps) {
+      const head = git(work, "rev-parse", "HEAD");
+      const wrap = git(
+        work,
+        "commit-tree",
+        s.tree,
+        "-p",
+        head,
+        "-p",
+        s.commit,
+        "-m",
+        "w",
+      );
+      git(work, "merge", "-q", "--squash", wrap);
+      git(work, "commit", "-q", "-m", `squash ${s.pr}`);
+      expect(git(work, "rev-parse", "HEAD^{tree}")).toBe(s.tree);
+    }
+    expect(git(work, "rev-parse", "HEAD^{tree}")).toBe(tree);
+    git(work, "checkout", "-q", "train/test");
+
+    // An older checkpoint does not match, and --execute merges nothing then.
+    const older = (await t.replay({ checkpoint: m.boardings[2].commit }))
+      .status;
+    expect(older).toBe("mismatch");
+    await expect(
+      t.replay({ execute: true, checkpoint: m.boardings[2].commit }),
+    ).rejects.toThrow("not the checkpoint's");
   });
 });

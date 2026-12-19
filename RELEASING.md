@@ -399,6 +399,44 @@ The cost rules:
   (from the Actions jobs API, each job rounded up to a minute) and records them in the manifest's
   Costs section.
 
+### Boarding a train one PR at a time
+
+From 0.29.0 the train opens when the first PR is ready, and PRs board it one at a time instead of
+in one `build`. Each command keeps the same manifest (`.git/train/<branch>/`), and turns on
+`rerere.enabled` and `rerere.autoupdate` in this repository's config, so a conflict is resolved
+once, when its PR boards.
+
+1. **Board a PR.** With `train/<v>` checked out in a clean worktree:
+   `node scripts/release/train.mjs add 2801 --branch train/0.29.0`. It merges the PR's current
+   head onto the train's tip as a merge commit whose subject carries `[skip ci]` and whose
+   trailers name the PR and head (`Train-PR`, `Train-PR-Head`), and records the boarding (PR,
+   head, time, train commit, tree, resolved files). The first `add` opens the train at `--base`
+   (default `origin/main`). It refuses a PR whose checks are not all green (`--force` overrides,
+   with a warning), and a head that is already boarded. A conflict stops it: resolve the files,
+   `git add` them, and run `add --resume`. Push with `git push origin HEAD:refs/heads/train/<v>`.
+2. **Board a fix.** A fix goes to its PR and its review, then `add` again: the newer head boards
+   only its delta. The replay uses the PR's latest boarded head, at its first boarding's position.
+3. **Stay in step with `main`.** After a patch release, merge `origin/main` into the train once.
+4. **Record a checkpoint.** After the heavy tier passes on the train,
+   `train.mjs checkpoint [--sha <commit>]` (default `origin/train/<v>`) checks that `build.yml`
+   and `release-gates.yml` passed on that commit and records it with its tree.
+5. **Replay.** `train.mjs replay` rebuilds the squash sequence on the current `origin/main` in a
+   scratch worktree: one merge per PR, in boarding order, each at its latest boarded head. It
+   first teaches rerere every resolution the train's own merges made (its first-parent merges,
+   as `contrib/rerere-train.sh` does), so a replay on another machine repeats them too. It
+   stops on a conflict rerere cannot resolve, and on a step that adds nothing. It then checks
+   that the final tree equals the last checkpoint's (or `--checkpoint <commit|tree>`) and prints
+   the plan. It is a dry run unless `--execute`.
+6. **Land it (the maintainer).** `train.mjs replay --execute` is run by the maintainer with their
+   own credentials; agents and the dev box's token do not run it. It lands the replay with the
+   same mechanics, checks and `gh pr merge --squash --admin --match-head-commit` commands as
+   `merge --execute`, and the same safety rules above. It requires a checkpoint commit (not a bare
+   tree) with passing runs, every PR open, based on `main`, not from a fork, and at its boarded
+   head. `[skip ci]` goes on every squash but the last.
+
+A train built with `build` can board more PRs with `add`; from then on, `merge` refuses it, and
+`replay` lands it, with the built steps first.
+
 ## Breaking changes
 
 ### What counts as breaking
