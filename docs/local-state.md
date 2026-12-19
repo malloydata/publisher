@@ -128,7 +128,7 @@ two of them. What a restart does about each gap:
 | Run                                                            | After the `PENDING` row                                                                               | A run record in `PENDING`                                                                                                              | Marks it `FAILED`                                                                                                                                                                                                                                                                                                                                                    | A new build is accepted                                                  |
 | Run                                                            | After `MANIFEST_ROWS_READY`, before `MANIFEST_FILE_READY`                                             | A run record in `MANIFEST_ROWS_READY` whose manifest nothing serves                                                                    | Marks it `FAILED`. When its package next loads or runs, drops each table the run's manifest names that no committed run, loaded copy or registered manifest names, one at an author's `name=` included. What serves under each name is whatever the swap left there: see [What a name serves after an interrupted run](#what-a-name-serves-after-an-interrupted-run) | A new build is accepted                                                  |
 | Run                                                            | After `MANIFEST_FILE_READY`                                                                           | A settled run                                                                                                                          | Nothing to do                                                                                                                                                                                                                                                                                                                                                        | A new build is accepted                                                  |
-| Run                                                            | Between the swap of one target onto its served name and the build of the next                         | A run record in `PENDING`; the first target's name holds this run's table, the next target's the previous build's                      | Marks it `FAILED` (`RUN_INTERRUPTED`, retryable). Each name keeps the table it holds, so the two serve rows of different builds until a later run commits ([below](#what-a-name-serves-after-an-interrupted-run))                                                                                                                                                    | A new build is accepted; a forced one makes every target one build again |
+| Run                                                            | Between the swap of one target onto its served name and the build of the next                         | A run record in `PENDING`; the first target's name holds this run's table, the next target's the previous build's                      | Marks it `FAILED` (`RUN_INTERRUPTED`, retryable). Each name keeps the table it holds, so the two serve rows of different builds until a later run commits ([below](#what-a-name-serves-after-an-interrupted-run)). A standalone run is then resumed: the first target kept, the next built, one commit ([A run resumed on boot](#a-run-resumed-on-boot))             | A new build is accepted; a forced one makes every target one build again |
 | Run                                                            | Between the two renames of a swap, off Postgres and DuckDB                                            | No table at the served name, the previous one at `<name>_o`, the new one under its staging name; the target `swapping`                 | Standalone: at the package's next load or run, puts the previous table back under its name and drops the staging table. Host-instructed: recorded in the target's `owes`, settled by the host's re-send. The target `failed`                                                                                                                                         | A new build is accepted                                                  |
 | Run                                                            | After a delta's range is recorded, before its statement                                               | The table as before the run; the target `building` with its `deltaRange`                                                               | Marks the run `FAILED` (`RUN_INTERRUPTED`); the repair finds nothing running and records the target `failed`                                                                                                                                                                                                                                                         | A new build applies the delta once: no key twice                         |
 | Run                                                            | After an extract generation is written, before the manifest                                           | The generation's table, which no manifest names; the target `swapped` with its entry                                                   | Marks the run `FAILED` (`RUN_INTERRUPTED`); the generation is reclaimed as any unrecorded one is                                                                                                                                                                                                                                                                     | A new build writes a later generation                                    |
@@ -439,6 +439,43 @@ What the boot does not catch:
   and stopped before it dropped the old tree it held in `<env>/.legacy/`. The refusal touches neither,
   but once the boot goes ahead the crash cleanup puts that old tree back in the package's place, as
   after any crash, so move the version folders aside first.
+
+### A run resumed on boot
+
+From 0.28.0 a **standalone** run that a crash, a `SIGKILL` or a shutdown interrupted
+(`RUN_INTERRUPTED`), and that recorded the tables it builds, is resumed when its package next
+loads, once the repair above has settled what it left. The resume is a new run, linked both ways:
+`metadata.resumeOf` on it, `metadata.resumedBy` on the interrupted run. A new run rather than the
+same one revived, because the interrupted run's record is settled (`FAILED` is final, and may
+already have been read), and because everything a run names in the warehouse (its run tag on each
+statement, its backup and scratch names) stays one run's, so a statement of the first attempt
+whose cancel was not confirmed is never taken for one of the resume's. It takes the interrupted
+run's own options (its version, `sourceNames`, `forceRefresh`, `reseed`, trigger). For each table:
+
+- **swapped** by the interrupted run: kept, while the table's build stamp still names that build
+  and the resume builds the same generation of the same address into the same table. Its entry is
+  committed again, marked `reused: "resumed"`, with its `builtAt`. A table rebuilt or dropped since
+  is built again.
+- **left `building`, `built` or `swapping`**: settled first by the standalone repair, then built.
+  A run whose repair is still owed (an unconfirmed cancel, a cut swap that could not be settled)
+  is not resumed yet; it is offered again at the next load.
+- **anything else**: built.
+
+A run is resumed at most once. A resume that is itself interrupted is recorded
+`RUN_INTERRUPTED_REPEATEDLY`, with `errorRetryable` `false`, and is not resumed; one that fails
+ends `FAILED` as any run does. Neither is a host-instructed run: its tables are its host's, and
+the host's re-send is the one actor that settles them, so its record gains
+`metadata.resumeSkipped: "host_instructed"` and nothing else. An interrupted run is not resumed
+either when a later run of its package and version was created (`superseded`), when it recorded no
+table (`nothing_recorded`), or when the resume cannot be created, for example its version is no
+longer `latest` (`refused`). A run the scheduler fired resumes as a scheduled run, and only when
+the scheduler's cap on its runs in flight has room; until then it waits.
+
+`materialization.resumeOnBoot` (`PUBLISHER_MATERIALIZATION_RESUME_ON_BOOT`,
+`--no-materialization-resume-on-boot`) turns it off: an interrupted run then stays `FAILED`,
+retryable, as before 0.28.0. The crash matrix's resume rows
+(`crash_matrix_resume.integration.spec.ts`) kill a run mid-target, mid-swap, after its last swap,
+while its resume is created, and a second time while the resume builds, on DuckDB and on Postgres.
 
 ## Run leases and stops
 

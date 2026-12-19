@@ -112,7 +112,8 @@
   },
   "materialization": {
     "schedulerEnabled": false,
-    "schedulerIntervalMs": 60000
+    "schedulerIntervalMs": 60000,
+    "resumeOnBoot": true
   },
   "allow": {
     "proxyConnections": false,

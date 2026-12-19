@@ -100,6 +100,7 @@ import { errMessage } from "../../../utils";
 import { TablePath, UnquotableIdentifierError } from "../../quoting";
 import { DatabaseTier } from "./database_build_strategy";
 import { ALREADY_BUILT, alreadyBuilt } from "./already_built";
+import { keptByResume, RESUMED } from "./run_resume";
 import {
    edgesBySourceID,
    materializePlansOf,
@@ -371,6 +372,22 @@ function resendSeams(
    };
 }
 
+/** What an instructed run reads of its own record and of the run it resumes. */
+function recordSeams(
+   options: Pick<
+      InstructedBuildOptions,
+      "targets" | "committedBuild" | "resumed"
+   >,
+): Pick<InstructedRun, "targets" | "committedBuild" | "resumed"> {
+   return {
+      ...(options.targets ? { targets: options.targets } : {}),
+      ...(options.committedBuild
+         ? { committedBuild: options.committedBuild }
+         : {}),
+      ...(options.resumed ? { resumed: options.resumed } : {}),
+   };
+}
+
 /**
  * The run's record of the stored table `instruction` builds
  * (target_checkpoints.ts), at `address`, the content address it is built
@@ -547,7 +564,6 @@ export class InstructedBuild {
          hostInstructed = false,
          uniqueness,
          packageRuns,
-         committedBuild,
       } = options;
       const { builds, tables, connections } = compiled;
       const index = indexInstructions(instructions, tables);
@@ -570,8 +586,7 @@ export class InstructedBuild {
          ...(options.rebuiltToVerify && !hostInstructed
             ? { rebuiltToVerify: options.rebuiltToVerify }
             : {}),
-         ...(options.targets ? { targets: options.targets } : {}),
-         ...(committedBuild ? { committedBuild } : {}),
+         ...recordSeams(options),
          index,
          // Once per run: it depends only on the plan.
          planFacts: {
@@ -1228,6 +1243,25 @@ export class InstructedBuild {
          // recorded: refused before anything is written when it failed or
          // is not recorded (pair_leaf_gate.ts).
          assertPairLeafKeys(run, persistSource);
+
+         // A resume commits again the table the run it resumes already
+         // swapped into place, and builds nothing (run_resume.ts).
+         const kept = await keptByResume({
+            resumed: run.resumed,
+            instruction,
+            address: sourceEntityId,
+            connection,
+         });
+         if (kept) {
+            // Read by this run's downstreams as a build is: under its quoted path.
+            run.manifest.update(sourceEntityId, {
+               tableName: TablePath.renderManifest(
+                  instruction.physicalTableName,
+                  connection.dialectName,
+               ),
+            });
+            return kept;
+         }
 
          // A re-sent instruction for a build that already happened commits
          // that build's entry and builds nothing; an incremental table only
@@ -2667,10 +2701,11 @@ function withBuiltProvenance(
    const { builtFrom: _unset, ...rest } = entry;
    return {
       ...rest,
-      // An entry a re-sent instruction did not build keeps when its build
-      // finished.
+      // An entry a re-sent instruction, or a resume, did not build keeps
+      // when its build finished.
       builtAt:
-         entry.reused === ALREADY_BUILT && entry.builtAt
+         (entry.reused === ALREADY_BUILT || entry.reused === RESUMED) &&
+         entry.builtAt
             ? entry.builtAt
             : new Date().toISOString(),
       builtAddress: address,

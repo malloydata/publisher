@@ -670,6 +670,13 @@ export const SHUTDOWN_INTERRUPTED_RUN_ERROR =
  */
 export const RUN_INTERRUPTED_CODE = "RUN_INTERRUPTED";
 
+/**
+ * The code a run that resumed an interrupted one records once it is
+ * interrupted in turn, beside `errorRetryable: false`: a run is resumed at
+ * most once (run_resume.ts), so a second interruption ends the chain.
+ */
+export const RUN_INTERRUPTED_REPEATEDLY_CODE = "RUN_INTERRUPTED_REPEATEDLY";
+
 /** What an interrupted run's metadata gains as it is settled. */
 export const INTERRUPTED_RUN_METADATA = {
    errorCode: RUN_INTERRUPTED_CODE,
