@@ -38,7 +38,9 @@ import {
    readableTableName,
    readableVersion,
    sourceLabel,
+   fileSegment,
    hasReservedTableSuffix,
+   readableSegment,
    tableNameParts,
 } from "../domain/table_name";
 import {
@@ -621,6 +623,81 @@ function tableNameDecision(
 }
 
 /**
+ * A derived name this run already gives another table: the source's
+ * `table_name_collision` refusal ({@link tableNameCollision}), else
+ * undefined, the name claimed for it ({@link claimDerivedName}).
+ */
+function derivedNameCollision(
+   derived: Parameters<typeof claimDerivedName>[0],
+   compiled: RunPlan,
+   persistSource: PersistSource,
+   sourceEntityId: string,
+   tableName: string,
+): ReturnType<typeof tableNameCollision> | undefined {
+   return claimDerivedName(derived, sourceEntityId, {
+      connectionName: persistSource.connectionName,
+      physicalTableName: tableName,
+   })
+      ? undefined
+      : tableNameCollision(compiled, persistSource, tableName);
+}
+
+/**
+ * The prior entry this source's table was recorded under before the address
+ * flip, found by its identity rather than its address, for the rename
+ * record only (docs/addressing-design.md §4.1): a stored table's entry (never
+ * an extract's) from before the text address (no `addressScheme`) on the
+ * source's connection, named for this source (`sourceName`), at a name
+ * Publisher chose (a readable name, never an author's). An entry records no
+ * model, so where another planned source of another model has the same
+ * name, the readable name's own package and file segments
+ * (`<pkg>__<file>__…`) must be this source's; when the other model's file
+ * reads the same (one basename in two directories), nothing is claimed.
+ * A table kept under a sticky name (a moved file, a renamed source) has no
+ * entry at its new address, so without this the old table would linger
+ * until the runs naming it are deleted. Undefined unless exactly one entry
+ * matches.
+ */
+function priorByIdentity(
+   priorEntries: Record<string, ManifestEntry>,
+   compiled: RunPlan,
+   packageName: string | undefined,
+   persistSource: PersistSource,
+): ManifestEntry | undefined {
+   const namesakes = Object.values(compiled.tables).filter(
+      (t) =>
+         t.source.name === persistSource.name &&
+         t.source.connectionName === persistSource.connectionName,
+   );
+   const file = fileSegment(compiled.tables[persistSource.sourceID]?.modelPath);
+   const sameFile = namesakes.filter(
+      (t) => fileSegment(t.modelPath) === file,
+   ).length;
+   const inModel = (table: string) => {
+      if (namesakes.length <= 1) return true;
+      const [pkg, fileOf] = tableNameParts(table).leaf.split("__");
+      return (
+         sameFile === 1 &&
+         packageName !== undefined &&
+         pkg === readableSegment(packageName) &&
+         fileOf === file
+      );
+   };
+   const matches = Object.values(priorEntries).filter(
+      (e) =>
+         e.addressScheme !== STORED_ADDRESS_SCHEME &&
+         e.extract === undefined &&
+         e.sourceName === persistSource.name &&
+         e.connectionName === persistSource.connectionName &&
+         typeof e.physicalTableName === "string" &&
+         !entryDestination(e) &&
+         hasReservedTableSuffix(e.physicalTableName) &&
+         inModel(e.physicalTableName),
+   );
+   return matches.length === 1 ? matches[0] : undefined;
+}
+
+/**
  * The table an earlier run built for this source that the table this run
  * builds (`built`) replaces, as a {@link RenamedTable}, or
  * undefined when there is none or it may be the same table. The earlier
@@ -628,11 +705,32 @@ function tableNameDecision(
  * content address, and out of scope.
  */
 function supersededTable(
-   prior: ManifestEntry | undefined,
+   /**
+    * The prior entry at the source's address, or, with none, every prior
+    * entry and the plan, among which the one its table was recorded under
+    * before the address flip is found by its identity
+    * ({@link priorByIdentity}).
+    */
+   priorOrEntries:
+      | ManifestEntry
+      | {
+           entries: Record<string, ManifestEntry>;
+           compiled: RunPlan;
+           naming?: SelfTableNaming;
+        },
    persistSource: PersistSource,
    sourceEntityId: string,
    built: string,
 ): RenamedTable | undefined {
+   const prior =
+      "entries" in priorOrEntries && "compiled" in priorOrEntries
+         ? priorByIdentity(
+              priorOrEntries.entries,
+              priorOrEntries.compiled,
+              priorOrEntries.naming?.packageName,
+              persistSource,
+           )
+         : (priorOrEntries as ManifestEntry);
    if (!prior?.physicalTableName) return undefined;
    if (prior.connectionName !== persistSource.connectionName) return undefined;
    // The bare name a run built before package-owned names (the source's
@@ -1032,21 +1130,19 @@ export function deriveSelfInstructions(
          takenByAnother,
          naming,
       );
-      if (
-         naming &&
-         !named &&
-         !claimDerivedName(derived, sourceEntityId, {
-            connectionName: persistSource.connectionName,
-            physicalTableName: tableName,
-         })
-      ) {
-         refused[persistSource.sourceID] = tableNameCollision(
+      if (naming && !named) {
+         const collision = derivedNameCollision(
+            derived,
             compiled,
             persistSource,
+            sourceEntityId,
             tableName,
          );
-         cleared.delete(persistSource.sourceID);
-         continue;
+         if (collision) {
+            refused[persistSource.sourceID] = collision;
+            cleared.delete(persistSource.sourceID);
+            continue;
+         }
       }
 
       const deltaEligible = deltaPathTakes(incremental, persistSource, {
@@ -1117,9 +1213,10 @@ export function deriveSelfInstructions(
 
       // The table this one replaces, decided once the run commits
       // (Reclaimer.reclaimRenamedTables).
+      const replaced = prior ?? { entries: priorEntries, compiled, naming };
       const superseded =
          naming &&
-         supersededTable(prior, persistSource, sourceEntityId, tableName);
+         supersededTable(replaced, persistSource, sourceEntityId, tableName);
       if (superseded) renamed.push(superseded);
       // A delta appends to the table it holds, so the run keeps its rows.
       // A forced run too: only `reseed` rebuilds an incremental source.
