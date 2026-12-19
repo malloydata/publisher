@@ -544,9 +544,14 @@ function describeWarehouse(target: WarehouseTarget): void {
       }
 
       async function runOf(scenario: Scenario, id: string): Promise<Run> {
-         return (await (
-            await fetch(`${pkgApi(scenario)}/materializations/${id}`)
-         ).json()) as Run;
+         const res = await fetch(`${pkgApi(scenario)}/materializations/${id}`);
+         const body = (await res.json()) as Run;
+         if (!res.ok || typeof body.status !== "string") {
+            throw new Error(
+               `run ${id} of ${scenario}: ${res.status} ${JSON.stringify(body)}`,
+            );
+         }
+         return body;
       }
 
       async function targetsOf(
@@ -876,14 +881,15 @@ var t = Date.now(); while (Date.now() - t < ms) {} return ms;
          }
          const first = listed.find((x) => x.id === held.id)!;
          expect(first).toMatchObject(interrupted);
-         const resume = await runOf(
-            "resume",
-            first.metadata!.resumedBy as string,
-         );
-         expect([resume.status, resume.error ?? null]).toEqual([
-            "MANIFEST_FILE_READY",
-            null,
-         ]);
+         const resumeId = first.metadata!.resumedBy as string;
+         const listedResume = listed.find((x) => x.id === resumeId)!;
+         const resume = await runOf("resume", resumeId);
+         // Its own read, as the list reported it.
+         expect([
+            listedResume.status,
+            resume.status,
+            resume.error ?? null,
+         ]).toEqual(["MANIFEST_FILE_READY", "MANIFEST_FILE_READY", null]);
          expect(resume.metadata?.resumeOf).toBe(held.id);
          // The setup's build, the interrupted run and its one resume.
          expect(listed).toHaveLength(3);
