@@ -659,7 +659,15 @@ function describeWarehouse(target: WarehouseTarget): void {
             return `query failed: ${res.status} ${JSON.stringify(body)}`;
          }
          const rows = JSON.parse(body.result) as Record<string, unknown>[];
-         return rows[0] ? Number(column(rows[0], "v")) : "no rows";
+         const value = rows[0] ? Number(column(rows[0], "v")) : "no rows";
+         if (value !== 1) {
+            // What answered, for the report: the path, not the rows.
+            const { result: _rows, ...how } = body;
+            notes.push(
+               `${scenario}: served ${value}; answer ${JSON.stringify(how).slice(0, 3000)}`,
+            );
+         }
+         return value;
       }
 
       /** Send a build the hold stops; it may never answer. */
@@ -715,13 +723,18 @@ function describeWarehouse(target: WarehouseTarget): void {
          return r;
       }
 
-      const interrupted = {
-         status: "FAILED",
-         metadata: expect.objectContaining({
-            errorCode: "RUN_INTERRUPTED",
-            errorRetryable: true,
-         }),
-      };
+      /**
+       * FAILED RUN_INTERRUPTED and retryable. Fields one by one: bun's
+       * toMatchObject with expect.objectContaining strips the received
+       * object's other keys, so a later read of `resumedBy` found none.
+       */
+      function expectInterrupted(r: Run): void {
+         expect([
+            r.status,
+            r.metadata?.errorCode,
+            r.metadata?.errorRetryable,
+         ]).toEqual(["FAILED", "RUN_INTERRUPTED", true]);
+      }
 
       beforeAll(async () => {
          setupRoot = fs.mkdtempSync(path.join(os.tmpdir(), `whcrash-setup-`));
@@ -835,7 +848,7 @@ var t = Date.now(); while (Date.now() - t < ms) {} return ms;
 
          await server.start();
          const r = await repaired("orphan", held.id);
-         expect(r).toMatchObject(interrupted);
+         expectInterrupted(r);
          const { ended, statements } = await untilEnded(held.id, 120_000);
          notes.push(
             `orphan: statement ended ${Math.round((Date.now() - killedAt) / 1000)} s after the kill: ${statements.map((s) => s.detail).join("; ")}`,
@@ -871,9 +884,18 @@ var t = Date.now(); while (Date.now() - t < ms) {} return ms;
 
          await server.start();
          const r = await repaired("aside", held.id);
-         expect(r).toMatchObject(interrupted);
+         expectInterrupted(r);
          expect(await valueOf(tableOf("aside"))).toBe(1);
-         expect(await servedValue("aside")).toBe(1);
+         const asideServed = await servedValue("aside");
+         if (asideServed !== 1) {
+            // A binding made before the repair put the table back? A
+            // reload binds again.
+            await fetch(`${pkgApi("aside")}?reload=true`);
+            notes.push(
+               `aside: after a reload the server answers ${JSON.stringify(await servedValue("aside"))}`,
+            );
+         }
+         expect(asideServed).toBe(1);
          expect(await tablesLike(tableOf("aside"))).toEqual([tableOf("aside")]);
          expect(
             (await targetsOf("aside", held.id)).map((t) => t.phase),
@@ -913,10 +935,8 @@ var t = Date.now(); while (Date.now() - t < ms) {} return ms;
          await server.start();
          const r = await runOf("sigterm", held.id);
          // Recorded by the shutdown itself, not by the next boot's sweep.
-         expect(r).toMatchObject({
-            ...interrupted,
-            error: "Interrupted: the server shut down",
-         });
+         expectInterrupted(r);
+         expect(r.error).toBe("Interrupted: the server shut down");
          expect(await tablesLike(tableOf("sigterm"))).toEqual([
             tableOf("sigterm"),
          ]);
@@ -960,7 +980,7 @@ var t = Date.now(); while (Date.now() - t < ms) {} return ms;
          notes.push(
             `resume: held ${held.id}; runs ${JSON.stringify(listed.map((r) => [r.id, r.status, r.metadata]))}`,
          );
-         expect(first).toMatchObject(interrupted);
+         expectInterrupted(first);
          expect(first.metadata?.resumedBy).toBe(resumeId);
          const listedResume = listed.find((x) => x.id === resumeId)!;
          const resume = await runOf("resume", resumeId!);
