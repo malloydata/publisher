@@ -900,6 +900,13 @@
   {
    "phase": "M2",
    "kind": "spec-cross",
+   "from": "service/dry_run_text_address.spec.ts",
+   "to": "service/environment/dry_run_text_address.spec.ts",
+   "added": "2026-12-19"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-cross",
    "from": "service/duckdb_eviction.spec.ts",
    "to": "service/query/duckdb_eviction.spec.ts"
   },
@@ -990,6 +997,13 @@
   {
    "phase": "M2",
    "kind": "spec-cross",
+   "from": "service/environment_land_syncs.spec.ts",
+   "to": "service/environment/environment_land_syncs.spec.ts",
+   "added": "2026-12-19"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-cross",
    "from": "service/environment_local_store_restore.spec.ts",
    "to": "service/server_root/environment_local_store_restore.spec.ts"
   },
@@ -1073,6 +1087,13 @@
   },
   {
    "phase": "M2",
+   "kind": "spec-cross",
+   "from": "service/environment_store_create_refusals.spec.ts",
+   "to": "service/server_root/environment_store_create_refusals.spec.ts",
+   "added": "2026-12-19"
+  },
+  {
+   "phase": "M2",
    "kind": "spec-named",
    "from": "service/environment_store_env_lock.spec.ts",
    "to": "service/server_root/environment_store_env_lock.spec.ts"
@@ -1152,6 +1173,13 @@
   {
    "phase": "M2",
    "kind": "spec-cross",
+   "from": "service/environment_syncs.spec.ts",
+   "to": "service/environment/environment_syncs.spec.ts",
+   "added": "2026-12-19"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-cross",
    "from": "service/environment_update_target.spec.ts",
    "to": "service/server_root/environment_update_target.spec.ts"
   },
@@ -1166,6 +1194,13 @@
    "kind": "spec-named",
    "from": "service/environment_versions.spec.ts",
    "to": "service/environment/environment_versions.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-cross",
+   "from": "service/environment_watch_by_location.spec.ts",
+   "to": "service/environment/environment_watch_by_location.spec.ts",
+   "added": "2026-12-19"
   },
   {
    "phase": "M2",
@@ -1400,6 +1435,13 @@
    "kind": "spec-cross",
    "from": "service/load_error_fatal_text.spec.ts",
    "to": "service/server_root/load_error_fatal_text.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-cross",
+   "from": "service/location_in_messages.spec.ts",
+   "to": "service/package/location_in_messages.spec.ts",
+   "added": "2026-12-19"
   },
   {
    "phase": "M2",
@@ -2184,6 +2226,13 @@
   {
    "phase": "M2",
    "kind": "spec-cross",
+   "from": "service/status_materialization_scheduler.spec.ts",
+   "to": "service/materialization/run/status_materialization_scheduler.spec.ts",
+   "added": "2026-12-19"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-cross",
    "from": "service/status_per_version.spec.ts",
    "to": "service/package/status_per_version.spec.ts"
   },
@@ -2225,6 +2274,27 @@
   },
   {
    "phase": "M2",
+   "kind": "file",
+   "from": "service/stored_address_files.ts",
+   "to": "service/package/stored_address_files.ts",
+   "added": "2026-12-19"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-named",
+   "from": "service/stored_address_port.spec.ts",
+   "to": "service/package/stored_address_port.spec.ts",
+   "added": "2026-12-19"
+  },
+  {
+   "phase": "M2",
+   "kind": "file",
+   "from": "service/stored_address_port.ts",
+   "to": "service/package/stored_address_port.ts",
+   "added": "2026-12-19"
+  },
+  {
+   "phase": "M2",
    "kind": "spec-cross",
    "from": "service/stored_data_missing.spec.ts",
    "to": "service/query/stored_data_missing.spec.ts"
@@ -2258,6 +2328,55 @@
    "kind": "file",
    "from": "service/surface_view.ts",
    "to": "service/governance/surface_view.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-cross",
+   "from": "service/sync_name_parity.spec.ts",
+   "to": "service/syncs/sync_name_parity.spec.ts",
+   "added": "2026-12-19"
+  },
+  {
+   "phase": "M2",
+   "kind": "file",
+   "from": "service/sync_names.ts",
+   "to": "service/syncs/sync_names.ts",
+   "added": "2026-12-19"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-cross",
+   "from": "service/sync_schemas_postgres.spec.ts",
+   "to": "service/syncs/sync_schemas_postgres.spec.ts",
+   "added": "2026-12-19"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-named",
+   "from": "service/sync_schemas.spec.ts",
+   "to": "service/syncs/sync_schemas.spec.ts",
+   "added": "2026-12-19"
+  },
+  {
+   "phase": "M2",
+   "kind": "file",
+   "from": "service/sync_schemas.ts",
+   "to": "service/syncs/sync_schemas.ts",
+   "added": "2026-12-19"
+  },
+  {
+   "phase": "M2",
+   "kind": "file",
+   "from": "service/sync_service.ts",
+   "to": "service/syncs/sync_service.ts",
+   "added": "2026-12-19"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-cross",
+   "from": "service/sync_view.spec.ts",
+   "to": "service/syncs/sync_view.spec.ts",
+   "added": "2026-12-19"
   },
   {
    "phase": "M2",
@@ -3192,6 +3311,20 @@
   {
    "phase": "M4",
    "kind": "spec-named",
+   "from": "service/azure_paths.spec.ts",
+   "to": "service/connections/azure_paths.spec.ts",
+   "added": "2026-12-19"
+  },
+  {
+   "phase": "M4",
+   "kind": "file",
+   "from": "service/azure_paths.ts",
+   "to": "service/connections/azure_paths.ts",
+   "added": "2026-12-19"
+  },
+  {
+   "phase": "M4",
+   "kind": "spec-named",
    "from": "service/bigquery_request_timeout.spec.ts",
    "to": "service/connections/bigquery_request_timeout.spec.ts"
   },
@@ -3242,6 +3375,13 @@
    "kind": "file",
    "from": "service/cloud_storage_secret.ts",
    "to": "service/connections/cloud_storage_secret.ts"
+  },
+  {
+   "phase": "M4",
+   "kind": "spec-cross",
+   "from": "service/connection_azure_sas.spec.ts",
+   "to": "service/connections/connection_azure_sas.spec.ts",
+   "added": "2026-12-19"
   },
   {
    "phase": "M4",
@@ -3458,6 +3598,13 @@
    "kind": "spec-hand",
    "from": "service/duckdb_instance_isolation.spec.ts",
    "to": "service/duckdb/duckdb_instance_isolation.spec.ts"
+  },
+  {
+   "phase": "M4",
+   "kind": "spec-cross",
+   "from": "service/duckdb_instance_lane.spec.ts",
+   "to": "service/duckdb/duckdb_instance_lane.spec.ts",
+   "added": "2026-12-19"
   },
   {
    "phase": "M4",
@@ -3974,6 +4121,13 @@
    "kind": "spec-cross",
    "from": "service/record_columns.spec.ts",
    "to": "service/connections/record_columns.spec.ts"
+  },
+  {
+   "phase": "M4",
+   "kind": "spec-cross",
+   "from": "service/remote_path_dot_segments.spec.ts",
+   "to": "service/connections/remote_path_dot_segments.spec.ts",
+   "added": "2026-12-19"
   },
   {
    "phase": "M4",

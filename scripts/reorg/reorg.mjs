@@ -587,6 +587,82 @@ function mapPathTail(rest, mapId) {
 }
 
 // ---------------------------------------------------------------------------
+// The guard edits a move needs that are not a path (plan §5.2, A1; decided for
+// this push 2026-12-19): R15 admits the leaves core/ reads (service/locks/,
+// deprecations/, the hash primitives), and its fixtures say so. Applied with
+// M1; each edit is anchored, idempotent, and refuses a tree it does not
+// recognise.
+const GUARD_EDITS = [
+  {
+    file: `${SERVER}/eslint.config.mjs`,
+    anchor: [
+      "         !/^settings(\\/|$)/.test(m) &&",
+      "         !isRootLeaf(m),",
+      "      allowTypeImports: false,",
+      "      message:",
+      '         "service/core/ imports only itself, materialization/domain/, settings/ and the root leaves; it reads storage/ through an interface",',
+    ].join("\n"),
+    replace: [
+      "         !/^settings(\\/|$)/.test(m) &&",
+      "         !/^service\\/locks(\\/|$)/.test(m) &&",
+      "         !/^deprecations(\\/|$)/.test(m) &&",
+      "         m !== HASH_PRIMITIVES &&",
+      "         !isRootLeaf(m),",
+      "      allowTypeImports: false,",
+      "      message:",
+      '         "service/core/ imports only itself, materialization/domain/, settings/, service/locks/, deprecations/, the hash primitives and the root leaves; it reads storage/ through an interface",',
+    ].join("\n"),
+  },
+  {
+    file: `${SERVER}/eslint.config.mjs`,
+    anchor: [
+      "//   R15 (SD-R13) service/core/** imports only service/core,",
+      "//       materialization/domain, settings/** and the root leaves (a root file",
+      "//       that is not an entry point); storage/** only through an interface.",
+    ].join("\n"),
+    replace: [
+      "//   R15 (SD-R13) service/core/** imports only service/core,",
+      "//       materialization/domain, settings/**, service/locks/**,",
+      "//       deprecations/**, the hash primitives and the root leaves (a root",
+      "//       file that is not an entry point); storage/** only through an",
+      "//       interface.",
+    ].join("\n"),
+  },
+  {
+    file: `${SRC}/import_direction.spec.ts`,
+    anchor: [
+      '               `import type { components } from "../../api";`,',
+      '            ].join("\\n"),',
+    ].join("\n"),
+    replace: [
+      '               `import type { components } from "../../api";`,',
+      '               `import { Lock } from "../locks";`,',
+      '               `import { noteDeprecated } from "../../deprecations/registry";`,',
+      '               `import { sha256 } from "../address/digest";`,',
+      '            ].join("\\n"),',
+    ].join("\n"),
+  },
+];
+function applyGuardEdits() {
+  const texts = new Map();
+  for (const e of GUARD_EDITS) {
+    const text =
+      texts.get(e.file) ?? fs.readFileSync(path.join(ROOT, e.file), "utf8");
+    if (text.includes(e.replace)) {
+      texts.set(e.file, text);
+      continue;
+    }
+    if (!text.includes(e.anchor))
+      throw new Error(
+        `${e.file}: guard edit anchor not found; apply it by hand:\n${e.replace}`,
+      );
+    texts.set(e.file, text.replace(e.anchor, e.replace));
+  }
+  for (const [f, t] of texts) fs.writeFileSync(path.join(ROOT, f), t);
+  return [...texts.keys()];
+}
+
+// ---------------------------------------------------------------------------
 // The declared public files (R21): installed after the last phase.
 function installModulePublic() {
   const target = path.join(ROOT, SERVER, "module_public.mjs");
@@ -904,7 +980,8 @@ async function apply(phases, { commit, trailers }) {
     }
     const changed = rewriteAll(phase, repoMoves, files);
     reportNarrowedGlobs(repoMoves, files);
-    formatChanged([...changed, ...repoMoves.values()]);
+    const guarded = phase === "M1" ? applyGuardEdits() : [];
+    formatChanged([...changed, ...repoMoves.values(), ...guarded]);
     console.log(
       `${phase}: moved ${repoMoves.size}, rewrote ${changed.length} files`,
     );
