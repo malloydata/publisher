@@ -70,7 +70,9 @@ const ID_FILES = [
 ];
 // Files the build generates (gitignored) that the source imports.
 const GENERATED = [`${SRC}/api.ts`];
-// Specs whose relative specifiers are lint or lexer fixtures, not imports.
+// Specs whose relative specifiers are lint or lexer fixtures, not imports
+// (`check` skips both; the rewrite skips the import-direction fixtures,
+// whose paths are synthetic, and keeps the lexer ratchet's real path keys).
 const FIXTURE_SPECS = new Set([
   `${SRC}/import_direction.spec.ts`,
   `${SRC}/malloy_lexer_ratchet.spec.ts`,
@@ -319,6 +321,7 @@ function rewriteAll(phase, repoMoves, oldFiles) {
   const dirIdMap = [...dirMoves]
     .map(([o, n]) => [o.slice(SRC.length + 1), n.slice(SRC.length + 1)])
     .sort((a, b) => b[0].length - a[0].length);
+  const idMapHas = (id) => idMap.has(id);
   const mapId = (id) => {
     if (idMap.has(id)) return idMap.get(id);
     for (const [o, n] of dirIdMap)
@@ -331,7 +334,7 @@ function rewriteAll(phase, repoMoves, oldFiles) {
     if (!TEXT_EXT.test(oldPath)) continue;
     if (HISTORY.some((r) => r.test(oldPath))) continue;
     // Lint and lexer fixtures are synthetic paths, edited by hand.
-    if (FIXTURE_SPECS.has(oldPath)) continue;
+    if (oldPath === `${SRC}/import_direction.spec.ts`) continue;
     const newPath = newOf(oldPath);
     const abs = path.join(ROOT, newPath);
     if (!isFile(newPath)) continue;
@@ -408,7 +411,11 @@ function rewriteAll(phase, repoMoves, oldFiles) {
             );
             if (segs.length < 2) return all;
             const at = segs[0] === "src" && afterServerVar ? 0 : -1;
-            if (at < 0 && !afterSrcVar) return all;
+            // Or segments that spell a src-relative file themselves:
+            // `path.join("service", "motly.ts")`.
+            const spelled =
+              /\.ts$/.test(segs.at(-1)) && idMapHas(segs.join("/"));
+            if (at < 0 && !afterSrcVar && !spelled) return all;
             const lead = at >= 0 ? segs.slice(0, 1) : [];
             const tail = (at >= 0 ? segs.slice(1) : segs).join("/");
             const n = mapId(tail);
