@@ -31,9 +31,11 @@
 import { errorCodeOf } from "../../../error_code";
 import type { MaterializationSchedulerConfig } from "../../../config";
 import {
+   EnvironmentNotFoundError,
    errorRetry,
    MaterializationConflictError,
    MaterializationNotFoundError,
+   PackageNotFoundError,
 } from "../../../errors";
 import { logger } from "../../../logger";
 import {
@@ -894,7 +896,13 @@ export class MaterializationScheduler {
             );
             if (!isActiveRun(run.status)) this.inFlight.delete(runId);
          } catch (err) {
-            if (err instanceof MaterializationNotFoundError) {
+            // The run, or the environment or package it ran in, is gone:
+            // nothing of it is left to count.
+            if (
+               err instanceof MaterializationNotFoundError ||
+               err instanceof EnvironmentNotFoundError ||
+               err instanceof PackageNotFoundError
+            ) {
                this.inFlight.delete(runId);
                continue;
             }
