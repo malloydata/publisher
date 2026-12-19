@@ -748,6 +748,7 @@ describe("WatchModeController with a real watcher", () => {
       const environment = {
          getEnvironmentPath: () => envDir,
          getLiveRoots: () => new Map([["sales", source]]),
+         isLive: (name: string) => name === "sales",
          getLoadedPackages: () => [],
          getPackage: async (name: unknown) => {
             reloaded.push(String(name));
@@ -786,6 +787,57 @@ describe("WatchModeController with a real watcher", () => {
          expect(reloaded.length).toBeLessThanOrEqual(
             writes * EVENTS_PER_SAVE + (writes - 1),
          );
+      } finally {
+         await controller.watcher?.close();
+      }
+   }, 10_000);
+
+   it("stops reloading a watched package once it is deleted, though its source directory is still watched", async () => {
+      const envDir = fs.mkdtempSync(path.join(root, "env-"));
+      const source = fs.realpathSync(
+         fs.mkdtempSync(path.join(root, "author-")),
+      );
+      let live = true;
+      const reloaded: string[] = [];
+      const environment = {
+         getEnvironmentPath: () => envDir,
+         getLiveRoots: () => new Map([["sales", source]]),
+         isLive: (name: string) => live && name === "sales",
+         getLoadedPackages: () => [],
+         getPackage: async (name: unknown) => {
+            reloaded.push(String(name));
+            return {};
+         },
+      };
+      const controller = new WatchModeController(
+         fakeOf<PackageLookup & { serverRootPath: string }>({
+            serverRootPath: root,
+            getEnvironment: async () => environment,
+         }),
+      );
+      try {
+         await controller.ensureWatching("live-env");
+         await new Promise<void>((resolve) =>
+            controller.watcher!.once("ready", () => resolve()),
+         );
+         const changes: WatchedChange[] = [];
+         controller.events.on("live-env/sales", (change: WatchedChange) => {
+            changes.push(change);
+         });
+         const model = path.join(source, "m.malloy");
+         await writeUntil(
+            model,
+            "source: a is duckdb.table('a')\n",
+            () => changes.length > 0,
+         );
+         await new Promise((resolve) => setTimeout(resolve, 300));
+         // Deleted: the watcher still holds its source directory.
+         live = false;
+         const seen = { changes: changes.length, reloaded: reloaded.length };
+         fs.writeFileSync(model, "source: b is duckdb.table('b')\n");
+         await new Promise((resolve) => setTimeout(resolve, 800));
+         expect(changes.length).toBe(seen.changes);
+         expect(reloaded.length).toBe(seen.reloaded);
       } finally {
          await controller.watcher?.close();
       }

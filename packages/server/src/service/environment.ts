@@ -4887,7 +4887,13 @@ export class Environment {
             // A versioned package is listed by its versions; a load in flight
             // only on request; anything else (configured and not loaded, an
             // interrupted or failed load) is not listed, and never loaded.
-            if (this.statusSnapshot.isVersioned(packageName)) continue;
+            // A watched one serves its source, whatever versions it keeps.
+            if (
+               this.statusSnapshot.isVersioned(packageName) &&
+               !this.isLive(packageName)
+            ) {
+               continue;
+            }
             if (options.includeLoading && this.loadsInFlight.has(packageName)) {
                entries.push({
                   name: packageName,

@@ -429,6 +429,9 @@ export class WatchModeController {
             const at = locate(filePath);
             if (!at) return;
             const pkgName = at.packageName;
+            // A watched package deleted since the watcher started: its
+            // source directory is still watched, but is no package's now.
+            if (liveRoots.has(pkgName) && !environment.isLive(pkgName)) return;
 
             // Assets need only the live-reload fanout. A model edit signals
             // only once it recompiles, so a transient syntax error doesn't

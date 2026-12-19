@@ -1760,14 +1760,15 @@ export class EnvironmentStore
             environmentConfig?.packages.filter((pkg) => stored.has(pkg.name)),
          );
          await this.setLiveRoots(environmentInstance, liveRoots);
-         await this.publishUnplacedConfigured(
-            environmentInstance,
-            environmentConfig?.packages.filter((pkg) => stored.has(pkg.name)),
-         );
 
          this.environments.set(
             environmentKeyOf(dbEnvironment.name),
             environmentInstance,
+         );
+         // In the map first, as a first boot's publish is (addEnvironment).
+         await this.publishUnplacedConfigured(
+            environmentInstance,
+            environmentConfig?.packages.filter((pkg) => stored.has(pkg.name)),
          );
 
          await environmentInstance.loadRegisteredPackages();
