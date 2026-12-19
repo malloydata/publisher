@@ -360,6 +360,25 @@ it is the merge base and not the tag.
   rewrites the "Next release" issue from `main`'s head. It is `continue-on-error` and outside
   `release.yml`'s `release-preview` group, so neither its failure nor a cancellation reads as the
   gates'.
+
+  **`reuse`** runs first (`scripts/release/gate-reuse.mjs find`): it lists the completed runs of
+  this workflow from the last 14 days (one page of 100, at most 5 records read) whose head commit has
+  this commit's git tree, reads each one's `gate-marks` artifact, and for each context picks the
+  newest success whose record names the same tree and the same hash of `release-gates.yml` plus every
+  local workflow it calls. A gate job whose context it found is skipped (each gate job `needs:
+  reuse` and tests its own context in `if`; `gate-reuse.spec.ts` holds that to `GATES`), and
+  `mark` marks the commit from the reused run: success, the reused run's link, and "(reused: same
+  tree)" after its description. `publisher/upgrade` also depends on npm's `latest`, which a release
+  moves, so it is reused only when its description names that baseline ("success from 0.27.3") and
+  it equals `@malloy-publisher/server`'s `latest` now; a description with no baseline is never
+  reused. Any lookup error reuses nothing and every gate runs. Equal trees mean the earlier run ran
+  this very workflow, so its record is as trustworthy as a run here would be.
+  Every run's `mark` records what it decided (`gate-reuse.mjs record`, the `gate-marks` artifact,
+  kept 14 days); only a run on `main` posts statuses. On another branch `mark` runs without the
+  `ci-evidence` environment (its `environment` is empty off `main`) and skips the App token, so a
+  dispatch on a merge-train branch (`gh workflow run release-gates.yml --ref train/<v>`) is gated
+  and recorded, and main's run reuses it once the train's last PR lands (RELEASING.md, "Minor
+  releases: the merge train").
 - **`release.yml`** routes each event to its jobs (`route`):
 
   | Event | Jobs |
@@ -467,6 +486,9 @@ success only when both `Platform:` jobs ran and passed. To take a platform out o
 job name from that list. A gate whose every job that did not pass, beside the roll-up, was cancelled because GitHub found
 no runner for it gets no mark rather than a failure: the commit was not tested, and the rerun marks
 it. Any other cancellation marks the gate failed.
+
+A gate `reuse` found (see `release-gates.yml` above) is marked from the earlier run of the same tree:
+its target URL is that run, so a mark's link says which run tested the files.
 
 | Context | Posted by | Means |
 |---|---|---|
