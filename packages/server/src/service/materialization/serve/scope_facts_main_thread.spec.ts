@@ -48,7 +48,7 @@ const fact = (k: number) => `source: fact_${k} is duckdb.sql("""
  * Persisted rollups whose query scopes the rows it reads (a `where:`), each
  * with a gated extension, as a wide package's derived sources are.
  */
-const rollup = (i: number) => `#@ persist storage="lake" name="sw_r${i}"
+const rollup = (i: number) => `#(materialize) storage="lake" name="sw_r${i}"
 source: r${i} is fact_${i % FACTS} -> {
   where: region = '${REGIONS[i % REGIONS.length]}'
   group_by: category, channel

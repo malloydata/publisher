@@ -17,10 +17,10 @@
  * On DuckDB (the package's own sandbox) for a database view over a database
  * pair table, and a chain of `#(materialize)` extensions over it; on a
  * Postgres warehouse (when `PUBLISHER_TEST_POSTGRES_URL` names a server) for
- * a view over a pair table. There, `#@ persist` query sources over the pair
- * table (and over one another) build from the warehouse, never over the pair
- * table, so its leaf key never takes them out; nor one that only declares a
- * join to it for its readers, which its build never reads.
+ * a view over a pair table. There, a `#(materialize)` query source over the
+ * stored pair table builds over it, so a repeated leaf key takes it out, and
+ * the one built over it with it; one that only declares a join to it for its
+ * readers, which its build never reads, stays.
  */
 
 import { PostgresConnection } from "@malloydata/db-postgres";
@@ -46,7 +46,7 @@ const ORDER_ROWS = "(1, 'x'), (2, 'x'), (3, 'y'), (4, 'z')";
 /**
  * A model over `table(name, rows, columns)`: the pair table, a persisted view
  * over it, and its `#(materialize)` extensions or, with `results`, the
- * `#@ persist` sources over it.
+ * `#(materialize)` sources over it.
  */
 const model = (
    table: (name: string, rows: string, columns: string) => string,
@@ -64,25 +64,25 @@ source: orders is ${table("sp_orders", ORDER_ROWS, "id, cust")} extend {
 }
 
 source: s is orders extend {
-  #@ persist
+  #(materialize)
   view: by_id is { group_by: id; aggregate: n is count(), price_sum is items.price.sum() }
 }
 ${
    results
       ? `
-#@ persist
+#(materialize)
 source: p is orders -> {
   group_by: id
   aggregate: n is count(), price_avg is items.price.avg()
 }
 
-#@ persist
+#(materialize)
 source: p2 is p -> {
   group_by: many is n > 1
   aggregate: orders_n is count()
 }
 
-#@ persist
+#(materialize)
 source: pj is ${table("sp_orders", ORDER_ROWS, "id, cust")} -> {
   group_by: id, cust
 } extend {
@@ -266,19 +266,28 @@ for (const duplicate of POSTGRES_URL ? [true, false] : []) {
 
       it(
          duplicate
-            ? "predicts the pair table and leaves the view out, so its query is answered live, and keeps the #@ persist sources, which build from the warehouse"
-            : "predicts the pair table, the view over it, and the #@ persist sources",
+            ? "predicts the pair table and leaves out the view and the #(materialize) sources built over it, so their queries are answered live"
+            : "predicts the pair table, the view over it, and the #(materialize) sources",
          async () => {
             const p = await env.getPackage(parsePackageName("pkg"), false);
             const names = simulated(p);
             expect(names.some((n) => n.startsWith("orders"))).toBe(true);
             expect(names.includes("s__by_id__view")).toBe(!duplicate);
-            for (const name of ["p", "p2", "pj"]) {
+            // p builds over the pair table (its stored parent), so a
+            // repeated leaf key takes it out, and p2, built over p, with it.
+            // pj only declares a join to p for its readers: its build never
+            // reads p, so it stays.
+            const expected: Record<string, [boolean, string[]]> = {
+               p: duplicate ? [false, ["pair_leaf"]] : [true, []],
+               p2: duplicate ? [false, ["upstream_not_built"]] : [true, []],
+               pj: [true, []],
+            };
+            for (const [name, [kept, steps]] of Object.entries(expected)) {
                expect([
                   name,
                   names.includes(name),
-                  notedSteps(p, name),
-               ]).toEqual([name, true, []]);
+                  notedSteps(p, name) as string[],
+               ]).toEqual([name, kept, steps]);
             }
             if (duplicate) {
                const result = await ask(p, VIEW_QUERY);

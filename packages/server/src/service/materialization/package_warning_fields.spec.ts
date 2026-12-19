@@ -22,7 +22,7 @@ describe("a materialization warning's reason", () => {
          {
             sourceName: "orders",
             sourceID: "orders@file:///m.malloy",
-            origin: "persist",
+            origin: "materialize",
             tier: "database",
             verdict: "live",
             reason: "connection_cannot_hold_table",

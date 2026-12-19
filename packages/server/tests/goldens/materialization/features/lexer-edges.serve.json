@@ -20,18 +20,7 @@
       "via_sql:serves",
       "注文:serves"
     ],
-    "warnings": [
-      {
-        "code": "deprecated-persist",
-        "message": "#@ persist source \"café\": `#@ persist` on a source is deprecated: write `#(materialize)`, which Publisher reads it as, and which plans, builds and serves it the same way. 0.28.0 fails the load (`persist-retired`); write `#(materialize)` in place of the `#@ persist` line (`#@ -persist` stays valid). A query-shaped source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
-        "subject": "café"
-      },
-      {
-        "code": "deprecated-persist",
-        "message": "#@ persist source \"via_sql\": `#@ persist` on a source is deprecated: write `#(materialize)`, which Publisher reads it as, and which plans, builds and serves it the same way. 0.28.0 fails the load (`persist-retired`); write `#(materialize)` in place of the `#@ persist` line (`#@ -persist` stays valid). A query-shaped source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
-        "subject": "via_sql"
-      }
-    ]
+    "warnings": []
   },
   "queries": [
     {

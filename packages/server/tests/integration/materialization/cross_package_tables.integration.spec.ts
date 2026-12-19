@@ -23,8 +23,8 @@ import { pollFor, TERMINAL_STATUSES } from "./polling";
 
 /**
  * Two environments, two packages each, all on ONE Postgres schema, every
- * package declaring the same four sources with its own rows: a `#@ persist`
- * named after its source, a `#@ persist name=`, a `#(materialize)` named
+ * package declaring the same four sources with its own rows: a `#(materialize)`
+ * named after its source, a `#(materialize) name=`, a `#(materialize)` named
  * after its source, and a `#(materialize) name=`. Built and queried through a
  * real server: every package must answer every source with its own rows,
  * from its own table or live. Before package-owned table names, all four
@@ -44,7 +44,7 @@ const SOURCES = ["summary", "named", "stored", "stored_named_src"];
 function model(who: string): string {
    return [
       "##! experimental.persistence",
-      "#@ persist",
+      "#(materialize)",
       `source: summary is pg.sql("SELECT '${who}' AS who, 's1' AS k") -> { select: who }`,
       '#(materialize) name="named_t"',
       `source: named is pg.sql("SELECT '${who}' AS who, 's2' AS k") -> { select: who }`,

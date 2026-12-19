@@ -202,7 +202,7 @@ describe("Answer", () => {
 
    it("lets a join-to-rollup answer's query-source table decide whether a failed run degrades (known limitation 26)", () => {
       const rollup = { ...binding("rollup"), kind: "rollup" as const };
-      const source = binding("flights", { freshnessFallback: "stale_ok" });
+      const source = binding("flights", { freshnessFallback: "refuse" });
       const answer = answerOf({
          ...rollupRoute,
          extra: legAnswer({
@@ -303,7 +303,7 @@ describe("canDegradeToLive", () => {
    });
 
    it("lets an authored non-live binding veto the shape", () => {
-      expect(canDegradeToLive(served("stale_ok"), new Error("x"), open)).toBe(
+      expect(canDegradeToLive(served("refuse"), new Error("x"), open)).toBe(
          false,
       );
    });

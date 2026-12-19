@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * A database persisted view or named query over a database `#@ persist`
+ * A database persisted view or named query over a database `#(materialize)`
  * source builds from that source's table, as any chained build does: its
  * entry says `upstreamReuse: "reused"`, it builds under strict upstreams,
  * and no upstream recompute is counted. Its stored rows answer as live does,
@@ -42,7 +42,7 @@ source: raw is warehouse.sql("""
   ) AS t(cat, amt)
 """)
 
-#@ persist name="pr_a"
+#(materialize) name="pr_a"
 source: a is raw -> { select: cat, amt }
 
 source: s is a extend {

@@ -17,16 +17,6 @@
     ],
     "warnings": [
       {
-        "code": "deprecated-persist-keys",
-        "message": "#@ persist source \"recent_body\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. 0.28.0 fails the load (`persist-retired`); write `#(materialize) name=\"recent_body\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
-        "subject": "recent_body"
-      },
-      {
-        "code": "deprecated-persist-keys",
-        "message": "#@ persist source \"recent_read\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. 0.28.0 fails the load (`persist-retired`); write `#(materialize) name=\"recent_read\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
-        "subject": "recent_read"
-      },
-      {
         "code": "materialize-reads-current-time",
         "message": "#(materialize) on source \"recent_body\" stores a relation that reads the current time (`where: created_at >= now - 3650 days`), so its answers are as of its last build rather than of each query, and it is rebuilt on every run. To answer as of each query instead, move the window out of the query into the source's own extend block as a rolling window (`where: ts >= now - 7 days`), which is applied again at every read, or materialize a finer source that keeps the time column and filter it at query time.",
         "subject": "recent_body"

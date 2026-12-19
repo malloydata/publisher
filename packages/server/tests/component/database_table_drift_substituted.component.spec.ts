@@ -71,13 +71,13 @@ source: raw is warehouse.sql("""
 
 source: viewed is raw extend {
 ${KINDS.map(
-   (k) => `  #@ persist
+   (k) => `  #(materialize)
   view: v_${k} is { group_by: ${GROUPING[k]}; aggregate: total; order_by: 1 }`,
 ).join("\n")}
 }
 
 ${KINDS.map(
-   (k) => `#@ persist
+   (k) => `#(materialize)
 query: q_${k} is raw -> { group_by: ${GROUPING[k]}; aggregate: total; order_by: 1 }`,
 ).join("\n")}
 

@@ -71,6 +71,7 @@ import type { FreshnessCheckFinding } from "./plan/freshness_checks";
 import { incrementalPolicyAdvisories } from "./plan/incremental_policy";
 import type { PersistNameProblem } from "./domain/package_plan";
 import type { PlannedExtract } from "./domain/extract_generation";
+import { entryGeneration } from "./domain/generation";
 import { type Snapshot } from "./domain/binding";
 import { type ServeVerdict } from "./serve/serve_verdict";
 import { withDeclaredFreshness } from "./domain/freshness";
@@ -973,7 +974,7 @@ export class PackageMaterialization {
       if (!accepts.call(this.owner, entries, extract)) return 0;
       let generation = 0;
       for (const entry of entries) {
-         const g = entry.extract?.generation;
+         const g = entryGeneration(entry);
          if (
             typeof g === "number" &&
             g > generation &&

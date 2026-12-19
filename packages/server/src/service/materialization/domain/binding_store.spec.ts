@@ -57,7 +57,8 @@ const refusing = (name: string, built: boolean): RefusingTable => ({
 const extract = (target: string, address: string): ManifestEntry =>
    ({
       sourceEntityId: address,
-      extract: { target, address, generation: 1, snapshot: 1 },
+      generation: 1,
+      extract: { target, address, snapshot: 1 },
    }) as unknown as ManifestEntry;
 
 describe("the binding store's handles", () => {
@@ -106,7 +107,7 @@ describe("the binding store's handles", () => {
       expect(lake.kind).toBe("extract");
       expect(lake.bindings).toEqual([]);
       if (lake.kind === "extract") {
-         expect(lake.entries.map((e) => e.extract?.generation)).toEqual([1]);
+         expect(lake.entries.map((e) => e.generation)).toEqual([1]);
       }
       // A stored table with no entry bound holds none.
       const unbound = makeSnapshot([binding("b")]);
@@ -146,10 +147,10 @@ describe("the binding store's handles", () => {
       // functions, as JSON can produce.
       const unreadable = {
          sourceEntityId: "x",
+         generation: 1,
          extract: {
             target: "lake.bad",
             address: { toString: 1, valueOf: 1 },
-            generation: 1,
             snapshot: 1,
          },
       } as unknown as ManifestEntry;
