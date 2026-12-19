@@ -260,6 +260,7 @@ import { recordedInliningLimit } from "./dialects/ducklake_inlining";
 import { getPackageLoadWorkerCount } from "../package_load/package_load_pool";
 import {
    PENDING_PLACEMENTS_DIR,
+   placeableTree,
    readManifestVersion,
    VersionStore,
 } from "./versions/version_store";
@@ -8745,6 +8746,13 @@ export class Environment {
          const versionId = options.readVersion
             ? (await readManifestVersion(stagingPath)).versionId
             : undefined;
+         // The tree and the file manifest the publish would place, so its
+         // stored tables' text addresses fold the version's files by
+         // content, as the version's load and runs fold them.
+         const versionFiles =
+            versionId !== undefined
+               ? (await placeableTree(stagingPath)).files
+               : undefined;
          // As the version it would publish, so it is judged as the
          // versioned publish judges it (a scope: version package names its
          // tables per version).
@@ -8755,7 +8763,14 @@ export class Environment {
             {
                dryRun: true,
                ...(versionId !== undefined ? { versionId } : {}),
-               ...(options.inputs ? { inputs: options.inputs } : {}),
+               ...(options.inputs || versionFiles
+                  ? {
+                       inputs: {
+                          ...options.inputs,
+                          ...(versionFiles ? { versionFiles } : {}),
+                       },
+                    }
+                  : {}),
             },
          );
          try {
