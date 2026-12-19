@@ -51,7 +51,6 @@ import {
    ChainedPlanFacts,
    HostSuppliedWrongTierError,
    manifestExcludingStorage,
-   manifestForCompiler,
    NO_PLAN_FACTS,
    presentedSourceName,
    refuseInlinedUpstreams,
@@ -72,7 +71,7 @@ import { movedSinceBuild, type UpstreamMove } from "./database_column_read";
  * (`reachPersisted`), with the lift context the walk used: `reached`, the
  * stored tables a build stacks on or reports, and `reachedIds`, those and
  * every persisted source below them, which alone may fill a compiler key
- * they map to ({@link manifestForCompiler}).
+ * they map to (`BuildPin.compilerManifest`).
  */
 export function persistedReach(
    persistSource: PersistSource,
@@ -296,9 +295,11 @@ function renderBuildSQL(
    // `reducedManifest` is keyed by address only, as the ledger is; the
    // compiler looks an upstream up by its own key, which differs from the
    // address of a source whose address folds in a `name=` or projection. So
-   // the render reads `buildManifest`, which also files each
-   // entry under that key: for an upstream this source reads, only that
-   // upstream's own entry, never a same-SQL sibling's.
+   // the render reads `buildManifest`, the pin's compiler manifest, which
+   // also files each bound entry under that key: for an upstream this
+   // source reads, only that upstream's own entry, never a same-SQL
+   // sibling's. Every counterfactual render below is the same pin with an
+   // address resolved otherwise.
    //
    // `_model._modelDef` is compiler-internal. If a compiler bump removes it,
    // the walk below finds nothing and the entry carries no
@@ -313,11 +314,11 @@ function renderBuildSQL(
       planFacts,
       pin,
    );
-   const buildManifest = manifestForCompiler(
-      reducedManifest,
-      planFacts,
-      reachedIds,
-   );
+   const quoted = {
+      entries: manifest.buildManifest.entries,
+      strict: manifest.strict,
+   };
+   const buildManifest = pin.compilerManifest(quoted, reachedIds);
    // Warehouse entries the pin refuses for their connection or tier, by
    // address.
    const wrongTier = Object.entries(builtEntries).filter(([address]) =>
@@ -365,18 +366,16 @@ function renderBuildSQL(
    // happens to report first. The entry is rendered only to compare, never
    // run.
    if (planFacts.hostInstructed && wrongTier.length > 0) {
-      const render = (entries: typeof buildManifest.entries) =>
+      const render = (bind: string[]) =>
          buildSQLOf(
             persistSource,
-            manifestForCompiler(
-               { ...buildManifest, entries, strict: false },
-               planFacts,
-               reachedIds,
-            ),
+            pin.compilerManifest({ ...quoted, strict: false }, reachedIds, {
+               bind,
+            }),
          );
       let base: string | undefined;
       try {
-         base = render(buildManifest.entries);
+         base = render([]);
       } catch {
          // The source does not render at all; the build below reports why.
       }
@@ -384,10 +383,7 @@ function renderBuildSQL(
          const read = wrongTier.flatMap(([address, entry]) => {
             let withEntry: string;
             try {
-               withEntry = render({
-                  ...buildManifest.entries,
-                  [address]: manifest.buildManifest.entries[address],
-               });
+               withEntry = render([address]);
             } catch {
                return [];
             }
@@ -414,9 +410,8 @@ function renderBuildSQL(
    };
    const movedRead = movedUpstreamsRead(
       persistSource,
-      manifest,
-      reducedManifest,
-      planFacts,
+      quoted,
+      pin,
       reachedIds,
       moved,
    );
@@ -493,20 +488,6 @@ function refuseMovedRead(sourceName: string, movedRead: MovedUpstreams): void {
    );
 }
 
-/** `manifest` without the entries at `addresses`. */
-function withoutEntries(
-   manifest: Manifest["buildManifest"],
-   addresses: ReadonlyMap<string, unknown>,
-): Manifest["buildManifest"] {
-   if (addresses.size === 0) return manifest;
-   return {
-      ...manifest,
-      entries: Object.fromEntries(
-         Object.entries(manifest.entries).filter(([id]) => !addresses.has(id)),
-      ),
-   };
-}
-
 /**
  * The moved upstreams the build actually reads, by address: those whose
  * entry, put back, changes the permissive render (its table would replace
@@ -515,25 +496,22 @@ function withoutEntries(
  */
 function movedUpstreamsRead(
    persistSource: PersistSource,
-   manifest: Manifest,
-   reducedManifest: Manifest["buildManifest"],
-   planFacts: ChainedPlanFacts,
+   quoted: Manifest["buildManifest"],
+   pin: BuildPin,
    reachedIds: ReadonlySet<string>,
    moved: MovedUpstreams,
 ): MovedUpstreams {
    if (moved.size === 0) return moved;
-   const render = (entries: Manifest["buildManifest"]["entries"]) =>
+   const render = (bind: string[]) =>
       buildSQLOf(
          persistSource,
-         manifestForCompiler(
-            { ...reducedManifest, entries, strict: false },
-            planFacts,
-            reachedIds,
-         ),
+         pin.compilerManifest({ ...quoted, strict: false }, reachedIds, {
+            bind,
+         }),
       );
    let base: string | undefined;
    try {
-      base = render(reducedManifest.entries);
+      base = render([]);
    } catch {
       // Unrenderable: every moved upstream counts as read (fail safe).
    }
@@ -541,13 +519,7 @@ function movedUpstreamsRead(
    for (const [address, upstream] of moved) {
       let withEntry: string | undefined;
       try {
-         withEntry =
-            base === undefined
-               ? undefined
-               : render({
-                    ...reducedManifest.entries,
-                    [address]: manifest.buildManifest.entries[address],
-                 });
+         withEntry = base === undefined ? undefined : render([address]);
       } catch {
          // As above.
       }
@@ -592,19 +564,24 @@ function classifyStoredUpstreams(
    // A moved upstream is left out of the render for a reason of its own
    // (`movedRead`), not because it was excluded: compared without it, so
    // `sqlInlinesStored` still means a stored table inlined.
-   const fullWithoutMoved = withoutEntries(manifest.buildManifest, moved);
+   const everyUnmoved = Object.keys(manifest.buildManifest.entries).filter(
+      (address) => !moved.has(address),
+   );
    const excludedSomething =
-      Object.keys(reducedManifest.entries).length !==
-      Object.keys(fullWithoutMoved.entries).length;
+      Object.keys(reducedManifest.entries).length !== everyUnmoved.length;
    let sqlInlinesStored = false;
    let classified = true;
    try {
       if (excludedSomething) {
          sqlInlinesStored =
-            buildSQLOf(persistSource, {
-               ...manifestForCompiler(fullWithoutMoved, planFacts, reachedIds),
-               strict: false,
-            }) !== buildSQL;
+            buildSQLOf(
+               persistSource,
+               pin.compilerManifest(
+                  { ...manifest.buildManifest, strict: false },
+                  reachedIds,
+                  { bind: everyUnmoved },
+               ),
+            ) !== buildSQL;
       }
    } catch (err) {
       classified = false;

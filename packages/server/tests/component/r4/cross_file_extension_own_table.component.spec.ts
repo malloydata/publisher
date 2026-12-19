@@ -27,6 +27,7 @@
  * some tables.
  */
 
+import { spyOnDuckDB } from "../../../src/test_helpers/duckdb_prototype_spy";
 import { contractFor } from "../../../src/test_helpers/contract_fixture";
 import {
    afterAll,
@@ -35,7 +36,6 @@ import {
    expect,
    it,
    setDefaultTimeout,
-   spyOn,
 } from "bun:test";
 import { DuckDBConnection } from "@malloydata/db-duckdb";
 import * as path from "path";
@@ -118,7 +118,7 @@ async function ask(
    modelPath: string,
    query: string,
 ): Promise<Answer> {
-   const spy = spyOn(DuckDBConnection.prototype, "runSQL");
+   const spy = spyOnDuckDB("runSQL");
    try {
       const result = await pkg
          .getModel(modelPath)!
