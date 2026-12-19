@@ -7,8 +7,10 @@ SPDX-License-Identifier: MIT
 
 Copy this file to `docs/releases/<minor>-plan.md` and open it as a PR, so its review is on record.
 Fill every part. [release-process.md](../release-process.md) explains how the plan is reviewed and
-run. After kickoff, parts 1 to 15 change only through a reviewed edit, logged under Decisions. Part
-16, Steps, is the ledger on the `release-state/<minor>` branch.
+run. The plan has sixteen parts; the three design reviews are sections of part 2, not parts of
+their own. After kickoff, parts 1 to 15 change only through a reviewed edit, logged under
+Decisions. Part 16, Steps, seeds the ledger on the `release-state/<minor>` branch (the version
+without dots, such as `release-state/0290`).
 
 - **Tracking issue:** #
 - **Milestone:**
@@ -38,6 +40,51 @@ An approved design doc or decision record for each behavior change. Nothing left
 | Behavior change | Design doc or decision | Approved by |
 | --------------- | ---------------------- | ----------- |
 |                 |                        |             |
+
+### 2.1 Target-design diff
+
+The change this plan makes to the target design (`docs/design/architecture.md` and
+`docs/design/domain/<area>.md`), carried in this plan PR, and the gaps it opens or closes. Write
+"none" only if the plan changes no design; the reviewer checks that claim.
+
+| Target file | Change | Gaps opened or closed | Area owner's approval |
+| ----------- | ------ | --------------------- | --------------------- |
+|             |        |                       |                       |
+
+### 2.2 The engineer's five lines
+
+Written by the reviewing engineer before the agent drafts 2.3 to 2.5: the resources, their owners,
+the invariants, and what must not change.
+
+-
+
+### 2.3 API review
+
+Each new or changed endpoint, wire field, reason value and error, read against the API spec and
+[consumer-contract.md](../consumer-contract.md).
+
+| Endpoint, field, reason or error | What it produces or changes | Owning surface | Public | What a consumer one version older can still do | Consumers row |
+| -------------------------------- | --------------------------- | -------------- | ------ | ---------------------------------------------- | ------------- |
+|                                  |                             |                |        |                                                |               |
+
+### 2.4 Architecture review
+
+A diagram of what calls what after this release, then each new responsibility, call, dependency,
+background loop or stored state, with its owner and what happens when a dependency is down or the
+two sides are one deploy apart.
+
+| New responsibility or dependency | Owner | When the dependency is down | One deploy apart | Rollback |
+| -------------------------------- | ----- | --------------------------- | ---------------- | -------- |
+|                                  |       |                             |                  |          |
+
+### 2.5 Domain-model review
+
+The concepts this release adds or alters, where each fact is held, the lifecycle states and who
+moves them, and the invariants.
+
+| Concept | Type and owner | Where each fact is held (once) | States and who moves them | Invariants |
+| ------- | -------------- | ------------------------------ | ------------------------- | ---------- |
+|         |                |                                |                           |            |
 
 ## 3. Breaking changes
 
@@ -102,13 +149,15 @@ Upgrade test expects:
 ## 9. Risks and rollback
 
 What can go wrong, how we would know, and what rolling back means. State the rollback floor: the
-oldest release that can still serve what this release wrote.
+oldest release that can still serve what this release wrote, and the test that proves it.
 
 | Risk | How we would know | Rollback |
 | ---- | ----------------- | -------- |
 |      |                   |          |
 
 Rollback floor:
+
+Proven by (test):
 
 ## 10. Decisions
 
@@ -165,12 +214,12 @@ practice in the Credible service repository).
 ## 15. Monitoring
 
 The signals each stage is judged by: runnable log queries, metrics, dashboards and probers, each
-with a threshold. Each breaking change has a signal showing it works. The queries themselves live
-with the consumer; link them.
+with a threshold and a baseline from the previous release tag. Each breaking change has a signal
+showing it works. The queries themselves live with the consumer; link them.
 
-| Signal | Source (link to the runnable query) | Fails when | Stage |
-| ------ | ----------------------------------- | ---------- | ----- |
-|        |                                     |            |       |
+| Signal | Source (link to the runnable query) | Fails when | Previous-tag baseline | Stage |
+| ------ | ----------------------------------- | ---------- | --------------------- | ----- |
+|        |                                     |            |                       |       |
 
 ## 16. Steps
 
@@ -184,23 +233,32 @@ evidence are kept there, not here.
 
 ## Rubric
 
-The reviewer marks each part pass or fail. The train starts only when every row passes.
+The reviewer marks each of the sixteen parts pass or fail. The train starts only when every row
+passes, the three design reviews included.
 
-| Part               | Passes when                                                                                      | Pass/fail |
-| ------------------ | ------------------------------------------------------------------------------------------------ | --------- |
-| Scope              | Every item has an outcome and an issue; the deferred list exists                                 |           |
-| Design             | No behavior change lacks a linked, approved design                                               |           |
-| Breaking changes   | Every breaking item has its upgrade row and register entry                                       |           |
-| PR breakdown       | No PR holds two features; every dependency is a real code dependency                             |           |
-| Reservations       | No number or name is claimed twice, here or in open PRs                                          |           |
-| Consumers          | Every consumer change names its consumer PR, confirmer and date; every removal has a usage scan  |           |
-| Deploy order       | Each change works with its neighbor one deploy older, in both directions                         |           |
-| Test plan          | Every PR has its tiers; every platform-sensitive or storage change has a checkpoint              |           |
-| Risks and rollback | Rollback is stated for every breaking change                                                     |           |
-| Decisions          | Every question has a recommendation; none marked "settle before kickoff" is open                 |           |
-| Autonomy           | The ask list and the never list are written down                                                 |           |
-| Budget and dates   | Caps and the target date are set                                                                 |           |
-| Done               | Each exit criterion can be checked by a script or a named person                                 |           |
-| Rollout            | Every stage has a validation, a watch window, a promoter and a rollback trigger                  |           |
-| Monitoring         | Every signal is runnable and has a threshold; each breaking change has a signal showing it works |           |
-| Steps              | Every step has its dependencies, inputs and done check                                           |           |
+| Part               | Passes when                                                                                                                       | Pass/fail |
+| ------------------ | --------------------------------------------------------------------------------------------------------------------------------- | --------- |
+| Scope              | Every item has an outcome and an issue; the deferred list exists                                                                  |           |
+| Design             | No behavior change lacks a linked, approved design; the target-design diff is present or "none" holds                             |           |
+| Breaking changes   | Every breaking item has its upgrade row and register entry                                                                        |           |
+| PR breakdown       | No PR holds two features; every dependency is a real code dependency                                                              |           |
+| Reservations       | No number or name is claimed twice, here or in open PRs                                                                           |           |
+| Consumers          | Every consumer change names its consumer PR, confirmer and date; every removal has a usage scan                                   |           |
+| Deploy order       | Each change works with its neighbor one deploy older, in both directions                                                          |           |
+| Test plan          | Every PR has its tiers; every platform-sensitive or storage change has a checkpoint                                               |           |
+| Risks and rollback | The floor is stated: the oldest version that can serve what this release wrote, proven by a test                                  |           |
+| Decisions          | None marked "settle before kickoff" is open                                                                                       |           |
+| Autonomy           | The ask list and the never list are written down                                                                                  |           |
+| Budget and dates   | Caps and the target date are set                                                                                                  |           |
+| Done               | Each exit criterion can be checked by a script or a named person                                                                  |           |
+| Rollout            | Every stage has a validation, a watch window, a promoter and a rollback trigger                                                   |           |
+| Monitoring         | Every signal is a runnable query with a threshold and a previous-tag baseline; each breaking change has a signal showing it works |           |
+| Steps              | Every step has its dependencies, inputs and done check                                                                            |           |
+
+The three design reviews, marked with part 2:
+
+| Review       | Passes when                                                                                                            | Pass/fail |
+| ------------ | ---------------------------------------------------------------------------------------------------------------------- | --------- |
+| API          | Every endpoint is placed by its resource, spec-first, and agreed with its owner; every wire change has a Consumers row |           |
+| Architecture | No responsibility has two owners; every new dependency has a failure mode and a rollback; no boundary is crossed       |           |
+| Domain model | Every concept has one type and one owner; no fact is stored twice or inferred from another system's state              |           |
