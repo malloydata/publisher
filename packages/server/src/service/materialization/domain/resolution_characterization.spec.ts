@@ -87,6 +87,7 @@ const SERVING = makeSnapshot(
       ["unbuilt", refusing("unbuilt")],
       ["carried_refuse", refusing("carried_refuse", { built: true })],
       ["withdrawn", refusing("withdrawn", { built: true, withdrawn: true })],
+      ["built_gone", refusing("built_gone", { built: true })],
    ]),
 );
 
@@ -99,6 +100,7 @@ const FACTS: UpstreamFacts = {
       own: ["wh"],
       host: ["wh"],
       moved: ["wh"],
+      moved_other: ["wh"],
    },
 };
 
@@ -117,9 +119,13 @@ const RUN: Record<string, ManifestEntry> = {
    own: entry("own", 0),
    host: entry("host"),
    moved: entry("moved", 60),
+   moved_other: { ...entry("moved_other", 60), connectionName: "other" },
 } as unknown as Record<string, ManifestEntry>;
 
-const MOVED = new Map([["moved", "its column x changed type"]]);
+const MOVED = new Map([
+   ["moved", "its column x changed type"],
+   ["moved_other", "its column x changed type"],
+]);
 
 /**
  * Each row: the address, what serving's store resolves it to at the query's
@@ -176,6 +182,20 @@ const ROWS: [string, unknown, unknown][] = [
    ["host", { state: "live" }, { state: "bind" }],
    // Moved since its build: the build's drift check refuses it.
    ["moved", { state: "live" }, { state: "refused", code: "upstream-moved" }],
+   // Moved, and on another connection: the pin's connection refusal comes
+   // before the drift check.
+   [
+      "moved_other",
+      { state: "live" },
+      { state: "refused", code: "upstream-other-connection" },
+   ],
+   // A refusing table built once, with no binding or entry now: withdrawn,
+   // not unbuilt, even with no withdrawn mark.
+   [
+      "built_gone",
+      { state: "refused", code: "load-table-withdrawn" },
+      undefined,
+   ],
 ];
 
 describe("serving and build resolution, by upstream kind", () => {
@@ -201,6 +221,7 @@ describe("serving and build resolution, by upstream kind", () => {
          "stored:own",
          "stored:host",
          "stored:moved",
+         "stored:moved_other",
       ]);
       expect([...build.bound.keys()]).toEqual([
          "fresh",
@@ -218,6 +239,7 @@ describe("serving and build resolution, by upstream kind", () => {
          ["unbuilt", "load-table-unbuilt"],
          ["carried_refuse", "load-table-expired"],
          ["withdrawn", "load-table-withdrawn"],
+         ["built_gone", "load-table-withdrawn"],
          ["stamped", "load-table-expired"],
       ]);
       expect([...store.stale]).toEqual(["stale"]);
