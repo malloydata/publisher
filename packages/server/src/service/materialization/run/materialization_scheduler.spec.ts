@@ -134,8 +134,11 @@ function fakeService(
          if (opts.throwError) {
             return Promise.reject(new Error("boom"));
          }
-         return Promise.resolve({});
+         return Promise.resolve({ id: `run-${calls.length}` });
       },
+      // Each run it fired has committed by the next sweep.
+      getMaterialization: (_env: string, _pkg: string, id: string) =>
+         Promise.resolve({ id, status: "MANIFEST_FILE_READY", metadata: null }),
       anchorsAsked: [] as (string | undefined)[],
       getLatestScheduledFireAt: (
          _env: string,
@@ -402,7 +405,7 @@ describe("MaterializationScheduler", () => {
       expect(service.calls.length).toBe(0);
    });
 
-   it("coalesces when a materialization is already active (no throw)", async () => {
+   it("keeps a conflict that names no run due, behind the create backoff (no throw)", async () => {
       const service = fakeService({ throwConflict: true });
       const sched = makeScheduler(
          [fakePackage("p", { schedule: "* * * * *" })],
@@ -411,7 +414,7 @@ describe("MaterializationScheduler", () => {
       await sched.tick(t0);
       await sched.tick(dueLater); // due -> fire attempt -> conflict, swallowed
       expect(service.calls.length).toBe(1); // attempted once
-      // Advanced past this occurrence: not due again until the next window.
+      // Still due, but not tried again before the backoff has passed.
       await sched.tick(dueLater + 1);
       expect(service.calls.length).toBe(1);
    });
@@ -985,7 +988,7 @@ describe("MaterializationScheduler: published versions", () => {
             ...args: Parameters<typeof fire>
          ) => {
             fire(...args);
-            return held.then(() => ({}));
+            return held.then(() => ({ id: "run-held" }));
          }) as typeof fire;
          const sched = makeScheduler(
             [fakePackage("p", { schedule: "* * * * *" })],
