@@ -31,7 +31,7 @@
  */
 
 import type { ExtractDescribedColumn } from "../../extracts/extract_types";
-import { MYSQL } from "../../dialects/mysql";
+import { MYSQL } from "../../connections/types/mysql";
 import { quoteIdentifier } from "../../core/quoting";
 import type { PlannedExtract } from "../domain/extract_generation";
 import { duckdbDecimal } from "../domain/native_type";

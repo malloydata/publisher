@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { ModelPolicy } from "../model/model_policy";
-import { runInternalSQL } from "../duckdb_lockdown";
+import { runInternalSQL } from "../duckdb/duckdb_lockdown";
 import { unrecordedAudit } from "../governance/access_record";
 import { DuckDBConnection } from "@malloydata/db-duckdb";
 import "@malloydata/db-duckdb/native";

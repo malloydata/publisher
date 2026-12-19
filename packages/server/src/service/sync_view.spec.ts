@@ -7,7 +7,7 @@ import {
    mergeSyncs,
    toPublicConnection,
    toPublicSync,
-} from "./connection_public_view";
+} from "./connections/connection_public_view";
 
 type ApiConnection = components["schemas"]["Connection"];
 type ApiSync = components["schemas"]["Sync"];

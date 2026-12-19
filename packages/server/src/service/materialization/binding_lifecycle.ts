@@ -25,7 +25,7 @@ import { outsideQueryPin } from "../extracts/extract_pin";
 import {
    digestSharedConnections,
    digestSharedConnectionsOf,
-} from "../connection_digest_peers";
+} from "../connections/connection_digest_peers";
 import {
    type ColumnContract,
    compatible,
@@ -83,7 +83,7 @@ import {
    type BoundCatalogScope,
    catalogConnection,
    extractScopeOf,
-} from "../connection_type";
+} from "../connections/connection_type";
 import { destinationTableParts } from "./domain/destination_table_path";
 import { observedDatabaseColumns } from "./run/database_column_read";
 import {

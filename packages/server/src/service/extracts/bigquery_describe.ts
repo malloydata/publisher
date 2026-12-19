@@ -28,7 +28,7 @@ import type { Connection } from "@malloydata/malloy";
 import type {
    BigQueryTableField,
    BigQueryTableResource,
-} from "../bigquery_table_get";
+} from "../connections/bigquery_table_get";
 import type { ExtractDescribeColumn } from "../model/ir/extract_query_shape";
 import {
    canaryPassed,

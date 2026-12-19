@@ -46,7 +46,7 @@ import { unrecordedAudit } from "../governance/access_record";
 import {
    recordConnectionsAsForTests,
    recordConnectionsManagedForTests,
-} from "../connection_type";
+} from "../connections/connection_type";
 
 let rootDir: string;
 let envPath: string;

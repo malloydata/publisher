@@ -22,10 +22,10 @@
 import {
    parseDatabricksType,
    type DatabricksType,
-} from "../../extracts/databricks_type";
+} from "../domain/databricks_type";
 import type { ExtractDescribedColumn } from "../../extracts/extract_types";
 import type { components } from "../../../api";
-import { DATABRICKS } from "../../dialects/databricks";
+import { DATABRICKS } from "../../connections/types/databricks";
 import { quoteIdentifier } from "../../core/quoting";
 import { BACKSLASH, stringLiteral } from "../domain/sql_literal";
 import type { PlannedExtract } from "../domain/extract_generation";

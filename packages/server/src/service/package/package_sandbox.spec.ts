@@ -7,7 +7,7 @@ import { afterEach, describe, expect, it } from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { closeMalloyConfig } from "../duckdb_hard_close";
+import { closeMalloyConfig } from "../duckdb/duckdb_hard_close";
 import { Package } from "./package";
 
 const roots: string[] = [];

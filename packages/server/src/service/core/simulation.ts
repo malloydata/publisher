@@ -15,7 +15,7 @@
 
 import { SimulationActiveError } from "../../errors";
 import { settings } from "../../settings";
-import { PUBLISHER } from "../dialects/publisher";
+import { PUBLISHER } from "../connections/types/publisher";
 
 /** Whether simulated materialization is on (`materialize.simulate`). */
 export function simulationActive(): boolean {

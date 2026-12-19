@@ -80,7 +80,7 @@ import {
 } from "../domain/collation";
 import { DUCKDB_COLLATE_DEFINITIONS } from "../domain/collation";
 import { collationReaderOf } from "./collation";
-import { isExtractBound } from "../../connection_type";
+import { isExtractBound } from "../../connections/connection_type";
 import {
    BINARY_COLLATION,
    type BigQueryBuildUnread,

@@ -58,7 +58,7 @@ import {
 import { errMessage } from "../../../utils";
 import { parseEnvironmentName, parsePackageName } from "../../core/identity";
 import type { ApiConnection } from "../../package/model";
-import type { QueryMetadata } from "../../query_metadata";
+import type { QueryMetadata } from "../../connections/query_metadata";
 import { resolveEnvironmentId } from "./resolve_environment";
 import { refuseUnderSimulation, simulationActive } from "../../core/simulation";
 import {

@@ -47,7 +47,7 @@ import type {
    StorageRead,
    StorageReadOutcome,
    StorageReadUnavailable,
-} from "../storage_read";
+} from "../duckdb/storage_read";
 import { redactSecrets } from "../../redaction";
 import { settings } from "../../settings";
 import { ACCESS_FILTER_ROUTE, AUTHORIZE_ROUTE } from "./authorize_routes";

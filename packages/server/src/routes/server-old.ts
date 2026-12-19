@@ -54,7 +54,7 @@ import {
    optionalBooleanParam,
    versionRefOf,
 } from "./route_params";
-import { processStorageDestinationsOrThrow } from "../service/connection_config";
+import { processStorageDestinationsOrThrow } from "../service/connections/connection_config";
 import type { EnvironmentAdmin } from "../service/server_root/environment_ports";
 import { parseEnvironmentName } from "../service/core/identity";
 import { requestContractLocation } from "../service/inputs/contract_location";

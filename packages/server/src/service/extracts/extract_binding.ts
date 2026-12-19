@@ -135,9 +135,9 @@ import {
    publisherSchemasOf,
    recordExtractBoundConnection,
    type BoundCatalogScope,
-} from "../connection_type";
+} from "../connections/connection_type";
 import { withheldFatalMessage } from "../../duckdb_fatal";
-import { runInternalSQL } from "../duckdb_lockdown";
+import { runInternalSQL } from "../duckdb/duckdb_lockdown";
 import {
    type BoundReads,
    boundCatalogReads,
@@ -147,7 +147,7 @@ import {
    managedTablePathRefusal,
    moveTableReferences,
    type TableMove,
-} from "../managed_catalog_scope";
+} from "../connections/managed_catalog_scope";
 import {
    type DestinationMove,
    destinationTablePath,
@@ -187,7 +187,7 @@ import {
 import { capabilitiesOf } from "../materialization/domain/dialect";
 import { onSameCatalog } from "../materialization/domain/same_catalog_build";
 import { destinationSchemaOf } from "../materialization/domain/storage_table_path";
-import { managedTablesReadableOn } from "../same_catalog_tables";
+import { managedTablesReadableOn } from "../connections/same_catalog_tables";
 import {
    malloyTypePredictor,
    type CompiledExtractQuery,

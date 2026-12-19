@@ -18,9 +18,12 @@ import {
    DIGEST_IDENTITY_PREFIX,
    UnknownConnectionKeys,
 } from "./address/stored_identity";
-import { applyConnectionFingerprint } from "./connection";
+import { applyConnectionFingerprint } from "./connections/connection";
 import { compilePackageBuildPlan } from "./materialization/plan/build_plan_compile";
-import { recordedDriverDigest, secretFreeDigest } from "./secret_free_digest";
+import {
+   recordedDriverDigest,
+   secretFreeDigest,
+} from "./connections/secret_free_digest";
 import {
    connectionStoredIdentity,
    storedAddressPortOf,

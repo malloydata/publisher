@@ -23,7 +23,7 @@ import {
    type ModelAnnotationFacts,
 } from "./annotation_facts";
 import { testFileURL } from "../../../test_helpers/test_file_url";
-import { recordConnectionsAsForTests } from "../../connection_type";
+import { recordConnectionsAsForTests } from "../../connections/connection_type";
 import { toApiEntities } from "../../entities/to_api";
 import { ExtractDeclarationError } from "../../extracts/extract_binding";
 import { judgeExtractColumns } from "../../extracts/extract_types";

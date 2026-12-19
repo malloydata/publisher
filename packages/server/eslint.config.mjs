@@ -241,10 +241,10 @@ const EXTRACTS = /^service\/extracts(\/|$)/;
 // join of an extract to its stored upstreams the plan lifecycle makes.
 const MZ_MAY_IMPORT_EXTRACTS = new Set([
    "service/extracts/extract_types",
-   "service/extracts/staged_origin_read",
-   "service/extracts/duckdb_type",
-   "service/extracts/databricks_type",
-   "service/extracts/trino_type",
+   "service/materialization/run/staged_origin_read",
+   "service/materialization/domain/duckdb_type",
+   "service/materialization/domain/databricks_type",
+   "service/materialization/domain/trino_type",
    "service/extracts/extract_rename",
    "service/extracts/extract_rerooter",
    "service/extracts/extract_pin",

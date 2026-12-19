@@ -11,7 +11,7 @@
 
 import type { GivenValue } from "@malloydata/malloy";
 import type { FilterParams } from "../governance/filter";
-import type { ModelQueryMetadataInput } from "../query_metadata";
+import type { ModelQueryMetadataInput } from "../connections/query_metadata";
 
 /** One query against one model: a named view on a source, a named query, or ad-hoc Malloy text. */
 export interface QueryRequest {

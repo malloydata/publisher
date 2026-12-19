@@ -13,7 +13,7 @@ import {
 import type { components } from "../../api";
 import { BadRequestError, ConflictError } from "../../errors";
 import { startStubS3, type StubS3 } from "../../test_helpers/stub_s3";
-import { installAndLoadExtension } from "../duckdb_session_setup";
+import { installAndLoadExtension } from "../duckdb/duckdb_session_setup";
 import {
    checkFilesPresent,
    checkTableFiles,

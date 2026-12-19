@@ -38,7 +38,7 @@ const OWNER = "service/core/source_identity.ts";
  */
 const ALLOWED: Record<string, number> = {
    "retrieval/search/engine.ts": 1,
-   "service/connection.ts": 1,
+   "service/connections/connection.ts": 1,
    // One fewer: its per-version maps' keys moved onto VersionSlot (SD-P3).
    "service/environment/environment.ts": 2,
    "service/governance/filter_binding_guard.ts": 1,
@@ -49,8 +49,8 @@ const ALLOWED: Record<string, number> = {
    // A version slot's lock key (`package@version`), not a sourceID: moved
    // here from version_service.ts's two lock-map keys (SD-Q14); and the
    // unversioned slot's (`package@`, SD-P3).
+   "service/connections/postgres_conninfo.ts": 2,
    "service/environment/package_node.ts": 2,
-   "service/postgres_conninfo.ts": 2,
    "service/versions/version_cache.ts": 5,
    "service/versions/version_service.ts": 8,
    "settings/reference.ts": 1,

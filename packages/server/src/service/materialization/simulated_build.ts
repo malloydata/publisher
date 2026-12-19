@@ -57,8 +57,8 @@ import {
    type TargetContainerReading,
 } from "./domain/target_containers";
 import { readTargetContainer } from "./run/target_container_read";
-import { connectionConfigOf } from "../connection_type";
-import { PUBLISHER } from "../dialects/publisher";
+import { connectionConfigOf } from "../connections/connection_type";
+import { PUBLISHER } from "../connections/types/publisher";
 import { BigQueryCatalog, columnKey } from "./serve/collation/bigquery";
 import { catalogIO } from "./serve/collation/catalog_io";
 import { readsDescribedNativeTypes } from "./run/warehouse_sql";

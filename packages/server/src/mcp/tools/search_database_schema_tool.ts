@@ -32,7 +32,7 @@ import type {
    QuerySlotHandle,
    QuerySlots,
 } from "../../service/query/query_concurrency";
-import { withoutCatalogSuggestions } from "../../service/managed_catalog_scope";
+import { withoutCatalogSuggestions } from "../../service/connections/managed_catalog_scope";
 import type { components } from "../../api";
 
 type ApiTable = components["schemas"]["Table"];

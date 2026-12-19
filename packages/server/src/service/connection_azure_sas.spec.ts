@@ -20,13 +20,13 @@ import * as os from "os";
 import * as path from "path";
 import type { components } from "../api";
 import { testFileURL } from "../test_helpers/test_file_url";
-import { buildEnvironmentMalloyConfig } from "./connection";
+import { buildEnvironmentMalloyConfig } from "./connections/connection";
 import {
    allowedForLockdown,
    assertStatementAllowed,
    duckDBInstanceOf,
    runInternalSQL,
-} from "./duckdb_lockdown";
+} from "./duckdb/duckdb_lockdown";
 
 type AttachedDatabase = components["schemas"]["AttachedDatabase"];
 

@@ -18,7 +18,7 @@ import {
    startMetricsHarness,
    type MetricsHarness,
 } from "../../test_helpers/metrics_harness";
-import { raceStatementAbort } from "../statement_cancel";
+import { raceStatementAbort } from "../connections/statement_cancel";
 import { installSettings } from "../../test_helpers/settings_env";
 
 /** The pool under test; each case starts from a fresh one. */

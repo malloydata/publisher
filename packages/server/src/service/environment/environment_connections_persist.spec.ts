@@ -15,7 +15,7 @@ import {
    type MetricsHarness,
    startMetricsHarness,
 } from "../../test_helpers/metrics_harness";
-import { ConnectionService } from "../connection_service";
+import { ConnectionService } from "../../usecases/connections";
 import { Environment } from "./environment";
 import { EnvironmentStore } from "../server_root/environment_store";
 import { type Lock, locks } from "../locks";

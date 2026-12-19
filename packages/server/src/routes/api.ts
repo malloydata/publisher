@@ -55,8 +55,8 @@ import {
    offsetParam,
    versionRefOf,
 } from "./route_params";
-import { processStorageDestinationsOrThrow } from "../service/connection_config";
-import { refuseListedDestinationSchema } from "../service/destination_overlap";
+import { processStorageDestinationsOrThrow } from "../service/connections/connection_config";
+import { refuseListedDestinationSchema } from "../service/connections/destination_overlap";
 import {
    apiRoute,
    disconnectSignal,

@@ -14,9 +14,12 @@ import {
    storedIdentity,
    type UnknownConnectionKeys,
 } from "./address/stored_identity";
-import { connectionConfigOf, connectionTypeOf } from "./connection_type";
+import {
+   connectionConfigOf,
+   connectionTypeOf,
+} from "./connections/connection_type";
 import type { StoredAddressPort } from "./materialization/domain/plan_input";
-import { recordedDriverDigest } from "./secret_free_digest";
+import { recordedDriverDigest } from "./connections/secret_free_digest";
 import { storedAddressFilesOf } from "./stored_address_files";
 
 type ApiConnection = components["schemas"]["Connection"];

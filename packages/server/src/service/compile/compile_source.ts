@@ -134,7 +134,7 @@ import {
    undescribableParameterDefaults,
 } from "../model/model_info";
 import { overlayKey, overlayKeyOfPath } from "../core/overlay_key";
-import { withPackageSandboxUse } from "../package_sandbox_use";
+import { withPackageSandboxUse } from "../duckdb/package_sandbox_use";
 import {
    overlayByUrl,
    overlaidText,

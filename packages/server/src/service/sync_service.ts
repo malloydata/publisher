@@ -16,7 +16,11 @@ import type {
    SyncInput,
    SyncRecord,
 } from "../storage/DatabaseInterface";
-import { isBareEntry, mergeSyncs, UNSAFE_KEYS } from "./connection_public_view";
+import {
+   isBareEntry,
+   mergeSyncs,
+   UNSAFE_KEYS,
+} from "./connections/connection_public_view";
 import { RESERVED_DUCKDB_CATALOG_NAMES } from "./core/reserved_catalog_names";
 import { SYNC_NAME, SYNC_SOURCE_BUILTIN } from "./sync_names";
 

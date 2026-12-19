@@ -63,13 +63,13 @@ import {
    type SnowflakeResultColumn,
    type SnowflakeStatementResult,
    withSnowflakeSession,
-} from "./snowflake_session";
+} from "../connections/types/snowflake_session";
 
 export type {
    SnowflakeDescribeSession,
    SnowflakeResultColumn,
    SnowflakeStatementResult,
-} from "./snowflake_session";
+} from "../connections/types/snowflake_session";
 
 /** A type as {@link snowflakeRowTypeText} writes it (`NUMBER(12,2)`, `TIMESTAMP_NTZ(9)`), split. */
 export interface SnowflakeTypeText {

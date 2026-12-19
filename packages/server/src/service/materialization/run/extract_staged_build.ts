@@ -21,7 +21,7 @@
  */
 
 import type { Connection } from "@malloydata/malloy";
-import type { QueryMetadata } from "../../query_metadata";
+import type { QueryMetadata } from "../../connections/query_metadata";
 import type { ExtractDescribedColumn } from "../../extracts/extract_types";
 import {
    stageOriginRead,
@@ -31,7 +31,7 @@ import {
    stagingDirectory,
    type OriginRowStream,
    type StagedOrigin,
-} from "../../extracts/staged_origin_read";
+} from "./staged_origin_read";
 import { subselectFor } from "../subselect";
 import {
    extractTargetFormOf,

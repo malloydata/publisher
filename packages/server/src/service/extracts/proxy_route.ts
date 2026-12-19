@@ -29,7 +29,7 @@ import type {
    ExtractColumnRef,
    ExtractDescribeColumn,
 } from "../model/ir/extract_query_shape";
-import { hasUrlScheme } from "../duckdb_lockdown";
+import { hasUrlScheme } from "../duckdb/duckdb_lockdown";
 import { duckdbFileReadIn, tablesReadIn } from "./duckdb_describe";
 import { TablePath } from "../core/quoting";
 import type { ExtractDescription } from "./extract_types";

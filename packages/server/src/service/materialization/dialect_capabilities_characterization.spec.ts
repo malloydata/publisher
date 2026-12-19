@@ -37,7 +37,7 @@ import {
    planSourceRefresh,
    type IncrementalRunContext,
 } from "./run/incremental_build";
-import { sqlOf } from "../dialects/sql";
+import { sqlOf } from "./run/sql";
 
 import { markedElsewhere } from "./run/table_ownership";
 import { persistStoredColumnsOf } from "./serve/bind";

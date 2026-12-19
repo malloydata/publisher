@@ -17,7 +17,7 @@
  */
 
 import { MalloyConfig } from "@malloydata/malloy";
-import { recordDigestConnections } from "../connection_digest_peers";
+import { recordDigestConnections } from "../connections/connection_digest_peers";
 import { describe, expect, it } from "bun:test";
 import type { Model } from "../package/model";
 import { Package } from "../package/package";

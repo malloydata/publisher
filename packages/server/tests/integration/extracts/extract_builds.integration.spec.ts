@@ -54,8 +54,8 @@ import { issuePassthroughRead } from "../../../src/service/materialization/run/m
 import {
    connectionConfigOf,
    recordConnectionType,
-} from "../../../src/service/connection_type";
-import { ORIGIN_STREAMS } from "../../../src/service/extracts/staged_origin_read";
+} from "../../../src/service/connections/connection_type";
+import { ORIGIN_STREAMS } from "../../../src/service/materialization/run/staged_origin_read";
 import { databricksExactSelect } from "../../../src/service/materialization/run/databricks_origin_read";
 import { describeExtractColumns } from "../../../src/service/extracts/describe_extract";
 import { tempDir } from "../../harness/spawn_server";

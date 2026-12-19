@@ -31,7 +31,10 @@
  */
 
 import type { Connection } from "@malloydata/malloy";
-import { mergeQueryMetadata, type QueryMetadata } from "../../query_metadata";
+import {
+   mergeQueryMetadata,
+   type QueryMetadata,
+} from "../../connections/query_metadata";
 import { layerDeclaredQueryMetadata } from "./run_plan";
 import {
    connectionMetadataLayers,
@@ -39,9 +42,9 @@ import {
 } from "./build_query_tag";
 import { randomUUID } from "node:crypto";
 import { logger } from "../../../logger";
-import { connectionTypeOf } from "../../connection_type";
+import { connectionTypeOf } from "../../connections/connection_type";
 import { renameIdentifiers } from "../../extracts/extract_rename";
-import { boundCatalogReads } from "../../managed_catalog_scope";
+import { boundCatalogReads } from "../../connections/managed_catalog_scope";
 import {
    chainedDataAsOf,
    extractManifestEntry,
@@ -107,7 +110,7 @@ import {
 } from "./extract_staged_build";
 import type { OriginDescribe } from "../host";
 import type { ExtractDescribedColumn } from "../../extracts/extract_types";
-import type { OriginRowStream } from "../../extracts/staged_origin_read";
+import type { OriginRowStream } from "./staged_origin_read";
 import {
    buildGeneration,
    createTableAndDescribe,

@@ -11,10 +11,10 @@ import {
    localLockedDuckDBOptions,
    sandboxedDuckDBOptions,
    supportsSandboxedPolicy,
-} from "../duckdb_lockdown";
+} from "../duckdb/duckdb_lockdown";
 import { mapRunError } from "./query_execution";
 // Installs every DuckDB patch, in the server's order, the spill marking last.
-import "../connection";
+import "../connections/connection";
 
 const CTX = {
    packageName: "p",

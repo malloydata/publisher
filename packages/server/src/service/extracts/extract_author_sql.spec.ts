@@ -21,19 +21,19 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import type { components } from "../../api";
-import type { BoundCatalogScope } from "../connection_type";
-import { withExtractSchemas } from "../destination_overlap";
+import type { BoundCatalogScope } from "../connections/connection_type";
+import { withExtractSchemas } from "../connections/destination_overlap";
 
 type ApiConnection = components["schemas"]["Connection"];
 import { authorSqlInventory } from "../model/author_sql_inventory";
-import { authorSqlRefusals } from "../duckdb_lockdown";
+import { authorSqlRefusals } from "../duckdb/duckdb_lockdown";
 import {
    boundCatalogReadsInParse,
    managedCatalogRefusalInParse,
    modelTextOutOfScopeInParse,
    moveTableReferences,
-} from "../managed_catalog_scope";
-import { serializeSQL } from "../single_select";
+} from "../connections/managed_catalog_scope";
+import { serializeSQL } from "../duckdb/single_select";
 
 const SCOPE: BoundCatalogScope = {
    catalog: "credible",

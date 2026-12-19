@@ -337,13 +337,13 @@ export const RATCHET_CONNECTION_TYPE_LITERALS = {
    },
    // the object-storage attachments, the DuckLake lookup and the connection
    // test.
-   "service/connection.ts": { count: 16, step: "D3" },
+   "service/connections/connection.ts": { count: 16, step: "D3" },
    // the DuckDB API surface, the proxy's postgres-only rule, the declarable
    // destination types and the package sandbox's name.
-   "service/connection_config.ts": { count: 11, step: "D3" },
+   "service/connections/connection_config.ts": { count: 11, step: "D3" },
    // the listings whose record members are already read (BigQuery's, a
    // remote Publisher's).
-   "service/db_utils.ts": { count: 2, step: "D3" },
+   "service/connections/db_utils.ts": { count: 2, step: "D3" },
    // the native type synonyms' table (SYNONYMS): its keys are dialects, 7
    // of whose names a connection type shares; no branch on a type. Frozen
    // for the reason its dialect-literal entry gives.

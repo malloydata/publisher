@@ -20,7 +20,7 @@ import {
    authorSqlRefusals,
    runAsInternalStatement,
    sandboxedDuckDBOptions,
-} from "../../src/service/duckdb_lockdown";
+} from "../../src/service/duckdb/duckdb_lockdown";
 import { authorSqlInventory } from "../../src/service/model/author_sql_inventory";
 import { Environment } from "../../src/service/environment/environment";
 import { parsePackageName } from "../../src/service/core/identity";

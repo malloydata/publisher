@@ -112,7 +112,7 @@ const OWN_FRAMING: Record<string, Allowed> = {
       count: 1,
       reason: "a stat fingerprint, not an identity",
    },
-   "service/duckdb_lockdown.ts": {
+   "service/duckdb/duckdb_lockdown.ts": {
       count: 1,
       reason: "it names directories on disk, NUL-framed",
    },
@@ -140,7 +140,7 @@ const OWN_FRAMING: Record<string, Allowed> = {
       count: 4,
       reason: "sourceContentSha, the reload receipt clients compare",
    },
-   "service/postgres_conninfo.ts": {
+   "service/connections/postgres_conninfo.ts": {
       count: 1,
       reason: "the CA bundle's own text, naming its temp file",
    },

@@ -33,7 +33,7 @@ import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { fileLake, type FileLake } from "../../../test_helpers/extract_lake";
 import { describeExtractColumns } from "../../extracts/describe_extract";
 import { extractQueryOf } from "../../../test_helpers/extract_query";
-import { buildSnowflakeConnection } from "../../snowflake_connection";
+import { buildSnowflakeConnection } from "../../connections/snowflake_connection";
 import type { OriginDescribe } from "../host";
 import type { PlannedExtract } from "../domain/extract_generation";
 import { checkExtractInstructions } from "../domain/extract_instructions";

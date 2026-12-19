@@ -24,7 +24,7 @@ import { resetLivenessStateForTests } from "../../test_helpers/liveness_state";
 import { installSettings } from "../../test_helpers/settings_env";
 import { startedStore } from "../../test_helpers/started_store";
 import { writePackageFiles } from "../../test_helpers/temp_package";
-import { resetDuckDBDeathForTests } from "../duckdb_hard_close";
+import { resetDuckDBDeathForTests } from "../duckdb/duckdb_hard_close";
 import { EnvironmentStore } from "./environment_store";
 
 const attaching = {

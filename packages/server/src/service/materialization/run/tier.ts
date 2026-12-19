@@ -19,7 +19,7 @@ import type {
    PersistSource,
 } from "@malloydata/malloy";
 import type { BuildInstruction, ManifestEntry } from "../domain/types";
-import type { QueryMetadata } from "../../query_metadata";
+import type { QueryMetadata } from "../../connections/query_metadata";
 import type { sourceIncrementalRefresh } from "./incremental_build";
 
 /** A source's incremental refresh the run can act on: its context and lineage. */

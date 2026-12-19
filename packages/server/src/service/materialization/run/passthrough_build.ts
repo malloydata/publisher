@@ -18,8 +18,8 @@
 
 import type { DuckDBConnection } from "@malloydata/db-duckdb";
 import type { components } from "../../../api";
-import type { FederatedSourceType } from "../../dialects";
-import type { QueryMetadata } from "../../query_metadata";
+import type { FederatedSourceType } from "../../connections/types";
+import type { QueryMetadata } from "../../connections/query_metadata";
 import type { BuildReadCost } from "./build_read_cost";
 import {
    postgresNumericColumns,

@@ -130,7 +130,7 @@ import {
    connectionTypeOf,
    managedSchemasOf,
    remoteConnectionTypeOf,
-} from "../../connection_type";
+} from "../../connections/connection_type";
 import { SchemaRefetches } from "./schema_refetch";
 import {
    backoffDelayMs,
@@ -153,7 +153,7 @@ import {
 import {
    outsidePackageSandboxUse,
    withPackageSandboxUse,
-} from "../../package_sandbox_use";
+} from "../../duckdb/package_sandbox_use";
 
 // ──────────────────────────────────────────────────────────────────────
 // Configuration

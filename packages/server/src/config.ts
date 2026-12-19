@@ -1238,7 +1238,7 @@ export const getMcpCorsOrigins = (): string[] | boolean | string => {
  * Off by default because it touches EVERY statement: without a native tag
  * facility the bag rides as a leading SQL comment, visible in query logs. And
  * Malloy THROWS on a bag it cannot render, so if the contract mirrored in
- * `service/query_metadata.ts` drifts from upstream, queries fail; a
+ * `service/connections/query_metadata.ts` drifts from upstream, queries fail; a
  * deployment should opt in deliberately. Case-insensitive; throws on an
  * unrecognized value.
  */

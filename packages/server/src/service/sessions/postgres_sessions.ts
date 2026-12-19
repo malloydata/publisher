@@ -11,7 +11,7 @@
 
 import net from "node:net";
 import tls from "node:tls";
-import { pgConninfoParams } from "../postgres_conninfo";
+import { pgConninfoParams } from "../connections/postgres_conninfo";
 import { Client, type ClientConfig, type QueryResult } from "pg";
 import { markSessionSetupFailure } from "../../errors";
 import { settings } from "../../settings";

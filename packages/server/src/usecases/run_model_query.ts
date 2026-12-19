@@ -19,7 +19,7 @@ import type { FilterParams } from "../service/governance/filter";
 import type { Model } from "../service/package/model";
 import { QueryPrivileges } from "../service/query/model_query_request";
 import type { Package } from "../service/package/package";
-import type { ModelQueryMetadataInput } from "../service/query_metadata";
+import type { ModelQueryMetadataInput } from "../service/connections/query_metadata";
 import { filterPublisherOwnedRenderLogs } from "../service/reports/report_manifest";
 import {
    type EnvironmentName,

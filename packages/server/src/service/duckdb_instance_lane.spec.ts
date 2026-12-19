@@ -8,7 +8,7 @@
  * order check, and a statement gate taken inside a step passes.
  */
 import { describe, expect, it } from "bun:test";
-import { runExclusiveOnNativeInstance } from "./duckdb_lockdown";
+import { runExclusiveOnNativeInstance } from "./duckdb/duckdb_lockdown";
 import { heldLocks, Lock, LockOrderError } from "./locks";
 
 describe("a DuckDB instance's exclusive lane", () => {
