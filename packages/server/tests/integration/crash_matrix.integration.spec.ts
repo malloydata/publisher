@@ -21,7 +21,8 @@ import { getFreePort, pollUntil } from "../harness/spawn_server";
 /**
  * The crash matrix: for each persistence boundary of a publish, a delete and a
  * run, a real server process is held at the boundary, killed with SIGKILL (or,
- * for `run-sigterm`, stopped with SIGTERM) and restarted on the same root, and what the restart left is checked against
+ * for `run-sigterm`, stopped with SIGTERM, and for `run-interrupt`, with
+ * Ctrl+C: SIGINT, or SIGBREAK on Windows) and restarted on the same root, and what the restart left is checked against
  * the recovery contract (docs/local-state.md):
  *
  *  - every catalog row has its content, or its content is cleaned up;
@@ -109,7 +110,11 @@ class Server {
             PUBLISHER_ALLOW_DUCKDB_SETUP_SQL: "true",
             CRASH_SEED_UNVERSIONED: `${ENV_NAME}:${UNVERSIONED.map(([name]) => name).join(",")}`,
             ...(hold
-               ? { CRASH_HOLD_AT: hold, CRASH_ARM_FILE: this.armFile }
+               ? {
+                    CRASH_HOLD_AT: hold,
+                    CRASH_ARM_FILE: this.armFile,
+                    CRASH_INTERRUPT_FILE: interruptFile(this.root),
+                 }
                : {}),
          },
          stdio: ["ignore", "pipe", "pipe"],
@@ -173,7 +178,35 @@ class Server {
    stop(): Promise<void> {
       return this.waitExit("SIGTERM");
    }
+
+   /**
+    * Ctrl+C. Elsewhere SIGINT, sent twice a millisecond apart as a terminal
+    * and an `npm run` wrapper deliver one keypress: the second must not cut
+    * the shutdown short. Windows cannot send a child a signal it can catch
+    * (kill() ends it at once), so there hold_preload.ts emits SIGBREAK, the
+    * Ctrl+Break event, in the process when `<root>.interrupt` appears.
+    */
+   interrupt(): Promise<void> {
+      const proc = this.proc;
+      if (!proc || this.exited) return Promise.resolve();
+      return new Promise<void>((resolve) => {
+         const backstop = setTimeout(() => proc.kill("SIGKILL"), 15_000);
+         proc.on("exit", () => {
+            clearTimeout(backstop);
+            resolve();
+         });
+         if (process.platform === "win32") {
+            fs.writeFileSync(interruptFile(this.root), "");
+         } else {
+            proc.kill("SIGINT");
+            setTimeout(() => proc.kill("SIGINT"), 1);
+         }
+      });
+   }
 }
+
+/** The file whose appearance makes hold_preload.ts emit SIGBREAK (Windows). */
+const interruptFile = (root: string) => `${root}.interrupt`;
 
 // ---------------------------------------------------------------------------
 // The scenario
@@ -212,6 +245,12 @@ const MODELS: Record<string, string[]> = {
       "##! experimental.persistence",
       'source: base is duckdb.sql("SELECT sum(range) AS n FROM range(987654321987)")',
       '#@ persist name="sigterm_summary"',
+      "source: summary is base -> { group_by: n }",
+   ],
+   "run-interrupt": [
+      "##! experimental.persistence",
+      'source: base is duckdb.sql("SELECT sum(range) AS n FROM range(987654321987)")',
+      '#@ persist name="interrupt_summary"',
       "source: summary is base -> { group_by: n }",
    ],
 };
@@ -410,7 +449,7 @@ interface Observed {
    /** What each target of `run-between-targets` served after the restart, and after a retry. */
    values: { a: unknown; b: unknown };
    valuesAfterRetry: { a: unknown; b: unknown };
-   /** How the SIGTERM of `run-sigterm` went: how long the exit took, and the log. */
+   /** How the SIGTERM of `run-sigterm` (or the Ctrl+C of `run-interrupt`) went: how long the exit took, and the log. */
    stop: { ms: number; log: string };
 }
 
@@ -430,8 +469,8 @@ interface Boundary {
    trigger(signal: AbortSignal): Promise<unknown>;
    /** After the restart: what the root and the API show, then the retry. */
    observe(): Promise<Partial<Observed>>;
-   /** How the held server ends: SIGKILL, the crash (the default), or SIGTERM, a clean stop. */
-   end?: "SIGTERM";
+   /** How the held server ends: SIGKILL, the crash (the default), SIGTERM, a clean stop, or Ctrl+C ({@link Server.interrupt}). */
+   end?: "SIGTERM" | "interrupt";
 }
 
 const boundaries: Boundary[] = [
@@ -769,6 +808,23 @@ const boundaries: Boundary[] = [
          return { run, stop: stops["run-sigterm"] };
       },
    },
+   {
+      id: "run-interrupt",
+      between:
+         "a run's build statement starting and its end, stopped by Ctrl+C (SIGINT; SIGBREAK on Windows)",
+      end: "interrupt",
+      trigger: (signal) =>
+         fetch(`${pkgApi("run-interrupt")}/materializations`, {
+            method: "POST",
+            headers: json,
+            body: JSON.stringify({}),
+            signal,
+         }),
+      async observe() {
+         const [run] = await listRuns("run-interrupt");
+         return { run, stop: stops["run-interrupt"] };
+      },
+   },
 ];
 
 /** A package's runs, newest first. */
@@ -797,7 +853,7 @@ async function betweenValues(): Promise<{ a: unknown; b: unknown }> {
    return { a: await read("between_a"), b: await read("between_b") };
 }
 
-/** How each boundary stopped with SIGTERM ended: how long, and its log. */
+/** How each boundary stopped with SIGTERM or Ctrl+C ended: how long, and its log. */
 const stops: Record<string, { ms: number; log: string }> = {};
 
 const ONLY = process.env.CRASH_ONLY?.split(",");
@@ -894,6 +950,7 @@ beforeAll(async () => {
       "run-rows-ready-file-db",
       "run-between-targets",
       "run-sigterm",
+      "run-interrupt",
    ]) {
       expect(await publish(id, "1.0.0", 60)).toBe(200);
    }
@@ -940,9 +997,11 @@ beforeAll(async () => {
             server.log,
          );
       }
-      if (boundary.end === "SIGTERM") {
+      if (boundary.end) {
          const began = Date.now();
-         await server.stop();
+         await (boundary.end === "SIGTERM"
+            ? server.stop()
+            : server.interrupt());
          stops[boundary.id] = { ms: Date.now() - began, log: server.log };
       } else {
          await server.kill();
@@ -1230,6 +1289,37 @@ describe("crash matrix: a run interrupted part way", () => {
          // the spec's SIGKILL backstop (15 s).
          expect(s.stop.ms).toBeLessThan(12_000);
       },
+   );
+
+   /** What Ctrl+C's shutdown left: the same as SIGTERM's. */
+   function expectInterruptedByShutdown(signal: string): void {
+      const s = seen["run-interrupt"];
+      expect(s.run).toMatchObject({
+         status: "FAILED",
+         // Recorded by the shutdown itself, not by the next boot's sweep.
+         error: "Interrupted: the server shut down",
+         metadata: { errorCode: "RUN_INTERRUPTED", errorRetryable: true },
+      });
+      expect(s.stop.log).toContain(`========== ${signal} RECEIVED ==========`);
+      expect(s.stop.log).toContain(
+         "Shutdown: interrupted the materialization runs in flight",
+      );
+      expect(s.stop.log).not.toContain("had not unwound");
+      // The repeated signal was the same keypress: no forced exit.
+      expect(s.stop.log).not.toContain("exiting at once");
+      expect(s.stop.log).toContain("Publisher's own database closed");
+      expect(s.stop.ms).toBeLessThan(12_000);
+   }
+
+   it.skipIf(process.platform === "win32")(
+      "run-interrupt (SIGINT, twice as npm forwards it): the shutdown interrupts the run and records it FAILED as interrupted and retryable",
+      () => expectInterruptedByShutdown("SIGINT"),
+   );
+
+   // SIGBREAK is Ctrl+Break, which only Windows has.
+   it.skipIf(process.platform !== "win32")(
+      "run-interrupt (SIGBREAK): the shutdown interrupts the run and records it FAILED as interrupted and retryable",
+      () => expectInterruptedByShutdown("SIGBREAK"),
    );
 });
 
