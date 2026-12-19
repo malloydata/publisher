@@ -1931,15 +1931,20 @@ describe("F1: across the address flip", () => {
       expect(classes(rows)).toContain("unexpected");
    });
 
-   /** Two sources at one base address, `other` naming the shared table. */
-   const split = (candidateOther: Partial<SnapshotSource>) => {
+   const OLD = "pkg__m__other__p11111111";
+   const OWN = "pkg__m__base__p22222222";
+   /**
+    * Two sources at one base address, `other` naming the shared table; on
+    * the candidate `base` moves to `moved`, `other` to its own fields.
+    */
+   const split = (candidateOther: Partial<SnapshotSource>, moved = OWN) => {
       const other = "other@<pkg>/m.malloy";
       return diffAny(
          snapshot({
             persistLeg: "v2",
             sources: {
-               [ID]: source({ name: "base", tableName: "pkg__other" }),
-               [other]: source({ name: "other", tableName: "pkg__other" }),
+               [ID]: source({ name: "base", tableName: OLD }),
+               [other]: source({ name: "other", tableName: OLD }),
             },
          }),
          snapshot({
@@ -1948,11 +1953,11 @@ describe("F1: across the address flip", () => {
                [ID]: source({
                   name: "base",
                   textAddress: TEXT,
-                  tableName: "pkg__base",
+                  tableName: moved,
                }),
                [other]: source({
                   name: "other",
-                  tableName: "pkg__other",
+                  tableName: OLD,
                   ...candidateOther,
                }),
             },
@@ -1960,9 +1965,10 @@ describe("F1: across the address flip", () => {
          { flip: true },
       );
    };
+   const APART = { textAddress: "c".repeat(64) };
 
-   it("expects a table name a shared address that split moves", () => {
-      const rows = split({ textAddress: "c".repeat(64) });
+   it("expects a split source's own readable name, with a sharer keeping the old one", () => {
+      const rows = split(APART);
       expect(classes(rows).sort()).toEqual([
          "F1_address_scheme_changed",
          "F1_address_scheme_changed",
@@ -1975,6 +1981,32 @@ describe("F1: across the address flip", () => {
       const rows = split({ textAddress: TEXT });
       expect(classes(rows)).toContain("unexpected");
       expect(classes(rows)).not.toContain("F3_shared_address_split");
+   });
+
+   it("refuses a move to any name but the source's own readable one", () => {
+      for (const moved of [
+         "pkg__m__other__p33333333",
+         "author_table",
+         "pkg__m__base_x__p22222222",
+         "pkg__m__x_base__p22222222",
+      ]) {
+         const rows = split(APART, moved);
+         expect([moved, classes(rows)]).toContainEqual(
+            expect.arrayContaining(["unexpected"]),
+         );
+         expect(classes(rows)).not.toContain("F3_shared_address_split");
+      }
+   });
+
+   it("refuses a move when no sharer keeps the old name", () => {
+      for (const other of [
+         { ...APART, tableName: "pkg__m__other__p44444444" },
+         { ...APART, tableName: undefined },
+      ]) {
+         const rows = split(other);
+         expect(classes(rows)).not.toContain("F3_shared_address_split");
+         expect(classes(rows)).toContain("unexpected");
+      }
    });
 
    it("refuses a table name that moves with no address shared on the base", () => {

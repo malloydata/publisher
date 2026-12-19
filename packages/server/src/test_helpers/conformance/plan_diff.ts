@@ -30,6 +30,10 @@
  * changes a clean diff is the empty list.
  */
 
+import {
+   readableSegment,
+   sourceLabel,
+} from "../../service/materialization/domain/table_name";
 import { createHash } from "crypto";
 import {
    freshnessWindowSeconds,
@@ -726,9 +730,12 @@ function diffSource(
 }
 
 /**
- * Whether source `id` shared its base address with another source the base
- * plans, and on the candidate is at an address none of them is: a table it
- * shared, by SQL, with a source of another text, which is its own now.
+ * Whether source `id`'s table name moved as a shared address splits: on the
+ * base it shared its address (and its table) with another planned source;
+ * on the candidate it is at an address none of them is, its table takes its
+ * OWN readable name (`<…>__<its name>__p<8 hex>`, Publisher's, never an
+ * author's), and a sharer keeps the name they shared. Any other move, to
+ * another name or with no sharer keeping the old one, is unexpected.
  */
 function splitFromSharedAddress(
    id: string,
@@ -737,7 +744,7 @@ function splitFromSharedAddress(
 ): boolean {
    const b = base.sources[id];
    const c = candidate.sources[id];
-   if (!b || !c) return false;
+   if (!b || !c || b.tableName === undefined) return false;
    const sharers = Object.entries(base.sources).filter(
       ([other, s]) => other !== id && s.sourceEntityId === b.sourceEntityId,
    );
@@ -746,10 +753,26 @@ function splitFromSharedAddress(
       s.addressScheme !== undefined ? s.sourceEntityId : s.textAddress;
    const own = address(c);
    if (own === undefined) return false;
-   return sharers.every(([other]) => {
+   const apart = sharers.every(([other]) => {
       const now = candidate.sources[other];
       return now === undefined || address(now) !== own;
    });
+   const keeps = sharers.some(
+      ([other]) => candidate.sources[other]?.tableName === b.tableName,
+   );
+   const label = readableSegment(
+      sourceLabel(c.name, undefined, { persistedQuery: true }),
+   );
+   const ownName =
+      typeof c.tableName === "string" &&
+      new RegExp(`(^|\\.|__)${escapeRe(label)}__p[0-9a-f]{8}$`).test(
+         c.tableName,
+      );
+   return apart && keeps && ownName;
+}
+
+function escapeRe(text: string): string {
+   return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
 /**
