@@ -198,7 +198,7 @@ function underPolicy(
       const under =
          base !== undefined && !seen.has(base) && sources[base]
             ? resolved(base, seen.add(base))
-            : { window: pkg?.window, fallback: pkgFallback };
+            : { window: pkg?.window || undefined, fallback: pkgFallback };
       const window = own?.window ?? under?.window;
       const fallback = own?.fallback ?? under?.fallback;
       if (window === undefined && fallback === undefined) return null;
