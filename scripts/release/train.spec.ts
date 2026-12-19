@@ -45,6 +45,7 @@ const step = (n: number, over = {}) => ({
   commit: `commit${n}`.padEnd(40, "0"),
   tree: `tree${n}`.padEnd(40, "0"),
   resolved: false,
+  trailers: [],
   ...over,
 });
 
