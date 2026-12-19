@@ -87,6 +87,7 @@ import {
    type ParentStep,
 } from "./incremental_upstream";
 import type { LedgerParent, UnprovenGeneration } from "../domain/incremental";
+import type { WriteRecord } from "../domain/serving_line";
 import {
    INCREMENTAL_LATE_ROWS_CODE,
    INCREMENTAL_MERGE_KEY_NOT_UNIQUE_CODE,
@@ -147,13 +148,13 @@ export interface IncrementalRunContext {
    boundLedger?: ReadonlyMap<string, RecordedBoundary>;
    /**
     * Records, on the run's own record, that it is about to swap a full
-    * rebuild of `physicalTableName` into place (RESEEDED_TABLES_KEY,
-    * domain/serving_line.ts). Awaited before the swap, and a rebuild whose
+    * rebuild of `record`'s table into place, at the generation it writes
+    * (WRITES_KEY, `rebuilt`, domain/serving_line.ts). Awaited before the swap, and a rebuild whose
     * record fails is not swapped in: a run that swapped and then stopped
     * before its manifest committed would otherwise leave the older boundary
     * in force over rows it does not describe. Absent: nothing recorded.
     */
-   noteReseed?: (physicalTableName: string) => Promise<void>;
+   noteReseed?: (record: Omit<WriteRecord, "rebuilt">) => Promise<void>;
    /**
     * Each entry dropped from {@link callerLedger} at create, by the
     * `physicalTableName` it named: what was wrong with it, and, for a stale

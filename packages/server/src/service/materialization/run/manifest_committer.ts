@@ -24,7 +24,9 @@ import { parseEnvironmentName } from "../../identity";
 import { resolveEnvironmentId } from "../../resolve_environment";
 import {
    newestIncrementalEntries,
-   reseededAfter,
+   rebuiltSince,
+   type WriteRecord,
+   writeRecordsIn,
    ServingReader,
    newestServingEntries,
    SUPERSEDED_TABLES_KEY,
@@ -488,18 +490,34 @@ export class ManifestCommitter {
       return newestIncrementalEntries(list, reader, excludeId);
    }
 
-   /** See domain/serving_line.ts, `reseededAfter`: over every run of the package. */
-   async reseededAfter(
+   /** See domain/serving_line.ts, `rebuiltSince`: over every run of the package. */
+   async rebuiltSince(
       environmentId: string,
       packageName: string,
       excludeId: string,
-   ): Promise<
-      (physicalTableName: string, builtAt: string | undefined) => boolean
-   > {
+   ): Promise<ReturnType<typeof rebuiltSince>> {
       const list =
          (await readRunHistory(this.repository, environmentId, packageName)) ??
          [];
-      return reseededAfter(list, excludeId);
+      return rebuiltSince(list, excludeId);
+   }
+
+   /**
+    * Every write record (domain/serving_line.ts, WRITES_KEY) of every run of
+    * the package but `excludeId`, whatever its status: the generations runs
+    * wrote, committed or not, which a standalone run mints past.
+    */
+   async writeRecords(
+      environmentId: string,
+      packageName: string,
+      excludeId: string,
+   ): Promise<WriteRecord[]> {
+      const list =
+         (await readRunHistory(this.repository, environmentId, packageName)) ??
+         [];
+      return list
+         .filter((m) => m.id !== excludeId)
+         .flatMap((m) => writeRecordsIn(m.metadata ?? null));
    }
 
    /**

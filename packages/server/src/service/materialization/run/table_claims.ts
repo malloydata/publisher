@@ -18,12 +18,12 @@ import { logger } from "../../../logger";
 import type { RunStore } from "../host";
 import {
    isVersionOwnedRun,
-   RESEEDED_TABLES_KEY,
-   reseedsIn,
    SUPERSEDED_TABLES_KEY,
    tableNamesIn,
    WRITES_TABLES_KEY,
-   WRITES_TARGETS_KEY,
+   withWriteRecord,
+   withWriteTargets,
+   type WriteRecord,
    type WriteTarget,
 } from "../domain/serving_line";
 import { BuildInstruction } from "../domain/types";
@@ -209,12 +209,11 @@ export class TableClaims {
             false,
          );
          const run = await this.repository().getMaterializationById(id);
+         const metadata = targets
+            ? withWriteTargets(run?.metadata ?? null, targets)
+            : { ...(run?.metadata ?? {}) };
          await this.repository().updateMaterialization(id, {
-            metadata: {
-               ...(run?.metadata ?? {}),
-               [WRITES_TABLES_KEY]: tables,
-               ...(targets ? { [WRITES_TARGETS_KEY]: targets } : {}),
-            },
+            metadata: { ...metadata, [WRITES_TABLES_KEY]: tables },
          });
          if (!supersede) return;
          await this.markSuperseded(
@@ -227,31 +226,31 @@ export class TableClaims {
    }
 
    /**
-    * Record, on run `id`, that it rebuilt `physicalTableName` in full
-    * (RESEEDED_TABLES_KEY, domain/serving_line.ts), just before the
-    * rebuild's swap writes the served name. Not under the package's table
-    * lock: it is written from inside a build, which may hold an owned-name
-    * lock, and that lock comes after the table lock (run/README.md). While a
-    * run builds, only it writes its own record: markSuperseded and
-    * markHeldElsewhere write only runs whose manifests name entries, which a
-    * building run's does not yet.
+    * Record, on run `id`, that it rebuilt `record`'s table in full, at the
+    * generation it names (WRITES_KEY, `rebuilt`, domain/serving_line.ts),
+    * just before the rebuild's swap writes the served name. Not under the
+    * package's table lock: it is written from inside a build, which may hold
+    * an owned-name lock, and that lock comes after the table lock
+    * (run/README.md). While a run builds, only it writes its own record:
+    * markSuperseded and markHeldElsewhere write only runs whose manifests
+    * name entries, which a building run's does not yet.
     */
-   async recordReseed(id: string, physicalTableName: string): Promise<void> {
+   async recordReseed(
+      id: string,
+      record: Omit<WriteRecord, "rebuilt">,
+   ): Promise<void> {
       const run = await this.repository().getMaterializationById(id);
       await this.repository().updateMaterialization(id, {
-         metadata: {
-            ...(run?.metadata ?? {}),
-            [RESEEDED_TABLES_KEY]: [
-               ...reseedsIn(run?.metadata ?? null),
-               { table: physicalTableName, at: new Date().toISOString() },
-            ],
-         },
+         metadata: withWriteRecord(run?.metadata ?? null, {
+            ...record,
+            rebuilt: true,
+         }),
       });
    }
 
    /**
     * Record the tables run `id` writes (WRITES_TABLES_KEY) and where each
-    * lives (WRITES_TARGETS_KEY),
+    * lives (WRITES_KEY, its targets),
     * under the package's table lock, which a reclaim of swept runs decides
     * under: the reclaim reads either no record, and decides nothing, or this
     * one, and keeps these tables.
@@ -267,13 +266,12 @@ export class TableClaims {
          const run = await this.repository().getMaterializationById(id);
          await this.repository().updateMaterialization(id, {
             metadata: {
-               ...(run?.metadata ?? {}),
+               ...withWriteTargets(run?.metadata ?? null, targets),
                // Every table, by name: a target is recorded only for a
                // source the package's plan knows, and the run's may differ.
                [WRITES_TABLES_KEY]: [
                   ...new Set(instructions.map((i) => i.physicalTableName)),
                ],
-               [WRITES_TARGETS_KEY]: targets,
             },
          });
       });

@@ -532,7 +532,7 @@ CREATE TABLE settings (key VARCHAR PRIMARY KEY, value JSON NOT NULL, updated_at 
 | `storage_destinations` | `destinations`, with storage-owned settings and secrets split out as for connections |
 | `connections.config` (wire object, secrets inline) | `connections.settings` (storage-owned) + `secrets` |
 | `materializations.metadata.{trigger,mode,scope,versionId}` | columns on `materialization_runs` |
-| `materializations.metadata.{writesTables,writesTargets,supersededTables}` and the in-process `TableClaims` | `physical_tables` rows in `staging`/`serving`/`superseded`, written in the claim and commit transactions |
+| `materializations.metadata.{writesTables,writes,supersededTables}` and the in-process `TableClaims` | `physical_tables` rows in `staging`/`serving`/`superseded`, written in the claim and commit transactions |
 | `materializations.manifest` (JSON blob, folded over history) | `manifest_entries` rows pointed at by `serving_bindings` |
 | `versions.manifest_path` | `external_manifests` + bindings with `bound_from = 'external'` |
 | `incremental_ledger` | `physical_tables.incremental`; the ledger was already keyed by table (`schema.ts:256-258`), and the lineage fields that gate `lineage_changed`/`table_renamed` (`run/incremental_build.ts:350-351`) are kept inside |
