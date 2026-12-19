@@ -286,7 +286,7 @@ for (const duplicate of POSTGRES_URL ? [true, false] : []) {
                expect([
                   name,
                   names.includes(name),
-                  notedSteps(p, name),
+                  notedSteps(p, name) as string[],
                ]).toEqual([name, kept, steps]);
             }
             if (duplicate) {
