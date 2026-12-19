@@ -68,6 +68,7 @@ const FACADE_SURFACE = [
    "boundTables",
    "findingRefusalWarnings",
    "formatInvalidAnnotations",
+   "formatFreshnessGateText",
    "formatInvalidPersistencePolicy",
    "freshnessCheckFindings",
    "freshnessCheckWarnings",
