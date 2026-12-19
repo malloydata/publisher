@@ -83,6 +83,7 @@ import {
    duckDBInstanceId,
    isInstanceLocked,
    markInstanceLocked,
+   isNetworkedTempDirectory,
    openTimeLockdownOptions,
    preloadExcel,
    recordInstancePin,
@@ -579,6 +580,7 @@ export function installDuckDBInstanceSharing(): void {
       // secrets off, so an open that ever bypassed init stays closed to them.
       const lockdown = openTimeLockdownOptions(
          restricted || !opening.has(this),
+         isNetworkedTempDirectory(this.normalized.tempDirectory),
       );
       if (lockdown.secret_directory !== undefined) {
          openedSecretDirectory.set(this, lockdown.secret_directory);

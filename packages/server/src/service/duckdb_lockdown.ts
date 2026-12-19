@@ -28,8 +28,9 @@
  *   setup (their scoped secret, the ATTACH of their own catalog, their
  *   extensions), so the lock follows that setup: the env-seeded S3 settings
  *   cleared, extensions frozen, `allowed_directories` set to exactly the
- *   connection's data paths and its temp directory, external access off
- *   (allowlisted paths still pass), then `lock_configuration`.
+ *   connection's data paths and its temp directory (each instance's own:
+ *   {@link openTimeLockdownOptions}), external access off (allowlisted
+ *   paths still pass), then `lock_configuration`.
  *
  * Every instance also opens with {@link openTimeLockdownOptions}: no host
  * persistent secret is read, and no instance reads another's. The global S3 configuration is an httpfs option, so it cannot be
@@ -116,9 +117,35 @@ import { sqlString } from "./quoting";
  */
 export function openTimeLockdownOptions(
    restricted: boolean,
+   networked = false,
 ): Record<string, string> {
    if (restricted) return { allow_persistent_secrets: "false" };
-   return { secret_directory: instanceSecretDirectory() };
+   const secretDirectory = instanceSecretDirectory();
+   if (!networked) return { secret_directory: secretDirectory };
+   // A networked instance spills into a directory of its own too, inside its
+   // secret directory, which no allowlist names and which goes when the
+   // instance closes. Its options' temp directory ({@link
+   // networkedDuckDBOptions}) only keys the instance: instances on one key in
+   // different isolation scopes, or one after another, never share a spill.
+   return {
+      secret_directory: secretDirectory,
+      temp_directory: path.join(secretDirectory, "spill"),
+   };
+}
+
+/**
+ * Whether `tempDirectory` (a connection's normalized option) is a networked
+ * instance's key directory ({@link networkedDuckDBOptions}), so the instance
+ * opens with a spill directory of its own ({@link openTimeLockdownOptions}).
+ */
+export function isNetworkedTempDirectory(tempDirectory: unknown): boolean {
+   if (typeof tempDirectory !== "string") return false;
+   const name = path.basename(tempDirectory);
+   return (
+      name.startsWith(LOCKED_TEMP_PREFIX) &&
+      !name.startsWith(`${LOCKED_TEMP_PREFIX}local-`) &&
+      path.dirname(tempDirectory) === canonicalDirectory(lockdownTempRoot())
+   );
 }
 
 /** Where each unrestricted instance's own secret directory is created. */
@@ -127,7 +154,71 @@ const INSTANCE_SECRETS = "instance-secrets";
 /** A new, empty, private directory for one instance's persistent secrets. */
 function instanceSecretDirectory(): string {
    const parent = privateTempDirectory(INSTANCE_SECRETS);
-   return fs.mkdtempSync(path.join(parent, "s-"));
+   // Named by this process, so a later start can tell a directory a process
+   // that has since exited left behind ({@link removeAbandonedInstanceDirectories}).
+   return fs.mkdtempSync(path.join(parent, `s-${process.pid}-`));
+}
+
+/** Whether process `pid` is running (or may be: one we may not signal is). */
+function processAlive(pid: number): boolean {
+   try {
+      process.kill(pid, 0);
+      return true;
+   } catch (error) {
+      return (error as NodeJS.ErrnoException).code !== "ESRCH";
+   }
+}
+
+/**
+ * Delete the instance directories ({@link instanceSecretDirectory}: a
+ * persistent secret, and a networked instance's spill) that a process which
+ * has exited without closing its instances left behind. Called once at
+ * startup, best effort: only a directory named by a process that is not
+ * running, never this one's; on POSIX only one this server's user owns; one
+ * log line when any is removed, never a throw. A directory named by no
+ * process (an older release's) is left alone, as is one whose process id a
+ * running process has since taken.
+ */
+export function removeAbandonedInstanceDirectories(): void {
+   const parent = path.join(lockdownTempRoot(), INSTANCE_SECRETS);
+   let names: string[];
+   try {
+      names = fs.readdirSync(parent);
+   } catch {
+      return; // Absent: nothing to do.
+   }
+   const uid = process.getuid?.();
+   let removed = 0;
+   for (const name of names) {
+      const match = /^s-(\d+)-/.exec(name);
+      if (!match) continue;
+      const pid = Number(match[1]);
+      if (pid === process.pid || processAlive(pid)) continue;
+      const dir = path.join(parent, name);
+      try {
+         const stat = fs.lstatSync(dir);
+         if (!stat.isDirectory()) continue;
+         if (uid !== undefined && stat.uid !== uid) continue;
+         fs.rmSync(dir, { recursive: true, force: true });
+         removed++;
+      } catch (error) {
+         logger.warn(
+            "Could not remove an abandoned DuckDB instance directory",
+            {
+               path: dir,
+               error: error instanceof Error ? error.message : String(error),
+            },
+         );
+      }
+   }
+   if (removed > 0) {
+      logger.info(
+         "Removed DuckDB instance directories an exited process left",
+         {
+            count: removed,
+         },
+      );
+   }
 }
 
 /**
@@ -703,7 +794,7 @@ function asAllowEntry(prefix: string): string {
  * In order: the env-seeded S3 settings blanked; `excel` preloaded; extension
  * auto-install and auto-load off (persistent secrets are off from open);
  * `allowed_directories` set to the recorded prefixes ({@link allowForLockdown}),
- * `allow`, and the instance's temp directory; external access off; then
+ * `allow`, and the instance's own temp directory; external access off; then
  * `lock_configuration` (unless `lockConfiguration: false`, for a server-owned
  * session whose own steps still set DuckDB options and which runs no caller or
  * author SQL in DuckDB). Idempotent: an instance already locked is verified
@@ -871,6 +962,9 @@ async function lockDownOnce(
    await preloadExcel(async (sql) => {
       await connection.runSQL(sql);
    });
+   // The instance's own spill directory, which DuckDB admits by itself
+   // when external access goes off: each instance has one of its own
+   // ({@link openTimeLockdownOptions}), so no other instance's is reachable.
    const temp = await step("read temp_directory", () =>
       setting(connection, "temp_directory"),
    );
