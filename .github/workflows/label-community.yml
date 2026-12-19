@@ -6,8 +6,8 @@ name: Label community PRs
 # SECURITY: pull_request_target runs in the base repository's context with a
 # token that can write. So this workflow never checks out, builds or runs code
 # from the pull request, and reads nothing from it but the number and the
-# author's association. It only calls the labels and review-request APIs. Do not add
-# a checkout step or a step that runs pull-request content.
+# author's association. It only calls the labels and review-request APIs. Do
+# not add a checkout step or a step that runs pull-request content.
 on:
   pull_request_target:
     types: [opened, reopened]
@@ -30,7 +30,10 @@ jobs:
           GH_REPO: ${{ github.repository }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
         run: gh api "repos/$GH_REPO/issues/$PR_NUMBER/labels" -f "labels[]=community"
+      # Best effort: labelling is the job's purpose, so a failed request (a
+      # reviewer who cannot be requested) must not fail it.
       - name: Request a review
+        continue-on-error: true
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
