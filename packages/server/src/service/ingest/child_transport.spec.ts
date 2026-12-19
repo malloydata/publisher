@@ -53,7 +53,7 @@ afterAll(() => {
    fs.rmSync(scratch, { recursive: true, force: true });
 });
 
-/** Installs `sync.command`, by flag: an env var would split on commas. */
+/** Installs `sync.command`, one flag per element. */
 function useCommand(...argv: string[]): void {
    restore = installSettings({ argv: syncFlags({ command: argv }) }).restore;
 }
@@ -812,11 +812,11 @@ describe("one child at a time", () => {
    it("frees the gate of a child that closes stdout and stays alive: lost, and the child is killed after the grace", async () => {
       const pids = scratchFile("closes-stdout.pids");
       useCommand("sh", path.join(TESTDATA, "child_closes_stdout.sh"), pids);
-      const { outcome, ms } = await run(inputFor(), { graceMs: 1_000 });
+      const { outcome, ms } = await run(inputFor(), { graceMs: 2_000 });
       expect(outcome).toEqual({ kind: "lost" });
-      // Held for the grace and no longer: the grace is armed when the output ends, not after a further wait.
-      expect(ms).toBeGreaterThanOrEqual(900);
-      expect(ms).toBeLessThan(2_500);
+      // One grace, not two: the grace is armed when the output ends, not after a further wait.
+      expect(ms).toBeGreaterThanOrEqual(1_900);
+      expect(ms).toBeLessThan(3_500);
       const [pid] = await lines(pids);
       await expectDead(pid);
       useFixture("child_good");

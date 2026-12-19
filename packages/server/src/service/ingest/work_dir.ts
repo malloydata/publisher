@@ -578,7 +578,7 @@ async function sweepWorkDir(): Promise<boolean> {
       }
    }
    if (removed > 0) {
-      logger.info("Removed stale sync run directories", { removed });
+      logger.info("Removed stale sync work directory entries", { removed });
    }
    return clean;
 }

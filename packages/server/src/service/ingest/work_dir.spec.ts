@@ -874,7 +874,7 @@ describe("run directories", () => {
          ).rejects.toBeInstanceOf(WorkDirUnsafeError);
       });
 
-      it("sweeps staging whole: whatever the child left there is removed, and startup stays clean", async () => {
+      it("sweeps staging whole: what a child left there under the shared umask is removed, and startup stays clean", async () => {
          const root = useWorkDir({ command: ["uv"] });
          await prepareWorkDir();
          fs.writeFileSync(path.join(root, "staging", "tool.py"), "stray");
