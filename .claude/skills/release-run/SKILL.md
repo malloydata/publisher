@@ -108,10 +108,12 @@ answer. Post it once a day, or when every lane is blocked. Write each answer bac
 
 - Never wait on CI. Start a shell watcher that wakes you on a result, and stop.
 - No CI on train steps or ledger commits: `[skip ci]`. Windows and macOS run at checkpoints only.
-- Rerun failed jobs only. Quarantine a test that flakes twice.
-- Each PR: one full independent review and at most two delta reviews. Use the strongest model for
-  full reviews of risky code (addressing, durability, locks, storage). Use a cheaper model for delta
-  reviews, CI triage, docs conflicts and PR descriptions.
+- Rerun failed jobs only. Proposed: quarantine a test that flakes twice.
+- Each PR: one full independent review, then delta reviews of its fixes. Whether a person steps in
+  after two delta reviews is open; until it is settled, ask before a third. Proposed until agent
+  cards set model tiers: the strongest model for full reviews of risky code (addressing,
+  durability, locks, storage), a cheaper one for delta reviews, CI triage, docs conflicts and PR
+  descriptions.
 - Request CodeRabbit once; never wait for it.
 - Add the `cross-platform` label only to platform-sensitive PRs.
 - Record CI minutes and tool calls in the ledger. At a cap, stop and ask.

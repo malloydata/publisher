@@ -72,8 +72,8 @@ acceptance belongs to the community usher, a separate agent, not to you.
    someone holds it. When the window ends with no objection, remove the hold; the next scheduled run
    releases the newest marked commit, which is the patch. Set the hold again if a minor's train is
    being replayed or another patch is queued. If someone objects, leave the hold on and stop.
-   Whether the two hours count business hours only is an open decision; until it is settled, use
-   two business hours, US Mountain time.
+   Whether the two hours count business hours only is an open decision; until it is settled, the
+   window is two hours, as the process doc says.
 6. **Confirm.** The rollout checks for the fixed issues run as for a minor. When they pass, hand
    each issue to the rollout agent, which closes it with a link to the release and tells the
    reporter.
@@ -89,5 +89,5 @@ acceptance belongs to the community usher, a separate agent, not to you.
 
 ## Cost rules
 
-Never wait on CI; a shell watcher resumes you on a result. One full review and at most two delta
-reviews per PR. Rerun failed jobs only. Request CodeRabbit once and never wait for it.
+Never wait on CI; a shell watcher resumes you on a result. One full review per PR, then delta
+reviews of its fixes; ask before a third (the cap of two is open). Rerun failed jobs only. Request CodeRabbit once and never wait for it.

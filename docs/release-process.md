@@ -413,9 +413,11 @@ Most of the cost was in waiting and in re-running work nobody needed.
 - **CI runners.** No CI on train steps or intermediate merges to `main` (`[skip ci]`). Windows and
   macOS, the scarcest runners, run at checkpoints only, and the gates on `main` reuse the checkpoint
   for an identical tree. The `cross-platform` label goes only on platform-sensitive PRs. Rerun failed
-  jobs only. Quarantine a test that flakes twice.
+  jobs only. Proposed: quarantine a test that flakes twice.
 - **AI tokens.** Agents never wait on CI; a shell watcher resumes them on a failure. Each PR gets one
-  full review and at most two delta reviews. Full reviews of risky code (addressing, durability,
-  locks, storage) use the strongest model. Delta reviews, CI triage, docs conflicts and PR
-  descriptions use a cheaper one. Scripts do the mechanical work. CodeRabbit is requested once and
+  full review, then delta reviews of its fixes; a cap of two delta reviews before a person steps in
+  is open (recommended). Each agent's model tier is set on its card; until then, proposed: the
+  strongest model for full reviews of risky code (addressing, durability, locks, storage), a cheaper
+  one for delta reviews, CI triage, docs conflicts and PR descriptions. Scripts do the mechanical
+  work. CodeRabbit is requested once and
   never waited for.
