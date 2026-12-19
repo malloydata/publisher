@@ -692,20 +692,25 @@ export class MaterializationScheduler {
          // A stop() while the schedule was read (a version's manifest)
          // arms nothing: arming reads the store.
          if (this.stopped) return;
+         // A sweep that read `latest` before a move records nothing it
+         // chose from that read, and leaves what a newer sweep recorded.
+         if (
+            latest !== undefined &&
+            !latest.stillChosen() &&
+            (typeof schedule === "string"
+               ? latest.followsLatest()
+               : schedule?.disarmed === "not_latest")
+         ) {
+            seen.add(key);
+            return;
+         }
          if (typeof schedule !== "string") {
             // Not a standalone-schedulable package (no cron, or disarmed:
             // host-owned, an invalid policy or cron) — drop any stale
             // arming state, and keep why it is disarmed.
             this.state.delete(key);
             this.anchorReadFailures.delete(key);
-            // A sweep that read `latest` before a move records no choice
-            // from that read.
-            if (
-               schedule === null ||
-               (schedule.disarmed === "not_latest" &&
-                  latest !== undefined &&
-                  !latest.stillChosen())
-            ) {
+            if (schedule === null) {
                this.disarmed.delete(key);
                return;
             }
@@ -1399,11 +1404,12 @@ export class MaterializationScheduler {
       // them), never one per version.
       const scope = scopeOf(manifest?.scope, materialization);
       if (scope === null) return { disarmed: "invalid_policy", cron: schedule };
-      if (scope !== "version" && !chosen) {
-         return { disarmed: "not_latest", cron: schedule };
-      }
+      // An invalid cron is the version's own, as on a loaded version.
       if (!this.cron.isValid(schedule)) {
          return { disarmed: "invalid_cron", cron: schedule };
+      }
+      if (scope !== "version" && !chosen) {
+         return { disarmed: "not_latest", cron: schedule };
       }
       choice.followsLatest = scope !== "version";
       return schedule;

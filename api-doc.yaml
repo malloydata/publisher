@@ -10371,9 +10371,9 @@ components:
             row. A package that is not loaded, and a version that is not
             its package's `latest` under a package-scoped schedule, are not
             counted as one, unless it is disarmed for a reason of its own:
-            a host owns it, or its policy, its cron or its publisher.json
-            cannot be read. Each of those is counted `disarmed`, whichever
-            version it is.
+            its policy or its cron is invalid, its publisher.json cannot be
+            read, or, while it is in memory, a host owns it. Each of those
+            is counted `disarmed`, whichever version it is.
           required: [armed, due, held, stuck, disarmed, failing]
           properties:
             armed:

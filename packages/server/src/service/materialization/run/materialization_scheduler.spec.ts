@@ -1018,7 +1018,7 @@ describe("MaterializationScheduler: published versions", () => {
       ).toBe("not_latest");
    });
 
-   it("records no not_latest from a sweep that read latest before a move", async () => {
+   it("records nothing it chose from a sweep that read latest before a move", async () => {
       const latest: Record<string, string> = { v: "1.0.0" };
       const env = fakeEnv(
          "env1",
@@ -1049,12 +1049,45 @@ describe("MaterializationScheduler: published versions", () => {
          },
       });
       await sched.tick(t0);
+      // Neither the version it read as `latest` nor the one it read as not.
+      for (const versionId of ["1.0.0", "2.0.0"]) {
+         expect(
+            sched.recordedSchedule(
+               { environmentName: "env1", packageName: "v", versionId },
+               "* * * * *",
+            ),
+         ).toBeUndefined();
+      }
+   });
+
+   it("counts a version's invalid cron as its own, latest or not", async () => {
+      const sched = new MaterializationScheduler(
+         fakeStore([
+            fakeEnv(
+               "env1",
+               [],
+               [
+                  fakeVersion("1.0.0", scheduled("package")),
+                  fakeVersion("2.0.0", {
+                     name: "v",
+                     materialization: { scope: "package", schedule: "bad" },
+                  }),
+               ],
+               { v: "1.0.0" },
+            ),
+         ]),
+         fakeService(),
+         CONFIG,
+         fakeCron((expr) => expr !== "bad"),
+      );
+      await sched.tick(t0);
       expect(
          sched.recordedSchedule(
             { environmentName: "env1", packageName: "v", versionId: "2.0.0" },
-            "* * * * *",
-         ),
-      ).toBeUndefined();
+            "bad",
+         )?.reason,
+      ).toBe("invalid_cron");
+      expect(sched.schedulerStatus().schedules?.disarmed).toBe(1);
    });
 
    it("has no record of a schedule no sweep has reached", () => {
