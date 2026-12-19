@@ -723,7 +723,15 @@ export class MaterializationScheduler {
             return;
          }
          seen.add(key);
+         this.disarmed.delete(key);
 
+         // A move of `latest` during the arming's read: what this sweep
+         // chose is no longer `latest`, so it arms nothing, and a newer
+         // sweep's arming stands.
+         const overtaken = () =>
+            latest !== undefined &&
+            latest.followsLatest() &&
+            !latest.stillChosen();
          const armed = await this.arm(
             environmentName,
             packageName,
@@ -731,16 +739,9 @@ export class MaterializationScheduler {
             schedule,
             nowMs,
             versionId,
+            overtaken,
          );
-         // A move of `latest` during the arming's read: what this sweep
-         // chose is no longer `latest`, and a newer sweep's record stands.
-         if (latest?.followsLatest() && !latest.stillChosen()) {
-            if (armed !== null && this.state.get(key) === armed) {
-               this.state.delete(key);
-            }
-            return;
-         }
-         this.disarmed.delete(key);
+         if (overtaken()) return;
          // Its last fire could not be read: arm on a later sweep.
          if (armed === null) return;
          if (latest?.followsLatest()) {
@@ -1487,6 +1488,8 @@ export class MaterializationScheduler {
       schedule: string,
       nowMs: number,
       versionId?: string,
+      /** Whether a move of `latest` overtook the sweep while it read. */
+      overtaken: () => boolean = () => false,
    ): Promise<ScheduleState | null> {
       const existing = this.state.get(key);
       if (existing && existing.schedule === schedule) {
@@ -1512,7 +1515,7 @@ export class MaterializationScheduler {
       if (armedMeanwhile !== existing) {
          return armedMeanwhile?.schedule === schedule ? armedMeanwhile : null;
       }
-      if (recovered === null) return null;
+      if (recovered === null || overtaken()) return null;
 
       const armed: ScheduleState = {
          target: {

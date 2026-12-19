@@ -1077,6 +1077,8 @@ describe("MaterializationScheduler: published versions", () => {
          let release!: () => void;
          const gate = new Promise<void>((r) => (release = r));
          let first = true;
+         /** Whether the parked sweep reached the gate. */
+         const reached = () => !first;
          const parkOnce = async () => {
             if (first) {
                first = false;
@@ -1115,12 +1117,15 @@ describe("MaterializationScheduler: published versions", () => {
          return {
             sched,
             at,
-            /** Park a sweep, move `latest` to 2.0.0, run a newer sweep. */
-            async parkMoveAndSweep() {
+            /** Park a sweep, move `latest` (to 2.0.0), run a newer sweep. */
+            async parkMoveAndSweep(moves: string[] = ["2.0.0"]) {
                const parked = sched.tick(t0);
                await new Promise((r) => setTimeout(r, 5));
-               latest.v = "2.0.0";
-               sched.latestMoved("env1", "v");
+               expect(reached()).toBe(true);
+               for (const to of moves) {
+                  latest.v = to;
+                  sched.latestMoved("env1", "v");
+               }
                await sched.tick(t0);
                // Wrapped: an async function returning the promise would
                // wait for it.
@@ -1152,6 +1157,17 @@ describe("MaterializationScheduler: published versions", () => {
          const { armed = 0, due = 0 } =
             m.sched.schedulerStatus().schedules ?? {};
          expect(armed + due).toBe(1);
+      });
+
+      it("keeps the newer sweep's arming when latest moved away and back during the parked one's anchor read", async () => {
+         const m = moving("anchor");
+         const { parked } = await m.parkMoveAndSweep(["2.0.0", "1.0.0"]);
+         const v1 = m.at("1.0.0");
+         expect(v1?.state).not.toBe("disarmed");
+         expect(v1?.nextFireAt).toBeDefined();
+         m.release();
+         await parked;
+         expect(m.at("1.0.0")).toEqual(v1);
       });
    });
 
