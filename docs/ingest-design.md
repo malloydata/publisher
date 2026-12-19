@@ -492,8 +492,8 @@ claimed into `host/` inside `onEvent`, so no claim outlives the gate) and the em
 before the next child starts. So no child reaches another sync's staged objects, across runs and packages alike; a run
 directory made early is emptied of the child uid's entries at its own start (the supervisor's start wipe covers only the request's own `staging.dir`), and its `sources/` copy is readable by a running child of another sync (code and `config.toml`, never a credential).
 A sync's `settings`, through the RunInput, are its one non-secret configuration; a source's own `.dlt/` is never read in child mode.
-The startup sweep removes only names of the shape a run makes (`<run>-<sync>-<id>`), and not at all when `sync.sourcesDir`
-holds or lies in the work directory or the server root. A cleanup that fails (a run directory that cannot be removed, a
+The startup sweep removes only names of the shape a run makes (`<run>-<sync>-<id>`), and when `sync.sourcesDir`
+holds or lies in the work directory or the server root it removes nothing and refuses every child, as the leftovers stay. A cleanup that fails (a run directory that cannot be removed, a
 staging that cannot be emptied, a startup sweep that leaves something, an entry of another shape included) refuses every later child in the process, `ingest-child-unavailable`, until it restarts. The gate's
 cost: a source that never returns holds it, so every other sync in the process waits until that run is cancelled, and
 no run has a time limit.

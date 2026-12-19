@@ -697,9 +697,10 @@ export async function prepareWorkDir(): Promise<void> {
       return;
    }
    if (overlapped) {
-      // Its files may be the operator's, and the sweep would delete them.
-      logger.warn(
-         "The sync work directory is not swept: sync.sourcesDir overlaps it or the server root",
+      // Its files may be the operator's, which the sweep would delete; what an earlier process left stays, so no child may run beside it.
+      failClosed(
+         "The sync work directory was not swept: sync.sourcesDir overlaps it or the server root",
+         undefined,
       );
       return;
    }

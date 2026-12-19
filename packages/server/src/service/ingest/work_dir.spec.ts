@@ -914,6 +914,20 @@ describe("run directories", () => {
             for (const subtree of ["sources", "staging", "host"]) {
                expect(fs.existsSync(path.join(root, subtree, LEAF))).toBe(true);
             }
+            // What is left stays beside no child, until a startup that can sweep it.
+            await expect(
+               createRunDirs("run-1", ["stripe"]),
+            ).rejects.toBeInstanceOf(WorkDirUnsafeError);
+            fs.rmSync(path.join(root, "sources", "stripe.py"));
+            restore();
+            restore = installSettings({
+               file: { sync: { command: ["uv"], workDir: root } },
+            }).restore;
+            await prepareWorkDir();
+            await expect(
+               createRunDirs("run-2", ["stripe"]),
+            ).resolves.toHaveLength(1);
+            expect(fs.existsSync(path.join(root, "staging", LEAF))).toBe(false);
          });
 
          it("sweeps nothing when sync.sourcesDir is inside the server root", async () => {
@@ -939,6 +953,9 @@ describe("run directories", () => {
             }).restore;
             await prepareWorkDir();
             expect(fs.existsSync(path.join(root, "sources", LEAF))).toBe(true);
+            await expect(
+               createRunDirs("run-1", ["stripe"]),
+            ).rejects.toBeInstanceOf(WorkDirUnsafeError);
          });
 
          it("still sweeps when sync.sourcesDir is elsewhere, however it fails its other checks", async () => {
