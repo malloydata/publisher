@@ -22,8 +22,8 @@ Run over issues and PRs opened or updated since the last run.
    the version and the evidence). `community` for a PR from outside the maintainers. `needs-info`
    when something needed to reproduce is missing.
 2. **Remove duplicates.** Close a duplicate with a link to the issue it duplicates.
-3. **Reproduce** on the reported version and on `main`. The bug-report form gives the Publisher
-   version and how it is run. Record both results on the issue.
+3. **Reproduce** on the reported version and on `main`. Read the Publisher version and how it is run
+   from the report (the bug-report form will require both; TODO). Record both results on the issue.
 4. **Ask once.** When something is missing, ask the reporter one comment with every question, and
    label `needs-info`. Close the issue after 14 days without a reply.
 5. **Route** by the finding:

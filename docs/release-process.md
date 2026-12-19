@@ -148,8 +148,8 @@ have to start one.
 
 - **Rollout checks.** A check that breaches its threshold in any rollout stage opens an issue
   labelled `regression`, with the stage, the version and the evidence.
-- **Reported issues.** Anyone can file one on GitHub. The bug-report form requires the Publisher
-  version and how it is run, so a report can be reproduced and matched to the release that fixes it.
+- **Reported issues.** Anyone can file one on GitHub. The bug-report form will require the
+  Publisher version and how it is run, so a report can be reproduced and matched to the release that fixes it.
 
 A triage agent runs daily over new issues. It labels each one, removes duplicates, and reproduces
 the report on the reported version and on `main`. When something is missing, it asks the reporter
@@ -193,7 +193,7 @@ once, labels the issue `needs-info`, and closes it after 14 days without a reply
 - A Publisher patch never moves a downstream deployment by itself. Consumer bumps stay
   human-reviewed, at most one a day.
 
-TODO, to set up: the `regression`, `needs-info` and `community` labels; the scheduled triage agent
+TODO, to set up: issue forms that require the version; the `regression`, `needs-info` and `community` labels; the scheduled triage agent
 and the patch agent it hands reproduced issues to; the two-hour hold window on the "Next release"
 issue; rollout checks that open issues when they breach.
 
