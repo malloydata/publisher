@@ -1,7 +1,7 @@
 {
    "postgres": "[\"storedIdentity/1\",\"connectionDefaults/1\",{\"postgresConnection\":{\"databaseName\":\"sales\",\"host\":\"db.internal\",\"port\":5433},\"type\":\"postgres\"}]",
    "postgresString": "[\"storedIdentity/1\",\"connectionDefaults/1\",{\"postgresConnection\":{\"connectionString\":\"search_path=mart\",\"databaseName\":\"sales\",\"host\":\"db.internal\"},\"type\":\"postgres\"}]",
-   "bigquery": "[\"storedIdentity/1\",\"connectionDefaults/1\",{\"bigqueryConnection\":{\"defaultProjectId\":\"acme-data\"},\"type\":\"bigquery\"}]",
+   "bigquery": "[\"storedIdentity/1\",\"connectionDefaults/1\",{\"bigqueryConnection\":{\"billingProjectId\":\"acme-billing\",\"defaultProjectId\":\"acme-data\"},\"type\":\"bigquery\"}]",
    "snowflake": "[\"storedIdentity/1\",\"connectionDefaults/1\",{\"snowflakeConnection\":{\"account\":\"acme-xy\",\"database\":\"SALES\",\"schema\":\"\\\"Mart\\\"\"},\"type\":\"snowflake\"}]",
    "trino": "[\"storedIdentity/1\",\"connectionDefaults/1\",{\"trinoConnection\":{\"catalog\":\"hive\",\"port\":8443,\"schema\":\"sales\",\"server\":\"trino.internal/gw\"},\"type\":\"trino\"}]",
    "databricks": "[\"storedIdentity/1\",\"connectionDefaults/1\",{\"databricksConnection\":{\"defaultCatalog\":\"main\",\"defaultSchema\":\"sales\",\"host\":\"adb-1.azuredatabricks.net\"},\"type\":\"databricks\"}]",

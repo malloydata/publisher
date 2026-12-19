@@ -13,10 +13,10 @@
  * | scheme | `publisher-stored/1` |
  * | environment and package | their names (D2: no sharing across packages) |
  * | connection | its name and its stored identity (`storedIdentity/1`) |
- * | text | the declaration's body without its name, each ancestor's `[name, text]`, the import renames, the `given:` declarations read, the compiler flags; for a rollup, its grain and measures |
+ * | text | the declaration's body without its name, each ancestor's `[name, text]`, the import renames, the `given:` declarations read, the compiler flags; for a rollup, its grain and measures; the annotation's content keys, canonical (annotation_key_classes.ts) |
  * | table fold | `name=` where a same-build source names another table |
  * | upstream fold | each upstream column the source reads, its type spelled by `addressSpelling/1` |
- * | package files | a file inside a published version: path, size and sha256; else its path; past the caps, the version id |
+ * | package files | a file inside a published version: path, size and sha256, and every file of the version for a `.sql()` or `%{}` read on the package's sandbox; else its path; past the caps, the version id |
  * | dialect epoch | only when not the default |
  *
  * Not hashed: the Malloy version, the emitted SQL, the package version (but
@@ -29,6 +29,7 @@
  */
 
 import { addressSpelling } from "./address_spelling";
+import type { MaterializeContent } from "./annotation_key_classes";
 import { digest } from "./digest";
 import type { SourceColumnRead } from "./source_column_reads";
 
@@ -61,6 +62,8 @@ export interface StoredText {
    flags: readonly string[];
    /** A rollup's grain and measures, canonical. */
    rollup?: { grain: readonly string[]; measures: readonly string[] };
+   /** A `#(materialize)` annotation's content keys, canonical (`materializeContent`). */
+   materialize?: MaterializeContent;
 }
 
 /** One upstream input's columns as the fold reads them: `[name, native type]`. */
@@ -70,6 +73,8 @@ export type UpstreamColumns = readonly { name: string; nativeType: string }[];
 export type PackageFileInput =
    | { path: string; size: number; sha256: string }
    | { path: string; refused: true }
+   /** A read of a published version no file of its manifest matches: the version's id. */
+   | { path: string; versionId: string }
    | { path: string };
 
 export interface StoredAddressInput {
@@ -140,6 +145,19 @@ export function storedTextAddress(
          ...(input.text.rollup
             ? [["rollup", input.text.rollup.grain, input.text.rollup.measures]]
             : []),
+         ...(input.text.materialize
+            ? [
+                 [
+                    "materialize",
+                    [
+                       ["inline", input.text.materialize.inline],
+                       ...(input.text.materialize.lanes
+                          ? [["lanes", input.text.materialize.lanes]]
+                          : []),
+                    ],
+                 ],
+              ]
+            : []),
       ],
       ["upstream", input.upstream],
       ...(input.tableFold ? [["table", input.tableFold]] : []),
@@ -153,7 +171,9 @@ export function storedTextAddress(
                           ? [f.path, f.size, f.sha256]
                           : "refused" in f
                             ? [f.path, "refused"]
-                            : [f.path],
+                            : "versionId" in f
+                              ? [f.path, "version", f.versionId]
+                              : [f.path],
                     )
                     .sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0)),
               ],

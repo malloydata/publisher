@@ -95,6 +95,8 @@ import {
 } from "./connection_type";
 import { UnknownConnectionKeys } from "./address/stored_identity";
 import { storedAddressPortOf } from "./stored_address_port";
+import type { VersionFiles } from "./versions/package_content_hash";
+import { droppedEntryWarnings } from "./versions/version_file_hashes";
 import {
    readTargetContainers,
    readUpstreamSchemas,
@@ -3315,10 +3317,21 @@ export class Package implements LoadGatedPackage {
          environmentName: this.environmentName,
          packageName: this.packageName,
          versionId: this.getVersionId(),
-         // No store keeps a version's file hashes yet: a published version
-         // folds its id wherever a source reads one of its files.
+         ...(this.versionFiles ? { files: this.versionFiles } : {}),
          unknownKeys: this.unknownConnectionKeys,
       });
+   }
+
+   /**
+    * The file manifest the published version it is was published with
+    * (`versions.files`); none for a version published before it was kept,
+    * whose sources fold its id.
+    */
+   private versionFiles: VersionFiles | undefined;
+
+   /** Set the manifest its version was published with. */
+   public useVersionFiles(files: VersionFiles | undefined): void {
+      this.versionFiles = files;
    }
 
    /** See `BuildPlanPackage.plansProxiesAsHost`. */
@@ -4023,6 +4036,9 @@ export class Package implements LoadGatedPackage {
             ) ?? []),
          ...(this.workflows.skillsDirNotRead ? [SKILLS_DIR_NOT_READ] : []),
          ...(this.locationRefWarning ? [this.locationRefWarning] : []),
+         // What its publish removed from its tree: a link out of it,
+         // dangling or looping, or a special file.
+         ...droppedEntryWarnings(this.versionFiles),
          ...this.workflows.warnings,
          // A long-lived DuckDB attach on a database too small for one.
          ...sessionCapFindingsOf(this.malloyConfig).map(
