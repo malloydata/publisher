@@ -272,6 +272,7 @@ CHILD_RANGES = 8
 BACKFILL_GAP = timedelta(days=7)
 # The host's text for each code (child_protocol.ts CHILD_MESSAGES): a message here never carries a row or a secret.
 FIXED_MESSAGES = {
+    "config-rejected": "The sync's settings are missing or malformed.",
     "credential-rejected": "The source rejected the sync's credentials.",
     "source-error": "The source could not be read.",
     "staging-full": "The run's staging directory is full.",
@@ -658,6 +659,53 @@ def builtin_manifest() -> dict[str, Any]:
     return {"schema": MANIFEST_SCHEMA, "builtins": builtins}
 
 
+MANIFEST_TYPES = {"string": str, "object": dict, "boolean": bool, "integer": int}
+
+
+def rule_breach(rule: Mapping[str, Any], value: Any, path: str) -> str | None:
+    """What a present value breaks of its manifest rule (type, enum, pattern, maxLength, minimum and, for an object, properties), as text that names `path` and never quotes the value."""
+    kind = MANIFEST_TYPES.get(rule.get("type", ""))
+    if kind and (not isinstance(value, kind) or (kind is not bool and isinstance(value, bool))):
+        return f"{path} must be of type {rule['type']}"
+    if "enum" in rule and value not in rule["enum"]:
+        return f"{path} is not one of its allowed values"
+    if isinstance(value, str):
+        if "pattern" in rule and not re.fullmatch(rule["pattern"], value):
+            return f"{path} is malformed"
+        if len(value) > rule.get("maxLength", len(value)):
+            return f"{path} is over {rule['maxLength']} characters"
+    if isinstance(value, int) and not isinstance(value, bool) and value < rule.get("minimum", value):
+        return f"{path} is under {rule['minimum']}"
+    if isinstance(value, dict):
+        known = rule.get("properties", {})
+        if rule.get("additionalProperties") is False and set(value) - set(known):
+            return f"{path} holds a key the source does not read"
+        for name, inner in known.items():
+            if value.get(name) is not None and (fault := rule_breach(inner, value[name], f"{path}.{name}")):  # a null is unset, as the sync stored it
+                return fault
+    return None
+
+
+def check_manifest(manifest: Mapping[str, Any], settings: Mapping[str, Any], secrets: Mapping[str, Any]) -> None:
+    """Refuses a run whose secrets or settings break what a built-in's `MANIFEST` declares: a missing required secret is `credential-rejected`, a missing or malformed setting `config-rejected`.
+
+    The server does not validate settings against the manifest, so this is the only check of them. A message names the key, never a value."""
+    for key, rule in manifest.get("secrets", {}).items():
+        if rule.get("required") and not secrets.get(key):
+            raise Refusal(f"secrets.{key} is missing", "give the sync that secret", "credential-rejected")
+    for key, rule in manifest.get("settings", {}).items():
+        value = settings.get(key)
+        if value is None:
+            fault = f"settings.{key} is missing" if rule.get("required") else None
+        else:
+            fault = rule_breach(rule, value, f"settings.{key}")
+        if fault:
+            raise Refusal(fault, "fix the sync's settings", "config-rejected")
+    for group in manifest.get("atLeastOne", ()):
+        if not any((settings if scope == "settings" else secrets).get(key) for scope, _, key in (name.partition(".") for name in group)):
+            raise Refusal(f"one of {', '.join(group)} is needed", "fix the sync's settings", "config-rejected")
+
+
 def manifest_text() -> str:
     return json.dumps(builtin_manifest(), indent=2, sort_keys=True) + "\n"
 
@@ -728,8 +776,16 @@ def scrub(text: str, secrets: Iterable[Any]) -> str:
     return text
 
 
+def missing_secret(error: Any) -> bool:
+    """Whether a field dlt found no value for is a secret: a `dlt.secrets.value`, or a field of a credentials spec."""
+    from dlt.common.configuration.specs.base_configuration import CredentialsConfiguration, is_secret_hint
+
+    hints = type(error.config).get_resolvable_fields()
+    return isinstance(error.config, CredentialsConfiguration) or any(is_secret_hint(hints[name]) for name in error.fields)
+
+
 def child_code(error: BaseException) -> str:
-    """What a failure reports as, by its cause chain: an exception naming its own `child_code`, a value that breaks a declared type, a credential the source rejected (HTTP 401, or a type named so; a 403 is not one), else source-error."""
+    """What a failure reports as, by its cause chain: an exception naming its own `child_code`, a value that breaks a declared type, a setting or secret dlt found no value for, a credential the source rejected (HTTP 401, or a type named so; a 403 is not one), else source-error."""
     seen: set[int] = set()
     cause: BaseException | None = error
     while cause is not None and id(cause) not in seen:
@@ -742,6 +798,8 @@ def child_code(error: BaseException) -> str:
         status = getattr(getattr(cause, "response", None), "status_code", None)
         if type(cause).__name__ == "DataValidationError":
             return "type-mismatch"
+        if type(cause).__name__ == "ConfigFieldMissingException":
+            return "credential-rejected" if missing_secret(cause) else "config-rejected"
         if status == 401 or CREDENTIAL_ERROR_NAMES.search(type(cause).__name__):
             return "credential-rejected"
         cause = cause.__cause__ or cause.__context__
@@ -1633,7 +1691,13 @@ def read_source(run: ChildRun, on_module: Callable[[Any, str], None] | None = No
     if on_module:
         on_module(module, attribute)
     hook = getattr(module, "check_settings", None)
-    return source_of(module, attribute, run.source), memoized_check(hook, run.settings, run.secrets) if callable(hook) else None
+    try:
+        source = source_of(module, attribute, run.source)
+    except ValueError as error:
+        if run.source.startswith(BUILTIN_PREFIX):
+            error.child_code = "config-rejected"  # a built-in's own check of its settings, made as its source is built
+        raise
+    return source, memoized_check(hook, run.settings, run.secrets) if callable(hook) else None
 
 
 def plan_stream(
@@ -1652,9 +1716,15 @@ def plan_stream(
         return error
 
 
+def check_builtin(module: Any, run: ChildRun) -> None:
+    """A built-in's settings and secrets against its manifest, before its source is built."""
+    if run.source.startswith(BUILTIN_PREFIX):
+        check_manifest(module.MANIFEST, run.settings, run.secrets)
+
+
 def open_source(run: ChildRun, normalize: Callable[[str], str]) -> Opened:
     """The run's source, and each declared stream's resource planned from its hints."""
-    source, check = read_source(run)
+    source, check = read_source(run, lambda module, _: check_builtin(module, run))
     resources = select_streams(source, None, normalize)
     opened: dict[str, Pullable | BaseException] = {}
     for stream in run.streams:

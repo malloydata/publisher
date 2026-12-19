@@ -1514,6 +1514,62 @@ class SettingsEnvTests(unittest.TestCase):
         self.assertEqual(dlt_sync.scrub("a SEKRET-LONG b SEKRET c", ["SEKRET-LONG", "SEKRET", ""]), "a *** b *** c")
 
 
+class ManifestCheckTests(unittest.TestCase):
+    MANIFEST = {
+        "settings": {
+            "owner": {"type": "string", "required": True, "pattern": "^[a-z]+$"},
+            "format": {"type": "string", "required": False, "enum": ["csv", "json"], "maxLength": 4},
+            "options": {"type": "object", "required": False, "properties": {"header": {"type": "boolean"}, "skip": {"type": "integer", "minimum": 0}}, "additionalProperties": False},
+        },
+        "secrets": {"key": {"required": True}, "token": {"required": False}},
+        "atLeastOne": [["settings.format", "secrets.token"]],
+    }
+    GOOD = ({"owner": "octo", "format": "csv"}, {"key": "SEKRET-KEY"})
+
+    def refused(self, settings=None, secrets=None):
+        with self.assertRaises(Refusal) as refused:
+            dlt_sync.check_manifest(self.MANIFEST, self.GOOD[0] if settings is None else settings, self.GOOD[1] if secrets is None else secrets)
+        return refused.exception
+
+    def test_a_run_that_meets_the_manifest_passes(self):
+        dlt_sync.check_manifest(self.MANIFEST, *self.GOOD)
+        dlt_sync.check_manifest(self.MANIFEST, {"owner": "octo", "format": None, "options": {"header": True, "skip": None}}, {"key": "k", "token": "t"})
+
+    def test_a_missing_required_secret_is_credential_rejected_and_names_the_key(self):
+        error = self.refused(secrets={})
+        self.assertEqual(error.code, "credential-rejected")
+        self.assertIn("secrets.key", str(error))
+
+    def test_a_missing_or_malformed_setting_is_config_rejected_and_names_the_key_never_the_value(self):
+        for settings, key in (
+            ({"format": "csv"}, "owner"),
+            ({"owner": None, "format": "csv"}, "owner"),
+            ({"owner": 7, "format": "csv"}, "owner"),
+            ({"owner": "Octo LEAKY"}, "owner"),
+            ({"owner": "octo\n", "format": "csv"}, "owner"),
+            ({"owner": "octo", "format": "xml LEAKY"}, "format"),
+            ({"owner": "octo", "format": "csvcsv"}, "format"),
+            ({"owner": "octo", "format": "csv", "options": ["LEAKY"]}, "options"),
+            ({"owner": "octo", "format": "csv", "options": {"header": "LEAKY"}}, "options.header"),
+            ({"owner": "octo", "format": "csv", "options": {"skip": True}}, "options.skip"),
+            ({"owner": "octo", "format": "csv", "options": {"skip": "1"}}, "options.skip"),
+            ({"owner": "octo", "format": "csv", "options": {"skip": -1}}, "options.skip"),
+            ({"owner": "octo", "format": "csv", "options": {"LEAKY": 1}}, "options"),
+            ({"owner": "octo"}, "secrets.token"),
+        ):
+            with self.subTest(settings=settings):
+                error = self.refused(settings=settings)
+                self.assertEqual(error.code, "config-rejected")
+                self.assertIn(key, str(error))
+                self.assertNotIn("LEAKY", str(error) + (error.fix or ""))
+
+    def test_a_missing_secret_is_named_before_a_malformed_setting(self):
+        self.assertEqual(self.refused(settings={"owner": "Octo"}, secrets={}).code, "credential-rejected")
+
+    def test_config_rejected_has_the_hosts_fixed_text(self):
+        self.assertEqual(dlt_sync.FIXED_MESSAGES["config-rejected"], "The sync's settings are missing or malformed.")
+
+
 def stream_input(name="orders", columns=(("id", "number"), ("updated_at", "timestamptz")), **over):
     entry = {
         "name": name,
@@ -1607,7 +1663,7 @@ class WireTests(unittest.TestCase):
         for line in lines:
             self.assertNotIn("message", line)  # an event is a code, a subject and fields; no free text
             self.assertIn(line["code"], dlt_sync.FIXED_MESSAGES)
-        self.assertEqual(lines[1], {"type": "stream_failed", "stream": "orders", "range": 3, "code": "credential-rejected"})
+        self.assertEqual(lines[1], {"type": "stream_failed", "stream": "orders", "range": 3, "code": "config-rejected"})
 
     def test_a_line_over_the_protocols_frame_limit_is_refused_before_it_is_written(self):
         out = io.StringIO()

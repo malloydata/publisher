@@ -329,6 +329,33 @@ def vmprobe():
     return probe
 '''
 
+KEYED = '''
+import dlt
+
+
+@dlt.source(name="keyed")
+def keyed(owner: str = dlt.config.value, token: str = dlt.secrets.value):
+    @dlt.resource(name="rows", write_disposition="replace")
+    def rows():
+        yield {"id": 1}
+
+    return rows
+'''
+
+MIDWAY = '''
+import dlt
+
+
+@dlt.source(name="midway")
+def midway():
+    @dlt.resource(name="rows", write_disposition="replace")
+    def rows():
+        yield {"id": 1}
+        raise ValueError("a bad row")
+
+    return rows
+'''
+
 DECOY = '''
 import dlt
 
@@ -475,7 +502,7 @@ class ChildContractTests(unittest.TestCase):
             directory.mkdir()
         for directory in (self.staging, self.out, self.staging / "dlt"):
             directory.chmod(0o775)  # the host makes staging group-writable whatever its own umask
-        for name, text in (("shop", SHOP), ("reach", REACH), ("boom", BOOM), ("chatty", CHATTY), ("typed", TYPED), ("dated", DATED), ("vault", VAULT), ("stuck", STUCK), ("nested", NESTED), ("bulky", BULKY), ("kinds", KINDS), ("keyless", KEYLESS), ("tempdir", TEMPDIR), ("vmprobe", VMPROBE)):
+        for name, text in (("shop", SHOP), ("reach", REACH), ("boom", BOOM), ("chatty", CHATTY), ("typed", TYPED), ("dated", DATED), ("vault", VAULT), ("stuck", STUCK), ("nested", NESTED), ("bulky", BULKY), ("kinds", KINDS), ("keyless", KEYLESS), ("tempdir", TEMPDIR), ("vmprobe", VMPROBE), ("keyed", KEYED), ("midway", MIDWAY)):
             (self.sources / f"{name}.py").write_text(text)
         self.child_env = {}  # what a test adds to the child's allowlisted environment
 
@@ -1077,10 +1104,12 @@ class ChildContractTests(unittest.TestCase):
         def respond(path, query, headers):
             hits.append(path)
             queries.append(query)
+            if mock.redirect:
+                return 302, {"Location": mock.redirect}, b""
             return mock.status, {"Content-Type": "application/octet-stream"}, body
 
         mock = self.serve(Served(respond, str(cert), str(key)))
-        mock.hits, mock.queries, mock.status = hits, queries, 200
+        mock.hits, mock.queries, mock.status, mock.redirect = hits, queries, 200, None
         self.child_env["REQUESTS_CA_BUNDLE"] = str(cert)
         return mock
 
@@ -1153,14 +1182,15 @@ class ChildContractTests(unittest.TestCase):
             self.assertEqual(mock.hits, ["/data"], fmt)
             self.assertEqual(self.leftovers(), [], f"{fmt}: the download is scratch, removed with it")
 
-    def test_a_query_in_settings_url_fails_every_stream_source_error_before_any_fetch(self):
+    def test_a_query_in_settings_url_fails_the_run_config_rejected_before_any_fetch(self):
         body, columns, _ = self.url_files()["csv"]
         mock = self.tls_mock(body)
         run = self.url_input(mock, "csv", columns)
         run["settings"]["url"] += "?token=SETTINGSQUERY"
         events, stderr = self.run_to_end(run)
-        self.assertEqual([(e["type"], e.get("code")) for e in events[1:]], [("stream_failed", "source-error"), ("finished", None)])
-        self.assertIn("secrets.url", stderr)
+        self.assertEqual(events[1:], [{"type": "finished", "outcome": "failed", "code": "config-rejected"}])
+        self.assertIn("settings.url", stderr)
+        self.assertNotIn("SETTINGSQUERY", stderr)
         self.assertEqual(mock.hits, [])
 
     def test_secrets_url_carries_the_query_and_it_appears_in_no_event_and_no_stderr_line(self):
@@ -1263,7 +1293,7 @@ class ChildContractTests(unittest.TestCase):
         for bad in ({"skip": -1}, {"unknown": 1}, {"header": "yes"}, ["header"]):
             run["settings"]["options"] = bad
             events, _ = self.run_to_end(run)
-            self.assertEqual([(e["type"], e.get("code")) for e in events], [("started", None), ("finished", "source-error")], bad)
+            self.assertEqual([(e["type"], e.get("code")) for e in events], [("started", None), ("finished", "config-rejected")], bad)
         self.assertEqual(mock.hits, ["/data"], "only the valid run fetched")
 
     def test_a_download_that_would_pass_staging_max_bytes_fails_staging_full(self):
@@ -1324,6 +1354,97 @@ class ChildContractTests(unittest.TestCase):
             self.assertEqual(events[-1]["code"], "source-error", name)
             self.assertIn("is not a built-in source", stderr, name)
             self.assertEqual(list(self.out.iterdir()), [], name)
+
+    def refused_run(self, run):
+        """The `finished` of a run the child fails before it plans a stream, and its stderr."""
+        events, stderr = self.run_to_end(run)
+        self.assertEqual([e["type"] for e in events], ["started", "finished"], stderr)
+        self.assertEqual(events[-1]["outcome"], "failed")
+        return events[-1]["code"], stderr
+
+    def test_a_built_in_without_a_required_secret_fails_the_run_credential_rejected_naming_the_key(self):
+        mock = self.stripe_mock()
+        run = self.stripe_input(planOnly=True)
+        run["secrets"] = {}
+        code, stderr = self.refused_run(run)
+        self.assertEqual(code, "credential-rejected")
+        self.assertIn("secrets.key", stderr)
+        self.assertEqual(self.stats(mock)["requests"], 0)
+
+    def test_a_built_in_whose_setting_the_manifest_refuses_fails_the_run_config_rejected_naming_the_key_and_never_the_value(self):
+        https = "https://127.0.0.1/data"
+        bad = "LEAKYVALUE bad"
+        cases = {
+            # Each rule kind a manifest declares: required, type, pattern, enum, maxLength, minimum, additionalProperties and atLeastOne.
+            "required": ("github", {"owner": "octo"}, {}, "repo"),
+            "a null is unset": ("github", {"owner": "octo", "repo": None}, {}, "repo"),
+            "type of a string": ("github", {"owner": "octo", "repo": 7}, {}, "repo"),
+            "pattern": ("github", {"owner": bad, "repo": "cat"}, {}, "owner"),
+            "pattern anchored to the whole value": ("github", {"owner": "octo\n", "repo": "cat"}, {}, "owner"),
+            "url pattern": ("url", {"url": "http://127.0.0.1/data", "format": "csv"}, {}, "settings.url"),
+            "enum": ("url", {"url": https, "format": bad}, {}, "format"),
+            "required format": ("url", {"url": https}, {}, "format"),
+            "maxLength": ("url", {"url": "https://127.0.0.1/" + "a" * 2048, "format": "csv"}, {}, "settings.url"),
+            "type of an object": ("url", {"url": https, "format": "csv", "options": [bad]}, {}, "options"),
+            "type of a boolean": ("url", {"url": https, "format": "csv", "options": {"header": bad}}, {}, "options.header"),
+            "type of an integer": ("url", {"url": https, "format": "csv", "options": {"skip": True}}, {}, "options.skip"),
+            "minimum": ("url", {"url": https, "format": "csv", "options": {"skip": -1}}, {}, "options.skip"),
+            "additionalProperties": ("url", {"url": https, "format": "csv", "options": {bad: 1}}, {}, "options"),
+            "atLeastOne": ("url", {"format": "csv"}, {}, "secrets.url"),
+        }
+        for label, (name, settings, secrets, key) in cases.items():
+            with self.subTest(label):
+                code, stderr = self.refused_run(self.run_input(source=f"builtin:{name}", settings=settings, secrets=secrets, planOnly=True, streams=[self.stream("file")]))
+                self.assertEqual(code, "config-rejected")
+                self.assertIn(key, stderr)
+                self.assertNotIn("LEAKYVALUE", stderr)
+
+    def test_a_built_in_whose_check_raises_value_error_fails_the_run_config_rejected(self):
+        body, columns, _ = self.url_files()["csv"]
+        mock = self.tls_mock(body)
+        run = self.url_input(mock, "csv", columns, planOnly=True)
+        del run["settings"]["url"]
+        run["secrets"] = {"url": "http://127.0.0.1/data?token=SECRETQUERY"}  # a secret the manifest does not read: the source's own check refuses it
+        code, stderr = self.refused_run(run)
+        self.assertEqual(code, "config-rejected")
+        self.assertNotIn("SECRETQUERY", stderr)
+        self.assertEqual(mock.hits, [])
+
+    def test_a_github_check_of_a_bad_owner_is_config_rejected(self):
+        environment = unittest.mock.patch.dict(os.environ, SOURCES__GITHUB__OWNER="bad owner", SOURCES__GITHUB__REPO="cat")  # loading a built-in sets dlt's variables too
+        environment.start()
+        self.addCleanup(environment.stop)
+        run = dlt_sync.ChildRun(datetime(2024, 1, 1, tzinfo=UTC), "any", False, "builtin:github", {}, {}, "", "", 1 << 30, ())
+        with self.assertRaises(ValueError) as refused:
+            dlt_sync.read_source(run)
+        self.assertEqual(dlt_sync.child_code(refused.exception), "config-rejected")
+
+    def test_a_redirect_a_built_in_parses_while_it_reads_keeps_its_source_error(self):
+        body, columns, _ = self.url_files()["csv"]
+        mock = self.tls_mock(body)
+        run = self.url_input(mock, "csv", columns)
+        mock.redirect = "http://127.0.0.1/plain"  # `_parse` refuses it, as the check does, but after the file is read from
+        events, _ = self.run_to_end(run)
+        self.assertEqual([(e["type"], e.get("code")) for e in events[1:]], [("planned", None), ("stream_failed", "source-error"), ("finished", None)])
+        self.assertEqual(mock.hits, ["/data"])
+
+    def test_a_file_source_missing_a_secret_is_credential_rejected_and_one_missing_a_config_value_config_rejected(self):
+        cases = (
+            ({"owner": "octo"}, {}, "credential-rejected"),
+            ({}, {"token": "SEKRET-VALUE"}, "config-rejected"),
+            ({}, {}, "credential-rejected"),
+        )
+        for settings, secrets, expected in cases:
+            with self.subTest(settings=settings, secrets=sorted(secrets)):
+                code, stderr = self.refused_run(self.run_input(source="keyed.py:keyed", settings=settings, secrets=secrets, planOnly=True, streams=[self.stream("rows")]))
+                self.assertEqual(code, expected)
+                self.assertNotIn("SEKRET-VALUE", stderr)
+        events, stderr = self.run_to_end(self.run_input(source="keyed.py:keyed", settings={"owner": "octo"}, planOnly=True, streams=[self.stream("rows")]))
+        self.assert_clean(events, stderr)
+
+    def test_a_file_source_that_raises_value_error_while_it_reads_keeps_source_error(self):
+        events, _ = self.run_to_end(self.run_input(source="midway.py:midway", streams=[self.column_stream("rows", [("id", "number")])]))
+        self.assertEqual([(e["type"], e.get("code")) for e in events[1:]], [("planned", None), ("stream_failed", "source-error"), ("finished", None)])
 
     def test_a_sources_temporary_files_are_in_the_dlt_directory_the_host_counts_and_removes(self):
         events, _ = self.run_to_end(self.run_input(source="tempdir.py:tempdir", streams=[self.column_stream("where", [("path", "string"), ("mode", "string"), ("installers", "string")])]))
