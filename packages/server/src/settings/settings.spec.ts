@@ -145,6 +145,10 @@ const DESIGN_VARIABLES: Partial<Record<SettingKey, string>> = {
       "PUBLISHER_MATERIALIZATION_SCHEDULER_ENABLED",
    "materialization.schedulerIntervalMs":
       "PUBLISHER_MATERIALIZATION_SCHEDULER_INTERVAL_MS",
+   "materialization.schedulerMaxRuns":
+      "PUBLISHER_MATERIALIZATION_SCHEDULER_MAX_RUNS",
+   "materialization.runTimeoutSeconds":
+      "PUBLISHER_MATERIALIZATION_RUN_TIMEOUT_SECONDS",
    "allow.proxyConnections": "PUBLISHER_ALLOW_PROXY_CONNECTIONS",
    "allow.duckdbSetupSql": "PUBLISHER_ALLOW_DUCKDB_SETUP_SQL",
    "allow.unverifiedSshHostKey": "PUBLISHER_ALLOW_UNVERIFIED_SSH_HOST_KEY",
