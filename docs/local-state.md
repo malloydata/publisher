@@ -162,10 +162,11 @@ name:
   They stay so until a later run of the package rebuilds them and commits.
 - **A name the run was swapping when it stopped.** On Postgres and DuckDB a swap is one
   transaction, so the name holds one table or the other. Elsewhere (BigQuery, Snowflake, MySQL,
-  Trino, Databricks, SQL Server) the served table is renamed aside to `<name>_o` first, so a kill
-  between that rename and the next leaves **no table at the name**: a query of that source fails
-  with a not-found until the next build of it, whose swap puts a table back (and restores
-  `<name>_o` should that swap fail). The previous rows are in `<name>_o` meanwhile.
+  Trino, Databricks, SQL Server) the served table is renamed aside to its backup name first,
+  `<name>_o<id>` (`<id>` the first 11 characters of the source's `sourceEntityId`, hyphens
+  removed), so a kill between that rename and the next leaves **no table at the name**: a query of
+  that source fails with a not-found until the next build of it, whose swap puts a table back (and
+  restores the backup should that swap fail). The previous rows are in the backup meanwhile.
 
 The durability specs under `packages/server/tests/integration/durability/` (and a few unit specs) pin
 known gaps: each asserts the fixed behaviour, names its issue, and is skipped unless
