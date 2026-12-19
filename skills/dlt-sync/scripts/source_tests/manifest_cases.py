@@ -122,8 +122,19 @@ class ManifestTests(Support):
             self.assertFalse(re.fullmatch(url_setting["pattern"], bad), repr(bad))
         self.assertEqual(
             built["url"]["settings"]["options"]["properties"],
-            {"header": {"type": "boolean"}, "delimiter": {"type": "string"}, "sheet": {"type": "string"}, "skip": {"type": "integer", "minimum": 0}},
+            {
+                "header": {"type": "boolean"},
+                "delimiter": {"type": "string", "pattern": r"^[\x01-\x09\x0b\x0c\x0e-\x7f]$"},
+                "sheet": {"type": "string", "pattern": r"^[\s\S]+$"},
+                "skip": {"type": "integer", "minimum": 0},
+            },
         )
+        options = built["url"]["settings"]["options"]["properties"]
+        for good in (",", "\t", "\x01", "\x1f", "\x7f"):
+            self.assertTrue(re.fullmatch(options["delimiter"]["pattern"], good), repr(good))
+        for bad in ("", ";;", "\x00", "\r", "\n", "\u00e9"):
+            self.assertFalse(re.fullmatch(options["delimiter"]["pattern"], bad), repr(bad))
+        self.assertTrue(re.fullmatch(options["sheet"]["pattern"], "a\nb") and not re.fullmatch(options["sheet"]["pattern"], ""))
 
     def test_the_subcommand_prints_that_manifest_and_prints_it_the_same_every_time(self):
         first = subprocess.run([sys.executable, str(SCRIPTS / "dlt_sync.py"), "manifest"], capture_output=True, text=True, check=True).stdout

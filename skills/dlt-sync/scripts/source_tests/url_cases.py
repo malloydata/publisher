@@ -348,6 +348,14 @@ class UrlSourceTests(Support):
     def test_a_null_option_is_unset_not_malformed(self):
         url.check(_settings(options={"header": True, "skip": None}))
 
+    def test_any_ascii_delimiter_but_nul_cr_and_lf_is_taken_and_a_sheet_need_only_be_non_blank(self):
+        for delimiter in ("\t", "\x01", "\x1f", "\x7f"):
+            url.check(_settings(options={"delimiter": delimiter}))
+        for delimiter in ("\x00", "\r", "\n"):
+            with self.assertRaises(ValueError):
+                url.check(_settings(options={"delimiter": delimiter}))
+        url.check(_settings(options={"sheet": "a\nb"}))
+
     def test_a_csv_read_with_null_options_reads_as_the_defaults(self):
         tmp_path = self.tmp_path()
         path = tmp_path / "f.csv"

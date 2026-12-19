@@ -52,8 +52,8 @@
                "size": 3992
             },
             "scripts/sources/url.py": {
-               "digest": "sha256:9527908d02ae8b1cad215edcbf93c5d4c5901a29c711ea4f973c07d8f54f0b1a",
-               "size": 41649
+               "digest": "sha256:6d7a63aa6b1ed1f2af75010f4dbb5f4b741ca74f35a02397349bc058033f77bf",
+               "size": 41723
             },
             "scripts/sources/vendor/LICENSE": {
                "digest": "sha256:fe710c45b334e838e803f1d86f16c6d681e74a85aa87475b9c133ce9b41aab29",
