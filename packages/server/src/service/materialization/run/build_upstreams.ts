@@ -117,12 +117,18 @@ export const NO_PLAN_FACTS: ChainedPlanFacts = {
  * that key and would otherwise inline (or strictly miss) the upstream. Only for
  * the compiler's renders; the ledger stays keyed by address.
  *
- * Sources folded apart share one compiler key. `reached`, the persisted
- * sources the rendered source can read (by sourceID, through every upstream
- * the render may inline: {@link persistedReach}), decides which of them may
- * fill it: a key a reached source maps to holds only a reached source's own
- * entry, or none, never a same-SQL sibling's, whose table may be of another
- * age. Absent, the first source with an entry fills it.
+ * Sources of one SQL on one connection share one compiler key (two texts,
+ * or a `name=` placing them apart). `reached`, the persisted sources the
+ * rendered source can read (by sourceID, through every upstream the render
+ * may inline: {@link persistedReach}), decides which of them may fill it: a
+ * key a reached source maps to holds only a reached source's own entry, or
+ * none, never an unreached sibling's. Two reached sources of one key hold
+ * the same rows; the first by sourceID with an entry fills it, whatever
+ * order the walk reached them in, so the build reads one table for both,
+ * deterministically, and its `builtFrom` names that one. `prefer` (the
+ * addresses the build's own manifest holds) puts those first, so a render
+ * over a fuller manifest picks the table the build reads, never an
+ * excluded sibling's. Absent, the first source with an entry fills it.
  */
 export function manifestForCompiler(
    given: Manifest["buildManifest"],
@@ -131,6 +137,7 @@ export function manifestForCompiler(
       "addressBySourceId" | "compilerKeyBySourceId" | "withheldKeys"
    >,
    reached?: ReadonlySet<string>,
+   prefer?: ReadonlySet<string>,
 ): Manifest["buildManifest"] {
    // A key sources on two connections share is never handed to the
    // compiler: it would substitute one connection's table for the other's.
@@ -146,12 +153,19 @@ export function manifestForCompiler(
    const claimed = new Set<string>();
    if (reached !== undefined) {
       const filled = new Set<string>();
-      for (const sourceID of reached) {
+      const preferred = (id: string) => {
+         const address = planFacts.addressBySourceId[id];
+         return prefer && address !== undefined && prefer.has(address) ? 0 : 1;
+      };
+      const ordered = [...reached].sort(
+         (a, b) => preferred(a) - preferred(b) || (a < b ? -1 : a > b ? 1 : 0),
+      );
+      for (const sourceID of ordered) {
          const key = planFacts.compilerKeyBySourceId[sourceID];
          const address = planFacts.addressBySourceId[sourceID];
          if (key === undefined || address === undefined) continue;
          claimed.add(key);
-         if (!(address in full.entries)) continue;
+         if (!(address in full.entries) || filled.has(key)) continue;
          filled.add(key);
          if (key !== address) {
             entries[key] = full.entries[address];

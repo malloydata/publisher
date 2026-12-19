@@ -12,12 +12,9 @@
  * `generated_build_failed` ("a Publisher bug worth reporting"), answered
  * live. A `#(materialize)` source over the same join builds as well.
  *
- * Placed apart by `name=`, they are two tables under the one key: a build
- * can read only one of them in both places, one possibly of another age,
- * so each persisted view, query and rollup is refused as
- * `upstream_table_unusable`, naming them, and answered live. The
- * `#(materialize)` source over the join still builds in that case, reading
- * one table in both places: a known gap, which this spec does not pin.
+ * Placed apart by `name=`, they are two tables of the same rows under the
+ * one key: each persisted view, query and rollup builds over one of them
+ * (the first by sourceID) in both places, and is served, equal to live.
  */
 
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
@@ -168,48 +165,16 @@ for (const [label, keys, apart] of [
          };
       }
 
-      it(
-         apart
-            ? "refuses each downstream, naming the two tables of one build"
-            : "plans each downstream over the stored table, refusing none",
-         async () => {
-            const pkg = await env.getPackage(parsePackageName("pa"), false);
-            const refused = Object.values(
-               pkg.getBuildPlan()?.refusedSources ?? {},
-            ).map((r) => ({
-               name: r.name.replace(/__[0-9a-f]{8}$/, ""),
-               reason: r.reason,
-               names: /'a', 'b'/.test(r.message ?? ""),
-            }));
-            expect(
-               refused.sort((x, y) => x.name.localeCompare(y.name)),
-            ).toEqual(
-               apart
-                  ? [
-                       {
-                          name: "j__by_k__view",
-                          reason: "upstream_table_unusable",
-                          names: true,
-                       },
-                       {
-                          name: "q__query",
-                          reason: "upstream_table_unusable",
-                          names: true,
-                       },
-                       {
-                          name: "r__rollup__k",
-                          reason: "upstream_table_unusable",
-                          names: true,
-                       },
-                    ]
-                  : [],
-            );
-         },
-      );
+      it("plans each downstream over the stored tables, refusing none", async () => {
+         const pkg = await env.getPackage(parsePackageName("pa"), false);
+         expect(
+            Object.values(pkg.getBuildPlan()?.refusedSources ?? {}),
+         ).toEqual([]);
+      });
 
       it(
          apart
-            ? "answers the view, the query and the rollup over the join live"
+            ? "answers the view, the query, the rollup and the #(materialize) source over the join from one of its tables, with live's answer"
             : "answers the view, the query, the rollup and the #(materialize) source over the join with live's answer",
          async () => {
             const queries = {
@@ -217,12 +182,13 @@ for (const [label, keys, apart] of [
                query: "run: q",
                rollup: "run: r -> { group_by: k; aggregate: t2; order_by: k }",
             };
-            // Placed apart, `jm` is the known gap above: not asked.
+            // Placed apart, `jm` builds from one of its two tables (the
+            // first by sourceID), which hold the same rows.
             const answers = async () => ({
                view: await ask(queries.view),
                query: await ask(queries.query),
                rollup: await ask(queries.rollup),
-               ...(apart ? {} : { jm: await ask(`run: jm -> ${ASK}`) }),
+               jm: await ask(`run: jm -> ${ASK}`),
             });
             const live = await answers();
             expect(live.view.rows).toEqual(LIVE);
@@ -243,11 +209,12 @@ for (const [label, keys, apart] of [
                   .map((e) => e.physicalTableName),
             );
             if (apart) {
-               // Two tables of one build: refused, answered live.
+               // Two tables of one build, the same rows: each downstream
+               // builds over one of them and is served.
                expect(stored.size).toBe(2);
-               expect(served.view.servedBy).not.toBe("view");
-               expect(served.query.servedBy).not.toBe("query");
-               expect(served.rollup.servedBy).not.toBe("rollup");
+               expect(served.view.servedBy).toBe("view");
+               expect(served.query.servedBy).toBe("query");
+               expect(served.rollup.servedBy).toBe("rollup");
                return;
             }
             expect(stored.size).toBe(1);

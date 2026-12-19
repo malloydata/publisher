@@ -513,7 +513,7 @@ function withoutEntries(
  * the SQL inlined for it). A moved upstream the source does not read (a join
  * the query never uses) changes nothing, and is not refused.
  */
-function movedUpstreamsRead(
+export function movedUpstreamsRead(
    persistSource: PersistSource,
    manifest: Manifest,
    reducedManifest: Manifest["buildManifest"],
@@ -522,6 +522,9 @@ function movedUpstreamsRead(
    moved: MovedUpstreams,
 ): MovedUpstreams {
    if (moved.size === 0) return moved;
+   // A key a moved upstream shares with a sibling the build reads stays
+   // filed from that sibling: its table is the one read, not the moved one.
+   const prefer = new Set(Object.keys(reducedManifest.entries));
    const render = (entries: Manifest["buildManifest"]["entries"]) =>
       buildSQLOf(
          persistSource,
@@ -529,6 +532,7 @@ function movedUpstreamsRead(
             { ...reducedManifest, entries, strict: false },
             planFacts,
             reachedIds,
+            prefer,
          ),
       );
    let base: string | undefined;
@@ -602,7 +606,13 @@ function classifyStoredUpstreams(
       if (excludedSomething) {
          sqlInlinesStored =
             buildSQLOf(persistSource, {
-               ...manifestForCompiler(fullWithoutMoved, planFacts, reachedIds),
+               // A key two siblings share filed as the build filed it.
+               ...manifestForCompiler(
+                  fullWithoutMoved,
+                  planFacts,
+                  reachedIds,
+                  new Set(Object.keys(reducedManifest.entries)),
+               ),
                strict: false,
             }) !== buildSQL;
       }

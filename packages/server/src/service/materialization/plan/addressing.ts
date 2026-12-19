@@ -466,12 +466,11 @@ export function upstreamSchemasOfSource(
  * The key the compiler itself files a source's table under: its target's
  * `buildId`, which the compiler computed and looks tables up by. Never the
  * table's address, which hashes its text, so a manifest handed to the
- * compiler carries each entry under both (see `manifestForCompiler`). Sources folded apart share one
- * compiler key, whose entry is then either of their tables. The two are not
- * interchangeable: each was built at its own time and may hold other rows,
- * so a build that reaches both reads one in the other's place. A persisted
- * view, query or rollup over both is refused (`sameBuildStoredApart` in
- * build_plan.ts); another build that reaches both is a known gap.
+ * compiler carries each entry under both (see `manifestForCompiler`).
+ * Sources of one SQL on one connection but two texts (or folded apart by
+ * `name=`) share one compiler key: their tables hold the same rows, so a
+ * build that reaches both reads one of them, the first reached by
+ * sourceID, in both places, and records that one in `builtFrom`.
  *
  * The target's key was computed under the runtime's own digests, for the
  * same connections Publisher resolves (`build_targets_address_equality` pins

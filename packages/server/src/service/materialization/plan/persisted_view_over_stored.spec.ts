@@ -309,13 +309,14 @@ describe("a downstream over a join of two stored sources of one build", () => {
    // overwrote the first, and it refused each downstream as
    // `generated_build_failed`, "a Publisher bug worth reporting". At one
    // address they are one table, which each downstream reads. Placed apart
-   // by `name=`, a build could read only one of the two tables in both
-   // places: each downstream is refused, naming them.
+   // by `name=`, they are two tables of the same rows under one key: each
+   // downstream builds, reading one of them (the first by sourceID) in both
+   // places.
    for (const [label, keys, apart] of [
       ["at one address", { a: "", b: "" }, false],
       ["placed apart by name=", { a: ` name="sb_a"`, b: ` name="sb_b"` }, true],
    ] as const) {
-      it(`${apart ? "refuses" : "builds"} a view, a query and a rollup over both tables, ${label}`, async () => {
+      it(`builds a view, a query and a rollup over both tables, ${label}`, async () => {
          const { c } = await packages.plan({
             "m.malloy": `${RAW}
 #(materialize)${keys.a}
@@ -360,17 +361,12 @@ source: jm is a extend { join_one: b on b.cat = cat }
             expect([
                String(pattern),
                (over(pattern)?.upstreamSourceIDs ?? []).map(name).sort(),
-            ]).toEqual([String(pattern), apart ? [] : ["a", "b"]]);
+            ]).toEqual([String(pattern), ["a", "b"]]);
          }
-         // A #(materialize) source over the join at one address reads the
-         // one table. Placed apart, its build reads one table in both places
-         // too: a known gap, not pinned here (sameBuildStoredApart refuses
-         // only views, queries and rollups).
-         if (!apart) {
-            expect(
-               Object.values(c.tables).some((t) => t.source.name === "jm"),
-            ).toBe(true);
-         }
+         // A #(materialize) source over the join builds too, either way.
+         expect(
+            Object.values(c.tables).some((t) => t.source.name === "jm"),
+         ).toBe(true);
          expect(
             (c.annotationFindings ?? [])
                // The fixture's bare `#@ persist` lines are deprecated; that is not what this pins.
@@ -382,40 +378,34 @@ source: jm is a extend { join_one: b on b.cat = cat }
                      f.message,
                   ),
                })),
-         ).toEqual(
-            apart
-               ? [
-                    {
-                       subject: "j -> by_cat",
-                       reason: "upstream_table_unusable",
-                       names: true,
-                    },
-                    {
-                       subject: "q",
-                       reason: "upstream_table_unusable",
-                       names: true,
-                    },
-                    {
-                       subject: "r__rollup__cat",
-                       reason: "upstream_table_unusable",
-                       names: true,
-                    },
-                 ]
-               : [],
+         ).toEqual([]);
+         // Placed apart, one address each; at one address, one.
+         const addresses = new Set(
+            ["a", "b"]
+               .map(
+                  (n) =>
+                     Object.entries(c.tables).find(
+                        ([, t]) => t.source.name === n,
+                     )?.[0],
+               )
+               .map((id) => c.addresses?.[id!]),
          );
+         expect(addresses.size).toBe(apart ? 2 : 1);
       });
    }
 });
 
-describe("a persisted view over two stored sources that share one table", () => {
-   // `a` and `b` have one text and no `name=`: one address, one physical
-   // table.
-   it("is proven over that table once, never refused", async () => {
+describe("a persisted view over two stored sources of one SQL but two texts", () => {
+   // `a` and `b` compile to one SQL on one connection, but `b` declares a
+   // primary key: two texts, two addresses, two tables of the same rows
+   // under one compiler key. The view is proven, never refused, and its
+   // build reads one of them in both places.
+   it("is proven over their tables, never refused", async () => {
       const { c } = await packages.plan({
          "m.malloy": `##! experimental { persistence }
 source: raw is duckdb.sql("SELECT 1 AS k, 2 AS v")
 #(materialize)
-source: a is raw -> { select: k, v } extend { primary_key: k }
+source: a is raw -> { select: k, v }
 #(materialize)
 source: b is raw -> { select: k, v } extend { primary_key: k }
 source: j is a extend {
