@@ -1005,6 +1005,9 @@ describe("MaterializationScheduler: published versions", () => {
 
       latest.v = "2.0.0";
       sched.latestMoved("env1", "v");
+      // Until the next sweep it no longer claims which version is not
+      // `latest`: the package's own view answers.
+      expect(sched.recordedSchedule(v2, "* * * * *")).toBeUndefined();
       await sched.tick(t0 + 1);
       expect(sched.recordedSchedule(v2, "* * * * *")?.state).not.toBe(
          "disarmed",
@@ -1013,6 +1016,45 @@ describe("MaterializationScheduler: published versions", () => {
          sched.recordedSchedule({ ...v2, versionId: "1.0.0" }, "* * * * *")
             ?.reason,
       ).toBe("not_latest");
+   });
+
+   it("records no not_latest from a sweep that read latest before a move", async () => {
+      const latest: Record<string, string> = { v: "1.0.0" };
+      const env = fakeEnv(
+         "env1",
+         [],
+         [
+            fakeVersion("1.0.0", scheduled("package")),
+            fakeVersion("2.0.0", scheduled("package")),
+         ],
+         latest,
+      );
+      const sched = new MaterializationScheduler(
+         fakeStore([env]),
+         fakeService(),
+         CONFIG,
+         fakeCron(),
+      );
+      // The move lands while the sweep reads the versions' publisher.json,
+      // after it read `latest`.
+      const versions = env.getVersionService()!;
+      env.getVersionService = () => ({
+         ...versions,
+         publishedManifestOf: async (v: FakeVersion) => {
+            if (latest.v === "1.0.0") {
+               latest.v = "2.0.0";
+               sched.latestMoved("env1", "v");
+            }
+            return versions.publishedManifestOf(v);
+         },
+      });
+      await sched.tick(t0);
+      expect(
+         sched.recordedSchedule(
+            { environmentName: "env1", packageName: "v", versionId: "2.0.0" },
+            "* * * * *",
+         ),
+      ).toBeUndefined();
    });
 
    it("has no record of a schedule no sweep has reached", () => {

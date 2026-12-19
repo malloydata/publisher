@@ -407,6 +407,17 @@ export class MaterializationScheduler {
             this.state.delete(key);
          }
       }
+      // Which version is not `latest` is no longer known: until the next
+      // sweep, a version's resource reads its own package's view.
+      for (const [key, { target, reason }] of this.disarmed) {
+         if (
+            reason === "not_latest" &&
+            target.environmentName === environmentName &&
+            target.packageName === packageName
+         ) {
+            this.disarmed.delete(key);
+         }
+      }
    }
 
    /** Stop the periodic sweep. Idempotent. */
@@ -687,7 +698,14 @@ export class MaterializationScheduler {
             // arming state, and keep why it is disarmed.
             this.state.delete(key);
             this.anchorReadFailures.delete(key);
-            if (schedule === null) {
+            // A sweep that read `latest` before a move records no choice
+            // from that read.
+            if (
+               schedule === null ||
+               (schedule.disarmed === "not_latest" &&
+                  latest !== undefined &&
+                  !latest.stillChosen())
+            ) {
                this.disarmed.delete(key);
                return;
             }
