@@ -261,8 +261,9 @@ export interface ServeVerdict {
     * With `contract_missing` or `incompatible`: the table generation the
     * verdict judged, so a consumer drops a verdict about a table it has
     * since replaced: its `physicalTableName`, the `generation` its entry
-    * named (the build judged, counted at its address), and the `builtAt` it
-    * carried (each absent when the entry carried none).
+    * named (the build judged, counted at its address: what a consumer
+    * compares), and the `builtAt` it carried, when that build finished
+    * (each absent when the entry carried none).
     */
    table?: { physicalTableName: string; generation?: number; builtAt?: string };
    /** With `incompatible`: what changed, and the columns it changed. */

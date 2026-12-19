@@ -4,12 +4,14 @@
 import { describe, expect, it } from "bun:test";
 import { checkExtractInstructions } from "./extract_instructions";
 import {
+   buildIdentity,
    entryGeneration,
    generationAddress,
    generationMinter,
    instructionGeneration,
    isGeneration,
    nextGeneration,
+   sameBuild,
 } from "./generation";
 import { isExtractGeneration, supersededGenerations } from "./table_ledger";
 import type { BuildInstruction, ManifestEntry } from "./types";
@@ -123,5 +125,46 @@ describe("a stored entry's generation is never an extract's", () => {
          entries: [stored(n)],
       }));
       expect(supersededGenerations(runs, "3", 1_000)).toEqual([]);
+   });
+});
+
+describe("which build an entry names", () => {
+   it("is its generation at the address it counts at, never its clock", () => {
+      const a = { ...stored(3), builtAt: "2026-01-01T00:00:00.000Z" };
+      const b = { ...stored(3), builtAt: "2026-02-01T00:00:00.000Z" };
+      expect(sameBuild({ entry: a }, { entry: b })).toBe(true);
+      expect(sameBuild({ entry: a }, { entry: stored(4) })).toBe(false);
+      // The same number counted at another address is another build.
+      expect(sameBuild({ entry: a }, { entry: stored(3, "m_b") })).toBe(false);
+   });
+
+   it("counts a record that names no address at the address it was read under", () => {
+      const read = { generation: 3 };
+      expect(sameBuild({ entry: read, at: "m_a" }, { entry: stored(3) })).toBe(
+         true,
+      );
+      expect(sameBuild({ entry: read, at: "m_b" }, { entry: stored(3) })).toBe(
+         false,
+      );
+      // Read under no address: one build with none.
+      expect(buildIdentity(read)).toBeUndefined();
+      expect(sameBuild({ entry: read }, { entry: read })).toBe(false);
+   });
+
+   it("names an entry written before stored generations by its builtAt alone (deprecated)", () => {
+      const at = (builtAt?: string) => ({ ...(builtAt ? { builtAt } : {}) });
+      expect(
+         sameBuild({ entry: at("2026-01-01") }, { entry: at("2026-01-01") }),
+      ).toBe(true);
+      expect(
+         sameBuild({ entry: at("2026-01-01") }, { entry: at("2026-01-02") }),
+      ).toBe(false);
+      // Never one build with an entry that names a generation.
+      expect(
+         sameBuild(
+            { entry: at("2026-01-01") },
+            { entry: { ...stored(1), builtAt: "2026-01-01" } },
+         ),
+      ).toBe(false);
    });
 });

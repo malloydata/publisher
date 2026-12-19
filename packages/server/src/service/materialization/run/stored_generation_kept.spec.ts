@@ -130,8 +130,24 @@ describe("an incremental stored table's generation", () => {
    async function buildInc(
       generation: number,
       prior?: ManifestEntry,
+      referenced = false,
    ): Promise<Materialization> {
       const created = await service.createMaterialization(ENV, "pa", {
+         ...(referenced && prior
+            ? {
+                 referenceManifest: [
+                    {
+                       sourceEntityId: prior.sourceEntityId,
+                       physicalTableName: prior.physicalTableName,
+                       connectionName: prior.connectionName,
+                       builtAt: prior.builtAt,
+                       builtAddress: prior.builtAddress,
+                       generation: prior.generation,
+                       ledger: prior.ledger,
+                    },
+                 ],
+              }
+            : {}),
          buildInstructions: [
             {
                sourceEntityId: await addressOf("ev_inc"),
@@ -184,6 +200,16 @@ describe("an incremental stored table's generation", () => {
       const delta = entryOf(await buildInc(3, noop));
       expect(delta.refresh).toBe("delta");
       expect(delta.generation).toBe(3);
+   }, 120_000);
+
+   it("keeps it when the run's reference names that build, though the worker bound none", async () => {
+      const seeded = entryOf(await buildInc(1));
+      expect(seeded.generation).toBe(1);
+      // Never bound here: only the host's reference names the build.
+      await warehouse("DELETE FROM ev");
+      const noop = entryOf(await buildInc(2, seeded, true));
+      expect(noop.refresh).toBe("none");
+      expect(noop.generation).toBe(1);
    }, 120_000);
 
    it("mints a standalone run's generation per address, and keeps it across a refresh that applied nothing", async () => {

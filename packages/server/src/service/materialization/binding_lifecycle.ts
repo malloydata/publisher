@@ -51,7 +51,7 @@ import {
    storeFailureFallbackOf,
 } from "./domain/freshness";
 import { heldRefused } from "./domain/never_live";
-import { entryGeneration } from "./domain/generation";
+import { type BuildCarrier, buildIdentity } from "./domain/generation";
 import { recordScopeFacts } from "./serve/scope_facts";
 import type { Connection, MalloyConfig } from "@malloydata/malloy";
 import { components } from "../../api";
@@ -481,8 +481,8 @@ export class BindingLifecycle implements BoundTables {
    private readFailed: ReadonlySet<string> = new Set();
    /**
     * Tables a build found altered since their build (reportIncompatible), by
-    * address, each with the generation it was judged at
-    * (`physicalTableName@builtAt`), bound by the first run that reads it
+    * address, each with the build it was judged at (its table and
+    * domain/generation.ts `buildIdentity`), bound by the first run that reads it
     * ({@link incompatibleTables}): rebuilt rather than carried until a new
     * generation replaces it. A rebind does not clear them, since a table
     * this package has no binding for is never judged by one; so one
@@ -2194,7 +2194,8 @@ export class BindingLifecycle implements BoundTables {
             continue;
          }
          const generation =
-            entry && `${entry.physicalTableName}@${entry.builtAt ?? ""}`;
+            entry &&
+            JSON.stringify([entry.physicalTableName, buildIdentity(entry, id)]);
          if (generation === undefined) {
             this.buildFound.delete(id);
          } else if (judged === undefined || judged === generation) {
@@ -2358,9 +2359,11 @@ export class BindingLifecycle implements BoundTables {
 
    /**
     * Which build of each bound table is bound, by content address: its
-    * table, its `dataAsOf` and its `builtAt`, and an extract's generation.
-    * A bind that serves new data for an address changes its identity, and
-    * one that binds the same tables again changes none.
+    * table, its build (domain/generation.ts `buildIdentity`: the address its
+    * generation counts at and the generation) and its `dataAsOf`, stored
+    * table and extract alike. A bind that serves new data for an address
+    * changes its identity, and one that binds the same tables again changes
+    * none.
     *
     * What queries read now: while a commit compiles, the database entries
     * from before it ({@link servedDatabaseEntries}), and the extract
@@ -2370,26 +2373,29 @@ export class BindingLifecycle implements BoundTables {
     */
    boundDataIdentities(): ReadonlyMap<string, string> {
       const out = new Map<string, string>();
-      for (const [address, e] of Object.entries(
-         this.servedDatabaseEntries() ?? {},
-      )) {
-         out.set(
-            address,
-            JSON.stringify([
+      const bound: [string, string, BuildCarrier & { dataAsOf?: string }][] = [
+         ...Object.entries(this.servedDatabaseEntries() ?? {}).map(
+            ([address, e]): [string, string, BuildCarrier] => [
+               address,
                e.tableName,
-               e.dataAsOf ?? null,
-               e.builtAt ?? null,
-            ]),
-         );
-      }
-      for (const [address, e] of Object.entries(this.extractEntries)) {
+               e,
+            ],
+         ),
+         ...Object.entries(this.extractEntries).map(
+            ([address, e]): [string, string, BuildCarrier] => [
+               address,
+               e.physicalTableName,
+               e,
+            ],
+         ),
+      ];
+      for (const [address, table, e] of bound) {
          out.set(
             address,
             JSON.stringify([
-               e.physicalTableName,
-               entryGeneration(e) ?? null,
+               table,
+               buildIdentity(e, address) ?? null,
                e.dataAsOf ?? null,
-               e.builtAt ?? null,
             ]),
          );
       }
