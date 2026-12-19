@@ -81,7 +81,7 @@ import {
    PackageScope,
    materializationWithQueryMetadata,
    parsePackageMaterialization,
-   materializationKeyFindings,
+   refuseUnknownMaterializationKeys,
    queryBoundaryActive,
    assertQueryMetadataStrings,
    resolveExplores,
@@ -1355,6 +1355,9 @@ async function readPackageMetadata(
    // Scope has two homes (canonical `materialization.scope`, deprecated root);
    // an invalid value or a conflict throws.
    const scope = resolvePackageScope(parsed.scope, parsed.materialization);
+   // A key under `materialization` nothing reads fails the load (freshness
+   // v1, checks 7 and 8).
+   refuseUnknownMaterializationKeys(parsed.materialization);
    // Query metadata migrates the other way (canonical root, deprecated
    // `materialization.queryMetadata`); a conflict only warns.
    const queryMetadata = resolvePackageQueryMetadata(
@@ -1411,11 +1414,7 @@ async function readPackageMetadata(
       // the load by name, and a prompt edit takes effect on reload.
       retrieval: await readPackageRetrieval(packagePath, parsed.retrieval),
       // Findings with a code, which a manifestWarning has none of.
-      manifestFindings: [
-         ...agentsNotReadFindings(parsed),
-         // Keys under `materialization` nothing reads (freshness v1).
-         ...materializationKeyFindings(parsed.materialization),
-      ],
+      manifestFindings: agentsNotReadFindings(parsed),
       workflowsRead,
       walked,
    };
@@ -2261,7 +2260,35 @@ async function loadPackage(
       translationsStored: files.stats.stored,
       translationsReused: files.stats.reused,
    };
-   const refused = workerLoadRefusal(job, models, buildPlan, versionScoped);
+   // The package's `#(index)` dimensions, as the freshness checks read
+   // them: walked off the main thread, and only when something reads them.
+   const indexFreshnessFacts = () =>
+      buildPlan?.ok
+         ? indexFreshnessFactsOf(
+              models.map((m) => [
+                 m.modelPath,
+                 {
+                    annotationFacts: () =>
+                       modelAnnotationFactsOf(
+                          (m.sourceInfos ?? []) as Malloy.SourceInfo[],
+                          m.modelDef as
+                             | { contents?: Record<string, unknown> }
+                             | undefined,
+                       ),
+                 },
+              ]),
+              buildPlan.packagePlan.plan,
+              buildPlan.packagePlan.freshnessFacts,
+           )
+         : [];
+   const refused = workerLoadRefusal(
+      job,
+      models,
+      buildPlan,
+      versionScoped,
+      packageMetadata.materialization ?? null,
+      indexFreshnessFacts,
+   );
    if (refused) {
       return {
          type: "load-package-result",
@@ -2287,22 +2314,7 @@ async function loadPackage(
    // for a job that reads them (a compile), not every served load.
    const indexFreshness =
       job.withIndexFreshness && buildPlan?.ok
-         ? indexFreshnessFactsOf(
-              models.map((m) => [
-                 m.modelPath,
-                 {
-                    annotationFacts: () =>
-                       modelAnnotationFactsOf(
-                          (m.sourceInfos ?? []) as Malloy.SourceInfo[],
-                          m.modelDef as
-                             | { contents?: Record<string, unknown> }
-                             | undefined,
-                       ),
-                 },
-              ]),
-              buildPlan.packagePlan.plan,
-              buildPlan.packagePlan.freshnessFacts,
-           )
+         ? indexFreshnessFacts()
          : undefined;
    const loadEnd = performance.now();
    const fileDigests = fileTextDigests(files);

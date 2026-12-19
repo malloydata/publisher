@@ -376,12 +376,6 @@ export interface ExtractScan {
    storageRewritten?: StorageRewritten[];
    /** The rewrite's own warnings (a rollup's dropped `storage=`). */
    storageWarnings?: StorageWarning[];
-   /**
-    * The freshness checks' warnings on an extract: a `freshness.max`
-    * shorter than the package default window it takes
-    * (`freshness-max-below-window`), a warning before it fails the load.
-    */
-   freshnessWarnings?: StorageWarning[];
 }
 
 /** One edit of a file's text: `start` to `end` replaced by `text`. */
@@ -2634,7 +2628,6 @@ function declarationsOf(
 ): ExtractScan {
    const byUrl = new Map(files.map((f) => [f.file.url, f]));
    const findings: ExtractFinding[] = [];
-   const freshnessWarnings: StorageWarning[] = [];
    const declarations: ExtractDeclaration[] = [];
    /** A view's source definition, from the definitions the view's file declares. */
    const sourceOf = (view: Definition): Definition | undefined => {
@@ -2834,17 +2827,15 @@ function declarationsOf(
             freshnessWindowSeconds(declared.freshnessMax)! <
                freshnessWindowSeconds(window)!;
          if (maxBelowWindow && declared.freshnessWindow === undefined) {
-            // Under the package default only, a warning for one release
-            // (`freshness-max-below-window`): before 0.26.0 a model file's
-            // `## freshness` window could stand between, and a package that
-            // loaded then must load now.
-            // deprecation:freshness-check-warnings
-            freshnessWarnings.push({
-               code: "freshness-max-below-window",
-               modelPath: file.file.modelPath,
-               subject: q,
-               message: `#(extract) on ${q} declares freshness.max="${declared.freshnessMax}", shorter than the package default window (freshness.window="${window}") in publisher.json it takes: the extract would fail before it is ever stale. Raise its freshness.max to at least ${window}; from the next release this fails the load.`,
-            });
+            // Under the package default, the freshness check's own code
+            // (`freshness-max-below-window`), as a stored table's.
+            declarationFinding(
+               "freshness-max-below-window",
+               q,
+               `freshness.max="${declared.freshnessMax}" is shorter than the package default window (freshness.window="${window}") in publisher.json it takes: the extract would fail before it is ever stale. Raise its freshness.max to at least ${window}`,
+               { connection: declared.connection, table: declared.target },
+            );
+            continue;
          } else if (maxBelowWindow) {
             declarationFinding(
                "extract-invalid",
@@ -3648,7 +3639,6 @@ function declarationsOf(
       findings,
       ...(readerStored.length > 0 ? { readerStored } : {}),
       ...(modelRefinements.length > 0 ? { modelRefinements } : {}),
-      ...(freshnessWarnings.length > 0 ? { freshnessWarnings } : {}),
    };
 }
 
