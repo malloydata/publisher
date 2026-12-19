@@ -113,6 +113,7 @@ interface Entry {
    upstreamReuse?: string;
    builtAt?: string;
    generation?: number;
+   builtAddress?: string;
    ledger?: Record<string, unknown> & {
       parent?: {
          sourceEntityId: string;
@@ -414,6 +415,15 @@ class Fixture {
 }
 
 const sumOf = (rows: Row[]) => rows.reduce((s, r) => s + r.amt, 0);
+
+/** The generations a host has minted, by address. */
+const minted = new Map<string, number>();
+/** The next generation a host mints for a build at `address`: monotonic. */
+function mintGeneration(address: string): number {
+   const next = (minted.get(address) ?? 0) + 1;
+   minted.set(address, next);
+   return next;
+}
 
 // These run on Postgres.
 const databaseTiers = POSTGRES_URL ? [POSTGRES] : [];
@@ -877,6 +887,13 @@ source: ext_rr is ev extend { dimension: big is amt > 5 }
                           ...(newest.builtAt
                              ? { builtAt: newest.builtAt }
                              : {}),
+                          // Echoed as stored, as a host echoes them.
+                          ...(newest.generation !== undefined
+                             ? { generation: newest.generation }
+                             : {}),
+                          ...(newest.builtAddress
+                             ? { builtAddress: newest.builtAddress }
+                             : {}),
                        },
                     ]
                   : [];
@@ -887,7 +904,7 @@ source: ext_rr is ev extend { dimension: big is amt > 5 }
                sourceEntityId: s.sourceEntityId,
                sourceID: s.sourceID,
                materializedTableId: `mt-${s.name}`,
-               generation: 1,
+               generation: mintGeneration(s.sourceEntityId),
                physicalTableName: `${tier.prefix}host_${s.name}`,
                realization: "COPY",
                ...(reseed ? { reseed: true } : {}),
@@ -1075,7 +1092,7 @@ source: ext_rr is ev extend { dimension: big is amt > 5 }
                   sourceEntityId: s.sourceEntityId,
                   sourceID: s.sourceID,
                   materializedTableId: `mt-${s.name}`,
-                  generation: 1,
+                  generation: mintGeneration(s.sourceEntityId),
                   physicalTableName: host(s.name),
                   realization: "COPY",
                })),
@@ -1245,6 +1262,12 @@ source: ext_rr is ev extend { dimension: big is amt > 5 }
             physicalTableName: built.physicalTableName,
             connectionName: "warehouse",
             ...(built.builtAt ? { builtAt: built.builtAt } : {}),
+            ...(built.generation !== undefined
+               ? { generation: built.generation }
+               : {}),
+            ...(stored.builtAddress
+               ? { builtAddress: stored.builtAddress }
+               : {}),
             ...(stored.dataAsOf ? { dataAsOf: stored.dataAsOf } : {}),
             ...(stored.nativeSchema
                ? { nativeSchema: stored.nativeSchema }
@@ -1262,7 +1285,7 @@ source: ext_rr is ev extend { dimension: big is amt > 5 }
                   sourceEntityId: s.sourceEntityId,
                   sourceID: s.sourceID,
                   materializedTableId: `mt-${s.name}`,
-                  generation: 1,
+                  generation: mintGeneration(s.sourceEntityId),
                   physicalTableName: host(s.name),
                   realization: "COPY",
                })),

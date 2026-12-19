@@ -463,6 +463,7 @@ async function storedReadFor(
          const dataAsOf = anchors[id]?.dataAsOf;
          // The build read: its generation; an entry written before stored
          // generations (read through 0.28.x) is named by its builtAt.
+         // deprecation:stored-entry-without-generation
          const generation = isGeneration(entry?.generation)
             ? entry.generation
             : undefined;
@@ -1715,6 +1716,7 @@ export class MaterializationService {
             withBoundTables(incremental, pkg, {
                echoed: opts.ledger !== undefined,
                orchestrated,
+               referenceManifest: opts.referenceManifest,
             });
             await this.withReseedRecords(incremental, {
                environmentId,
@@ -2744,7 +2746,16 @@ export class MaterializationService {
          entries,
          failures,
          carried,
-         startedAt,
+         new Map<string, number | undefined>([
+            ...derived.instructions.map((i): [string, number | undefined] => [
+               i.sourceEntityId,
+               isGeneration(i.generation) ? i.generation : undefined,
+            ]),
+            ...derived.extracts.map((o): [string, number] => [
+               o.planned.sourceEntityId,
+               o.generation,
+            ]),
+         ]),
       );
       // Auto-run refusals ride the run's free-form metadata, not the manifest
       // a strict-schema caller parses. Orchestrated refusals are in
@@ -3568,9 +3579,32 @@ function priorMergeKeysOf(
 function withBoundTables(
    incremental: IncrementalRunContext,
    pkg: Pick<MaterializationPackage, "boundTables" | "noteIncrementalCheck">,
-   run: { echoed: boolean; orchestrated: boolean },
+   run: {
+      echoed: boolean;
+      orchestrated: boolean;
+      referenceManifest?: ManifestReference[];
+   },
 ): void {
    const bound = pkg.boundTables?.();
+   if (run.orchestrated && run.referenceManifest) {
+      // A moved reference (its builtAddress not its key) proves no build
+      // at its key: its generation counts at another address.
+      incremental.referenceEntries = incrementalEntriesOf(
+         run.referenceManifest.map((ref) => [
+            ref.sourceEntityId,
+            {
+               ...(ref.ledger ? { ledger: ref.ledger } : {}),
+               ...(ref.builtAt ? { builtAt: ref.builtAt } : {}),
+               ...(ref.generation !== undefined
+                  ? { generation: ref.generation }
+                  : {}),
+               ...(typeof ref.builtAddress === "string"
+                  ? { builtAddress: ref.builtAddress }
+                  : {}),
+            },
+         ]),
+      );
+   }
    incremental.priorLateRows = bound?.boundLateRows();
    incremental.noteIncrementalCheck = (sourceEntityId, finding) =>
       pkg.noteIncrementalCheck?.(sourceEntityId, finding);

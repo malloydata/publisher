@@ -12,7 +12,7 @@
  * refuses. A source the eligibility gate refuses is returned as refused and serves live.
  */
 
-import { generationMinter } from "../domain/generation";
+import { generationMinter, sameBuild } from "../domain/generation";
 import { parseSourceID } from "../../source_identity";
 import {
    contractDigest,
@@ -1392,7 +1392,8 @@ function rebuildStaleUpstreams(
 /**
  * Rebuild, rather than carry, each carried table built from an upstream
  * table that is not the one it would read now (its `builtFrom`): one this
- * run rebuilds, or a carried one of another build (`builtAt`) or another
+ * run rebuilds, or a carried one of another build (its generation, at the
+ * address it was read at: domain/generation.ts, `sameBuild`) or another
  * column contract (`contractDigest`, when both record one). Transitive: a
  * reader moved to `instructions` makes its own readers rebuild. Moves each
  * such table from `carried` (and `recheck`) to `instructions`.
@@ -1413,7 +1414,14 @@ function rebuildReaders(
          if (rebuilt.has(read.sourceEntityId)) return true;
          const now = carried[read.sourceEntityId];
          if (now === undefined) return false;
-         if (now.builtAt !== read.builtAt) return true;
+         if (
+            !sameBuild(
+               { entry: now, at: read.sourceEntityId },
+               { entry: read, at: read.sourceEntityId },
+            )
+         ) {
+            return true;
+         }
          const digest = read.contractDigest && digestOf(now);
          return digest !== undefined && digest !== read.contractDigest;
       });

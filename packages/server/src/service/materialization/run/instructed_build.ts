@@ -2496,7 +2496,8 @@ export function withInstructedGeneration(
 }
 
 /**
- * A built entry with its provenance: `builtAt`, now, `builtAddress`, the
+ * A built entry with its provenance: `builtAt`, now (when it finished, never
+ * which build it is: that is its generation), `builtAddress`, the
  * content address it was built at (a bind declines it filed under any other,
  * `address_moved`), and in `builtFrom` each
  * stored table a build read that its SQL did not already name (a rollup

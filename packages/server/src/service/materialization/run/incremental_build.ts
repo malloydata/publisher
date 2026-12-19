@@ -253,6 +253,15 @@ export interface IncrementalRunContext {
     */
    boundEntries?: ReadonlyMap<string, BoundBuild>;
    /**
+    * For a host's run: its `referenceManifest` entries' `builtAt`, `ledger`,
+    * `generation` and `builtAddress`, by content address, as the host sent
+    * them. Read before {@link boundEntries}, as a reference is read before
+    * the bound manifest: the build an incremental source's step starts
+    * from, while the entry's `ledger.advancedBy` is the recorded
+    * boundary's.
+    */
+   referenceEntries?: ReadonlyMap<string, BoundBuild>;
+   /**
     * For each source whose refresh applied nothing: the generation of the
     * build that last wrote its table, by content address, when its bound
     * entry is that build at this address. A refresh that applied nothing
@@ -625,6 +634,7 @@ function recordedParent(
       ...text("advancedBy"),
       ...text("seededBy"),
       ...text("builtAt"),
+      ...(isGeneration(p.generation) ? { generation: p.generation } : {}),
       ...text("coveredThrough"),
       ...text("coveredThroughType"),
    };
@@ -664,10 +674,16 @@ function noteStep(
    sourceName: string | undefined,
 ): void {
    const priorAdvancedBy = recordedAdvancedBy(recorded);
-   const bound = context.boundEntries?.get(lineage.sourceEntityId);
-   const boundIsPrior =
-      priorAdvancedBy !== undefined &&
-      bound?.ledger?.advancedBy === priorAdvancedBy;
+   // The entry that describes the build this step starts from: the run's
+   // reference to the table, else its bound manifest entry, whichever
+   // records the boundary in force.
+   const priorBuild =
+      priorAdvancedBy === undefined
+         ? undefined
+         : [
+              context.referenceEntries?.get(lineage.sourceEntityId),
+              context.boundEntries?.get(lineage.sourceEntityId),
+           ].find((e) => e?.ledger?.advancedBy === priorAdvancedBy);
    const finding = context.priorMergeKeysNotUnique?.get(lineage.sourceEntityId);
    if (
       priorAdvancedBy !== undefined &&
@@ -692,9 +708,7 @@ function noteStep(
       ...(priorAdvancedBy ? { priorAdvancedBy } : {}),
       ...(step.mode === "delta" ? { start: step.start } : {}),
       ...(priorChain ? { priorChain } : {}),
-      ...(boundIsPrior && bound?.builtAt
-         ? { priorBuiltAt: bound.builtAt }
-         : {}),
+      ...(priorBuild ? { priorBuild } : {}),
    });
    if (step.mode === "skip" && priorAdvancedBy) {
       (context.skippedAdvancedBy ??= new Map()).set(
@@ -706,13 +720,12 @@ function noteStep(
    // a refresh that writes nothing keeps.
    if (
       step.mode === "skip" &&
-      boundIsPrior &&
-      isGeneration(bound?.generation) &&
-      bound?.builtAddress === lineage.sourceEntityId
+      isGeneration(priorBuild?.generation) &&
+      priorBuild?.builtAddress === lineage.sourceEntityId
    ) {
       (context.skippedGeneration ??= new Map()).set(
          lineage.sourceEntityId,
-         bound.generation,
+         priorBuild.generation,
       );
    }
    const parent = lineage.parent;

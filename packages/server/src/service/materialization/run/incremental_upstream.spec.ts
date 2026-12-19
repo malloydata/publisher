@@ -299,9 +299,67 @@ describe("an extension refreshed after its parent's own calls", () => {
             priorAdvancedBy: "r1",
             prior: ts("2024-06-01 00:00:00"),
             start: ts("2024-05-30 00:00:00"),
-            priorBuiltAt: "2024-06-01T00:00:10.000Z",
+            priorBuild: { builtAt: "2024-06-01T00:00:10.000Z" },
          }),
       ).toEqual({ startAtMost: ts("2024-05-30 00:00:00") });
+   });
+
+   it("accepts the build it read by its generation at the parent's address, whatever the clocks say", () => {
+      const parent = parentOf({ builtThisRun: true });
+      const read = {
+         sourceEntityId: "parent-addr",
+         builtAt: "2024-06-01T00:00:10.000Z",
+         generation: 2,
+      } as unknown as typeof READ_R1;
+      const step = (priorBuild: Record<string, unknown>) =>
+         coordinate(parent, read, {
+            mode: "delta",
+            priorAdvancedBy: "r1",
+            prior: ts("2024-06-01 00:00:00"),
+            start: ts("2024-05-30 00:00:00"),
+            priorBuild,
+         });
+      // A refresh that applied nothing finished it again: one build.
+      expect(
+         step({
+            generation: 2,
+            builtAddress: "parent-addr",
+            builtAt: "2024-06-02T00:00:10.000Z",
+         }),
+      ).toEqual({ startAtMost: ts("2024-05-30 00:00:00") });
+      // Another generation, or one counted at another address, is another build.
+      for (const other of [
+         { generation: 3, builtAddress: "parent-addr" },
+         { generation: 2, builtAddress: "elsewhere" },
+      ]) {
+         expect(
+            step({ ...other, builtAt: "2024-06-01T00:00:10.000Z" })?.reseed
+               ?.reasonCode,
+         ).toBe("upstream_generation_skipped");
+      }
+   });
+
+   it("accepts a carried parent that is the build it read, by generation", () => {
+      const parent = parentOf({
+         entry: {
+            ...PARENT_ENTRY,
+            builtAt: "2024-06-02T00:00:10.000Z",
+            builtAddress: "parent-addr",
+            generation: 2,
+         } as ManifestEntry,
+      });
+      const read = (generation: number) =>
+         ({
+            sourceEntityId: "parent-addr",
+            builtAt: PARENT_ENTRY.builtAt,
+            generation,
+         }) as unknown as typeof READ_R1;
+      expect(coordinate(parent, read(2))).toEqual({
+         endAtMost: ts("2024-06-01 00:00:00"),
+      });
+      expect(coordinate(parent, read(1))?.reseed?.reasonCode).toBe(
+         "upstream_generation_skipped",
+      );
    });
 
    it("reseeds when the parent was rebuilt in full since", () => {
