@@ -291,6 +291,40 @@ describe("computeServeVerdicts", () => {
       expect(verdict.message).not.toContain("answered live");
    });
 
+   it("holds a refuse-declared address refusal even when a base reads it through", () => {
+      const sourceID = "s@file:///pkg/m.malloy";
+      const verdictOf = (fallback: "refuse" | "live") =>
+         computeServeVerdicts({
+            ...facts([]),
+            readThroughBase: () => ({ sourceName: "base", sourceID: "b" }),
+            plan: {
+               graphs: [],
+               sources: {},
+               refusedSources: {
+                  [sourceID]: {
+                     name: "s",
+                     sourceID,
+                     modelPath: "m.malloy",
+                     tier: "database",
+                     reason: "address_unresolved",
+                     message: "x",
+                     freshness: { window: "1d", fallback },
+                     ...(fallback === "refuse" ? { neverLive: true } : {}),
+                  },
+               },
+            } as unknown as components["schemas"]["BuildPlan"],
+         })[0];
+      const held = verdictOf("refuse");
+      expect(held.message).toContain("409 SOURCE_REFUSED");
+      expect(held.message).toBe(
+         "Refused (409 SOURCE_REFUSED, load-table-unbuilt): x",
+      );
+      expect(held.readsThrough).toBeUndefined();
+      const live = verdictOf("live");
+      expect(live.message).not.toContain("SOURCE_REFUSED");
+      expect(live.readsThrough?.sourceName).toBe("base");
+   });
+
    it("gives a refused rollup the database tier", () => {
       const refused = (name: string, tier: string, origin?: string) => ({
          name,

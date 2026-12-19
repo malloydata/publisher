@@ -357,7 +357,9 @@ through its leg, as a query would be answered. The extract is built from that an
 - Its plan entry's build-graph node depends on each stored table it reads, a level after them, so
   a host builds them first.
 - Its manifest entry records each table it read as an `extract.upstreams` entry of kind `stored`
-  (`sourceEntityId`, `physicalTableName`, `builtAt`), and its `dataAsOf` is the oldest of theirs:
+  (`sourceEntityId`, `physicalTableName`, and the `generation` of the build it read, with `builtAt`
+  as provenance; an entry written before 0.28.0 names the build by `builtAt` alone), and its
+  `dataAsOf` is the oldest of theirs:
   the start of the run, or incremental refresh, that built each table (or of the oldest table that
   run read). Every run records that anchor as `dataAsOf` on each database entry it builds, a
   host-orchestrated one included, so a later run that carries the table keeps it; a host echoes it
@@ -1211,9 +1213,10 @@ resolves to `refuse`, and so does every stored entry, planned or refused, whose 
 ### Building a generation
 
 The host chooses each build's generation. An extract's `BuildInstruction` carries
-`generation` (an integer of 1 or more): required on an extract's instruction. A stored table's
-instruction may carry one too, from 0.27.2: it is written back on the table's manifest entry and
-decides nothing (required from 0.28.0; see `BuildInstruction.generation`). In v0, `extract.generation` (`ExtractInstruction`) is its deprecated alias, read when
+`generation` (an integer of 1 or more): required on every instruction from 0.28.0, an extract's and
+a stored table's alike, and written back on the table's manifest entry (see
+`BuildInstruction.generation`). Only an extract names its table after its generation; a stored
+build still swaps onto its table's stable name. In v0, `extract.generation` (`ExtractInstruction`) is its deprecated alias, read when
 `generation` is absent: each use counts as `publisher_deprecated_usage_total{feature="extract_generation"}`,
 the server logs a warning once per extract (code `deprecated-extract-generation-alias`), and the run
 records it in its `metadata.deprecations`. When both are sent they must be equal, or the request
@@ -1337,7 +1340,7 @@ own: a `watermark=` or `merge_key=` that is not an output column of the target
 The manifest entry carries `extract.snapshot` (required on every generation), `extract.watermark`,
 and `extract.upstreams`: for a chained extract each upstream's `kind` `extract`, `target` and
 `generation`; for an extract over a stored source each table's `kind` `stored`, `sourceEntityId`,
-`physicalTableName` and `builtAt`. It is due once a newer upstream binds, and its `dataAsOf` is
+`physicalTableName` and `generation` (with `builtAt` as provenance). It is due once a newer upstream binds, and its `dataAsOf` is
 the oldest of its upstreams'.
 `/status` and the path report show `snapshot` beside `generation`. `auto` mode reads its manifest
 store's snapshots as well as the table listing, since an incremental generation adds no table.
@@ -1558,7 +1561,8 @@ and `s` for a query-shaped source; `<target>` is the `into=` value.
 |---|---|---|
 | `extract-not-query` | declaration | `#(extract) on source <name>: an extract annotates a query-shaped target (a named query, a view, or a source written as a query, as source: <name> is … -> { select: … }), never a table-shaped source` |
 | `extract-unparseable` | declaration | `#(extract) on <q>: the payload does not parse (<the parser's message>), so none of its keys can be read: fix its syntax, as #(extract) into="credible.orders"`, on the note's own line; its other keys are not checked |
-| `extract-invalid` | declaration | `#(extract) on <q>: freshness.window has a freshness.window= that is not a positive duration: write a whole number greater than zero and one unit (s, m, h, d or w), such as freshness.window="24h"`; the same for `freshness.max`, with every `freshness.window` read as `freshness.max`; `#(extract) on <q>: freshness.max= is shorter than its freshness window (<window>): an extract would fail before it is ever stale`, checked against its own tag's window (against the package default window it is the warning `freshness-max-below-window` in 0.26.0, with failing the load planned for 0.28.0); ``#(extract) on <q>: `query_metadata` takes properties, as `query_metadata.<name>="…"` ``, the problem `#(materialize)` reports (a property that is not a plain name with a string value is `query-metadata-invalid`); `#(extract) <where> is not read: an extract annotates a named query, a view, or a source written as a query (source: s is … -> { … }), so move it onto one`, for a note no definition carries, `<where>` being `on a run: statement`, `on an import`, `on a join`, `on a field` (a source's dimension or measure), `on a query stage`, `on a view inside a query`, `on a view inside a join` (a view of a join's own source, which no extract targets), `on the model` or `where no definition carries it`; a file that does not parse gets none, its compile reporting why |
+| `extract-invalid` | declaration | `#(extract) on <q>: freshness.window has a freshness.window= that is not a positive duration: write a whole number greater than zero and one unit (s, m, h, d or w), such as freshness.window="24h"`; the same for `freshness.max`, with every `freshness.window` read as `freshness.max`; `#(extract) on <q>: freshness.max= is shorter than its freshness window (<window>): an extract would fail before it is ever stale`, checked against its own tag's window (against the package default window it fails the load from 0.28.0, as `freshness-max-below-window`, below; it warned on 0.26.x and 0.27.x); ``#(extract) on <q>: `query_metadata` takes properties, as `query_metadata.<name>="…"` ``, the problem `#(materialize)` reports (a property that is not a plain name with a string value is `query-metadata-invalid`); `#(extract) <where> is not read: an extract annotates a named query, a view, or a source written as a query (source: s is … -> { … }), so move it onto one`, for a note no definition carries, `<where>` being `on a run: statement`, `on an import`, `on a join`, `on a field` (a source's dimension or measure), `on a query stage`, `on a view inside a query`, `on a view inside a join` (a view of a join's own source, which no extract targets), `on the model` or `where no definition carries it`; a file that does not parse gets none, its compile reporting why |
+| `freshness-max-below-window` | declaration | `#(extract) on <q>: freshness.max="<max>" is shorter than the package default window (freshness.window="<window>") in publisher.json it takes: the extract would fail before it is ever stale. Raise its freshness.max to at least <window>`, for a `freshness.max` with no window of its own under a longer package default; from 0.28.0 (a warning on 0.26.x and 0.27.x) |
 | `extract-unknown-key` | declaration | `#(extract) on <q>: <k>= is not read on #(extract), which takes into=, freshness.window=, freshness.max=, refresh=, watermark=, merge_key=, lookback= and query_metadata.<name>=`; `#(extract) on <q>: freshness.<k>= is not read on #(extract): an extract is never answered live, so it takes only freshness.window= and freshness.max=`; `#(extract) on <q>: <key>.<k>= is not read on #(extract): <key>= takes one value, not keys of its own`, for a key written under `into=`, `refresh=`, `watermark=`, `merge_key=`, `lookback=`, `freshness.window=` or `freshness.max=` |
 | `extract-merge-key-invalid` | declaration | `merge_key= names one output column: compound keys are not supported on extracts yet, so write one, as merge_key=["order_id"]`, for a `merge_key=` list of more than one column |
 | `extract-into-invalid` | declaration | `#(extract) on <q>: into= must name a managed database's connection and a table on it, each a letter or underscore followed by letters, digits and underscores, as into="credible.orders"`: a connection that is not a managed database, or a name that is not two identifiers |

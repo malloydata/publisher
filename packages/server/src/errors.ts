@@ -263,6 +263,11 @@ export type ErrorReason =
    // binding (a run already active, a table another run is writing, an
    // auto-run of a package a host manifest serves).
    | "MATERIALIZATION_CONFLICT"
+   // 422: a run's host fence (`buildInstructions.fence`) is older than one
+   // this server has recorded for the package: a newer owner exists. Only for
+   // a run that sent a fence. Permanent: retrying the same epoch fails the
+   // same way.
+   | "FENCE_STALE"
    // 409: a publish, an unarchive or a move of `latest` to a version whose
    // materialization scope differs from the package's (SD-K-D5);
    // `packageScope` and `requestedScope` name the two.
@@ -380,7 +385,11 @@ export type PackageVersionErrorReason =
    // An environment delete whose folder is also another registered
    // environment's (`Prod` and `prod` on a case-insensitive file system):
    // removing it would remove the other's files.
-   | "ENVIRONMENT_FOLDER_SHARED";
+   | "ENVIRONMENT_FOLDER_SHARED"
+   // A publish whose package files changed while the version was made
+   // plain (a file swapped for a link or another file): nothing was placed,
+   // and publishing again reads the files as they are then.
+   | "PACKAGE_TREE_CHANGED";
 
 const PACKAGE_VERSION_ERROR_STATUS: Record<PackageVersionErrorReason, number> =
    {
@@ -400,6 +409,7 @@ const PACKAGE_VERSION_ERROR_STATUS: Record<PackageVersionErrorReason, number> =
       PACKAGE_NAME_CASE_CONFLICT: 409,
       DELETE_INCOMPLETE: 503,
       ENVIRONMENT_FOLDER_SHARED: 409,
+      PACKAGE_TREE_CHANGED: 409,
    };
 
 /** A package-version request refused for `reason`, which decides its status. */
@@ -2514,6 +2524,61 @@ export class ChainedShapeNotCarriedError extends Error {
 }
 
 /**
+ * A run's host fence (`buildInstructions.fence`) is older than one
+ * already recorded: a newer owner of the package has written, so this
+ * runner must not. At create, 422 with `reason: FENCE_STALE`, a permanent
+ * refusal (never 409, which a host retries): retrying the same epoch fails
+ * the same way. During the run, a source's failure with `code: fence_stale`,
+ * nothing written, not retryable. Raised only for a run that sent a fence.
+ */
+export class FenceStaleError extends Error {
+   get kind(): "fence_stale" {
+      return "fence_stale";
+   }
+
+   /** The SourceFailure `code`. */
+   readonly code = "fence_stale";
+
+   constructor(
+      message: string,
+      /** The run's epoch. */
+      readonly fence: number,
+      /** The newer epoch recorded, when it was read. */
+      readonly currentFence?: number,
+   ) {
+      super(message);
+      this.name = "FenceStaleError";
+   }
+}
+
+/**
+ * A re-sent build refused because a swap another runner cut short left the
+ * previous table beside the table at its name, and this run could not put
+ * it back, nor tell whether the table there is a committed build: building
+ * would replace the last good copy with nothing committed in its place.
+ * Retryable: the cut runner's repair, or a later re-send, settles it.
+ */
+export class CutSwapUnsettledError extends Error {
+   get kind(): "cut_swap_unsettled" {
+      return "cut_swap_unsettled";
+   }
+
+   /** The SourceFailure `code`. */
+   readonly code = "cut_swap_unsettled";
+
+   constructor(table: string, why: string) {
+      super(
+         `The table ${table} is not built: a swap another runner cut short ` +
+            `left its previous build beside it, and ${why}. No build ` +
+            `started, but the settle may have moved tables at that name: the ` +
+            `run's targets say what it owes. A retry settles it once the ` +
+            `other runner's repair, or this one, has.`,
+      );
+      this.name = "CutSwapUnsettledError";
+   }
+}
+
+/**
  * A build wrote its table but could not read back the table's column
  * contract (`ManifestEntry.contract`), which a table must carry to be served
  * from. The source fails with SourceFailure code `contract_capture_failed`
@@ -4212,6 +4277,8 @@ interface ErrorByKind {
    chained_upstream_missing: ChainedUpstreamMissingError;
    chained_shape_not_carried: ChainedShapeNotCarriedError;
    contract_capture_failed: ContractCaptureFailedError;
+   cut_swap_unsettled: CutSwapUnsettledError;
+   fence_stale: FenceStaleError;
    schema_incompatible: SchemaIncompatibleError;
    definition_changed: DefinitionChangedError;
    upstream_connection_unproven: UpstreamConnectionUnprovenError;
@@ -4352,6 +4419,8 @@ const ERROR_CLASSES: {
    chained_upstream_missing: ChainedUpstreamMissingError,
    chained_shape_not_carried: ChainedShapeNotCarriedError,
    contract_capture_failed: ContractCaptureFailedError,
+   cut_swap_unsettled: CutSwapUnsettledError,
+   fence_stale: FenceStaleError,
    schema_incompatible: SchemaIncompatibleError,
    definition_changed: DefinitionChangedError,
    upstream_connection_unproven: UpstreamConnectionUnprovenError,
@@ -4672,7 +4741,10 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
    package_version: {
       retry: (error) =>
          error.reason === "VERSION_BUILDING" ||
-         error.reason === "DELETE_INCOMPLETE"
+         error.reason === "DELETE_INCOMPLETE" ||
+         // The package's files changed under the publish: once they stop
+         // changing, the same publish succeeds.
+         error.reason === "PACKAGE_TREE_CHANGED"
             ? "same_target"
             : error.reason === "VERSION_NOT_FOUND"
               ? // A copy may not have loaded the version yet.
@@ -4690,10 +4762,14 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
                ? [
                     "The delete stopped part-way: something it owns could not be reclaimed yet (a table drop failed, or a build is still running). Repeating the same delete completes it once that clears.",
                  ]
-               : [
-                    "This is not transient: retrying fails the same way until the package's versions change.",
-                    "The MCP tools serve the package's latest version. A package whose versions have no latest yet must have one made latest (PUT .../packages/{package}/latest) before these tools can read it.",
-                 ],
+               : error.reason === "PACKAGE_TREE_CHANGED"
+                 ? [
+                      "This is transient: the package's files changed while the version was being published. Publish it again once its files stop changing.",
+                   ]
+                 : [
+                      "This is not transient: retrying fails the same way until the package's versions change.",
+                      "The MCP tools serve the package's latest version. A package whose versions have no latest yet must have one made latest (PUT .../packages/{package}/latest) before these tools can read it.",
+                   ],
       },
       // A package with versions and no `latest` yet: its own message.
       mcpSetup: "package",
@@ -5443,6 +5519,15 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
          ],
       },
    },
+   fence_stale: {
+      retry: "none",
+      scope: "all",
+      // Not 409: a host retries a conflict, and a stale fence fails the
+      // same way until the host sends its current epoch.
+      status: 422,
+      reason: "FENCE_STALE",
+      mcp: { advice: "internal" },
+   },
    materialization_conflict: {
       retry: (error) => (error.clears ? "same_target" : "none"),
       scope: "all",
@@ -5873,6 +5958,7 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
    chained_upstream_missing: UNHANDLED,
    chained_shape_not_carried: UNHANDLED,
    contract_capture_failed: UNHANDLED,
+   cut_swap_unsettled: UNHANDLED,
    schema_incompatible: UNHANDLED,
    definition_changed: UNHANDLED,
    upstream_connection_unproven: UNHANDLED,

@@ -5,8 +5,8 @@
 -- ==== source dim_c
 -- sourceID: dim_c@<pkg>/m.malloy
 -- connection: duckdb
--- sourceEntityId: 820d6af004bafcff7762f225f8837cdf222b2d7dfa966299a5f66b074f48d280
--- compiler key: 820d6af004bafcff7762f225f8837cdf222b2d7dfa966299a5f66b074f48d280 (the sourceEntityId)
+-- sourceEntityId: 698964b3b723614ac770da0cadac110c2adf09b8e1598b21220720ff29589d8c
+-- compiler key: 820d6af004bafcff7762f225f8837cdf222b2d7dfa966299a5f66b074f48d280
 -- build SQL:
 SELECT 
    base."id" as "id",
@@ -20,8 +20,8 @@ FROM (
 -- ==== source fact_s
 -- sourceID: fact_s@<pkg>/m.malloy
 -- connection: duckdb
--- sourceEntityId: f68477c5c4c6c8217554876309cf1fe3d9adc67f71f024f9e5ccfd74d6ad1bee
--- compiler key: f68477c5c4c6c8217554876309cf1fe3d9adc67f71f024f9e5ccfd74d6ad1bee (the sourceEntityId)
+-- sourceEntityId: 66d9b3db4c817ea57cbccf46837b0a9a0473bfedb880b10f1e0b01518a830cae
+-- compiler key: f68477c5c4c6c8217554876309cf1fe3d9adc67f71f024f9e5ccfd74d6ad1bee
 -- build SQL:
 SELECT 
    base."id" as "id",

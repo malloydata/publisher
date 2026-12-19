@@ -1,6 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import { FENCE_KEY, isFence } from "../../service/materialization/domain/fence";
 import {
    BuildManifestResult,
    INTERRUPTED_RUN_METADATA,
@@ -60,6 +61,12 @@ function controlField(
 ): string | null {
    const value = metadata?.[key];
    return typeof value === "string" ? value : null;
+}
+
+/** A fenced run's epoch from its metadata (`metadata.fence`), as its column holds it. */
+function hostFence(metadata: Record<string, unknown> | null): number | null {
+   const value = metadata?.[FENCE_KEY];
+   return isFence(value) ? value : null;
 }
 
 /**
@@ -143,6 +150,23 @@ export class MaterializationRepository {
       return row?.created_at ? new Date(row.created_at as string) : null;
    }
 
+   /**
+    * The newest host fence a run of (env, package) carried, or
+    * undefined when no run of it was fenced.
+    */
+   async newestHostFence(
+      environmentId: string,
+      packageName: string,
+   ): Promise<number | undefined> {
+      const row = await this.db.get<{ fence: unknown }>(
+         `SELECT max(host_fence) AS fence FROM materializations
+           WHERE environment_id = ? AND package_name = ?`,
+         [environmentId, packageName],
+      );
+      const fence = row?.fence == null ? undefined : Number(row.fence);
+      return fence !== undefined && isFence(fence) ? fence : undefined;
+   }
+
    async getById(id: string): Promise<Materialization | null> {
       const row = await this.db.get<Row>(
          "SELECT * FROM materializations WHERE id = ?",
@@ -197,8 +221,8 @@ export class MaterializationRepository {
 
       try {
          const rows = await this.db.all<Row>(
-            `INSERT INTO materializations (id, environment_id, package_name, status, active_key, metadata, manifest, created_at, updated_at, version, lease_owner, lease_expires_at, trigger, mode, scope)
-            VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?)
+            `INSERT INTO materializations (id, environment_id, package_name, status, active_key, metadata, manifest, created_at, updated_at, version, lease_owner, lease_expires_at, trigger, mode, scope, host_fence)
+            VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             RETURNING *`,
             [
                id,
@@ -217,6 +241,7 @@ export class MaterializationRepository {
                controlField(metadata, "trigger"),
                controlField(metadata, "mode"),
                controlField(metadata, "scope"),
+               hostFence(metadata),
             ],
          );
          return mapRow(rows[0]);
@@ -394,7 +419,13 @@ export class MaterializationRepository {
    }
 
    async deleteById(id: string): Promise<void> {
-      await this.db.run("DELETE FROM materializations WHERE id = ?", [id]);
+      await this.db.transaction(async (tx) => {
+         await tx.run(
+            "DELETE FROM materialization_targets WHERE materialization_id = ?",
+            [id],
+         );
+         await tx.run("DELETE FROM materializations WHERE id = ?", [id]);
+      });
    }
 
    // Cascade deletes remove records only and issue no DDL: dropping physical
@@ -405,10 +436,15 @@ export class MaterializationRepository {
    // drops those tables, so they accumulate in the warehouse. A best-effort
    // drop-before-teardown belongs above these methods, not in them.
    async deleteByEnvironmentId(environmentId: string): Promise<void> {
-      await this.db.run(
-         "DELETE FROM materializations WHERE environment_id = ?",
-         [environmentId],
-      );
+      await this.db.transaction(async (tx) => {
+         await tx.run(
+            "DELETE FROM materialization_targets WHERE environment_id = ?",
+            [environmentId],
+         );
+         await tx.run("DELETE FROM materializations WHERE environment_id = ?", [
+            environmentId,
+         ]);
+      });
    }
 
    /** Whether a package has any run record, of any version or none. */

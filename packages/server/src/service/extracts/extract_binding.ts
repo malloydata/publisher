@@ -52,6 +52,7 @@
  * package, so an edit's targets are the ones its compile binds.
  */
 
+import { globRe } from "./glob_re";
 import {
    describeTurnedAwayByBroker,
    markTurnedAwayAs,
@@ -89,7 +90,6 @@ import {
    pinnedExtractInstant,
    pinnedRelations,
 } from "./extract_pin";
-import { createHash } from "crypto";
 import { constants as fsConstants, promises as fsp } from "fs";
 import type { FileHandle } from "fs/promises";
 import * as nodePath from "path";
@@ -145,10 +145,10 @@ import {
    destinationTablePath,
 } from "../materialization/domain/destination_table_path";
 import {
-   entryGeneration,
    generationPrefix,
    type PlannedExtract,
 } from "../materialization/domain/extract_generation";
+import { entryGeneration } from "../materialization/domain/generation";
 import {
    freshnessBoundSeconds,
    freshnessWindowSeconds,
@@ -272,6 +272,12 @@ import {
 import { liveCallOf, type LiveCall } from "./extract_result_metadata";
 import { runSQLBounded } from "../bounded_sql";
 import { quoteIdentifier, sqlString, TablePath } from "../quoting";
+import {
+   canonicalJson,
+   sha256Hex,
+   sha256Stream,
+   short,
+} from "../address/digest";
 
 type ApiConnection = components["schemas"]["Connection"];
 
@@ -994,22 +1000,6 @@ function withUrlsNormalized(
    };
 }
 
-/** `pattern` (a package-relative path, `*`, `?` and `**` allowed) as a regular expression. */
-export function globRe(pattern: string): RegExp {
-   let re = "";
-   for (let i = 0; i < pattern.length; i++) {
-      const c = pattern[i];
-      if (c === "*" && pattern[i + 1] === "*") {
-         re += ".*";
-         i++;
-         if (pattern[i + 1] === "/") i++;
-      } else if (c === "*") re += "[^/]*";
-      else if (c === "?") re += "[^/]";
-      else re += c.replace(/[.+^${}()|[\]\\]/g, "\\$&");
-   }
-   return new RegExp(`^${re}$`);
-}
-
 /** The largest package file an extract names by content: hashed at load. */
 const PACKAGE_FILE_HASH_CAP = 4 * 1024 ** 3;
 
@@ -1043,7 +1033,7 @@ function hashOf(
       return found;
    }
    found = (async () => {
-      const hash = createHash("sha256");
+      const hash = sha256Stream();
       const buffer = Buffer.alloc(1 << 20);
       let position = 0;
       for (;;) {
@@ -1057,7 +1047,7 @@ function hashOf(
          hash.update(buffer.subarray(0, bytesRead));
          position += bytesRead;
       }
-      return hash.digest("hex");
+      return hash.hex();
    })();
    fileHashes.set(key, found);
    found.catch(() => fileHashes.delete(key));
@@ -3350,7 +3340,6 @@ export class ExtractBinder {
          });
       }
       out.push(...(this.adopted?.storageWarnings ?? []));
-      out.push(...(this.adopted?.freshnessWarnings ?? []));
       for (const [key, { declaration: d, notices }] of this.noticed) {
          if (!served.has(key)) continue;
          for (const n of notices) {
@@ -5156,17 +5145,18 @@ export class ExtractBinder {
       }
       const known = byKey.get(key);
       if (known) return remember(known);
-      const digest = `extract:${createHash("sha256")
-         .update(
-            JSON.stringify([
+      // Its own preimage, kept: a connection digest the compiler's BuildID reads.
+      const digest = `extract:${short(
+         sha256Hex(
+            canonicalJson([
                this.env.environmentName,
                this.pkg.packageName,
                key,
                managed.getDigest(),
             ]),
-         )
-         .digest("hex")
-         .slice(0, 32)}`;
+         ),
+         32,
+      )}`;
       const bound = new ExtractBoundConnection({
          name,
          managed,

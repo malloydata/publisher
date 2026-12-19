@@ -8375,7 +8375,7 @@ class ServedGuardTest(Base):
         self.watch = {"enabled": False, "environmentName": ""}
         msg = self.refused("begin", "--task", "improve-quality", "--target", TARGET)
         self.assertIn("not in watch mode", msg)
-        self.assertIn("--watch-env box --reinit", msg)
+        self.assertIn("--watch-env box (on a release before 0.28.0", msg)
         self.assertFalse((self.out / "state.json").exists())  # nothing recorded
         self.watch = {"enabled": True, "environmentName": "other"}
         self.assertIn("it watches other", self.refused("begin", "--task", "improve-latency", "--target", TARGET))

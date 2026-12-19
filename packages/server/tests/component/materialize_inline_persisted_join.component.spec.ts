@@ -48,7 +48,7 @@ const MODEL = `##! experimental { persistence }
 source: raw is warehouse.table('main.ij_raw') extend { primary_key: id }
 source: raw2 is warehouse.table('main.ij_raw2') extend { primary_key: id }
 
-#@ persist name="ij_pa"
+#@ persist name="ij_pa" freshness.window="${WINDOW_SECONDS}s"
 source: pa is raw -> { group_by: id, c }
 
 #@ persist name="ij_pb"
@@ -65,11 +65,13 @@ interface Entry {
    sourceName?: string;
    physicalTableName: string;
    builtAt?: string;
+   generation?: number;
    dataAsOf?: string;
    builtFrom?: {
       sourceEntityId: string;
       physicalTableName: string;
       builtAt?: string;
+      generation?: number;
    }[];
 }
 
@@ -231,10 +233,13 @@ describe("a #(materialize) source inlining a join to a #@ persist source", () =>
       const [, ma] = entryNamed(scoped, "ma");
       const upstream = (name: string) => {
          const [sourceEntityId, e] = entryNamed(scoped, name);
+         // A build writes its generation: never absent on either side.
+         expect(e.generation).toBeGreaterThanOrEqual(1);
          return {
             sourceEntityId,
             physicalTableName: e.physicalTableName,
             builtAt: e.builtAt,
+            generation: e.generation,
          };
       };
       const byAddress = (a: { sourceEntityId: string }, b: typeof a) =>

@@ -5,8 +5,8 @@
  * `#@ persist` on a source is a synonym of `#(materialize)`: bare or keyed,
  * its own `#@` notes are read as the one `#(materialize)` line they mean
  * (`materializeNotes`), so the two spellings plan alike, shape by shape:
- * the same plan entry, refusals and load verdict. A query-shaped source keeps
- * the address its `#@ persist` table had (pinned below). The keyed form still
+ * the same plan entry, refusals and load verdict. A query-shaped source's
+ * text address is pinned below. The keyed form still
  * warns `deprecated-persist-keys`.
  *
  * What changed for a source written with `#@ persist`, pinned here and in
@@ -22,6 +22,10 @@
  * another file over that source's table, in either spelling.
  */
 
+import {
+   storedAddressFor,
+   withStoredAddress,
+} from "../../../test_helpers/text_address_packages";
 import { DuckDBConnection } from "@malloydata/db-duckdb";
 import {
    FixedConnectionMap,
@@ -49,11 +53,7 @@ import {
 } from "./build_plan";
 import { runLoadGateText } from "./build_plan_compile";
 import { materializeNotes, readNotes } from "./declaration";
-import {
-   buildSQLOf,
-   compilerBuildId,
-   computeSourceEntityId,
-} from "./addressing";
+import { buildSQLOf, compilerBuildId } from "./addressing";
 
 const dirs: string[] = [];
 const connections: DuckDBConnection[] = [];
@@ -115,8 +115,10 @@ async function plan(text: string) {
             importBaseURL: base,
          }),
       });
+      await withStoredAddress(parts, dir);
       const packagePlan = derivePackagePlan(
          finishBuildPlan(parts, {
+            ...storedAddressFor(parts),
             connectionDigests: { duckdb: "digest" },
             connections: new Map(),
             versionScoped: false,
@@ -407,12 +409,6 @@ source: pb is raw2 -> { group_by: id, e }
             ["pb", "rt2_pb_table"],
          ] as const) {
             const t = tableOf(n);
-            manifest.update(
-               computeSourceEntityId(t.source, c.connectionDigests),
-               {
-                  tableName: table,
-               },
-            );
             manifest.update(compilerBuildId(t.source), { tableName: table });
          }
          const rollup = Object.values(c.tables).find((t) =>
@@ -521,13 +517,12 @@ export { r }
 });
 
 /**
- * A `#@ persist` source keeps the address its table had before `#@ persist`
- * was read as `#(materialize)`, so upgrading rebuilds nothing and an
- * incremental source does not seed again. Each address is the one the
- * persist leg planned for the same model, recorded under the fixture's
- * connection digest.
+ * A `#@ persist` source's text address, pinned: its `name=` and its refresh
+ * keys are placement and leave it alone, and its text moves it. Every
+ * address moved once at the flip to text addresses; a pin that moves again
+ * is a rebuild a release must name.
  */
-describe("a #@ persist source keeps its table's address", () => {
+describe("a #@ persist source's table address", () => {
    const packages = planPackages();
    const RAW = `##! experimental { persistence givens }
 source: raw is duckdb.sql("SELECT 1 AS a, 2 AS b, TIMESTAMP '2026-01-01' AS ts")
@@ -537,27 +532,27 @@ source: raw is duckdb.sql("SELECT 1 AS a, 2 AS b, TIMESTAMP '2026-01-01' AS ts")
       [
          "bare",
          `#@ persist\n${QUERY}\n`,
-         "15af1273c26a9f77a8fc18cb8abd159a6284412948df0753069eeeb40e46f0d1",
+         "d614d20b3c9f5507aa7c01e15dc51ca3e6d1036af67eec913b09c1e2a644f945",
       ],
       [
          "keyed",
          `#@ persist name="s_t"\n${QUERY}\n`,
-         "15af1273c26a9f77a8fc18cb8abd159a6284412948df0753069eeeb40e46f0d1",
+         "d614d20b3c9f5507aa7c01e15dc51ca3e6d1036af67eec913b09c1e2a644f945",
       ],
       [
          "incremental",
          `#@ persist name="s_i" refresh="incremental" watermark="ts"\nsource: s is raw -> { group_by: ts; aggregate: t is b.sum() }\n`,
-         "65eca535bc80a5d5302e0298117b69f4411aa087cb358caecb5660393ec9a340",
+         "bf41c91fb719805754fcafb6e4fd4d42cfa603b61a8f5dc4694118c53cc91f30",
       ],
       [
          "with extend dimensions and measures",
          `#@ persist\n${QUERY} extend { dimension: a2 is a + 1\n measure: tt is t.sum() }\n`,
-         "15af1273c26a9f77a8fc18cb8abd159a6284412948df0753069eeeb40e46f0d1",
+         "b1443e761ad652f940ea27887635d74714d6b7cfbc8e867a992d34ff2da57158",
       ],
       [
          "with a given-reading where: in its extend",
          `given: G :: number is 1\n#@ persist\nsource: s is (raw -> { select: a, b }) extend { where: a = $G }\n`,
-         "d28a06eaadbf978e156db863b9e9eb1e2b1194d998d66711381c86d372b47513",
+         "c4cadca67033ad123d8ba11b903ab6e5e69f548f5e3e7c79fc97ebf2ed2ed477",
       ],
    ];
    for (const [label, model, address] of SHAPES) {
@@ -577,10 +572,8 @@ source: raw is duckdb.sql("SELECT 1 AS a, 2 AS b, TIMESTAMP '2026-01-01' AS ts")
 /**
  * A refused `#@ persist` source is no table, and no member of its build's
  * name fold. Here `q` inherits `p`'s given-reading `where:` and is refused
- * (`inherited_where_with_given`); `p` and `q` compile to one build. On main
- * their two `name=`s folded each into its own address
- * (`001e1b43…`), so `p` now moves to a lone `p`'s address and rebuilds once;
- * every other shape keeps its address. Addresses under the fixture's digest.
+ * (`inherited_where_with_given`); `p` and `q` compile to one build, and
+ * `p` is at a lone `p`'s text address, whatever its sibling's `name=`.
  */
 describe("a #@ persist source whose sibling on its build is refused", () => {
    const packages = planPackages();
@@ -620,7 +613,7 @@ given: G :: number is 1
             [
                "p",
                "materialize",
-               "d28a06eaadbf978e156db863b9e9eb1e2b1194d998d66711381c86d372b47513",
+               "c4cadca67033ad123d8ba11b903ab6e5e69f548f5e3e7c79fc97ebf2ed2ed477",
             ],
          ],
          refused: [["q", "inherited_where_with_given"]],
@@ -646,7 +639,7 @@ given: G :: number is 1
                [
                   "p",
                   "materialize",
-                  "d28a06eaadbf978e156db863b9e9eb1e2b1194d998d66711381c86d372b47513",
+                  "c4cadca67033ad123d8ba11b903ab6e5e69f548f5e3e7c79fc97ebf2ed2ed477",
                ],
             ],
             refused: [["q", "inherited_where_with_given"]],
@@ -665,7 +658,7 @@ given: G :: number is 1
             [
                "p",
                "materialize",
-               "d28a06eaadbf978e156db863b9e9eb1e2b1194d998d66711381c86d372b47513",
+               "c4cadca67033ad123d8ba11b903ab6e5e69f548f5e3e7c79fc97ebf2ed2ed477",
             ],
          ],
          refused: [["q", "inherited_where_with_given"]],
@@ -679,7 +672,7 @@ given: G :: number is 1
             [
                "p",
                "materialize",
-               "d28a06eaadbf978e156db863b9e9eb1e2b1194d998d66711381c86d372b47513",
+               "c4cadca67033ad123d8ba11b903ab6e5e69f548f5e3e7c79fc97ebf2ed2ed477",
             ],
          ],
          refused: [["q", "inherited_where_with_given"]],
@@ -694,7 +687,7 @@ given: G :: number is 1
  * source that hides a column. Each is built from the warehouse, as its
  * table always was, never over its parent's table. Addresses as above.
  */
-describe("every #@ persist source of a chain keeps its table's address", () => {
+describe("every #@ persist source of a chain, its table address pinned", () => {
    const packages = planPackages();
    const RAW = `##! experimental { persistence access_modifiers }
 source: raw is duckdb.sql("SELECT 1 AS a, 2 AS b, true AS d, true AS o")
@@ -710,11 +703,11 @@ source: daily_with_avg is daily extend { dimension: avg_t is t / n }
          [
             [
                "daily",
-               "85ee31eec9b321a0d3a57f70345176ab77fe49e7f7a2f0200b47289a9d261480",
+               "87111f539b1abeb6476f10b9744469eea033ba0bc90287c112255c93f1be2f86",
             ],
             [
                "daily_with_avg",
-               "72b4e8028a98f142b5e34eab7847d17da017e4c32d8c6f13d3198b6344622ea4",
+               "3f5efbc1f18f956670429212769db858e081cdd7ed958ffb068125267585fd92",
             ],
          ],
       ],
@@ -728,11 +721,11 @@ source: pipeline_now is deals extend { where: o }
          [
             [
                "deals",
-               "d4262d4104c7e2acfbac380169fdbbc7cf65c10c266c55654c8ddaf3c063593f",
+               "7b39c5ea19b3f28868cfc52c03a6917e65588beafa631b3266582bb223d96080",
             ],
             [
                "pipeline_now",
-               "810c4767886d9b67d9dacf212eb33b751fb6d23988fc8df222fa8c8802713eb4",
+               "a0ccb740ad368b5f0768064fb0ac181bc2280cd664a9dbd61944f1b305ec75a5",
             ],
          ],
       ],
@@ -747,11 +740,11 @@ source: named is z_daily extend { dimension: doubled is total * 2 }
          [
             [
                "named",
-               "b57ffb72985dfe5782bbacec0dae1926ed9bd1829ecc37968c33716391225607",
+               "242f2719c7e1a2e7286eec1c60e2f917f79f0e8bce4d68107c7eab3a4633767a",
             ],
             [
                "z_daily",
-               "ebe669108c439f710bc195afa43e18ead92f5fc33f51a3a2d175a49497624876",
+               "8eb5f4d9716f4d4d44ff49b7af31b2c2b25ee60d2b1a402e617812baec2074a7",
             ],
          ],
       ],
@@ -769,11 +762,11 @@ source: west_spend is customers_hidden extend {
          [
             [
                "customers_hidden",
-               "6d4a58d348d87271857cbd901bfd4d86a64a58cbdcda4b3b8eaf6f173effb853",
+               "ed1b099a990dd95645fb98019518b3a6e55bebc53d00ef474a8060e465588a9b",
             ],
             [
                "west_spend",
-               "fb060b7eaca392e3358fd5dafe6d8c04f3e31dac32ad7f082c42ce27f31efd0f",
+               "f4efcb86bac0ad1f647117794823c1dabb8b6dc9dacfc5d5863e5a7ae5e717b0",
             ],
          ],
       ],
@@ -794,7 +787,7 @@ source: west_spend is customers_hidden extend {
 /**
  * A query over a stored source whose table is its own output (a `#@ persist`
  * source's identity build) reads that table, as Malloy's own persistence
- * read it on main: the build depends on it, at main's address. The query's
+ * read it on main: the build depends on it, at its text address. The query's
  * own spelling does not matter. A query over a `#(materialize)` source is
  * built from the warehouse, as on main.
  */
@@ -844,7 +837,7 @@ source: b is a -> { group_by: cat; aggregate: total is amt.sum() }
       expect(dependsOf(c).b).toEqual(["a"]);
    });
 
-   it("keeps main's address for #@ persist over #@ persist", async () => {
+   it("pins the address of #@ persist over #@ persist", async () => {
       const { c } = await packages.plan({
          "m.malloy": `${RAW}#@ persist name="rt_a"
 source: a is raw -> { select: cat, amt }
@@ -858,8 +851,8 @@ source: b is a -> { group_by: cat; aggregate: total is amt.sum() }
             .map((s) => [s.name, s.sourceEntityId.slice(0, 12)])
             .sort(),
       ).toEqual([
-         ["a", "f31a16560d1f"],
-         ["b", "9cc3d45d0f94"],
+         ["a", "009dfe7d708f"],
+         ["b", "a1a2f6fb1580"],
       ]);
    });
 
@@ -1144,10 +1137,11 @@ source: s is p extend { dimension: x is id + 1 }
 });
 
 /**
- * A source served through a `#@ persist` base's table folds its own
- * freshness keys into that table's for one release (freshness v1), unless
- * a source between them opts out with `#@ -persist`: then it reads no
- * stored table, and folds nothing.
+ * A source served through a `#@ persist` base's table has its own freshness
+ * keys recorded for the freshness checks, which fail the load on them
+ * (freshness v1), unless a source between them opts out with `#@ -persist`:
+ * then it reads no stored table, and is not recorded. Neither changes the
+ * base's own window.
  */
 describe("freshness served through a #@ persist base, past an opt-out", () => {
    const packages = planPackages();
@@ -1159,16 +1153,22 @@ ${optOut}source: mid is p extend { dimension: a2 is a + 1 }
 #@ freshness.window="1h"
 source: leaf is mid extend { dimension: a3 is a + 2 }
 `;
-   for (const [label, optOut, window] of [
-      ["keeps the base's own window past the opt-out", "#@ -persist\n", "24h"],
-      ["takes the reader's tighter window without it", "", "1h"],
+   for (const [label, optOut, followers] of [
+      ["records no follower past the opt-out", "#@ -persist\n", []],
+      ["records the reader as a follower without it", "", ["leaf"]],
    ] as const) {
       it(label, async () => {
          const { c } = await packages.plan({ "m.malloy": model(optOut) });
-         const p = Object.values(
-            derivePackagePlan(c, null).plan?.sources ?? {},
-         ).find((s) => s.name === "p");
-         expect(p?.freshness).toMatchObject({ window });
+         const derived = derivePackagePlan(c, null);
+         const p = Object.values(derived.plan?.sources ?? {}).find(
+            (s) => s.name === "p",
+         );
+         expect(p?.freshness).toMatchObject({ window: "24h" });
+         expect(
+            (derived.freshnessFacts?.extensions ?? [])
+               .filter((e) => e.keys.length > 0)
+               .map((e) => e.name),
+         ).toEqual([...followers]);
       });
    }
 });

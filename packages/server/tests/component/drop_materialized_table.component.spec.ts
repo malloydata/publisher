@@ -248,7 +248,15 @@ for (const warehouse of WAREHOUSES) {
             unknown
          >[];
       };
-      const look = (table: string) => warehouse.look(sql, table);
+      // Each table, its comment less the build stamp that names the build
+      // that wrote it (`build=`, build_stamp.spec.ts): ownership is what
+      // these cases read, and a stamp proves nothing to a drop.
+      const look = async (table: string) => {
+         const seen = await warehouse.look(sql, table);
+         return typeof seen.comment === "string"
+            ? { ...seen, comment: seen.comment.replace(/ build=\S+$/, "") }
+            : seen;
+      };
       /** Where the warehouse's catalog says `table` (in the default schema) is. */
       const locate = async (table: string): Promise<string> => {
          const rows =
@@ -313,6 +321,7 @@ for (const warehouse of WAREHOUSES) {
                   sourceID: source.sourceID,
                   sourceEntityId: source.sourceEntityId,
                   physicalTableName: table,
+                  generation: 1,
                   realization: "COPY",
                },
             ] as never,

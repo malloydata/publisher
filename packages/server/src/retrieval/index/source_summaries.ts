@@ -25,7 +25,6 @@
  * window gets a 400 no retry can fix.
  */
 
-import { createHash } from "crypto";
 import { logger } from "../../logger";
 import {
    DEFAULT_SOURCE_SUMMARY_INSTRUCTIONS,
@@ -53,6 +52,7 @@ import {
    runPooled,
 } from "../llm/llm_calls";
 import { scrubForEgress } from "../shared";
+import { sha256Hex, sha256Stream } from "../../service/address/digest";
 
 /** Most fields rendered for one source (and for each joined source). */
 export const SOURCE_SUMMARY_MAX_FIELDS = 200;
@@ -487,13 +487,14 @@ export function sourceSummaryInputHash(
    input: SourceSummaryInput,
    settings: Pick<SourceSummarySettings, "promptHash" | "modelId">,
 ): string {
-   return createHash("sha256")
+   // Its own NUL framing, kept: a stored summary's cache key.
+   return sha256Stream()
       .update(settings.promptHash)
       .update("\u0000")
       .update(settings.modelId)
       .update("\u0000")
       .update(input.prompt)
-      .digest("hex");
+      .hex();
 }
 
 /**
@@ -514,7 +515,8 @@ export function sourceSummaryInputsDigest(
          `${i.modelPath}\u0000${i.source}\u0000${sourceSummaryInputHash(i, settings)}`,
    );
    rows.sort();
-   return createHash("sha256").update(rows.join("\n")).digest("hex");
+   // Its own line framing, kept: part of the stored readiness fingerprint.
+   return sha256Hex(rows.join("\n"));
 }
 
 /** Current input hashes per frozen entity list, by prompt-and-model variant (RetrievalRegistry.summaryHashes). */

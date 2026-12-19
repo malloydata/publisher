@@ -20,7 +20,7 @@ import { derivePackagePlan } from "../plan/build_plan";
 import { sharedTables } from "../plan/eligibility_collect";
 import { loadGateText } from "../plan/load_gate_text";
 import type { BuildInstruction } from "../domain/types";
-import { computeSourceEntityId } from "../plan/addressing";
+import { plannedAddressOf } from "../plan/addressing";
 import { foldDistinctTableNames, planAddresses } from "../plan/addressing";
 import { deriveSelfInstructions } from "./run_instructions";
 
@@ -209,14 +209,9 @@ describe("an extension of a persisted source, over the real compiler", () => {
             await packages.create(model),
          );
          return Object.fromEntries(
-            Object.values(compiled.tables).map(({ source: s, target }) => [
+            Object.values(compiled.tables).map(({ source: s }) => [
                s.name,
-               computeSourceEntityId(
-                  s,
-                  compiled.connectionDigests,
-                  target,
-                  compiled.tableFolds,
-               ),
+               plannedAddressOf(compiled, s.sourceID, s),
             ]),
          );
       } finally {
@@ -279,11 +274,10 @@ describe("a bare name between two schemas", () => {
          ORDERS3.map((order) => {
             const compiled = trio(order);
             const addressOf = (id: string) =>
-               computeSourceEntityId(
+               plannedAddressOf(
+                  compiled,
+                  compiled.tables[id].source.sourceID,
                   compiled.tables[id].source,
-                  compiled.connectionDigests,
-                  undefined,
-                  compiled.tableFolds,
                );
             return {
                addresses: ["a", "b", "c"].map(addressOf),

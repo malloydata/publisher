@@ -3,8 +3,8 @@
 
 /**
  * Each planned table's text address (`publisher-stored/1`,
- * service/address/stored_address.ts), computed beside today's address: the
- * plan carries it, nothing reads it until the flip.
+ * service/address/stored_address.ts): the address every plan, build, bind
+ * and serve path keys its table by (plan/addressing.ts).
  *
  * Per table, the plan supplies what only the plan knows: which compiled
  * source its build reads (for the upstream fold) and which definition its
@@ -12,6 +12,10 @@
  * package supplies the rest ({@link StoredAddressPort}).
  */
 
+import {
+   materializeContent,
+   type MaterializeContent,
+} from "../../address/annotation_key_classes";
 import {
    sourceColumnReads,
    type SourceColumnRead,
@@ -35,6 +39,7 @@ import type {
    PersistedViewName,
 } from "../domain/package_plan";
 import type { TablePlan } from "../domain/table_plans";
+import { isFailedRead } from "../domain/types";
 import {
    type UpstreamSchemaReadings,
    upstreamTableKey,
@@ -42,7 +47,7 @@ import {
 
 /** What one planned table's build reads, from its model's compile. */
 export interface AddressReads {
-   reads: SourceColumnRead[];
+   reads: readonly SourceColumnRead[];
    /**
     * The named source a query source's query reads, an input written in
     * place followed to the source it refines (`SourceMap.queryInputSourceID`),
@@ -60,6 +65,10 @@ interface Declared {
    /** The definition its text is, by its name in its file. */
    text: string;
    rollup?: { grain: string[]; measures: string[] };
+   /** A `#(materialize)` source's annotation content keys, canonical. */
+   materialize?: MaterializeContent;
+   /** A persisted view's source and view, by name. */
+   view?: { source: string; view: string };
 }
 
 function declaredOf(
@@ -72,11 +81,20 @@ function declaredOf(
 ): Declared | undefined {
    switch (table.kind) {
       case "materialize":
-      case "pair":
+      case "pair": {
+         const { inline, pairBlocks } = table.materialize;
+         const content = materializeContent({
+            inline,
+            lanes: pairBlocks?.blocks.map((b) =>
+               [b.join, ...(b.hops ?? []).map((h) => h.join)].join("."),
+            ),
+         });
          return {
             reads: table.materialize.sourceName,
             text: table.materialize.sourceName,
+            ...(content ? { materialize: content } : {}),
          };
+      }
       case "rollup":
          return {
             reads: table.rollup.baseSourceName,
@@ -92,6 +110,7 @@ function declaredOf(
             return {
                reads: view.sourceName,
                text: `${view.sourceName}.${view.viewName}`,
+               view: { source: view.sourceName, view: view.viewName },
             };
          }
          const query = names.persistedQueries[sourceID];
@@ -228,9 +247,72 @@ export interface StoredAddressInputs {
    packageFiles: ReadonlyMap<string, readonly PackageFileData[]>;
 }
 
-/** Why a table has no text address. */
-export interface Untextable {
-   untextable: string;
+/**
+ * The package files `reads` covers, each once: a table read's own, and, for
+ * a read on the package's sandbox that is not a table read, every file of
+ * the version, since its SQL may name any of them; the version's id where
+ * it stands for its files (past the caps, or no manifest kept).
+ * Outside a published version such a read folds nothing: the path is in
+ * its SQL, which the text hashes.
+ */
+function packageFilesRead(
+   reads: readonly SourceColumnRead[],
+   inputs: StoredAddressInputs,
+): readonly PackageFileData[] | { versionId: string } {
+   const { packageConnection, manifestFiles, foldVersionId } = inputs.port;
+   const anyFile = reads.some(
+      (read) =>
+         read.kind !== "table" && read.connectionName === packageConnection,
+   );
+   const files = new Map<string, PackageFileData>();
+   for (const read of reads) {
+      for (const file of inputs.packageFiles.get(
+         JSON.stringify([read.connectionName, read.handle]),
+      ) ?? []) {
+         files.set(JSON.stringify(file), file);
+      }
+   }
+   if (foldVersionId !== undefined && (anyFile || files.size > 0)) {
+      return { versionId: foldVersionId };
+   }
+   if (anyFile) {
+      for (const file of manifestFiles ?? []) {
+         files.set(JSON.stringify(file), file);
+      }
+   }
+   return [...files.values()];
+}
+
+export type { Untextable } from "./addressing";
+import type { Untextable } from "./addressing";
+
+/**
+ * The text of a view its source re-annotates through `include:` (`source: s2
+ * is s include { #(materialize) public: v }`) but an ancestor declares: the
+ * re-annotating source's own text, whose ancestors hold the view's body,
+ * with the view's name. Undefined unless an ancestor of that text declares
+ * a view of that name, so a view no text holds stays untextable.
+ */
+function inheritedViewText(
+   modelPath: string,
+   declared: Declared,
+   texts: ReadonlyMap<string, StoredTextData>,
+): (StoredTextData & { inheritedView: string }) | undefined {
+   if (!declared.view) return undefined;
+   const { source, view } = declared.view;
+   const own = texts.get(storedTextKey(modelPath, source));
+   if (!own) return undefined;
+   const ancestors = new Set(own.ancestors.map(([name]) => name));
+   const declares = [...texts.keys()].some((key) => {
+      const [, name] = JSON.parse(key) as [string, string];
+      const dot = name.lastIndexOf(".");
+      return (
+         dot > 0 &&
+         name.slice(dot + 1) === view &&
+         ancestors.has(name.slice(0, dot))
+      );
+   });
+   return declares ? { ...own, kind: "view", inheritedView: view } : undefined;
 }
 
 /** Each planned table's text address, or why it has none, by sourceID. */
@@ -255,11 +337,12 @@ export function textAddressesOf(
       const declared = declaredOf(sourceID, table, names);
       const connectionName = table.source.connectionName;
       const identity = inputs.identities[connectionName];
-      const text: StoredTextData | undefined =
+      const text: (StoredTextData & { inheritedView?: string }) | undefined =
          declared && table.modelPath !== undefined
-            ? inputs.port.texts.get(
+            ? (inputs.port.texts.get(
                  storedTextKey(table.modelPath, declared.text),
-              )
+              ) ??
+              inheritedViewText(table.modelPath, declared, inputs.port.texts))
             : undefined;
       if (!declared || !text) {
          out[sourceID] = { untextable: "its declaration's text was not read" };
@@ -276,6 +359,15 @@ export function textAddressesOf(
       // upstream fold.
       if (!reads) {
          out[sourceID] = { untextable: "what its build reads was not read" };
+         continue;
+      }
+      // A virtual() handle names no relation until a run maps it: there is
+      // nothing to key, as the stored address refuses it.
+      const virtual = reads.reads.find((read) => read.kind === "virtual");
+      if (virtual) {
+         out[sourceID] = {
+            untextable: `it reads virtual() source ${virtual.handle} on connection ${virtual.connectionName}, which cannot be keyed`,
+         };
          continue;
       }
       // The compiled query's input, however it was written, must be in the
@@ -300,6 +392,30 @@ export function textAddressesOf(
          };
          continue;
       }
+      // A table whose catalog read failed has no columns to fold: its
+      // address is not known until a read succeeds (`upstream_unread`
+      // refuses it), never one folded over the failure.
+      const failed = reads.reads.find((read) => {
+         if (read.kind !== "table") return false;
+         const reading =
+            plan.upstreamSchemas?.[
+               upstreamTableKey({
+                  connectionName: read.connectionName,
+                  table: read.handle,
+               })
+            ];
+         return (
+            reading !== undefined &&
+            "unread" in reading &&
+            isFailedRead(reading.unread)
+         );
+      });
+      if (failed) {
+         out[sourceID] = {
+            untextable: `the columns of "${failed.handle}" on connection ${failed.connectionName}, which its build reads, could not be read`,
+         };
+         continue;
+      }
       const upstream = upstreamFold(reads.reads, (read) => {
          if (read.kind === "sql") {
             return reads.sqlOutputs[read.handle];
@@ -315,12 +431,7 @@ export function textAddressesOf(
             ? { columns: reading.columns, dialect: reading.dialect }
             : undefined;
       });
-      const files = reads.reads.flatMap(
-         (read) =>
-            inputs.packageFiles.get(
-               JSON.stringify([read.connectionName, read.handle]),
-            ) ?? [],
-      );
+      const files = packageFilesRead(reads.reads, inputs);
       out[sourceID] = storedTextAddress({
          environmentName: inputs.port.environmentName,
          packageName: inputs.port.packageName,
@@ -332,11 +443,14 @@ export function textAddressesOf(
             ...(declared.rollup
                ? { kind: "rollup" as const, rollup: declared.rollup }
                : {}),
+            ...(declared.materialize
+               ? { materialize: declared.materialize }
+               : {}),
          },
          tableFold: plan.tableFolds?.[sourceID],
          upstream,
-         ...(files.length > 0 && inputs.port.foldVersionId !== undefined
-            ? { versionId: inputs.port.foldVersionId }
+         ...("versionId" in files
+            ? { versionId: files.versionId }
             : files.length > 0
               ? { packageFiles: files }
               : {}),

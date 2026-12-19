@@ -14,6 +14,7 @@
  */
 
 import { leafKey } from "./physical_table";
+import { entryGeneration, generationAddress, isGeneration } from "./generation";
 import {
    entryDestination,
    type BuildManifestResult,
@@ -111,72 +112,6 @@ export function servingReaderOf(pkg: ScopedPackage): ServingReader {
 export const SUPERSEDED_TABLES_KEY = "supersededTables";
 
 /**
- * Where a run records each incremental table it rebuilds in full, just
- * before the rebuild's swap writes the served name: `{ table, at }`, `at` an
- * ISO time. A run that swapped its rebuild in and then stopped before its
- * manifest committed leaves the table holding rows no committed boundary
- * describes (a merge seed may even hold a key twice), while the boundary in
- * force is still the older entry's. Read on every run, whatever its status
- * ({@link reseededAfter}), so no delta starts from a boundary written before
- * a rebuild of its table.
- */
-export const RESEEDED_TABLES_KEY = "reseededTables";
-
-/** One table a run rebuilt in full, as {@link RESEEDED_TABLES_KEY} records it. */
-export interface ReseedRecord {
-   table: string;
-   at: string;
-}
-
-/** The reseeds `metadata` records, each well-formed. */
-export function reseedsIn(
-   metadata: Record<string, unknown> | null,
-): ReseedRecord[] {
-   const records = metadata?.[RESEEDED_TABLES_KEY];
-   return Array.isArray(records)
-      ? records.filter(
-           (r): r is ReseedRecord =>
-              typeof r === "object" &&
-              r !== null &&
-              typeof (r as ReseedRecord).table === "string" &&
-              typeof (r as ReseedRecord).at === "string",
-        )
-      : [];
-}
-
-/**
- * Whether a boundary built at `builtAt` on `physicalTableName` predates a
- * full rebuild of that table that one of `runs` (any status, `excludeId`
- * aside) recorded ({@link RESEEDED_TABLES_KEY}): its run swapped a rebuild
- * in after the boundary's build, so the table no longer holds what the
- * boundary describes. A rebuild that committed has a newer entry of its own,
- * built after its record. A boundary with no `builtAt` predates every
- * rebuild. Tables are compared as {@link tableIdentity} does, so two names
- * that may be one table are taken as one: the safe direction, a seed.
- */
-export function reseededAfter(
-   runs: readonly RunRecord[],
-   excludeId?: string,
-): (physicalTableName: string, builtAt: string | undefined) => boolean {
-   const newest = new Map<string, number>();
-   for (const m of runs) {
-      if (m.id === excludeId) continue;
-      for (const r of reseedsIn(m.metadata)) {
-         const at = Date.parse(r.at);
-         if (Number.isNaN(at)) continue;
-         const key = tableIdentity(r.table);
-         newest.set(key, Math.max(newest.get(key) ?? at, at));
-      }
-   }
-   return (physicalTableName, builtAt) => {
-      const at = newest.get(tableIdentity(physicalTableName));
-      if (at === undefined) return false;
-      const built = builtAt === undefined ? NaN : Date.parse(builtAt);
-      return Number.isNaN(built) || at > built;
-   };
-}
-
-/**
  * Where a published version's run records the tables it writes, once they are
  * known: at its start for a run with instructions, before it builds for an
  * auto-run, whether its tables are shared or its version's own. Two active
@@ -185,38 +120,233 @@ export function reseededAfter(
 export const WRITES_TABLES_KEY = "writesTables";
 
 /**
- * Where an auto-run of a `scope: version` version records, before it builds,
- * where each table it writes lives: the table, its source's connection, and
- * its storage destination for a `storage=` table. Its manifest names the
- * tables only once it commits, so this is what lets the version's archive
- * reclaim the tables of a run that failed or was cancelled part-way.
+ * Where a run records the tables it writes, one {@link WriteRecord} each:
+ *
+ * - before it builds, for an auto-run of a `scope: version` version, every
+ *   table it writes (a target). Its manifest names the tables only once it
+ *   commits, so this is what lets the version's archive reclaim the tables
+ *   of a run that failed or was cancelled part-way;
+ * - just before a full rebuild of an incremental table swaps in
+ *   (`rebuilt`). A run that swapped its rebuild in and then stopped before
+ *   its manifest committed leaves the table holding rows no committed
+ *   boundary describes (a merge seed may even hold a key twice), while the
+ *   boundary in force is still the older entry's. Read on every run,
+ *   whatever its status ({@link rebuiltSince}), so no delta starts from a
+ *   boundary written before a rebuild of its table.
+ *
+ * Each names the generation it writes, which a standalone run's minter reads
+ * so a generation a run swapped in and never committed is not minted again.
  */
-export const WRITES_TARGETS_KEY = "writesTargets";
+export const WRITES_KEY = "writes";
 
-/** A table a run writes, as {@link WRITES_TARGETS_KEY} records it. */
-export interface WriteTarget {
+/**
+ * Where a release before {@link WRITES_KEY} kept them: `reseededTables`
+ * (`{ table, at }`, `at` an ISO time) and `writesTargets` (a target without
+ * a generation). Still read, so what a run an earlier release recorded is
+ * honoured; a write of the run's records folds its targets into
+ * {@link WRITES_KEY} and leaves its reseeds as they were. A rebuild is still
+ * written to `reseededTables` too ({@link withRebuiltRecord}), for a 0.27.x
+ * reader after a rollback.
+ */
+const LEGACY_RESEEDS_KEY = "reseededTables";
+const LEGACY_TARGETS_KEY = "writesTargets";
+
+/** A table a run writes, as {@link WRITES_KEY} records it. */
+export interface WriteRecord {
+   /** The content address the table is built at. */
    sourceEntityId: string;
    physicalTableName: string;
    connectionName: string;
    storageDestinationName?: string;
+   /** The generation the run writes there, counted at `sourceEntityId`. */
+   generation?: number;
+   /** Recorded just before a full rebuild of an incremental table swapped in. */
+   rebuilt?: true;
 }
 
-/** The {@link WriteTarget}s a run's metadata records, or empty. */
+/** A target {@link WriteRecord}: no `rebuilt` mark. */
+export type WriteTarget = Omit<WriteRecord, "rebuilt">;
+
+/** Every {@link WriteRecord} a run's metadata records, each well-formed, in order. */
+export function writeRecordsIn(
+   metadata: Record<string, unknown> | null,
+): WriteRecord[] {
+   const records = metadata?.[WRITES_KEY];
+   const out = Array.isArray(records) ? records.filter(isWriteRecord) : [];
+   return [...legacyWriteRecords(metadata), ...out];
+}
+
+/** The targets a run recorded before it built: its records not `rebuilt`. */
 export function writeTargetsIn(
    metadata: Record<string, unknown> | null,
 ): WriteTarget[] {
-   const targets = metadata?.[WRITES_TARGETS_KEY];
-   if (!Array.isArray(targets)) return [];
-   return targets.filter(
-      (t): t is WriteTarget =>
-         typeof t === "object" &&
-         t !== null &&
-         typeof (t as WriteTarget).sourceEntityId === "string" &&
-         typeof (t as WriteTarget).physicalTableName === "string" &&
-         typeof (t as WriteTarget).connectionName === "string" &&
-         ((t as WriteTarget).storageDestinationName === undefined ||
-            typeof (t as WriteTarget).storageDestinationName === "string"),
+   return writeRecordsIn(metadata).filter((r) => r.rebuilt !== true);
+}
+
+/**
+ * `metadata` with its targets replaced by `targets` and its `rebuilt`
+ * records kept: what a write of the targets stores.
+ */
+export function withWriteTargets(
+   metadata: Record<string, unknown> | null,
+   targets: readonly WriteTarget[],
+): Record<string, unknown> {
+   const { [LEGACY_TARGETS_KEY]: _legacyTargets, ...rest } = metadata ?? {};
+   const records: WriteRecord[] = [
+      ...targets,
+      ...writeRecordsIn(metadata).filter((r) => r.rebuilt === true),
+   ];
+   if (records.length === 0) {
+      const { [WRITES_KEY]: _none, ...without } = rest;
+      return without;
+   }
+   return { ...rest, [WRITES_KEY]: records };
+}
+
+/** `metadata` with `record` appended to its write records. */
+export function withWriteRecord(
+   metadata: Record<string, unknown> | null,
+   record: WriteRecord,
+): Record<string, unknown> {
+   const { [LEGACY_TARGETS_KEY]: _legacyTargets, ...rest } = metadata ?? {};
+   return { ...rest, [WRITES_KEY]: [...writeRecordsIn(metadata), record] };
+}
+
+/**
+ * `metadata` with a `rebuilt` record of `record`'s table appended, and the
+ * same rebuild appended to `reseededTables` as `{ table, at }` (`at` the ISO
+ * time of `now`), the shape a 0.27.x server reads (v0.27.3
+ * domain/serving_line.ts `reseedsIn`).
+ *
+ * `reseededTables` is written for 0.27.x readers so a rollback below 0.28
+ * does not append onto a reseeded table; remove when 0.27.x is no longer a
+ * supported rollback target (deprecation:reseeded-tables-write). This
+ * release reads a rebuild through its `rebuilt` record, never through the
+ * copy ({@link rebuiltSince}).
+ */
+export function withRebuiltRecord(
+   metadata: Record<string, unknown> | null,
+   record: WriteTarget,
+   now: Date = new Date(),
+): Record<string, unknown> {
+   const written = withWriteRecord(metadata, { ...record, rebuilt: true });
+   const kept = metadata?.[LEGACY_RESEEDS_KEY];
+   return {
+      ...written,
+      [LEGACY_RESEEDS_KEY]: [
+         ...(Array.isArray(kept) ? kept : []),
+         { table: record.physicalTableName, at: now.toISOString() },
+      ],
+   };
+}
+
+function isWriteRecord(r: unknown): r is WriteRecord {
+   if (typeof r !== "object" || r === null) return false;
+   const w = r as Record<string, unknown>;
+   return (
+      typeof w.sourceEntityId === "string" &&
+      typeof w.physicalTableName === "string" &&
+      typeof w.connectionName === "string" &&
+      (w.storageDestinationName === undefined ||
+         typeof w.storageDestinationName === "string") &&
+      (w.generation === undefined || isGeneration(w.generation)) &&
+      (w.rebuilt === undefined || w.rebuilt === true)
    );
+}
+
+/** The targets a release before {@link WRITES_KEY} recorded, as they were. */
+function legacyWriteRecords(
+   metadata: Record<string, unknown> | null,
+): WriteRecord[] {
+   const targets = metadata?.[LEGACY_TARGETS_KEY];
+   return Array.isArray(targets) ? targets.filter(isWriteRecord) : [];
+}
+
+/** The full rebuilds a release before {@link WRITES_KEY} recorded. */
+function legacyReseedsIn(
+   metadata: Record<string, unknown> | null,
+): { table: string; at: number }[] {
+   const reseeds = metadata?.[LEGACY_RESEEDS_KEY];
+   if (!Array.isArray(reseeds)) return [];
+   return reseeds.flatMap((r) => {
+      const { table, at } = (r ?? {}) as { table?: unknown; at?: unknown };
+      const time = typeof at === "string" ? Date.parse(at) : NaN;
+      return typeof table === "string" && !Number.isNaN(time)
+         ? [{ table, at: time }]
+         : [];
+   });
+}
+
+/**
+ * Whether the table an entry's boundary describes was rebuilt in full since
+ * the entry's build, by a run of `runs` (any status, `excludeId` aside) that
+ * recorded the rebuild ({@link WRITES_KEY}, `rebuilt`): its run swapped a
+ * rebuild in, so the table no longer holds what the boundary describes. A
+ * rebuild that committed has a newer entry of its own, at its own
+ * generation. Compared by generation, never a clock:
+ *
+ * - a rebuild recorded at the entry's own address is since the entry's build
+ *   when it wrote a later generation there;
+ * - one recorded at another address (a `name=` table two definitions
+ *   write), or one either side of which names no generation, cannot be
+ *   ordered by generation: it is taken as since the entry's build while it
+ *   is the newest rebuild recorded for the table, runs in the run store's
+ *   order. A later rebuild at the entry's own address settles it.
+ *
+ * A rebuild an earlier release recorded names no address or generation, only
+ * when it was recorded; it is read as it was then, against the entry's
+ * `builtAt`, so an upgrade reseeds nothing. The copy this release writes
+ * beside a `rebuilt` record ({@link withRebuiltRecord}) is not read: a
+ * `reseededTables` record of a table the same run records as `rebuilt` is
+ * that copy.
+ *
+ * Tables are compared as {@link tableIdentity} does, so two names that may
+ * be one table are taken as one: the safe direction, a seed.
+ */
+export function rebuiltSince(
+   runs: readonly RunRecord[],
+   excludeId?: string,
+): (entry: {
+   physicalTableName: string;
+   address: string;
+   generation: number | undefined;
+   builtAt?: string;
+}) => boolean {
+   const byTable = new Map<string, WriteRecord[]>();
+   const legacy = new Map<string, number>();
+   const ordered = [...runs]
+      .filter((m) => m.id !== excludeId)
+      .sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime());
+   for (const m of ordered) {
+      const rebuiltHere = new Set<string>();
+      for (const r of writeRecordsIn(m.metadata)) {
+         if (r.rebuilt !== true) continue;
+         const key = tableIdentity(r.physicalTableName);
+         rebuiltHere.add(key);
+         byTable.set(key, [...(byTable.get(key) ?? []), r]);
+      }
+      for (const r of legacyReseedsIn(m.metadata)) {
+         const key = tableIdentity(r.table);
+         if (rebuiltHere.has(key)) continue;
+         legacy.set(key, Math.max(legacy.get(key) ?? r.at, r.at));
+      }
+   }
+   return ({ physicalTableName, address, generation, builtAt }) => {
+      const key = tableIdentity(physicalTableName);
+      const at = legacy.get(key);
+      if (at !== undefined) {
+         const built = builtAt === undefined ? NaN : Date.parse(builtAt);
+         if (Number.isNaN(built) || at > built) return true;
+      }
+      const records = byTable.get(key) ?? [];
+      return records.some((r, i) =>
+         r.sourceEntityId === address &&
+         r.generation !== undefined &&
+         generation !== undefined
+            ? r.generation > generation
+            : i === records.length - 1,
+      );
+   };
 }
 
 /** A metadata list of table names, or empty. */
@@ -290,7 +420,7 @@ export function newestServingEntries(
  * one its run has marked superseded (SUPERSEDED_TABLES_KEY), nor one naming
  * a table a later committed run recorded again (for any source), nor one
  * built before a run of any status rebuilt its table in full
- * ({@link reseededAfter}), since in each case the table no longer holds what
+ * ({@link rebuiltSince}), since in each case the table no longer holds what
  * the entry says.
  */
 export function newestIncrementalEntries(
@@ -311,7 +441,7 @@ export function newestIncrementalEntries(
    // Each table a newer run recorded, by where it lives.
    const newer = new Set<string>();
    // Each table a run of any status rebuilt in full after an entry's build.
-   const rebuiltSince = reseededAfter(runs, excludeId);
+   const rebuilt = rebuiltSince(runs, excludeId);
    for (const m of committed) {
       const superseded = new Set(
          tableNamesIn(m.metadata, SUPERSEDED_TABLES_KEY).map(tableIdentity),
@@ -325,7 +455,12 @@ export function newestIncrementalEntries(
             !entry.ledger ||
             superseded.has(tableIdentity(entry.physicalTableName)) ||
             newer.has(table) ||
-            rebuiltSince(entry.physicalTableName, entry.builtAt)
+            rebuilt({
+               physicalTableName: entry.physicalTableName,
+               address: generationAddress(entry) ?? address,
+               generation: entryGeneration(entry),
+               builtAt: entry.builtAt,
+            })
          ) {
             continue;
          }

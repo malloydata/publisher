@@ -101,6 +101,7 @@
     "refusedSources": {},
     "sources": {
       "listed__rollup__g__572f91d6@<pkg>/m.malloy.preaggregate.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {},
         "columns": [
           {
@@ -129,7 +130,7 @@
         },
         "queryMetadata": null,
         "refresh": null,
-        "sourceEntityId": "b906e0e0262575336fd7818bd022af2ec363e5c343e122a47563845a657351bd",
+        "sourceEntityId": "1d052426ed184bc8a61168a601f23fd22ed3cc5dc1372c3ea8d98aababbf8f88",
         "sourceID": "listed__rollup__g__572f91d6@<pkg>/m.malloy.preaggregate.malloy",
         "sql": "sha256:819c510b8cf759f1"
       }

@@ -219,6 +219,7 @@ export function startMaterializationSchedulerFromEnv(
       scheduler.latestMoved(environmentName, packageName);
    });
    scheduler.start();
+   store.attachMaterializationScheduler(scheduler);
    // No scheduled fire may start a build a shutdown would cut, whatever began
    // the shutdown: SIGTERM, shutdown(), or a stuck memory governor's exit.
    whenShutdownBegins(() => scheduler.stop());
@@ -482,6 +483,12 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
    const queryController = new QueryController(queryUseCase);
    const compileController = new CompileController(environmentStore);
    const materializationService = new MaterializationService(environmentStore);
+   // A standalone run a crash or a shutdown interrupted resumes, once, when
+   // its package next loads; simulated materialization makes no run.
+   materializationService.configureResume({
+      enabled:
+         settings.get("materialization.resumeOnBoot") && !simulationActive(),
+   });
    // Under pressure the governor gives memory back before its refusals have
    // to hold: flush, squeeze idle DuckDB instances, and, when it lasts,
    // unload an idle version no statement or build holds.
@@ -736,19 +743,19 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
                "Running in development mode - proxying to React dev server at http://localhost:5173",
             );
          }
-         // `--watch-env` / PUBLISHER_WATCH: those envs' packages are mounted in
-         // place (see `loadEnvironmentIntoDisk`), so the watcher sees source edits.
+         // `--watch-env` / PUBLISHER_WATCH: those envs' packages are served
+         // from their source directories, so the watcher sees source edits.
          const watchEnvList = settings.get("watchEnvironments");
          if (watchEnvList.length > 0) {
             // WatchModeController holds one watcher, so only the first env
-            // auto-reloads; the rest are still mounted in place.
+            // auto-reloads; the rest are still served from their sources.
             if (watchEnvList.length > 1) {
                logger.warn(
                   `Multiple watch environments requested (${watchEnvList.join(
                      ", ",
                   )}); watch mode auto-reloads one at a time. Watching "${
                      watchEnvList[0]
-                  }". The others are mounted in place (their source is live) but will not auto-reload. Pass a single --watch-env (or one PUBLISHER_WATCH_ENVIRONMENTS value) to silence this.`,
+                  }". The others are served from their source directories (their source is live) but will not auto-reload. Pass a single --watch-env (or one PUBLISHER_WATCH_ENVIRONMENTS value) to silence this.`,
                );
             }
             const envName = watchEnvList[0];
@@ -756,7 +763,7 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
                await environmentStore.finishedInitialization;
                await watchModeController.ensureWatching(envName);
                logger.info(
-                  `Watch mode active for environment "${envName}" (in-place mount, source-edit live reload).`,
+                  `Watch mode active for environment "${envName}" (served from source, source-edit live reload).`,
                );
             } catch (error) {
                // Under simulation the ready gate started it, or exited.

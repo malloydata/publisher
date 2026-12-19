@@ -226,8 +226,8 @@ Concretely:
   at every scope, the build plan, and the generated build and served-copy models. A `file:` URL
   is read only when its realpath is the package root or inside it. For a versioned package the
   root is the version's own directory, so a version cannot read its siblings or the directory
-  that holds them. Both sides are resolved, so a package mounted as a symlink (watch mode) reads
-  its own files and a `../` between the package's own directories still works. A `../` that
+  that holds them. Both sides are resolved, so a package watch mode serves from its source directory, or
+  through an older release's watch-mode link, reads its own files and a `../` between the package's own directories still works. A `../` that
   climbs past the root, an absolute path, a symlink inside the package that leads out of it, and
   any scheme but `file:` are refused. The refusal is one fixed message, "imports must stay inside
   the package", with no path in it and the same whether or not the target exists, so an import
@@ -530,6 +530,10 @@ that cannot be read answers live. The list is in
 [materialization.md](materialization.md#the-rules-a-stored-answer-is-held-to).
 The gate itself is still proven by `govern()` on every answer, and it holds only on reads through
 Publisher, never on a direct read of a destination.
+
+### Stored tables and warehouse-side access control
+
+Publisher's own gates are evaluated per request; the warehouse's are not, for a stored table. The principal a connection runs as is not part of a stored table's identity, so one stored table serves every principal on the connection, built with what its first builder could see. A connection whose principals see different rows (warehouse row-level security, masking policies, authorized views) must not use stored tables, or must be split into one connection per visibility class. See [materialization.md](materialization.md#one-stored-table-serves-every-principal-on-a-connection).
 
 ## Where author code executes today
 

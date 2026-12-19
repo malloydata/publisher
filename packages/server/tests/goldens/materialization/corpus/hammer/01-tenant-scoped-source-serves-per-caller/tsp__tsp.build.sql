@@ -5,8 +5,8 @@
 -- ==== source orders
 -- sourceID: orders@<hammer>/tsp/tsp.malloy
 -- connection: orders_pg
--- sourceEntityId: b70997a611486d9e251b1e3bf78bf04e973b4429213e5933e3a99c2cd7c2ab56
--- compiler key: b70997a611486d9e251b1e3bf78bf04e973b4429213e5933e3a99c2cd7c2ab56 (the sourceEntityId)
+-- sourceEntityId: 5d3194d3b8ec27222f8735302cf2fb013f4d5afe6682bf1c9d7185b3d81287a8
+-- compiler key: b70997a611486d9e251b1e3bf78bf04e973b4429213e5933e3a99c2cd7c2ab56
 -- build SQL:
 SELECT 
    base."amount" as "amount",

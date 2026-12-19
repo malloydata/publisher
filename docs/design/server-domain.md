@@ -105,7 +105,7 @@ SD-P3 (#2697: `version_slot.ts`) and its follow-up (#2698), SD-P5 (#2701: `plan_
 plan; where their status lines say what is on `main`, those lines are current.
 
 **Planned for 0.27.0**: the structural phases SD-P1, SD-P1L, SD-P1b, SD-P2a, SD-P2c (without the files fold), SD-P3, SD-P5 (SD-E1 and SD-E6), SD-P6 (5a, 5b and 5c's in-memory half), SD-P7 and SD-P8, and the breaking changes SD-A6, SD-K-D5,
-SD-F7 with SD-A7 and SD-N7, SD-F9(ii) and SD-B6, in the waves of §5.3. **Decided, not built, and later than 0.27.0** (§5.3 names each one's release): composite 1's lock release (0.27.x), the fence (SD-D3, 0.29.0), SD-H6 (0.29.0 if its dependencies have landed), and, in the first minor after v1's `/api/v1` ships, SD-K-D3's move of the binding to the VersionSlot (after v1's B3 as well), SD-H4 and SD-H5. SD-H3 is decided and v1-only (the `owner` field on v1's version `PATCH`, no v0 route): it ships in 0.27.0 only if v1's `/api/v1` routes have shipped and the host is ready, otherwise in the first minor after both. SD-B5 step 2, which was in the dropped SD-P9, needs v1's B1 plus addressing D15's warehouse identity: `physical_tables` alone is unique on the connection name, which misses two connections reaching one schema under different names.
+SD-F7 with SD-A7 and SD-N7, SD-F9(ii) and SD-B6, in the waves of §5.3. **Decided, not built, and later than 0.27.0** (§5.3 names each one's release): composite 1's lock release (0.27.x), the fence (SD-D3, 0.28.x, opt-in), SD-H6 (0.29.0 if its dependencies have landed), and, in the first minor after v1's `/api/v1` ships, SD-K-D3's move of the binding to the VersionSlot (after v1's B3 as well), SD-H4 and SD-H5. SD-H3 is decided and v1-only (the `owner` field on v1's version `PATCH`, no v0 route): it ships in 0.27.0 only if v1's `/api/v1` routes have shipped and the host is ready, otherwise in the first minor after both. SD-B5 step 2, which was in the dropped SD-P9, needs v1's B1 plus addressing D15's warehouse identity: `physical_tables` alone is unique on the connection name, which misses two connections reaching one schema under different names.
 
 So the model (§1), the ranks and acquisition point (§2), the composites and events (§3) and the module map (§4)
 describe the target. IDs in this list are §5.1's. Where today's code already behaves as the target says, the section says so and names the PR.
@@ -239,7 +239,7 @@ abort (SD-F7, SD-F9(ii)) are planned for 0.27.0; SD-I8 is SD-K-D5 (0.27.0); SD-I
 | **PackageNode**          | `packages` row, version slot registry and unversioned version slot, `PackageLifecycle`, `latest`, `scope`, publish-in-flight state, schedule, ExtractSet, TableSet, `simulationCaches`, retrieval rows, `package`                     | SD-I6, SD-I7, SD-I8                        |
 | **VersionSlot**          | version row and files, contract (the captured contract and recorded `contractLocation`, which #2556's `GET …/contract` reads), `owner`, runtime state and `VersionPhase` (§1.5), Binding, Plan, Copies, `versionSlot`                 | SD-I9–SD-I13                               |
 | **TableSet**             | write claims (SD-X4) and drop claims, `writesTables`, `buildsInFlight`, the run registry with each run's in-memory state (on `RunLifecycle` and `MaterializationService`, where it stays: SD-P4 is dropped), run metadata, `tableSet` | SD-I14, SD-I15, SD-I16                     |
-| **Run**                  | row, lease, abort controller, the host's fence epoch if SD-D3 is built                                                                                                                                                                | SD-I17                                     |
+| **Run**                  | row, lease, abort controller, the host's fence epoch (`host_fence`)                                                                                                                                                                | SD-I17                                     |
 | **NameClaims** (root)    | one entry per location built under `name=` or a host name, keyed by `leafKey` until v1's B1 and addressing D15 land, then by `TableLocation`                                                                                          | SD-I18                                     |
 | **Extract / Generation** | head row, generation tables, tags                                                                                                                                                                                                     | written once, monotone, one winner (SD-X3) |
 
@@ -490,7 +490,7 @@ own-version-slot bind before MANIFEST_FILE_READY (`ManifestCommitter.commit`, wh
 ### 1.6 The run aggregate and the host contract
 
 Status: the per-worker guarantees and the point fixes below are on `main` (SD-R1–SD-R3 since 0.26.1, #2632). SD-D4's
-obligation is written in [host-integration.md](../host-integration.md#what-a-host-must-not-do). The fence (SD-D3) is decided, not built.
+obligation is written in [host-integration.md](../host-integration.md#what-a-host-must-not-do). The fence (SD-D3) is built in 0.28.x as an opt-in patch: checked only when a host sends `buildInstructions.fence`, and with none a run is 0.28.0's ([host-integration.md](../host-integration.md#the-fence-an-epoch-per-placement)).
 
 **Guaranteed per worker:** the lock hierarchy; SD-X1 and SD-X2 per store; a swap leaves the old table or the new one; one
 extract build per address wins (SD-X3); the host-owned refusals; a package unload aborts its runs, bounded by
@@ -506,11 +506,15 @@ own: when a host moves a package to another worker, a run create it sent to the 
 yet have been accepted, so two workers build one physical name. Publisher cannot see across workers; the host's
 side of it is written in [host-integration.md](../host-integration.md#what-a-host-must-not-do).
 
-**The narrowed fence (SD-D3, scope only):** `buildInstructions.fence` and `host_fence` _(when built)_, checked at an
+**The narrowed fence (SD-D3):** `buildInstructions.fence` and the run column `host_fence` (migration 0033), checked at create against the newest `host_fence` of the package's runs on this worker (422 `FENCE_STALE`, permanent), at an
 extract generation claim (inside the DuckLake transaction), at in-place writes (deltas, in-place full refreshes at
 the serving name; atomic only on Postgres and DuckDB), and on a stale commit or ledger advance (Publisher echoes the
-epoch, the host refuses the stale one). Stored tables on BigQuery and Snowflake rely on the fresh generation. Built
-after K-E, outside the flip release, and only with a host that will check the epoch.
+epoch in `metadata.fence`, the host refuses the stale one). The in-place epoch lives in a `publisher_fences` table in
+the written table's schema, raised in the write's own transaction; an extract's in its address's commit tags. Under a
+fence, a stored instruction older than its table's build is refused (stored-generations W4). Stored tables on BigQuery
+and Snowflake rely on the fresh generation. A run without a fence is not checked, over a fenced table too, so that a
+run without one is 0.28.0's. Built after K-E, outside the flip release, as a named additive exception to the patch
+gates (an optional request field and a new `reason`, `FENCE_STALE`).
 
 ---
 
@@ -934,8 +938,9 @@ which is a breaking minor anyway, so 0.28.0 stays free for the address flip.
 | **0.26.1** (on `main`)                    | #2632: SD-F3, SD-F6, SD-F8, SD-F9(i), SD-F10, SD-F12–SD-F14, SD-F16 (in part, §5.1), SD-R1–SD-R3, and follow-ups to #2611 and #2612. SD-P0 was to merge after it; it has not (wave 0 below)                                                                                                                                                                |
 | **0.27.0**                                | the structural phases SD-P1, SD-P1L, SD-P1b, SD-P2a, SD-P2c (without the files fold), SD-P3 with SD-P3-B (i)–(iii), SD-P5's SD-E1 and SD-E6, SD-P6 5a, 5b and 5c's in-memory half, SD-P7, SD-P8, and SD-H3 only if v1's `/api/v1` routes have shipped and the host is ready; the breaking changes SD-A6, SD-K-D5, SD-F7 + SD-A7 + SD-N7 + SD-F9(ii), SD-B6 |
 | **0.27.x** (a patch)                      | composite 1's lock release: an environment delete marks the environment `deleting` and releases the environment lock before it deletes its packages, as composite 1 describes; the 0.27.0 delete (#2688) holds the lock across them. Locking only, no change to what a request sees                                                                        |
-| **0.28.0**                                | nothing of this design's: addressing D15 and K-E are not this design's, and SD-B5 step 2, which was to ride D15 in SD-P9, waits for v1's B1 as well as D15 (SD-Q11)                                                                                                                                                                                        |
-| **0.29.0**                                | the fence (SD-D3); SD-H6 if delta-planner PR 3 and #2557 have landed, otherwise the first minor after both. It ships beside DuckDB 2.0.1, never with 0.28.0's address flip                                                                                                                                                                                 |
+| **0.28.0**                                | nothing of this design's. The release is the **address flip**, from the addressing design ([addressing-design.md](../addressing-design.md)): Address 3 with D6 and D15 (D13 and D14 not taken, 2026-12-17), and then K-E. It is gated on that design's G1–G3. SD-B5 step 2, which was to ride D15 in SD-P9, waits for v1's B1 as well as D15 (SD-Q11) |
+| **0.28.x** (a patch)                      | the fence (SD-D3), opt-in: checked only when a host sends `buildInstructions.fence`; with none, a run is 0.28.0's. An additive exception to the patch gates: the optional field and the `FENCE_STALE` reason |
+| **0.29.0**                                | SD-H6 if delta-planner PR 3 and #2557 have landed, otherwise the first minor after both. It ships beside DuckDB 2.0.1, never with 0.28.0's address flip                                                                                                                                                                                 |
 | **The first minor after `/api/v1` ships** | SD-H3 if it missed 0.27.0; SD-H4 (breaking, v1 only); SD-H5 if built; SD-K-D3's move of the binding to the VersionSlot, which also needs v1's B3. v1's step 4 has no release yet, so these have none either                                                                                                                                                |
 
 **0.27.0 in waves** (planned; nothing in a wave has merged). A wave starts when what it depends on has merged.
@@ -1193,7 +1198,7 @@ The register above is the record of the maintainer's calls and is not edited for
 | SD-Q7, SD-Q8                                 | Planned with SD-P1L and SD-P7 (0.27.0).                                                                                                                                                                                                                                                     |
 | SD-K-D1, SD-K-D2, SD-A8, SD-B1, SD-B2, SD-B3 | Decided, not built: SD-P1 (planned) begins SD-K-D2 and uses SD-A8's `PackageNode`; the rest is SD-P2a and SD-P2c (0.27.0). SD-B1's token threading (SD-P2b) and SD-B2's fold are dropped (SD-Q11).                                                                                          |
 | SD-K-D5, SD-A6, SD-A7, SD-B6, SD-C2, SD-Q12  | Decided, not built; planned for 0.27.0.                                                                                                                                                                                                                                                     |
-| SD-K-D3, SD-K-D4, SD-D3                      | Decided, not built; later than 0.27.0: SD-D3 in 0.29.0, SD-K-D3 in the first minor after `/api/v1` ships and v1's B3 lands (§5.3), SD-K-D4's exact `TableLocation` with SD-B5 step 2, once v1's B1 and addressing D15 land.                                                                 |
+| SD-K-D3, SD-K-D4, SD-D3                      | SD-D3 built in 0.28.x (opt-in); the others decided, not built, later than 0.27.0: SD-K-D3 in the first minor after `/api/v1` ships and v1's B3 lands (§5.3), SD-K-D4's exact `TableLocation` with SD-B5 step 2, once v1's B1 and addressing D15 land.                                                                 |
 | SD-D4                                        | Decided; the obligation is written in [host-integration.md](../host-integration.md#what-a-host-must-not-do) by this revision.                                                                                                                                                               |
 
 ### A.4 Open, carried from the sources (recommendation in italics)

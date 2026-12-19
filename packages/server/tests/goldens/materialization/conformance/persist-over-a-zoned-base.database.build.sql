@@ -5,8 +5,8 @@
 -- ==== source inherits_zone
 -- sourceID: inherits_zone@<pkg>/m.malloy
 -- connection: duckdb
--- sourceEntityId: 2ea58d1747888cfe4c616813579a380b00f03d1a4bbfd28942e6665ee41bc306
--- compiler key: 2ea58d1747888cfe4c616813579a380b00f03d1a4bbfd28942e6665ee41bc306 (the sourceEntityId)
+-- sourceEntityId: 08a44ee852950bcb9e83f4585c37f38d854ca60ecdd4a5d93dff43ccf9266ccc
+-- compiler key: 2ea58d1747888cfe4c616813579a380b00f03d1a4bbfd28942e6665ee41bc306
 -- build SQL:
 SELECT CAST(id AS BIGINT) AS id, CAST(customer_id AS BIGINT) AS customer_id,
          region, status,
@@ -19,8 +19,8 @@ SELECT CAST(id AS BIGINT) AS id, CAST(customer_id AS BIGINT) AS customer_id,
 -- ==== source sets_zone
 -- sourceID: sets_zone@<pkg>/m.malloy
 -- connection: duckdb
--- sourceEntityId: 3cbd1059d9a03ac598fb3304141ff1896a1ff3cac14141df8d7ae75f46294a3a
--- compiler key: 3cbd1059d9a03ac598fb3304141ff1896a1ff3cac14141df8d7ae75f46294a3a (the sourceEntityId)
+-- sourceEntityId: 7f91dc37012a46ee0eb8863a894e0c55f483bda47b0518e78588507a52b20dca
+-- compiler key: 3cbd1059d9a03ac598fb3304141ff1896a1ff3cac14141df8d7ae75f46294a3a
 -- build SQL:
 SELECT 
    base."id" as "id",

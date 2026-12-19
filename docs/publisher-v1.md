@@ -557,7 +557,7 @@ CREATE TABLE settings (key VARCHAR PRIMARY KEY, value JSON NOT NULL, updated_at 
 | `storage_destinations` | `destinations`, with storage-owned settings and secrets split out as for connections |
 | `connections.config` (wire object, secrets inline) | `connections.settings` (storage-owned) + `secrets` |
 | `materializations.metadata.{trigger,mode,scope,versionId}` | columns on `materialization_runs` |
-| `materializations.metadata.{writesTables,writesTargets,supersededTables}` and the in-process `TableClaims` | `physical_tables` rows in `staging`/`serving`/`superseded`, written in the claim and commit transactions |
+| `materializations.metadata.{writesTables,writes,supersededTables}` and the in-process `TableClaims` | `physical_tables` rows in `staging`/`serving`/`superseded`, written in the claim and commit transactions |
 | `materializations.manifest` (JSON blob, folded over history) | `manifest_entries` rows pointed at by `serving_bindings` |
 | `versions.manifest_path` | `serving_descriptors` + bindings with `bound_from = 'external'`; B1's migration imports a manifest v0 bound by location once |
 | `incremental_ledger` | `physical_tables.incremental`; the ledger was already keyed by table (`schema.ts:256-258`), and the lineage fields that gate `lineage_changed`/`table_renamed` (`run/incremental_build.ts:350-351`) are kept inside |
@@ -1283,6 +1283,7 @@ The 1.0.0 release (step 8) is one release whose breaking changeset carries the m
 - `build_instruction_destination` ([`build-instruction-destination`](deprecations.md#build-instruction-destination))
 - `entry_freshness_fields` ([`entry-freshness-fields`](deprecations.md#entry-freshness-fields))
 - `connection_session_limit` ([`connection-session-limit`](deprecations.md#connection-session-limit))
+- `stored_entry_without_generation` ([`stored-entry-without-generation`](deprecations.md#stored-entry-without-generation))
 - `projects_routes` ([`projects-routes`](deprecations.md#projects-routes))
 - `filter_annotation` ([`filter-annotation`](deprecations.md#filter-annotation))
 - `filter_params` ([`filter-annotation`](deprecations.md#filter-annotation))

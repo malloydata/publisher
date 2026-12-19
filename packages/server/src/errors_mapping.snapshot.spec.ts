@@ -18,6 +18,8 @@ import {
    SkillSetNotFoundError,
    ChainedShapeNotCarriedError,
    ContractCaptureFailedError,
+   CutSwapUnsettledError,
+   FenceStaleError,
    SchemaIncompatibleError,
    DefinitionChangedError,
    UpstreamConnectionUnprovenError,
@@ -195,6 +197,7 @@ const VERSION_REASONS: Record<PackageVersionErrorReason, true> = {
    PACKAGE_NAME_CASE_CONFLICT: true,
    DELETE_INCOMPLETE: true,
    ENVIRONMENT_FOLDER_SHARED: true,
+   PACKAGE_TREE_CHANGED: true,
 };
 
 const CASES: Array<[string, () => unknown]> = [
@@ -564,6 +567,11 @@ const CASES: Array<[string, () => unknown]> = [
          ),
    ],
    [
+      "CutSwapUnsettledError",
+      () =>
+         new CutSwapUnsettledError("lake.orders_t", "its backup did not move"),
+   ],
+   [
       "DefinitionChangedError",
       () =>
          new DefinitionChangedError(
@@ -754,6 +762,10 @@ const CASES: Array<[string, () => unknown]> = [
    [
       "MaterializationConflictError",
       () => new MaterializationConflictError("a build is running"),
+   ],
+   [
+      "FenceStaleError",
+      () => new FenceStaleError("epoch 3 is older than 4", 3, 4),
    ],
    [
       "IndexSourceUnbuiltError unbuilt",

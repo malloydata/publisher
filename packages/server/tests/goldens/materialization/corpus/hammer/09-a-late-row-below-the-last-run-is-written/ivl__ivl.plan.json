@@ -118,6 +118,7 @@
     "refusedSources": {},
     "sources": {
       "events@<hammer>/ivl/ivl.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {
           "merge_key": [
             "id"
@@ -155,7 +156,7 @@
           }
         ],
         "refresh": "incremental",
-        "sourceEntityId": "5f853126c98e0bbbf7adcd993bc8d647ba38b72889f448af72cdc21a79ef89fb",
+        "sourceEntityId": "9f36ffeb0e50c304b993fd6c693a33589099f3651b86d41b93001732219cc041",
         "sourceID": "events@<hammer>/ivl/ivl.malloy",
         "sql": "sha256:6b4b0ec0393ff105"
       }

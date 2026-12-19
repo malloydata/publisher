@@ -199,6 +199,7 @@
     "refusedSources": {},
     "sources": {
       "daily@<hammer>/snb/snb.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {
           "name": "snb_daily"
         },
@@ -227,11 +228,12 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "432945af4a72e0facd92c4998840b95f47d3ad1963211977be51bf52921314d5",
+        "sourceEntityId": "b0ba7599e263c16ea13d31844300c72614032b9eb5a51cabf2c4655e618baba4",
         "sourceID": "daily@<hammer>/snb/snb.malloy",
         "sql": "sha256:9b0b54d8a7861ccb"
       },
       "rollup@<hammer>/snb/snb.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {
           "name": "snb_rollup"
         },
@@ -256,7 +258,7 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "8f067150c16e8a60bcd4fb8d4db1a38763cdf8254bc941872e56f2a680971e9f",
+        "sourceEntityId": "f9e9f16cd2658dc28431c2f3c7199bec8a656bf468dcc3072d682286dd076e7a",
         "sourceID": "rollup@<hammer>/snb/snb.malloy",
         "sql": "sha256:4d291fa5582b4557"
       }

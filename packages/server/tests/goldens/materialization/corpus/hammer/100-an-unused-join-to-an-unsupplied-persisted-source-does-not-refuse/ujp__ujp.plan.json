@@ -271,6 +271,7 @@
     "refusedSources": {},
     "sources": {
       "counts@<hammer>/ujp/ujp.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {
           "name": "ujp_counts"
         },
@@ -299,11 +300,12 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "e0c8608d950cd1f4e05681cf328f0e8220dce2ad4498722787626adba3fb9772",
+        "sourceEntityId": "ad34f08f11f8889248e923861e58996fc8ba4ec09eab1401439931fd5b8b9a8b",
         "sourceID": "counts@<hammer>/ujp/ujp.malloy",
         "sql": "sha256:2a44a3a11402a3a7"
       },
       "daily@<hammer>/ujp/ujp.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {
           "name": "ujp_daily"
         },
@@ -332,11 +334,12 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "9e2946c24d93348533d887f4a1a76b78f6f3f4489f71eb0efec8d704340d4cd9",
+        "sourceEntityId": "a578c6f28fa94ebddbb342a0ea276a277ed47b7c5045b913cd75c087011f4195",
         "sourceID": "daily@<hammer>/ujp/ujp.malloy",
         "sql": "sha256:b7f056d69637eec7"
       },
       "rollup@<hammer>/ujp/ujp.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {
           "name": "ujp_rollup"
         },
@@ -361,7 +364,7 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "6296e0159a81ea1436716846404c383f0d729e331a186229bbea5e9755e0e784",
+        "sourceEntityId": "d4878adc54a8135338b99dc227aa294e91ae6ac1194b9709b6fa608a18b6e8e4",
         "sourceID": "rollup@<hammer>/ujp/ujp.malloy",
         "sql": "sha256:ab3b3d534af515d2"
       }

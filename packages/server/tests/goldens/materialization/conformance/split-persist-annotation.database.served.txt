@@ -12,4 +12,4 @@ import "raw.malloy"
 
 #@ persist
 #@ name="split_daily"
-source: split_daily is duckdb.virtual('35c99c4e12ad2cdcfa61ed24112545dcfd2904216c718bf57a90cee803f16533')::split_daily__served
+source: split_daily is duckdb.virtual('8ce44402b8461a4fd827249a7484cd95d6c5173b4c54c22fda0b4db356304683')::split_daily__served

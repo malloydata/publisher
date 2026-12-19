@@ -36,6 +36,7 @@ import {
    queryMetadataBudgetWarning,
    queryMetadataViolations,
 } from "./query_metadata";
+import { canonicalJson } from "./address/digest";
 
 type ApiConnection = components["schemas"]["Connection"];
 type AttachedDatabase = components["schemas"]["AttachedDatabase"];
@@ -928,33 +929,12 @@ export function storageDestinationsEqual(
  * process happens to run under.
  */
 function canonicalDestinationList(destinations: ApiConnection[]): string {
-   return JSON.stringify(
-      [...destinations]
-         .sort((left, right) =>
-            (left.name ?? "") < (right.name ?? "") ? -1 : 1,
-         )
-         .map(canonicalizeJsonValue),
+   // Arrays keep their order: within a connection config an array's order is part of its meaning.
+   return canonicalJson(
+      [...destinations].sort((left, right) =>
+         (left.name ?? "") < (right.name ?? "") ? -1 : 1,
+      ),
    );
-}
-
-/**
- * Rewrites a JSON value with every object's keys in sorted order, so
- * `JSON.stringify` of the result depends only on content. Arrays keep their
- * order: within a connection config an array's order is part of its meaning.
- */
-function canonicalizeJsonValue(value: unknown): unknown {
-   if (Array.isArray(value)) {
-      return value.map(canonicalizeJsonValue);
-   }
-   if (value === null || typeof value !== "object") {
-      return value;
-   }
-   const entries = value as Record<string, unknown>;
-   const sorted: Record<string, unknown> = {};
-   for (const key of Object.keys(entries).sort()) {
-      sorted[key] = canonicalizeJsonValue(entries[key]);
-   }
-   return sorted;
 }
 
 /**

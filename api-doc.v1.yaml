@@ -7934,6 +7934,14 @@ components:
                 match the version's plan for the source (matched by `sourceEntityId`, not by table address); otherwise
                 the source is rebuilt (`refreshed: full`), so a boundary never applies to a table whose definition,
                 watermark or merge keys have moved on. `reseed` overrides it either way."
+            addressScheme:
+              type: string
+              description: >-
+                The scheme `sourceEntityId` was computed under, as the boundary
+                was reported (`publisher-stored/1` from 0.28.0); echoed
+                unchanged. A boundary without it was measured under a pre-0.28
+                address: its source rebuilds in full, counted under the step
+                reason `address_scheme_changed`.
             tableId:
               type: string
               description: The table's stable identity, the `tableId` of the manifest entry the boundary was reported
@@ -8175,6 +8183,15 @@ components:
                 definition (a source's pre-edit table filed under the source's new address), so the source is unbound and
                 follows its declared fallback (live, or `409 SOURCE_REFUSED` under `freshness.fallback=refuse`), and the decline is logged and counted with reason `address_moved`.
                 Absent on an extract's entry, whose generation is matched to its address by `extract.address`."
+            addressScheme:
+              type: string
+              description: >-
+                From 0.28.0: the scheme `sourceEntityId` (and `builtAddress`)
+                was computed under, `publisher-stored/1`, written by every build
+                of a stored table. Not read-only: a host stores it and echoes it
+                unchanged. An entry without it was built before 0.28.0: its
+                `sourceEntityId` is an address no 0.28.0 plan holds, so it is
+                never bound. Absent on an extract's entry. An open set.
             sourceName:
               type: string
             modelPath:
@@ -8306,6 +8323,85 @@ components:
                   items:
                     type: string
                   description: The source's `merge_key=` dimensions, in declared order.
+
+    MaterializationSchedule:
+      type: object
+      readOnly: true
+      description: "Where this server's standalone scheduler holds a schedule, read from memory. `state`: `armed` (fires at
+        `nextFireAt`, absent until the first sweep arms it), `due`, `held` (waiting for the run `heldBy`, or for the cap on
+        runs in flight: `reason` `at_capacity`), `stuck` (one run held it through two of its instants; not stopped) or
+        `disarmed` (not fired here; `reason` says why)."
+      required:
+        - cron
+        - state
+        - failureStreak
+      properties:
+        cron:
+          type: string
+        state:
+          type: string
+          enum: [armed, due, held, stuck, disarmed]
+        nextFireAt:
+          type: string
+          format: date-time
+        lastFireAt:
+          type: string
+          format: date-time
+        lastRunId:
+          type: string
+        lastOutcome:
+          type: string
+          enum: [fired, committed, failed, cancelled, held, create_failed, host_owned]
+        failureStreak:
+          type: integer
+          minimum: 0
+        heldBy:
+          type: string
+        reason:
+          type: string
+          enum:
+            - invalid_policy
+            - invalid_cron
+            - publisher_json_unreadable
+            - host_owned
+            - scheduler_off
+            - not_latest
+            - at_capacity
+
+    MaterializationSchedulerStatus:
+      type: object
+      readOnly: true
+      description: The standalone scheduler. With `enabled` false no other field is set. `schedules.failing` overlaps the
+        other counts.
+      required:
+        - enabled
+      properties:
+        enabled:
+          type: boolean
+        intervalMs:
+          type: integer
+        maxRuns:
+          type: integer
+          minimum: 0
+        inFlight:
+          type: integer
+          minimum: 0
+        schedules:
+          type: object
+          required: [armed, due, held, stuck, disarmed, failing]
+          properties:
+            armed:
+              type: integer
+            due:
+              type: integer
+            held:
+              type: integer
+            stuck:
+              type: integer
+            disarmed:
+              type: integer
+            failing:
+              type: integer
 
     MaterializationConfig:
       type: object
@@ -8795,6 +8891,13 @@ components:
             exactly the entries that carry `extract` (`ExtractPlan`), which is what marks an extract's entry today.
             `kind` says what declared the source within its mechanism."
           readOnly: true
+        addressScheme:
+          type: string
+          readOnly: true
+          description: >-
+            The scheme `sourceEntityId` is computed under: `publisher-stored/1`
+            from 0.28.0, when every stored table moved to it and rebuilt once.
+            An open set.
         neverLive:
           type: boolean
           description: True when this entry's table is the only answer its readers get, derived from its fallback, not its
@@ -10421,6 +10524,12 @@ components:
         storage:
           $ref: "#/components/schemas/StorageStatus"
           readOnly: true
+        materializationScheduler:
+          x-audience: [host, public]
+          $ref: "#/components/schemas/MaterializationSchedulerStatus"
+          readOnly: true
+          description: The standalone scheduler's bounds and its schedules counted by state; each version's own schedule
+            is its `materializationSchedule`. The same object as v0's.
         initError:
           $ref: "#/components/schemas/EmbeddedError"
           description: Present only when initialization failed; `status` then stays `initializing`.
@@ -11867,6 +11976,12 @@ components:
         materialization:
           readOnly: true
           $ref: "#/components/schemas/MaterializationConfig"
+        materializationSchedule:
+          x-audience: [host, public]
+          readOnly: true
+          $ref: "#/components/schemas/MaterializationSchedule"
+          description: Where this server's standalone scheduler holds the schedule the version's `publisher.json`
+            declares. Absent when it declares none. The same object as v0's `Package.materializationSchedule`.
         archived:
           type: boolean
           default: false

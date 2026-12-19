@@ -5,8 +5,8 @@
 -- ==== source events
 -- sourceID: events@<hammer>/ivl/ivl.malloy
 -- connection: orders_pg
--- sourceEntityId: 5f853126c98e0bbbf7adcd993bc8d647ba38b72889f448af72cdc21a79ef89fb
--- compiler key: 5f853126c98e0bbbf7adcd993bc8d647ba38b72889f448af72cdc21a79ef89fb (the sourceEntityId)
+-- sourceEntityId: 9f36ffeb0e50c304b993fd6c693a33589099f3651b86d41b93001732219cc041
+-- compiler key: 5f853126c98e0bbbf7adcd993bc8d647ba38b72889f448af72cdc21a79ef89fb
 -- build SQL:
 SELECT 
    base."id" as "id",

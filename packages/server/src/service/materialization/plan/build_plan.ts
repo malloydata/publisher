@@ -22,6 +22,7 @@
  * It imports nothing from `service/model.ts`, so the load worker can run it.
  */
 
+import { STORED_ADDRESS_SCHEME } from "../../address/stored_address";
 import { buildTargetsOf } from "../../build_statement";
 import { parseSourceID } from "../../source_identity";
 import type { ExtractReaderStoredSource } from "../domain/plan_input";
@@ -57,7 +58,7 @@ import {
    readsTable,
    resultOfBuildName,
 } from "../domain/table_name";
-import { neverLiveOf } from "../domain/never_live";
+import { heldRefused, neverLiveOf } from "../domain/never_live";
 import {
    incrementalPolicyRejections,
    incrementalUnbuildableReason,
@@ -213,7 +214,6 @@ import {
    addressSQL,
    buildSQLOf,
    compilerBuildId,
-   computeSourceEntityId,
    foldDistinctTableNames,
    isUnkeyable,
    planAddresses,
@@ -227,6 +227,7 @@ import {
    sourceBuildsOf,
    upstreamSchemasOfSource,
    upstreamTablesOf,
+   UNTEXTABLE,
    type PlanAddresses,
 } from "./addressing";
 import { withReadEdges } from "./table_reads";
@@ -258,11 +259,7 @@ import {
    FRESHNESS_STALE_OK_RETIRED_MESSAGE,
    freshnessValueProblem,
    freshnessWindowSeconds,
-   isFreshnessFallback,
-   refusesPastBound,
    RETIRED_STALE_OK,
-   type DeclaredFreshness,
-   type FreshnessFallback,
 } from "../domain/freshness";
 import {
    databaseRefusalsByAddress,
@@ -292,7 +289,6 @@ import {
 } from "../domain/package_plan";
 import {
    declaredFreshnessMaxSeconds,
-   ownFreshness,
    resolveFreshness,
    resolveQueryMetadata,
    tagFreshnessLayer,
@@ -369,7 +365,14 @@ export type FinishedBuildPlan = CompiledBuildPlan &
          | "modelGateLines"
          | "omittedSources"
       >
-   >;
+   > & {
+      /**
+       * Each table a refusal pass of {@link finishBuildPlan} dropped, by
+       * sourceID, as it was planned: its refusal's `freshness` (and so its
+       * `neverLive`) is read from it ({@link withRefusedFreshness}).
+       */
+      refusedTables?: Readonly<Record<string, TablePlan>>;
+   };
 
 function wireTerm(term: DynamicTerm): WireStrippedTerm {
    return { code: term.code, givens: term.givens };
@@ -1788,9 +1791,8 @@ function collectPersistLines(parts: BuildPlanParts, args: CollectArgs): void {
  * (`tableOwnerOf` is `none`), and a source the materialize leg owns is
  * reached along its chain (an own `#@ -persist` opts out). It follows that
  * table's freshness; the keys it writes of its own are recorded for the
- * freshness checks, and fold into the table for one release
- * ({@link foldFollowingExtensionKeys}).
- * deprecation:freshness-check-warnings
+ * freshness checks, which fail the load on them
+ * (`freshness-key-on-follower`).
  */
 function recordServedThroughFreshness(
    parts: BuildPlanParts,
@@ -1827,14 +1829,12 @@ function recordServedThroughFreshness(
          name,
          args.modelPath,
       );
-      // Its own keys, folded into the table it follows for one release
-      // (`foldFollowingExtensionKeys`) and reported by the freshness
-      // checks (`freshness-key-on-follower`). An
+      // Its own keys, which fail the load through the freshness checks
+      // (`freshness-key-on-follower`). An
       // extension's annotations carry its base's notes too, which are the
       // base's declaration, not its own; and an extension that declares
       // nothing holds the very notes of the source it extends, which may
       // be another extension's keys (`declaredNotes`).
-      // deprecation:freshness-check-warnings
       const ownerDef = SourceMap.of(authorDef).node(owner)?.def as
          | { annotations?: unknown }
          | undefined;
@@ -1850,8 +1850,7 @@ function recordServedThroughFreshness(
             | ReadableTag
             | undefined,
       );
-      // Its own retired `stale_ok`, which folds into its owner's table as
-      // `refuse` for one release: warned here, as a planned source's is.
+      // Its own retired `stale_ok`: warned here, as a planned source's is.
       // deprecation:stale-ok
       if (own.fallback === RETIRED_STALE_OK) {
          addAnnotationFinding(parts, {
@@ -1945,87 +1944,10 @@ function ownNotes(annotations: unknown): readonly unknown[] {
 }
 
 /**
- * The one release of grace for an extension that follows a stored base's
- * table and writes freshness keys of its own (docs/freshness.md, §2.2):
- * they still fold into that table, as before freshness v1, each key it
- * does not write filled from the base's own declaration, then the package
- * default (the order 0.25.0 completed it in): the narrowest window, the
- * narrowest bound (a
- * declared max, else twice a window) when either declares a max, and the
- * strictest fallback, `refuse` when either refuses. The checks warn
- * `freshness-key-on-follower`; once that fails the load, nothing reaches
- * here. An extension that writes no key of its own follows the table and
- * folds nothing.
- */
-function foldFollowingExtensionKeys(
-   wireSources: Record<string, WirePersistSourcePlan>,
-   tables: Readonly<Record<string, TablePlan>>,
-   served: Readonly<Record<string, ServedThroughFreshness>> | undefined,
-   packageMaterialization: WirePackageMaterialization | null | undefined,
-): void {
-   const pkg = packageMaterialization?.freshness;
-   const pkgFallback = isFreshnessFallback(pkg?.fallback)
-      ? pkg?.fallback
-      : undefined;
-   for (const { owner, freshness: own } of Object.values(served ?? {})) {
-      const table = wireSources[owner];
-      if (!table || !own || Object.keys(own).length === 0) continue;
-      // The base's own declaration, which filled a key the extension does
-      // not write before the package default did.
-      const base = baseDeclarationOf(tables[owner]);
-      const tableWindow = table.freshness?.window ?? undefined;
-      const extWindow = own.window ?? base.window ?? pkg?.window ?? undefined;
-      const seconds = (w: string | undefined) =>
-         w === undefined ? undefined : freshnessWindowSeconds(w);
-      const window =
-         extWindow === undefined
-            ? tableWindow
-            : tableWindow === undefined ||
-                (seconds(extWindow) ?? Infinity) <
-                   (seconds(tableWindow) ?? Infinity)
-              ? extWindow
-              : tableWindow;
-      const fallbacks = [
-         table.freshness?.fallback ?? undefined,
-         own.fallback ?? base.fallback ?? pkgFallback,
-      ].filter((f): f is FreshnessFallback => f !== undefined);
-      const fallback = fallbacks.some((f) => refusesPastBound(f))
-         ? "refuse"
-         : fallbacks.length > 0
-           ? "live"
-           : undefined;
-      const extMax = own.max === undefined ? undefined : seconds(own.max);
-      const boundOf = (max: number | undefined, w: string | undefined) =>
-         max ?? (seconds(w) === undefined ? undefined : seconds(w)! * 2);
-      const max =
-         table.freshnessMaxSeconds === undefined && extMax === undefined
-            ? undefined
-            : Math.min(
-                 ...[
-                    boundOf(table.freshnessMaxSeconds, tableWindow),
-                    boundOf(extMax, extWindow),
-                 ].filter((b): b is number => b !== undefined),
-              );
-      const { freshnessMaxSeconds: _max, ...rest } = table;
-      wireSources[owner] = {
-         ...rest,
-         freshness:
-            window === undefined && fallback === undefined
-               ? null
-               : {
-                    ...(window !== undefined ? { window } : {}),
-                    ...(fallback !== undefined ? { fallback } : {}),
-                 },
-         ...maxField(max),
-      };
-   }
-}
-
-/**
  * A rollup over a stored base follows that base's table (docs/freshness.md,
  * §3.5): each freshness field it does not write itself, and its bound, are
- * the base entry's resolved ones. Its own keys are still read this release,
- * and reported (`freshness-key-on-follower`). A rollup whose base the plan
+ * the base entry's resolved ones. Its own keys are read into the plan, and
+ * fail the load (`freshness-key-on-follower`). A rollup whose base the plan
  * does not hold (refused or omitted) resolves as over a live source.
  */
 function followStoredBases(
@@ -2055,18 +1977,6 @@ function followStoredBases(
                  },
          ...maxField(max),
       };
-   }
-}
-
-/** A planned table's own declaration, or none when it cannot be read. */
-function baseDeclarationOf(table: TablePlan | undefined): DeclaredFreshness {
-   if (!table) return {};
-   try {
-      return table.rollup
-         ? (table.rollup.freshness ?? {})
-         : ownFreshness(table.source);
-   } catch {
-      return {};
    }
 }
 
@@ -2103,6 +2013,58 @@ function markNeverLive(
       const { neverLive: _was, ...rest } = source;
       refusedSources[id] = { ...rest, ...neverLiveOf(source.freshness) };
    }
+}
+
+/**
+ * The `freshness` and `neverLive` of each refused source that has none: one
+ * a refusal pass of {@link finishBuildPlan} dropped (an address that could
+ * not be computed, an upstream not read, and the rest) is projected from
+ * its finding, which carries neither. Read from the table as planned, so a
+ * source declared `refuse` stays never live while it is refused.
+ */
+function withRefusedFreshness(
+   refusedSources: Record<string, WireRefusedSource> | undefined,
+   tables: Readonly<Record<string, TablePlan>>,
+   packageMaterialization: WirePackageMaterialization | null,
+   readings: UpstreamSchemaReadings | undefined,
+): void {
+   for (const [id, refused] of Object.entries(refusedSources ?? {})) {
+      const table = tables[id];
+      if (refused.freshness !== undefined || !table) continue;
+      // A source refused for an unread extract's address reads one no build
+      // writes and no later read resolves, so it is never held: it is
+      // answered from the extract, as in 0.27.
+      if (
+         refused.reason === "upstream_unread" &&
+         readings &&
+         unreadOverExtract(unreadTablesOf(table.source, readings))
+      ) {
+         continue;
+      }
+      const freshness = resolveFreshness(
+         table.source,
+         packageMaterialization,
+         table.rollup?.freshness,
+      );
+      if (!freshness) continue;
+      const { neverLive: _was, ...rest } = refused;
+      const entry = { ...rest, freshness, ...neverLiveOf(freshness) };
+      refusedSources![id] = heldRefused(entry)
+         ? { ...entry, message: heldMessage(entry.message) }
+         : entry;
+   }
+}
+
+/**
+ * A held refusal's message: its finding said what answers it live, which a
+ * held refusal never is, so that clause says it is refused instead.
+ */
+export function heldMessage(message: string): string {
+   return message.replace(
+      /, so (?:the (?:source|view) is served|the query is answered|it is (?:served|answered)|its measures are answered) live:/,
+      ", so queries on it are refused until a plan addresses it (its " +
+         "freshness.fallback is refuse):",
+   );
 }
 
 /** A plan entry's `freshnessMaxSeconds`, present only when declared. */
@@ -2627,12 +2589,6 @@ export function deriveBuildPlan(
       }
    }
 
-   foldFollowingExtensionKeys(
-      wireSources,
-      compiled.tables,
-      compiled.servedThroughFreshness,
-      packageMaterialization,
-   );
    refuseDatabaseTablesSharedWithARefusal(
       compiled,
       verdicts,
@@ -2686,6 +2642,7 @@ function wireSourceOf(
            }
          : null,
       sourceEntityId,
+      addressScheme: STORED_ADDRESS_SCHEME,
       sql: addressSQL(source),
       // Verbatim; the resolved declaration is deliberately not a wire field
       // (see resolveIncrementalDeclaration).
@@ -2958,20 +2915,21 @@ export function finishBuildPlan(
          ? { keyCheckCompilers: ctx.keyCheckCompilers }
          : {}),
    };
-   const tableFolds = foldDistinctTableNames(plan);
+   // Each table's text address, computed once before the folds group
+   // them, and again with the folds for the tables a fold moves.
+   const unfolded = ctx.storedAddress
+      ? textAddressesOf(plan, ctx.storedAddress)
+      : {};
+   const tableFolds = foldDistinctTableNames({ ...plan, unfolded });
+   const textAddresses =
+      ctx.storedAddress && Object.keys(tableFolds).length > 0
+         ? textAddressesOf({ ...plan, tableFolds }, ctx.storedAddress)
+         : unfolded;
    const full = {
       ...plan,
       tableFolds,
-      addresses: planAddresses({ ...plan, tableFolds }),
-      // Beside the address, never instead of it: nothing reads it yet.
-      ...(ctx.storedAddress
-         ? {
-              textAddresses: textAddressesOf(
-                 { ...plan, tableFolds },
-                 ctx.storedAddress,
-              ),
-           }
-         : {}),
+      textAddresses,
+      addresses: planAddresses({ ...plan, tableFolds, textAddresses }),
    };
    type Full = typeof full;
    return applyRefusals<Full>(full, [
@@ -2983,7 +2941,9 @@ export function finishBuildPlan(
       (p) => spanningLocations(p, ctx.targetContainers),
       ...(ctx.keepIncrementalUnbuildable ? [] : [incrementalUnbuildable]),
       unusableUpstreams,
-      sameBuildStoredApart,
+      // After every refusal that names what to change: a table with no
+      // text address is refused whatever else holds.
+      untextable,
       // Every table and edge before any refusal dropped one, so a
       // downstream of a source refused above still names it.
       (p) => overMissingUpstreams(p, full),
@@ -3016,7 +2976,17 @@ function applyRefusals<T extends Omit<FinishedBuildPlan, "connections">>(
                  ),
               }
             : current;
-      const without = withoutSources(withdrawn, findings, dropped);
+      const without = {
+         ...withoutSources(withdrawn, findings, dropped),
+         refusedTables: {
+            ...current.refusedTables,
+            ...Object.fromEntries(
+               [...dropped]
+                  .filter((id) => current.tables[id] !== undefined)
+                  .map((id) => [id, current.tables[id]]),
+            ),
+         },
+      };
       // Left out without a refusal: the plan says it could not plan them.
       const kept =
          omitted && omitted.size > 0
@@ -3076,58 +3046,6 @@ function unusableUpstreams(
    return { findings, dropped };
 }
 
-/**
- * Refuse, as `upstream_table_unusable`, each persisted view or query, or
- * rollup, planned over the stored tables of two upstreams built by the same
- * SQL but placed at two addresses (`name=` gives each its own table). Malloy
- * reads a table by its build's key alone, which they share, so its build
- * would read one of them in both places, the other's possibly of another
- * age. Two at one address are one table, read once, and build.
- */
-function sameBuildStoredApart(
-   compiled: Omit<FinishedBuildPlan, "connections">,
-): Refusals {
-   const findings: PackageAnnotationFinding[] = [];
-   const dropped = new Set<string>();
-   for (const [sourceID, table] of Object.entries(compiled.tables)) {
-      if (table.kind !== "view" && table.kind !== "rollup") continue;
-      const upstreamIDs = table.overStoredBase?.upstreamSourceIDs ?? [];
-      const byKey = new Map<string, { address: string; name: string }[]>();
-      for (const id of upstreamIDs) {
-         const upstream = compiled.tables[id];
-         if (!upstream) continue;
-         try {
-            const key = compilerBuildId(upstream.source, upstream.target);
-            const placed = byKey.get(key) ?? [];
-            placed.push({
-               address: planAddressOf(compiled, id),
-               name: upstream.source.name,
-            });
-            byKey.set(key, placed);
-         } catch {
-            // Unaddressable: refused on its own path.
-         }
-      }
-      const apart = [...byKey.values()].find(
-         (placed) => new Set(placed.map((p) => p.address)).size > 1,
-      );
-      if (!apart) continue;
-      dropped.add(sourceID);
-      findings.push(
-         notBuiltFinding(
-            compiled,
-            sourceID,
-            UPSTREAM_TABLE_UNUSABLE_REASON,
-            `it reads ${apart.map((p) => `'${p.name}'`).join(", ")}, ` +
-               "built by the same SQL but stored as separate tables, and a " +
-               "build reads a table by its SQL alone, so it cannot read each " +
-               `one's own table; ${NEVER_RECOMPUTED}`,
-         ),
-      );
-   }
-   return { findings, dropped };
-}
-
 /** Why a downstream refused over its upstreams' tables is not built otherwise. */
 const NEVER_RECOMPUTED =
    "a downstream is never built by recomputing its upstreams from raw";
@@ -3170,16 +3088,6 @@ export function buildReadsTable(
       const enter = (id: string, tableName: string) => {
          const entered = compiled.tables[id];
          if (!entered) return;
-         manifest.update(
-            computeSourceEntityId(
-               entered.source,
-               compiled.connectionDigests,
-               entered.target,
-               compiled.tableFolds,
-               compiled.upstreamSchemas,
-            ),
-            { tableName },
-         );
          manifest.update(compilerBuildId(entered.source, entered.target), {
             tableName,
          });
@@ -3586,6 +3494,12 @@ export function derivePackagePlan(
       counts,
    );
    const { refusalNotices } = projected;
+   withRefusedFreshness(
+      projected.plan?.refusedSources,
+      { ...compiled.refusedTables, ...compiled.tables },
+      materializationConfig,
+      compiled.upstreamSchemas,
+   );
    const annotationFindings = [
       ...projected.annotationFindings,
       ...staleOkRetiredFindings(
@@ -4001,6 +3915,24 @@ export function notBuiltOfMechanism(
    return { route, code: notBuilt };
 }
 
+/** The tables `source`'s build reads that have a failed reading ({@link isFailedRead}). */
+function unreadTablesOf(
+   source: TablePlan["source"],
+   readings: UpstreamSchemaReadings,
+) {
+   return (upstreamTablesOf(source) ?? []).filter((t) => {
+      const reading = readings[upstreamTableKey(t)];
+      return reading !== undefined && "unread" in reading
+         ? isFailedRead(reading.unread)
+         : false;
+   });
+}
+
+/** Whether an unread table is an extract's address, which no build writes. */
+function unreadOverExtract(unread: readonly { table: string }[]): boolean {
+   return unread.some((t) => namesExtractAddress(t.table));
+}
+
 /** What answers a source over an extract's reader, in place of "live". */
 const ANSWERED_FROM_EXTRACT =
    "so it is answered from the extract it reads (never from the extract's " +
@@ -4030,12 +3962,7 @@ function upstreamUnread(
    const dropped = new Set<string>();
    const omitted = new Map<string, string>();
    for (const [sourceID, { source }] of Object.entries(compiled.tables)) {
-      const unread = (upstreamTablesOf(source) ?? []).filter((t) => {
-         const reading = readings[upstreamTableKey(t)];
-         return reading !== undefined && "unread" in reading
-            ? isFailedRead(reading.unread)
-            : false;
-      });
+      const unread = unreadTablesOf(source, readings);
       if (unread.length === 0) continue;
       dropped.add(sourceID);
       // Every read this server's session broker turned away: the check did
@@ -4084,7 +4011,7 @@ function upstreamUnread(
             ? [`"${t.table}": ${redactSecrets(reading.detail)}`]
             : [];
       });
-      const overExtract = unread.some((t) => namesExtractAddress(t.table));
+      const overExtract = unreadOverExtract(unread);
       // A source over an extract's reader is answered from its author's
       // model, which reads the extract's own table and never its origin, so
       // "live" would mislead: it says what answers it instead.
@@ -4114,6 +4041,42 @@ function upstreamUnread(
       );
    }
    return { findings, dropped, omitted };
+}
+
+/**
+ * The compiled plan less every table with no text address, each refused
+ * alone as `address_unresolved`, naming why: its build is keyed by the
+ * address, so it is never built, bound or served under a guessed one, and is
+ * answered live (or refused, when it is never live). A failed upstream read
+ * is refused before, as `upstream_unread`, and so is any refusal that names
+ * what to change.
+ */
+function untextable(
+   compiled: Omit<FinishedBuildPlan, "connections">,
+): Refusals {
+   const findings: PackageAnnotationFinding[] = [];
+   const dropped = new Set<string>();
+   for (const [sourceID, address] of Object.entries(compiled.addresses)) {
+      if (typeof address === "string" || address.code !== UNTEXTABLE) {
+         continue;
+      }
+      if (!compiled.tables[sourceID]) continue;
+      dropped.add(sourceID);
+      const why = compiled.textAddresses?.[sourceID];
+      findings.push(
+         notBuiltFinding(
+            compiled,
+            sourceID,
+            "address_unresolved",
+            `its table has no content address: ${
+               typeof why === "object"
+                  ? why.untextable
+                  : "no text address was computed for it"
+            }`,
+         ),
+      );
+   }
+   return { findings, dropped };
 }
 
 /**

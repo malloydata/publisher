@@ -173,8 +173,8 @@ Decision 13). A dbt output is never live: it has no Malloy query behind it, only
 wrote. So a source over it serves the relation within its bound, and past its `freshness.max`
 (Decision 12's default of twice its window applies) it is refused, `409 SOURCE_REFUSED` with
 `load-table-expired`, as an extract or ingest source is, rather than answering from an old relation
-indefinitely. The enforcement follows the freshness schedule: a warning first, while the source
-keeps answering from the old relation, then refusal, with the load failures planned for 0.28.0.
+indefinitely. dbt in place is not built yet: when it is, a source past its bound is refused, as in
+generations mode, with no warning release first.
 A stored table over the relation follows its own fallback ([§8](#8-freshness-and-scheduling)).
 
 **What in place cannot promise.** dbt writes a relation before Publisher can check it. A plain
@@ -399,9 +399,9 @@ Malloy stored table (`#(materialize)`, `#(rollup)`, a persisted query) may read 
   planned). A dbt output is never live, so past its `freshness.max`, or Decision 12's default of
   twice its window, a source over it answers `409 SOURCE_REFUSED` with `load-table-expired`, as an
   extract or ingest source does. `freshness.fallback` does not apply to it: a pipeline's fallback
-  is `refuse`, fixed. In place, enforcement warns first and refuses with the freshness load failures
-  planned for 0.28.0 ([§3](#3-where-the-data-lands)); in generations mode, a source past its bound
-  is refused rather than answering from its bound generation.
+  is `refuse`, fixed. In generations mode, a source past its bound is refused rather than answering
+  from its bound generation; in place, which is not built yet ([§3](#3-where-the-data-lands)), it
+  will be refused the same way.
 - **A stored table over a dbt output keeps its own fallback** (freshness Decision 6). Past its own
   bound, a warehouse-backed stored table over a dbt output answers live under `live`: its own query
   reading the dbt relation (in generations mode, the bound generation's). That is the stored table's

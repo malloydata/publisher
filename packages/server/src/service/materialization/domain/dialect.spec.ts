@@ -111,6 +111,8 @@ const DECIDED: Record<Flag, DialectName[]> = {
    // Its connector tags a statement beside its text, so a build's run tag
    // (`publisher_run`) rides with query metadata off.
    nativeQueryTag: ["snowflake", "standardsql"],
+   orphanStatements: ["duckdb", "postgres", "snowflake", "standardsql"],
+   stampsWithCreate: ["postgres"],
    displayName: ["standardsql"],
 };
 

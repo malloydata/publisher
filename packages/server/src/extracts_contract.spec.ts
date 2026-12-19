@@ -468,11 +468,22 @@ describe("the extracts contract", () => {
                "kind",
                "sourceEntityId",
                "physicalTableName",
-               ...(name === "v0"
-                  ? ["builtAt"]
-                  : ["builtAddress", "generation"]),
+               // v1 names a build by its identity, address and generation.
+               ...(name === "v1" ? ["builtAddress", "generation"] : []),
             ]),
          );
+         // The build read is named by its generation; builtAt is
+         // provenance, naming it only for an entry written before 0.28.0.
+         if (name === "v0") {
+            expect(
+               flat(
+                  schemas.ExtractUpstreamStoredTable.properties?.generation
+                     ?.description,
+               ),
+            ).toContain(
+               "an echoed entry without one is accepted through 0.28.x",
+            );
+         }
          expect(fields.properties?.base?.required).toEqual(["generation"]);
          expect(flat(fields.properties?.base?.description)).toContain(
             "Present exactly on an incremental generation.",
@@ -1154,7 +1165,7 @@ describe("the extracts contract", () => {
          "read from the tag only: never inherited from the model file or the package",
       );
       expect(flat(docs)).toContain(
-         "checked against its own tag's window (against the package default window it is the warning `freshness-max-below-window` in 0.26.0, with failing the load planned for 0.28.0)",
+         "checked against its own tag's window (against the package default window it fails the load from 0.28.0, as `freshness-max-below-window`, below; it warned on 0.26.x and 0.27.x)",
       );
       for (const schemas of [v0, v1]) {
          const text = flat(schemas.ExtractPlan.description);

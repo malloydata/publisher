@@ -148,6 +148,8 @@ export interface SwapNames {
    quotedPhysical: string;
    quotedStaging: string;
    renameTarget: string;
+   /** Statements run first inside the swap's transaction (the host fence's, run/fence_in_place.ts). */
+   prelude?: readonly string[];
 }
 
 /**
@@ -386,6 +388,7 @@ export function swapStatements(
    rollback: string | undefined,
 ): SwapStatements {
    const body = [
+      ...(swap.prelude ?? []),
       `DROP TABLE IF EXISTS ${swap.quotedPhysical}`,
       `ALTER TABLE ${swap.quotedStaging} RENAME TO ${swap.renameTarget}`,
    ];

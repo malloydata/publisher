@@ -242,6 +242,12 @@ export const PROBES: Record<string, (context: SettingsContext) => unknown> = {
       getMaterializationSchedulerConfig() !== null,
    "materialization.schedulerIntervalMs": () =>
       getMaterializationSchedulerConfig()?.tickIntervalMs,
+   "materialization.schedulerMaxRuns": () =>
+      getMaterializationSchedulerConfig()?.maxRuns,
+   "materialization.runTimeoutSeconds": () =>
+      settings.get("materialization.runTimeoutSeconds"),
+   "materialization.resumeOnBoot": () =>
+      settings.get("materialization.resumeOnBoot"),
 
    "allow.proxyConnections": () => settings.get("allow.proxyConnections"),
    "allow.duckdbSetupSql": () => isDuckdbSetupSqlAllowed(),

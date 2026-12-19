@@ -18,6 +18,7 @@ import {
    DROP_OCCASIONS,
    KEY_CHECK_KINDS,
    KEY_CHECK_OUTCOMES,
+   observeSchedules,
    recordQueryWalk,
    recordAnnotationFindings,
    recordAttributionSkipped,
@@ -275,8 +276,10 @@ describe("materialization_metrics", () => {
          "cancelled",
          "swept",
       ]);
-      // 17, plus head_mismatch and base_snapshot_missing (an extract's).
-      expect(INCREMENTAL_STEP_REASONS).toHaveLength(19);
+      // 18 (table_rebuilt_since_ledger the newest), plus head_mismatch and
+      // base_snapshot_missing (an extract's), and address_scheme_changed (the
+      // flip's one reseed).
+      expect(INCREMENTAL_STEP_REASONS).toHaveLength(21);
 
       // Each kind builds in one tier: a stored kind in `database`, an extract
       // in `extract`. build_total: failure_class is none for the four other
@@ -504,6 +507,15 @@ const EMISSIONS: Record<string, () => void> = {
       recordPinExcluded("expired"),
    publisher_materialization_simulation_reads_total: () =>
       recordSimulationReads("timed_out", 2),
+   publisher_materialization_schedules: () =>
+      observeSchedules(() => ({
+         armed: 1,
+         due: 0,
+         held: 0,
+         stuck: 0,
+         disarmed: 0,
+         failing: 0,
+      })),
 };
 
 /** Every instrument name `materialization_metrics.ts` passes to a lazy constructor. */
@@ -512,9 +524,11 @@ function declaredInstruments(): string[] {
       path.join(__dirname, "materialization_metrics.ts"),
       "utf8",
    );
-   return [...text.matchAll(/lazy(?:Counter|Histogram)\(\s*"([a-z_]+)"/g)].map(
-      (m) => m[1],
-   );
+   return [
+      ...text.matchAll(
+         /(?:lazy(?:Counter|Histogram)|createObservableGauge)\(\s*"([a-z_]+)"/g,
+      ),
+   ].map((m) => m[1]);
 }
 
 describe("every materialization instrument", () => {
@@ -1047,6 +1061,7 @@ const OTHER_WARNING_CODES: Readonly<Record<string, string>> = {
    "deprecated-build-instruction-destination": HOST_INPUT_DEPRECATION,
    "deprecated-extract-generation-alias": HOST_INPUT_DEPRECATION,
    "deprecated-extract-generation-entry": HOST_INPUT_DEPRECATION,
+   "deprecated-stored-entry-without-generation": HOST_INPUT_DEPRECATION,
    "materialization-unreachable": SERVE_VERDICT,
    "materialization-connection-cannot-hold-table": SERVE_VERDICT,
    "materialization-contract-missing": SERVE_VERDICT,

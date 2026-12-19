@@ -669,6 +669,46 @@
       ]
     }
   },
+  "PackageVersionError PACKAGE_TREE_CHANGED": {
+    "class": "PackageVersionError",
+    "http": {
+      "status": 409,
+      "json": {
+        "code": 409,
+        "message": "version refused: PACKAGE_TREE_CHANGED",
+        "reason": "PACKAGE_TREE_CHANGED",
+        "retry": "same_target",
+        "scope": "all"
+      },
+      "logged": false,
+      "logs": []
+    },
+    "mcp": {
+      "message": "version refused: PACKAGE_TREE_CHANGED",
+      "suggestions": [
+        "This is transient: the package's files changed while the version was being published. Publish it again once its files stop changing."
+      ],
+      "reason": "PACKAGE_TREE_CHANGED",
+      "retry": "same_target",
+      "scope": "all",
+      "logs": []
+    },
+    "mcpSetup": {
+      "message": "version refused: PACKAGE_TREE_CHANGED",
+      "suggestions": [
+        "This is transient: the package's files changed while the version was being published. Publish it again once its files stop changing."
+      ],
+      "reason": "PACKAGE_TREE_CHANGED",
+      "retry": "same_target",
+      "scope": "all",
+      "logs": [
+        [
+          "warn",
+          "[MCP Tool executeQuery] model setup refused"
+        ]
+      ]
+    }
+  },
   "PackageScopeConflictError": {
     "class": "PackageScopeConflictError",
     "http": {
@@ -3594,6 +3634,53 @@
       ]
     }
   },
+  "CutSwapUnsettledError": {
+    "class": "CutSwapUnsettledError",
+    "http": {
+      "status": 500,
+      "json": {
+        "code": 500,
+        "message": "Internal server error.",
+        "retry": "same_target",
+        "scope": "copy"
+      },
+      "logged": true,
+      "logs": [
+        [
+          "error",
+          "Unhandled internal error"
+        ]
+      ]
+    },
+    "mcp": {
+      "message": "An unexpected internal error occurred during executeQuery.: Internal server error.",
+      "suggestions": [
+        "Try the request again later.",
+        "If the problem persists, check server logs or contact support."
+      ],
+      "retry": "same_target",
+      "scope": "copy",
+      "logs": [
+        [
+          "error",
+          "Unhandled internal error during executeQuery"
+        ]
+      ]
+    },
+    "mcpSetup": {
+      "message": "An unexpected internal error occurred during executeQuery (Setup).: Internal server error.",
+      "suggestions": [
+        "Try the request again later.",
+        "If the problem persists, check server logs or contact support."
+      ],
+      "logs": [
+        [
+          "error",
+          "[MCP Server Error] Error accessing package/model for query"
+        ]
+      ]
+    }
+  },
   "DefinitionChangedError": {
     "class": "DefinitionChangedError",
     "http": {
@@ -4897,6 +4984,45 @@
     },
     "mcpSetup": {
       "message": "An unexpected internal error occurred during executeQuery (Setup).: a build is running",
+      "suggestions": [
+        "Try the request again later.",
+        "If the problem persists, check server logs or contact support."
+      ],
+      "logs": [
+        [
+          "error",
+          "[MCP Server Error] Error accessing package/model for query"
+        ]
+      ]
+    }
+  },
+  "FenceStaleError": {
+    "class": "FenceStaleError",
+    "http": {
+      "status": 422,
+      "json": {
+        "code": 422,
+        "message": "epoch 3 is older than 4",
+        "reason": "FENCE_STALE",
+        "retry": "none",
+        "scope": "all"
+      },
+      "logged": false,
+      "logs": []
+    },
+    "mcp": {
+      "message": "An unexpected internal error occurred during executeQuery.: epoch 3 is older than 4",
+      "suggestions": [
+        "Try the request again later.",
+        "If the problem persists, check server logs or contact support."
+      ],
+      "reason": "FENCE_STALE",
+      "retry": "none",
+      "scope": "all",
+      "logs": []
+    },
+    "mcpSetup": {
+      "message": "An unexpected internal error occurred during executeQuery (Setup).: epoch 3 is older than 4",
       "suggestions": [
         "Try the request again later.",
         "If the problem persists, check server logs or contact support."

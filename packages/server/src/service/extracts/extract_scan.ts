@@ -39,7 +39,6 @@
 
 import { destinationTablePath } from "../materialization/domain/destination_table_path";
 import { Annotations, MalloyTranslator } from "@malloydata/malloy";
-import { createHash } from "crypto";
 import { ParseUtil, type Tag } from "@malloydata/malloy-tag";
 import * as path from "path";
 import { fileURLToPath, pathToFileURL } from "url";
@@ -96,6 +95,7 @@ import {
    type StorageWarning,
    keyLineOf,
 } from "./storage_rewrite";
+import { canonicalJson, sha256Hex } from "../address/digest";
 
 /** The route an extract is declared on: `#(extract)`. */
 const EXTRACT_ROUTE = "extract";
@@ -376,12 +376,6 @@ export interface ExtractScan {
    storageRewritten?: StorageRewritten[];
    /** The rewrite's own warnings (a rollup's dropped `storage=`). */
    storageWarnings?: StorageWarning[];
-   /**
-    * The freshness checks' warnings on an extract: a `freshness.max`
-    * shorter than the package default window it takes
-    * (`freshness-max-below-window`), a warning before it fails the load.
-    */
-   freshnessWarnings?: StorageWarning[];
 }
 
 /** One edit of a file's text: `start` to `end` replaced by `text`. */
@@ -544,7 +538,7 @@ export function hasSyntaxError(text: string): boolean {
 
 /** A file's text digest, as {@link boundExtractFiles} names it. */
 export function extractTextDigest(text: string): string {
-   return createHash("sha256").update(text).digest("hex");
+   return sha256Hex(text);
 }
 
 /**
@@ -2550,6 +2544,8 @@ interface Ancestry {
    connections: Set<string>;
    reads: SourceRead[];
    givens: Set<string>;
+   /** Each given an ancestor reads, with the file that reads it: where its name resolves. */
+   givenReads: { name: string; from: FileStatements }[];
    /** The access gates the ancestors carry. */
    gated: { source: string; kind: string }[];
 }
@@ -2568,6 +2564,7 @@ function newAncestry(
       connections,
       reads,
       givens,
+      givenReads: [],
       gated: [],
    };
 }
@@ -2606,7 +2603,10 @@ function walkAncestry(
          }
          const refs = referencesOf(found.file.file, found.def.node);
          for (const c of refs.connections) walk.connections.add(c);
-         for (const g of refs.givens) walk.givens.add(g);
+         for (const g of refs.givens) {
+            walk.givens.add(g);
+            walk.givenReads.push({ name: g, from: found.file });
+         }
          walk.reads.push(...refs.reads);
          walkAncestry(walk, refs.names, found.file, byUrl, self);
          walk.entryOf.set(id, {
@@ -2634,7 +2634,6 @@ function declarationsOf(
 ): ExtractScan {
    const byUrl = new Map(files.map((f) => [f.file.url, f]));
    const findings: ExtractFinding[] = [];
-   const freshnessWarnings: StorageWarning[] = [];
    const declarations: ExtractDeclaration[] = [];
    /** A view's source definition, from the definitions the view's file declares. */
    const sourceOf = (view: Definition): Definition | undefined => {
@@ -2834,17 +2833,15 @@ function declarationsOf(
             freshnessWindowSeconds(declared.freshnessMax)! <
                freshnessWindowSeconds(window)!;
          if (maxBelowWindow && declared.freshnessWindow === undefined) {
-            // Under the package default only, a warning for one release
-            // (`freshness-max-below-window`): before 0.26.0 a model file's
-            // `## freshness` window could stand between, and a package that
-            // loaded then must load now.
-            // deprecation:freshness-check-warnings
-            freshnessWarnings.push({
-               code: "freshness-max-below-window",
-               modelPath: file.file.modelPath,
-               subject: q,
-               message: `#(extract) on ${q} declares freshness.max="${declared.freshnessMax}", shorter than the package default window (freshness.window="${window}") in publisher.json it takes: the extract would fail before it is ever stale. Raise its freshness.max to at least ${window}; from the next release this fails the load.`,
-            });
+            // Under the package default, the freshness check's own code
+            // (`freshness-max-below-window`), as a stored table's.
+            declarationFinding(
+               "freshness-max-below-window",
+               q,
+               `freshness.max="${declared.freshnessMax}" is shorter than the package default window (freshness.window="${window}") in publisher.json it takes: the extract would fail before it is ever stale. Raise its freshness.max to at least ${window}`,
+               { connection: declared.connection, table: declared.target },
+            );
+            continue;
          } else if (maxBelowWindow) {
             declarationFinding(
                "extract-invalid",
@@ -3105,13 +3102,11 @@ function declarationsOf(
       }
       d.gateReads = [...names].sort();
       d.gateReaders = readers;
-      d.decisionDigest = createHash("sha256")
-         .update(
-            JSON.stringify(
-               [...decided].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)),
-            ),
-         )
-         .digest("hex");
+      d.decisionDigest = sha256Hex(
+         canonicalJson(
+            [...decided].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)),
+         ),
+      );
    }
 
    // A stored table over an extract's reader (a #(materialize), a rollup, a
@@ -3648,7 +3643,6 @@ function declarationsOf(
       findings,
       ...(readerStored.length > 0 ? { readerStored } : {}),
       ...(modelRefinements.length > 0 ? { modelRefinements } : {}),
-      ...(freshnessWarnings.length > 0 ? { freshnessWarnings } : {}),
    };
 }
 
@@ -3951,28 +3945,36 @@ export async function storedDeclarationTexts(
       files.map((f) => [f.file.url, givenTextsOf(f.file)]),
    );
    /**
-    * A given `name` as `from` sees it: its own file's, else the nearest
-    * declaration in its import closure, breadth first, as the text closure
-    * reaches an ancestor's file through any depth of imports.
+    * A given `name` as `from`, the file that reads it, sees it: its own
+    * file's, else the nearest declaration in its import closure, breadth
+    * first, as the text closure reaches an ancestor's file through any depth
+    * of imports. A selective import brings in only the names it selects,
+    * each under its local name: `import { J is K }` reads `J` as that file's
+    * `K`, and an import that does not select `K` hides that file's `K`.
     */
    const givenText = (
       name: string,
       from: FileStatements,
    ): string | undefined => {
-      const seen = new Set<string>([from.file.url]);
-      let level = [from];
+      const seen = new Set<string>([JSON.stringify([from.file.url, name])]);
+      let level = [{ file: from, name }];
       while (level.length > 0) {
-         for (const file of level) {
-            const found = givensByUrl.get(file.file.url)?.get(name);
+         for (const { file, name: local } of level) {
+            const found = givensByUrl.get(file.file.url)?.get(local);
             if (found !== undefined) return found;
          }
-         const next: FileStatements[] = [];
-         for (const file of level) {
+         const next: { file: FileStatements; name: string }[] = [];
+         for (const { file, name: local } of level) {
             for (const imported of file.imports) {
                const reached = byUrl.get(imported.url);
-               if (!reached || seen.has(imported.url)) continue;
-               seen.add(imported.url);
-               next.push(reached);
+               const remote = imported.select
+                  ? imported.select.get(local)
+                  : local;
+               if (!reached || remote === undefined) continue;
+               const key = JSON.stringify([imported.url, remote]);
+               if (seen.has(key)) continue;
+               seen.add(key);
+               next.push({ file: reached, name: remote });
             }
          }
          level = next;
@@ -3989,6 +3991,9 @@ export async function storedDeclarationTexts(
             new Set(own.givens),
             file.flags,
          );
+         for (const g of own.givens) {
+            walk.givenReads.push({ name: g, from: file });
+         }
          // A view reads its source, then what its own text names.
          if (def.kind === "view" && def.parent) {
             walkAncestry(walk, [def.parent], file, byUrl, def);
@@ -4017,9 +4022,13 @@ export async function storedDeclarationTexts(
             aliases: walk.ordered
                .filter((_, i) => !definitionAt.has(i))
                .sort(compareCodepoints),
-            givens: [...walk.givens]
-               .map((g) => givenText(g, file) ?? `$${g}`)
-               .sort(compareCodepoints),
+            givens: [
+               ...new Set(
+                  walk.givenReads.map(
+                     ({ name: g, from }) => givenText(g, from) ?? `$${g}`,
+                  ),
+               ),
+            ].sort(compareCodepoints),
             flags: [...walk.flags].sort(compareCodepoints),
          });
       }

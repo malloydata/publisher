@@ -82,6 +82,19 @@ function planState(): {
    };
 }
 
+/**
+ * The key the compiler files `name`'s table under: what a recorded reach
+ * names, never the table's address.
+ */
+function keyOf(plan: BuildPlan, name: string): string {
+   const { mz } = loaded!.pkg as unknown as {
+      mz: { plan: { compilerKeys: Record<string, string> } };
+   };
+   const key = mz.plan.compilerKeys[idOf(plan, name)];
+   if (key === undefined) throw new Error(`${name} has no compiler key`);
+   return key;
+}
+
 /** The `sourceEntityId` of the planned source named `name`. */
 function idOf(plan: BuildPlan, name: string): string {
    const found = Object.entries(plan.sources ?? {}).find(([sourceID]) =>
@@ -294,7 +307,7 @@ source: orders is ${ROWS} extend {
       // it: a reach computed with nothing recorded finds the same table.
       const [dimension] = loaded!.pkg["indexedDimensions"];
       expect(dimension.recorded).toEqual({
-         buildIds: [idOf(plan, "accounts")],
+         buildIds: [keyOf(plan, "accounts")],
       });
       const [walked] = indexReaches(
          [{ ...dimension, recorded: { buildIds: [] } }],
@@ -366,7 +379,7 @@ source: orders_live is orders extend {
 }
 `);
       const recorded = loaded!.pkg["indexedDimensions"].map((d) => d.recorded);
-      expect(recorded).toEqual([{ buildIds: [idOf(plan, "orders")] }]);
+      expect(recorded).toEqual([{ buildIds: [keyOf(plan, "orders")] }]);
    });
 
    it("is [] for an index that reads no planned table", async () => {

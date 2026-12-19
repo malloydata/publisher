@@ -252,7 +252,7 @@ async function buildDaily(pkg: Package, table: string): Promise<string> {
 }
 
 describe("serving after a connection edit and a rebuild", () => {
-   it("serves from the table built under the new address", async () => {
+   it("serves from the table rebuilt at the same address: a fingerprint moves no stored address", async () => {
       const { env, pkg } = await loadPackage({ "model.malloy": DUCK_MODEL }, [
          duck("data-1"),
       ]);
@@ -267,14 +267,15 @@ describe("serving after a connection edit and a rebuild", () => {
       );
       expect(JSON.stringify(first)).toContain("built_before");
 
-      // The edit moves the address: the fingerprint is the connection's digest.
+      // The edit re-derives the plan; a fingerprint feeds no stored address,
+      // so the rebuild lands at the same one.
       await env.update({
          name: "testEnv",
          connections: [duck("data-2")],
       } as never);
       await pkg.whenBuildPlanCurrent();
       const after = await buildDaily(pkg, "built_after");
-      expect(after).not.toBe(before);
+      expect(after).toBe(before);
 
       const second = await run(
          pkg,

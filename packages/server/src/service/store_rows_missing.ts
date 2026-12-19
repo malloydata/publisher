@@ -89,7 +89,7 @@ export function configuredOnThisBoot(
  * (`stored`) has no row for, and that this boot's config (`configured`) does
  * not account for (see below). A package folder is a
  * directory holding a publisher.json, or version folders that each hold one;
- * a symlink (a watch mount), a dot-folder (the server's own: staging, a
+ * a symlink (an older release's watch mount), a dot-folder (the server's own: staging, a
  * delete's or a create's folder set aside) and anything else are not, and
  * neither is a version folder with a pending placement's marker under
  * `.staging/.placing/`: a `placing` one provably never committed, and a

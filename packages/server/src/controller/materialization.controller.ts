@@ -1,10 +1,11 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import { parseFence } from "../service/materialization/domain/fence";
 import { logger } from "../logger";
 import type { components } from "../api";
 import { BuildInstructionsInvalidError, PackageVersionError } from "../errors";
-import { toApiRun } from "../storage/mappers/run";
+import { toApiRun, toApiTarget } from "../storage/mappers/run";
 import {
    BuildInstruction,
    LedgerEntry,
@@ -14,7 +15,7 @@ import {
 import { MaterializationService } from "../service/materialization/run/materialization_service";
 import { VersionRef } from "../service/identity";
 import { isUsableTableName } from "../service/materialization";
-import { isGeneration } from "../service/materialization/domain/extract_generation";
+import { isGeneration } from "../service/materialization/domain/generation";
 import { queryMetadataViolations } from "../service/query_metadata";
 import {
    refuseBuiltinEnvironment,
@@ -69,6 +70,7 @@ export class MaterializationController {
       malformedLedger?: MalformedLedgerEntry[];
       runContext?: RunContext;
       versionId?: VersionRef;
+      fence?: number;
    } {
       const result: {
          forceRefresh?: boolean;
@@ -80,6 +82,7 @@ export class MaterializationController {
          malformedLedger?: MalformedLedgerEntry[];
          runContext?: RunContext;
          versionId?: VersionRef;
+         fence?: number;
       } = {};
       // The version to build. Its format, existence and archive state are
       // the service's to check, the way every read checks them; this only
@@ -116,6 +119,7 @@ export class MaterializationController {
          if (parsed.malformedLedger?.length) {
             result.malformedLedger = parsed.malformedLedger;
          }
+         if (parsed.fence !== undefined) result.fence = parsed.fence;
       }
       if (body.forceRefresh !== undefined) {
          if (typeof body.forceRefresh !== "boolean") {
@@ -208,6 +212,7 @@ export class MaterializationController {
       referenceManifest?: ManifestReference[];
       ledger?: LedgerEntry[];
       malformedLedger?: MalformedLedgerEntry[];
+      fence?: number;
    } {
       if (typeof raw !== "object" || raw === null) {
          throw new BuildInstructionsInvalidError(
@@ -226,11 +231,18 @@ export class MaterializationController {
          referenceManifest?: ManifestReference[];
          ledger?: LedgerEntry[];
          malformedLedger?: MalformedLedgerEntry[];
+         fence?: number;
       } = {
          sources: sources.map((instruction) =>
             this.validateInstruction(instruction),
          ),
       };
+      // The host's epoch, opt-in: absent or null, the run is not
+      // fenced and nothing about it changes.
+      const fence = parseFence(obj.fence);
+      if ("error" in fence)
+         throw new BuildInstructionsInvalidError(fence.error);
+      if (fence.fence !== undefined) result.fence = fence.fence;
       if (
          obj.referenceManifest !== undefined &&
          obj.referenceManifest !== null
@@ -358,9 +370,9 @@ export class MaterializationController {
          ...(ref.builtAt !== undefined
             ? { builtAt: referenceInstant(ref.builtAt, "builtAt") }
             : {}),
-         // The upstream entry's generation, carried with the reference and
-         // read for nothing else. One that is not a generation is dropped,
-         // never refused.
+         // The upstream entry's generation, carried with the reference: the
+         // build a downstream's builtFrom and an extract's upstream name.
+         // One that is not a generation is dropped, never refused.
          ...(isGeneration(ref.generation)
             ? { generation: ref.generation }
             : {}),
@@ -647,14 +659,20 @@ export class MaterializationController {
       materializationId: string,
       versionId: VersionRef = VersionRef.LATEST,
    ) {
-      return toApiRun(
-         await this.materializationService.getMaterialization(
-            environmentName,
-            packageName,
-            materializationId,
-            versionId,
-         ),
+      const run = await this.materializationService.getMaterialization(
+         environmentName,
+         packageName,
+         materializationId,
+         versionId,
       );
+      // Each table the run builds and how far its build got: read only for
+      // a run this package and version answer for.
+      const targets =
+         await this.materializationService.getMaterializationTargets(run.id);
+      const answer: ReturnType<typeof toApiRun> & {
+         targets: ReturnType<typeof toApiTarget>[];
+      } = Object.assign(toApiRun(run), { targets: targets.map(toApiTarget) });
+      return answer;
    }
 
    /**

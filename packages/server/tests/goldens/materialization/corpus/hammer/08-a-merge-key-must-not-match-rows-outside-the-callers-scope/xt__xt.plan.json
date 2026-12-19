@@ -186,6 +186,7 @@
     "refusedSources": {},
     "sources": {
       "order_rows@<hammer>/xt/xt.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {
           "merge_key": [
             "order_id"
@@ -227,7 +228,7 @@
           }
         ],
         "refresh": "incremental",
-        "sourceEntityId": "a5362d1c70d80dd3e761f0cd761d1175187b5f2645fc76c5963d2b4202d554ba",
+        "sourceEntityId": "049d61064f0ea8c2d049e412570dcd16ed012741027ad5a1b609f3e961b5c465",
         "sourceID": "order_rows@<hammer>/xt/xt.malloy",
         "sql": "sha256:dce4bf71b8d66b9c",
         "strippedTerms": [

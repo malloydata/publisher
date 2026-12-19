@@ -39,6 +39,7 @@ describe("unwatch during a watch setup", () => {
                await environmentResolved;
                return {
                   getEnvironmentPath: () => envDir,
+                  getLiveRoots: () => new Map(),
                   getLoadedPackages: () => [],
                };
             },
