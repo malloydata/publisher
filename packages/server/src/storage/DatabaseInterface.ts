@@ -478,6 +478,14 @@ export interface ResourceRepository extends Partial<VersionContractStore> {
       >,
       handles: StatementHandles,
    ): Promise<void>;
+   /**
+    * The targets of environment `environmentId` at `physicalTableName` that
+    * owe tables to the warehouse (`owes` not empty), of any run.
+    */
+   listOwingMaterializationTargets(query: {
+      environmentId: string;
+      physicalTableName: string;
+   }): Promise<MaterializationTarget[]>;
    /** A run's targets, by source entity and table. */
    listMaterializationTargets(
       materializationId: string,
@@ -593,6 +601,11 @@ export interface MaterializationTarget {
    entry: Record<string, unknown> | null;
    /** The range an incremental delta applies, recorded before it runs. */
    deltaRange: Record<string, unknown> | null;
+   /**
+    * Tables the build left in the warehouse that a later repair or re-send
+    * must settle; empty or null when it owes none.
+    */
+   owes: string[] | null;
    updatedAt: Date;
 }
 
@@ -620,6 +633,7 @@ export type MaterializationTargetWrite = Pick<
          | "statementHandles"
          | "entry"
          | "deltaRange"
+         | "owes"
       >
    >;
 

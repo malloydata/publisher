@@ -15484,6 +15484,16 @@ components:
             statement runs: `start` and `end`, each a watermark as
             `{malloyType, value}`.
           additionalProperties: true
+        owes:
+          type: array
+          items:
+            type: string
+          description: >-
+            Tables this build left in the warehouse that a later repair or
+            re-send must settle, by name: a copy it parked and could not put
+            back, a staging table no stamp proves is its own, or the backup of
+            a swap another runner cut short that it could not settle. Absent
+            when it owes none.
         updatedAt:
           type: string
           format: date-time
@@ -16917,8 +16927,12 @@ components:
             a stored instruction as optional. An entry's generation is the
             build that last wrote its table: a refresh that applied nothing
             keeps the previous one, so the number sent may be absent from the
-            manifest the run commits. 0.28.0 does not check it against an
-            earlier generation of the table; 0.29.0 may refuse a stored
+            manifest the run commits. From 0.28.0 a host's stored
+            instruction naming the same generation of the same address into
+            the same table as a build that already happened is a re-send: it
+            builds nothing and commits that build's entry, marked `reused:
+            "already_built"` (see `ManifestEntry.reused`). 0.28.0 refuses no
+            generation for being older; 0.29.0 may refuse a stored
             instruction whose generation is not newer than the newest
             Publisher has committed for the table's address. On an extract's instruction, when
             both are sent they must be equal, or the request answers 400. `extract.generation` is read as a
@@ -17966,6 +17980,19 @@ components:
             Absent for a non-incremental source, and for an incremental one
             whose source is empty (no boundary is derivable, so none is
             recorded).
+        reused:
+          type: string
+          description: >-
+            Set when this run built nothing for the entry because the build
+            it was instructed already happened: `already_built`, a re-sent
+            instruction for the same generation of the same address into the
+            same table. Either a run on this server recorded that build (the
+            entry is that run's), or the table's build stamp names it (the
+            entry is read back from the table, with `buildDurationMs` and
+            `queryCostBytes` null). An incremental table that only its stamp
+            proves is rebuilt in full instead, and carries no `reused`. An
+            open set: a client treats a value it does not know as reused.
+            From 0.28.0.
         refresh:
           type: string
           enum: [delta, full, none]

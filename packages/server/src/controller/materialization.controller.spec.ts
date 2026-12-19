@@ -1168,6 +1168,7 @@ describe("MaterializationController responses", () => {
                statementHandles: { connectionName: "w" },
                entry: null,
                deltaRange: null,
+               owes: null,
                updatedAt: new Date(0),
             },
          ]),

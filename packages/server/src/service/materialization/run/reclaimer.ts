@@ -59,7 +59,6 @@ import type { DropOccasion } from "../../../materialization_metrics";
 import {
    isSweptRun,
    Materialization,
-   type MaterializationTarget,
    OWES_DROPS_KEY,
 } from "../../../storage/DatabaseInterface";
 import { errMessage } from "../../../utils";
@@ -99,7 +98,11 @@ import {
    expireGenerationSnapshots,
    listStorageTables,
 } from "./storage_admin";
-import { backupNameOf, stagingNamesOf } from "./build_table_names";
+import {
+   backupNameOf,
+   runBackupNameOf,
+   stagingNamesOf,
+} from "./build_table_names";
 import { isGeneration } from "../domain/generation";
 import { BuildEnvironment } from "./build_upstreams";
 import { statementRunOptions } from "./build_query_tag";
@@ -673,6 +676,13 @@ function activeWrites(listed: Materialization[], writer?: string): string[] {
          ...writeTargetsIn(m.metadata ?? null).map((t) => t.physicalTableName),
       ]);
 }
+
+/** A build a committed manifest may name: its table, at its address and generation. */
+type CommittedBuild = {
+   physicalTableName: string;
+   address: string;
+   generation: number | null;
+};
 
 /**
  * The key {@link tablesStillReferenced} holds a table segment under, so a
@@ -1679,12 +1689,12 @@ export class Reclaimer {
     * manifest a host registered. `unknown` when the registered manifests
     * cannot be read.
     */
-   private committedBuildOf(
+   committedBuildOf(
       environment: MaterializationEnvironment,
       listed: readonly Materialization[],
-   ): (target: MaterializationTarget) => Promise<boolean | "unknown"> {
+   ): (target: CommittedBuild) => Promise<boolean | "unknown"> {
       const names = (
-         target: MaterializationTarget,
+         target: CommittedBuild,
          entry: Pick<
             ManifestEntry,
             | "physicalTableName"
@@ -1696,7 +1706,7 @@ export class Reclaimer {
          entry.physicalTableName === target.physicalTableName &&
          (entry.builtAddress ?? entry.sourceEntityId) === target.address &&
          entry.generation === target.generation;
-      return async (target) => {
+      return async (target: CommittedBuild) => {
          if (
             listed.some(
                (m) =>
@@ -2870,6 +2880,10 @@ export class Reclaimer {
                   : undefined,
             ),
             backupNameOf(physicalTableName, leftoversOf),
+            // The named run's own backup name, its swap's.
+            ...(materializationId
+               ? [runBackupNameOf(physicalTableName, materializationId)]
+               : []),
          ]) {
             await DATABASE.drop(tier, { physicalTableName: copy }).catch(
                (err: unknown) => {

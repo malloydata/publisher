@@ -24,6 +24,7 @@ import type {
 } from "../../../storage/DatabaseInterface";
 import type { RunStore } from "../host";
 import type { ExtractBuildOrder } from "../domain/extract_generation";
+import { runBackupNameOf, scratchNameOf } from "./build_table_names";
 
 /** One table a run means to build, as its row names it. */
 export interface PlannedTarget {
@@ -76,6 +77,11 @@ export interface TargetCheckpoint {
     * so the statement does not start unrecorded.
     */
    handles(extra: Record<string, unknown>): Promise<void>;
+   /**
+    * Record tables the build leaves in the warehouse for a later repair or
+    * re-send to settle (`owes`), before its build begins. Best-effort.
+    */
+   owe(names: string[]): Promise<void>;
 }
 
 /** The store a run's checkpoints are written to. */
@@ -88,6 +94,7 @@ export type TargetStore = Pick<
          RunStore,
          | "findSwappedMaterializationTarget"
          | "writeMaterializationTargetHandles"
+         | "listOwingMaterializationTargets"
       >
    >;
 
@@ -136,6 +143,21 @@ export class RunTargets {
                { ...row.statementHandles!, ...extra },
             );
          },
+         owe: async (names) => {
+            try {
+               await this.store.writeMaterializationTarget({
+                  ...row,
+                  phase: "planned",
+                  owes: names,
+               });
+            } catch (err) {
+               logger.warn("Could not record what a run target owes", {
+                  runId: this.runId,
+                  sourceEntityId,
+                  code: errorCodeOf(err),
+               });
+            }
+         },
          failed: async () => {
             try {
                await this.store.writeMaterializationTarget({
@@ -171,6 +193,113 @@ export class RunTargets {
          excludeRunId: this.runId,
       });
       return found?.entry ?? undefined;
+   }
+
+   /**
+    * Drop the scratch copies earlier runs left at `physicalTableName` and
+    * recorded as owed (a parked table whose put-back failed): each named
+    * for its own run ({@link scratchNameOf}), finished now, so no one else
+    * writes it. Each settled is struck from its target's `owes`. Never
+    * throws.
+    */
+   async settleOwedScratches(
+      physicalTableName: string,
+      drop: (name: string) => Promise<unknown>,
+   ): Promise<void> {
+      try {
+         const owing =
+            (await this.store.listOwingMaterializationTargets?.({
+               environmentId: this.environmentId,
+               physicalTableName,
+            })) ?? [];
+         for (const t of owing) {
+            if (t.materializationId === this.runId) continue;
+            const scratch = scratchNameOf(
+               physicalTableName,
+               t.materializationId,
+            );
+            if (!t.owes?.includes(scratch)) continue;
+            await drop(scratch);
+            await this.store.writeMaterializationTarget({
+               materializationId: t.materializationId,
+               environmentId: t.environmentId,
+               sourceEntityId: t.sourceEntityId,
+               physicalTableName: t.physicalTableName,
+               phase: t.phase,
+               owes: t.owes.filter((name) => name !== scratch),
+            });
+         }
+      } catch (err) {
+         logger.warn("Could not settle the scratch copies earlier runs owe", {
+            physicalTableName,
+            code: errorCodeOf(err),
+         });
+      }
+   }
+
+   /**
+    * The runs of earlier targets at `physicalTableName` that owe a backup of
+    * their own run there ({@link runBackupNameOf}): swaps cut short, at any
+    * generation, that a re-send settles. Empty when it cannot be read.
+    */
+   async owedBackupRuns(physicalTableName: string): Promise<string[]> {
+      try {
+         const owing =
+            (await this.store.listOwingMaterializationTargets?.({
+               environmentId: this.environmentId,
+               physicalTableName,
+            })) ?? [];
+         return owing
+            .filter(
+               (t) =>
+                  t.materializationId !== this.runId &&
+                  t.owes?.includes(
+                     runBackupNameOf(physicalTableName, t.materializationId),
+                  ),
+            )
+            .map((t) => t.materializationId);
+      } catch (err) {
+         logger.warn("Could not read the backups earlier runs owe", {
+            physicalTableName,
+            code: errorCodeOf(err),
+         });
+         return [];
+      }
+   }
+
+   /**
+    * Strike `names`, settled now, from what earlier targets at
+    * `physicalTableName` owe. Best-effort.
+    */
+   async strikeOwed(
+      physicalTableName: string,
+      names: readonly string[],
+   ): Promise<void> {
+      if (names.length === 0) return;
+      try {
+         const owing =
+            (await this.store.listOwingMaterializationTargets?.({
+               environmentId: this.environmentId,
+               physicalTableName,
+            })) ?? [];
+         for (const t of owing) {
+            const left = (t.owes ?? []).filter((n) => !names.includes(n));
+            if (left.length === (t.owes ?? []).length) continue;
+            await this.store.writeMaterializationTarget({
+               materializationId: t.materializationId,
+               environmentId: t.environmentId,
+               sourceEntityId: t.sourceEntityId,
+               physicalTableName: t.physicalTableName,
+               phase: t.phase,
+               owes: left,
+            });
+         }
+      } catch (err) {
+         logger.warn("Could not strike what earlier runs owe", {
+            physicalTableName,
+            code: errorCodeOf(err),
+         });
+      }
    }
 
    /** The identity every write of `target` names. */

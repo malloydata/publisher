@@ -10,7 +10,10 @@
 // `staging_name` the name it builds under first; `statement_handles` says
 // where its warehouse statements run, so a later boot can find one a dead
 // process left running; `entry` is the manifest entry once swapped, and
-// `delta_range` the range an incremental delta applies. `environment_id`
+// `delta_range` the range an incremental delta applies; `owes` names the
+// tables the build left in the warehouse that a later repair or re-send
+// must settle (a parked copy, a staging table no stamp proves is its own,
+// a backup it could not put back). `environment_id`
 // lets a run's rows go with its environment. A new table, which the release
 // before never reads.
 
@@ -35,6 +38,7 @@ export const materializationTargets: Migration = {
          statement_handles JSON,
          entry JSON,
          delta_range JSON,
+         owes JSON,
          updated_at TIMESTAMP NOT NULL,
          PRIMARY KEY (materialization_id, source_entity_id, physical_name)
       )

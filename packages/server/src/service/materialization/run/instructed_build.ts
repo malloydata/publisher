@@ -99,6 +99,7 @@ import { withSpan } from "../../../telemetry";
 import { errMessage } from "../../../utils";
 import { TablePath, UnquotableIdentifierError } from "../../quoting";
 import { DatabaseTier } from "./database_build_strategy";
+import { ALREADY_BUILT, alreadyBuilt } from "./already_built";
 import {
    edgesBySourceID,
    materializePlansOf,
@@ -352,6 +353,24 @@ function recordGatedSourceFailure(
    );
 }
 
+/** What a re-send's check reads of its run ({@link alreadyBuilt}). */
+function resendSeams(
+   run: InstructedRun,
+   checkpoint: TargetCheckpoint | undefined,
+): Pick<
+   Parameters<typeof alreadyBuilt>[0],
+   "targets" | "hostInstructed" | "runId" | "committed" | "owe"
+> {
+   const runId = run.buildMetadata?.publisherRunId;
+   return {
+      ...(run.targets ? { targets: run.targets } : {}),
+      hostInstructed: run.planFacts.hostInstructed === true,
+      ...(runId ? { runId } : {}),
+      ...(run.committedBuild ? { committed: run.committedBuild } : {}),
+      ...(checkpoint ? { owe: (names) => checkpoint.owe(names) } : {}),
+   };
+}
+
 /**
  * The run's record of the stored table `instruction` builds
  * (target_checkpoints.ts), at `address`, the content address it is built
@@ -528,6 +547,7 @@ export class InstructedBuild {
          hostInstructed = false,
          uniqueness,
          packageRuns,
+         committedBuild,
       } = options;
       const { builds, tables, connections } = compiled;
       const index = indexInstructions(instructions, tables);
@@ -551,6 +571,7 @@ export class InstructedBuild {
             ? { rebuiltToVerify: options.rebuiltToVerify }
             : {}),
          ...(options.targets ? { targets: options.targets } : {}),
+         ...(committedBuild ? { committedBuild } : {}),
          index,
          // Once per run: it depends only on the plan.
          planFacts: {
@@ -1208,6 +1229,26 @@ export class InstructedBuild {
          // is not recorded (pair_leaf_gate.ts).
          assertPairLeafKeys(run, persistSource);
 
+         // A re-sent instruction for a build that already happened commits
+         // that build's entry and builds nothing; an incremental table only
+         // its stamp proves is rebuilt in full (already_built.ts).
+         const proof = await alreadyBuilt({
+            instruction,
+            address: sourceEntityId,
+            persistSource,
+            connection,
+            ...resendSeams(run, checkpoint),
+            incremental:
+               sourceIncrementalRefresh(run.incremental, persistSource, {
+                  physicalTableName: instruction.physicalTableName,
+                  sourceEntityId,
+               }) !== undefined,
+         });
+         if (proof && "entry" in proof) return proof.entry;
+         const buildInstruction: BuildInstruction = proof?.reseed
+            ? { ...instruction, reseed: true }
+            : instruction;
+
          // An inlined join_one must match at most one row: checked on
          // the source's own connection before anything is written.
          // Every run checks the relation the build reads: a joined stored
@@ -1234,7 +1275,7 @@ export class InstructedBuild {
          run.onBuildStarted?.(instruction, ownedTarget !== undefined);
          let built = await this.seams.buildOneSource({
             persistSource,
-            instruction,
+            instruction: buildInstruction,
             connection,
             manifest: run.manifest,
             environment: run.environment,
@@ -1251,7 +1292,13 @@ export class InstructedBuild {
             ...rollupOptions(compiled.tables[persistSource.sourceID]),
             ...(run.signal ? { signal: run.signal } : {}),
             ...(checkpoint ? { checkpoint } : {}),
-            stampAs: { owner: packageOwnerOf(run), address: sourceEntityId },
+            stampAs: {
+               owner: packageOwnerOf(run),
+               address: sourceEntityId,
+               ...(run.buildMetadata?.publisherRunId
+                  ? { run: run.buildMetadata.publisherRunId }
+                  : {}),
+            },
          });
          // A manifest travels without its build plan, so this is the only
          // signal that a table belongs to a rollup in no model file; served
@@ -2620,7 +2667,12 @@ function withBuiltProvenance(
    const { builtFrom: _unset, ...rest } = entry;
    return {
       ...rest,
-      builtAt: new Date().toISOString(),
+      // An entry a re-sent instruction did not build keeps when its build
+      // finished.
+      builtAt:
+         entry.reused === ALREADY_BUILT && entry.builtAt
+            ? entry.builtAt
+            : new Date().toISOString(),
       builtAddress: address,
       ...(builtFrom.length > 0 ? { builtFrom } : {}),
    };

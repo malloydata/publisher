@@ -102,12 +102,38 @@ export function stagingNamesOf(
    ];
 }
 
-/** The name a served `tableName` is moved aside to during the swap. */
+/**
+ * The name a served `tableName` was moved aside to during a swap by a build
+ * that names no run, and by every build before backups were named for their
+ * run ({@link runBackupNameOf}): one name per address, which two runners'
+ * swaps of the same table shared. Still probed and reported where found.
+ */
 export function backupNameOf(
    tableName: string,
    sourceEntityId: string,
 ): string {
    return suffixedTableName(tableName, backupSuffix(sourceEntityId));
+}
+
+/**
+ * The name run `runId`'s swap moves a served `tableName` aside to: `_o` and
+ * 11 hex characters of the run's id, 13 characters like a staging name. No
+ * two runs' swaps share one, so one run's swap or repair never takes
+ * another's backup for its own.
+ */
+export function runBackupNameOf(tableName: string, runId: string): string {
+   return suffixedTableName(tableName, `_o${runDigest(runId)}`);
+}
+
+/** The backup name a swap uses: its run's when it names one, else the shared one. */
+export function swapBackupNameOf(
+   tableName: string,
+   sourceEntityId: string,
+   runId: string | undefined,
+): string {
+   return runId === undefined
+      ? backupNameOf(tableName, sourceEntityId)
+      : runBackupNameOf(tableName, runId);
 }
 
 /**
@@ -118,11 +144,15 @@ export function backupNameOf(
  * builds under it, so no other runner's build drops it.
  */
 export function scratchNameOf(tableName: string, runId: string): string {
-   const digest = createHash("sha256")
+   return suffixedTableName(tableName, `_r${runDigest(runId)}`);
+}
+
+/** 11 hex characters of a run's id, for the names only that run writes. */
+function runDigest(runId: string): string {
+   return createHash("sha256")
       .update(runId)
       .digest("hex")
       .substring(0, STAGING_ID_LEN - 1);
-   return suffixedTableName(tableName, `_r${digest}`);
 }
 
 /**

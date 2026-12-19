@@ -46,6 +46,9 @@ function loggingCheckpoint(
       handles: async (extra) => {
          log.push(`handles:${JSON.stringify(extra)}`);
       },
+      owe: async (names) => {
+         log.push(`owe:${names.join(",")}`);
+      },
    };
 }
 
