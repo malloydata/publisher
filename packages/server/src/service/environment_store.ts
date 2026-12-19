@@ -153,6 +153,7 @@ import type {
    EnvironmentAdmin,
    EnvironmentPeek,
    LoadedEnvironmentsReader,
+   MaterializationScheduleReader,
    McpExposureReader,
    PackageAdmin,
    ServerStatusBody,
@@ -967,6 +968,8 @@ export class EnvironmentStore
    /** Brings a package location (git, GCS, S3, Azure, local, zip) to disk. */
    private packageSources: PackageSources;
    private memoryGovernor: PackageMemoryGovernor | null = null;
+   /** The standalone scheduler, once one runs. */
+   private scheduleReader: MaterializationScheduleReader | undefined;
    private hooks: EnvironmentHooks = {
       packageLoaded: null,
       packageRetiring: null,
@@ -3231,6 +3234,20 @@ export class EnvironmentStore
     * reads nothing from the database and never starts a load, whatever else
     * the server is doing.
     */
+   /** Attach the standalone scheduler the server runs, for reads of it. */
+   public attachMaterializationScheduler(
+      reader: MaterializationScheduleReader,
+   ): void {
+      this.scheduleReader = reader;
+   }
+
+   /** The running standalone scheduler; undefined when none runs. */
+   public materializationScheduler():
+      | MaterializationScheduleReader
+      | undefined {
+      return this.scheduleReader;
+   }
+
    public async getStatus(
       options: StatusOptions = {},
    ): Promise<ServerStatusBody> {

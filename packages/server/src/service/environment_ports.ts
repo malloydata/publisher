@@ -19,6 +19,27 @@ import type { EnvironmentName } from "./identity";
 
 type ApiEnvironment = components["schemas"]["Environment"];
 type ApiServerStatus = components["schemas"]["ServerStatus"];
+type ApiPackageMaterializationSchedule =
+   components["schemas"]["PackageMaterializationSchedule"];
+
+/**
+ * The standalone materialization scheduler, as a package's resource reads
+ * it. Attached to the store only while a scheduler runs.
+ */
+export interface MaterializationScheduleReader {
+   /**
+    * Where it holds one package's or version's schedule; `cron` is the one
+    * the package declares.
+    */
+   scheduleStatus(
+      target: {
+         environmentName: string;
+         packageName: string;
+         versionId?: string;
+      },
+      cron: string,
+   ): ApiPackageMaterializationSchedule;
+}
 
 /**
  * The body of `GET /status` and `get_status`: the API schema, with the fields
@@ -102,6 +123,8 @@ export interface EnvironmentAdmin extends EnvironmentCatalog {
 
 /** Package publish and delete, for the package routes. */
 export interface PackageAdmin extends PackageLookup, ConfigFreezeReader {
+   /** The running scheduler; undefined when none runs. */
+   materializationScheduler?(): MaterializationScheduleReader | undefined;
    /** Returns the ids of the versions it deleted (see deletePackage). */
    deletePackageFromDatabase(
       environmentName: string,

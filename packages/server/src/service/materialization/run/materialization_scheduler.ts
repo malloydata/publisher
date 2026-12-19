@@ -28,6 +28,7 @@
  * before the next instant ({@link RUN_RETRY_DELAY_MS}).
  */
 
+import type { components } from "../../../api";
 import { errorCodeOf } from "../../../error_code";
 import type { MaterializationSchedulerConfig } from "../../../config";
 import {
@@ -52,6 +53,28 @@ import {
 import { scheduledVersions, scopeOf } from "./schedule_eligibility";
 import { locks } from "../../locks";
 import { isActiveRun } from "../domain/types";
+
+/** A schedule as the package resource reports it (`materializationSchedule`). */
+export type ScheduleView =
+   components["schemas"]["PackageMaterializationSchedule"];
+
+/**
+ * Why a schedule a package declares is not armed, as the sweep finds it.
+ * `scheduler_off` and `not_latest` are the package resource's own: with no
+ * scheduler nothing sweeps, and a version that is not `latest` is not a
+ * schedule of its own.
+ */
+type DisarmedReason = Exclude<
+   NonNullable<ScheduleView["reason"]>,
+   "at_capacity" | "scheduler_off" | "not_latest"
+>;
+
+/** A schedule a package declares that the sweep does not arm, and why. */
+interface Disarmed {
+   disarmed: DisarmedReason;
+   /** Its cron, when it could be read. */
+   cron: string | null;
+}
 
 /**
  * Per-schedule arming state, keyed by `${environmentName}::${packageName}`,
@@ -125,6 +148,16 @@ interface ScheduleState {
     * whatever the streak ({@link FAILURE_STREAK_WARN}).
     */
    failureStreak?: { count: number; lastRunId?: string; code?: string };
+   /**
+    * Its last fire: when, the run it created or was held by, and how it
+    * ended. After a restart, the newest recorded fire it armed from, with
+    * no run or outcome.
+    */
+   lastFire?: {
+      atMs: number;
+      runId?: string;
+      outcome?: ScheduleView["lastOutcome"];
+   };
 }
 
 /** A schedule's package, and its published version when it has one. */
@@ -272,6 +305,14 @@ export class MaterializationScheduler {
    private readonly state = new Map<string, ScheduleState>();
    /** Per schedule key, the sweeps in a row that failed to read its anchor. */
    private readonly anchorReadFailures = new Map<string, number>();
+   /**
+    * The schedules the last sweeps found declared and not armed, by
+    * schedule key, with why. Pruned like {@link state}.
+    */
+   private readonly disarmed = new Map<
+      string,
+      { target: ScheduleTarget; cron: string | null; reason: DisarmedReason }
+   >();
    /** Versions whose unreadable publisher.json was already warned about. */
    private readonly unreadableVersions = new Set<string>();
    private readonly maxFiresPerTick: number;
@@ -387,6 +428,39 @@ export class MaterializationScheduler {
               }
             : {}),
       }));
+   }
+
+   /**
+    * Where the scheduler holds one package's or version's schedule, for its
+    * package resource. `cron` is the schedule the package declares, reported
+    * as armed with no `nextFireAt` until a sweep arms it.
+    */
+   public scheduleStatus(
+      target: ScheduleTarget,
+      cron: string,
+      nowMs: number = Date.now(),
+   ): ScheduleView {
+      const key = scheduleKey(target);
+      const armed = this.state.get(key);
+      if (armed) return describeArmed(armed, nowMs);
+      const disarmed = this.disarmed.get(key);
+      if (disarmed) {
+         return {
+            cron: disarmed.cron ?? cron,
+            state: "disarmed",
+            reason: disarmed.reason,
+            failureStreak: 0,
+         };
+      }
+      if (!this.cron.isValid(cron)) {
+         return {
+            cron,
+            state: "disarmed",
+            reason: "invalid_cron",
+            failureStreak: 0,
+         };
+      }
+      return { cron, state: "armed", failureStreak: 0 };
    }
 
    private stateCounts(): { stuck: number; failing: number } {
@@ -527,6 +601,9 @@ export class MaterializationScheduler {
       for (const key of [...this.state.keys()]) {
          if (!seen.has(key)) this.state.delete(key);
       }
+      for (const key of [...this.disarmed.keys()]) {
+         if (!seen.has(key)) this.disarmed.delete(key);
+      }
       // A schedule that left the sweep starts its count afresh if it comes
       // back, so its catch-up is not given up early. A read still in flight
       // for it may count once more; the next sweep's prune drops that too.
@@ -546,7 +623,12 @@ export class MaterializationScheduler {
          packageName: string;
          versionId?: string;
       },
-      cronOf: () => string | null | Promise<string | null>,
+      /** Its cron; null when it declares none, or is not swept here. */
+      cronOf: () =>
+         | string
+         | Disarmed
+         | null
+         | Promise<string | Disarmed | null>,
       seen: Set<string>,
       sweep: { fired: number },
       nowMs: number,
@@ -559,23 +641,32 @@ export class MaterializationScheduler {
    ): Promise<DueFire | undefined> {
       if (this.stopped) return;
       const { environmentName, packageName, versionId } = target;
-      const key =
-         versionId === undefined
-            ? `${environmentName}::${packageName}`
-            : `${environmentName}::${packageName}@${versionId}`;
+      const key = scheduleKey(target);
       try {
          const schedule = await cronOf();
          // A stop() while the schedule was read (a version's manifest)
          // arms nothing: arming reads the store.
          if (this.stopped) return;
-         if (schedule === null) {
-            // Not a standalone-schedulable package (no cron, orchestrated,
-            // or invalid policy/cron) — drop any stale arming state.
+         if (typeof schedule !== "string") {
+            // Not a standalone-schedulable package (no cron, or disarmed:
+            // host-owned, an invalid policy or cron) — drop any stale
+            // arming state, and keep why it is disarmed.
             this.state.delete(key);
             this.anchorReadFailures.delete(key);
+            if (schedule === null) {
+               this.disarmed.delete(key);
+               return;
+            }
+            seen.add(key);
+            this.disarmed.set(key, {
+               target: { ...target },
+               cron: schedule.cron,
+               reason: schedule.disarmed,
+            });
             return;
          }
          seen.add(key);
+         this.disarmed.delete(key);
 
          const armed = await this.arm(
             environmentName,
@@ -798,6 +889,11 @@ export class MaterializationScheduler {
    ): void {
       const { environmentName, packageName, versionId } = target;
       const { nowMs, dispatchedAtMs, retryOf } = fire;
+      armed.lastFire = {
+         atMs: nowMs,
+         ...("runId" in outcome ? { runId: outcome.runId } : {}),
+         outcome: LAST_OUTCOME[outcome.kind],
+      };
       const nextInstantMs = this.cron
          .nextAfter(schedule, new Date(nowMs))
          .getTime();
@@ -964,6 +1060,14 @@ export class MaterializationScheduler {
       }
       this.unstuck(target, armed, nowMs);
       delete armed.watching;
+      if (armed.lastFire?.runId === run.id) {
+         armed.lastFire.outcome =
+            run.status === "MANIFEST_FILE_READY"
+               ? "committed"
+               : run.status === "FAILED"
+                 ? "failed"
+                 : "cancelled";
+      }
       if (run.status === "MANIFEST_FILE_READY") {
          this.fireSucceeded(target, armed);
       } else if (
@@ -1177,21 +1281,27 @@ export class MaterializationScheduler {
       chosen: boolean,
       /** Set when it arms its package's package-scoped schedule. */
       choice: { followsLatest: boolean },
-   ): Promise<string | null> {
+   ): Promise<string | Disarmed | null> {
+      const loaded = env.peekVersion(version.packageName, version.versionId);
       if (
          version.manifestPath ||
          (env.isVersionHostOwned?.(version) ?? version.hostOwned)
       ) {
-         return null;
+         // Its schedule is reported only when it is in memory: reading an
+         // unloaded host-owned version's publisher.json on every sweep
+         // would arm nothing.
+         const cron = loaded?.getPackageMetadata().materialization?.schedule;
+         return cron ? { disarmed: "host_owned", cron } : null;
       }
-      const loaded = env.peekVersion(version.packageName, version.versionId);
       if (loaded) {
          const cron = this.schedulableCron(loaded);
+         if (typeof cron !== "string") return cron;
          const metadata = loaded.getPackageMetadata();
          const scope = scopeOf(metadata.scope, metadata.materialization);
-         if (cron === null || scope === null) return null;
+         if (scope === null) return { disarmed: "invalid_policy", cron };
          if (scope === "version") return cron;
          choice.followsLatest = chosen;
+         // Not `latest`: the package's schedule is armed for `latest`.
          return chosen ? cron : null;
       }
       const manifest = await env
@@ -1229,18 +1339,20 @@ export class MaterializationScheduler {
       // `latest`'s schedule fires (the one version whose auto-run may build
       // them), never one per version.
       const scope = scopeOf(manifest?.scope, materialization);
-      if (scope === null) return null;
+      if (scope === null) return { disarmed: "invalid_policy", cron: schedule };
       if (scope !== "version" && !chosen) return null;
-      if (!this.cron.isValid(schedule)) return null;
+      if (!this.cron.isValid(schedule)) {
+         return { disarmed: "invalid_cron", cron: schedule };
+      }
       choice.followsLatest = scope !== "version";
       return schedule;
    }
 
    /**
-    * The package's schedulable cron, or null when it must be skipped: no
-    * `materialization.schedule`; a `manifestLocation` (control-plane-driven —
-    * Guard 2); an invalid persistence policy (e.g. a schedule beside a
-    * freshness window — the publish-gate rules); or an
+    * The package's schedulable cron; null when it declares no
+    * `materialization.schedule`; or why it is disarmed: a `manifestLocation`
+    * (control-plane-driven — Guard 2); an invalid persistence policy (e.g. a
+    * schedule beside a freshness window — the publish-gate rules); or an
     * unparseable cron. Skips are debug-logged (the policy issues are already
     * warned at package load), not warned each tick.
     */
@@ -1252,17 +1364,20 @@ export class MaterializationScheduler {
       };
       persistencePolicyWarnings(): string[];
       getPackageName(): string;
-   }): string | null {
+   }): string | Disarmed | null {
       const metadata = pkg.getPackageMetadata();
       const schedule = metadata.materialization?.schedule ?? null;
       if (!schedule) return null;
-      if (metadata.manifestLocation) return null; // orchestrated — CP fires it
+      // Orchestrated: the control plane fires it.
+      if (metadata.manifestLocation) {
+         return { disarmed: "host_owned", cron: schedule };
+      }
       if (pkg.persistencePolicyWarnings().length > 0) {
          logger.debug("materialization.schedule.skipped", {
             reason: "invalid_policy",
             packageName: pkg.getPackageName(),
          });
-         return null;
+         return { disarmed: "invalid_policy", cron: schedule };
       }
       if (!this.cron.isValid(schedule)) {
          logger.debug("materialization.schedule.skipped", {
@@ -1270,7 +1385,7 @@ export class MaterializationScheduler {
             packageName: pkg.getPackageName(),
             schedule,
          });
-         return null;
+         return { disarmed: "invalid_cron", cron: schedule };
       }
       return schedule;
    }
@@ -1303,7 +1418,7 @@ export class MaterializationScheduler {
          return existing;
       }
 
-      const anchor =
+      const recovered =
          existing === undefined
             ? await this.recoveryAnchor(
                  environmentName,
@@ -1312,7 +1427,7 @@ export class MaterializationScheduler {
                  nowMs,
                  versionId,
               )
-            : new Date(nowMs);
+            : { at: new Date(nowMs) };
       // Sweeps overlap: another may have armed this schedule while this one
       // read its anchor. Arming it again would fire its catch-up twice, and
       // an arming from a cron edited since this sweep read it is newer than
@@ -1322,7 +1437,7 @@ export class MaterializationScheduler {
       if (armedMeanwhile !== existing) {
          return armedMeanwhile?.schedule === schedule ? armedMeanwhile : null;
       }
-      if (anchor === null) return null;
+      if (recovered === null) return null;
 
       const armed: ScheduleState = {
          target: {
@@ -1331,7 +1446,10 @@ export class MaterializationScheduler {
             ...(versionId !== undefined ? { versionId } : {}),
          },
          schedule,
-         nextFireAtMs: this.cron.nextAfter(schedule, anchor).getTime(),
+         nextFireAtMs: this.cron.nextAfter(schedule, recovered.at).getTime(),
+         ...(recovered.lastFireAtMs !== undefined
+            ? { lastFire: { atMs: recovered.lastFireAtMs } }
+            : {}),
       };
       this.state.set(key, armed);
       return armed;
@@ -1339,7 +1457,8 @@ export class MaterializationScheduler {
 
    /**
     * The instant to compute the first `nextFireAt` from after a (re)start: the
-    * newest recorded `scheduler` fire if any, else `now`. A failed read is
+    * newest recorded `scheduler` fire if any (also its `lastFireAtMs`), else
+    * `now`. A failed read is
     * tried again on the next sweep (null: not armed yet), so a store blip at
     * boot does not give up the catch-up; only after
     * {@link ANCHOR_READ_ATTEMPTS} sweeps in a row fail does it arm from `now`.
@@ -1351,7 +1470,7 @@ export class MaterializationScheduler {
       nowMs: number,
       // A published version's own fires; undefined, the package's.
       versionId?: string,
-   ): Promise<Date | null> {
+   ): Promise<{ at: Date; lastFireAtMs?: number } | null> {
       try {
          const last =
             await this.materializationService.getLatestScheduledFireAt(
@@ -1360,7 +1479,9 @@ export class MaterializationScheduler {
                versionId,
             );
          this.anchorReadFailures.delete(key);
-         return last ?? new Date(nowMs);
+         return last
+            ? { at: last, lastFireAtMs: last.getTime() }
+            : { at: new Date(nowMs) };
       } catch (err) {
          const failures = (this.anchorReadFailures.get(key) ?? 0) + 1;
          if (failures < ANCHOR_READ_ATTEMPTS) {
@@ -1381,7 +1502,7 @@ export class MaterializationScheduler {
             packageName,
             code: errorCodeOf(err),
          });
-         return new Date(nowMs);
+         return { at: new Date(nowMs) };
       }
    }
 
@@ -1493,4 +1614,67 @@ function failureCodeOf(run: {
       if (failure.code) return failure.code;
    }
    return undefined;
+}
+
+/** A schedule's key in the scheduler's maps. */
+function scheduleKey(target: ScheduleTarget): string {
+   const { environmentName, packageName, versionId } = target;
+   return versionId === undefined
+      ? `${environmentName}::${packageName}`
+      : `${environmentName}::${packageName}@${versionId}`;
+}
+
+/** A fire's outcome, as a schedule's `lastOutcome` reports it. */
+const LAST_OUTCOME: Record<
+   FireOutcome["kind"],
+   NonNullable<ScheduleView["lastOutcome"]>
+> = {
+   fired: "fired",
+   held: "held",
+   transient: "create_failed",
+   failed: "create_failed",
+   host_owned: "host_owned",
+};
+
+/** The state an armed schedule is in now. */
+function scheduleStateOf(
+   armed: ScheduleState,
+   nowMs: number,
+): ScheduleView["state"] {
+   if (armed.hostOwned) return "disarmed";
+   if (armed.stuck) return "stuck";
+   if (armed.heldBy || armed.capped) return "held";
+   return nowMs >= armed.nextFireAtMs ? "due" : "armed";
+}
+
+/** An armed schedule as its package resource reports it. */
+function describeArmed(armed: ScheduleState, nowMs: number): ScheduleView {
+   const state = scheduleStateOf(armed, nowMs);
+   // Due, and waiting out a backoff: it fires when the backoff ends.
+   const nextFireAtMs =
+      armed.createRetry && !armed.heldBy
+         ? Math.max(armed.nextFireAtMs, armed.createRetry.retryAtMs)
+         : armed.nextFireAtMs;
+   const heldBy = armed.stuck?.runId ?? armed.heldBy?.runId;
+   const last = armed.lastFire;
+   const reason = armed.hostOwned
+      ? "host_owned"
+      : state === "held" && armed.capped && !armed.heldBy
+        ? "at_capacity"
+        : undefined;
+   return {
+      cron: armed.schedule,
+      state,
+      failureStreak: armed.failureStreak?.count ?? 0,
+      ...(state !== "disarmed"
+         ? { nextFireAt: new Date(nextFireAtMs).toISOString() }
+         : {}),
+      ...(last ? { lastFireAt: new Date(last.atMs).toISOString() } : {}),
+      ...(last?.runId !== undefined ? { lastRunId: last.runId } : {}),
+      ...(last?.outcome !== undefined ? { lastOutcome: last.outcome } : {}),
+      ...((state === "held" || state === "stuck") && heldBy !== undefined
+         ? { heldBy }
+         : {}),
+      ...(reason !== undefined ? { reason } : {}),
+   };
 }

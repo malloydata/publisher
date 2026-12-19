@@ -830,9 +830,8 @@ export class PackageMaterialization {
 
    /**
     * The package schedule when this server's scheduler arms it, else
-    * undefined: the scheduler is off, a host owns the binding (a manifest
-    * location, or one bound before), or the persistence policy disarms it
-    * (a schedule beside a window).
+    * undefined: the scheduler is off, or {@link scheduleDisarmedReason}
+    * names why it is not armed.
     */
    private armedSchedule(
       schedule: string | null | undefined,
@@ -840,37 +839,51 @@ export class PackageMaterialization {
       if (!schedule || getMaterializationSchedulerConfig() === null) {
          return undefined;
       }
-      if (this.hostOwned) return undefined;
       try {
-         const metadata = this.owner.metadata();
-         if (metadata.manifestLocation) return undefined;
-         if (this.persistencePolicyWarnings().length > 0) return undefined;
-         // A published version arms a package-scoped schedule only while it
-         // is its package's `latest`; a version-scoped one, always
-         // (schedule_eligibility.ts, as the scheduler reads it). Until the
-         // version rows are read, which version that is is not known, so no
-         // package-scoped due time is claimed.
-         const versionId = this.owner.versionId();
-         if (versionId !== undefined) {
-            const scope = scopeOf(metadata.scope, metadata.materialization);
-            if (scope === null) return undefined;
-            const packageName = this.owner.packageName();
-            const versions = this.deploymentFacts?.versionsOf?.(packageName);
-            if (
-               scope !== "version" &&
-               (versions === undefined ||
-                  scheduledVersions(
-                     versions.filter((v) => !v.archived),
-                     (name) => this.deploymentFacts?.latestOf?.(name),
-                  ).get(packageName)?.versionId !== versionId)
-            ) {
-               return undefined;
-            }
-         }
+         return this.scheduleDisarmedReason() === undefined
+            ? schedule
+            : undefined;
       } catch {
          return undefined;
       }
-      return schedule;
+   }
+
+   /**
+    * Why a scheduler would not arm this package's declared schedule, read
+    * from the package alone; undefined when it would. `host_owned`: a host
+    * owns the binding (a manifest location, or one bound before).
+    * `invalid_policy`: the persistence policy disarms it (a schedule beside
+    * a window). `not_latest`: a published version that is not its package's
+    * `latest`, under a package-scoped schedule, which arms only for
+    * `latest`; a version-scoped one arms on every version
+    * (schedule_eligibility.ts, as the scheduler reads it). Until the
+    * version rows are read, which version is `latest` is not known, and a
+    * package-scoped version reads as `not_latest`. Throws when the package's
+    * metadata cannot be read.
+    */
+   scheduleDisarmedReason():
+      | "host_owned"
+      | "invalid_policy"
+      | "not_latest"
+      | undefined {
+      if (this.hostOwned) return "host_owned";
+      const metadata = this.owner.metadata();
+      if (metadata.manifestLocation) return "host_owned";
+      if (this.persistencePolicyWarnings().length > 0) return "invalid_policy";
+      const versionId = this.owner.versionId();
+      if (versionId === undefined) return undefined;
+      const scope = scopeOf(metadata.scope, metadata.materialization);
+      if (scope === null) return "invalid_policy";
+      if (scope === "version") return undefined;
+      const packageName = this.owner.packageName();
+      const versions = this.deploymentFacts?.versionsOf?.(packageName);
+      const latest =
+         versions &&
+         scheduledVersions(
+            versions.filter((v) => !v.archived),
+            (name) => this.deploymentFacts?.latestOf?.(name),
+         ).get(packageName)?.versionId;
+      return latest === versionId ? undefined : "not_latest";
    }
 
    /**
