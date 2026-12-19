@@ -23,6 +23,8 @@
  * Pure.
  */
 
+import type { BoundBuild } from "../domain/types";
+import { isGeneration } from "../domain/generation";
 import {
    LEDGER_ADVANCES_CAP,
    type LedgerAdvanceChain,
@@ -373,6 +375,9 @@ export function ledgerParentOf(
          : {}),
       ...(seededBy ? { seededBy } : {}),
       ...(parent.entry.builtAt ? { builtAt: parent.entry.builtAt } : {}),
+      ...(isGeneration(parent.entry.generation)
+         ? { generation: parent.entry.generation }
+         : {}),
       ...(bound
          ? {
               coveredThrough: bound.value,
@@ -388,14 +393,20 @@ export function ledgerParentOf(
  * `boundEntries`).
  */
 export function incrementalEntriesOf(
-   entries: Iterable<[string, Pick<ManifestEntry, "ledger" | "builtAt">]>,
-): Map<string, Pick<ManifestEntry, "builtAt" | "ledger">> {
-   const out = new Map<string, Pick<ManifestEntry, "builtAt" | "ledger">>();
+   entries: Iterable<[string, BoundBuild]>,
+): Map<string, BoundBuild> {
+   const out = new Map<string, BoundBuild>();
    for (const [address, entry] of entries) {
       if (!entry.ledger) continue;
       out.set(address, {
          ledger: entry.ledger,
          ...(entry.builtAt ? { builtAt: entry.builtAt } : {}),
+         ...(isGeneration(entry.generation)
+            ? { generation: entry.generation }
+            : {}),
+         ...(typeof entry.builtAddress === "string"
+            ? { builtAddress: entry.builtAddress }
+            : {}),
       });
    }
    return out;

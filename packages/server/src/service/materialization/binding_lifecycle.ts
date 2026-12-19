@@ -20,6 +20,8 @@
  * {@link BindingLifecycle.dispose}.
  */
 
+import { noteDeprecated } from "../../deprecation_notes";
+import type { BoundBuild } from "./domain/types";
 import { outsideQueryPin } from "../extracts/extract_pin";
 import {
    digestSharedConnections,
@@ -49,7 +51,7 @@ import {
    withDeclaredFreshness,
    storeFailureFallbackOf,
 } from "./domain/freshness";
-import { entryGeneration } from "./domain/extract_generation";
+import { entryGeneration } from "./domain/generation";
 import { recordScopeFacts } from "./serve/scope_facts";
 import type { Connection, MalloyConfig } from "@malloydata/malloy";
 import { components } from "../../api";
@@ -1604,10 +1606,34 @@ export class BindingLifecycle implements BoundTables {
       return [...bySourceID.values()];
    }
 
+   /**
+    * Deprecated in 0.28.0, refusal planned for 0.29.0: a bound stored entry
+    * a build wrote (it names `builtAt` or `builtAddress`) that names no
+    * generation, written before stored generations. Still read, as a build
+    * of its own; counted per entry per bind
+    * (`stored_entry_without_generation`) and logged once per lineage (the
+    * package's files and the entry's address). An entry that names only
+    * its table, as a post-build load binds it, is not one.
+    */
+   private noteEntriesWithoutGeneration(entries: FreshnessManifest): void {
+      for (const [address, entry] of Object.entries(entries)) {
+         if (entry.generation !== undefined) continue;
+         if (entry.builtAt === undefined && entry.builtAddress === undefined) {
+            continue;
+         }
+         noteDeprecated("stored_entry_without_generation", {
+            lineage: [this.owner.packagePath(), address],
+            fields: { packageName: this.owner.packageName(), address },
+         });
+      }
+   }
+
    /** {@link bindCompiled}'s change of the bound state, before any publish. */
    private applyBind(update: BindUpdate) {
       this.stateGeneration++;
       if (update.database) {
+         // Every bind, a host's (as given) included.
+         this.noteEntriesWithoutGeneration(update.database);
          const database = this.withRecordedKeyChecks(update.database);
          this.givenDatabaseEntries = update.database;
          if (update.databaseAsGiven) this.declinedDatabase = new Map();
@@ -2148,6 +2174,7 @@ export class BindingLifecycle implements BoundTables {
          const database = this.databaseEntries?.[id];
          return {
             physicalTableName: database?.tableName ?? "",
+            generation: database?.generation,
             builtAt: database?.builtAt,
          };
       };
@@ -2157,6 +2184,7 @@ export class BindingLifecycle implements BoundTables {
          verdicts.set(id, {
             reason: "contract_missing",
             physicalTableName: t.physicalTableName,
+            ...(t.generation !== undefined ? { generation: t.generation } : {}),
             ...(t.builtAt ? { builtAt: t.builtAt } : {}),
          });
       }
@@ -2167,6 +2195,7 @@ export class BindingLifecycle implements BoundTables {
          verdicts.set(i.sourceEntityId, {
             reason: "incompatible",
             physicalTableName: i.tableName,
+            ...(i.generation !== undefined ? { generation: i.generation } : {}),
             ...(i.builtAt ? { builtAt: i.builtAt } : {}),
             incompatibility: { code: i.code, columns: i.columns },
          });
@@ -2634,10 +2663,7 @@ export class BindingLifecycle implements BoundTables {
    }
 
    /** See host.ts, `boundIncrementalEntries`. */
-   boundIncrementalEntries(): ReadonlyMap<
-      string,
-      Pick<ManifestEntry, "builtAt" | "ledger">
-   > {
+   boundIncrementalEntries(): ReadonlyMap<string, BoundBuild> {
       return incrementalEntriesOf([
          ...Object.entries(this.extractEntries),
          ...Object.entries(this.databaseEntries ?? {}),

@@ -22,7 +22,7 @@ import {
 import { BindingLifecycle } from "./binding_lifecycle";
 import type { ManifestEntry } from "./domain/types";
 import { extractEntriesOf, makeSnapshot, pin } from "./domain/binding";
-import { entryGeneration } from "./domain/extract_generation";
+import { entryGeneration } from "./domain/generation";
 import { PlanLifecycle } from "./plan_lifecycle";
 
 const ADDRESS = "t__x0123456789abcdef";

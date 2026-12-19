@@ -957,10 +957,11 @@ resolves to `refuse`, and so does every stored entry, planned or refused, whose 
 ### Building a generation
 
 The host chooses each build's generation. An extract's `BuildInstruction` carries
-`generation` (an integer of 1 or more): required on an extract's instruction. A stored table's
-instruction may carry one too, from 0.27.2: it is written back on the table's manifest entry and
-decides nothing (required from 0.28.0; see `BuildInstruction.generation`). An instruction that names
-its generation only as `extract.generation`, a name no longer read (removed in 0.28.0), answers 400.
+`generation` (an integer of 1 or more): required on every instruction from 0.28.0, an extract's and
+a stored table's alike, and written back on the table's manifest entry (see
+`BuildInstruction.generation`). Only an extract names its table after its generation; a stored
+build still swaps onto its table's stable name. An instruction that names its generation
+only as `extract.generation`, a name no longer read (removed in 0.28.0), answers 400.
 The instruction's table name must be, for the plan's `address`, `<address>__g<generation>` for a full generation and `base.entry`'s table (`<address>__g<k>`) for an incremental one, **bare** (written in the destination's
 `destinationSchema`, as every storage build's table is), and its destination the storage
 destination over the target connection's catalog; otherwise the request answers 400.

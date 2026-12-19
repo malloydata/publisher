@@ -188,6 +188,7 @@ describe("run telemetry through the build loop", () => {
    const instruction = (id: string, table: string): BuildInstruction => ({
       sourceEntityId: id,
       materializedTableId: `mt-${table}`,
+      generation: 1,
       physicalTableName: table,
       realization: "COPY",
    });
@@ -807,12 +808,14 @@ describe("run telemetry review findings", () => {
                {
                   sourceEntityId: "a1aaaaaaaaaaaaaa",
                   materializedTableId: "mt-1",
+                  generation: 1,
                   physicalTableName: "t1",
                   realization: "COPY",
                },
                {
                   sourceEntityId: "a2bbbbbbbbbbbbbb",
                   materializedTableId: "mt-2",
+                  generation: 1,
                   physicalTableName: "t2",
                   realization: "COPY",
                },

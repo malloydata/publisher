@@ -70,10 +70,8 @@ import { indexFreshnessFactsOf } from "../annotation_facts";
 import type { FreshnessCheckFinding } from "./plan/freshness_checks";
 import { incrementalPolicyAdvisories } from "./plan/incremental_policy";
 import type { PersistNameProblem } from "./domain/package_plan";
-import {
-   entryGeneration,
-   type PlannedExtract,
-} from "./domain/extract_generation";
+import { type PlannedExtract } from "./domain/extract_generation";
+import { entryGeneration } from "./domain/generation";
 import { type Snapshot } from "./domain/binding";
 import { type ServeVerdict } from "./serve/serve_verdict";
 import { withDeclaredFreshness } from "./domain/freshness";

@@ -1034,6 +1034,9 @@ const PLAN_WARNING =
 const FRESHNESS_CHECK =
    "a freshness check's package warning (plan/freshness_checks.ts), about how settings fit together";
 
+const HOST_INPUT_DEPRECATION =
+   "a deprecated host input's log and run-metadata code, not a package warning";
+
 /**
  * The codes a producer writes that the annotation-findings metric never
  * sees, each with why. Every other code-shaped literal is listed in
@@ -1042,6 +1045,9 @@ const FRESHNESS_CHECK =
 const OTHER_WARNING_CODES: Readonly<Record<string, string>> = {
    "incremental-shared-address": SET_ASIDE,
    "deprecated-malloynb-notebook": DEPRECATION,
+   // A deprecated host input (0.28.0, refusal planned for 0.29.0): logged
+   // once per lineage and counted in publisher_deprecated_usage_total.
+   "deprecated-stored-entry-without-generation": HOST_INPUT_DEPRECATION,
    "materialization-unreachable": SERVE_VERDICT,
    "materialization-connection-cannot-hold-table": SERVE_VERDICT,
    "materialization-contract-missing": SERVE_VERDICT,

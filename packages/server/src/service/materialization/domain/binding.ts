@@ -245,31 +245,37 @@ export function extractHandle(address: string): Handle {
    return address.startsWith(STORED) ? `extract:${address}` : address;
 }
 
-/** One handle's facts in the binding store. */
+/**
+ * One handle's facts in the binding store, one shape for stored tables and
+ * extracts alike: its kind, its address and the bound manifest entries,
+ * each naming the generation it is (an entry written before stored
+ * generations names none). `kind` stays for the physical write and the
+ * per-mechanism outcome.
+ */
 export type HandleEntry =
-   | {
-        readonly kind: "stored";
-        readonly address: string;
-        /** Its bound database manifest entry, when one is bound. */
-        readonly entry?: FreshnessAwareManifestEntry;
-        /** The bindings that read it (the served copy's tables). */
-        readonly bindings: readonly Binding[];
-        /**
-         * Planned with a `freshness.fallback` that refuses live (`refuse`),
-         * with the sources it stores: whether or
-         * not a table is bound for it now (none built yet, withdrawn for
-         * drift or an incompatibility, or expired). A query that reaches one
-         * of those sources while no table of it serves is refused, never
-         * answered live (docs/inputs.md, §5).
-         */
-        readonly refusing?: RefusingTable;
-     }
-   | {
-        readonly kind: "extract";
-        readonly address: string;
-        /** The bound manifest entries naming its generation, in bind order. */
-        readonly entries: readonly ManifestEntry[];
-     };
+   | HandleFacts<"stored", FreshnessAwareManifestEntry>
+   | HandleFacts<"extract", ManifestEntry>;
+
+/** {@link HandleEntry} for one kind, whose entries are of type `E`. */
+interface HandleFacts<K extends "stored" | "extract", E> {
+   readonly kind: K;
+   readonly address: string;
+   /**
+    * Its bound manifest entries, in bind order: a stored table's one, when
+    * one is bound (none otherwise); an extract's generations bound.
+    */
+   readonly entries: readonly E[];
+   /** The bindings that read it (the served copy's tables); none for an extract. */
+   readonly bindings: readonly Binding[];
+   /**
+    * A stored table planned with a `freshness.fallback` that refuses live
+    * (`refuse`), with the sources it stores: whether or not a table is
+    * bound for it now (none built yet, withdrawn for drift or an incompatibility, or expired). A query that reaches one
+    * of those sources while no table of it serves is refused, never
+    * answered live (docs/inputs.md, §5). Never set on an extract's.
+    */
+   readonly refusing?: RefusingTable;
+}
 
 /** A planned stored table whose fallback refuses live (see {@link HandleEntry}). */
 export interface RefusingTable {
@@ -339,9 +345,7 @@ function handlesOf(
          handles.set(handle, {
             kind: "stored",
             address,
-            ...(entries[address] !== undefined
-               ? { entry: entries[address] }
-               : {}),
+            entries: entries[address] !== undefined ? [entries[address]] : [],
             bindings: bindings.filter((b) => b.virtualHandle === address),
             ...(refused ? { refusing: refused } : {}),
          });
@@ -374,6 +378,7 @@ function handlesOf(
          address,
          entries:
             known?.kind === "extract" ? [...known.entries, entry] : [entry],
+         bindings: [],
       });
    }
    return handles;
@@ -703,7 +708,7 @@ function pinStore(
       if (r) return r;
       const h = snapshot.handles.get(storedHandle(address));
       const bindings = h?.kind === "stored" ? h.bindings : [];
-      const entry = h?.kind === "stored" ? h.entry : undefined;
+      const entry = h?.kind === "stored" ? h.entries[0] : undefined;
       const states = [
          ...bindings.map(stateOf),
          ...(entry !== undefined ? [entryStateOf(address)!] : []),
@@ -872,7 +877,8 @@ function relationMapOf(
    for (const h of snapshot.handles.values()) {
       if (h.kind !== "stored") continue;
       const r = resolve(h.address);
-      const table = h.entry?.tableName ?? h.bindings[0]?.tablePath ?? h.address;
+      const table =
+         h.entries[0]?.tableName ?? h.bindings[0]?.tablePath ?? h.address;
       const connection = h.bindings[0]?.connectionName ?? "";
       const entry: RelationEntry =
          r.state === "bind"

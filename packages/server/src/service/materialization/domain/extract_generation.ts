@@ -21,6 +21,7 @@ import type { components } from "../../../api";
 import type { BuildInstruction, ManifestEntry } from "./types";
 import type { TableKind } from "./vocabulary";
 import type { MarkRule } from "./watermark";
+import { nextGeneration } from "./generation";
 
 type ExtractPlanWire = components["schemas"]["ExtractPlan"];
 type ExtractFields = components["schemas"]["ExtractManifestFields"];
@@ -307,44 +308,6 @@ export interface EchoedGeneration {
    dataAsOf?: string;
 }
 
-/** Whether `n` is a generation number: an integer of 1 or more. */
-export const isGeneration = (n: unknown): n is number =>
-   typeof n === "number" && Number.isSafeInteger(n) && n >= 1;
-
-/** A build instruction or a manifest entry: what names a generation. */
-type GenerationCarrier = { generation?: unknown; extract?: object };
-
-/**
- * The generation a manifest entry names, read as {@link namedGeneration}
- * reads it, or undefined when it names none.
- */
-export function entryGeneration(entry: GenerationCarrier): number | undefined {
-   const named = namedGeneration(entry);
-   return "problem" in named || typeof named.generation !== "number"
-      ? undefined
-      : named.generation;
-}
-
-/**
- * The generation a build instruction or a manifest entry names: its
- * top-level `generation`. A problem when it names one only as
- * `extract.generation`, a name that is no longer read. Not checked here to
- * be a generation ({@link isGeneration}).
- */
-export function namedGeneration(
-   x: GenerationCarrier,
-): { generation: unknown } | { problem: string } {
-   const nested = (x.extract as { generation?: unknown } | undefined)
-      ?.generation;
-   if (x.generation === undefined && nested !== undefined) {
-      return {
-         problem:
-            "it names its generation only as extract.generation, which is no longer read: send it as generation",
-      };
-   }
-   return { generation: x.generation };
-}
-
 /**
  * The generation an auto-mode build of `address` writes: one past the
  * highest it finds in its manifest store (`stored`), in a listing of the
@@ -365,14 +328,7 @@ export function autoGeneration(
       const g = tableGeneration(t.toLowerCase(), address);
       return g === undefined ? [] : [g];
    });
-   return (
-      Math.max(
-         0,
-         ...known.stored.filter(isGeneration),
-         ...listed,
-         ...known.tagged.filter(isGeneration),
-      ) + 1
-   );
+   return nextGeneration([...known.stored, ...listed, ...known.tagged]);
 }
 
 /**

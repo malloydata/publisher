@@ -205,6 +205,7 @@ describe.skipIf(!url)(
             sources: sources.map((s) => ({
                sourceEntityId: s.id,
                materializedTableId: s.table,
+               generation: 1,
                physicalTableName: s.table,
                ...(s.destination ? { destination: s.destination } : {}),
             })),

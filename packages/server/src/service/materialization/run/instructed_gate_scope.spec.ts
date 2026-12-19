@@ -129,6 +129,7 @@ function instruct(
       sourceID: p.idOf(name),
       sourceEntityId: p.addressOf(name),
       materializedTableId: `mt-${name}`,
+      generation: 1,
       physicalTableName: `host_${name}`,
       realization: "COPY",
    };
@@ -243,6 +244,7 @@ describe("a host-instructed run with an uninstructed gated extension", () => {
          {
             sourceEntityId: p.addressOf("open_table"),
             materializedTableId: "mt-open",
+            generation: 1,
             physicalTableName: "host_open_table",
             realization: "COPY",
          },
@@ -263,6 +265,7 @@ describe("a host-instructed run with an uninstructed gated extension", () => {
          {
             sourceEntityId: p.addressOf("via_join"),
             materializedTableId: "mt-via_join",
+            generation: 1,
             physicalTableName: "host_via_join",
             realization: "COPY",
          },

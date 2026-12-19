@@ -340,6 +340,7 @@ async function instructedRun(
                   sourceID: source.sourceID,
                   sourceEntityId: id,
                   physicalTableName: table,
+                  generation: 1,
                   realization: "COPY",
                },
             ] as never,
@@ -829,6 +830,7 @@ describe("a local run of a host-bound package or version", () => {
          sourceID: source.sourceID,
          sourceEntityId: id,
          physicalTableName: "summary_twice",
+         generation: 1,
          realization: "COPY",
       };
       const refused = await materializationService()

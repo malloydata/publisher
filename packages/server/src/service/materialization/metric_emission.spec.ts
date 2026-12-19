@@ -332,6 +332,7 @@ describe("the build loop's instruments", () => {
    ): BuildInstruction => ({
       sourceEntityId,
       materializedTableId: `mt-${physicalTableName}`,
+      generation: 1,
       physicalTableName,
       realization: "COPY",
    });

@@ -15,12 +15,12 @@ import {
    autoGeneration,
    autoMode,
    chainedDataAsOf,
-   entryGeneration,
    extractFindingOf,
    extractManifestEntry,
    tableGeneration,
    type PlannedExtract,
 } from "./extract_generation";
+import { entryGeneration } from "./generation";
 import {
    checkExtractInstructions,
    readEchoedGeneration,
@@ -127,6 +127,7 @@ describe("a host's instructions for an extract", () => {
          sourceEntityId: "other",
          materializedTableId: "m2",
          physicalTableName: "t",
+         generation: 1,
       } as BuildInstruction;
       const { extracts, others, problems } = checkExtractInstructions(
          [instruction(), other],
@@ -675,7 +676,7 @@ describe("the generation, named at the top level alone", () => {
       ).toContain("carry no generation");
    });
 
-   it("passes a stored table's instruction through with its generation, and refuses one that is not a generation", () => {
+   it("passes a stored table's instruction through with its generation, and refuses one with none or one that is not a generation", () => {
       const stored = (generation?: unknown) =>
          ({
             sourceEntityId: "stored",
@@ -683,7 +684,7 @@ describe("the generation, named at the top level alone", () => {
             physicalTableName: "t",
             ...(generation !== undefined ? { generation } : {}),
          }) as BuildInstruction;
-      for (const g of [undefined, 1, 3]) {
+      for (const g of [1, 3]) {
          const { extracts, others, problems } = checkExtractInstructions(
             [stored(g)],
             [planned()],
@@ -701,6 +702,11 @@ describe("the generation, named at the top level alone", () => {
             `buildInstructions for 'stored' name generation ${String(g)}, which is not an integer of 1 or more`,
          ]);
       }
+      expect(
+         checkExtractInstructions([stored()], [planned()]).problems,
+      ).toEqual([
+         "buildInstructions for 'stored' carry no generation: a build instruction names the generation it builds, as generation: <n>",
+      ]);
    });
 
    it("checks an extract's instruction as before, whatever stored instructions beside it carry", () => {

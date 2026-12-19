@@ -29,6 +29,11 @@ import type {
 } from "./domain/types";
 import { PlanLifecycle } from "./plan_lifecycle";
 import type { SimulatedBuild } from "./simulated_build";
+import { resetDeprecatedUsageMetricsForTest } from "../../deprecated_usage_metrics";
+import {
+   startMetricsHarness,
+   type MetricsHarness,
+} from "../../test_helpers/metrics_harness";
 
 const ADDRESS = "build-orders";
 const COLUMNS = [{ name: "id", type: "INTEGER" }];
@@ -292,5 +297,41 @@ describe("a released lifecycle", () => {
       // Its read landed after the release: nothing committed, nothing more read.
       expect(b.hasUnreadDatabaseTables()).toBe(true);
       expect(reads).toEqual(["retry"]);
+   });
+});
+
+describe("a host's bind counts the deprecated entry fields it sends", () => {
+   let harness: MetricsHarness;
+   beforeEach(async () => {
+      harness = await startMetricsHarness();
+      resetDeprecatedUsageMetricsForTest();
+   });
+   afterEach(async () => {
+      resetDeprecatedUsageMetricsForTest();
+      await harness.shutdown();
+   });
+   const used = (feature: string) =>
+      harness.collectCounter("publisher_deprecated_usage_total", { feature });
+
+   it("counts a stored entry a build wrote that names no generation, once per entry per bind", async () => {
+      const { source } = recordingSource(() => READ);
+      const b = await lifecycle(source);
+      const built = {
+         ...database()[ADDRESS],
+         builtAt: "2026-12-01T00:00:00.000Z",
+      };
+      const sent = {
+         [ADDRESS]: built,
+         current: { ...built, builtAddress: "current", generation: 3 },
+         tableOnly: { tableName: "t_only" },
+      } as unknown as FreshnessManifest;
+      for (let i = 0; i < 2; i++) {
+         await b.bindCompiled({
+            database: sent,
+            databaseAsGiven: true,
+            observed: new Map([[ADDRESS, READ]]),
+         });
+      }
+      expect(await used("stored_entry_without_generation")).toBe(2);
    });
 });

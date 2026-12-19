@@ -443,6 +443,7 @@ describe("an extract built over stored tables", () => {
                {
                   sourceEntityId: "m_address",
                   physicalTableName: "stored_m",
+                  generation: 4,
                   builtAt: "2026-12-05T10:05:00.000Z",
                   dataAsOf: "2026-12-05T10:00:00.000Z",
                },
@@ -464,6 +465,7 @@ describe("an extract built over stored tables", () => {
             kind: "stored",
             sourceEntityId: "m_address",
             physicalTableName: "stored_m",
+            generation: 4,
             builtAt: "2026-12-05T10:05:00.000Z",
          },
          {

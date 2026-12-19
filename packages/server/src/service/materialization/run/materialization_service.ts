@@ -14,6 +14,7 @@
  * store's unique index; every table write goes through its collaborators.
  */
 
+import { isGeneration } from "../domain/generation";
 import { trackBackgroundWork } from "../../background_work";
 import { errorCodeOf } from "../../../error_code";
 import { BuildCancelledError } from "../domain/build_cancelled";
@@ -368,9 +369,17 @@ async function storedReadFor(
       upstreams: [...answered.reads].sort().map((id) => {
          const entry = built.entries[id];
          const dataAsOf = anchors[id]?.dataAsOf;
-         if (!entry?.physicalTableName || !entry.builtAt) {
+         // The build read: its generation; an entry written before stored
+         // generations (read through 0.28.x) is named by its builtAt.
+         const generation = isGeneration(entry?.generation)
+            ? entry.generation
+            : undefined;
+         if (
+            !entry?.physicalTableName ||
+            (generation === undefined && !entry.builtAt)
+         ) {
             throw new ExtractBuildRefusedError(
-               `the entry of the stored table it read at ${id} names no table or no builtAt`,
+               `the entry of the stored table it read at ${id} names no table or no generation`,
             );
          }
          if (dataAsOf === undefined) {
@@ -381,7 +390,8 @@ async function storedReadFor(
          return {
             sourceEntityId: id,
             physicalTableName: entry.physicalTableName,
-            builtAt: entry.builtAt,
+            ...(generation !== undefined ? { generation } : {}),
+            ...(entry.builtAt ? { builtAt: entry.builtAt } : {}),
             dataAsOf,
          };
       }),

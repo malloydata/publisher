@@ -129,6 +129,7 @@ async function scenario(model: string) {
    const instruction = {
       sourceEntityId: address,
       materializedTableId: "mt-rollup",
+      generation: 1,
       physicalTableName: "crew_rollup_t",
       realization: "COPY",
    } as BuildInstruction;
@@ -562,6 +563,7 @@ describe("a database rollup over a base that is itself stored", () => {
             ({
                sourceEntityId: addressOf(id),
                materializedTableId: `mt-${table}`,
+               generation: 1,
                physicalTableName: table,
                realization: "COPY",
             }) as BuildInstruction;

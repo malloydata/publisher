@@ -458,6 +458,7 @@ type Entry = {
    sourceEntityId?: string;
    physicalTableName?: string;
    builtAt?: string;
+   generation?: number;
    dataAsOf?: string;
    extract?: { upstreams?: Record<string, unknown>[] };
 };
@@ -706,10 +707,13 @@ describe.skipIf(!url)("an extract over a stored source", () => {
             const table = stored.find(
                (e) => e.sourceEntityId === u.sourceEntityId,
             )!;
+            // A build writes its generation: never absent on either side.
+            expect(table.generation).toBeGreaterThanOrEqual(1);
             expect(u).toEqual({
                kind: "stored",
                sourceEntityId: table.sourceEntityId,
                physicalTableName: table.physicalTableName,
+               generation: table.generation,
                builtAt: table.builtAt,
             });
             // As old as the run that built the table: never newer.
@@ -963,6 +967,7 @@ describe.skipIf(!url)("an extract over a stored source", () => {
                {
                   sourceEntityId: stored.sourceEntityId,
                   materializedTableId: "mt-earlier",
+                  generation: 1,
                   physicalTableName: "m_built_earlier",
                },
             ],
