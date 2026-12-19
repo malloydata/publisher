@@ -218,7 +218,7 @@ describe.skipIf(!url)("tables of packages that share a schema", () => {
          // The mark names where the catalog says the table is, and the
          // build that wrote it (its stamp, build_stamp.spec.ts).
          new RegExp(
-            `^malloy-publisher:table owner=e1%2Fpa table=${warehouse}\\.public\\.named_t build=[0-9a-z]{12}:1$`,
+            `^malloy-publisher:table owner=e1%2Fpa table=${warehouse}\\.public\\.named_t build=[0-9a-z]{12}:1:t[0-9a-z]{1,8}$`,
          ),
       );
    });
