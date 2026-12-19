@@ -19,9 +19,9 @@
  * reports no fingerprint.
  */
 
-import { createHash } from "crypto";
 import type { RecordedBuildIds } from "../materialization/domain/index_upstreams";
 import { quotedIdentifier, quotedPath } from "../malloy_text";
+import { sha256Hex } from "../address/digest";
 
 /**
  * The definitional inputs reported for a single ``#(index)``-tagged
@@ -45,7 +45,8 @@ export interface DimIndexFingerprintInputs {
  * host recomputing the fingerprint in another language gets the same value.
  */
 export function computeSqlFingerprint(compiledSql: string): string {
-   return createHash("sha256").update(compiledSql, "utf8").digest("hex");
+   // Its own preimage, kept: the host recomputes it.
+   return sha256Hex(compiledSql);
 }
 
 const leafOf = (path: string): string => path.split(".").at(-1) ?? path;
