@@ -233,6 +233,9 @@ export type PackageMaterializationView = Omit<
    >;
 };
 
+/** No planned extracts: one list, so a memo over it holds. */
+const NO_PLANNED_EXTRACTS: readonly PlannedExtract[] = Object.freeze([]);
+
 export class PackageMaterialization {
    /**
     * The plan, and everything compiled beside it: its derivation, refresh
@@ -1226,7 +1229,8 @@ export class PackageMaterialization {
       try {
          return this.plan.extractPlan;
       } catch {
-         return [];
+         // One empty list, so a memo over it holds while the plan is made.
+         return NO_PLANNED_EXTRACTS;
       }
    }
 
