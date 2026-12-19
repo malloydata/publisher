@@ -1,0 +1,94 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+import { describe, expect, it } from "bun:test";
+import { storedTextKey } from "../../address/stored_address";
+import { testFileURL } from "../../../test_helpers/test_file_url";
+import type { TablePlan } from "../domain/table_plans";
+import { type AddressReads, textAddressesOf } from "./text_addresses";
+
+const ID = `orders@${testFileURL("pkg/m.malloy")}`;
+
+const TABLES = {
+   [ID]: {
+      kind: "persist",
+      modelPath: "m.malloy",
+      source: { sourceID: ID, name: "orders", connectionName: "duckdb" },
+   } as unknown as TablePlan,
+};
+
+const INPUTS = {
+   port: {
+      environmentName: "env",
+      packageName: "pkg",
+      texts: new Map([
+         [
+            storedTextKey("m.malloy", "orders"),
+            {
+               kind: "source" as const,
+               body: "is duckdb . table ( 'o' )",
+               ancestors: [],
+               aliases: [],
+               givens: [],
+               flags: [],
+            },
+         ],
+      ]),
+   },
+   identities: { duckdb: '["storedIdentity/1"]' },
+   packageFiles: new Map(),
+};
+
+const READS: Record<string, AddressReads> = {
+   [ID]: {
+      reads: [
+         {
+            connectionName: "duckdb",
+            kind: "table",
+            handle: "o",
+            columns: ["id"],
+         },
+      ],
+      sqlOutputs: {},
+   },
+};
+
+describe("textAddressesOf", () => {
+   it("addresses a table whose reads were recorded", () => {
+      const out = textAddressesOf(
+         { tables: TABLES, addressReads: READS },
+         INPUTS,
+      );
+      expect(out[ID]).toMatch(/^[0-9a-f]{64}$/);
+   });
+
+   it("gives no address to a table whose .sql() read's output was not recorded", () => {
+      const reads: Record<string, AddressReads> = {
+         [ID]: {
+            reads: [
+               {
+                  connectionName: "duckdb",
+                  kind: "sql",
+                  handle: "sql:q",
+                  columns: "all",
+               },
+            ],
+            sqlOutputs: {},
+         },
+      };
+      expect(
+         textAddressesOf({ tables: TABLES, addressReads: reads }, INPUTS)[ID],
+      ).toEqual({
+         untextable: "the output of its read sql:q was not recorded",
+      });
+   });
+
+   it("gives no address to a table whose reads were not recorded", () => {
+      expect(textAddressesOf({ tables: TABLES }, INPUTS)[ID]).toEqual({
+         untextable: "what its build reads was not read",
+      });
+      expect(
+         textAddressesOf({ tables: TABLES, addressReads: {} }, INPUTS)[ID],
+      ).toEqual({ untextable: "what its build reads was not read" });
+   });
+});

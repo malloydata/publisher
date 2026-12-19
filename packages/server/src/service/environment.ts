@@ -188,6 +188,12 @@ import {
    refuseListedDestinationSchema,
 } from "./destination_overlap";
 import {
+   createSyncSchemas,
+   landingSchemas,
+   type LandedSchemas,
+   type LandingSchemas,
+} from "./sync_schemas";
+import {
    BUILD_PLAN_REFRESH_WAIT_MS,
    type PackageMaterialization,
    SimulationCache,
@@ -1009,6 +1015,17 @@ export class Environment {
     * CONNECTION_CHANGES_KEPT only.
     */
    private connectionChanges: { generation: number; names: string[] }[] = [];
+   /** The names of the environment's syncs as the store last read them: none before it has. */
+   private syncNames: readonly string[] = [];
+   /** The schemas landed in each storage destination, under the destination's configuration at the time: a changed destination may be another catalog, so its schemas are landed again. */
+   private landedSchemas = new Map<
+      string,
+      { destination: string; schemas: Set<string> }
+   >();
+   /** Admin schema drops this replica has finished: a landing that began before one keeps no receipt, since its create may have found the schema the drop was removing. */
+   private dropsForgotten = 0;
+   /** A schema may exist that a connection attached before it cannot read: set when a landing may have made one, cleared by the reopen that follows. */
+   private reopenPending = false;
    /**
     * The copies waiting to re-derive their build plan after a connection
     * edit, and the retry of one the load pool failed (see
@@ -1267,10 +1284,10 @@ export class Environment {
    }
 
    /**
-    * Apply a create-or-PATCH body. `persist`, when given, writes what the
-    * body changed (the readme, and each list it carries as the list's new
-    * state), under the connection lock and after every check that can
-    * refuse. The README file is written first and put back if that write
+    * Apply a create-or-PATCH body. `persist`, when given, is called once and
+    * writes what the body changed (the readme, and each list it carries as
+    * the list's new state, with nothing at all for a body that carries
+    * none), under the connection lock and after every check that can refuse. The README file is written first and put back if that write
     * fails; memory changes last, so a write that fails leaves the
     * environment as it was.
     */
@@ -1327,15 +1344,7 @@ export class Environment {
             ) {
                // The extract schemas a managed connection reads follow the
                // destinations over its catalog: re-attached with the new ones.
-               nextConnectionsOnly = buildEnvironmentMalloyConfig(
-                  this.apiConnections,
-                  this.environmentPath,
-                  true,
-                  {
-                     destinations: nextDestinations,
-                     environmentName: this.environmentName,
-                  },
-               );
+               nextConnectionsOnly = this.reopenedConnections(nextDestinations);
             }
 
             // Everything that can refuse runs before anything is assigned, and the lock keeps a connection add from checking against the pair this replaces.
@@ -1393,19 +1402,177 @@ export class Environment {
                );
             }
          });
-      } else if (payload.readme !== undefined) {
+      } else if (payload.readme !== undefined || options.persist) {
          const readme = payload.readme;
          // Under the same lock as a PATCH that carries lists, so two PATCHes
          // cannot leave the file, the store and memory with different readmes.
+         // A body that carries neither still persists, since the store's
+         // request may carry syncs.
          await this.runConnectionUpdateExclusive(async () => {
             await this.writeReadmeThenPersist(readme, async () => {
-               await options.persist?.({ readme });
+               await options.persist?.(readme === undefined ? {} : { readme });
             });
-            this.metadata.readme = readme;
+            if (readme !== undefined) this.metadata.readme = readme;
          });
       }
 
       return this;
+   }
+
+   /** The connections as they stand, built again over `destinations`: each attaches afresh, so it sees the schemas its catalog holds now. */
+   private reopenedConnections(destinations: ApiConnection[]) {
+      return buildEnvironmentMalloyConfig(
+         this.apiConnections,
+         this.environmentPath,
+         true,
+         { destinations, environmentName: this.environmentName },
+      );
+   }
+
+   /** The schemas of this environment's syncs that land in the catalog `lake` names (folded): what an admin write refuses, since a sync's builder owns them. */
+   public syncSchemasIn(lake: ApiConnection): string[] {
+      return landingSchemas(
+         this.apiConnections,
+         this.namedDestinations(),
+         this.syncs(),
+      )
+         .filter(({ destination }) =>
+            destinationOverlaps([lake], [destination]).some(
+               (o) => o.sameCatalog,
+            ),
+         )
+         .flatMap(({ schemas }) => schemas.map((s) => s.toLowerCase()));
+   }
+
+   /** Makes each sync's schema where its landing connection reads it, then re-opens the connections when one was made or `reopen` says a sync was added: one attached earlier scoped its storage secret without it. A pair already landed is not opened again, so a push that repeats one touches no catalog. */
+   public async landSyncs(
+      names: readonly string[],
+      { reopen = false }: { reopen?: boolean } = {},
+   ): Promise<void> {
+      // Simulated materialization writes nothing to a lake.
+      if (simulationActive()) return;
+      const { landing, fresh } = await this.runConnectionUpdateExclusive(
+         async () => {
+            const landing = landingSchemas(
+               this.apiConnections,
+               this.namedDestinations(),
+               names,
+            );
+            return { landing, fresh: this.notYetLanded(landing) };
+         },
+      );
+      if (landing.length === 0) return;
+      const dropsBefore = this.dropsForgotten;
+      // Outside the lock: attaching a destination and running DDL is network I/O.
+      const made =
+         fresh.length > 0
+            ? await createSyncSchemas(fresh, {
+                 name: this.environmentName,
+                 path: this.environmentPath,
+              })
+            : [];
+      if (this.dropsForgotten === dropsBefore) this.recordLanded(made);
+      // A pair whose create failed is left out of `made`, and is tried again by the next push.
+      const incomplete = made.length < fresh.length;
+      // A failed create may have made schemas before it failed, which the retry then finds present.
+      if (
+         reopen ||
+         incomplete ||
+         made.some(({ created }) => created.length > 0)
+      ) {
+         this.reopenPending = true;
+      }
+      // Every create failed.
+      if (!this.reopenPending || (fresh.length > 0 && made.length === 0))
+         return;
+      await this.runConnectionUpdateExclusive(async () =>
+         this.updateConnections(this.reopenedConnections(this.destinations)),
+      );
+      this.reopenPending = incomplete;
+   }
+
+   /** The schemas each destination holds for a sync as the configuration stands now. */
+   private activeLanding(): Map<string, Set<string>> {
+      return new Map(
+         landingSchemas(
+            this.apiConnections,
+            this.namedDestinations(),
+            this.syncNames,
+         ).map(({ destination, schemas }) => [
+            destination.name ?? "",
+            new Set(schemas),
+         ]),
+      );
+   }
+
+   /** Remembers the schemas a landing made whole, but only those still landing here: a sync or connection edited while it ran may have left a schema an admin can drop. */
+   private recordLanded(made: readonly LandedSchemas[]): void {
+      const active = this.activeLanding();
+      for (const entry of made) {
+         const name = entry.destination.name ?? "";
+         const schemas = entry.schemas.filter((s) => active.get(name)?.has(s));
+         if (schemas.length === 0) continue;
+         const signature = JSON.stringify(entry.destination);
+         const landed = this.landedSchemas.get(name);
+         if (landed?.destination !== signature) {
+            this.landedSchemas.set(name, {
+               destination: signature,
+               schemas: new Set(schemas),
+            });
+         } else {
+            for (const schema of schemas) landed.schemas.add(schema);
+         }
+      }
+   }
+
+   /** Forgets each landed schema whose pair has gone: nothing protected it meanwhile, so an admin may have dropped it, and the pair returning must create it again. */
+   private forgetUnlandedPairs(): void {
+      const active = this.activeLanding();
+      for (const [name, landed] of this.landedSchemas) {
+         for (const schema of landed.schemas) {
+            if (!active.get(name)?.has(schema)) landed.schemas.delete(schema);
+         }
+      }
+   }
+
+   /** Forgets a landed schema of the catalog `lake` names: an admin drop finished, so one that was landed while it ran may now be gone, and the next landing must create it. */
+   public forgetLanded(lake: ApiConnection, schema: string): void {
+      this.dropsForgotten++;
+      const dropped = schema.toLowerCase();
+      for (const { destination, schemas } of landingSchemas(
+         this.apiConnections,
+         this.namedDestinations(),
+         this.syncNames,
+      )) {
+         if (
+            !destinationOverlaps([lake], [destination]).some(
+               (o) => o.sameCatalog,
+            )
+         ) {
+            continue;
+         }
+         const landed = this.landedSchemas.get(destination.name ?? "");
+         for (const s of schemas) {
+            if (s.toLowerCase() === dropped) landed?.schemas.delete(s);
+         }
+      }
+   }
+
+   /** The pairs of `landing` that this environment has not landed under its destinations as they stand. */
+   private notYetLanded(landing: readonly LandingSchemas[]): LandingSchemas[] {
+      return landing
+         .map((entry) => {
+            const landed = this.landedSchemas.get(entry.destination.name ?? "");
+            const same =
+               landed?.destination === JSON.stringify(entry.destination);
+            return {
+               ...entry,
+               schemas: entry.schemas.filter(
+                  (schema) => !(same && landed.schemas.has(schema)),
+               ),
+            };
+         })
+         .filter((entry) => entry.schemas.length > 0);
    }
 
    static async create(
@@ -1639,6 +1806,7 @@ export class Environment {
       this.destinations = next;
       this.destinationsAuthoritative = true;
       this.warnOnDestinationOverlap();
+      this.forgetUnlandedPairs();
 
       // An orchestrator re-pushing its desired state on a loop must not
       // re-attach every destination each cycle, so an equal list (ignoring
@@ -1784,6 +1952,17 @@ export class Environment {
             () => previous.releaseConnections(),
          );
       }
+   }
+
+   /** The names of the environment's syncs as the store last read them: none before it has. */
+   public syncs(): readonly string[] {
+      return this.syncNames;
+   }
+
+   /** Take the names of the environment's syncs as the store holds them. */
+   public setSyncs(names: readonly string[]): void {
+      this.syncNames = names;
+      this.forgetUnlandedPairs();
    }
 
    /**
@@ -9466,7 +9645,7 @@ export class Environment {
                step: "bind",
                hostOwned: true,
                error:
-                  `bound to a host manifest (${manifestLocation}) while the ` +
+                  `bound to a host manifest (${redactLocation(manifestLocation)}) while the ` +
                   `run built: its tables are served from that manifest, so ` +
                   `this run's tables are not served`,
             };
@@ -12231,6 +12410,7 @@ export class Environment {
       const previousConnections = this.apiConnections;
       this.apiConnections = malloyConfig.apiConnections;
       this.warnOnDestinationOverlap();
+      this.forgetUnlandedPairs();
       if (previousMalloyConfig !== malloyConfig) {
          this.refreshBuildPlans(
             changedConnectionNames(previousConnections, this.apiConnections),

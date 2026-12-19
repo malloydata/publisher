@@ -13,7 +13,6 @@ import {
 import {
    asFetchFailure,
    folderKeyPrefix,
-   loggedLocation,
    nothingAt,
    pathInFolder,
    settledOrThrow,
@@ -22,7 +21,7 @@ import {
    type PackageSource,
 } from "./types";
 import { assertDistinctLocalNames } from "./local_names";
-import { downloadAndUnzip, writeBody } from "./zip";
+import { capped, downloadAndUnzip, MAX_ARCHIVE_BYTES, writeBody } from "./zip";
 
 /** An `s3://bucket/prefix` location (a `.zip` key is one archive). */
 export function isS3URL(location: string): boolean {
@@ -32,7 +31,10 @@ export function isS3URL(location: string): boolean {
 /** Every object under an S3 prefix, or one archive extracted. */
 export class S3PackageSource implements PackageSource {
    /** `client` builds the S3 client on first use, so construction does no I/O. */
-   constructor(private readonly client: () => S3) {}
+   constructor(
+      private readonly client: () => S3,
+      private readonly maxArchiveBytes = MAX_ARCHIVE_BYTES,
+   ) {}
 
    async fetch(
       s3Path: string,
@@ -72,15 +74,26 @@ export class S3PackageSource implements PackageSource {
                   s3Client.send(command, abort),
                   signal,
                ).catch(failed);
-               if (!item.Body) throw nothingAt(s3Path);
-               await writeBody(item.Body, zipFilePath).catch(failed);
+               const body = item.Body;
+               if (!body) throw nothingAt(s3Path);
+               await writeBody(
+                  {
+                     transformToWebStream: () =>
+                        capped(
+                           body.transformToWebStream(),
+                           redactLocation(s3Path),
+                           this.maxArchiveBytes,
+                        ),
+                  },
+                  zipFilePath,
+               ).catch(failed);
             },
             redactLocation(s3Path),
             // Stops the extract too, as it stops the download.
             signal,
          );
          logger.info(
-            `Downloaded S3 zip file ${loggedLocation(s3Path)} to ${absoluteDirPath}`,
+            `Downloaded S3 zip file ${redactLocation(s3Path)} to ${absoluteDirPath}`,
          );
          return;
       }
@@ -157,7 +170,7 @@ export class S3PackageSource implements PackageSource {
          await writeBody(item.Body, entry.absolutePath).catch(failedIn);
       });
       logger.info(
-         `Downloaded S3 directory ${loggedLocation(s3Path)} to ${absoluteDirPath}`,
+         `Downloaded S3 directory ${redactLocation(s3Path)} to ${absoluteDirPath}`,
       );
    }
 }

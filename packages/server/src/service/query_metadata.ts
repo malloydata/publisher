@@ -81,7 +81,7 @@ const PROPERTY_NAME_RE = /^[A-Za-z0-9_]+$/;
  * unqueryable in `QUERY_HISTORY`. So the budget is enforced here, on the
  * serialized size, by dropping whole properties.
  */
-const MAX_SERIALIZED_LENGTH = 2000;
+export const MAX_SERIALIZED_LENGTH = 2000;
 
 /** Printable ASCII (0x20-0x7e) except `"`, which would break the comment form. */
 function isRenderableValue(value: string): boolean {

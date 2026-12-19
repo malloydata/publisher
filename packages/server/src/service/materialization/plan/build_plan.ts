@@ -34,6 +34,7 @@ import type { KeyCheckCompiler } from "../domain/key_check";
 import {
    modelDefIfAny,
    modelDefOf,
+   modelDefOfModel,
    plannedModelDefOf,
    sourceDefOf,
 } from "../../governance/ir/compiled_model";
@@ -303,7 +304,16 @@ import type { WirePackageMaterialization } from "./plan_layers";
 import type {
    BoundTableContract,
    BuildPlanPackage,
+   PackageFileData,
+   StoredAddressPort,
 } from "../domain/plan_input";
+import {
+   type AddressReads,
+   collectAddressReads,
+   packageFileCandidates,
+   type StoredAddressInputs,
+   textAddressesOf,
+} from "./text_addresses";
 
 // What importers outside plan/ read through this module, the one plan/
 // module the import-direction rule admits them to (run_plan.ts, model.ts
@@ -533,6 +543,8 @@ export interface BuildPlanParts {
    accessReads: string[];
    /** See {@link CompiledBuildPlan.servedThroughFreshness}: every model's. */
    servedThroughFreshness: Record<string, ServedThroughFreshness>;
+   /** See {@link CompiledBuildPlan.addressReads}: every model's. */
+   addressReads: Record<string, AddressReads>;
 }
 
 export function emptyBuildPlanParts(): BuildPlanParts {
@@ -546,6 +558,7 @@ export function emptyBuildPlanParts(): BuildPlanParts {
       omittedSources: [],
       accessReads: [],
       servedThroughFreshness: {},
+      addressReads: {},
    };
 }
 
@@ -574,6 +587,9 @@ export function mergeBuildPlanParts(
       ...new Set([...into.accessReads, ...from.accessReads]),
    ].sort();
    Object.assign(into.servedThroughFreshness, from.servedThroughFreshness);
+   for (const [sourceID, reads] of Object.entries(from.addressReads)) {
+      into.addressReads[sourceID] ??= reads;
+   }
 }
 
 /**
@@ -1525,6 +1541,15 @@ export async function collectModelBuildPlan(
    addModelFreshnessFindings(parts, args.malloyModel, args.modelPath);
    await collectGeneratedTables(parts, args);
    collectPersistLines(parts, args);
+   const authorDef = modelDefOfModel(args.malloyModel);
+   collectAddressReads(
+      parts.addressReads,
+      {
+         contents: authorDef.contents,
+         sourceRegistry: authorDef.sourceRegistry,
+      },
+      parts,
+   );
 }
 
 type CollectArgs = Parameters<typeof collectModelBuildPlan>[1];
@@ -2792,6 +2817,11 @@ export function finishBuildPlan(
        * nowhere else, since plan/ reads no setting.
        */
       planProxiesAsHost?: boolean;
+      /**
+       * What the tables' text addresses read of the package
+       * ({@link textAddressesOf}); absent, none is computed.
+       */
+      storedAddress?: StoredAddressInputs;
    },
 ): FinishedBuildPlan {
    const plan = {
@@ -2829,6 +2859,15 @@ export function finishBuildPlan(
       ...plan,
       tableFolds,
       addresses: planAddresses({ ...plan, tableFolds }),
+      // Beside the address, never instead of it: nothing reads it yet.
+      ...(ctx.storedAddress
+         ? {
+              textAddresses: textAddressesOf(
+                 { ...plan, tableFolds },
+                 ctx.storedAddress,
+              ),
+           }
+         : {}),
    };
    type Full = typeof full;
    return applyRefusals<Full>(full, [
@@ -3244,12 +3283,18 @@ export async function finishPackagePlan(
        * none is read and none is refused for it: a spec's.
        */
       readTargetContainers?: TargetContainerPlanReader;
+      /**
+       * The package's answers for the tables' text addresses
+       * (`BuildPlanPackage.storedAddressPort`); absent, none is computed.
+       */
+      storedAddressPort?: StoredAddressPort;
    },
 ): Promise<FinishedBuildPlan> {
    const {
       getMalloyConnection,
       readUpstreamSchemas,
       readTargetContainers,
+      storedAddressPort,
       ...finish
    } = ctx;
    const connections = await resolvePackageConnections(
@@ -3275,13 +3320,55 @@ export async function finishPackagePlan(
       readTargetContainers && containers.length > 0
          ? await readTargetContainers(containers)
          : undefined;
+   const storedAddress = storedAddressPort
+      ? await storedAddressInputsOf(storedAddressPort, parts, {
+           connections,
+           planProxiesAsHost: finish.planProxiesAsHost,
+        })
+      : undefined;
    return finishBuildPlan(parts, {
       ...finish,
+      ...(storedAddress ? { storedAddress } : {}),
       connectionDigests,
       ...(upstreamSchemas ? { upstreamSchemas } : {}),
       ...(targetContainers ? { targetContainers } : {}),
       connections,
    });
+}
+
+/**
+ * The port's answers for a plan's text addresses, settled: each
+ * connection's stored identity, read from the connection as built (the
+ * digest it falls back to the driver's, recorded before any fingerprint
+ * replaced `getDigest`), and each package file a read names.
+ */
+async function storedAddressInputsOf(
+   port: StoredAddressPort,
+   parts: BuildPlanParts,
+   ctx: {
+      connections: Map<string, MalloyConnection>;
+      planProxiesAsHost?: boolean;
+   },
+): Promise<StoredAddressInputs> {
+   const identities: Record<string, string> = {};
+   for (const [name, connection] of ctx.connections) {
+      try {
+         identities[name] = port.connectionIdentity(name, connection);
+      } catch {
+         // No identity: its tables have no text address, never a guessed one.
+      }
+   }
+   const packageFiles = new Map<string, readonly PackageFileData[]>();
+   for (const { connectionName, handle } of packageFileCandidates(
+      parts.addressReads,
+   )) {
+      const files = await port.packageFiles(connectionName, handle);
+      if (files.length > 0) {
+         packageFiles.set(JSON.stringify([connectionName, handle]), files);
+      }
+   }
+   const { connectionIdentity: _i, packageFiles: _f, ...rest } = port;
+   return { port: rest, identities, packageFiles };
 }
 
 /**

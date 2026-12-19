@@ -166,7 +166,7 @@ export const DEPRECATIONS = [
                "each extract's build instruction that names it alone, at the run's create",
             warning: {
                code: "deprecated-extract-generation-alias",
-               text: "An extract's build instruction names its generation as extract.generation. Deprecated in 0.26.0, refusal (400) planned for 0.27.0: send BuildInstruction.generation",
+               text: "An extract's build instruction names its generation as extract.generation. Deprecated in 0.26.0, refusal (400) planned for 0.28.0: send BuildInstruction.generation",
             },
          },
          {
@@ -174,7 +174,7 @@ export const DEPRECATIONS = [
             countedAt: "each bound extract entry that names it alone, per bind",
             warning: {
                code: "deprecated-extract-generation-entry",
-               text: "A bound extract entry names its generation only as extract.generation. Deprecated in 0.26.0, refusal planned for 0.27.0: the host should send the entry's generation as top-level generation",
+               text: "A bound extract entry names its generation only as extract.generation. Deprecated in 0.26.0, refusal planned for 0.28.0: the host should send the entry's generation as top-level generation",
             },
          },
       ],
@@ -201,7 +201,7 @@ export const DEPRECATIONS = [
             countedAt: "each such build instruction, at the run's create",
             warning: {
                code: "deprecated-build-instruction-destination",
-               text: "A build instruction names a destination for a stored table of a managed connection, which is ignored: the table is built in the connection. Deprecated in 0.26.0, refusal (400) planned for 0.27.0: omit destination for a stored table",
+               text: "A build instruction names a destination for a stored table of a managed connection, which is ignored: the table is built in the connection. Deprecated in 0.26.0, refusal (400) planned for 0.28.0: omit destination for a stored table",
             },
          },
       ],
@@ -236,6 +236,116 @@ export const DEPRECATIONS = [
          },
       ],
       docs: "docs/freshness.md",
+   },
+
+   // ── The session broker's retirements (0.27.0): its response fields go in
+   // 0.28.0, as the 0.27 guide announced; its settings stay until 1.0.0 ─────
+   {
+      id: "sessions-per-database",
+      kind: "deprecation",
+      surface: "setting",
+      oldForm:
+         "`sessions.perDatabase` (and its old names `PUBLISHER_POSTGRES_POOL_MAX`, `--postgres-pool-max` and the file's `postgres.poolMax`) and `sessions.statementsPerDatabase`, ignored",
+      replacement:
+         "`sessions.queryPoolSize` and `sessions.buildPoolSize`, or a connection's own `queryPoolSize` and `buildPoolSize`",
+      stage: "ignored",
+      deprecatedIn: "0.27.0",
+      removeIn: "1.0.0",
+      waitsOn: {
+         party: SERVICE,
+         note: "the control plane still sends `sessions.perDatabase`; kept, as the other retired settings are, until 1.0.0",
+      },
+      uses: [],
+      uncountedBecause:
+         "read by nothing: startup warns about each one set (settings/registry/retired.ts), before telemetry starts",
+      docs: "docs/database-sessions.md",
+   },
+   {
+      id: "connection-session-limit",
+      kind: "deprecation",
+      surface: "api-field",
+      oldForm: "a connection's `sessionLimit`, ignored",
+      replacement: "the connection's `queryPoolSize` and `buildPoolSize`",
+      stage: "ignored",
+      deprecatedIn: "0.27.0",
+      removeIn: "1.0.0",
+      waitsOn: {
+         party: SERVICE,
+         note: "the 0.27 guide announced its refusal for no release, and a connection the control plane stores may carry it; the `connection_session_limit` counter is the evidence",
+      },
+      uses: [
+         {
+            feature: "connection_session_limit",
+            countedAt:
+               "each load of a connection that sets it (connection_config.ts)",
+            warning: {
+               text: "Connection '{{connection}}' sets sessionLimit, which is ignored: pools are per connection now. Size this connection with queryPoolSize and buildPoolSize, or every connection with sessions.queryPoolSize and sessions.buildPoolSize. sessionLimit is refused in a later release.",
+            },
+         },
+      ],
+      docs: "docs/database-sessions.md",
+   },
+   {
+      id: "status-databases",
+      kind: "deprecation",
+      surface: "api-field",
+      oldForm: "`/status` (and `get_status`) `databases`",
+      replacement: "`connections`",
+      stage: "accepted",
+      deprecatedIn: "0.27.0",
+      removeIn: "0.28.0",
+      uses: [],
+      uncountedBecause:
+         "a field the server writes: it cannot see whether a client reads it",
+      docs: "docs/database-sessions.md",
+   },
+   {
+      id: "pool-lane",
+      kind: "deprecation",
+      surface: "api-field",
+      oldForm:
+         "`pool.lane` on a `QUERY_RESOURCES_EXHAUSTED` body's session-pool refusal",
+      replacement:
+         "`pool.class` (`query` or `build`), with `catalogConnection: true` for a catalog read",
+      stage: "accepted",
+      deprecatedIn: "0.27.0",
+      removeIn: "0.28.0",
+      uses: [],
+      uncountedBecause:
+         "a field the server writes: it cannot see whether a client reads it",
+      docs: "docs/database-sessions.md",
+   },
+   {
+      id: "db-session-metric-lane",
+      kind: "deprecation",
+      surface: "api-value",
+      oldForm:
+         "the `lane` label on the `publisher_db_session*` metrics (`query`, `build`, or `metadata` for a catalog read)",
+      replacement:
+         'the `class` and `catalog` labels (`lane="metadata"` is `catalog="true"`)',
+      stage: "accepted",
+      deprecatedIn: "0.27.0",
+      removeIn: "0.28.0",
+      uses: [],
+      uncountedBecause:
+         "a label the server writes: it cannot see whether a dashboard reads it",
+      docs: "docs/database-sessions.md",
+   },
+   {
+      id: "pool-cause-lane-statements",
+      kind: "deprecation",
+      surface: "api-value",
+      oldForm:
+         "`pool.cause` values `lane` and `statements`, still listed in the schema",
+      replacement:
+         "none: never sent since 0.27.0; a session-pool refusal's cause is `queue_full`, `cap`, `breaker`, `login_rate` or `total`",
+      stage: "accepted",
+      deprecatedIn: "0.27.0",
+      removeIn: "0.28.0",
+      uses: [],
+      uncountedBecause:
+         "never sent: they stay in the schema only, so a client that switches over the cause still compiles",
+      docs: "docs/database-sessions.md",
    },
 
    // ── Gated, kept until 1.0.0 unless pulled forward ─────────────────────────

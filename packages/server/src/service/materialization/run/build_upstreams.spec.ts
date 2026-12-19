@@ -7,11 +7,11 @@ import type { ManifestEntry } from "../domain/types";
 import {
    builtFromOf,
    manifestExcludingStorage,
-   manifestForCompiler,
    strictMissSourceId,
    upstreamReuseFromManifest,
 } from "./build_upstreams";
 import {
+   fileForCompiler,
    resolveUpstream,
    unusableEntryDetail,
    type UpstreamFacts,
@@ -509,7 +509,7 @@ describe("upstreamReuseFromManifest", () => {
    });
 });
 
-describe("manifestForCompiler", () => {
+describe("fileForCompiler", () => {
    const facts = {
       addressBySourceId: {
          "p@m": "addr-p-with-destination",
@@ -530,7 +530,7 @@ describe("manifestForCompiler", () => {
          },
          strict: true,
       } as never;
-      const out = manifestForCompiler(full, facts) as unknown as {
+      const out = fileForCompiler(full, facts) as unknown as {
          entries: Record<string, unknown>;
          strict: boolean;
       };
@@ -547,7 +547,7 @@ describe("manifestForCompiler", () => {
    });
    it("returns the same manifest when nothing needs aliasing", () => {
       const full = { entries: { "addr-u": {} } } as never;
-      expect(manifestForCompiler(full, facts)).toBe(full);
+      expect(fileForCompiler(full, facts)).toBe(full);
    });
 });
 

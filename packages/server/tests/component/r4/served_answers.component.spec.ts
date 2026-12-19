@@ -13,6 +13,7 @@
  */
 
 import { DuckDBConnection } from "@malloydata/db-duckdb";
+import { replaceOnPrototype } from "../../../src/test_helpers/duckdb_prototype_spy";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { unrecordedAudit } from "../../../src/service/access_record";
 import { QueryPrivileges } from "../../../src/service/model_query_request";
@@ -33,15 +34,20 @@ const proto = DuckDBConnection.prototype as unknown as Record<
    string,
    (this: unknown, sql: string, ...rest: unknown[]) => unknown
 >;
-const originals = new Map<string, (typeof proto)[string]>();
+const restorers: (() => void)[] = [];
 for (const method of ["runSQL", "runSQLStream", "runRawSQL"]) {
    const original = proto[method];
    if (typeof original !== "function") continue;
-   originals.set(method, original);
-   proto[method] = function (sql: string, ...rest: unknown[]) {
-      statements.push(sql);
-      return original.call(this, sql, ...rest);
-   };
+   restorers.push(
+      replaceOnPrototype(
+         proto,
+         method,
+         function (this: unknown, sql: string, ...rest: unknown[]) {
+            statements.push(sql);
+            return original.call(this, sql, ...rest);
+         },
+      ),
+   );
 }
 
 function takeSQL(): string {
@@ -136,7 +142,7 @@ beforeAll(async () => {
 afterAll(async () => {
    restore();
    await freshLoadPool();
-   for (const [method, original] of originals) proto[method] = original;
+   for (const undo of restorers.reverse()) undo();
 });
 
 /**
