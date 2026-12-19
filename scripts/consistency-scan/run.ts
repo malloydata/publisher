@@ -21,12 +21,7 @@ import { isAbsolute, join, relative, resolve, sep } from "node:path";
  * code fails the load. annotation-placement.ts gives each finding's severity
  * as the server decides it.
  */
-const WARNING_CODES = new Set([
-  "deprecated-persist-keys",
-  "storage-rewritten",
-  "annotation-deleted-key-reset",
-  "reserved",
-]);
+const WARNING_CODES = new Set(["annotation-deleted-key-reset", "reserved"]);
 
 /** The code the server fails a bad freshness declaration with, by where it is written. */
 const FRESHNESS_CODES: Record<string, string> = {

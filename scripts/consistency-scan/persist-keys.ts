@@ -1,8 +1,8 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-// Persist keys and storage= (#2318, #2319): the annotations Publisher 0.19.1
-// fails at load, or warns about and will fail in a future release.
+// Persist keys and storage= (#2318, #2319): the annotations Publisher 0.28.0
+// fails at load: a positive `#@ persist`, bare or keyed, and `storage=`.
 //
 //   bun persist-keys.ts <publisher-checkout> <dir> [<dir> ...] > findings.jsonl
 //
@@ -112,7 +112,7 @@ function scanFile(file: string, out: Finding[]): void {
       } else {
         push(
           note,
-          "storage-rewritten",
+          "storage-retired",
           EXTRACT_REWRITE(declaration.storageOf(tag)),
         );
       }
@@ -122,8 +122,18 @@ function scanFile(file: string, out: Finding[]): void {
     if (placement === "source" && routeTag(sigil, "@")?.has("persist")) {
       sourceStorage("@", sigil, "persist-invalid");
     }
-    for (const f of persistKeyFindings(group)) {
+    const keyed = persistKeyFindings(group);
+    for (const f of keyed) {
       push(f.note, f.code, f.rewrite ?? f.message);
+    }
+    // A positive `#@ persist` with no Publisher key fails the load too
+    // (persist-retired); `#@ -persist` stays valid.
+    if (keyed.length === 0 && routeTag(sigil, "@")?.has("persist")) {
+      push(
+        noteSetting(sigil, "@", ["persist"]) ?? sigil[0],
+        "persist-retired",
+        "#(materialize)",
+      );
     }
 
     const materialize = onRoute("materialize");
@@ -162,7 +172,7 @@ function scanFile(file: string, out: Finding[]): void {
       } else {
         push(
           note,
-          "storage-rewritten",
+          "storage-retired",
           "remove storage=: the rollup is built in its base's own warehouse",
         );
       }
