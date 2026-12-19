@@ -9,6 +9,7 @@
 import { describe, expect, it, spyOn } from "bun:test";
 import {
    BadRequestError,
+   EnvironmentNotFoundError,
    MaterializationConflictError,
    MaterializationNotFoundError,
 } from "../../../errors";
@@ -67,6 +68,8 @@ function harness(opts: {
    >();
    /** What the next scheduler creates throw instead of starting a run. */
    const createFaults: Error[] = [];
+   /** What every run read throws while set. */
+   const readFault: { error?: Error } = {};
 
    function startRun(
       packageName: string,
@@ -111,6 +114,7 @@ function harness(opts: {
          return { id: run.id, status: "PENDING", createdAt: run.createdAt };
       },
       getMaterialization: async (_env: string, _pkg: string, id: string) => {
+         if (readFault.error) throw readFault.error;
          const run = runs.find((r) => r.id === id);
          if (!run) throw new MaterializationNotFoundError(`no ${id}`);
          return {
@@ -163,6 +167,7 @@ function harness(opts: {
       runs,
       planned,
       createFaults,
+      readFault,
       startRun,
       /** The scheduler's runs, as `package@hh:mm`, in the order they began. */
       started: () =>
@@ -241,6 +246,30 @@ describe("MaterializationScheduler: the cap on scheduled runs in flight", () => 
       h.startRun("other", "on_demand", 3 * HOUR);
       await h.tickAt(T0);
       expect(h.started()).toEqual(["p1@00:00"]);
+   });
+
+   it("frees a run's place under the cap once its environment is gone, and keeps it on any other read failure", async () => {
+      const warn = spyOn(logger, "warn").mockImplementation(() => logger);
+      try {
+         const h = harness({
+            packages: names(2),
+            maxRuns: 1,
+            buildMs: 3 * HOUR,
+         });
+         await h.tickAt(T0);
+         expect(h.started()).toEqual(["p1@00:00"]);
+         // A read that fails for a reason that may clear keeps it counted.
+         h.readFault.error = new Error("store busy");
+         await h.tickAt(T0 + MINUTE);
+         expect(h.started()).toEqual(["p1@00:00"]);
+         // Its environment was deleted: nothing is left to count.
+         h.readFault.error = new EnvironmentNotFoundError("e is gone");
+         await h.tickAt(T0 + 2 * MINUTE);
+         h.readFault.error = undefined;
+         expect(h.started()).toEqual(["p1@00:00", "p2@00:02"]);
+      } finally {
+         warn.mockRestore();
+      }
    });
 
    it("fires every due schedule at once with no cap (0)", async () => {
