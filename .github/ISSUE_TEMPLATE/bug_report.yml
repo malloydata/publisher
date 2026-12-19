@@ -1,0 +1,76 @@
+name: Bug report
+description: Something in Publisher does not work as documented.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting. The version and how you run Publisher let us reproduce the problem and say which release fixes it.
+        For a security problem, do not open an issue: follow [SECURITY.md](https://github.com/malloydata/publisher/blob/main/SECURITY.md).
+
+  - type: input
+    id: version
+    attributes:
+      label: Publisher version
+      description: |
+        Read `version` from the server: `curl -s http://localhost:4000/api/v0/status | jq -r .version`
+        (or the `get_status` MCP tool, or the Docker image tag). Write "unknown" only if the server will not start.
+      placeholder: "0.27.3"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: install
+    attributes:
+      label: How you run Publisher
+      options:
+        - npx @malloy-publisher/server
+        - Docker image
+        - From a clone of this repository
+        - A package scaffolded with create-malloy-package
+        - Inside Credible
+        - Other (say below)
+    validations:
+      required: true
+
+  - type: input
+    id: databases
+    attributes:
+      label: Database connections involved
+      description: For example DuckDB, BigQuery, Snowflake, Postgres. Leave blank if none.
+      placeholder: "DuckDB, Snowflake"
+
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened, and what you expected
+      description: Include the request or query, and the full error message or response.
+    validations:
+      required: true
+
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Steps to reproduce
+      description: The smallest package or Malloy that shows the problem helps most. Remove anything private.
+      placeholder: |
+        1. Start the server with ...
+        2. Run ...
+        3. See ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: status
+    attributes:
+      label: Server status and logs
+      description: |
+        The output of `curl -s http://localhost:4000/api/v0/status | jq '{version, operationalState, loadErrors}'`,
+        and any relevant log lines. Remove credentials and private data.
+      render: text
+
+  - type: input
+    id: platform
+    attributes:
+      label: Operating system and Node version
+      placeholder: "macOS 15, Node 22.11"
