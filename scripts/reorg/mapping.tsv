@@ -814,4 +814,4 @@ file	2 aggregates and request path	service/sync_names.ts	service/syncs/sync_name
 spec-named		service/sync_schemas.spec.ts	service/syncs/sync_schemas.spec.ts
 spec-cross		service/sync_schemas_postgres.spec.ts	service/syncs/sync_schemas_postgres.spec.ts
 spec-cross		service/sync_name_parity.spec.ts	service/syncs/sync_name_parity.spec.ts
-spec-cross		service/sync_view.spec.ts	service/syncs/sync_view.spec.ts
+spec-cross		service/sync_view.spec.ts	service/connections/sync_view.spec.ts

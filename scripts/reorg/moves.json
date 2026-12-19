@@ -2373,13 +2373,6 @@
   },
   {
    "phase": "M2",
-   "kind": "spec-cross",
-   "from": "service/sync_view.spec.ts",
-   "to": "service/syncs/sync_view.spec.ts",
-   "added": "2026-12-19"
-  },
-  {
-   "phase": "M2",
    "kind": "spec-named",
    "from": "service/theme_store.spec.ts",
    "to": "service/server_root/theme_store.spec.ts"
@@ -4272,6 +4265,13 @@
    "kind": "spec-cross",
    "from": "service/strict_miss_contract.spec.ts",
    "to": "service/materialization/run/strict_miss_contract.spec.ts"
+  },
+  {
+   "phase": "M4",
+   "kind": "spec-cross",
+   "from": "service/sync_view.spec.ts",
+   "to": "service/connections/sync_view.spec.ts",
+   "added": "2026-12-19"
   }
  ]
 }

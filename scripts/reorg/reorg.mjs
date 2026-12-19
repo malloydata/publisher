@@ -630,6 +630,25 @@ const GUARD_EDITS = [
   },
   {
     file: `${SRC}/import_direction.spec.ts`,
+    anchor:
+      '   it("R15 (SD-R13): service/core imports only core, materialization/domain, settings and root leaves", () => {',
+    replace:
+      '   it("R15 (SD-R13): service/core imports only core, materialization/domain, settings, locks, deprecations, the hash primitives and root leaves", () => {',
+  },
+  {
+    file: `${SRC}/import_direction.spec.ts`,
+    anchor: [
+      '         `import { r } from "../materialization/run/table_claims";`,',
+      "      ]) {",
+    ].join("\n"),
+    replace: [
+      '         `import { r } from "../materialization/run/table_claims";`,',
+      '         `import { a } from "../address/stored_address";`,',
+      "      ]) {",
+    ].join("\n"),
+  },
+  {
+    file: `${SRC}/import_direction.spec.ts`,
     anchor: [
       '               `import type { components } from "../../api";`,',
       '            ].join("\\n"),',
@@ -656,7 +675,10 @@ function applyGuardEdits() {
       throw new Error(
         `${e.file}: guard edit anchor not found; apply it by hand:\n${e.replace}`,
       );
-    texts.set(e.file, text.replace(e.anchor, e.replace));
+    texts.set(
+      e.file,
+      text.replace(e.anchor, () => e.replace),
+    );
   }
   for (const [f, t] of texts) fs.writeFileSync(path.join(ROOT, f), t);
   return [...texts.keys()];
