@@ -389,7 +389,7 @@ function resendSeams(
    checkpoint: TargetCheckpoint | undefined,
 ): Pick<
    Parameters<typeof alreadyBuilt>[0],
-   "targets" | "hostInstructed" | "runId" | "committed" | "owe"
+   "targets" | "hostInstructed" | "runId" | "committed" | "owe" | "settleIntent"
 > {
    const runId = run.buildMetadata?.publisherRunId;
    return {
@@ -397,7 +397,15 @@ function resendSeams(
       hostInstructed: run.planFacts.hostInstructed === true,
       ...(runId ? { runId } : {}),
       ...(run.committedBuild ? { committed: run.committedBuild } : {}),
-      ...(checkpoint ? { owe: (names) => checkpoint.owe(names) } : {}),
+      ...(checkpoint
+         ? {
+              owe: (names) => checkpoint.owe(names),
+              settleIntent: {
+                 record: (intent) => checkpoint.settling(intent),
+                 clear: (owes) => checkpoint.settling(undefined, owes),
+              },
+           }
+         : {}),
    };
 }
 

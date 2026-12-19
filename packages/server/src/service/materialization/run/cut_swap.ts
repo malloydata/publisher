@@ -21,6 +21,12 @@
  * and run) is ever moved; anything else at the name is left, and the
  * settle refused. The name is never left empty by this: an empty name with
  * a backup is filled from it first.
+ *
+ * Putting a backup back over the cut build takes two renames of its own
+ * (park the cut build, rename the backup in), so the settle records that
+ * intent on the settling run's target before the first ({@link
+ * SettleIntent}), and a boot after a crash between them finishes it
+ * ({@link finishParkedSettle}).
  */
 
 import type { Connection as MalloyConnection } from "@malloydata/malloy";
@@ -55,6 +61,19 @@ export interface CommittedBuildQuery {
 export type CommittedBuild = (
    build: CommittedBuildQuery,
 ) => Promise<boolean | "unknown">;
+
+/**
+ * Where a settle records, before it parks the table at a name, that it
+ * moves it to `parked` and renames `backup` back in (the settling run's
+ * target, phase `parked`, both owed); then, once both renames are done or
+ * undone, clears it with what is still owed. A `record` that throws stops
+ * the settle before anything moves. Never cleared when neither rename can
+ * be put right: the record is what a later boot finishes it from.
+ */
+export interface SettleIntent {
+   record(intent: { parked: string; backup: string }): Promise<void>;
+   clear(owes: string[]): Promise<void>;
+}
 
 /** What settling a cut-short swap decided. */
 export interface CutSwapSettled {
@@ -106,6 +125,8 @@ export async function settleCutSwap(args: {
    /** The run settling: what it parks goes under its own scratch name. */
    settlingRun: string | undefined;
    committed?: CommittedBuild;
+   /** Where the park is recorded before it happens; absent: not recorded. */
+   intent?: SettleIntent;
 }): Promise<CutSwapSettled> {
    const { connection, physicalTableName: physical, address } = args;
    const ops = opsOf(connection, args.runOptions ?? {}, physical);
@@ -322,15 +343,32 @@ async function settleBesideServed(
       ]);
    }
    const parked = scratchNameOf(physical, args.settlingRun);
+   // Recorded before the first rename: a crash between the two leaves the
+   // name empty, and the record is what the next boot finishes it from.
+   try {
+      await args.intent?.record({ parked, backup: perRun });
+   } catch {
+      return refuse(
+         "its settle could not be recorded before the table at its name was moved aside",
+         [perRun, ...owesBeside],
+      );
+   }
+   /** Clear the record, best-effort: a boot finishing it finds it settled. */
+   const cleared = async (result: CutSwapSettled): Promise<CutSwapSettled> => {
+      await args.intent?.clear(result.owes).catch(() => undefined);
+      return result;
+   };
    try {
       await exec(
          `ALTER TABLE ${quoted(physical)} RENAME TO ${renameTo(parked)}`,
       );
    } catch {
-      return refuse("the table at its name could not be moved aside", [
-         perRun,
-         ...owesBeside,
-      ]);
+      return cleared(
+         refuse("the table at its name could not be moved aside", [
+            perRun,
+            ...owesBeside,
+         ]),
+      );
    }
    try {
       await exec(
@@ -346,15 +384,15 @@ async function settleBesideServed(
             "A cut-short swap's settle could neither put back the backup nor the table it parked; the name is empty",
             { physicalTableName: physical, parked, backup: perRun },
          );
+         // Left recorded: a later boot finishes it.
          return refuse(
             "neither its backup nor its parked table could be put back",
             [parked, perRun, ...owesBeside],
          );
       }
-      return refuse("its backup could not be put back", [
-         perRun,
-         ...owesBeside,
-      ]);
+      return cleared(
+         refuse("its backup could not be put back", [perRun, ...owesBeside]),
+      );
    }
    logger.info(
       "Put back the table a cut-short swap had moved aside; the cut build, which no committed manifest names, is dropped",
@@ -363,7 +401,113 @@ async function settleBesideServed(
    try {
       await exec(`DROP TABLE IF EXISTS ${quoted(parked)}`);
    } catch {
-      return { found: true, owes: [parked, ...owesBeside] };
+      return cleared({ found: true, owes: [parked, ...owesBeside] });
    }
-   return { found: true, owes: owesBeside };
+   return cleared({ found: true, owes: owesBeside });
+}
+
+/** What finishing a recorded settle did ({@link finishParkedSettle}). */
+export interface ParkedSettleFinished {
+   /** Nothing of the settle is left to do: its record may be cleared. */
+   done: boolean;
+   /** A table was put back under the name. */
+   restored: boolean;
+   /** Tables left in the warehouse, owed on the target. */
+   owes: string[];
+}
+
+/**
+ * Finish a settle a crash cut short between its two renames, from its
+ * record ({@link SettleIntent}): the table at `physicalTableName` was to be
+ * parked under `parked` and `backup` renamed back under the name. Whatever
+ * of it was done is read from what exists, so it is idempotent:
+ *
+ * - the name is empty and the backup is there: the backup is renamed back
+ *   (the settle finished), then the parked table dropped;
+ * - the name is empty, the backup gone and the parked table there: the
+ *   parked table is renamed back (the settle undone), so the name is never
+ *   left empty when something can fill it;
+ * - the name holds a table and the parked table is there with no backup:
+ *   the backup was put back, and the parked table is dropped;
+ * - the name holds a table and the backup is still beside it: the park
+ *   never happened (nothing to finish; the cut is still for a settle to
+ *   decide), or something else has filled the name since (both left, owed);
+ * - the name is empty with neither: nothing can fill it, which is logged.
+ *
+ * Never throws.
+ */
+export async function finishParkedSettle(args: {
+   connection: MalloyConnection;
+   runOptions?: Record<string, unknown>;
+   physicalTableName: string;
+   parked: string;
+   /** The backup the settle was putting back; absent when not recorded. */
+   backup: string | undefined;
+}): Promise<ParkedSettleFinished> {
+   const { connection, physicalTableName: physical, parked, backup } = args;
+   const { exec, exists, quoted, renameTo } = opsOf(
+      connection,
+      args.runOptions ?? {},
+      physical,
+   );
+   const recorded = [parked, ...(backup !== undefined ? [backup] : [])];
+   let served: boolean;
+   let hasBackup: boolean;
+   let hasParked: boolean;
+   try {
+      served = await exists(physical);
+      hasBackup = backup !== undefined && (await exists(backup));
+      hasParked = await exists(parked);
+   } catch (err) {
+      logger.warn("Could not read what a cut-short settle left", {
+         physicalTableName: physical,
+         code: errorCodeOf(err),
+      });
+      return { done: false, restored: false, owes: recorded };
+   }
+   let restored = false;
+   if (!served) {
+      const from = hasBackup ? backup! : hasParked ? parked : undefined;
+      if (from === undefined) {
+         logger.error(
+            "A cut-short settle left its table's name empty, and neither its backup nor the table it parked is left to put back",
+            { physicalTableName: physical, parked, backup },
+         );
+         return { done: true, restored: false, owes: [] };
+      }
+      try {
+         await exec(
+            `ALTER TABLE ${quoted(from)} RENAME TO ${renameTo(physical)}`,
+         );
+      } catch (err) {
+         logger.warn("Could not finish a cut-short settle", {
+            physicalTableName: physical,
+            code: errorCodeOf(err),
+         });
+         return { done: false, restored: false, owes: recorded };
+      }
+      restored = true;
+      logger.info(
+         from === backup
+            ? "Finished a settle a crash cut short: put back the table a cut-short swap had moved aside"
+            : "Undid a settle a crash cut short: put back the table it had parked",
+         { physicalTableName: physical },
+      );
+      if (from === parked) return { done: true, restored, owes: [] };
+      hasBackup = false;
+   }
+   if (!hasParked) {
+      return { done: true, restored, owes: hasBackup ? [backup!] : [] };
+   }
+   if (hasBackup) {
+      // The name was filled by something else while the backup stood
+      // beside it: not this settle's to decide.
+      return { done: true, restored, owes: recorded };
+   }
+   try {
+      await exec(`DROP TABLE IF EXISTS ${quoted(parked)}`);
+   } catch {
+      return { done: true, restored, owes: [parked] };
+   }
+   return { done: true, restored, owes: [] };
 }
