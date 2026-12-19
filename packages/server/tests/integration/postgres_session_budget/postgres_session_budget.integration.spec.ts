@@ -608,7 +608,7 @@ describe.skipIf(!enabled && !required)(
                expect(body.reason).toBe("CONNECTION_POOL_EXHAUSTED");
                expect(body.pool).toMatchObject({
                   connection: "pg",
-                  lane: "query",
+                  class: "query",
                   cap: BUDGET.queryPool,
                   inUse: 1,
                });
