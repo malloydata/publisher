@@ -29,7 +29,7 @@ SPDX-License-Identifier: MIT
 | --- | --- | --- |
 | G1 | Release skew cannot refuse an unchanged table (the skew branch) | **Done.** #2607 (C2, contract release skew), released in 0.26.0 |
 | G2 | The service team has answered the host questions | **Done.** Answered 2026-12-14; see §7, "G2, answered by the service team" |
-| G3 | Address 2 is complete: the new address is computed beside the old one, unused | **In progress.** Address 1 and Address 2 are built on `feat/0280-address-2` (at `dff1353a8e`), not yet merged; they ship together as PR-1 (§6) |
+| G3 | Address 2 is complete: the new address is computed beside the old one, unused | **Done.** Address 1 and Address 2 merged together as PR-1, #2757 (`c6c8e8f3a7`, 2026-12-18), without migration 0030. Address 3, the flip, is built on `feat/0280-flip` (at `6c6359deed`) |
 
 G4, the control plane's rollback-window hold, applied only if D13 or D14 was taken. It is not a gate,
 and the hold is not built.
@@ -51,7 +51,7 @@ a second time, cold, and every incremental reseeds again. That cost is accepted 
 
 **Placement in 0.28.0** (§6).
 
-- PR-1 (a patch) carries Address 1 and Address 2, computed and unused.
+- PR-1 (a patch, merged as #2757) carries Address 1 and Address 2, computed and unused.
 - PR-3, the flip, carries Address 3 (with D6, D15, D18 and D23) and D6's storage. The storage lands
   with 0.28.0, not in a 0.27.x patch, so a rollback to 0.27.x stays safe.
 - PR-5 carries K-E, which sets a stored table's generation to its build, after the flip, never
@@ -66,7 +66,8 @@ gated the earlier persist flip, which shipped in #2085 and #2395.
 **References.** Rev 11's code references are to `origin/main` at `deec2f85b` (line numbers
 re-checked at `f48061250`) and to the local skew branch `fix/contract-release-skew`; they are not
 re-checked against today's `main`. Revision 12's references say their tree: `origin/main` at
-`4bba7f6481`; `feat/0280-address-2` at `dff1353a8e` (Address 1 and 2);
+`4bba7f6481`; `feat/0280-address-2` at `dff1353a8e` (Address 1 and 2); `feat/0280-flip` at
+`6c6359deed` (Address 3, the address-input fixes and D6's storage, on top of Address 2);
 `fix/0280-parent-chain-edges` at `75868b59f1` (the parent-chain fix);
 `chore/0280-hash-primitives` at `283da1ec0f` (the hash ratchet). Paths are under
 `packages/server/src/service/` unless they start with `docs/` or `packages/`. A path under
@@ -105,20 +106,24 @@ placeholders: the final names come with the PR (D7).
 | Scheme tag (§2) | `publisher-stored/1` | same | same | `publisher-extract/1` |
 | Environment and package | yes (D2, required) | yes | yes | yes |
 | Connection | the source's: name plus **stored identity** (§1.3) | the source's | the base's | `into=` plus each read connection's name and dataset identity |
-| Text | the declaration body, canonical, without its own name; plus each ancestor's `[name, canonical text]` (extends, joins, `import` renames, named-query heads, an input written in place (D23), `%{}` and `.sql()` text, the `given:` declarations it reads, resolved across the full import closure (D22)) | view or query text plus its source's closure | the canonical parsed annotation, grain and measures (D25), plus the base's closure | query text plus ancestors |
+| Text | the declaration body, canonical, without its own name; plus each ancestor's `[name, canonical text]` (extends, joins, `import` renames, named-query heads, an input written in place (D23), `%{}` and `.sql()` text, the `given:` declarations it reads, each resolved from the file that reads it (D22, D34)); plus the annotation's content keys, canonical: `inline=` (D30) | view or query text plus its source's closure; a view an `include:` re-annotates, its source's text plus the view's name (D36) | the canonical parsed annotation, grain and measures (D25), plus the base's closure | query text plus ancestors |
 | Table fold | `name=` where a same-build source names another table (as today) | as today | as today | n/a |
 | Upstream fold (§1.2) | columns the compiled source reads, each type spelled by `addressSpelling/1` | same | same | none |
-| Package files | a file inside an immutable published version: path, size and sha256 from the version's manifest, every file a glob, list or directory read covers, a refused file by its path, and the version id past the caps or before its manifest is kept; any other file: its path (D6) | same | same | path, size and sha256 |
-| Dialect epoch (§2) | only when not the default; the map starts empty (D26) | same | same | same |
+| Package files | a file inside an immutable published version: path, size and sha256 from the version's manifest, every file a glob, list or directory read covers, a refused file by its path; every file of the manifest for a `.sql()` or `%{}` read on the sandbox, and the version id for a pattern no entry matches (D31); the version id past the caps or before its manifest is kept; any other file: its path (D6) | same | same | path, size and sha256 |
+| Epoch (§2) | the connection type's, only when not the default; the map starts empty (D26) | same | same | same |
 
 `#@ persist` is refused in 0.28.0 (PR-4), so a persisted view or query is spelled `#(materialize)`.
 
 **One walk for both kinds (D24).** The text closure is the extract's ancestor walk, lifted into
 `extracts/` and shared: `walkAncestry` and `storedDeclarationTexts` (`extracts/extract_scan.ts`
 l.2581 and l.3907, on `feat/0280-address-2`). Extract addresses stay byte-identical; the
-`extract_name.spec.ts` pins prove it. The `given:` texts resolve through the full import closure,
-breadth first, the nearest declaration first (`givenText`, l.3958 there), as the walk reaches an
-ancestor's file through any depth of imports (D22).
+`extract_name.spec.ts` pins prove it.
+
+**Givens (D22, D34).** A `given:` resolves from the file that reads it, the declaration's or an
+ancestor's, through the full import closure, breadth first, the nearest declaration first. A
+selective import brings in only the names it selects, each under its local name:
+`import { J is K }` reads `J` as that file's `K`, and an import that does not select `K` hides it
+(`givenText`, `extracts/extract_scan.ts` l.3967, on `feat/0280-flip`).
 
 **In-place inputs (D23).** A query source whose input is written in place
 (`pq is pa extend {…} -> {…}`) is followed to the source it refines through
@@ -131,12 +136,31 @@ inlined SQL; it is breaking only because `dependsOn` gains parents. It rides the
 its measures' names, each sorted (`text_addresses.ts` l.80–88, on `feat/0280-address-2`), not the
 annotation as written. A respelled annotation that declares the same rollup moves nothing.
 
-**Untextable fails closed (D21).** A table gets no text address when its declaration's text was not
-read, its connection did not resolve, it has no column-reads entry, or the input its compiled query
-reads is not among its text's ancestors (`textAddressesOf`, `materialization/plan/text_addresses.ts`
-l.261–284, on `feat/0280-address-2`). Before the flip that is recorded beside the plan. At the flip
-an untextable table fails closed: it is refused with its reason, and is never given an address
-that could miss an input.
+**`#(materialize)`'s keys (D30).** Every key a stored table's annotation takes has a class, and a
+spec fails CI on a key with none (`MATERIALIZE_KEY_CLASSES`, `address/annotation_key_classes.ts`
+l.27, and `annotation_key_classes.spec.ts`, on `feat/0280-flip`):
+
+- `content`, folded canonical and parsed: `inline=` (each entry once, sorted; for a pair table with
+  more than one inlined path, the block order too), and a rollup's grain (D25). Without it,
+  removing `inline=` would serve a pair table as the plain source;
+- `placement`, folded only as a table fold: `name=`;
+- `non-content`, never hashed: `refresh`, `watermark`, `merge_key`, `lookback`, `freshness`,
+  `query_metadata`, and `storage`, which is rewritten to an `#(extract)` keyed by its own address.
+
+**Views an `include:` re-annotates (D36).** A view that a source re-annotates through `include:`
+(`source: s2 is s include { #(materialize) public: v }`) but an ancestor declares is addressed from
+the re-annotating source's text, whose ancestors hold the view's body, plus the view's name,
+`StoredText.inheritedView` (`inheritedViewText`, `materialization/plan/text_addresses.ts` l.296, on
+`feat/0280-flip`). A view no text holds stays untextable.
+
+**Untextable fails closed (D21, D33).** A table gets no text address when its declaration's text was
+not read, its connection did not resolve, it has no column-reads entry, it reads a `virtual()`
+source (which cannot be keyed, D33), the input its compiled query reads is not among its text's
+ancestors, a `.sql()` read's output was not recorded, or the columns of an upstream it reads could
+not be read (`textAddressesOf`, `materialization/plan/text_addresses.ts` l.348–415, on
+`feat/0280-flip`). At the flip an untextable table fails closed: it is refused with its reason, and
+is never given an address that could miss an input. A failed upstream read is refused before any
+address is computed.
 
 **Not inputs:**
 
@@ -180,6 +204,12 @@ regression.
   - A source that reads a package file folds the manifest's entry for it. A glob, a list or a
     directory read folds **every** file it covers, matched with the extract's `globRe`
     (`selectFiles`, `versions/version_file_hashes.ts` l.32, on `feat/0280-address-2`).
+  - **Sandbox reads the walk cannot attribute (D31).** A `.sql()` or `%{}` read on the package's
+    DuckDB sandbox can name any file in its SQL, so it folds the version's **whole** manifest, or
+    the version id where that is folded (`packageFilesRead`, `materialization/plan/text_addresses.ts`
+    l.258, on `feat/0280-flip`). A sandbox pattern that no manifest entry matches still reads
+    something (a name the file system folds in case, a glob spelled otherwise), so it folds the
+    version id (`stored_address_files.ts` l.121, on `feat/0280-flip`).
   - **A refused file** (one that is not a regular file) is recorded in the manifest by its path,
     with its reason, and folds by its path. A refusal never folds the version id.
   - A version whose files are unchanged still shares its tables with the previous one, which the
@@ -190,13 +220,14 @@ regression.
     for those sources, never correctness.
 - **Where the manifest lives (D6-storage).** A column of the version's row in publisher.db,
   `versions.files`, added by migration 0030
-  (`packages/server/src/storage/migrations/0030_version_files.ts`, on `feat/0280-address-2`). The
-  database records what was published, and the files are held to it.
+  (`packages/server/src/storage/migrations/0030_version_files.ts`, on `feat/0280-flip` at
+  `95a83c00a6`; it ships in PR-3). The database records what was published, and the files are held
+  to it.
   - A version's files are verified against it each time they are fetched again: at a re-publish of
     an id that already exists, which compares the fetched tree and places files only if the
-    version's folder is missing, and at a restore or re-fetch, which place them (`verifyFiles`, `versions/version_service.ts` l.3580;
-    `fetchForRestore`, `versions/version_store.ts` l.365; both on `feat/0280-address-2`). No load
-    re-reads the files.
+    version's folder is missing, and at a restore or re-fetch, which place them (`verifyFiles`,
+    `versions/version_service.ts` l.3645; `fetchForRestore`, `versions/version_store.ts` l.389;
+    both on `feat/0280-flip`). No load re-reads the files.
   - **A mismatch fails closed.** A publish answers `VERSION_CONFLICT`; a restore or re-fetch leaves
     the version missing.
   - **Older versions are backfilled on first verify.** A version published before migration 0030
@@ -204,8 +235,8 @@ regression.
     again (a re-publish of its id, a restore or a re-fetch), the manifest of the fetched tree,
     normalized (D16), is kept, once.
     - A backfill compares nothing, so it never answers `VERSION_CONFLICT`. Every kept manifest is
-      taken after normalization, so none records a link, and a verification compares plain files
-      with plain files.
+      taken after normalization, so none records a link as a file; an entry normalization dropped
+      is recorded as refused, by path and reason, and a verification compares like with like.
     - **A backfill moves that version's addresses once**, from its version id to its files' content:
       one more rebuild for each of its sources that reads a package file. A version never
       re-published, restored or re-fetched keeps folding its id, and so never shares tables with
@@ -216,12 +247,19 @@ regression.
   the version is placed:
   - a link that resolves inside the package becomes a plain file (or directory), a copy of its
     target;
-  - a link out of the package, or a dangling one, is dropped, with a package warning naming its
-    path, never its target;
+  - a link out of the package, a dangling link, a link loop, or a special file is dropped. The
+    manifest records it as refused, by path and reason, and the version's load raises a
+    `package-link-dropped` warning naming its path, never its target (`normalizePackageTree`,
+    `versions/normalize_package_tree.ts` l.154; `withDropped` and `droppedEntryWarnings`,
+    `versions/version_file_hashes.ts` l.29 and l.52; on `feat/0280-flip`);
+  - a staged tree that changes while it is being made plain refuses the publish with **409
+    `PACKAGE_TREE_CHANGED`**, retryable against the same target (D42);
   - `contentHash` is taken **before** normalizing, so re-publishing a configured package that holds
     a link keeps its hash and never answers `VERSION_CONFLICT`;
   - the manifest is taken **after**, so it sees plain files only, and its verification runs over
-    the normalized tree;
+    the normalized tree. `placeableTree` (`versions/version_store.ts` l.134, on `feat/0280-flip`)
+    does both, in that order, for a publish and for a versioned dry run alike: a dry run of a
+    version folds its files by content, as its load and runs do (D41);
   - a version placed before 0.28.0 keeps its links on disk until a restore or re-fetch places its
     files again. **R13's residual:** before any backfill, a read through a link out of its package
     folds the version id. A re-publish of its id backfills the normalized manifest but places no
@@ -366,13 +404,29 @@ CI when a new field has no class.
 
 | Class | Hashed? | Examples |
 | --- | --- | --- |
-| `identity` | yes | host, port, database, account, project, catalog, schema; connection-string query parameters such as `search_path`, minus secret parameters |
-| `session` | yes | a Snowflake `TIMEZONE` or `WEEK_START`, a Databricks session time zone, a query timezone |
+| `identity` | yes | host, port, database, account, project, catalog, schema; connection-string query parameters such as `search_path`, minus secret parameters; a BigQuery billing project when it differs from the data project (D32) |
+| `session` | yes | a field that changes how the session resolves a name: a managed DuckLake connection's `managed`, which sets `search_path` (D32) |
 | `principal` | **never** (D10) | user, role, impersonated service account, auth client |
-| `cost` | never | warehouse, HTTP path, billing project, `sessionLimit`, `buildStatementTimeoutMs`, `pooler`, pool sizes and timeouts |
-| `metadata` | never | `configEtag`, `fingerprint`, `resource`, `withheldFields`, `managed`, `queryMetadata` |
+| `cost` | never | warehouse, HTTP path, `sessionLimit`, `buildStatementTimeoutMs`, `pooler`, pool sizes and timeouts |
+| `metadata` | never | `configEtag`, `fingerprint`, `resource`, `withheldFields`, `queryMetadata` |
 | `secret` | never | passwords, keys, tokens, `setupSQL` (a known gap, as today) |
 
+- **Session settings a driver pins are not configuration.** Snowflake's `TIMEZONE` and
+  `WEEK_START`, and UTC on Postgres, Databricks, MySQL, DuckDB and Trino, are set by the drivers
+  themselves; no connection field carries them. A change to a pin is an epoch bump (§2).
+- **BigQuery's billing project (D32)** decides where an unqualified two-part `dataset.table`
+  resolves, so it is `identity` when it differs from the data project (`defaultProjectId`, else the
+  key's `project_id`), and dropped when equal (`billingProjectId`,
+  `address/connection_classes.ts` l.62; `rewrite`, `address/stored_identity.ts` l.280; on
+  `feat/0280-flip`).
+- **A managed DuckLake connection's `managed` (D32)** sets the session's `search_path`, so it is
+  `session` (`address/connection_classes.ts` l.264, on `feat/0280-flip`).
+- **Postgres (D35).** A connection string is read as node-postgres reads it: parsed by its own
+  parser, `pg-connection-string`, its fields over the explicit ones, then node-postgres's defaults
+  (host `localhost`, port 5432), never the host's `PG*` variables (`nodePostgresTarget`,
+  `address/stored_identity.ts` l.486, on `origin/main`, shipped in #2757). A keyword/value
+  string, a socket path, or a URI that names no database has no target, so the connection
+  identifies by its driver's digest (D3). A string a DuckDB attach or a DuckLake catalog names is read as libpq reads it.
 - A field is hashed only when it differs from its default. The table of defaults is frozen and
   versioned on its own (`connectionDefaults/1`), so a release that adds an option with a default
   moves nothing.
@@ -381,7 +435,7 @@ CI when a new field has no class.
 - D3: a connection with no identity at all keeps today's secret-free digest, tagged `digest:`. That
   is the driver's own digest, never the host fingerprint (§1.1a). That
   covers BigQuery under application default credentials with no project, DuckDB or Databricks with
-  `setupSQL`, and MotherDuck.
+  `setupSQL`, MotherDuck, and a Postgres string with no network target or no database (D35).
   - That digest hashes `user` on some drivers. So on a `digest:` connection, a principal change can
     still move the address and rebuild. This over-invalidates, which is harmless, and it is the one
     exception to "the principal is never hashed".
@@ -483,7 +537,11 @@ and it fails closed.
    `manifestForCompiler` (`run/build_upstreams.ts` l.141). That path exists today for folded
    sources.
 4. **Deduplication of sources whose text differs but whose SQL is the same.** They get separate
-   addresses and tables, but share one compiler key (the `sameBuildStoredApart` gap, R2).
+   addresses and tables, but share one compiler key (R2). Both tables hold the same rows, so a
+   downstream that reaches both builds over one of them, read deterministically (D37): the first
+   reached source with an entry by sourceID, the addresses the build's own manifest holds first
+   (`prefer`, `manifestForCompiler`, `materialization/run/build_upstreams.ts` l.133, on
+   `feat/0280-flip`). Its `builtFrom` names that one table. Nothing is refused for reaching both.
 5. **Sharing across packages** (D2).
 
 **Gains.**
@@ -521,19 +579,24 @@ primitives. Each has one implementation and one encoding.
 **Where the version lives.**
 
 - **The hash preimage** holds `publisher-stored/1` and `publisher-extract/1`.
-- **An epoch map** keyed by connection type (`{ postgres: 2 }`). An epoch is hashed only when it is
-  not the default.
-  - **The map starts empty (D26)** at the flip: every dialect is at its default, so no epoch is
-    hashed (`DIALECT_EPOCHS`, frozen, `address/stored_address.ts` l.48, on `feat/0280-address-2`).
-    A bump is a new entry there, never an edit elsewhere.
-- **The wire** carries `PersistSourcePlan.addressScheme` and `ManifestEntry.addressScheme`, for
-  example `stored/1+postgres.2`.
+- **An epoch map** keyed by the connection's configured type, not its Malloy dialect
+  (`{ postgres: 2 }`): `duckdb`, `ducklake` and `motherduck` each have their own epoch, though all
+  three compile through the DuckDB dialect. An epoch is hashed only when it is not the default.
+  - **The map starts empty (D26)** at the flip: every connection type is at its default, so no
+    epoch is hashed (`DIALECT_EPOCHS`, frozen, `address/stored_address.ts` l.49, on
+    `feat/0280-flip`). A bump is a new entry there, never an edit elsewhere.
+- **The wire (D39)** carries `addressScheme`, `publisher-stored/1`, on `PersistSourcePlan`, on
+  `ManifestEntry` and on `LedgerEntry` (both `x-audience: host`). Every build of a stored table,
+  a persisted view or query, and a rollup writes it beside `builtAddress`; a host stores and
+  echoes it unchanged. An entry a release before 0.28.0 wrote has none: its `sourceEntityId` is an
+  address no 0.28.0 plan holds, so it binds nothing. An extract's entry has none, since its scheme
+  never moved (`api-doc.yaml` l.16136, l.16985 and l.17798, on `feat/0280-flip`).
 
 **When to bump.**
 
-- A Malloy, driver or Publisher change that alters stored or extract rows on a dialect bumps that
-  dialect's epoch. That includes a refined field usage (§1.2) and build DML, such as the
-  `OR wm IS NULL` fix.
+- A Malloy, driver or Publisher change that alters stored or extract rows on a connection type
+  bumps that type's epoch, a change to a driver's session pin included (§1.3). That includes a
+  refined field usage (§1.2) and build DML, such as the `OR wm IS NULL` fix.
 - A change to the walk, to `addressSpelling`, to `connectionDefaults`, or to the stored-identity
   classes bumps the scheme of that kind.
 - Any bump rebuilds every table it moves, staggered as in §4.
@@ -610,19 +673,34 @@ like the flip. Revisit if one becomes frequent.
       entry at the **same** address (`priorEntries[sourceEntityId]`, `run_instructions.ts`
       l.584–589). Under a cold rebuild there is none, so on its own the old table would linger until
       the runs that reference it are deleted. That is a storage leak, not a wrong answer.
-    - **Fix, in Address 3.** For the rename record only, the lookup also finds the prior entry by
-      physical identity (environment, package, model and source) in the run store. The old table is
-      then recorded as replaced, and the reclaimer drops it after the new build commits
+    - **The lookup by identity, in Address 3.** For the rename record only, the lookup also finds
+      the prior entry by identity: a stored table's entry from before the text address (no
+      `addressScheme`) on the source's connection, named for this source, at a name Publisher
+      chose, never an author's, whose readable name's package and file segments are this source's.
+      It claims nothing unless exactly one entry matches (`priorByIdentity`,
+      `materialization/run/run_instructions.ts` l.661, on `feat/0280-flip`). The old table is then
+      recorded as replaced, and the reclaimer drops it after the new build commits
       (`reclaimer.ts` l.2420–2470).
     - A spec pins both: the old sticky-named table is reclaimed, and only after the commit.
-  - **Shared addresses that split.** Sources that share an address today but have different text
-    each build their own table. Physical names come from each source's own identity, so the source
-    that named the shared table keeps its name automatically. There is no decision here.
+  - **Shared addresses that split (F3, D38).** Sources that share an address today but have
+    different text each build their own table. Physical names come from each source's own
+    identity, so the source that named the shared table keeps its name. The flip's plan diff
+    classes this as F3, an expected class, and holds it narrowly: a split source's table name may
+    move only to its own readable name, and the sharer must keep the old one; any other moved name
+    is unexpected (`F3_shared_address_split`,
+    `packages/server/src/test_helpers/conformance/plan_diff.ts` l.169, on `feat/0280-flip`).
+  - **One `name=` claimed by two definitions (D40).** Two definitions of one SQL but different
+    text that share an author's `name=` (a persisted view and a named query of one query under one
+    `name=`) were one address and one table. Now they are two addresses on one name, and the
+    package fails to load with `materialization-table-collision`
+    (`materialization/plan/eligibility_collect.ts` l.306, on `feat/0280-flip`). The fix is to give
+    one of them another `name=`, or to drop one. The upgrade guide says so.
   - **`name=` tables** keep their author's name. Ownership is by package, so the build proceeds.
 - **Incrementals.**
-  - They reseed in full. The ledger's `source_entity_id` no longer matches, so the run reports
-    `lineage_changed` (`run/incremental_apply.ts` l.1305) and builds in full. A host's echoed A1
-    ledger is dropped as stale and seeds (#2557).
+  - They reseed in full. The ledger's `source_entity_id` no longer matches and its entry carries
+    no `addressScheme`, so the run reports the step reason **`address_scheme_changed`** (D39), not
+    `lineage_changed`, and builds in full (`run/incremental_apply.ts` l.1341, on `feat/0280-flip`).
+    A host's echoed A1 ledger is dropped as stale and seeds (#2557).
   - No ledger migration is needed.
 - **Staging and backup names** still derive from the address (`run/build_table_names.ts`). A backup
   stranded by a crash during a 0.27 swap sits under its A1 suffix.
@@ -764,8 +842,9 @@ Also from their list:
   - The control plane does not reuse names: every address gets its own table, and its sweep marks
     the old rows DROPPED. So for Credible this rule is met by construction.
 
-**Telemetry.** Each rebuild is reported under an existing step reason, extended with a value
-`address_scheme_changed` (name with the PR). An operator can then watch the flip drain to zero.
+**Telemetry.** An incremental the flip reseeds is reported under the step reason
+`address_scheme_changed` (D39), apart from an edit's `lineage_changed`. An operator can then watch
+the flip drain to zero.
 
 ### 4.4 Rollback to 0.27.x
 
@@ -915,10 +994,13 @@ general adoption the maintainer rejected (D1) stays out. D13 is still part of it
   - After the rebuild, every `builtFrom` names A2.
   - `contractDigest` (`materialization/domain/column_contract.ts` l.435, on `origin/main`) hashes
     each column's `spelledType`, so today a release that respells a type moves it.
-  - **At the flip it spells types through `addressSpelling/1`** (Address 3, in PR-3). Its value
-    changes once. Every table rebuilds at the flip and rewrites its `builtFrom`, so the change costs
-    no extra rebuild. From then on a release that extends `releaseSpelling` no longer moves
-    `builtFrom` digests. `addressSpelling/1` becomes the one **address** speller: every hash that
+  - **At the flip it spells types through `addressSpelling/1`** (Address 3, in PR-3), and moves
+    into the address module, since the domain layer may import only itself (`contractDigest`,
+    `address/contract_digest.ts` l.31, on `feat/0280-flip`). Its value changes once, and only for a
+    contract holding a type the synonyms respell (DuckDB's `INT8` is `BIGINT`); a contract spelled
+    the canonical way keeps its value. Every table rebuilds at the flip and rewrites its
+    `builtFrom`, so the change costs no extra rebuild. From then on a release that extends
+    `releaseSpelling` no longer moves `builtFrom` digests. `addressSpelling/1` becomes the one **address** speller: every hash that
     is persisted and compared across releases (the address and `contractDigest`) spells types
     through it.
   - `releaseSpelling` stays the live comparison's tolerance across releases, where a recorded
@@ -935,14 +1017,19 @@ general adoption the maintainer rejected (D1) stays out. D13 is still part of it
 
 ## 6. Wire, upgrade guide, PRs, size
 
-**Wire changes** (names come with the PR):
+**Wire changes** (each approved, 2026-12-18):
 
-- `addressScheme` on the plan and on manifest entries;
-- the step-reason value `address_scheme_changed`;
-- the `package-link-dropped` package warning (D16).
+- `addressScheme` (`publisher-stored/1`) on `PersistSourcePlan`, `ManifestEntry` and `LedgerEntry`
+  (D39, §2);
+- the step-reason value `address_scheme_changed` (D39, §4.1);
+- **409 `PACKAGE_TREE_CHANGED`**, retryable against the same target: a staged tree changed while it
+  was made plain (D42);
+- the `package-link-dropped` package warning (D16), and `materialization-table-collision` for one
+  `name=` claimed by two definitions (D40).
 
-**Values that change once, at the flip:** every stored `sourceEntityId`; every `contractDigest`
-(D18); every stored table's `tableId` in access records (D28).
+**Values that change once, at the flip:** every stored `sourceEntityId`; each `contractDigest`
+whose contract holds a type the synonyms respell (D18); every stored table's `tableId` in access
+records (D28).
 
 **Changed meaning.** A stored `sourceEntityId` is package-scoped and Malloy-independent. The
 build-plan route says "its connection's identity", not "digest".
@@ -956,8 +1043,9 @@ build-plan route says "its connection's identity", not "digest".
 | Operators | The principal is no longer part of a stored table's identity. A connection whose principals see different rows must not use stored tables, or must be split into separate connections. |
 | Operators | `tableId` values in access records change at the flip, so a join of access records across the upgrade does not match a table to itself. |
 | Authors | A link inside a published package is placed as a plain file. A link out of the package, or a dangling one, is dropped with a `package-link-dropped` warning. |
-| Hosts | Plan ids change. Stagger the rebuild per package and connection, in dependency order, with refuse-declared sources first. After each A2 build commits, delete that table's old-address entries; reclaim tables only by physical table. Builds need not be release-gated: replan every version after the roll, so a table a 0.27 worker built during it is rebuilt once. A host that reuses physical names across addresses drains 0.27 builds before any 0.28 build runs (§4.1): otherwise the leftover sweep can drop a 0.27 build's mid-swap `_o<A1>` backup, then the only served copy. `builtFrom[].contractDigest` values change once, with no host change needed. Before rolling back to a 0.27.x without #2557, stop echoing ledgers. The `fingerprint` no longer feeds stored addresses. |
-| Everyone | From now on, a Malloy upgrade rebuilds stored tables only when a release note names an epoch bump for that dialect. |
+| Authors | Two definitions that share one `name=` (a persisted view and a named query of one query) now fail the package's load with `materialization-table-collision`. Give one of them another `name=`, or drop one. |
+| Hosts | Plan ids change. Stagger the rebuild per package and connection, in dependency order, with refuse-declared sources first. After each A2 build commits, delete that table's old-address entries; reclaim tables only by physical table. Builds need not be release-gated: replan every version after the roll, so a table a 0.27 worker built during it is rebuilt once. A host that reuses physical names across addresses drains 0.27 builds before any 0.28 build runs (§4.1): otherwise the leftover sweep can drop a 0.27 build's mid-swap `_o<A1>` backup, then the only served copy. Store and echo `addressScheme` on manifest and ledger entries as sent. A `builtFrom[].contractDigest` whose contract holds a respelled type changes once, with no host change needed. Retry a 409 `PACKAGE_TREE_CHANGED` publish against the same target. Before rolling back to a 0.27.x without #2557, stop echoing ledgers. The `fingerprint` no longer feeds stored addresses. |
+| Everyone | From now on, a Malloy upgrade rebuilds stored tables only when a release note names an epoch bump for that connection type. |
 
 **PR sequence.** The release gates:
 
@@ -967,8 +1055,9 @@ build-plan route says "its connection's identity", not "digest".
 
 If G1, G2 or G3 slips, the flip moves to 0.29. Nothing else in 0.28 depends on it.
 
-- **PR-1, "Address 2": Address 1 and Address 2 together** (a patch, before or after 0.27.1;
-  completes G3). Built on `feat/0280-address-2`.
+- **PR-1, "Address 2": Address 1 and Address 2 together** (a patch; completes G3). **Merged** as
+  #2757 (`c6c8e8f3a7`, 2026-12-18), without migration 0030, which ships in PR-3. It also carried
+  D35's Postgres identity (`nodePostgresTarget`).
   - **Address 1: one module, no behaviour change.** The module is `service/address/`. It moves
     `connectionIdentityOf` and the extract hash there, pins extract addresses byte-identical, and
     fixes `extract_name.ts`'s header.
@@ -986,18 +1075,24 @@ If G1, G2 or G3 slips, the flip moves to 0.29. Nothing else in 0.28 depends on i
     - every plan, build, bind and serve path takes the address from the plan.
     - The spec is an import and AST check over `packages/server/src` outside test helpers.
   - The hash ratchet (D17) lands on top of it.
-- **PR-3, "the flip": Address 3** (0.28.0, breaking, after 0.27.1 and PR-1).
-  - `sourceEntityId` becomes the text address, and an untextable table fails closed (D21). The
+- **PR-3, "the flip": Address 3** (0.28.0, breaking, after 0.27.1). Built on `feat/0280-flip`
+  (at `6c6359deed`). The address-input fixes D30–D34 sit on that branch beneath the flip and ship
+  in PR-3.
+  - `sourceEntityId` becomes the text address, and an untextable table fails closed (D21, D33). The
     digest and `namesColumn` fold code is deleted.
   - **D6's storage:** the version-row column (migration 0030), verification when files are written
-    to disk, the backfill, and link normalization at publish (D16). Never in a 0.27.x patch.
-    Migration 0030 is today a commit on `feat/0280-address-2` (`96dd0fe123`); it moves out of PR-1
-    into PR-3.
+    to disk, the backfill, link normalization at publish (D16) with `PACKAGE_TREE_CHANGED` (D42),
+    and the versioned dry run over `placeableTree` (D41). Never in a 0.27.x patch. Migration 0030
+    is on `feat/0280-flip` (`95a83c00a6`) and ships here.
+  - Addresses `include:`-re-annotated views (D36), reads one deterministic table for a shared
+    compiler key (D37), adds the F3 plan-diff class (D38), the `addressScheme` wire fields (D39) and
+    the `materialization-table-collision` load error for a shared `name=` (D40).
   - Carries the parent-chain fix (D23, `fix/0280-parent-chain-edges`), so the one cold rebuild
     covers both, and its `dependsOn` change is an expected diff in the flip's plan-diff run.
   - Moves `contractDigest` onto `addressSpelling/1` (D18).
-  - Adds the `address_scheme_changed` reason, the one-release leftover sweep, the sticky-name
-    reclaim spec, and the `stored-built-by-other-principal` warning.
+  - Adds the `address_scheme_changed` reason, the one-release leftover sweep, and the sticky-name
+    lookup by identity with its reclaim spec. The `stored-built-by-other-principal` warning is not
+    built yet; it does not block the flip.
   - Updates the operator-constraint docs, the upgrade guide and the README's "Connection identity"
     row.
   - Re-baselines the goldens the flip moves.
@@ -1038,7 +1133,7 @@ The adoption design (revisions 2–5) was roughly 1,500 lines more source. All o
 | Id | Risk | Guard |
 | --- | --- | --- |
 | R1 | The walk misses an input | The deletion oracle and the mutation specs. Bump the scheme on any walk change |
-| R2 | Sources whose text differs but whose SQL is the same share a compiler key | The fold-case handling; a `sameBuildStoredApart` spec |
+| R2 | Sources whose text differs but whose SQL is the same share a compiler key | One deterministic table read for the key (D37); `split_address_reads.spec.ts` |
 | R3 | A release changes results without a bump | The CI rule, the two captures, nightly hammer |
 | R4 | A host reclaims by entry and drops a rebuilt table that shares the physical name | G2 answer. Hammer fault injection |
 | R5 | The flip's cost or live load is larger than planned | The corpus count spec and the per-deployment sizing (§4.2). Staggering (§4.3) |
@@ -1050,7 +1145,7 @@ The adoption design (revisions 2–5) was roughly 1,500 lines more source. All o
 | R9 | A Malloy change to field usage moves addresses | The address capture fails on the bump. Epoch bump |
 | R10 | Engine semantics change under identical SQL | Not covered, as today |
 | R13 | A published version's files on disk differ from what was published, or a link reaches content the hash names only by its target | Links normalized at publish (D16); files verified against the version-row manifest each time they are fetched again (a re-publish, a restore or a re-fetch), failing closed (D6). Residual: a version placed before 0.28.0 with a link out of its package, after a re-publish backfills its manifest and until it is next placed (restore or re-fetch); the read folds only the link's path (§1.1) |
-| R14 | An address misses an input the build reads | An untextable table fails closed (D21); in-place inputs followed (D23); givens resolved across the import closure (D22); the deletion oracle |
+| R14 | An address misses an input the build reads | An untextable table fails closed (D21, D33); in-place inputs followed (D23); givens resolved from the reading file (D22, D34); every annotation key classed (D30); sandbox SQL reads fold the manifest (D31); the deletion oracle, per definition, per annotation key and per `.sql()` package-file read |
 
 **G2, answered by the service team (2026-12-14):**
 
@@ -1158,6 +1253,17 @@ The adoption design (revisions 2–5) was roughly 1,500 lines more source. All o
   - The D13 and D14 conditionals and the `builtAs` mechanism are cut from §4.1–§4.4 and the
     estimate; §4.5 is their only record. The status sections are merged into "Where it stands",
     and §1.4 and §1.5 are renumbered in reading order.
+- **Revision 13** (the address-input audit's fixes, the built flip, and the maintainer's decisions
+  of 2026-12-18 on it):
+  - D30 to D42 added: `inline=` and the class of every `#(materialize)` key, sandbox `.sql()` and
+    `%{}` reads, BigQuery's billing project and DuckLake's `managed`, `virtual()` untextable,
+    givens through selective imports, the Postgres identity, `include:`-re-annotated views, one
+    table for a shared compiler key, F3, the `addressScheme` wire fields and step reason, the
+    `name=` collision, the versioned dry run, and `PACKAGE_TREE_CHANGED`.
+  - The sticky-name lookup by identity is stated as built.
+  - Corrections: §1.3 lists no `session` field a connection does not have (driver session pins are
+    epochs); epochs are keyed by connection type; `contractDigest` changes only where a type is
+    respelled.
 
 ## Decisions
 
@@ -1166,7 +1272,7 @@ The adoption design (revisions 2–5) was roughly 1,500 lines more source. All o
 - **D1** A cold rebuild at the flip; general adoption is out (§4).
 - **D2** Package scope, required (§1.1).
 - **D3** A connection with no identity uses the driver's secret-free digest (`digest:`), never the host fingerprint (§1.3).
-- **D4** Epochs per dialect (§2).
+- **D4** Epochs per connection type (§2).
 - **D5** Malloy is pinned for 0.28.0.
 - **D6** Package files of an immutable published version are hashed by content, from a manifest kept in a version-row column and verified when written to disk; the version id past the caps (§1.1).
 - **D7** Names come with the PR.
@@ -1182,14 +1288,27 @@ The adoption design (revisions 2–5) was roughly 1,500 lines more source. All o
 - **D18** `contractDigest` spells types through `addressSpelling/1` from the flip (§5).
 - **D19** A `.sql()` read's types come from the compiled struct (§1.2).
 - **D20** The D3 driver digest is captured in `applyConnectionFingerprint` (§1.1a).
-- **D21** An untextable table (four reasons) fails closed at the flip (§1.1).
+- **D21** An untextable table (seven reasons) fails closed at the flip (§1.1).
 - **D22** Givens resolve across the full import closure (§1.1).
 - **D23** In-place inputs are followed through `SourceMap.queryInputSourceID` (§1.1, §5).
 - **D24** One shared ancestor walk, with byte-identical extract addresses (§1.1).
 - **D25** Rollups hash their canonical parsed annotation (§1.1).
-- **D26** The dialect epoch map starts empty (§2).
+- **D26** The epoch map, keyed by connection type, starts empty (§2).
 - **D27** K-E is its own PR, after the flip; its counter is scoped to the built address (§5).
 - **D28** Access-record `tableId`s change at the flip (§5, §6).
 - **D29** Builds are not release-gated (§4.3).
+- **D30** `inline=` is content; every `#(materialize)` key is classed content, placement or non-content, with a CI spec (§1.1).
+- **D31** A sandbox `.sql()` or `%{}` read folds the whole manifest, and an unmatched pattern the version id (§1.1).
+- **D32** A BigQuery billing project that differs from the data project is identity; DuckLake's `managed` is session (§1.3).
+- **D33** A source that reads `virtual()` is untextable (§1.1).
+- **D34** A given resolves from the file that reads it, through selective imports and renames (§1.1).
+- **D35** The Postgres identity reads a connection string as node-postgres does; one with no network target or database uses the digest (§1.3).
+- **D36** A view an `include:` re-annotates is addressed from its source's text (`inheritedView`, §1.1).
+- **D37** A shared compiler key is read from one deterministic table (`prefer`); nothing is refused for reaching both (§1.5).
+- **D38** F3, a shared address that split, is an expected plan-diff class, held narrowly (§4.1).
+- **D39** `addressScheme` on `PersistSourcePlan`, `ManifestEntry` and `LedgerEntry`, and the step reason `address_scheme_changed` (§2, §4.1).
+- **D40** One `name=` claimed by two definitions is a load error, `materialization-table-collision` (§4.1).
+- **D41** A versioned dry run folds the version's files by content, over `placeableTree` (§1.1).
+- **D42** A staged tree that changes while normalized answers 409 `PACKAGE_TREE_CHANGED`, retryable (§1.1, §6).
 
 **Not taken:** G4, D13 and D14 (approved 2026-12-14, reversed 2026-12-17). §4.5 records them.
