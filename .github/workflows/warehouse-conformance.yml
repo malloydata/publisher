@@ -44,9 +44,9 @@
 # Runs nightly, on demand, and on a same-repo pull request that touches
 # materialization (or this suite): when the `warehouse-conformance` label
 # (the conformance suite) or the `warehouse-crash-matrix` label (the crash
-# matrix's warehouse rows) is added, and on each push while it is on. Any other label change does
-# nothing. Never on a fork's pull request: it holds no secrets, and the suite
-# runs warehouse SQL a pull request writes.
+# matrix's warehouse rows) is added, and on each push while it is on. Any
+# other label change does nothing. Never on a fork's pull request: it holds
+# no secrets, and the suite runs warehouse SQL a pull request writes.
 
 name: Warehouse Conformance
 
@@ -75,6 +75,8 @@ on:
       - "packages/server/tests/component/r4/warehouse_conformance.component.spec.ts"
       - "packages/server/tests/integration/crash_matrix_warehouse.integration.spec.ts"
       - "packages/server/tests/integration/crash_matrix/warehouse_hold_preload.ts"
+      - "packages/server/src/storage/duckdb/MaterializationTargetRepository.ts"
+      - "packages/server/src/service/sessions/**"
       - ".github/workflows/warehouse-conformance.yml"
 
 env:
@@ -316,8 +318,9 @@ jobs:
       # the job log only.
       - name: Run the crash matrix on the warehouse
         id: crash
+        # Not on a cancelled run: a new push cancels a pull request's run.
         if: >-
-          always()
+          !cancelled()
           && (steps.bigquery.outputs.ready == 'true' || steps.snowflake.outputs.ready == 'true')
           && (github.event_name == 'pull_request'
               && contains(github.event.pull_request.labels.*.name, 'warehouse-crash-matrix')

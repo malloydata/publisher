@@ -19,6 +19,7 @@ import os from "os";
 import path from "path";
 import { fileURLToPath } from "url";
 import { Environment } from "../../src/service/environment";
+import { PUBLISHER_RUN_PROPERTY as RUN_PROPERTY } from "../../src/service/materialization/run/build_query_tag";
 import {
    createScratch,
    type Dialect,
@@ -46,17 +47,16 @@ import { getFreePort, pollUntil } from "../harness/spawn_server";
  *    is put back under the served name, never empty, and nothing of the
  *    cut-short build is left.
  *  - **sigterm**: stopped with SIGTERM while the build statement runs. The
- *    run is FAILED `RUN_INTERRUPTED`, retryable, and the statement is not
- *    left running: cancelled by the shutdown, or else (a Snowflake stored
- *    build does not set `ABORT_DETACHED_QUERY`, docs/local-state.md) by the
- *    next load's repair. The report says which.
+ *    shutdown records the run FAILED `RUN_INTERRUPTED`, retryable, and its
+ *    in-process cancel ends the statement in the warehouse.
  *  - **resume**: a standalone run of two targets killed while the second
  *    builds. The next boot resumes it once, keeps the first and commits.
  *
  * Opt-in: runs only with `WAREHOUSE_CRASH_MATRIX=1` and a warehouse's
  * credentials (conformance/warehouse/targets.ts names them), so a PR job that
  * holds BigQuery credentials for other suites never runs it. The workflow
- * `warehouse-conformance.yml` runs it nightly and on demand.
+ * `warehouse-conformance.yml` runs it nightly, on dispatch (`suites`), and on
+ * a pull request carrying the `warehouse-crash-matrix` label.
  *
  * The seam is crash_matrix/warehouse_hold_preload.ts, preloaded into a real
  * server process: the warehouse driver's `runSQL`, where the statement text
@@ -81,10 +81,12 @@ const PRELOAD = path.join(
 const ENV_NAME = "whcrash-env";
 const ENABLED = process.env.WAREHOUSE_CRASH_MATRIX === "1";
 const json = { "Content-Type": "application/json" };
-/** How long a slow build statement runs unless it is cancelled. */
-const SLOW_SECONDS = 240;
-/** The run tag's property (build_query_tag.ts PUBLISHER_RUN_PROPERTY). */
-const RUN_PROPERTY = "publisher_run";
+/**
+ * How long a slow build statement runs unless it is cancelled: long enough
+ * that a row's own waits cannot outlast it, so a statement seen ended was
+ * cancelled. A BigQuery JavaScript UDF may time out from about five minutes.
+ */
+const SLOW_SECONDS: Record<string, number> = { bigquery: 240, snowflake: 600 };
 
 setDefaultTimeout(1_500_000);
 
@@ -112,6 +114,9 @@ class Server {
    private proc: ChildProcess | undefined;
    private exited = false;
    log = "";
+   /** Each `CRASH_HELD <point>` line seen on stderr, whole. */
+   private heldLines = new Set<string>();
+   private stderrTail = "";
    baseUrl = "";
 
    constructor(
@@ -127,6 +132,8 @@ class Server {
       this.baseUrl = `http://127.0.0.1:${port}`;
       this.exited = false;
       this.log = "";
+      this.heldLines.clear();
+      this.stderrTail = "";
       this.proc = spawn("bun", ["--preload", PRELOAD, "src/server.ts"], {
          cwd: SERVER_DIR,
          env: childEnv({
@@ -150,7 +157,15 @@ class Server {
          this.log = (this.log + d.toString()).slice(-40000);
       };
       this.proc.stdout?.on("data", keep);
-      this.proc.stderr?.on("data", keep);
+      this.proc.stderr?.on("data", (d: Buffer) => {
+         keep(d);
+         // Whole lines only: a chunk may end mid-line.
+         const lines = (this.stderrTail + d.toString()).split("\n");
+         this.stderrTail = lines.pop() ?? "";
+         for (const line of lines) {
+            if (line.startsWith("CRASH_HELD ")) this.heldLines.add(line.trim());
+         }
+      });
       this.proc.on("exit", () => {
          this.exited = true;
       });
@@ -173,7 +188,11 @@ class Server {
    }
 
    async held(point: string, ms = 300_000): Promise<boolean> {
-      return pollUntil(() => this.log.includes(`CRASH_HELD ${point}`), ms, 100);
+      return pollUntil(
+         () => this.heldLines.has(`CRASH_HELD ${point}`),
+         ms,
+         100,
+      );
    }
 
    /** The end of the log; the server never logs a connection's secrets. */
@@ -348,10 +367,10 @@ function describeWarehouse(target: WarehouseTarget): void {
          const w =
             dialect === "bigquery"
                ? slow
-                  ? `${qualified("spin")}(${SLOW_SECONDS * 1000})`
+                  ? `${qualified("spin")}(${SLOW_SECONDS.bigquery * 1000})`
                   : "CAST(0 AS FLOAT64)"
                : slow
-                 ? `SYSTEM$WAIT(${SLOW_SECONDS})`
+                 ? `SYSTEM$WAIT(${SLOW_SECONDS.snowflake})`
                  : "CAST('0' AS VARCHAR)";
          // Lower-case column names on both: Snowflake folds an unquoted
          // alias to upper case, which the model's `v` would not name.
@@ -422,7 +441,8 @@ function describeWarehouse(target: WarehouseTarget): void {
          const rows = (
             await run(
                `SELECT query_id, execution_status, error_code, error_message ` +
-                  `FROM TABLE("${database()}".INFORMATION_SCHEMA.QUERY_HISTORY_BY_USER(RESULT_LIMIT => 1000)) ` +
+                  `FROM TABLE("${database()}".INFORMATION_SCHEMA.QUERY_HISTORY_BY_USER(` +
+                  `END_TIME_RANGE_START => DATEADD('hour', -3, CURRENT_TIMESTAMP()), RESULT_LIMIT => 10000)) ` +
                   `WHERE query_type = 'CREATE_TABLE_AS_SELECT' ` +
                   `AND TRY_PARSE_JSON(query_tag):${RUN_PROPERTY}::STRING = '${runId.replace(/'/g, "''")}'`,
             )
@@ -478,6 +498,33 @@ function describeWarehouse(target: WarehouseTarget): void {
             2000,
          );
          return { ended, statements: listed };
+      }
+
+      /**
+       * Cancel any statement still running that names this run's scratch
+       * area, whatever run sent it: one a failed row never recorded.
+       */
+      async function cancelScratchStatements(): Promise<void> {
+         const rows = (
+            await run(
+               dialect === "bigquery"
+                  ? `SELECT job_id AS id FROM \`${project()}\`.\`region-${location()}\`.INFORMATION_SCHEMA.JOBS_BY_USER ` +
+                       `WHERE creation_time > TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL 3 HOUR) AND state != 'DONE' ` +
+                       `AND job_type = 'QUERY' AND STRPOS(query, '${scratch.container}') > 0 AND STRPOS(query, 'INFORMATION_SCHEMA') = 0`
+                  : `SELECT query_id AS "id" FROM TABLE("${database()}".INFORMATION_SCHEMA.QUERY_HISTORY_BY_USER(` +
+                       `END_TIME_RANGE_START => DATEADD('hour', -3, CURRENT_TIMESTAMP()), RESULT_LIMIT => 10000)) ` +
+                       `WHERE execution_status IN ('RUNNING', 'QUEUED', 'RESUMING_WAREHOUSE', 'BLOCKED') ` +
+                       `AND CONTAINS(query_text, '${scratch.container}') AND NOT CONTAINS(query_text, 'INFORMATION_SCHEMA')`,
+            ).catch(() => ({ rows: [] }))
+         ).rows;
+         for (const r of rows) {
+            const id = String(column(r, "id"));
+            await run(
+               dialect === "bigquery"
+                  ? `CALL BQ.JOBS.CANCEL('${id}')`
+                  : `SELECT SYSTEM$CANCEL_QUERY('${id}')`,
+            ).catch(() => undefined);
+         }
       }
 
       async function cancelStatements(runId: string): Promise<void> {
@@ -587,6 +634,32 @@ function describeWarehouse(target: WarehouseTarget): void {
          const created = (await res.json()) as { id?: string };
          if (!created.id) throw new Error(`build refused: ${res.status}`);
          return settle(scenario, created.id);
+      }
+
+      /**
+       * `v` as the package serves it: a query through the server, so a table
+       * the repair left unbound (answered live) shows. A live read of a slow
+       * view does not answer in time, and fails the row.
+       */
+      async function servedValue(scenario: Scenario): Promise<unknown> {
+         const res = await fetch(
+            `${pkgApi(scenario)}/models/model.malloy/query`,
+            {
+               method: "POST",
+               headers: json,
+               body: JSON.stringify({
+                  query: "run: s -> { select: v }",
+                  compactJson: true,
+               }),
+               signal: AbortSignal.timeout(60_000),
+            },
+         );
+         const body = (await res.json()) as { result?: string };
+         if (!res.ok || typeof body.result !== "string") {
+            return `query failed: ${res.status} ${JSON.stringify(body)}`;
+         }
+         const rows = JSON.parse(body.result) as Record<string, unknown>[];
+         return rows[0] ? Number(column(rows[0], "v")) : "no rows";
       }
 
       /** Send a build the hold stops; it may never answer. */
@@ -738,6 +811,7 @@ var t = Date.now(); while (Date.now() - t < ms) {} return ms;
          let dropError: unknown;
          if (wh && scratch) {
             for (const id of slowRuns) await cancelStatements(id);
+            await cancelScratchStatements();
             await dropScratch(wh, scratch).catch((error) => {
                dropError = error;
             });
@@ -778,6 +852,7 @@ var t = Date.now(); while (Date.now() - t < ms) {} return ms;
             tableOf("orphan"),
          ]);
          expect(await valueOf(tableOf("orphan"))).toBe(1);
+         expect(await servedValue("orphan")).toBe(1);
          // And it is retryable: a build of a fast view commits.
          await setView(viewOf("orphan"), 3, false);
          expect((await build("orphan")).status).toBe("MANIFEST_FILE_READY");
@@ -798,6 +873,7 @@ var t = Date.now(); while (Date.now() - t < ms) {} return ms;
          const r = await repaired("aside", held.id);
          expect(r).toMatchObject(interrupted);
          expect(await valueOf(tableOf("aside"))).toBe(1);
+         expect(await servedValue("aside")).toBe(1);
          expect(await tablesLike(tableOf("aside"))).toEqual([tableOf("aside")]);
          expect(
             (await targetsOf("aside", held.id)).map((t) => t.phase),
@@ -829,24 +905,23 @@ var t = Date.now(); while (Date.now() - t < ms) {} return ms;
          // On its own, inside shutdown.runCancelSeconds plus the close,
          // never by the 30 s SIGKILL backstop.
          expect(exitMs).toBeLessThan(25_000);
-         if (dialect === "bigquery") {
-            // The in-process cancel is a BigQuery job's cancel.
-            expect(afterStop.ended).toBe(true);
-            expect(afterStop.statements.every((s) => s.cancelled)).toBe(true);
-         }
+         // The shutdown's in-process cancel ended the statement in the
+         // warehouse (docs/local-state.md, "A run and a shutdown").
+         expect(afterStop.ended).toBe(true);
+         expect(afterStop.statements.every((s) => s.cancelled)).toBe(true);
 
          await server.start();
          const r = await runOf("sigterm", held.id);
-         expect(r).toMatchObject(interrupted);
-         notes.push(`sigterm: run error "${r.error}"`);
-         if (!afterStop.ended) await repaired("sigterm", held.id);
-         const final = await untilEnded(held.id, 120_000);
-         expect(final.ended).toBe(true);
-         expect(final.statements.every((s) => s.cancelled)).toBe(true);
+         // Recorded by the shutdown itself, not by the next boot's sweep.
+         expect(r).toMatchObject({
+            ...interrupted,
+            error: "Interrupted: the server shut down",
+         });
          expect(await tablesLike(tableOf("sigterm"))).toEqual([
             tableOf("sigterm"),
          ]);
          expect(await valueOf(tableOf("sigterm"))).toBe(1);
+         expect(await servedValue("sigterm")).toBe(1);
          await setView(viewOf("sigterm"), 3, false);
          expect((await build("sigterm")).status).toBe("MANIFEST_FILE_READY");
          await server.stop();
@@ -862,12 +937,14 @@ var t = Date.now(); while (Date.now() - t < ms) {} return ms;
 
          await server.start(undefined, { resume: true });
          let listed: Run[] = [];
+         let resumeId: string | undefined;
          const ok = await pollUntil(
             async () => {
                listed = await runs("resume");
                const r = listed.find((x) => x.id === held.id);
                const by = r?.metadata?.resumedBy;
                if (typeof by !== "string") return false;
+               resumeId = by;
                const resume = listed.find((x) => x.id === by);
                return resume !== undefined && terminal(resume.status);
             },
@@ -880,10 +957,13 @@ var t = Date.now(); while (Date.now() - t < ms) {} return ms;
             );
          }
          const first = listed.find((x) => x.id === held.id)!;
+         notes.push(
+            `resume: held ${held.id}; runs ${JSON.stringify(listed.map((r) => [r.id, r.status, r.metadata]))}`,
+         );
          expect(first).toMatchObject(interrupted);
-         const resumeId = first.metadata!.resumedBy as string;
+         expect(first.metadata?.resumedBy).toBe(resumeId);
          const listedResume = listed.find((x) => x.id === resumeId)!;
-         const resume = await runOf("resume", resumeId);
+         const resume = await runOf("resume", resumeId!);
          // Its own read, as the list reported it.
          expect([
             listedResume.status,
@@ -898,6 +978,7 @@ var t = Date.now(); while (Date.now() - t < ms) {} return ms;
                (e) => e.sourceName === name,
             );
          expect(entry("a")?.reused).toBe("resumed");
+         expect(entry("b")).toBeDefined();
          expect(entry("b")?.reused).toBeUndefined();
          expect(await valueOf(tableOf("resume", "a"))).toBe(2);
          expect(await valueOf(tableOf("resume", "b"))).toBe(2);
