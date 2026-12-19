@@ -35,11 +35,9 @@ samples, see [configuration.md](configuration.md#bring-your-own-config).
 > bun run build && bun run start -- --watch-env examples
 > ```
 >
-> (or set `PUBLISHER_WATCH_ENVIRONMENTS=examples`). Watch mode mounts the packages in place as symlinks, which happens
-> when the environment is first loaded: on a fresh server root, or on any boot with `--init`. If you
-> already started the env without `--watch-env`, its packages were copied into `publisher_data/` and
-> edits to `examples/` will not show up, so run once with both flags together, `--watch-env examples
-> --init`, to re-mount them. The `governed-analytics` and `html-data-app` READMEs also have a
+> (or set `PUBLISHER_WATCH_ENVIRONMENTS=examples`). Watch mode serves the packages from `examples/`,
+> where they are, on any boot: no `--init` is needed, even if an earlier boot without the flag
+> published them into `publisher_data/`. The `governed-analytics` and `html-data-app` READMEs also have a
 > self-contained "Run it standalone" recipe that mounts just that package from a `/tmp` workspace. After
 > changing an example's data generator, re-run `bun run generate:example-data` to refresh the Parquet
 > and CSV files.

@@ -1776,21 +1776,14 @@ export class Package implements LoadGatedPackage {
    }
 
    /**
-    * Remove a staged package directory whose load failed. Never a watch-mode
-    * symlink: removing it would unmount the package on a half-typed save until
-    * a restart. Never throws.
+    * Remove a staged package directory whose load failed: one the caller
+    * created, never a package's own folder or a watched source directory
+    * (see `cleanupDirectoryOnFailure`). Never throws.
     */
    private static async removeFailedPackageDirectory(
       packagePath: string,
    ): Promise<void> {
       try {
-         const stat = await fs.lstat(packagePath).catch(() => null);
-         if (stat?.isSymbolicLink()) {
-            logger.info(
-               `Skipping cleanup of symlinked package path on failure: ${packagePath}`,
-            );
-            return;
-         }
          await fs.rm(packagePath, { recursive: true, force: true });
          logger.info(`Cleaned up failed package directory: ${packagePath}`);
       } catch (cleanupError) {

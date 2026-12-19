@@ -1,0 +1,219 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import * as fs from "fs";
+import * as os from "os";
+import * as path from "path";
+import { PUBLISHER_DATA_DIR } from "../constants";
+import { installSettings } from "../test_helpers/settings_env";
+import { startedStore } from "../test_helpers/started_store";
+import type { Environment } from "./environment";
+import { EnvironmentStore } from "./environment_store";
+import { parseEnvironmentName, parsePackageName } from "./identity";
+
+/**
+ * Watch mode serves a local package from its source directory, by its
+ * location: nothing is linked or copied under `publisher_data/`, it takes
+ * effect on any boot (no `--init`), and an older release's link at the
+ * package's folder is still read.
+ */
+
+const ENV = "watched";
+const PKG = "sales";
+
+let root: string;
+let serverRoot: string;
+let source: string;
+let store: EnvironmentStore | undefined;
+let restoreSettings: (() => void) | undefined;
+
+beforeEach(() => {
+   root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "watch-loc-")));
+   serverRoot = path.join(root, "server");
+   source = path.join(root, "author", PKG);
+   fs.mkdirSync(serverRoot, { recursive: true });
+   fs.mkdirSync(source, { recursive: true });
+   fs.writeFileSync(
+      path.join(source, "publisher.json"),
+      JSON.stringify({ name: PKG, version: "1.0.0" }),
+   );
+   fs.writeFileSync(
+      path.join(source, "model.malloy"),
+      'source: s1 is duckdb.sql("SELECT 1 as n")\n',
+   );
+   fs.writeFileSync(
+      path.join(serverRoot, "publisher.config.json"),
+      JSON.stringify({
+         frozenConfig: false,
+         environments: [
+            {
+               name: ENV,
+               packages: [{ name: PKG, location: source }],
+               connections: [],
+            },
+         ],
+      }),
+   );
+});
+
+afterEach(async () => {
+   await closeStore();
+   restoreSettings?.();
+   restoreSettings = undefined;
+   fs.rmSync(root, { recursive: true, force: true });
+});
+
+/** Boot a store over `serverRoot`, watching the environment or not. */
+async function boot(watch: boolean): Promise<Environment> {
+   await closeStore();
+   restoreSettings?.();
+   restoreSettings = installSettings({
+      cwd: serverRoot,
+      env: watch ? { PUBLISHER_WATCH_ENVIRONMENTS: ENV } : {},
+   }).restore;
+   store = startedStore(new EnvironmentStore(serverRoot));
+   await store.finishedInitialization;
+   expect((await store.getStatus()).loadErrors).toBeUndefined();
+   return store.getEnvironment(parseEnvironmentName(ENV));
+}
+
+async function closeStore(): Promise<void> {
+   if (!store) return;
+   const current = store;
+   store = undefined;
+   for (const env of current.getLoadedEnvironments()) {
+      await env.closeAllConnections();
+   }
+   await (
+      current as unknown as { storageManager: { close(): Promise<void> } }
+   ).storageManager.close();
+}
+
+const packageFolder = () => path.join(serverRoot, PUBLISHER_DATA_DIR, ENV, PKG);
+
+/** Whether anything, a link included, is at `target`. */
+const present = (target: string) => {
+   try {
+      fs.lstatSync(target);
+      return true;
+   } catch {
+      return false;
+   }
+};
+
+/** An older release's watch mount: a link (a junction on Windows) to the source. */
+function linkAsAnOlderReleaseDid(): void {
+   fs.mkdirSync(path.dirname(packageFolder()), { recursive: true });
+   fs.symlinkSync(
+      source,
+      packageFolder(),
+      process.platform === "win32" ? "junction" : "dir",
+   );
+}
+
+describe("watch mode by location", () => {
+   it("serves a watched package from its source directory, with nothing placed under publisher_data", async () => {
+      const env = await boot(true);
+      const pkg = await env.getPackage(parsePackageName(PKG));
+      expect(pkg.getPackagePath()).toBe(source);
+      expect(env.packageRoot(PKG)).toBe(source);
+      expect(env.isLive(PKG)).toBe(true);
+      expect(present(packageFolder())).toBe(false);
+   }, 30_000);
+
+   it("recompiles a reload from the edited source, as a save in watch mode does", async () => {
+      const env = await boot(true);
+      await env.getPackage(parsePackageName(PKG));
+      fs.writeFileSync(
+         path.join(source, "extra.malloy"),
+         'source: s2 is duckdb.sql("SELECT 2 as n")\n',
+      );
+      const reloaded = await env.getPackage(parsePackageName(PKG), true);
+      expect(reloaded.getModelPaths().sort()).toEqual([
+         "extra.malloy",
+         "model.malloy",
+      ]);
+   }, 30_000);
+
+   it("takes effect on a later boot with no --init, over the versions an unwatched boot published, which stay", async () => {
+      // Unwatched: the configured package is published as its version.
+      let env = await boot(false);
+      expect((await env.getPackage(parsePackageName(PKG))).getVersionId()).toBe(
+         "1.0.0",
+      );
+      const versionFolders = fs.readdirSync(packageFolder());
+      expect(versionFolders.length).toBe(1);
+
+      // Watched, on a plain restart: the source is served, live.
+      env = await boot(true);
+      const live = await env.getPackage(parsePackageName(PKG));
+      expect(live.getVersionId()).toBeUndefined();
+      expect(live.getPackagePath()).toBe(source);
+      fs.writeFileSync(
+         path.join(source, "extra.malloy"),
+         'source: s2 is duckdb.sql("SELECT 2 as n")\n',
+      );
+      expect(
+         (await env.getPackage(parsePackageName(PKG), true)).getModelPaths(),
+      ).toContain("extra.malloy");
+      // Its published version is kept, untouched.
+      expect(fs.readdirSync(packageFolder())).toEqual(versionFolders);
+      expect(
+         (await env.getVersionService()!.versionRecords(PKG)).versions.map(
+            (v) => v.versionId,
+         ),
+      ).toEqual(["1.0.0"]);
+
+      // Unwatched again: the version serves again.
+      env = await boot(false);
+      expect((await env.getPackage(parsePackageName(PKG))).getVersionId()).toBe(
+         "1.0.0",
+      );
+   }, 60_000);
+
+   it("still reads an older release's link at the package folder, on a boot that does not watch", async () => {
+      await boot(true);
+      await closeStore();
+      linkAsAnOlderReleaseDid();
+
+      const env = await boot(false);
+      expect(env.isLive(PKG)).toBe(true);
+      const pkg = await env.getPackage(parsePackageName(PKG));
+      expect(pkg.getVersionId()).toBeUndefined();
+      expect(fs.realpathSync(pkg.getPackagePath())).toBe(source);
+      // Read, and left as it was.
+      expect(fs.lstatSync(packageFolder()).isSymbolicLink()).toBe(true);
+   }, 60_000);
+
+   it("serves the source over an older release's link on a watched boot too", async () => {
+      await boot(true);
+      await closeStore();
+      linkAsAnOlderReleaseDid();
+
+      const env = await boot(true);
+      expect(env.packageRoot(PKG)).toBe(source);
+      expect(
+         (await env.getPackage(parsePackageName(PKG))).getPackagePath(),
+      ).toBe(source);
+   }, 60_000);
+
+   it("leaves the source directory when a watched package is deleted", async () => {
+      const env = await boot(true);
+      await env.getPackage(parsePackageName(PKG));
+      await env.deletePackage(PKG);
+      expect(env.isLive(PKG)).toBe(false);
+      expect(fs.readdirSync(source).sort()).toEqual([
+         "model.malloy",
+         "publisher.json",
+      ]);
+   }, 30_000);
+
+   it("refuses an install over a watched package, which serves its source", async () => {
+      const env = await boot(true);
+      await env.getPackage(parsePackageName(PKG));
+      await expect(
+         env.installPackage(PKG, async () => undefined),
+      ).rejects.toThrow(/is watched/);
+   }, 30_000);
+});

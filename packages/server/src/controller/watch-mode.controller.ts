@@ -98,6 +98,70 @@ export function watchedPackageOf(
    return first;
 }
 
+/** A watched file: its package, that package's root, and the path inside it. */
+export interface WatchedFile {
+   packageName: string;
+   packageRoot: string;
+   /** The path inside the package, by segment. Never empty. */
+   within: string[];
+}
+
+/**
+ * Where a watched file is. A watched package (watch mode) is its source
+ * directory, `liveRoots` by package name, and a file under one belongs to it.
+ * Any other package is a folder under the environment directory, found by
+ * the first segment (watchedPackageOf); a folder there named for a watched
+ * package (an older release's link to its source) is no package's, since its
+ * source is watched at its root.
+ */
+export function locateWatched(
+   watchPath: string,
+   liveRoots: ReadonlyMap<string, string>,
+   filePath: string,
+): WatchedFile | null {
+   for (const [packageName, packageRoot] of liveRoots) {
+      const within = insideOf(packageRoot, filePath);
+      if (within === undefined) continue;
+      return within.length === 0 ? null : { packageName, packageRoot, within };
+   }
+   const packageName = watchedPackageOf(watchPath, filePath);
+   if (packageName === null || liveRoots.has(packageName)) return null;
+   const packageRoot = path.join(watchPath, packageName);
+   return {
+      packageName,
+      packageRoot,
+      within: insideOf(packageRoot, filePath) ?? [],
+   };
+}
+
+/**
+ * Whether a path under the environment directory is a watched package's
+ * folder there, or inside it: an older release's link to that package's
+ * source, which is watched at its root instead.
+ */
+export function shadowedByLiveRoot(
+   watchPath: string,
+   liveRoots: ReadonlyMap<string, string>,
+   filePath: string,
+): boolean {
+   const [first] = insideOf(watchPath, filePath) ?? [];
+   return first !== undefined && liveRoots.has(first);
+}
+
+/** `filePath`'s segments inside `root`: empty for the root, undefined outside it. */
+function insideOf(root: string, filePath: string): string[] | undefined {
+   const relative = path.relative(root, filePath);
+   if (relative === "") return [];
+   if (
+      relative === ".." ||
+      relative.startsWith(`..${path.sep}`) ||
+      path.isAbsolute(relative)
+   ) {
+      return undefined;
+   }
+   return relative.split(path.sep);
+}
+
 /**
  * Whether the watcher skips a path: anything at the environment root whose
  * name starts with `.`, so nothing under the server's own folders is watched
@@ -224,25 +288,30 @@ export class WatchModeController {
    ) {
       this.watchingEnvironmentName = watchName;
       this.watchingPath = watchPath;
+      // Each watched package is watched at its source directory; any other
+      // package as a folder under the environment directory.
+      const liveRoots = new Map(environment.getLiveRoots());
+      const locate = (filePath: string) =>
+         locateWatched(watchPath, liveRoots, filePath);
+      const loadedPackage = (pkgName: string) =>
+         environment
+            .getLoadedPackages()
+            .find((p) => p.getPackageName() === pkgName);
       // A skill set holds scripts and data of any extension, and its listing
       // is read at load, so a change to a file a skill serves is a reload. The
       // exact answer reads the skill's `.skillignore`, so the per-file filter,
       // which runs for every file the watcher walks and cannot wait, uses the
       // answer by name alone.
       const workflowFileAt = (filePath: string) => {
-         const [pkgName, ...within] = path
-            .relative(watchPath, filePath)
-            .split(path.sep);
-         if (!pkgName || within.length === 0) return undefined;
-         const pkg = environment
-            .getLoadedPackages()
-            .find((p) => p.getPackageName() === pkgName);
+         const at = locate(filePath);
+         if (!at) return undefined;
+         const pkg = loadedPackage(at.packageName);
          return pkg === undefined
             ? undefined
             : {
-                 packagePath: path.join(watchPath, pkgName),
+                 packagePath: at.packageRoot,
                  watched: pkg.workflowPaths(),
-                 relative: within.join("/"),
+                 relative: at.within.join("/"),
               };
       };
       // An extract's address hashes the data files it reads inside the
@@ -250,22 +319,16 @@ export class WatchModeController {
       // added under a pattern it reads) is a reload: the build plan and
       // serving then move to its new address together.
       const extractHashes = (filePath: string): boolean => {
-         const [pkgName, ...within] = path
-            .relative(watchPath, filePath)
-            .split(path.sep);
-         if (!pkgName || within.length === 0) return false;
+         const at = locate(filePath);
+         if (!at) return false;
          return (
-            environment
-               .getLoadedPackages()
-               .find((p) => p.getPackageName() === pkgName)
-               ?.extractReadsFile(within.join("/")) === true
+            loadedPackage(at.packageName)?.extractReadsFile(
+               at.within.join("/"),
+            ) === true
          );
       };
       const extractHashedOf = (pkgName: string): readonly string[] =>
-         environment
-            .getLoadedPackages()
-            .find((p) => p.getPackageName() === pkgName)
-            ?.extractHashedFiles() ?? [];
+         loadedPackage(pkgName)?.extractHashedFiles() ?? [];
       const servesWorkflowFile = (filePath: string): boolean => {
          const at = workflowFileAt(filePath);
          return (
@@ -287,15 +350,14 @@ export class WatchModeController {
          );
       };
       const workflowPathsOf = (pkgName: string): readonly string[] =>
-         environment
-            .getLoadedPackages()
-            .find((p) => p.getPackageName() === pkgName)
-            ?.workflowPaths() ?? [];
+         loadedPackage(pkgName)?.workflowPaths() ?? [];
+      const rootOf = (pkgName: string): string =>
+         liveRoots.get(pkgName) ?? path.join(watchPath, pkgName);
       // The per-file filter dropped what a newly declared set holds, and on macOS a save to a file nothing watches raises no directory event.
       const watchDeclared = (pkgName: string, declared: string[]) => {
          if (declared.length === 0) return;
          const roots = declared.map((rel) =>
-            path.join(watchPath, pkgName, ...rel.split("/")),
+            path.join(rootOf(pkgName), ...rel.split("/")),
          );
          const dirs = Object.keys(this.watcher?.getWatched() ?? {}).filter(
             (dir) =>
@@ -305,8 +367,9 @@ export class WatchModeController {
          );
          if (dirs.length > 0) this.watcher?.add(dirs);
       };
-      this.watcher = chokidar.watch(this.watchingPath, {
+      this.watcher = chokidar.watch([watchPath, ...liveRoots.values()], {
          ignored: (filePath, stats) =>
+            shadowedByLiveRoot(watchPath, liveRoots, filePath) ||
             ignoredByWatch(
                watchPath,
                filePath,
@@ -339,7 +402,7 @@ export class WatchModeController {
             if (hashedNow.length > 0) {
                this.watcher?.add(
                   hashedNow.map((rel) =>
-                     path.join(watchPath, pkgName, ...rel.split("/")),
+                     path.join(rootOf(pkgName), ...rel.split("/")),
                   ),
                );
             }
@@ -360,10 +423,12 @@ export class WatchModeController {
       const onEvent =
          (kind: "add" | "change" | "unlink") => async (filePath: string) => {
             logger.info(`Watch ${kind}: ${filePath}; environment=${watchName}`);
-            // Packages are env/<pkg>/...; a file at the env root, or under
-            // one of the server's own dot-directories, is no package's.
-            const pkgName = watchedPackageOf(watchPath, filePath);
-            if (!pkgName) return;
+            // A watched package's file is under its source directory; any
+            // other package's under env/<pkg>/. A file at the env root, or
+            // under one of the server's own dot-directories, is no package's.
+            const at = locate(filePath);
+            if (!at) return;
+            const pkgName = at.packageName;
 
             // Assets need only the live-reload fanout. A model edit signals
             // only once it recompiles, so a transient syntax error doesn't
@@ -382,10 +447,7 @@ export class WatchModeController {
             const change: WatchedChange = {
                path: filePath,
                kind,
-               packagePath: path
-                  .relative(path.join(watchPath, pkgName), filePath)
-                  .split(path.sep)
-                  .join("/"),
+               packagePath: at.within.join("/"),
             };
             const key = `${watchName}/${pkgName}`;
             this.changeCounts.set(key, this.changeCount(key) + 1);

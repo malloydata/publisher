@@ -18,6 +18,8 @@ import {
    coalescedReloads,
    ignoredByWatch,
    liveReloadEventData,
+   locateWatched,
+   shadowedByLiveRoot,
    WatchModeController,
    type WatchedChange,
    watchedPackageOf,
@@ -177,6 +179,7 @@ describe("live reload of what a package's workflows serve", () => {
          });
       const environment = {
          getEnvironmentPath: () => envDir,
+         getLiveRoots: () => new Map(),
          getLoadedPackages: () => [
             {
                getPackageName: () => "pkg",
@@ -684,7 +687,110 @@ describe("which package a watched file belongs to", () => {
    });
 });
 
+describe("a watched package's file, read from its source directory", () => {
+   const env = path.join(root, "env");
+   const source = path.join(root, "author", "sales");
+   const live = new Map([["sales", source]]);
+
+   it("belongs to the package whose source directory holds it, by its path there", () => {
+      expect(
+         locateWatched(env, live, path.join(source, "sub", "a.malloy")),
+      ).toEqual({
+         packageName: "sales",
+         packageRoot: source,
+         within: ["sub", "a.malloy"],
+      });
+      // The directory itself, and a sibling that shares its name's prefix, are not.
+      expect(locateWatched(env, live, source)).toBeNull();
+      expect(
+         locateWatched(env, live, path.join(`${source}-old`, "a.malloy")),
+      ).toBeNull();
+   });
+
+   it("still finds any other package by its folder under the environment", () => {
+      expect(
+         locateWatched(env, live, path.join(env, "orders", "m.malloy")),
+      ).toEqual({
+         packageName: "orders",
+         packageRoot: path.join(env, "orders"),
+         within: ["m.malloy"],
+      });
+   });
+
+   it("skips a folder under the environment named for a watched package: an older release's link to the source, watched at its root instead", () => {
+      const viaLink = path.join(env, "sales", "m.malloy");
+      expect(locateWatched(env, live, viaLink)).toBeNull();
+      expect(shadowedByLiveRoot(env, live, path.join(env, "sales"))).toBe(true);
+      expect(shadowedByLiveRoot(env, live, viaLink)).toBe(true);
+      expect(shadowedByLiveRoot(env, live, path.join(env, "orders"))).toBe(
+         false,
+      );
+      expect(shadowedByLiveRoot(env, live, path.join(source, "m.malloy"))).toBe(
+         false,
+      );
+   });
+});
+
 describe("WatchModeController with a real watcher", () => {
+   it("reloads a watched package for a model saved in its source directory, outside the environment, and once for an older release's link to it", async () => {
+      const envDir = fs.mkdtempSync(path.join(root, "env-"));
+      const source = fs.realpathSync(
+         fs.mkdtempSync(path.join(root, "author-")),
+      );
+      // An older release's watch mount: a link (a junction on Windows) at
+      // the package's folder, to the same source.
+      fs.symlinkSync(
+         source,
+         path.join(envDir, "sales"),
+         process.platform === "win32" ? "junction" : "dir",
+      );
+      const reloaded: string[] = [];
+      const environment = {
+         getEnvironmentPath: () => envDir,
+         getLiveRoots: () => new Map([["sales", source]]),
+         getLoadedPackages: () => [],
+         getPackage: async (name: unknown) => {
+            reloaded.push(String(name));
+            return {};
+         },
+      };
+      const controller = new WatchModeController(
+         fakeOf<PackageLookup & { serverRootPath: string }>({
+            serverRootPath: root,
+            getEnvironment: async () => environment,
+         }),
+      );
+      try {
+         await controller.ensureWatching("live-env");
+         await new Promise<void>((resolve) =>
+            controller.watcher!.once("ready", () => resolve()),
+         );
+         const changes: WatchedChange[] = [];
+         controller.events.on("live-env/sales", (change: WatchedChange) => {
+            if (change.kind !== "unlink") changes.push(change);
+         });
+         const model = path.join(source, "m.malloy");
+         const writes = await writeUntil(
+            model,
+            "source: a is duckdb.table('a')\n",
+            () => changes.length > 0,
+         );
+         await new Promise((resolve) => setTimeout(resolve, 300));
+         expect(changes[0]).toMatchObject({
+            path: model,
+            packagePath: "m.malloy",
+         });
+         // Never through the link as well: once per event its writes raised.
+         expect(changes.every((c) => c.path === model)).toBe(true);
+         expect(reloaded.filter((name) => name !== "sales")).toEqual([]);
+         expect(reloaded.length).toBeLessThanOrEqual(
+            writes * EVENTS_PER_SAVE + (writes - 1),
+         );
+      } finally {
+         await controller.watcher?.close();
+      }
+   }, 10_000);
+
    it("reloads the package of a changed model, and never recompiles the server's own .retired folder", async () => {
       const envDir = fs.mkdtempSync(path.join(root, "env-"));
       fs.mkdirSync(path.join(envDir, "sales"));
@@ -692,6 +798,7 @@ describe("WatchModeController with a real watcher", () => {
       const reloaded: string[] = [];
       const environment = {
          getEnvironmentPath: () => envDir,
+         getLiveRoots: () => new Map(),
          getLoadedPackages: () => [],
          getPackage: async (name: unknown) => {
             reloaded.push(String(name));

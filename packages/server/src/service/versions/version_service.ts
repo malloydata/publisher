@@ -221,7 +221,12 @@ export interface VersionHost<P> {
       packageName: string,
       fn: () => Promise<T>,
    ): Promise<T>;
-   /** Whether the package is a watch-mounted source directory. */
+   /**
+    * Whether the package is served from its source directory (watch mode).
+    * Such a package is read as unversioned: its published versions, if it
+    * has any, are kept but not served as its `latest`, and it takes no new
+    * one.
+    */
    isWatchMounted(packageName: string): Promise<boolean>;
    /**
     * The package's materialization scope is now `scope`, the scope of its
@@ -808,6 +813,13 @@ export class VersionService<P = unknown> {
       rawVersionId?: unknown,
    ): Promise<Version | null> {
       const requested = requestedVersionId(rawVersionId);
+      // A watched package's `latest` is its source directory.
+      if (
+         requested === undefined &&
+         (await this.host?.isWatchMounted(packageName))
+      ) {
+         return null;
+      }
       const records = await this.recordsOf(packageName);
       if (requested !== undefined) {
          const row = records.versions.get(requested);
@@ -869,8 +881,12 @@ export class VersionService<P = unknown> {
       };
    }
 
-   /** Whether the package has any published version. */
+   /**
+    * Whether the package has any published version it serves: false for a
+    * watched package, which serves its source directory instead.
+    */
    async isVersioned(packageName: string): Promise<boolean> {
+      if (await this.host?.isWatchMounted(packageName)) return false;
       return (await this.recordsOf(packageName)).versions.size > 0;
    }
 
@@ -1131,7 +1147,7 @@ export class VersionService<P = unknown> {
       }
    }
 
-   /** A watch-mounted package serves its own source directory: no versions. */
+   /** A watched package serves its own source directory: no versions. */
    private async refuseWatchMounted(packageName: string): Promise<void> {
       if (await this.requireHost().isWatchMounted(packageName)) {
          throw new BadRequestError(
