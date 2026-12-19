@@ -830,7 +830,7 @@
                "size": 11117
             },
             "scripts/serve.py": {
-               "digest": "sha256:3e9430811229381810208ead854b01ad81a132f9aeac9e51bc69c55ef9671758",
+               "digest": "sha256:39a2a4aec12e7c68c57a13d6bc1ca164c88b1c952a594b076c6cfd3e4670172d",
                "size": 52814
             },
             "scripts/set_audit.py": {

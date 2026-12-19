@@ -1,7 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
@@ -11,6 +11,7 @@ import { startedStore } from "../test_helpers/started_store";
 import type { Environment } from "./environment";
 import { EnvironmentStore } from "./environment_store";
 import { parseEnvironmentName, parsePackageName } from "./identity";
+import { VersionService } from "./versions/version_service";
 
 /**
  * Watch mode serves a local package from its source directory, by its
@@ -190,6 +191,41 @@ describe("watch mode by location", () => {
       expect(
          (await env.getPackage(parsePackageName(PKG))).getVersionId(),
       ).toBeUndefined();
+   }, 60_000);
+
+   it("reads no version records for a placed package on an unwatched boot", async () => {
+      // Placed: an unwatched boot published it, so its folder exists.
+      await boot(false);
+      await closeStore();
+      const reads = spyOn(VersionService.prototype, "hasVersionRecords");
+      try {
+         await boot(false);
+         expect(reads).not.toHaveBeenCalled();
+      } finally {
+         reads.mockRestore();
+      }
+   }, 60_000);
+
+   it("records an unreadable version record as the unplaced package's load error, and loads the environment", async () => {
+      await boot(true);
+      await closeStore();
+      const reads = spyOn(
+         VersionService.prototype,
+         "hasVersionRecords",
+      ).mockRejectedValue(new Error("records unreadable"));
+      try {
+         await boot(false, { clean: false });
+         const loadErrors = (await store!.getStatus()).loadErrors ?? [];
+         expect(
+            loadErrors.some(
+               (e) =>
+                  e.package === PKG &&
+                  /records unreadable/.test(e.message ?? ""),
+            ),
+         ).toBe(true);
+      } finally {
+         reads.mockRestore();
+      }
    }, 60_000);
 
    it("lists a watched package that has versions in /status as served from its source", async () => {
