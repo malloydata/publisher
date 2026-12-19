@@ -968,7 +968,8 @@ export class MaterializationScheduler {
          this.fireSucceeded(target, armed);
       } else if (
          run.status === "FAILED" &&
-         // A shutdown or restart interrupted it: not the schedule's failure.
+         // A shutdown, restart or a lapsed lease interrupted it: not the
+         // schedule's failure.
          run.metadata?.errorCode !== RUN_INTERRUPTED_CODE
       ) {
          this.fireFailed(target, armed, {
