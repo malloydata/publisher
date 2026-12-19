@@ -415,6 +415,20 @@ export interface VersionHost<P> {
     */
    reclaimOwedBy?(packageName: string, versionId: string): Promise<void>;
    /**
+    * A delete is about to take the package's last version, and the package
+    * with it: stop the package's builds and wait for them to settle, as a
+    * package delete does first. Called holding no lock (a build takes the
+    * package's lock to compile).
+    */
+   stopPackageRuns?(packageName: string): Promise<void>;
+   /**
+    * Reclaim, fail-closed, what the package's auto-runs built, as a package
+    * delete does before it removes anything: throws, failing the delete with
+    * the package intact, when a table is left. Called holding the package's
+    * lock and the last version's.
+    */
+   reclaimRemovedPackage?(packageName: string): Promise<void>;
+   /**
     * A delete took the package's last version, and the package with it:
     * forget what is held about the package itself (its load state, its
     * cached embeddings), however the removal came about: the delete, or the
@@ -990,7 +1004,7 @@ export class VersionService<P = unknown> {
             {
                ...options,
                sourceLocation: redactLocation(options.sourceLocation, {
-                  keepGitHubRef: true,
+                  recorded: true,
                }),
             },
          );
@@ -2110,6 +2124,26 @@ export class VersionService<P = unknown> {
       // Looked up before the lock, so a request naming a version that does
       // not exist leaves no lock behind.
       await this.getVersion(packageName, versionId);
+      const write = () =>
+         this.updateArchivedLocked(packageName, versionId, archived);
+      // No `latest` (explicit promotion, before the first): an unarchive's
+      // scope check reads the other versions in service, so two unarchives,
+      // or one and a publish, of different scopes would each pass it before
+      // the other's row commits. The package's lock, taken before the
+      // version's as such a publish takes it, makes check and commit one step.
+      if (!archived && (await this.latestOf(packageName)) === null) {
+         return host.withPackageLock(packageName, write);
+      }
+      return write();
+   }
+
+   /** {@link setArchived}'s write, under the version's lock. */
+   private updateArchivedLocked(
+      packageName: string,
+      versionId: string,
+      archived: boolean,
+   ): Promise<Version> {
+      const host = this.requireHost();
       return this.withVersionWrite(packageName, versionId, async () => {
          const current = await this.getVersion(packageName, versionId);
          if (current.archived === archived) {
@@ -2197,87 +2231,118 @@ export class VersionService<P = unknown> {
       await this.getVersion(packageName, versionId);
       let packageGone = false;
       let purgeAttempted = false;
-      const deleted = await this.withVersionWrite(
-         packageName,
-         versionId,
-         async () => {
-            const current = await this.getVersion(packageName, versionId);
-            // Refused here, before it is even unloaded, when it plainly must
-            // be; the registry checks again in the transaction that deletes
-            // the row.
-            const all = await this.registry.listVersions(
-               this.environmentId,
-               packageName,
+      // The package's last version takes the package with it, so what the
+      // package's auto-runs built (its `scope: package` tables among them,
+      // whose run records go with the package's rows) is reclaimed first,
+      // fail-closed, as a package delete does: under the package's lock,
+      // then this version's, which a delete that finds it is the last must
+      // hold. One that finds it is not takes no package lock.
+      const deleteUnder = async (packageLocked: boolean) => {
+         if (!packageLocked) {
+            return this.withVersionWrite(packageName, versionId, () =>
+               deleteLocked(false),
             );
-            if (all.length > 1) {
-               refuseVersionDelete(
-                  packageName,
-                  versionId,
-                  !current.archived,
-                  (
-                     await this.registry.getPackageByName(
-                        this.environmentId,
-                        packageName,
-                     )
-                  )?.latestVersion ?? null,
-                  all.filter((v) => !v.archived).length,
-               );
-            }
-            this.cache.evict(packageName, versionId);
-            // A package's last version takes the package's rows with it in
-            // the same transaction, unless a publish of it is in flight (it
-            // places its folder in the package's, so the package goes once
-            // the last of them finishes: removePackageIfEmpty). Asked inside
-            // the transaction, right before the package's rows go, so a
-            // publish that starts while the delete runs is seen.
-            const purge = host.purgeWithPackageRow?.bind(host);
-            const attempt = await this.deleteWithPurge(
+         }
+         await host.stopPackageRuns?.(packageName);
+         return host.withPackageLock(packageName, () =>
+            this.withVersionWrite(packageName, versionId, () =>
+               deleteLocked(true),
+            ),
+         );
+      };
+      const deleteLocked = async (packageLocked: boolean) => {
+         const current = await this.getVersion(packageName, versionId);
+         // Refused here, before it is even unloaded, when it plainly must
+         // be; the registry checks again in the transaction that deletes
+         // the row.
+         const all = await this.registry.listVersions(
+            this.environmentId,
+            packageName,
+         );
+         if (all.length <= 1) {
+            if (!packageLocked) throw new LastVersionUnlocked();
+            await host.reclaimRemovedPackage?.(packageName);
+         }
+         if (all.length > 1) {
+            refuseVersionDelete(
                packageName,
-               (within) =>
-                  this.registry.deleteVersion(
+               versionId,
+               !current.archived,
+               (
+                  await this.registry.getPackageByName(
                      this.environmentId,
                      packageName,
-                     versionId,
-                     {
-                        within,
-                        allowed: () =>
-                           (this.publishesInFlight.get(packageName) ?? 0) === 0,
-                     },
-                  ),
-               purge,
+                  )
+               )?.latestVersion ?? null,
+               all.filter((v) => !v.archived).length,
             );
-            const result = attempt.result;
-            packageGone = result.packageRemoved === true;
-            purgeAttempted = attempt.purgeAttempted;
-            // Again after the row: a load that read it before is overtaken by
-            // this evict and released, and one that reads it now finds none.
-            this.cache.evict(packageName, versionId);
-            this.cache.forgetNotLoaded(packageName, versionId);
-            this.restoreFailedAt.delete(
-               `${packageName}@${versionId}@${current.contentHash}`,
-            );
-            this.publishedManifests.delete(`${packageName}@${current.dirName}`);
-            if (this.latestSeen.get(packageName) === versionId) {
-               this.latestSeen.delete(packageName);
-            }
-            // Its own folder only: a publish of another version may be placing
-            // its folder beside it.
-            try {
-               await this.withFilesLock(packageName, current.versionId, () =>
-                  store.remove(packageName, current.dirName),
-               );
-            } catch (error) {
-               // The row is gone, so nothing serves the folder; startup
-               // removes a version folder no row owns.
-               logger.warn("Could not remove a deleted version's folder", {
+         }
+         this.cache.evict(packageName, versionId);
+         // A package's last version takes the package's rows with it in
+         // the same transaction, unless a publish of it is in flight (it
+         // places its folder in the package's, so the package goes once
+         // the last of them finishes: removePackageIfEmpty). Asked inside
+         // the transaction, right before the package's rows go, so a
+         // publish that starts while the delete runs is seen.
+         const purge = host.purgeWithPackageRow?.bind(host);
+         const attempt = await this.deleteWithPurge(
+            packageName,
+            (within) =>
+               this.registry.deleteVersion(
+                  this.environmentId,
                   packageName,
                   versionId,
-                  error,
-               });
-            }
-            return result;
-         },
-      );
+                  {
+                     within,
+                     allowed: () =>
+                        (this.publishesInFlight.get(packageName) ?? 0) === 0,
+                  },
+               ),
+            purge,
+         );
+         const result = attempt.result;
+         packageGone = result.packageRemoved === true;
+         purgeAttempted = attempt.purgeAttempted;
+         // Again after the row: a load that read it before is overtaken by
+         // this evict and released, and one that reads it now finds none.
+         this.cache.evict(packageName, versionId);
+         this.cache.forgetNotLoaded(packageName, versionId);
+         this.restoreFailedAt.delete(
+            `${packageName}@${versionId}@${current.contentHash}`,
+         );
+         this.publishedManifests.delete(`${packageName}@${current.dirName}`);
+         if (this.latestSeen.get(packageName) === versionId) {
+            this.latestSeen.delete(packageName);
+         }
+         // Its own folder only: a publish of another version may be placing
+         // its folder beside it.
+         try {
+            await this.withFilesLock(packageName, current.versionId, () =>
+               store.remove(packageName, current.dirName),
+            );
+         } catch (error) {
+            // The row is gone, so nothing serves the folder; startup
+            // removes a version folder no row owns.
+            logger.warn("Could not remove a deleted version's folder", {
+               packageName,
+               versionId,
+               error,
+            });
+         }
+         return result;
+      };
+      // Read first without a lock; a delete that finds otherwise under the
+      // version's lock starts again under the package's.
+      const lastFirst =
+         (await this.registry.listVersions(this.environmentId, packageName))
+            .length <= 1;
+      let deleted: Awaited<ReturnType<typeof deleteLocked>>;
+      try {
+         deleted = await deleteUnder(lastFirst);
+      } catch (error) {
+         if (!(error instanceof LastVersionUnlocked)) throw error;
+         deleted = await deleteUnder(true);
+      }
       // The delete is committed; stopping its builds and reclaiming its
       // tables must not turn it into a failure.
       try {
@@ -3645,3 +3710,10 @@ function loadTimeoutOf(error: unknown): PackageLoadTimeoutError | undefined {
 function versionKeyOf(packageName: string, versionId: string): string {
    return `${packageName}@${versionId}`;
 }
+
+/**
+ * A delete found, under its version's lock, that it takes the package's last
+ * version without holding the package's lock its reclaim needs: it starts
+ * again under that lock. Never leaves {@link VersionService.deleteVersion}.
+ */
+class LastVersionUnlocked extends Error {}

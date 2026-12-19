@@ -62,6 +62,7 @@ import {
 import {
    cleanupStorageFiles,
    dropStorageTable,
+   schemaExists,
 } from "./materialization/run/storage_admin";
 import { parseS3Endpoint } from "./gcs_s3_utils";
 import { canonicalSha } from "./package_revision";
@@ -528,6 +529,9 @@ const pgLiteral = (value: string) => sqlString(value, "postgres");
 /** Postgres's own identifier quoting, for SQL sent through `postgres_query`. */
 const pgIdent = (name: string) => quoteIdentifier(name, "postgres");
 
+/** The refusal a failed create's removal raises on a catalog that holds tables. */
+const HOLDS_TABLES = "the catalog holds tables";
+
 export class CatalogAdmin {
    /** This process's pool for heavy writes; specs hold a slot through it. */
    readonly slots: LoadSlots;
@@ -701,15 +705,28 @@ export class CatalogAdmin {
       // one, so a create that lost the race to another would be handed the
       // winner's catalog as its own. Creates of one name therefore run one at a
       // time, each checking for the catalog under the lock.
-      await this.withCatalogCreateLock(name, async (assertHeld) => {
-         const owner = await this.withCatalogDatabase(async (pg) => {
-            if (await this.catalogExists(pg, name)) throw exists();
-            return this.schemaOwner(pg, name);
-         });
+      await this.withCatalogCreateLock(name, async (assertHeld, drop) => {
+         const { owner, provisioned } = await this.withCatalogDatabase(
+            async (pg) => {
+               if (await this.catalogExists(pg, name)) throw exists();
+               return {
+                  owner: await this.schemaOwner(pg, name),
+                  // A schema an orchestrator made for it: a failed create
+                  // leaves it as it found it.
+                  provisioned: await this.schemaExists(pg, name),
+               };
+            },
+         );
          const { session, dispose, workDir } = createIsolatedBuildSession(
             `admin_create_${name}`,
          );
          let attached = false;
+         // An ATTACH of this create's succeeded on a catalog the check did not
+         // find, so a failure after it removes the catalog, when it can show
+         // the catalog is its own (removeFailedCreate): a half-made catalog
+         // would refuse a retry as existing.
+         let made = false;
+         let failed = false;
          try {
             await applySessionResourceLimits(session, {
                tempDirectory: workDir,
@@ -727,16 +744,23 @@ export class CatalogAdmin {
                   // catalog it just made, and is surfaced as it is.
                   onAttached: () => {
                      attached = true;
+                     made = true;
                   },
                },
             );
             // Whatever made a catalog in the window the lock cannot close (a
             // creator outside this API, between the check and the attach) is
             // refused before anything is written into it, when it says so.
+            // One that does not, or a read here that fails, is not known to
+            // be another's: the cleanup below checks again before it removes.
             const recorded = await this.withCatalogDatabase((pg) =>
                this.metadata(pg, name),
             );
-            if ((recorded.encrypted === "true") !== encrypted) throw exists();
+            if ((recorded.encrypted === "true") !== encrypted) {
+               // Another's, not this create's: left as it is.
+               made = false;
+               throw exists();
+            }
             await setOptions(session, name, { limit, grace });
             for (const schema of schemaNames) {
                await session.runSQL(
@@ -744,6 +768,7 @@ export class CatalogAdmin {
                );
             }
          } catch (error) {
+            failed = true;
             // An attach that failed because a catalog appeared after the check:
             // DuckLake's own create race, or a catalog made with settings this
             // attach cannot open it with.
@@ -767,10 +792,117 @@ export class CatalogAdmin {
             throw this.redacted(error);
          } finally {
             await dispose();
+            // After the session that attached it is gone, still under the
+            // create lock, so no other create meets it half-made.
+            if (failed && made) {
+               await this.removeFailedCreate(name, {
+                  owner,
+                  provisioned,
+                  encrypted,
+                  execute: drop,
+               });
+            }
          }
       });
       logger.info("Created a DuckLake catalog", { catalog: name, encrypted });
       return this.getCatalog(name);
+   }
+
+   /**
+    * Remove the catalog a failed create made, failing closed: only one that
+    * records the encryption this create asked for and has never held a table
+    * (no row in `ducklake_table`, checked under a lock in the same
+    * transaction as the drop), so no data file names it. Anything else, or a
+    * check that cannot be read, is left, logged, and the create's own error
+    * surfaces. The lock serializes creates through this API, but not an
+    * outside creator (another tool, or a read-write DuckLake attach of this
+    * server's that makes a missing catalog) that made the catalog between the
+    * check and the ATTACH: such a catalog, if it matches and holds no table,
+    * is removed too, losing only its settings and schemas. It drops DuckLake's
+    * metadata tables, and their schema unless it was there before (an
+    * orchestrator's, provisioned for the catalog), as the schema's owner, as
+    * the attach acted.
+    */
+   private async removeFailedCreate(
+      name: string,
+      {
+         owner,
+         provisioned,
+         encrypted,
+         execute,
+      }: {
+         owner: string | undefined;
+         provisioned: boolean;
+         encrypted: boolean;
+         execute: (
+            text: string,
+            values?: unknown[],
+         ) => Promise<Record<string, unknown>[]>;
+      },
+   ): Promise<void> {
+      const schema = pgIdent(name);
+      const leave = (reason: string, error?: unknown) =>
+         logger.warn(
+            "Left the catalog a failed create met: it could not be shown to be the create's own",
+            {
+               catalog: name,
+               reason,
+               ...(error !== undefined
+                  ? { error: redactSecrets(errMessage(error), "operator") }
+                  : {}),
+            },
+         );
+      let recorded: Record<string, string>;
+      try {
+         recorded = await this.metadata((sql) => execute(sql), name);
+      } catch (error) {
+         leave("its recorded settings could not be read", error);
+         return;
+      }
+      if ((recorded.encrypted === "true") !== encrypted) {
+         leave("it records other encryption than the create asked for");
+         return;
+      }
+      let tables: Record<string, unknown>[];
+      try {
+         tables = await execute(
+            "SELECT tablename FROM pg_tables WHERE schemaname = $1 AND tablename LIKE 'ducklake\\_%'",
+            [name],
+         );
+      } catch (error) {
+         leave("its tables could not be listed", error);
+         return;
+      }
+      const statements = provisioned
+         ? tables.map(
+              (t) =>
+                 `DROP TABLE IF EXISTS ${schema}.${pgIdent(String(t.tablename))}`,
+           )
+         : [`DROP SCHEMA IF EXISTS ${schema} CASCADE`];
+      try {
+         await execute(
+            [
+               "BEGIN",
+               ...(owner ? [`SET LOCAL ROLE ${pgIdent(owner)}`] : []),
+               `LOCK TABLE ${schema}.ducklake_table IN ACCESS EXCLUSIVE MODE`,
+               `DO $$ BEGIN IF EXISTS (SELECT 1 FROM ${schema}.ducklake_table) THEN RAISE EXCEPTION '${HOLDS_TABLES}'; END IF; END $$`,
+               ...statements,
+               "COMMIT",
+            ].join("; "),
+         );
+      } catch (error) {
+         await execute("ROLLBACK").catch(() => undefined);
+         leave(
+            errMessage(error).includes(HOLDS_TABLES)
+               ? "it holds tables"
+               : "the removal failed",
+            error,
+         );
+         return;
+      }
+      logger.info("Removed the catalog a failed create made", {
+         catalog: name,
+      });
    }
 
    async updateCatalog(
@@ -847,11 +979,19 @@ export class CatalogAdmin {
             // before the statement it guards, as a load checks its table lock
             // before its commit.
             await assertHeld();
+            // A sync or destination declared since admission owns the schema now; checked in memory, in the tick the drop is sent.
+            this.refuseDestinationSchema(name, schema);
             await s.runSQL(
                `DROP SCHEMA IF EXISTS ${q(name)}.${q(schema)} CASCADE`,
             );
          }),
       );
+      // A landing that ran while the drop was in flight recorded a receipt for a schema the drop then removed.
+      const lake = this.connection(name, undefined);
+      for (const environment of this.environments?.getLoadedEnvironments() ??
+         []) {
+         environment.forgetLanded(lake, schema);
+      }
       logger.info("Dropped a schema from a DuckLake catalog", {
          catalog: name,
          schema,
@@ -1316,7 +1456,13 @@ export class CatalogAdmin {
     */
    private async withCatalogCreateLock<T>(
       name: string,
-      fn: (assertHeld: () => Promise<void>) => Promise<T>,
+      fn: (
+         assertHeld: () => Promise<void>,
+         execute: (
+            text: string,
+            values?: unknown[],
+         ) => Promise<Record<string, unknown>[]>,
+      ) => Promise<T>,
    ): Promise<T> {
       const wait = CREATE_WAIT_MILLIS;
       let lost = false;
@@ -1368,16 +1514,25 @@ export class CatalogAdmin {
             });
             throw gone();
          }
-         return await fn(async () => {
-            if (lost) throw gone();
-            try {
-               await client.query("SELECT 1");
-            } catch {
-               lost = true;
-               throw gone();
-            }
-            if (lost) throw gone();
-         });
+         return await fn(
+            async () => {
+               if (lost) throw gone();
+               try {
+                  await client.query("SELECT 1");
+               } catch {
+                  lost = true;
+                  throw gone();
+               }
+               if (lost) throw gone();
+            },
+            async (text, values) => {
+               if (lost) throw gone();
+               const result = await client.query(text, values);
+               // A multi-statement query answers one result per statement.
+               const last = Array.isArray(result) ? result.at(-1) : result;
+               return (last?.rows ?? []) as Record<string, unknown>[];
+            },
+         );
       } finally {
          // Ending the session frees its lock. end() on a connection that
          // stopped answering never settles: its socket is destroyed instead.
@@ -2040,7 +2195,8 @@ export class CatalogAdmin {
       if (body && Object.keys(body).length > 0) {
          throw badRequest("The request takes no body.");
       }
-      this.refuseDestinationSchema(name, schema);
+      // A compaction changes no row, so a sync's schema is allowed.
+      this.refuseDestinationSchema(name, schema, { syncs: false });
       return this.admitted(name, schema, table, undefined, async (lock) => {
          const { pg, pgAfterCommit, assertLockHeld, fence, tag } = lock;
          if (!(await liveTableExists(pg, name, schema, table))) {
@@ -2383,8 +2539,28 @@ export class CatalogAdmin {
       }
    }
 
+   /** A sync's schema is the one its landed tables are to go in, so an admin write there is refused, in memory, from the environments' configured syncs. */
+   private refuseSyncSchema(catalog: string, schema: string): void {
+      const lake = this.connection(catalog, undefined);
+      for (const environment of this.environments?.getLoadedEnvironments() ??
+         []) {
+         if (environment.syncSchemasIn(lake).includes(schema.toLowerCase())) {
+            throw new CatalogAdminError(
+               409,
+               "SCHEMA_IS_DESTINATION",
+               `'${schema}' is a sync's schema: environment '${environment.getEnvironmentName()}' declares a sync of that name, whose tables land there, so tables you write belong in another schema, created with PUT /catalogs/{catalog}/schemas/{schema}.`,
+            );
+         }
+      }
+   }
+
    /** A person's table in a destination's build schema would feed the incompatible-table rebuild and be served as the build's, and dropping the schema would remove every build table. */
-   private refuseDestinationSchema(catalog: string, schema: string): void {
+   private refuseDestinationSchema(
+      catalog: string,
+      schema: string,
+      { syncs = true }: { syncs?: boolean } = {},
+   ): void {
+      if (syncs) this.refuseSyncSchema(catalog, schema);
       const lake = this.connection(catalog, undefined);
       for (const environment of this.environments?.getLoadedEnvironments() ??
          []) {
@@ -2512,6 +2688,16 @@ export class CatalogAdmin {
       } finally {
          await dispose();
       }
+   }
+
+   private async schemaExists(
+      pg: (sql: string) => Promise<Record<string, unknown>[]>,
+      name: string,
+   ): Promise<boolean> {
+      const found = await pg(
+         `SELECT 1 FROM pg_namespace WHERE nspname = '${escapeSQL(name)}'`,
+      );
+      return found.length > 0;
    }
 
    private async catalogExists(
@@ -3532,19 +3718,6 @@ function refuseReserved(schema: string, hint = ""): void {
          `'${schema}' is a reserved schema name${hint}.`,
       );
    }
-}
-
-async function schemaExists(
-   session: DuckDBConnection,
-   catalog: string,
-   schema: string,
-): Promise<boolean> {
-   const found = await rows(
-      session,
-      `SELECT 1 FROM duckdb_schemas() WHERE database_name = '${escapeSQL(catalog)}' ` +
-         `AND schema_name = '${escapeSQL(schema)}'`,
-   );
-   return found.length > 0;
 }
 
 async function requireSchema(

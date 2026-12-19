@@ -8,7 +8,7 @@
  * Two invariants make reading it off a manifest safe for a standalone server,
  * and each has a spec here:
  *
- * 1. The boundary is read through supersession (materialization_scope.ts,
+ * 1. The boundary is read through supersession (domain/serving_line.ts,
  *    `newestIncrementalEntries`), never straight off a version's own
  *    manifest: two `scope: package` versions with different SQL share one
  *    table, and a version's own boundary still matches its own lineage after

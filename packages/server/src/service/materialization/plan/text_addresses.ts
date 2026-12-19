@@ -1,0 +1,346 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+/**
+ * Each planned table's text address (`publisher-stored/1`,
+ * service/address/stored_address.ts), computed beside today's address: the
+ * plan carries it, nothing reads it until the flip.
+ *
+ * Per table, the plan supplies what only the plan knows: which compiled
+ * source its build reads (for the upstream fold) and which definition its
+ * text is, its table fold, and the readings of its upstream tables. The
+ * package supplies the rest ({@link StoredAddressPort}).
+ */
+
+import {
+   sourceColumnReads,
+   type SourceColumnRead,
+} from "../../address/source_column_reads";
+import {
+   storedTextAddress,
+   storedTextKey,
+   upstreamFold,
+   type UpstreamColumns,
+} from "../../address/stored_address";
+import { ColumnReads } from "../../governance/ir/column_reads";
+import { parseSourceID } from "../../source_identity";
+import { SourceMap } from "../text/source_map";
+import type {
+   PackageFileData,
+   StoredAddressPort,
+   StoredTextData,
+} from "../domain/plan_input";
+import type {
+   PersistedQueryName,
+   PersistedViewName,
+} from "../domain/package_plan";
+import type { TablePlan } from "../domain/table_plans";
+import {
+   type UpstreamSchemaReadings,
+   upstreamTableKey,
+} from "../domain/upstream_schemas";
+
+/** What one planned table's build reads, from its model's compile. */
+export interface AddressReads {
+   reads: SourceColumnRead[];
+   /**
+    * The named source a query source's query reads, an input written in
+    * place followed to the source it refines (`SourceMap.queryInputSourceID`),
+    * by name: its text must be among the table's ancestors.
+    */
+   input?: string;
+   /** Each `.sql()` read's whole output, and the dialect it is spelled in, by its handle. */
+   sqlOutputs: Record<string, { columns: UpstreamColumns; dialect?: string }>;
+}
+
+/** Which compiled source a table's build reads, and which definition its text is. */
+interface Declared {
+   /** The compiled source (or named query) the build reads. */
+   reads: string;
+   /** The definition its text is, by its name in its file. */
+   text: string;
+   rollup?: { grain: string[]; measures: string[] };
+}
+
+function declaredOf(
+   sourceID: string,
+   table: TablePlan,
+   names: {
+      persistedViews: Readonly<Record<string, PersistedViewName>>;
+      persistedQueries: Readonly<Record<string, PersistedQueryName>>;
+   },
+): Declared | undefined {
+   switch (table.kind) {
+      case "materialize":
+      case "pair":
+         return {
+            reads: table.materialize.sourceName,
+            text: table.materialize.sourceName,
+         };
+      case "rollup":
+         return {
+            reads: table.rollup.baseSourceName,
+            text: table.rollup.baseSourceName,
+            rollup: {
+               grain: [...table.rollup.grainDimensions].sort(),
+               measures: table.rollup.measures.map((m) => m.name).sort(),
+            },
+         };
+      default: {
+         const view = names.persistedViews[sourceID];
+         if (view) {
+            return {
+               reads: view.sourceName,
+               text: `${view.sourceName}.${view.viewName}`,
+            };
+         }
+         const query = names.persistedQueries[sourceID];
+         if (query) return { reads: query.queryName, text: query.queryName };
+         const name = parseSourceID(table.source.sourceID)?.name;
+         return name === undefined ? undefined : { reads: name, text: name };
+      }
+   }
+}
+
+/** Every object under `value` (cycle-safe), for a `.sql()` read's struct. */
+function* objectsOf(
+   value: unknown,
+   seen = new Set<object>(),
+): Generator<Record<string, unknown>> {
+   if (!value || typeof value !== "object" || seen.has(value)) return;
+   seen.add(value);
+   if (Array.isArray(value)) {
+      for (const v of value) yield* objectsOf(v, seen);
+      return;
+   }
+   const obj = value as Record<string, unknown>;
+   yield obj;
+   for (const v of Object.values(obj)) yield* objectsOf(v, seen);
+}
+
+/**
+ * A `.sql()` read's whole output as its compile records it: each column's
+ * name and its type, `rawType` where Malloy kept the warehouse's own (read
+ * at compile), else Malloy's type; the fold spells each through
+ * `addressSpelling/1` in the read's dialect. The addressing design names the
+ * whole output schema as the fold's input but not where its types come
+ * from: this is that choice.
+ */
+function sqlOutputOf(
+   source: unknown,
+   handle: string,
+): { columns: UpstreamColumns; dialect?: string } | undefined {
+   const name = handle.slice("sql:".length);
+   for (const obj of objectsOf(source)) {
+      if (obj.type !== "sql_select" || obj.name !== name) continue;
+      const fields = Array.isArray(obj.fields) ? obj.fields : [];
+      const columns = fields.flatMap((f) => {
+         const field = f as Record<string, unknown>;
+         const column = field.as ?? field.name;
+         if (typeof column !== "string" || field.e !== undefined) return [];
+         const nativeType =
+            typeof field.rawType === "string"
+               ? field.rawType
+               : [field.type, field.numberType].filter(Boolean).join(":");
+         return [{ name: column, nativeType: String(nativeType) }];
+      });
+      return typeof obj.dialect === "string"
+         ? { columns, dialect: obj.dialect }
+         : { columns };
+   }
+   return undefined;
+}
+
+/**
+ * The parts of a compiled model the reads are read from: its definitions
+ * and its source registry, plain data, never the compiled model itself.
+ */
+export interface AddressReadsModel {
+   readonly contents: Readonly<Record<string, unknown>>;
+   readonly sourceRegistry?: Readonly<Record<string, unknown>>;
+}
+
+/**
+ * Record, for each of `tables` not yet recorded whose build reads a source
+ * of `model`, what that source reads ({@link AddressReads}).
+ */
+export function collectAddressReads(
+   into: Record<string, AddressReads>,
+   model: AddressReadsModel,
+   plan: {
+      tables: Readonly<Record<string, TablePlan>>;
+      persistedViews: Readonly<Record<string, PersistedViewName>>;
+      persistedQueries: Readonly<Record<string, PersistedQueryName>>;
+   },
+): void {
+   const { contents } = model;
+   for (const [sourceID, table] of Object.entries(plan.tables)) {
+      if (into[sourceID]) continue;
+      const declared = declaredOf(sourceID, table, plan);
+      if (!declared || !(declared.reads in contents)) continue;
+      const reads = sourceColumnReads(new ColumnReads(), model, declared.reads);
+      const sqlOutputs: AddressReads["sqlOutputs"] = {};
+      for (const read of reads) {
+         if (read.kind !== "sql") continue;
+         // A query names its input source (`query: q is raw -> …`) rather
+         // than embedding it, so its `.sql()` read's struct is the model's.
+         const output =
+            sqlOutputOf(contents[declared.reads], read.handle) ??
+            sqlOutputOf(contents, read.handle);
+         if (output) sqlOutputs[read.handle] = output;
+      }
+      const input = SourceMap.of(model).queryInputSourceID(sourceID);
+      const inputName = input && parseSourceID(input)?.name;
+      into[sourceID] = {
+         reads,
+         sqlOutputs,
+         ...(inputName ? { input: inputName } : {}),
+      };
+   }
+}
+
+/**
+ * The tables `reads` names, each once: the package says which of them is
+ * one of its files (`StoredAddressPort.packageFile`).
+ */
+export function packageFileCandidates(
+   reads: Readonly<Record<string, AddressReads>>,
+): { connectionName: string; handle: string }[] {
+   const out = new Map<string, { connectionName: string; handle: string }>();
+   for (const { reads: list } of Object.values(reads)) {
+      for (const read of list) {
+         if (read.kind !== "table") continue;
+         out.set(JSON.stringify([read.connectionName, read.handle]), {
+            connectionName: read.connectionName,
+            handle: read.handle,
+         });
+      }
+   }
+   return [...out.values()];
+}
+
+/** What {@link textAddressesOf} reads besides the plan: the port's answers, settled. */
+export interface StoredAddressInputs {
+   port: Omit<StoredAddressPort, "connectionIdentity" | "packageFiles">;
+   /** Each connection's `storedIdentity/1`, by name. */
+   identities: Readonly<Record<string, string>>;
+   /** The package files each read covers, by `[connection, handle]` JSON. */
+   packageFiles: ReadonlyMap<string, readonly PackageFileData[]>;
+}
+
+/** Why a table has no text address. */
+export interface Untextable {
+   untextable: string;
+}
+
+/** Each planned table's text address, or why it has none, by sourceID. */
+export function textAddressesOf(
+   plan: {
+      tables: Readonly<Record<string, TablePlan>>;
+      persistedViews?: Readonly<Record<string, PersistedViewName>>;
+      persistedQueries?: Readonly<Record<string, PersistedQueryName>>;
+      tableFolds?: Readonly<Record<string, string>>;
+      upstreamSchemas?: UpstreamSchemaReadings;
+      connectionTypes?: Readonly<Record<string, string>>;
+      addressReads?: Readonly<Record<string, AddressReads>>;
+   },
+   inputs: StoredAddressInputs,
+): Record<string, string | Untextable> {
+   const out: Record<string, string | Untextable> = {};
+   const names = {
+      persistedViews: plan.persistedViews ?? {},
+      persistedQueries: plan.persistedQueries ?? {},
+   };
+   for (const [sourceID, table] of Object.entries(plan.tables)) {
+      const declared = declaredOf(sourceID, table, names);
+      const connectionName = table.source.connectionName;
+      const identity = inputs.identities[connectionName];
+      const text: StoredTextData | undefined =
+         declared && table.modelPath !== undefined
+            ? inputs.port.texts.get(
+                 storedTextKey(table.modelPath, declared.text),
+              )
+            : undefined;
+      if (!declared || !text) {
+         out[sourceID] = { untextable: "its declaration's text was not read" };
+         continue;
+      }
+      if (identity === undefined) {
+         out[sourceID] = {
+            untextable: `connection ${connectionName} did not resolve`,
+         };
+         continue;
+      }
+      const reads = plan.addressReads?.[sourceID];
+      // What its build reads was not recorded: no address with an empty
+      // upstream fold.
+      if (!reads) {
+         out[sourceID] = { untextable: "what its build reads was not read" };
+         continue;
+      }
+      // The compiled query's input, however it was written, must be in the
+      // text the address hashes: never an address that misses its parent.
+      if (
+         reads.input !== undefined &&
+         !text.ancestors.some(([name]) => name === reads.input)
+      ) {
+         out[sourceID] = {
+            untextable: `its query's input ${reads.input} is not among its text's ancestors`,
+         };
+         continue;
+      }
+      // A `.sql()` read's output is known at compile: one not recorded is
+      // never folded as unread.
+      const unrecorded = reads.reads.find(
+         (read) => read.kind === "sql" && !reads.sqlOutputs[read.handle],
+      );
+      if (unrecorded) {
+         out[sourceID] = {
+            untextable: `the output of its read ${unrecorded.handle} was not recorded`,
+         };
+         continue;
+      }
+      const upstream = upstreamFold(reads.reads, (read) => {
+         if (read.kind === "sql") {
+            return reads.sqlOutputs[read.handle];
+         }
+         const reading =
+            plan.upstreamSchemas?.[
+               upstreamTableKey({
+                  connectionName: read.connectionName,
+                  table: read.handle,
+               })
+            ];
+         return reading && "columns" in reading
+            ? { columns: reading.columns, dialect: reading.dialect }
+            : undefined;
+      });
+      const files = reads.reads.flatMap(
+         (read) =>
+            inputs.packageFiles.get(
+               JSON.stringify([read.connectionName, read.handle]),
+            ) ?? [],
+      );
+      out[sourceID] = storedTextAddress({
+         environmentName: inputs.port.environmentName,
+         packageName: inputs.port.packageName,
+         connectionName,
+         connectionIdentity: identity,
+         dialect: plan.connectionTypes?.[connectionName] ?? "",
+         text: {
+            ...text,
+            ...(declared.rollup
+               ? { kind: "rollup" as const, rollup: declared.rollup }
+               : {}),
+         },
+         tableFold: plan.tableFolds?.[sourceID],
+         upstream,
+         ...(files.length > 0 && inputs.port.foldVersionId !== undefined
+            ? { versionId: inputs.port.foldVersionId }
+            : files.length > 0
+              ? { packageFiles: files }
+              : {}),
+      });
+   }
+   return out;
+}

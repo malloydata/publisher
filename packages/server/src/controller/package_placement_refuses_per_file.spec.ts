@@ -229,6 +229,7 @@ describe("a publish's answer", () => {
       const added = fakeOf<Package>({
          getInputFindings: () => findings,
          inputsAnswer: () => ({}),
+         getPackageMetadata: () => ({ name: PKG }),
       });
       return buildRouteApp({
          packageController: { addPackage: async () => added },
@@ -244,22 +245,25 @@ describe("a publish's answer", () => {
       });
    }
 
-   it("carries the load's findings as inputFindings", async () => {
-      const res = await request(app([finding]))
-         .post(`${API_PREFIX}/environments/acme/packages?strict=false`)
-         .send({ name: PKG, location: "/tmp/sales" })
-         .expect(200);
-      expect(res.body.name).toBe(PKG);
-      expect(
-         (res.body.inputFindings as LoadFinding[]).map((f) => f.code),
-      ).toEqual(["load-model-refused"]);
-   });
+   // The legacy alias answers as the route it mirrors.
+   for (const route of ["environments", "projects"]) {
+      it(`carries the load's findings as inputFindings, on /${route}`, async () => {
+         const res = await request(app([finding]))
+            .post(`${API_PREFIX}/${route}/acme/packages?strict=false`)
+            .send({ name: PKG, location: "/tmp/sales" })
+            .expect(200);
+         expect(res.body.name).toBe(PKG);
+         expect(
+            (res.body.inputFindings as LoadFinding[]).map((f) => f.code),
+         ).toEqual(["load-model-refused"]);
+      });
 
-   it("carries none when the load reported none", async () => {
-      const res = await request(app([]))
-         .post(`${API_PREFIX}/environments/acme/packages`)
-         .send({ name: PKG, location: "/tmp/sales" })
-         .expect(200);
-      expect(res.body.inputFindings).toBeUndefined();
-   });
+      it(`carries none when the load reported none, on /${route}`, async () => {
+         const res = await request(app([]))
+            .post(`${API_PREFIX}/${route}/acme/packages`)
+            .send({ name: PKG, location: "/tmp/sales" })
+            .expect(200);
+         expect(res.body.inputFindings).toBeUndefined();
+      });
+   }
 });

@@ -14,6 +14,7 @@ import {
 import { MaterializationService } from "../service/materialization/run/materialization_service";
 import { VersionRef } from "../service/identity";
 import { isUsableTableName } from "../service/materialization";
+import { isGeneration } from "../service/materialization/domain/extract_generation";
 import { queryMetadataViolations } from "../service/query_metadata";
 import {
    refuseBuiltinEnvironment,
@@ -357,6 +358,12 @@ export class MaterializationController {
          ...(ref.builtAt !== undefined
             ? { builtAt: referenceInstant(ref.builtAt, "builtAt") }
             : {}),
+         // The upstream entry's generation, carried with the reference and
+         // read for nothing else. One that is not a generation is dropped,
+         // never refused.
+         ...(isGeneration(ref.generation)
+            ? { generation: ref.generation }
+            : {}),
          // The address its table was built at: a reference filed under
          // another seeds nothing (`address_moved`, manifest_committer.ts).
          ...referenceBuiltAddress(
@@ -498,10 +505,10 @@ export class MaterializationController {
          ...(typeof instruction.reseed === "boolean"
             ? { reseed: instruction.reseed }
             : {}),
-         // The generation a table built in generations writes (today an
-         // extract's), checked by the run's create
+         // The generation this build writes: an extract's, or a stored
+         // table's, written back on its entry. Checked by the run's create
          // (domain/extract_instructions.ts), which reads
-         // `extract.generation` as its deprecated alias.
+         // `extract.generation` as an extract's deprecated alias.
          // deprecation:extract-generation
          ...(instruction.generation !== undefined
             ? { generation: instruction.generation as number }

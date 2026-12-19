@@ -57,6 +57,7 @@ import {
    getQueryMetadataMode,
    embeddingStartupNotices,
    getRetrievalConfig,
+   runShutdownWaits,
 } from "./config";
 import { setRetrievalConfig } from "./retrieval/config";
 import { checkHeapConfiguration } from "./heap_check";
@@ -291,6 +292,7 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
    const SHUTDOWN_GRACEFUL_CLOSE_TIMEOUT_SECONDS = settings.get(
       "shutdown.gracefulCloseTimeoutSeconds",
    );
+   const RUN_SHUTDOWN_WAITS = runShutdownWaits();
    // The app directory sits next to this bundled file, under ESM and under npx.
    const __filename_esm = fileURLToPath(import.meta.url);
    const ROOT = path.join(path.dirname(__filename_esm), "app");
@@ -849,6 +851,11 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
       }
 
       const otherServers = adminServer ? [adminServer] : [];
+      // A shutdown interrupts the materialization runs in this process, and
+      // waits for them to unwind, before the store closes: whatever began it.
+      onShutdownBegin(() =>
+         materializationService.stopRunsForShutdown(RUN_SHUTDOWN_WAITS),
+      );
       // A stuck memory governor's exit takes the shutdown SIGTERM takes, minus
       // the drain (readiness has been failing for memory.stuckExitAfterMs), so
       // access records and telemetry are flushed and the store is closed.
@@ -861,7 +868,10 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
          memoryGovernor?.setExit((code) =>
             exitStuckProcess(
                code,
-               SHUTDOWN_GRACEFUL_CLOSE_TIMEOUT_SECONDS,
+               // The runs' waits come before the graceful-close wait.
+               SHUTDOWN_GRACEFUL_CLOSE_TIMEOUT_SECONDS +
+                  (RUN_SHUTDOWN_WAITS.drainMs + RUN_SHUTDOWN_WAITS.cancelMs) /
+                     1000,
                () =>
                   // The scheduler stops as the shutdown begins (onShutdownBegin).
                   drainAndShutdown(

@@ -392,6 +392,31 @@ describe("a contract read that fails for now", () => {
       }
    });
 
+   it("names an object-store location without its userinfo, query or fragment when the read fails", async () => {
+      const SECRET = "s3cr3t-key";
+      const location = `gs://u:${SECRET}@b/c.json?key=${SECRET}#${SECRET}`;
+      for (const [failure, words] of [
+         [
+            Object.assign(new Error("No such object"), { code: 404 }),
+            "No contract at",
+         ],
+         [Object.assign(new Error("denied"), { code: 403 }), "Could not read"],
+      ] as const) {
+         const { spy } = flaky([failure]);
+         try {
+            const error = await readContractLocation(location).then(
+               () => undefined,
+               (e: Error) => e,
+            );
+            expect(error?.message).toContain(words);
+            expect(error?.message).toContain("gs://b/c.json");
+            expect(error?.message).not.toContain(SECRET);
+         } finally {
+            spy.mockRestore();
+         }
+      }
+   });
+
    it("tells a transient failure from one that is not", () => {
       for (const transient of [
          { code: 500 },

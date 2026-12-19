@@ -32,7 +32,10 @@ import {
    type UpstreamSchemaReader,
 } from "./build_plan";
 import { collectPlanDiagnostics } from "./plan_diagnostics";
-import { type BuildPlanPackage } from "../domain/plan_input";
+import {
+   type BuildPlanPackage,
+   type StoredAddressPort,
+} from "../domain/plan_input";
 import { loadGateText } from "./load_gate_text";
 import { newCrossFileCompanions } from "./materialize_compile";
 import {
@@ -285,6 +288,9 @@ export async function compilePackageBuildPlan(
       keyCheckCompilers: keyChecks.keyCheckCompilers,
       keepIncrementalUnbuildable,
       ...upstreamReaderOf(pkg, "run"),
+      // A build's plan computes each table's text address beside its
+      // address, from the connections as built.
+      ...(await storedAddressPortOf(pkg)),
    });
 }
 
@@ -347,6 +353,14 @@ export function runLoadGateText(
  * of a `scope: "version"` package (the run's `ownedVersionOf`). An
  * unversioned package writes an author's `name=` as given whatever its scope.
  */
+/** The package's answers for its tables' text addresses, when it gives them. */
+async function storedAddressPortOf(
+   pkg: BuildPlanPackage,
+): Promise<{ storedAddressPort?: StoredAddressPort }> {
+   const port = await pkg.storedAddressPort?.();
+   return port ? { storedAddressPort: port } : {};
+}
+
 function versionOwnsTables(pkg: BuildPlanPackage): boolean {
    return (
       pkg.getPackageMetadata().scope === "version" &&
