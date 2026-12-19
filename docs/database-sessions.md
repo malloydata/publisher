@@ -103,10 +103,11 @@ build's statement waits as long as a build statement may run (`sessions.buildSta
 60 min by default; with `0`, without limit), so builds past a connection's `build` pool queue and
 are admitted as others finish, rather than failing. Stopping the run, or its passing
 `materialization.runTimeoutSeconds`, ends the wait of every statement of the build still queued for a
-session, an extract's origin read and its attach included, so the run settles at once and gives up
-its place under the scheduler's cap. It cancels nothing already given a session but the statements
-that carry the run's signal ([materialization.md](materialization.md)), and a statement that asks
-after the stop (the build's cleanup, such as dropping its staging table) waits as before. From the
+session when it lands, an extract's origin read and its attach included, so the run gives up its
+place under the scheduler's cap without waiting for a session. It cancels nothing already given a
+session but the statements that carry the run's signal ([materialization.md](materialization.md)). A
+statement that asks after the stop (the build's cleanup, such as dropping its staging table, or a read
+between two of the build's own checks for a stop) waits as before. From the
 swap of a table onto its served name the build finishes: a stop no longer ends a wait there. The
 longer wait covers every statement of the build, its catalog reads too, except a read that keeps its
 own shorter deadline. An interactive caller past its wait

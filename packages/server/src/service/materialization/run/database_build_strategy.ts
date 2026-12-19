@@ -257,6 +257,12 @@ export class DatabaseTier {
          await dropStaging();
          throw err;
       }
+      // A stop that landed while the CTAS finished: the contract's reads
+      // would ask after it, and wait for a session as before.
+      if (signal?.aborted) {
+         await dropStaging();
+         throw new BuildCancelledError();
+      }
       const contract = await stagingContract(
          request,
          stagingTableName,

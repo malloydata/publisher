@@ -2187,6 +2187,41 @@ describe("a wait-only abort (waitSignal, #2786)", () => {
       await m.close();
    });
 
+   it("gives back the session of a login the stop abandoned, and serves the next caller", async () => {
+      const f = fakeDriver();
+      let finishLogin: (() => void) | undefined;
+      const driver: SessionDriver<FakeSession> = {
+         ...f.driver,
+         open: async () => {
+            await new Promise<void>((r) => (finishLogin = r));
+            return f.driver.open();
+         },
+      };
+      const broker = new SessionBroker(
+         limits({ buildPoolSize: 1, waitMs: 5_000 }),
+      );
+      const m = member(broker, driver);
+      const run = new AbortController();
+      const asked = withSessionScope(
+         { lane: "build", waitSignal: run.signal },
+         () => m.acquire("build", "b"),
+      ).catch((e) => e);
+      await tick();
+      expect(finishLogin).toBeDefined();
+      run.abort(new Error("stopped"));
+      expect(((await asked) as Error).message).toBe("stopped");
+      finishLogin!();
+      const next = withSessionScope({ lane: "build" }, () =>
+         m.acquire("build", "next"),
+      );
+      await tick();
+      finishLogin?.();
+      const lease = await next;
+      expect(lease.cancelled).toBe(false);
+      lease.release();
+      await m.close();
+   });
+
    it("lets a statement that asks after the stop wait as before, so a stopped build's cleanup gets its session", async () => {
       const f = fakeDriver();
       const broker = new SessionBroker(
