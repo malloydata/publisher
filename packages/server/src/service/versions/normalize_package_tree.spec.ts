@@ -4,7 +4,7 @@
 import { afterEach, describe, expect, it } from "bun:test";
 import { execFileSync } from "child_process";
 import * as fs from "fs";
-import { PackageVersionError } from "../../errors";
+import { ArchiveTooLargeError, PackageVersionError } from "../../errors";
 import * as net from "net";
 import * as os from "os";
 import * as path from "path";
@@ -171,6 +171,78 @@ describe("normalizePackageTree", () => {
       ).toBe("1");
    });
 
+   it("refuses links that fan out past the copy limits, before they fill the disk", async () => {
+      // Each level holds two links to the level below: 2^levels copies.
+      const dir = root();
+      const levels = 12;
+      fs.mkdirSync(path.join(dir, "l0"));
+      fs.writeFileSync(path.join(dir, "l0", "f.csv"), "x");
+      for (let i = 1; i <= levels; i++) {
+         fs.mkdirSync(path.join(dir, `l${i}`));
+         fs.symlinkSync(`../l${i - 1}`, path.join(dir, `l${i}`, "a"));
+         fs.symlinkSync(`../l${i - 1}`, path.join(dir, `l${i}`, "b"));
+      }
+      const error = await normalizePackageTree(dir, {
+         entries: 1_000,
+         bytes: 1024 ** 3,
+      }).catch((e: unknown) => e);
+      expect(error).toBeInstanceOf(ArchiveTooLargeError);
+      // Nothing it copied is left beside the tree.
+      expect(
+         fs
+            .readdirSync(path.dirname(dir))
+            .filter((n) => n.startsWith(".normalize-")),
+      ).toEqual([]);
+   });
+
+   it("counts the links a copied directory removes, so they cannot fan out either", async () => {
+      const dir = root();
+      fs.mkdirSync(path.join(dir, "l0"));
+      for (let i = 0; i < 50; i++) {
+         fs.symlinkSync(`../nowhere-${i}`, path.join(dir, "l0", `d${i}`));
+      }
+      for (let i = 1; i <= 8; i++) {
+         fs.mkdirSync(path.join(dir, `l${i}`));
+         fs.symlinkSync(`../l${i - 1}`, path.join(dir, `l${i}`, "a"));
+         fs.symlinkSync(`../l${i - 1}`, path.join(dir, `l${i}`, "b"));
+      }
+      const error = await normalizePackageTree(dir, {
+         entries: 2_000,
+         bytes: 1024 ** 3,
+      }).catch((e: unknown) => e);
+      expect(error).toBeInstanceOf(ArchiveTooLargeError);
+   });
+
+   it("counts the loops a copied directory removes, too", async () => {
+      const dir = root();
+      fs.mkdirSync(path.join(dir, "l0"));
+      for (let i = 0; i < 50; i++) {
+         fs.symlinkSync(".", path.join(dir, "l0", `self${i}`));
+      }
+      for (let i = 1; i <= 8; i++) {
+         fs.mkdirSync(path.join(dir, `l${i}`));
+         fs.symlinkSync(`../l${i - 1}`, path.join(dir, `l${i}`, "a"));
+         fs.symlinkSync(`../l${i - 1}`, path.join(dir, `l${i}`, "b"));
+      }
+      const error = await normalizePackageTree(dir, {
+         entries: 2_000,
+         bytes: 1024 ** 3,
+      }).catch((e: unknown) => e);
+      expect(error).toBeInstanceOf(ArchiveTooLargeError);
+   });
+
+   it("refuses links whose copies pass the byte limit", async () => {
+      const dir = root();
+      fs.writeFileSync(path.join(dir, "big.csv"), "x".repeat(600));
+      fs.symlinkSync("big.csv", path.join(dir, "a.csv"));
+      fs.symlinkSync("big.csv", path.join(dir, "b.csv"));
+      const error = await normalizePackageTree(dir, {
+         entries: 1_000,
+         bytes: 1_000,
+      }).catch((e: unknown) => e);
+      expect(error).toBeInstanceOf(ArchiveTooLargeError);
+   });
+
    // Node reads a Windows junction as a link: it is judged as one.
    it.skipIf(process.platform !== "win32")(
       "treats a Windows junction as a link: copied inside the package, dropped out of it",
@@ -246,6 +318,16 @@ describe("copyResolvedFile", () => {
          expect((error as PackageVersionError).status).toBe(409);
       },
    );
+
+   it("refuses a file that grew after it was resolved, past the size counted", async () => {
+      const dir = root();
+      fs.writeFileSync(path.join(dir, "x.csv"), "in");
+      const source = { ...resolved(path.join(dir, "x.csv")), size: 2 };
+      fs.appendFileSync(path.join(dir, "x.csv"), "more");
+      await expect(
+         copyResolvedFile(source, path.join(dir, "copy.csv")),
+      ).rejects.toBeInstanceOf(PackageTreeChangedError);
+   });
 
    it("refuses a file replaced by another after it was resolved", async () => {
       const dir = root();

@@ -23,7 +23,7 @@
 
 import * as fs from "fs";
 import * as path from "path";
-import { PackageVersionError } from "../../errors";
+import { ArchiveTooLargeError, PackageVersionError } from "../../errors";
 
 /** Why an entry was removed from a staged tree. */
 export type DroppedReason =
@@ -72,6 +72,26 @@ export interface ResolvedFile {
    file: string;
    dev: number;
    ino: number;
+   /** Its size when resolved, charged against the copy limits. */
+   size?: number;
+}
+
+/**
+ * What making a tree plain may write, the same fixed limits an archive is
+ * held to: a link to a directory is copied whole, so links to links
+ * multiply, and without a bound a few dozen of them fill the disk.
+ */
+export const NORMALIZE_ENTRY_LIMIT = 100_000;
+export const NORMALIZE_BYTE_LIMIT = 8 * 1024 ** 3;
+
+/** Answered (413) when the copies a tree's links make pass a limit. */
+function tooLarge(limits: {
+   entries: number;
+   bytes: number;
+}): ArchiveTooLargeError {
+   return new ArchiveTooLargeError(
+      `The package's links would copy past a fixed limit (${limits.entries.toLocaleString("en-US")} entries or ${limits.bytes.toLocaleString("en-US")} bytes); nothing was placed. Put fewer links to directories in the package.`,
+   );
 }
 
 /**
@@ -107,9 +127,21 @@ export async function copyResolvedFile(
          fs.constants.O_RDONLY | noFollow | noBlock,
       );
    } catch (error) {
-      throw new PackageTreeChangedError(
-         (error as NodeJS.ErrnoException).code ?? "unreadable",
-      );
+      const code = (error as NodeJS.ErrnoException).code;
+      // Gone, or swapped for a link or a FIFO, since it was resolved. Any
+      // other failure (a permission) is not transient: it is thrown as is.
+      if (
+         code === "ENOENT" ||
+         code === "ELOOP" ||
+         code === "EMLINK" ||
+         code === "ENXIO" ||
+         // A socket swapped in, on macOS (Linux answers ENXIO).
+         code === "EOPNOTSUPP" ||
+         code === "ENOTDIR"
+      ) {
+         throw new PackageTreeChangedError(code);
+      }
+      throw error;
    }
    try {
       const stats = await handle.stat();
@@ -131,8 +163,12 @@ export async function copyResolvedFile(
                position,
             );
             if (bytesRead === 0) break;
-            await out.write(buffer, 0, bytesRead);
             position += bytesRead;
+            // Grown since it was resolved: never more than was counted.
+            if (source.size !== undefined && position > source.size) {
+               throw new PackageTreeChangedError("grew while it was copied");
+            }
+            await out.write(buffer, 0, bytesRead);
          }
       } finally {
          await out.close();
@@ -153,9 +189,34 @@ const within = (parent: string, child: string) =>
  */
 export async function normalizePackageTree(
    root: string,
+   limits: { entries: number; bytes: number } = {
+      entries: NORMALIZE_ENTRY_LIMIT,
+      bytes: NORMALIZE_BYTE_LIMIT,
+   },
 ): Promise<DroppedEntry[]> {
    const realRoot = await fs.promises.realpath(root);
    const dropped = new Map<string, DroppedReason>();
+   // What the copies have reached and written so far, against the fixed
+   // limits: each copied directory and each entry one holds is one entry.
+   let entriesReached = 0;
+   let bytesWritten = 0;
+   const countEntry = () => {
+      entriesReached += 1;
+      if (entriesReached > limits.entries) throw tooLarge(limits);
+   };
+   const copyFile = async (source: ResolvedFile, target: string) => {
+      bytesWritten += source.size ?? 0;
+      if (bytesWritten > limits.bytes) throw tooLarge(limits);
+      await copyResolvedFile(source, target);
+   };
+   /** An entry gone since it was listed: the tree changed under the publish. */
+   const treeChanged = (error: unknown): never => {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === "ENOENT" || code === "ENOTDIR") {
+         throw new PackageTreeChangedError(code);
+      }
+      throw error;
+   };
 
    /**
     * Where the link at `source` (an absolute path in the tree as it was)
@@ -177,7 +238,12 @@ export async function normalizePackageTree(
       try {
          const stats = await fs.promises.stat(real);
          if (stats.isFile()) {
-            return { file: real, dev: stats.dev, ino: stats.ino };
+            return {
+               file: real,
+               dev: stats.dev,
+               ino: stats.ino,
+               size: stats.size,
+            };
          }
          if (stats.isDirectory()) return { dir: real };
          return { drop: "special-file" };
@@ -199,6 +265,7 @@ export async function normalizePackageTree(
       relative: string,
       holding: ReadonlySet<string>,
    ): Promise<void> => {
+      countEntry();
       await fs.promises.mkdir(to, { recursive: true });
       let entries: fs.Dirent[];
       try {
@@ -207,6 +274,9 @@ export async function normalizePackageTree(
          return;
       }
       for (const entry of entries) {
+         // Every entry a copied directory holds is counted, copied or
+         // removed: links that multiply reach each of them again.
+         countEntry();
          const source = path.join(from, entry.name);
          const target = path.join(to, entry.name);
          const at = `${relative}/${entry.name}`;
@@ -214,15 +284,27 @@ export async function normalizePackageTree(
          if (entry.isSymbolicLink()) kind = await resolve(source);
          else if (entry.isDirectory()) kind = { dir: source };
          else if (entry.isFile()) {
-            const stats = await fs.promises.lstat(source);
-            kind = { file: source, dev: stats.dev, ino: stats.ino };
+            const stats = await fs.promises.lstat(source).catch(treeChanged);
+            kind = {
+               file: source,
+               dev: stats.dev,
+               ino: stats.ino,
+               size: stats.size,
+            };
          } else kind = { drop: "special-file" };
          if ("drop" in kind) {
             dropped.set(at, kind.drop);
          } else if ("file" in kind) {
-            await copyResolvedFile(kind, target);
+            await copyFile(kind, target);
          } else {
-            const real = await fs.promises.realpath(kind.dir);
+            const real = await fs.promises
+               .realpath(kind.dir)
+               .catch(treeChanged);
+            // Checked again here, as each file is: the tree may have moved.
+            if (!within(realRoot, real)) {
+               dropped.set(at, "link-out-of-package");
+               continue;
+            }
             if (holding.has(real)) {
                dropped.set(at, "link-loop");
                continue;
@@ -259,7 +341,7 @@ export async function normalizePackageTree(
          }
          const spot = path.join(scratch, String(index));
          if ("file" in to) {
-            await copyResolvedFile(to, spot);
+            await copyFile(to, spot);
          } else {
             // A link to a directory that holds it would copy without end.
             const linkReal = path.join(

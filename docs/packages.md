@@ -323,12 +323,18 @@ places it:
   and any special file (a socket, a FIFO) are removed. Each one is reported as a
   `package-link-dropped` package warning naming its path, never where it pointed.
 
-Nothing removed this way was usable before either: a compile, the DuckDB sandbox and the package
-listing already refused it. To serve such a file, put the file itself in the package.
+To serve such a file, put the file itself in the package. A link is judged where the package
+was fetched to, so an absolute link to a path in the package's source directory leads out of the
+package and is removed; write it relative.
+
+The copies the links make are held to the fixed limits an archive is: 100,000 entries and 8 GiB.
+A package whose links copy past them (links to directories that hold links to directories, say)
+answers `413` and nothing is placed.
 
 The version's content hash is taken before the tree is made plain, so publishing the same source
-again is the same version. A package served from a directory in place (not a published version)
-is read as it is on disk, links included.
+again is the same version. A version placed before 0.28.0 keeps its folder as it was, links
+included, until its files are fetched again. A package served from a directory in place (not a
+published version) is read as it is on disk, links included.
 
 ## Serving a package
 

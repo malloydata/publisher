@@ -223,7 +223,13 @@ export function versionFilesDiffer(
       ...now.refused.keys(),
    ])) {
       if (keptLink(file)) continue;
-      if (kept.refused.get(file) !== now.refused.get(file)) differ.add(file);
+      // A removed entry is the same version whatever its reason: a link out
+      // of the package that dangles at the next publish places the same tree.
+      const removed = (reason: string | undefined) =>
+         reason?.startsWith(DROPPED_PREFIX) ? DROPPED_PREFIX : reason;
+      if (removed(kept.refused.get(file)) !== removed(now.refused.get(file))) {
+         differ.add(file);
+      }
    }
    return [...differ].sort();
 }

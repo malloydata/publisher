@@ -2137,8 +2137,10 @@ paths:
             and is not a setting, and answers with no `reason`: an `https://`
             `.zip` download passed 2 GiB, or any archive (an `https://`,
             `gs://`, `s3://` or local `.zip`) would expand past 8 GiB or hold
-            more than 100,000 entries. The download or extract stops and
-            nothing is installed.
+            more than 100,000 entries, or a version's links (each copied as
+            its target when the version is made plain) would copy past the
+            same limits. The download, extract or copy stops and nothing is
+            installed.
           content:
             application/json:
               schema:

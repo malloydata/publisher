@@ -1,7 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-// `versions.files` (migration 0030): a published version's file manifest,
+// `versions.files` (migration 0031): a published version's file manifest,
 // written at publish, filled once for a version that has none, never
 // replaced.
 

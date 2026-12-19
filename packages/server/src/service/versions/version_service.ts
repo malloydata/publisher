@@ -1442,13 +1442,14 @@ export class VersionService<P = unknown> {
             `Version ${versionId} of package ${packageName} is already published with different content. Bump the "version" in publisher.json and publish again.`,
          );
       }
-      await this.verifyFiles(existing, staged);
       if (existing.archived) {
          throw new PackageVersionError(
             "VERSION_ARCHIVED",
             `Version ${versionId} of package ${packageName} is archived. Unarchive it instead of publishing it again.`,
          );
       }
+      // After the archived check, so a refused publish keeps no manifest.
+      await this.verifyFiles(existing, staged);
       // A placement of a version already published may name where its host
       // keeps its contract, read at its next load (docs/inputs.md, §2):
       // checked and recorded before anything else, so a location that is

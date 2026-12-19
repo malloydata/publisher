@@ -664,6 +664,16 @@ describe("a version's file manifest", () => {
       expect(await kept()).toEqual(before);
    });
 
+   it("keeps none for an archived version published again: the publish is refused first", async () => {
+      const location = source("v1", { version: "1.0.0" });
+      await publish(service(), location);
+      await publish(service(), source("v2", { version: "2.0.0" }));
+      await keep(null);
+      await repo.setVersionArchived(ENV_ID, PKG, "1.0.0", true);
+      await expectReason(publish(service(), location), "VERSION_ARCHIVED");
+      expect(await kept()).toBeUndefined();
+   });
+
    it("refuses to put back a missing folder whose files differ from what was published", async () => {
       const location = source("v1", { version: "1.0.0" });
       await publish(service(), location);
