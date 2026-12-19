@@ -259,7 +259,10 @@ export function mergePlan(manifest, { main = "main" } = {}) {
     },
     // The last merge's push may change only paths the gates ignore; a
     // dispatch gates main either way, and reuses the train's run.
-    { run: ["gh", "workflow", "run", "release-gates.yml", "--ref", main] },
+    {
+      warnOnly: true,
+      run: ["gh", "workflow", "run", "release-gates.yml", "--ref", main],
+    },
   );
   return plan;
 }
@@ -644,7 +647,14 @@ export class Train {
           throw new Error(`#${a.waitHead.pr}'s head did not become ${want}`);
       } else {
         const [cmd, ...args] = a.run.map(sub);
-        let r = this.sh(cmd, args, { allowFail: Boolean(a.retry) });
+        let r = this.sh(cmd, args, {
+          allowFail: Boolean(a.retry || a.warnOnly),
+        });
+        if (a.warnOnly && r.status !== 0) {
+          this.log(
+            `warning: ${cmd} ${args.join(" ")} failed; run it by hand\n${r.err}`,
+          );
+        }
         for (let i = 1; a.retry && r.status !== 0; i++) {
           if (this.pr(a.retry.pr).state === "MERGED") break;
           if (i === 5)
