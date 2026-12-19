@@ -844,6 +844,30 @@ source: daily is ${ROWS} -> { group_by: category; aggregate: total is amount.sum
       ).toHaveLength(1);
    });
 
+   it("refuses a package window that a table's own max is now below", async () => {
+      await load(MODEL("2h"), {
+         scope: "version",
+         freshness: { window: "1h" },
+      });
+      const { env, name } = loaded!;
+      const pkg = await env.getPackage(parsePackageName(name), false);
+      expect(pkg.formatLoadGateText()).toBe("");
+      let error: unknown;
+      try {
+         await env.updatePackage(name, {
+            name,
+            materialization: { freshness: { window: "4h" } },
+         });
+      } catch (err) {
+         error = err;
+      }
+      expect(error, "the PATCH is refused").toBeInstanceOf(Error);
+      expect(lines((error as Error).message, MAX_BELOW_WINDOW)).toHaveLength(1);
+      expect(pkg.getPackageMetadata().materialization?.freshness).toEqual({
+         window: "1h",
+      });
+   });
+
    it("accepts a schedule the load accepts", async () => {
       await load(MODEL("2d"), { scope: "version", schedule: "0 * * * *" });
       const { env, name } = loaded!;

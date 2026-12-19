@@ -31,6 +31,7 @@
 import type { BuildPlan } from "../domain/types";
 import {
    freshnessWindowSeconds,
+   isFreshnessFallback,
    refusesPastBound,
    type DeclaredFreshness,
    type FreshnessFallback,
@@ -94,6 +95,12 @@ interface CheckInput {
    facts?: FreshnessFacts;
    indexes?: readonly IndexFreshnessFact[];
    materialization?: CheckedMaterialization | null;
+   /**
+    * Resolve the plan's freshness again under `materialization`, from
+    * `facts`, rather than read what the plan was derived under: how a
+    * policy edit is judged before a load derives a plan under it.
+    */
+   underPolicy?: boolean;
 }
 
 type Entry = NonNullable<BuildPlan["sources"]>[string];
@@ -138,9 +145,17 @@ interface CheckContext {
 export function freshnessCheckFindings(
    input: CheckInput,
 ): FreshnessCheckFinding[] {
+   const facts = input.facts ?? noFreshnessFacts();
    const ctx: CheckContext = {
-      sources: input.plan?.sources ?? {},
-      facts: input.facts ?? noFreshnessFacts(),
+      sources:
+         input.underPolicy && input.facts
+            ? underPolicy(
+                 input.plan?.sources ?? {},
+                 facts,
+                 input.materialization,
+              )
+            : (input.plan?.sources ?? {}),
+      facts,
       schedule: input.materialization?.schedule ?? null,
       packageWindow: input.materialization?.freshness?.window,
       indexes: input.indexes ?? [],
@@ -155,6 +170,53 @@ export function freshnessCheckFindings(
       ...maxBelowWindow(ctx),
       ...maxBelowScheduleGap(ctx),
    ];
+}
+
+/**
+ * The plan's tables with their freshness resolved again under
+ * `materialization`, as a derivation would resolve it (plan_layers.ts,
+ * `resolveFreshness`): per field, the table's own declaration, else the
+ * package default; a rollup over a stored base, its base's. A policy
+ * PATCH is judged under the policy it proposes, not the one the plan in
+ * force was derived under. An extract keeps its own.
+ */
+function underPolicy(
+   sources: BuildPlan["sources"],
+   facts: FreshnessFacts,
+   materialization: CheckedMaterialization | null | undefined,
+): BuildPlan["sources"] {
+   const pkg = materialization?.freshness ?? undefined;
+   const pkgFallback = isFreshnessFallback(pkg?.fallback)
+      ? pkg?.fallback
+      : undefined;
+   const resolved = (
+      id: string,
+      seen: Set<string>,
+   ): { window?: string; fallback?: string } | null => {
+      const own = facts.declared[id];
+      const base = facts.follows[id];
+      const under =
+         base !== undefined && !seen.has(base) && sources[base]
+            ? resolved(base, seen.add(base))
+            : { window: pkg?.window, fallback: pkgFallback };
+      const window = own?.window ?? under?.window;
+      const fallback = own?.fallback ?? under?.fallback;
+      if (window === undefined && fallback === undefined) return null;
+      return {
+         ...(window !== undefined ? { window } : {}),
+         ...(fallback !== undefined ? { fallback } : {}),
+      };
+   };
+   const out: BuildPlan["sources"] = {};
+   for (const [id, entry] of Object.entries(sources)) {
+      out[id] = entry.extract
+         ? entry
+         : ({
+              ...entry,
+              freshness: resolved(id, new Set([id])),
+           } as typeof entry);
+   }
+   return out;
 }
 
 /** Check 1: a schedule with any window. */

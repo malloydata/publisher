@@ -353,8 +353,11 @@ export function freshnessGateFindings(
    materialization: CheckedMaterialization | null | undefined,
    indexes: readonly IndexFreshnessFact[] = [],
    scheduleGap?: ScheduleGap,
+   /** See the checks' `underPolicy`: judge `materialization` as proposed. */
+   underPolicy = false,
 ): FreshnessCheckFinding[] {
    return freshnessCheckFindings({
+      underPolicy,
       ...(scheduleGap ? { scheduleGap } : {}),
       plan: gated.plan,
       ...(gated.freshnessFacts ? { facts: gated.freshnessFacts } : {}),

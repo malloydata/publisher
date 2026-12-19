@@ -1563,6 +1563,9 @@ export class PackageMaterialization {
          materialization,
          indexFreshnessFactsOf(models, stored, facts),
          warnings.scheduleGapSeconds,
+         // The metadata may be a PATCH's, newer than the policy the plan
+         // was derived under: judge the policy in the metadata.
+         true,
       );
       this.freshnessFindingsMemo = { plan, facts, models, config, findings };
       return findings;
