@@ -1495,6 +1495,12 @@ class ChildCodeTests(unittest.TestCase):
         self.assertEqual(dlt_sync.child_code(Refusal("x", None, "type-mismatch")), "type-mismatch")
         self.assertEqual(dlt_sync.child_code(dlt_sync.StagingFull()), "staging-full")
 
+    def test_an_exception_only_named_like_dlts_missing_field_error_is_a_source_error(self):
+        class ConfigFieldMissingException(Exception):
+            pass
+
+        self.assertEqual(dlt_sync.child_code(ConfigFieldMissingException("no config attribute")), "source-error")
+
     def test_a_cause_cycle_ends(self):
         one, two = Exception("1"), Exception("2")
         one.__cause__, two.__cause__ = two, one
@@ -1565,6 +1571,17 @@ class ManifestCheckTests(unittest.TestCase):
 
     def test_a_missing_secret_is_named_before_a_malformed_setting(self):
         self.assertEqual(self.refused(settings={"owner": "Octo"}, secrets={}).code, "credential-rejected")
+
+    def test_a_blank_setting_is_unset_as_a_null_is(self):
+        dlt_sync.check_manifest(self.MANIFEST, {"owner": "octo", "format": ""}, {"key": "SEKRET-KEY", "token": "t"})
+        dlt_sync.check_manifest(self.MANIFEST, {"owner": "octo", "format": "", "options": None}, {"key": "SEKRET-KEY", "token": "t"})
+        self.assertEqual(str(self.refused(settings={"owner": ""})), "settings.owner is missing")
+        self.assertEqual(str(self.refused(settings={"owner": "octo", "format": ""})), "one of settings.format, secrets.token is needed")
+
+    def test_the_refusal_is_the_manifest_checks_own_class_and_the_others_are_not(self):
+        self.assertIsInstance(self.refused(secrets={}), dlt_sync.ManifestRefusal)
+        self.assertIsInstance(self.refused(settings={"owner": "Octo"}), dlt_sync.ManifestRefusal)
+        self.assertNotIsInstance(Refusal("x"), dlt_sync.ManifestRefusal)
 
     def test_config_rejected_has_the_hosts_fixed_text(self):
         self.assertEqual(dlt_sync.FIXED_MESSAGES["config-rejected"], "The sync's settings are missing or malformed.")
@@ -1675,6 +1692,16 @@ class WireTests(unittest.TestCase):
         self.assertEqual(out.getvalue(), "")
         wire.emit("range_complete", stream="orders", range=0, objects=objects[:100], **{"from": 0, "to": 1})
         self.assertEqual(len(out.getvalue().splitlines()), 1)
+
+    def test_a_failed_run_carries_an_operators_detail_only_when_given_one_and_never_past_the_protocols_limit(self):
+        out = io.StringIO()
+        wire = dlt_sync.Wire(out)
+        wire.failed("config-rejected")
+        wire.failed("config-rejected", "settings.owner is malformed" + "x" * 2000)
+        plain, detailed = [json.loads(line) for line in out.getvalue().splitlines()]
+        self.assertEqual(plain, {"type": "finished", "outcome": "failed", "code": "config-rejected"})
+        self.assertEqual(len(detailed["detail"]), 1024)
+        self.assertTrue(detailed["detail"].startswith("settings.owner is malformed"))
 
     def test_an_unknown_code_has_no_message_and_so_cannot_be_sent(self):
         with self.assertRaises(KeyError):

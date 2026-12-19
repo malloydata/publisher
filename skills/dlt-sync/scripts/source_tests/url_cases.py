@@ -1726,10 +1726,3 @@ class UrlSourceTests(Support):
         self.assertEqual(list(dlt_sync.load_source("builtin:url").resources), ["file"])
         monkeypatch.setenv("SOURCES__STREAM", "orders")  # no longer a setting: an unknown key is ignored, not a stream name
         self.assertEqual(list(dlt_sync.load_source("builtin:url").resources), ["file"])
-
-    def test_a_query_in_settings_url_is_refused_before_any_plan_and_one_in_secrets_url_is_not(self):
-        for query in ("?token=abc", "?", "?a=1#frag"):
-            with self.assertRaisesRegex(ValueError, "secrets.url"):
-                url.check_settings(_settings(url="https://example.test/data" + query), {})
-        url.check_settings(_settings(), {"url": "https://example.test/data?token=abc"})
-        url.check_settings(_settings(), {})

@@ -7,3 +7,5 @@ The `dlt-sync` skill ships built-in sources: `builtin:stripe`, `builtin:github` 
 `check` and `run` take `builtin:<name>` as well as `<file.py>:<source>`. Stripe's `charges` and `charges_full`, GitHub's `issues`, `pull_requests` and `commits`, and one file over `https` (csv, parquet, xlsx or json) are ordinary dlt sources the skill carries, tested against recorded fixtures. `dlt_sync.py manifest` prints what each declares, and the skill's pins and hashed lock add their dependencies.
 
 A built-in's missing required secret fails the run `credential-rejected` and a missing or malformed setting `config-rejected` (which the host reports as `ingest-config-rejected`, not retried), each naming the key and never a value.
+
+A file source's missing dlt config value is now `config-rejected` (`credential-rejected` when the missing value is a secret), not `source-error`, in `check`, `run` and `sync`. The manifest refusal's text, which names the key and never a value, also rides in the failed `finished` event's `detail`.

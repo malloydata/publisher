@@ -1188,7 +1188,7 @@ class ChildContractTests(unittest.TestCase):
         run = self.url_input(mock, "csv", columns)
         run["settings"]["url"] += "?token=SETTINGSQUERY"
         events, stderr = self.run_to_end(run)
-        self.assertEqual(events[1:], [{"type": "finished", "outcome": "failed", "code": "config-rejected"}])
+        self.assertEqual(events[1:], [{"type": "finished", "outcome": "failed", "code": "config-rejected", "detail": "settings.url is malformed"}])
         self.assertIn("settings.url", stderr)
         self.assertNotIn("SETTINGSQUERY", stderr)
         self.assertEqual(mock.hits, [])
@@ -1370,6 +1370,39 @@ class ChildContractTests(unittest.TestCase):
         self.assertEqual(code, "credential-rejected")
         self.assertIn("secrets.key", stderr)
         self.assertEqual(self.stats(mock)["requests"], 0)
+
+    def finished_of(self, run):
+        """The `finished` event of a run the child fails before it plans a stream."""
+        events, stderr = self.run_to_end(run)
+        self.assertEqual([e["type"] for e in events], ["started", "finished"], stderr)
+        return events[-1]
+
+    def test_a_built_in_missing_a_required_secret_sends_the_refusal_to_the_host_as_detail_naming_the_key(self):
+        run = self.stripe_input(planOnly=True)
+        run["secrets"] = {}
+        finished = self.finished_of(run)
+        self.assertEqual((finished["code"], finished["detail"]), ("credential-rejected", "secrets.key is missing"))
+
+    def test_a_built_in_with_a_malformed_setting_sends_the_refusal_as_detail_naming_the_key_and_never_the_value(self):
+        for settings, key in (({"owner": "bad LEAKYVALUE", "repo": "cat"}, "settings.owner"), ({"owner": "octo"}, "settings.repo")):
+            with self.subTest(settings=settings):
+                finished = self.finished_of(self.run_input(source="builtin:github", settings=settings, secrets={"token": "LEAKYSECRET"}, planOnly=True, streams=[self.stream("issues")]))
+                self.assertEqual(finished["code"], "config-rejected")
+                self.assertIn(key, finished["detail"])
+                self.assertNotIn("LEAKY", json.dumps(finished))
+
+    def test_a_run_that_fails_on_any_other_exception_sends_no_detail(self):
+        body, columns, _ = self.url_files()["csv"]
+        run = self.url_input(self.tls_mock(body), "csv", columns, planOnly=True)
+        del run["settings"]["url"]
+        run["secrets"] = {"url": "http://127.0.0.1/data?token=SECRETQUERY"}  # the source's own ValueError, whose text may carry a value
+        self.assertEqual(self.finished_of(run), {"type": "finished", "outcome": "failed", "code": "config-rejected"})
+
+    def test_dlts_missing_field_error_whose_config_cannot_be_read_is_config_rejected_not_a_raise(self):
+        from dlt.common.configuration.exceptions import ConfigFieldMissingException
+
+        error = ConfigFieldMissingException.__new__(ConfigFieldMissingException)  # no `config`, as a subclass or a future dlt may leave it
+        self.assertEqual(dlt_sync.child_code(error), "config-rejected")
 
     def test_a_built_in_whose_setting_the_manifest_refuses_fails_the_run_config_rejected_naming_the_key_and_never_the_value(self):
         https = "https://127.0.0.1/data"

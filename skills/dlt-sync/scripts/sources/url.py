@@ -29,7 +29,7 @@ import os
 import sys
 import tempfile
 import zipfile
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
@@ -824,9 +824,3 @@ def url(
         yield from pull(settings)
 
     return file
-
-
-def check_settings(settings: Mapping[str, Any], secrets: Mapping[str, Any]) -> None:
-    """Refuses a query in `settings.url`, before any plan or pull: the source function sees only the merged url, secret first, so this is where the two are told apart."""
-    if "?" in str(settings.get("url") or ""):
-        raise ValueError("settings.url carries a query string: put a URL that needs a token in secrets.url")

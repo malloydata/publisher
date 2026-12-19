@@ -35,10 +35,24 @@ class ManifestTests(Support):
                 self.assertEqual(sorted(stream), ["cursor", "key", "mode", "name"])
                 self.assertIn(stream["mode"], ("merge", "replace"))
             for setting in built["settings"].values():
-                self.assertIn(setting["type"], ("string", "object", "boolean", "integer"))
+                self.assertIn(setting["type"], dlt_sync.MANIFEST_TYPES)
                 self.assertIsInstance(setting["required"], bool)
             for secret in built["secrets"].values():
                 self.assertIsInstance(secret["required"], bool)
+
+    def test_every_key_a_manifest_uses_is_one_the_check_enforces(self):
+        def unknown(rule: dict, where: str, allowed: frozenset[str]) -> list[str]:
+            found = [f"{where}.{key}" for key in rule if key not in allowed]
+            for name, inner in rule.get("properties", {}).items():
+                found += unknown(inner, f"{where}.{name}", allowed)
+            return found
+
+        for built in self.manifest()["builtins"]:
+            module, _ = dlt_sync.load_module(f"builtin:{built['name']}")
+            self.assertEqual([key for key in module.MANIFEST if key not in dlt_sync.MANIFEST_KEYS], [], built["name"])
+            for side, allowed in (("settings", dlt_sync.MANIFEST_RULE_KEYS), ("secrets", frozenset({"required"}))):  # a secret has no value rule: its text is never read
+                for key, rule in module.MANIFEST.get(side, {}).items():
+                    self.assertEqual(unknown(rule, f"{built['name']}.{side}.{key}", allowed), [])
 
     def test_the_streams_are_what_the_source_itself_plans(self):
         monkeypatch = self.monkeypatch()

@@ -88,6 +88,7 @@ TYPE_HINTS: dict[str, dict[str, Any]] = {
     "timestamptz": {"data_type": "timestamp", "timezone": True},
 }
 MAX_LINE = 1 << 20  # the protocol's most for one event line, its newline included
+MAX_DETAIL = 1024  # the protocol's most characters of an event's `detail`
 BUDGET_CHECK_ITEMS = 10_000  # dict items between two looks at the run's staging and scratch
 MAX_COLUMNS = 300
 MAX_KEY_COLUMNS = 16
@@ -113,6 +114,10 @@ class Refusal(Exception):
         super().__init__(message)
         self.fix = fix
         self.code = code
+
+
+class ManifestRefusal(Refusal):
+    """`check_manifest`'s refusal: its text names a key and never a value, so it alone may ride to the host as a `detail`."""
 
 
 # ---------------------------------------------------------------------------- pure rules
@@ -660,6 +665,9 @@ def builtin_manifest() -> dict[str, Any]:
 
 
 MANIFEST_TYPES = {"string": str, "object": dict, "boolean": bool, "integer": int}
+# What a manifest may carry, which `rule_breach` and `check_manifest` enforce; `streams` is the plan's, read by no check.
+MANIFEST_KEYS = frozenset({"settings", "secrets", "atLeastOne", "streams"})
+MANIFEST_RULE_KEYS = frozenset({"required", "type", "enum", "pattern", "maxLength", "minimum", "properties", "additionalProperties"})
 
 
 def rule_breach(rule: Mapping[str, Any], value: Any, path: str) -> str | None:
@@ -692,18 +700,18 @@ def check_manifest(manifest: Mapping[str, Any], settings: Mapping[str, Any], sec
     The server does not validate settings against the manifest, so this is the only check of them. A message names the key, never a value."""
     for key, rule in manifest.get("secrets", {}).items():
         if rule.get("required") and not secrets.get(key):
-            raise Refusal(f"secrets.{key} is missing", "give the sync that secret", "credential-rejected")
+            raise ManifestRefusal(f"secrets.{key} is missing", "give the sync that secret", "credential-rejected")
     for key, rule in manifest.get("settings", {}).items():
         value = settings.get(key)
-        if value is None:
+        if value is None or value == "":  # a blank is unset, as `atLeastOne` reads it
             fault = f"settings.{key} is missing" if rule.get("required") else None
         else:
             fault = rule_breach(rule, value, f"settings.{key}")
         if fault:
-            raise Refusal(fault, "fix the sync's settings", "config-rejected")
+            raise ManifestRefusal(fault, "fix the sync's settings", "config-rejected")
     for group in manifest.get("atLeastOne", ()):
         if not any((settings if scope == "settings" else secrets).get(key) for scope, _, key in (name.partition(".") for name in group)):
-            raise Refusal(f"one of {', '.join(group)} is needed", "fix the sync's settings", "config-rejected")
+            raise ManifestRefusal(f"one of {', '.join(group)} is needed", "fix the sync's settings", "config-rejected")
 
 
 def manifest_text() -> str:
@@ -776,6 +784,15 @@ def scrub(text: str, secrets: Iterable[Any]) -> str:
     return text
 
 
+def is_missing_field_error(error: BaseException) -> bool:
+    """Whether `error` is dlt's own `ConfigFieldMissingException` (never one only named so); false without dlt, which has none to raise."""
+    try:
+        from dlt.common.configuration.exceptions import ConfigFieldMissingException
+    except ImportError:
+        return False
+    return isinstance(error, ConfigFieldMissingException)
+
+
 def missing_secret(error: Any) -> bool:
     """Whether a field dlt found no value for is a secret: a `dlt.secrets.value`, or a field of a credentials spec."""
     from dlt.common.configuration.specs.base_configuration import CredentialsConfiguration, is_secret_hint
@@ -798,8 +815,11 @@ def child_code(error: BaseException) -> str:
         status = getattr(getattr(cause, "response", None), "status_code", None)
         if type(cause).__name__ == "DataValidationError":
             return "type-mismatch"
-        if type(cause).__name__ == "ConfigFieldMissingException":
-            return "credential-rejected" if missing_secret(cause) else "config-rejected"
+        if is_missing_field_error(cause):
+            try:
+                return "credential-rejected" if missing_secret(cause) else "config-rejected"
+            except Exception:  # noqa: BLE001 - what dlt names is unreadable: a field is missing, which is a setting's fault
+                return "config-rejected"
         if status == 401 or CREDENTIAL_ERROR_NAMES.search(type(cause).__name__):
             return "credential-rejected"
         cause = cause.__cause__ or cause.__context__
@@ -1006,8 +1026,9 @@ class Wire:
     def stream_failed(self, stream: str, index: int | None, code: str) -> None:
         self.emit("stream_failed", stream=stream, range=index, code=known_code(code))
 
-    def failed(self, code: str) -> None:
-        self.emit("finished", outcome="failed", code=known_code(code))
+    def failed(self, code: str, detail: str | None = None) -> None:
+        extra = {"detail": detail[:MAX_DETAIL]} if detail else {}
+        self.emit("finished", outcome="failed", code=known_code(code), **extra)
 
 
 def die_with_parent() -> None:
@@ -2892,7 +2913,7 @@ def child_main(stdin: BinaryIO, stdout: TextIO) -> int:
         return 0
     except Exception as error:  # noqa: BLE001 - the run cannot go on; the code says why, the text stays on stderr
         say(f"{type(error).__name__}: {error}", run)
-        wire.failed(child_code(error))
+        wire.failed(child_code(error), str(error) if isinstance(error, ManifestRefusal) else None)  # no other text goes: an exception's can carry a value
         return 1
     finally:
         STAGING_BUDGET = None
