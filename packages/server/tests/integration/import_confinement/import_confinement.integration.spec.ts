@@ -19,8 +19,9 @@
  * never reaches a published version at all; what such a version answers is
  * what the package answers without that file, alike whatever the link led
  * to. The refusal of a live link is still checked where links remain: a link
- * planted in a served version's directory, and a package installed in place,
- * unversioned, as an earlier release left it.
+ * planted in a served version's directory (`/compile` at file and package
+ * scope, MCP `compile_model`), and a package installed in place, unversioned,
+ * as an earlier release left it (its load and its reload).
  */
 
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -431,6 +432,77 @@ describe("a sibling package", () => {
             "run: numbers -> { select: answer }",
          ),
       ).toBe(1);
+   });
+   it("refuses an import through a link out at load, installed in place, alike whether the target exists", async () => {
+      // Unversioned, the link is kept, so the load meets it.
+      const outside = path.join(root, "loadout");
+      fs.mkdirSync(outside, { recursive: true });
+      fs.writeFileSync(path.join(outside, "there.malloy"), SECRET);
+      const texts: string[] = [];
+      for (const [folder, target] of [
+         ["ldlkp", "there.malloy"],
+         ["ldlka", "thera.malloy"],
+      ]) {
+         const dir = writePackage(folder, {
+            "ok.malloy": BASE,
+            "m.malloy": 'import "probe.malloy"\nsource: s is secret\n',
+         });
+         fs.symlinkSync(
+            path.join(outside, target),
+            path.join(dir, "probe.malloy"),
+            "file",
+         );
+         let message = "";
+         try {
+            await installUnversioned(folder, dir);
+         } catch (err) {
+            message = err instanceof Error ? err.message : String(err);
+         }
+         expect(message).toContain(IMPORT_OUTSIDE_PACKAGE_MESSAGE);
+         expect(message).not.toContain("SELECT 7");
+         expect(message).not.toContain(outside);
+         texts.push(message.replaceAll(folder, "<pkg>"));
+      }
+      expect(texts[0]).toBe(texts[1]);
+   });
+
+   it("refuses an import through a link out on a reload of a package installed in place, alike whether the target exists, and keeps serving", async () => {
+      const outside = path.join(root, "reloadout");
+      fs.mkdirSync(outside, { recursive: true });
+      fs.writeFileSync(path.join(outside, "there.malloy"), SECRET);
+      const texts: string[] = [];
+      for (const [folder, target] of [
+         ["rllkp", "there.malloy"],
+         ["rllka", "thera.malloy"],
+      ]) {
+         const location = writePackage(folder, { "ok.malloy": BASE });
+         await installUnversioned(folder, location);
+         // Added at the location since, so the reload's fetch reads it.
+         fs.symlinkSync(
+            path.join(outside, target),
+            path.join(location, "probe.malloy"),
+            "file",
+         );
+         fs.writeFileSync(
+            path.join(location, "late.malloy"),
+            'import "probe.malloy"\nsource: s is secret\n',
+         );
+         const res = await fetch(api(`/${folder}?reload=true`));
+         const refused = { status: res.status, text: await res.text() };
+         expectRefusedImport(refused);
+         expect(refused.text).not.toContain(outside);
+         texts.push(
+            `${refused.status} ${refused.text.replaceAll(folder, "<pkg>")}`,
+         );
+         expect(
+            await answerOf(
+               folder,
+               "ok.malloy",
+               "run: numbers -> { select: answer }",
+            ),
+         ).toBe(1);
+      }
+      expect(texts[0]).toBe(texts[1]);
    });
 });
 
@@ -1475,7 +1547,7 @@ describe("the remaining lookups through an author's link answer the same whateve
       expect(answers[0]).toStartWith("404");
    });
 
-   it("a retrieval prompt that links out is refused the same whether or not its target exists", async () => {
+   it("a retrieval prompt that links out is dropped at publish, so the prompt is missing whether or not its target exists", async () => {
       const answers: string[] = [];
       for (const [folder, which] of [
          ["prmp", "present"],
@@ -1486,6 +1558,7 @@ describe("the remaining lookups through an author's link answer the same whateve
             { "ok.malloy": BASE },
             {
                name: folder,
+               version: VERSION,
                retrieval: { prompts: { judge: "prompts/judge.md" } },
             },
          );
@@ -1499,7 +1572,12 @@ describe("the remaining lookups through an author's link answer the same whateve
          answers.push(`${res.status} ${res.text.replaceAll(folder, "<pkg>")}`);
       }
       expect(answers[0]).toBe(answers[1]);
-      expect(answers[0]).not.toStartWith("200");
+      // The link was removed, so the declared prompt names no file.
+      expect(answers[0]).toStartWith("424");
+      expect(answers[0]).toContain(
+         'retrieval.prompts.judge: cannot read \\"prompts/judge.md\\" (ENOENT',
+      );
+      expect(answers[0]).not.toContain(rest);
    });
 
    it("a directory link that goes out and back is dropped at publish, alike whatever it passes through", async () => {
@@ -1561,8 +1639,10 @@ describe("the remaining lookups through an author's link answer the same whateve
             true,
          );
          // The kernel finds the package's own sub/ only through `present`.
+         // On Windows an absolute text was resolved when the link was made,
+         // so it leads straight to sub/ either way.
          expect(fs.existsSync(path.join(served, "d", "a.malloy"))).toBe(
-            which === "present",
+            !linkTextKeptVerbatim() || which === "present",
          );
          const models = await (await fetch(api(`/${folder}/models`))).text();
          expect(models).toContain("sub/a.malloy");

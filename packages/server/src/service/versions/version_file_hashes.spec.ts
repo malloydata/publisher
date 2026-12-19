@@ -99,6 +99,10 @@ describe("a kept manifest", () => {
    });
 });
 
+/** The one wording of every removed link, whatever it led to. */
+const LINK_MESSAGE = (file: string) =>
+   `${file} was removed when this version was published: it is a link that leads to no file or directory in the package. A published version holds only regular files and directories, and a link inside the package is published as a copy of its target. Fix: put the file itself in the package.`;
+
 describe("a manifest across normalizing", () => {
    const plainNow: VersionFiles = {
       files: new Map([
@@ -117,10 +121,45 @@ describe("a manifest across normalizing", () => {
          ["out.csv", "dropped: link-unresolved"],
       ]);
       expect(droppedEntryWarnings(files)).toEqual([
-         expect.objectContaining({
+         {
             code: "package-link-dropped",
             subject: "out.csv",
-         }),
+            message: LINK_MESSAGE("out.csv"),
+            severity: "warn",
+         },
+      ]);
+   });
+
+   it("words a special file apart from a link", () => {
+      const files = withDropped({ files: new Map(), refused: new Map() }, [
+         { path: "s.sock", reason: "special-file" },
+      ]);
+      expect(droppedEntryWarnings(files)).toEqual([
+         {
+            code: "package-link-dropped",
+            subject: "s.sock",
+            message:
+               "s.sock was removed when this version was published: it is not a regular file. A published version holds only regular files and directories, and a link inside the package is published as a copy of its target. Fix: put the file itself in the package.",
+            severity: "warn",
+         },
+      ]);
+   });
+
+   it("words a reason an earlier build stored as every removed link is worded", () => {
+      // Stored before every link had one reason: read alike, so a manifest
+      // never says whether a path outside the package exists.
+      const files: VersionFiles = {
+         files: new Map(),
+         refused: new Map([
+            ["dang.csv", "dropped: link-dangling"],
+            ["loop", "dropped: link-loop"],
+            ["out.csv", "dropped: link-out-of-package"],
+         ]),
+      };
+      expect(droppedEntryWarnings(files).map((w) => w.message)).toEqual([
+         LINK_MESSAGE("dang.csv"),
+         LINK_MESSAGE("loop"),
+         LINK_MESSAGE("out.csv"),
       ]);
    });
 

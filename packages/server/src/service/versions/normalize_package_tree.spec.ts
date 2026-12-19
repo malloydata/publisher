@@ -99,6 +99,48 @@ describe("normalizePackageTree", () => {
       expect(kind(path.join(dir, "data", "o.csv"))).toBe("file");
    });
 
+   it("reports a link out alike whether its target exists, is missing or cannot be read", async () => {
+      const dir = root();
+      const outside = root();
+      plain(dir);
+      fs.writeFileSync(path.join(outside, "x.csv"), "x\n");
+      // Each name as long as `out.csv`, so the entries differ only in path.
+      fs.symlinkSync(
+         path.join(outside, "x.csv"),
+         path.join(dir, "data", "out.csv"),
+      );
+      fs.symlinkSync(
+         path.join(outside, "y.csv"),
+         path.join(dir, "data", "abs.csv"),
+      );
+      const locked = path.join(outside, "locked");
+      const posix = process.platform !== "win32";
+      if (posix) {
+         fs.mkdirSync(locked);
+         fs.writeFileSync(path.join(locked, "x.csv"), "x\n");
+         fs.symlinkSync(
+            path.join(locked, "x.csv"),
+            path.join(dir, "data", "lck.csv"),
+         );
+         fs.chmodSync(locked, 0);
+      }
+      try {
+         const dropped = await normalizePackageTree(dir);
+         expect(dropped).toEqual([
+            { path: "data/abs.csv", reason: "link-unresolved" },
+            ...(posix
+               ? [{ path: "data/lck.csv", reason: "link-unresolved" as const }]
+               : []),
+            { path: "data/out.csv", reason: "link-unresolved" },
+         ]);
+      } finally {
+         if (posix) fs.chmodSync(locked, 0o755);
+      }
+      for (const gone of ["out.csv", "abs.csv", "lck.csv"]) {
+         expect(fs.existsSync(path.join(dir, "data", gone))).toBe(false);
+      }
+   });
+
    it("judges the links inside a copied directory too", async () => {
       const dir = root();
       const outside = root();
