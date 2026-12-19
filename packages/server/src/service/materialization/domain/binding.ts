@@ -241,7 +241,7 @@ export function storedHandle(address: string): StoredHandle {
  * An extract's handle: its address, unless that address falls under the
  * reserved prefix, which only a stored table's handle uses.
  */
-function extractHandle(address: string): Handle {
+export function extractHandle(address: string): Handle {
    return address.startsWith(STORED) ? `extract:${address}` : address;
 }
 
