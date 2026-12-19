@@ -88,7 +88,10 @@ import {
    openDuckDBInstancesByOwner,
 } from "./service/duckdb_instance_sharing";
 import { abandonedDuckDBInstanceCount } from "./service/duckdb_hard_close";
-import { removeRetiredSharedSecretDirectory } from "./service/duckdb_lockdown";
+import {
+   removeAbandonedInstanceDirectories,
+   removeRetiredSharedSecretDirectory,
+} from "./service/duckdb_lockdown";
 import { EnvironmentStore } from "./service/environment_store";
 import { removeStaleBuildDirs } from "./service/materialization";
 import { MaterializationScheduler } from "./service/materialization/run/materialization_scheduler";
@@ -321,6 +324,7 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
    // missing directory and fails only at the first spill.
    assertDuckDBResourceConfig();
    removeRetiredSharedSecretDirectory();
+   removeAbandonedInstanceDirectories();
    const duckDBMemoryLimit = getDuckDBMemoryLimit();
    if (duckDBMemoryLimitSource() === "derived") {
       // Derived rather than left to DuckDB, which sizes each instance at about
