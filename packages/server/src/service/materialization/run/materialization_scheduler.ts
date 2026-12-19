@@ -230,6 +230,8 @@ export class MaterializationScheduler {
       cron?: CronEvaluator,
       /** The retry jitter's source, in [0, 1); fixed by a test. */
       private readonly random: () => number = Math.random,
+      /** The clock a fire's duration is read from; a test's own. */
+      private readonly clock: () => number = Date.now,
    ) {
       this.cron = cron ?? new CronEvaluator();
       this.maxFiresPerTick = config.maxFiresPerTick ?? MAX_FIRES_PER_TICK;
@@ -525,6 +527,7 @@ export class MaterializationScheduler {
             return;
          }
          const entry = { startedAtMs: Date.now(), skipped: 0 };
+         const dispatchedAtMs = this.clock();
          this.firing.set(key, entry);
          const retryOf = armed.retryOf;
          let outcome: FireOutcome;
@@ -555,18 +558,20 @@ export class MaterializationScheduler {
             .nextAfter(schedule, new Date(nowMs))
             .getTime();
          if (outcome.kind === "transient") {
-            // Still due: tried again after a backoff, unless the backoff
-            // would reach the next instant, which then takes it over.
+            // Still due: tried again after a backoff, counted from when the
+            // create failed (a create can take minutes: a version load),
+            // unless the backoff would reach the next instant after that,
+            // which then takes it over.
+            const failedAtMs = nowMs + (this.clock() - dispatchedAtMs);
+            const beforeMs = this.cron
+               .nextAfter(schedule, new Date(failedAtMs))
+               .getTime();
             const failures = (armed.createRetry?.failures ?? 0) + 1;
             const retryAtMs =
-               nowMs +
+               failedAtMs +
                this.jittered(CREATE_RETRY_BASE_MS * 2 ** (failures - 1));
-            if (retryAtMs < nextInstantMs) {
-               armed.createRetry = {
-                  retryAtMs,
-                  failures,
-                  beforeMs: nextInstantMs,
-               };
+            if (retryAtMs < beforeMs) {
+               armed.createRetry = { retryAtMs, failures, beforeMs };
                return;
             }
          }

@@ -92,6 +92,8 @@ function harness(
       metadata?: Record<string, unknown>;
    }[] = [];
 
+   /** How long the next create that fails takes before it fails. */
+   const slowFault = { ms: 0 };
    /** Creates asked for, whatever each answered. */
    const creates = { count: 0 };
    /**
@@ -107,7 +109,12 @@ function harness(
       createMaterialization: async () => {
          creates.count++;
          const fault = createFaults.shift();
-         if (fault) throw fault;
+         if (fault) {
+            // The create takes this long before it fails (a version load).
+            now += slowFault.ms;
+            slowFault.ms = 0;
+            throw fault;
+         }
          const holder = active();
          if (holder) {
             throw new MaterializationConflictError("busy", {
@@ -181,12 +188,14 @@ function harness(
       new CronEvaluator(),
       // No jitter unless asked: retries land on the minute the specs name.
       opts.random ?? (() => 0),
+      () => now,
    );
    return {
       runs,
       startRun,
       createFaults,
       creates,
+      slowFault,
       stall,
       /** Start a sweep without waiting for it. */
       sweepAt(ms: number) {
@@ -411,6 +420,18 @@ describe("MaterializationScheduler: a due occurrence whose create failed", () =>
       h.createFaults.push(refused());
       await h.minutes(T0 + HOUR, T0 + HOUR + 5 * MINUTE);
       expect(h.started()).toEqual(["00:00", "01:02"]);
+   });
+
+   it("counts the backoff from when the create failed, not when it began", async () => {
+      const h = harness();
+      await h.tickAt(T0);
+      // The 01:00 create takes until 01:04:50 to fail; its retry is a
+      // minute after that, so not at the 01:05 sweep.
+      h.createFaults.push(refused());
+      h.slowFault.ms = 4 * MINUTE + 50_000;
+      await h.tickAt(T0 + HOUR);
+      await h.minutes(T0 + HOUR + 5 * MINUTE, T0 + HOUR + 10 * MINUTE);
+      expect(h.started()).toEqual(["00:00", "01:06"]);
    });
 
    it("doubles the backoff with each failure in a row", async () => {
