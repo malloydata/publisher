@@ -9,5 +9,3 @@ Four new launch settings (variable and flag only; `sync.sourcesDir` is never rea
 A run starts the child with its secrets as environment variables, over the contract in `docs/dlt-child-protocol.yaml`, and redacts every secret value from what the child reports. Inside a pod, `dist/dlt_relay.mjs` is the child Publisher starts: it forwards the request and the cancel to the `-dlt` image's supervisor over a shared socket. Nothing builds a stream through the child yet.
 
 `ms2data/malloy-publisher:<version>-dlt` is published beside the plain image, signed like it. It holds Python, the pinned `dlt` and `pyarrow`, and the `dlt-sync` skill's `dlt_sync.py`, described under "The dlt child image" in `docs/deployment.md`.
-
-A process with `sync.command` set may hold `PUBLISHER_ADMIN_CATALOG_DATABASE` as a `role: build` runner, or with `adminApiEnabled: false`, since a sync's commit goes through it; without `sync.command` both are still refused. That credential reaches every catalog in its database (`docs/security-posture.md`, known gap 10).

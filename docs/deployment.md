@@ -409,11 +409,9 @@ the work across processes with different reach:
   listed under [Process roles](configuration.md#process-roles) and refuses every other with `403`
   `ROLE_NOT_SERVING`. It mounts neither MCP nor the Console, so give it no MCP port to expose: a
   `PUBLISHER_MCP_PORT` that is set is not bound, and the startup log says so. Set `adminApiEnabled: false` on a build
-  process, which withholds the admin API. A build process that runs syncs (`sync.command` set) may still hold
-  `PUBLISHER_ADMIN_CATALOG_DATABASE`, which its sync commits need, and that credential reaches every catalog in the
-  database ([known gap 10](security-posture.md#known-gaps)); without `sync.command`, a build process refuses to start with
-  a catalog database, whatever the admin port or `adminApiEnabled`. It also holds the database writer role the
-  environment push hands it, which its builds commit with.
+  process, which withholds the admin API. A build process never holds the admin API's catalog credential: it
+  refuses to start with `PUBLISHER_ADMIN_CATALOG_DATABASE` set, whatever the admin port or `adminApiEnabled`. It still
+  holds the database writer role the environment push hands it, which its builds commit with.
 - `admin` runs only the admin API, for the process that holds the catalog credential
   ([ducklake.md](ducklake.md), "Running it on its own").
 
