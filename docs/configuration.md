@@ -74,7 +74,8 @@ publish the package again.
 
 `--watch-env` takes effect on any boot, with no `--init`: a package an earlier boot published into
 `publisher_data/` is served from its source while the flag is on, and its versions stay, so a boot
-without the flag serves them again. A package folder an older release linked to its source (a
+without the flag serves them again; a package only a watched boot served is published as its version
+on the next boot without it. A package folder an older release linked to its source (a
 symlink, or a junction on Windows) is still read; nothing creates one any more.
 
 A `location` can also be a `https://github.com/...`, `gs://`, or `s3://` URL, which Publisher

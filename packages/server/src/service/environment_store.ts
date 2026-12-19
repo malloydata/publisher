@@ -1760,6 +1760,10 @@ export class EnvironmentStore
             environmentConfig?.packages.filter((pkg) => stored.has(pkg.name)),
          );
          await this.setLiveRoots(environmentInstance, liveRoots);
+         await this.publishUnplacedConfigured(
+            environmentInstance,
+            environmentConfig?.packages.filter((pkg) => stored.has(pkg.name)),
+         );
 
          this.environments.set(
             environmentKeyOf(dbEnvironment.name),
@@ -4777,6 +4781,9 @@ export class EnvironmentStore
       for (const [packageName, root] of roots) {
          try {
             await environment.setLiveRoot(packageName, root);
+            if (!(await fs.promises.stat(root)).isDirectory()) {
+               throw new Error(`${root} is not a directory`);
+            }
          } catch (error) {
             environment.setPackageMountError(
                packageName,
@@ -4787,9 +4794,57 @@ export class EnvironmentStore
    }
 
    /**
+    * On a boot that does not watch the environment, publish each configured
+    * local package that only a watched boot ever served: it has a row, but
+    * no version and nothing under the environment's folder, since a watched
+    * package is read from its source directory. It is published as the
+    * version its publisher.json declares, as a first boot publishes it, so a
+    * boot without --watch-env serves it rather than failing to find its
+    * directory.
+    */
+   private async publishUnplacedConfigured(
+      environment: Environment,
+      packages: ProcessedEnvironment["packages"] | undefined,
+   ): Promise<void> {
+      const versions = environment.getVersionService();
+      if (
+         !versions ||
+         !packages ||
+         this.inPlaceEnvs.has(environment.getEnvironmentName())
+      ) {
+         return;
+      }
+      const unplaced: ProcessedEnvironment["packages"] = [];
+      for (const pkg of packages) {
+         if (!isLocalPath(pkg.location) || environment.isLive(pkg.name)) {
+            continue;
+         }
+         if (await versions.hasVersionRecords(pkg.name)) continue;
+         const placed = await fs.promises
+            .lstat(
+               safeJoinUnderRoot(environment.getEnvironmentPath(), pkg.name),
+            )
+            .then(() => true)
+            .catch(() => false);
+         if (!placed) unplaced.push(pkg);
+      }
+      if (unplaced.length === 0) return;
+      logger.info(
+         "Publishing configured packages a watched boot served from their source, now that the environment is not watched",
+         {
+            environmentName: environment.getEnvironmentName(),
+            packages: unplaced.map((pkg) => pkg.name),
+         },
+      );
+      await this.publishConfiguredPackages(environment, unplaced);
+   }
+
+   /**
     * The configured packages of a watched environment that are served from
-    * their source directories: each local directory location (not an
-    * archive) that exists, by package name.
+    * their source directories: each local location that is not an archive,
+    * by package name. One that is not a readable directory is set by
+    * setLiveRoots as that package's load error, so a watched boot never
+    * quietly serves a version an earlier boot published in its place.
     */
    private async configuredLiveRoots(
       environmentName: string,
@@ -4802,12 +4857,7 @@ export class EnvironmentStore
          if (!isLocalPath(pkg.location) || pkg.location.endsWith(".zip")) {
             continue;
          }
-         const root = this.resolveLocalPath(pkg.location);
-         const isDirectory = await fs.promises
-            .stat(root)
-            .then((stat) => stat.isDirectory())
-            .catch(() => false);
-         if (isDirectory) roots.set(pkg.name, root);
+         roots.set(pkg.name, this.resolveLocalPath(pkg.location));
       }
       return roots;
    }

@@ -65,7 +65,10 @@ afterEach(async () => {
 });
 
 /** Boot a store over `serverRoot`, watching the environment or not. */
-async function boot(watch: boolean): Promise<Environment> {
+async function boot(
+   watch: boolean,
+   { clean = true }: { clean?: boolean } = {},
+): Promise<Environment> {
    await closeStore();
    restoreSettings?.();
    restoreSettings = installSettings({
@@ -74,7 +77,7 @@ async function boot(watch: boolean): Promise<Environment> {
    }).restore;
    store = startedStore(new EnvironmentStore(serverRoot));
    await store.finishedInitialization;
-   expect((await store.getStatus()).loadErrors).toBeUndefined();
+   if (clean) expect((await store.getStatus()).loadErrors).toBeUndefined();
    return store.getEnvironment(parseEnvironmentName(ENV));
 }
 
@@ -169,6 +172,53 @@ describe("watch mode by location", () => {
       env = await boot(false);
       expect((await env.getPackage(parsePackageName(PKG))).getVersionId()).toBe(
          "1.0.0",
+      );
+   }, 60_000);
+
+   it("publishes a package only a watched boot served as its version, on a later boot that does not watch", async () => {
+      let env = await boot(true);
+      await env.getPackage(parsePackageName(PKG));
+      expect(present(packageFolder())).toBe(false);
+
+      env = await boot(false);
+      const pkg = await env.getPackage(parsePackageName(PKG));
+      expect(pkg.getVersionId()).toBe("1.0.0");
+      expect(env.isLive(PKG)).toBe(false);
+
+      // Watched again: the source, with the version kept.
+      env = await boot(true);
+      expect(
+         (await env.getPackage(parsePackageName(PKG))).getVersionId(),
+      ).toBeUndefined();
+   }, 60_000);
+
+   it("lists a watched package that has versions in /status as served from its source", async () => {
+      await boot(false);
+      const env = await boot(true);
+      await env.getPackage(parsePackageName(PKG));
+      const [entry] = (await store!.getStatus()).environments ?? [];
+      const live = entry?.packages?.filter(
+         (p) => p.name === PKG && p.versionId === undefined,
+      );
+      expect(live?.length).toBe(1);
+      expect(live?.[0]?.status?.serving).toBe(true);
+   }, 60_000);
+
+   it("records a load error, and serves no published version, when a watched package's source directory is gone", async () => {
+      await boot(false);
+      await closeStore();
+      fs.renameSync(source, `${source}-moved`);
+      const env = await boot(true, { clean: false });
+      expect(env.isLive(PKG)).toBe(true);
+      const loadErrors = (await store!.getStatus()).loadErrors ?? [];
+      expect(
+         loadErrors.some(
+            (e) =>
+               e.package === PKG && /source directory/.test(e.message ?? ""),
+         ),
+      ).toBe(true);
+      await expect(env.getPackage(parsePackageName(PKG))).rejects.toThrow(
+         /is gone/,
       );
    }, 60_000);
 

@@ -1210,17 +1210,25 @@ export class Environment {
    /**
     * Serve `packageName` from `sourceDirectory`, where it is, as watch mode
     * does: nothing is written under the environment's folder. Set before
-    * the package first loads.
+    * the package first loads. A directory that cannot be read is still the
+    * package's root, as given, so a version an earlier boot published is not
+    * served in its place; the caller records why it does not load
+    * (setPackageMountError).
     */
    public async setLiveRoot(
       packageName: string,
       sourceDirectory: string,
    ): Promise<void> {
       assertSafePackageName(packageName);
-      this.liveRoots.set(
-         packageName,
-         await fs.promises.realpath(sourceDirectory),
-      );
+      try {
+         this.liveRoots.set(
+            packageName,
+            await fs.promises.realpath(sourceDirectory),
+         );
+      } catch (error) {
+         this.liveRoots.set(packageName, path.resolve(sourceDirectory));
+         throw error;
+      }
    }
 
    /** Whether `packageName` is served from its source directory (watch mode). */
@@ -4840,9 +4848,13 @@ export class Environment {
       options: Pick<PackageListingOptions, "includeLoading"> = {},
    ): ApiEnvironment {
       const versionEntries = this.statusVersionEntries(options);
+      // A watched package is served from its source directory: listed
+      // unversioned even when versions an unwatched boot published are kept.
       const packages = [
          ...this.statusPackageEntries(options).filter(
-            (entry) => !versionEntries.has(entry.name ?? ""),
+            (entry) =>
+               !versionEntries.has(entry.name ?? "") ||
+               this.isLive(entry.name ?? ""),
          ),
          ...[...versionEntries.values()].flat(),
       ];
