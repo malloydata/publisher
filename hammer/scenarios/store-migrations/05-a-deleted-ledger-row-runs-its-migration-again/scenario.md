@@ -65,6 +65,7 @@ Expect:
 
 | version | name                         | checksum     |
 | ------- | ---------------------------- | ------------ |
-| 26      | version_seq_unique           | this release |
 | 27      | run_control_columns          | this release |
 | 28      | settings_and_secrets         | this release |
+| 29      | versions_owner               | this release |
+| 30      | syncs                        | this release |

@@ -1480,8 +1480,9 @@ which checks this package's run records and this server's loaded copies: it refu
 stored manifest bound to a loaded version names the generation, and no serving replica reports it),
 then drops it through the admin API's catalog route (`DELETE
 /catalogs/{catalog}/schemas/{schema}/tables/{table}`), which checks nothing. From 0.26.0 that admin route
-refuses a table in a destination's build schema (`409 SCHEMA_IS_DESTINATION`) while an environment on that
-server holds the destination, so a 0.26.0 host uses `drop-storage-materialized-table`.
+refuses a table in a destination's build schema (`409 SCHEMA_IS_DESTINATION`), and from 0.27.3 in a schema one of an
+environment's syncs lands in, while an environment on that server holds the destination or the sync, so a 0.26.0 host uses
+`drop-storage-materialized-table`.
 
 ### `/status`: extracts per version
 

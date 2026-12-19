@@ -62,6 +62,7 @@ import { pinBuild, type BuildPin } from "../domain/build_resolution";
 import {
    BuildQueryMetadata,
    connectionMetadataLayers,
+   withPublisherRun,
 } from "./build_query_tag";
 import { compiledTextReader } from "../../../utils";
 import { movedSinceBuild, type UpstreamMove } from "./database_column_read";
@@ -955,6 +956,8 @@ function extensionParentOf(args: {
  * The `RunSQLOptions` for one source's build statements. Layers, least
  * specific first: connection default, the model's declaration (via
  * {@link resolveQueryMetadata}), then the run's context naming the source.
+ * On a BigQuery or Snowflake connection the run's own tag
+ * (`publisher_run`) rides as well, even with the opt-in metadata off.
  *
  * Fails OPEN: a build must not fail over metadata, so an unresolvable
  * connection contributes no default and a dropped property is logged and
@@ -985,7 +988,13 @@ function buildRunSQLOptions(
          drops: resolved.drops,
       });
    }
-   return resolved.metadata ? { queryMetadata: resolved.metadata } : {};
+   // The run's tag rides even with the opt-in metadata off.
+   const metadata = withPublisherRun(
+      resolved.metadata,
+      persistSource.dialectName,
+      buildMetadata.publisherRunId,
+   );
+   return metadata ? { queryMetadata: metadata } : {};
 }
 
 /** `render`, handing a moved upstream's tables to the drift handler. */
