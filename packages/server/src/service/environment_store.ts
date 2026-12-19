@@ -170,7 +170,7 @@ import {
    parseGitHubUrl,
    resolvePackageLocation,
 } from "./package_sources";
-import { toPublicSync } from "./connection_public_view";
+import { toPublicConnections, toPublicSync } from "./connection_public_view";
 import { refuseNestedSyncs, SyncService, type SyncPlan } from "./sync_service";
 import { sessionBroker } from "./sessions/instance";
 import {
@@ -3713,6 +3713,69 @@ export class EnvironmentStore
       });
    }
 
+   /** What a create refuses before it plans anything or touches the disk, a dry run's asks the same; answers the validated name. */
+   private async refuseEnvironmentCreate(
+      environment: ApiEnvironment,
+      {
+         skipInitialization,
+         request,
+      }: { skipInitialization: boolean; request: boolean },
+   ): Promise<string> {
+      if (!skipInitialization) {
+         await refuseBuiltinEnvironment(
+            this,
+            environment.name,
+            "creating or changing it",
+         );
+      }
+      if (!skipInitialization && this.publisherConfigIsFrozen) {
+         throw new FrozenConfigError();
+      }
+      validateEnvironmentConnectionSqlFields(environment, { request });
+      assertSafePackageName(environment.name);
+      for (const _package of environment.packages || []) {
+         assertSafePackageName(_package.name);
+      }
+      refuseCaseVariantPackageList(environment.packages || []);
+      return environment.name;
+   }
+
+   /**
+    * `POST /environments?dryRun=true`: every check a create makes, and
+    * nothing written: no package is installed, no row stored, no schema
+    * created. Answers the environment as the write would leave it, in its
+    * public view ({@link previewEnvironment}).
+    */
+   public async dryRunAddEnvironment(
+      environment: ApiEnvironment,
+   ): Promise<ApiEnvironment> {
+      await this.finishedInitialization;
+      const environmentName = await this.refuseEnvironmentCreate(environment, {
+         skipInitialization: false,
+         request: true,
+      });
+      return this.withEnvironmentLock(environmentName, async () => {
+         const planned = await this.planSyncs(environmentName, environment, {
+            request: true,
+         });
+         const existing = this.environments.get(
+            environmentKeyOf(environmentName),
+         );
+         if (!existing) {
+            assertNoCaseVariantEnvironment(environmentName, [
+               ...this.environments.keys(),
+               ...this.failedEnvironments.keys(),
+            ]);
+         }
+         return this.previewEnvironment(
+            environmentName,
+            existing,
+            environment,
+            planned.plan,
+         );
+      });
+   }
+
    /** {@link addEnvironment}'s body. */
    private async addEnvironmentUncounted(
       environment: ApiEnvironment,
@@ -3741,25 +3804,10 @@ export class EnvironmentStore
       if (!skipInitialization) {
          await this.finishedInitialization;
       }
-      if (!skipInitialization) {
-         await refuseBuiltinEnvironment(
-            this,
-            environment.name,
-            "creating or changing it",
-         );
-      }
-      if (!skipInitialization && this.publisherConfigIsFrozen) {
-         throw new FrozenConfigError();
-      }
-      validateEnvironmentConnectionSqlFields(environment, {
+      const environmentName = await this.refuseEnvironmentCreate(environment, {
+         skipInitialization,
          request: syncPath === "request",
       });
-      assertSafePackageName(environment.name);
-      const environmentName = environment.name;
-      for (const _package of environment.packages || []) {
-         assertSafePackageName(_package.name);
-      }
-      refuseCaseVariantPackageList(environment.packages || []);
       const existingEnvironment = this.environments.get(
          environmentKeyOf(environmentName),
       );
@@ -4011,18 +4059,10 @@ export class EnvironmentStore
       environmentName: string,
       payload: ApiEnvironment,
    ) {
-      assertSafePackageName(environmentName);
-      assertBodyNamesPath("environment", environmentName, payload);
-      const environment: ApiEnvironment = { ...payload, name: environmentName };
-      await refuseBuiltinEnvironment(this, environmentName, "updating it");
-      if (this.publisherConfigIsFrozen) {
-         throw new FrozenConfigError();
-      }
-      validateEnvironmentAzureUrls(environment);
-      validateEnvironmentConnectionSqlFields(environment, { request: true });
-      for (const _package of environment.packages || []) {
-         assertSafePackageName(_package.name);
-      }
+      const environment = await this.refuseEnvironmentUpdate(
+         environmentName,
+         payload,
+      );
       // Under the environment's lock, so a delete either lands first (and
       // this answers 404) or waits for it: an update never brings a deleted
       // environment, or its rows, back.
@@ -4072,6 +4112,92 @@ export class EnvironmentStore
          await updatedEnvironment.loadRegisteredPackages();
          return updatedEnvironment;
       });
+   }
+
+   /** What an update refuses before it takes the environment's lock, and the body it plans from; a dry run asks the same. */
+   private async refuseEnvironmentUpdate(
+      environmentName: string,
+      payload: ApiEnvironment,
+   ): Promise<ApiEnvironment> {
+      assertSafePackageName(environmentName);
+      assertBodyNamesPath("environment", environmentName, payload);
+      const environment: ApiEnvironment = { ...payload, name: environmentName };
+      await refuseBuiltinEnvironment(this, environmentName, "updating it");
+      if (this.publisherConfigIsFrozen) {
+         throw new FrozenConfigError();
+      }
+      validateEnvironmentAzureUrls(environment);
+      validateEnvironmentConnectionSqlFields(environment, { request: true });
+      for (const _package of environment.packages || []) {
+         assertSafePackageName(_package.name);
+      }
+      return environment;
+   }
+
+   /**
+    * `PATCH /environments/{name}?dryRun=true`: every check an update makes,
+    * and nothing written ({@link dryRunAddEnvironment}).
+    */
+   public async dryRunUpdateEnvironment(
+      environmentName: string,
+      payload: ApiEnvironment,
+   ): Promise<ApiEnvironment> {
+      const environment = await this.refuseEnvironmentUpdate(
+         environmentName,
+         payload,
+      );
+      return this.withEnvironmentLock(environmentName, async () => {
+         const planned = await this.planSyncs(environmentName, environment, {
+            request: true,
+         });
+         const existing = this.environments.get(
+            environmentKeyOf(environmentName),
+         );
+         if (!existing) {
+            throw new EnvironmentNotFoundError(
+               `Environment ${environmentName} not found`,
+            );
+         }
+         return this.previewEnvironment(
+            environmentName,
+            existing,
+            environment,
+            planned.plan,
+         );
+      });
+   }
+
+   /**
+    * What a write would leave of the environment, in its public view: its
+    * `syncs` as the plan would store them, with no secret and each withheld
+    * one named, and its `readme` as sent. Its connections, destinations and
+    * packages are the environment's as stored now; one that does not exist
+    * yet has the body's connections and destinations and no packages.
+    */
+   private async previewEnvironment(
+      environmentName: string,
+      existing: Environment | undefined,
+      body: ApiEnvironment,
+      plan: SyncPlan | undefined,
+   ): Promise<ApiEnvironment> {
+      const syncs = plan
+         ? await this.syncs.preview(environmentName, plan)
+         : (await this.syncs.list(environmentName)).map(toPublicSync);
+      const stored: ApiEnvironment = existing
+         ? await existing.serialize()
+         : {
+              name: environmentName,
+              connections: toPublicConnections(body.connections),
+              storageDestinations: (body.storageDestinations ?? []).map(
+                 ({ name, type }) => ({ name, type }),
+              ),
+              packages: [],
+           };
+      return {
+         ...stored,
+         ...(body.readme !== undefined ? { readme: body.readme } : {}),
+         syncs,
+      };
    }
 
    /** The environment as the routes answer it: its syncs in their public view. */

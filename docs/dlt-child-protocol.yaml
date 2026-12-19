@@ -40,7 +40,7 @@ info:
       protocol violation, and every text a status row or a reader sees is the host's own for the code. A tool's own
       message may ride in `detail` (at most 1024 characters), which is for operators: the host redacts it, writes it only
       to its debug log, and never puts it in an event it forwards. `stream_failed.code` and `finished.code` are an open set; the host maps
-      `credential-rejected`, `source-error`, `staging-full`, `stream-too-large`, `stream-unknown` and `type-mismatch` to its
+      `config-rejected`, `credential-rejected`, `source-error`, `staging-full`, `stream-too-large`, `stream-unknown` and `type-mismatch` to its
       `ingest-*` build-failure codes (`type-mismatch` to `ingest-type-mismatch`) and any other to `ingest-source-error`. The host's own verdicts
       (`ingest-sources-too-large`, `ingest-path-outside-staging`) are never read from a child.
     - The host never rewrites a field it keeps. An event whose bound or path holds
@@ -330,7 +330,8 @@ components:
           maxLength: 1024
     ChildCode:
       description: >-
-        An open set. The host maps credential-rejected, source-error, stream-unknown and type-mismatch to
+        An open set. The host maps config-rejected (the sync's settings are missing or malformed; a retry will not
+        change it) to ingest-config-rejected, and credential-rejected, source-error, stream-unknown and type-mismatch to
         ingest-credential-rejected, ingest-source-error, ingest-stream-unknown and ingest-type-mismatch,
         staging-full to ingest-staging-full and stream-too-large (the stream's data, or the memory to read it, is
         past what one run takes; deterministic, so a retry will not change it) to ingest-stream-too-large; any other to

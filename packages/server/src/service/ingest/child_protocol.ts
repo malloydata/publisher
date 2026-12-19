@@ -83,6 +83,7 @@ export function secretVariables(secrets: Readonly<Record<string, string>>): {
 
 /** The `ingest-*` build-failure codes a child's own codes map onto. */
 export type MappedChildCode =
+   | "ingest-config-rejected"
    | "ingest-credential-rejected"
    | "ingest-source-error"
    | "ingest-staging-full"
@@ -154,6 +155,7 @@ export const EVENT_TYPES = [
 
 /** What the host says for each code, never the child's own text, which can quote a row or a secret. */
 export const CHILD_MESSAGES: Record<MappedChildCode, string> = {
+   "ingest-config-rejected": "The sync's settings are missing or malformed.",
    "ingest-credential-rejected": "The source rejected the sync's credentials.",
    "ingest-source-error": "The source could not be read.",
    "ingest-staging-full": "The run's staging directory is full.",
@@ -174,6 +176,7 @@ export const HOST_MESSAGES = {
 
 // A Map, so a code like `constructor` is not found on the prototype.
 const CODE_MAP = new Map<string, MappedChildCode>([
+   ["config-rejected", "ingest-config-rejected"],
    ["credential-rejected", "ingest-credential-rejected"],
    ["source-error", "ingest-source-error"],
    ["staging-full", "ingest-staging-full"],

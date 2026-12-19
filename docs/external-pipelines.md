@@ -213,4 +213,6 @@ child starts, are open. An ordinary standalone run enforces neither, as §2 says
 ## Names
 
 Every name on this page: the event `type`s, `pipeline-protocol-error`, the origin kind and its
-`runner` values, and the image variants `-dlt` and `-dbt`.
+`runner` values, and the image variants `-dlt` and `-dbt`. The environment write's `dryRun` query
+parameter, the `SYNC_INVALID` reason and its `details` (`sync`, `field`), and the host's `ingest-config-rejected` code
+(a child's `config-rejected`) are pending too.

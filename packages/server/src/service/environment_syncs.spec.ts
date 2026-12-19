@@ -7,7 +7,7 @@ import * as os from "os";
 import * as path from "path";
 import request from "supertest";
 import { ConnectionController } from "../controller/connection.controller";
-import { ConnectionSaveError } from "../errors";
+import { ConnectionSaveError, SyncInvalidError } from "../errors";
 import { logger } from "../logger";
 import type { ResourceRepository } from "../storage/DatabaseInterface";
 import { installSettings } from "../test_helpers/settings_env";
@@ -1866,5 +1866,472 @@ describe("a sync's secret never reaches a log or a response", () => {
       expect(responses.filter((r) => r.includes(SECRET))).toEqual([]);
       // The request lines were logged with the payload, so redaction was exercised.
       expect(seen.some((args) => mentions(args, "[REDACTED]"))).toBe(true);
+   });
+});
+
+describe("a sync's 400 names the sync and the field", () => {
+   // One refusal of each family, and where it points. A refusal that names no sync leaves `sync` out.
+   const refusals: Array<[string, unknown, { sync?: string; field: string }]> =
+      [
+         ["not a list", { twilio: {} }, { field: "syncs" }],
+         ["an entry that is not an object", ["twilio"], { field: "syncs" }],
+         [
+            "a name that breaks the rule",
+            [{ ...twilio(), name: "Twilio-1" }],
+            { sync: "Twilio-1", field: "name" },
+         ],
+         [
+            "a name that is not a string",
+            [{ ...twilio(), name: 7 }],
+            { field: "name" },
+         ],
+         [
+            "a reserved name",
+            [{ ...twilio(), name: "main" }],
+            { sync: "main", field: "name" },
+         ],
+         [
+            "a name listed twice",
+            [twilio(), twilio()],
+            { sync: "twilio", field: "name" },
+         ],
+         [
+            "a field it does not define",
+            [twilio({ account_sid: SECRET }, { surprise: 1 })],
+            { sync: "twilio", field: "surprise" },
+         ],
+         [
+            "a package that is not a string",
+            [twilio(undefined, { package: 3 })],
+            { sync: "twilio", field: "package" },
+         ],
+         [
+            "a package name that is unsafe",
+            [twilio(undefined, { package: "../x" })],
+            { sync: "twilio", field: "package" },
+         ],
+         [
+            "a source that is not a string",
+            [twilio(undefined, { source: "" })],
+            { sync: "twilio", field: "source" },
+         ],
+         [
+            "a source with a path",
+            [twilio(undefined, { source: "sub/orders.py:source" })],
+            { sync: "twilio", field: "source" },
+         ],
+         [
+            "a file source with no sync.sourcesDir",
+            [twilio(undefined, { source: "orders.py:source" })],
+            { sync: "twilio", field: "source" },
+         ],
+         [
+            "settings that are not an object",
+            [twilio(undefined, { settings: "x" })],
+            { sync: "twilio", field: "settings" },
+         ],
+         [
+            "a credential's key in settings",
+            [twilio(undefined, { settings: { nested: { api_key: "x" } } })],
+            { sync: "twilio", field: "settings.nested.api_key" },
+         ],
+         [
+            "a URL with a query in settings",
+            [twilio(undefined, { settings: { endpoint: "https://h/p?a=1" } })],
+            { sync: "twilio", field: "settings.endpoint" },
+         ],
+         [
+            "a credential-shaped settings value",
+            [twilio(undefined, { settings: { note: "Bearer abc123def456" } })],
+            { sync: "twilio", field: "settings.note" },
+         ],
+         [
+            "secrets that are not strings",
+            [twilio({ [SECRET]: { nested: SECRET } })],
+            { sync: "twilio", field: "secrets" },
+         ],
+         [
+            "a secret under a prototype's name",
+            [twilio(JSON.parse(`{"__proto__": "${SECRET}"}`))],
+            { sync: "twilio", field: "secrets" },
+         ],
+         [
+            "a secret that is too short",
+            [twilio({ [SECRET]: "short" })],
+            { sync: "twilio", field: "secrets" },
+         ],
+         [
+            "a secret a child's environment cannot carry",
+            [twilio({ [SECRET]: `${SECRET}\0` })],
+            { sync: "twilio", field: "secrets" },
+         ],
+         [
+            "a new sync with no source",
+            [{ name: "orders", package: "shop" }],
+            { sync: "orders", field: "source" },
+         ],
+         [
+            "a new sync with no package",
+            [{ name: "orders", source: "builtin:url" }],
+            { sync: "orders", field: "package" },
+         ],
+      ];
+
+   it("answers 400 SYNC_INVALID with details, for each refusal family, on a create and on a push", async () => {
+      const current = await openStore();
+      const app = routes(current);
+      await add(current);
+      for (const [label, syncs, expected] of refusals) {
+         for (const res of [
+            await request(app)
+               .post("/api/v0/environments")
+               .send({ name: "fresh_env", syncs }),
+            await request(app)
+               .patch(`/api/v0/environments/${ENV}`)
+               .send({ name: ENV, syncs }),
+         ]) {
+            expect(res.status, label).toBe(400);
+            expect(res.body.reason, label).toBe("SYNC_INVALID");
+            expect(res.body.details, label).toEqual(expected);
+            expect(res.body.retry, label).toBe("none");
+            expect(JSON.stringify(res.body), label).not.toContain(SECRET);
+         }
+      }
+      expect(await syncNames(current)).toEqual([]);
+   });
+
+   it("names the sync and `secrets` for secrets that are over 1 MiB together, which the body limit hides over HTTP", async () => {
+      const current = await openStore();
+      const secrets = Object.fromEntries(
+         Array.from({ length: 12 }, (_, i) => [`k${i}`, "x".repeat(100_000)]),
+      );
+      const error = await current.syncs
+         .plan(ENV, [twilio(secrets)], { request: true })
+         .catch((e: unknown) => e);
+      expect(error).toBeInstanceOf(SyncInvalidError);
+      expect((error as SyncInvalidError).at).toEqual({
+         sync: "twilio",
+         field: "secrets",
+      });
+   });
+
+   it("keeps a connection's refusal of a nested syncs list as it was: a plain 400", async () => {
+      const current = await openStore();
+      const res = await request(routes(current))
+         .post("/api/v0/environments")
+         .send({ name: ENV, connections: [{ ...lake(), syncs: [] }] });
+      expect(res.status).toBe(400);
+      expect(res.body.reason).toBeUndefined();
+      expect(res.body.details).toBeUndefined();
+   });
+});
+
+describe("?dryRun=true on an environment write", () => {
+   const url = `/api/v0/environments/${ENV}`;
+
+   /** What a write that stores or installs anything would call. */
+   function spyOnWrites(current: EnvironmentStore) {
+      const repository = current.storageManager.getRepository();
+      const spies = {
+         update: spyOn(Environment.prototype, "update"),
+         landSyncs: spyOn(Environment.prototype, "landSyncs"),
+         applyChange: spyOn(repository, "applyEnvironmentChange"),
+         updateSyncs: spyOn(repository, "updateSyncs"),
+         install: spyOn(
+            current as unknown as { loadEnvironmentIntoDisk: () => unknown },
+            "loadEnvironmentIntoDisk",
+         ),
+         scaffold: spyOn(
+            current as unknown as { scaffoldEnvironment: () => unknown },
+            "scaffoldEnvironment",
+         ),
+      };
+      installed.push(...Object.values(spies));
+      return spies;
+   }
+
+   // A spy outlives its test unless restored, and would count the next test's setup writes.
+   const installed: { mockRestore: () => void }[] = [];
+   afterEach(() => {
+      for (const spy of installed.splice(0)) spy.mockRestore();
+   });
+
+   const wrote = (spies: ReturnType<typeof spyOnWrites>) =>
+      Object.entries(spies)
+         .filter(([, spy]) => spy.mock.calls.length > 0)
+         .map(([name]) => name);
+
+   const environmentFolder = () =>
+      path.join(root, "server", "publisher_data", "fresh_env");
+
+   it("answers a create with the would-be environment in its public view, and stores, installs and lands nothing", async () => {
+      const current = await openStore();
+      const app = routes(current);
+      const spies = spyOnWrites(current);
+      const res = await request(app)
+         .post("/api/v0/environments?dryRun=true")
+         .send({
+            name: "fresh_env",
+            connections: [lake()],
+            packages: [{ name: "shop", location: "/nowhere/shop" }],
+            syncs: [
+               twilio({ account_sid: SECRET, auth_token: "tok-1-secret" }),
+            ],
+         });
+      expect(res.status).toBe(200);
+      expect(res.body.name).toBe("fresh_env");
+      expect(res.body.syncs).toEqual([
+         {
+            name: "twilio",
+            source: "builtin:twilio",
+            package: "shop",
+            settings: { start_date: "2024-01-01" },
+            withheldFields: ["secrets.account_sid", "secrets.auth_token"],
+         },
+      ]);
+      expect(res.body.connections.map((c: Entry) => c.name)).toEqual(["lake"]);
+      expect(JSON.stringify(res.body)).not.toContain(SECRET);
+      expect(wrote(spies)).toEqual([]);
+      expect(fs.existsSync(environmentFolder())).toBe(false);
+      expect(
+         (await request(app).get("/api/v0/environments/fresh_env")).status,
+      ).toBe(404);
+      expect(await connectionRows(current)).toEqual([]);
+   });
+
+   it("answers a push with the syncs it would store, and a read afterwards shows the old state", async () => {
+      const current = await openStore();
+      await add(current, [twilio()]);
+      const spies = spyOnWrites(current);
+      const res = await request(routes(current))
+         .patch(`${url}?dryRun=true`)
+         .send({
+            name: ENV,
+            syncs: [
+               { name: "twilio", settings: { start_date: "2025-05-05" } },
+               {
+                  name: "orders",
+                  source: "builtin:url",
+                  package: "shop",
+                  secrets: { token: "orders-token-1" },
+               },
+            ],
+            packages: [{ name: "shop", location: "/nowhere/shop" }],
+         });
+      expect(res.status).toBe(200);
+      expect(res.body.name).toBe(ENV);
+      expect(res.body.syncs).toEqual([
+         {
+            name: "twilio",
+            source: "builtin:twilio",
+            package: "shop",
+            settings: { start_date: "2025-05-05" },
+            withheldFields: ["secrets.account_sid"],
+         },
+         {
+            name: "orders",
+            source: "builtin:url",
+            package: "shop",
+            settings: {},
+            withheldFields: ["secrets.token"],
+         },
+      ]);
+      expect(wrote(spies)).toEqual([]);
+      expect(await syncNames(current)).toEqual(["twilio"]);
+      expect((await current.syncs.get(ENV, "twilio"))?.settings).toEqual({
+         start_date: "2024-01-01",
+      });
+      expect(await secretsOf(current)).toEqual({ account_sid: SECRET });
+   });
+
+   it("answers the environment's stored syncs when the body carries none", async () => {
+      const current = await openStore();
+      await add(current, [twilio()]);
+      const res = await request(routes(current))
+         .patch(`${url}?dryRun=true`)
+         .send({ name: ENV, readme: "only a readme" });
+      expect(res.status).toBe(200);
+      expect(res.body.syncs.map((s: Entry) => s.name)).toEqual(["twilio"]);
+   });
+
+   it("refuses what the write refuses, as the write's own 400, and stores nothing", async () => {
+      const current = await openStore();
+      await add(current, [twilio()]);
+      const app = routes(current);
+      const spies = spyOnWrites(current);
+      const bodies: Array<[string, string, Entry, number, RegExp?]> = [
+         [
+            "POST",
+            "/api/v0/environments",
+            { name: "../escape" },
+            400,
+            /package name/i,
+         ],
+         [
+            "POST",
+            "/api/v0/environments",
+            { name: "fresh_env", connections: [{ ...lake(), syncs: [] }] },
+            400,
+            /environment's own `syncs`/,
+         ],
+         [
+            "POST",
+            "/api/v0/environments",
+            { name: "fresh_env", packages: [{ name: "p/q" }, { name: "p" }] },
+            400,
+         ],
+         [
+            "POST",
+            "/api/v0/environments",
+            { name: ENV.toUpperCase() },
+            400,
+            /letter case/,
+         ],
+         [
+            "POST",
+            "/api/v0/environments",
+            { name: "fresh_env", syncs: [{ ...twilio(), name: "Bad-Name" }] },
+            400,
+            /sync name/,
+         ],
+         ["PATCH", url, { name: "another", syncs: [] }, 400, /another|names/i],
+         [
+            "PATCH",
+            url,
+            { name: ENV, storageDestinations: [{ name: "d", syncs: [] }] },
+            400,
+            /environment's own `syncs`/,
+         ],
+         [
+            "PATCH",
+            url,
+            { name: ENV, syncs: [{ ...twilio(), name: "Bad-Name" }] },
+            400,
+            /sync name/,
+         ],
+         [
+            "PATCH",
+            "/api/v0/environments/absent_env",
+            { name: "absent_env" },
+            404,
+         ],
+      ];
+      for (const [method, target, body, status, message] of bodies) {
+         const res = await request(app)
+            [method === "POST" ? "post" : "patch"](`${target}?dryRun=true`)
+            .send(body);
+         expect(res.status, `${method} ${target} ${JSON.stringify(body)}`).toBe(
+            status,
+         );
+         if (message) expect(res.body.message).toMatch(message);
+      }
+      expect(wrote(spies)).toEqual([]);
+      expect(await syncNames(current)).toEqual(["twilio"]);
+      expect(await secretsOf(current)).toEqual({ account_sid: SECRET });
+   });
+
+   it("is refused when the config is frozen or the environment is built in, as the write is", async () => {
+      const current = await openStore();
+      const app = routes(current);
+      const refused = await request(app)
+         .patch("/api/v0/environments/logs?dryRun=true")
+         .send({ name: "logs" });
+      const real = await request(app)
+         .patch("/api/v0/environments/logs")
+         .send({ name: "logs" });
+      expect(refused.status).toBe(real.status);
+      expect(refused.body.reason).toBe(real.body.reason);
+   });
+
+   it("passes a stored sync whose secrets are withheld, a changed source included, and a new sync that sends none", async () => {
+      const current = await openStore();
+      await add(current, [twilio()]);
+      const app = routes(current);
+      const view = (await request(app).get(url)).body.syncs as Entry[];
+      expect(view[0].withheldFields).toEqual(["secrets.account_sid"]);
+
+      // What a host that holds no secret projects: the read, sent back.
+      const echoed = await request(app)
+         .patch(`${url}?dryRun=true`)
+         .send({ name: ENV, syncs: view });
+      expect(echoed.status).toBe(200);
+      expect(echoed.body.syncs[0].withheldFields).toEqual([
+         "secrets.account_sid",
+      ]);
+
+      // A source it changes clears the stored secrets, as the write does; it does not refuse.
+      const changed = await request(app)
+         .patch(`${url}?dryRun=true`)
+         .send({
+            name: ENV,
+            syncs: [{ ...view[0], source: "builtin:url" }],
+         });
+      expect(changed.status).toBe(200);
+      expect(changed.body.syncs[0].source).toBe("builtin:url");
+      expect(changed.body.syncs[0].withheldFields).toBeUndefined();
+      await push(current, [{ ...view[0], source: "builtin:url" }]);
+      expect(await secretsOf(current)).toEqual({});
+
+      // A sync this worker has not stored, with no `secrets`.
+      const added = await request(app)
+         .patch(`${url}?dryRun=true`)
+         .send({
+            name: ENV,
+            syncs: [{ name: "fresh", source: "builtin:url", package: "shop" }],
+         });
+      expect(added.status).toBe(200);
+      expect(added.body.syncs).toEqual([
+         {
+            name: "fresh",
+            source: "builtin:url",
+            package: "shop",
+            settings: {},
+         },
+      ]);
+   });
+
+   it("answers 400 to a dryRun that is not true or false, and writes nothing", async () => {
+      const current = await openStore();
+      await add(current, [twilio()]);
+      const app = routes(current);
+      const spies = spyOnWrites(current);
+      for (const value of ["1", "yes", "TRUE", "True", ""]) {
+         const query = `dryRun=${value}`;
+         for (const res of [
+            await request(app)
+               .post(`/api/v0/environments?${query}`)
+               .send({ name: "fresh_env", syncs: [twilio()] }),
+            await request(app)
+               .patch(`${url}?${query}`)
+               .send({ name: ENV, syncs: [] }),
+         ]) {
+            expect(res.status, query).toBe(400);
+            expect(res.body.message, query).toContain("dryRun");
+         }
+      }
+      expect(wrote(spies)).toEqual([]);
+      expect(await syncNames(current)).toEqual(["twilio"]);
+      expect(fs.existsSync(environmentFolder())).toBe(false);
+   });
+
+   it("writes for real with dryRun=false", async () => {
+      const current = await openStore();
+      await add(current, [twilio()]);
+      const res = await request(routes(current))
+         .patch(`${url}?dryRun=false`)
+         .send({ name: ENV, syncs: [] });
+      expect(res.status).toBe(200);
+      expect(await syncNames(current)).toEqual([]);
+   });
+
+   it("answers a create of a loaded name as a push, without storing", async () => {
+      const current = await openStore();
+      await add(current, [twilio()]);
+      const res = await request(routes(current))
+         .post("/api/v0/environments?dryRun=true")
+         .send({ name: ENV, syncs: [] });
+      expect(res.status).toBe(200);
+      expect(res.body.syncs).toEqual([]);
+      expect(await syncNames(current)).toEqual(["twilio"]);
    });
 });

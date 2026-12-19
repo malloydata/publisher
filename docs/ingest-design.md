@@ -510,7 +510,7 @@ no run has a time limit.
 | `started` | `protocol` | the version check: another version is `ingest-child-protocol-mismatch`, retryable |
 | `planned` | `stream`, `mode`, `cursor`, `key`, `ranges[{range, from, to}]` | the stream's plan, a pure function of the request |
 | `range_complete` | `stream`, `range`, `from`, `to`, `objects[{path, rows, bytes}]` | the range is staged as Parquet |
-| `stream_failed` | `stream`, `range`, `code` | the stream ends: `credential-rejected`, `source-error`, `stream-unknown`, `stream-too-large`, `staging-full`, `type-mismatch`, each mapped to its `ingest-*` code, an unknown one to `ingest-source-error`. The child's codes are a new family under [annotation rules §2](annotation-rules.md#2-casing), so kebab-case |
+| `stream_failed` | `stream`, `range`, `code` | the stream ends: `config-rejected`, `credential-rejected`, `source-error`, `stream-unknown`, `stream-too-large`, `staging-full`, `type-mismatch`, each mapped to its `ingest-*` code, an unknown one to `ingest-source-error`. The child's codes are a new family under [annotation rules §2](annotation-rules.md#2-casing), so kebab-case |
 | `finished` | `outcome`, and `code` when the run can't go on | a cancel ends `{"type":"finished","outcome":"cancelled"}`; a child that ends without it, relay or direct, ends its own run's remaining syncs `ingest-child-lost` too, and nothing latches past the run |
 
 **Rules.**
@@ -555,6 +555,7 @@ no run has a time limit.
 | Edge | Code | `retryable` |
 |---|---|---|
 | a refused credential | `ingest-credential-rejected` | false |
+| the sync's settings missing or malformed (the child's `config-rejected`) | `ingest-config-rejected`; the host's message is "The sync's settings are missing or malformed." | false |
 | an unknown stream; a stream too large to stage | `ingest-stream-unknown`; `ingest-stream-too-large` | false |
 | a range breaks the type, or a load's `LOAD_COLUMN_MISMATCH` names `type_change`, `missing_key`, `missing_cursor`, `cursor_type`, `not_null`, `missing_column` or `no_columns` (all-NULL staged columns), or, defensively since the package load catches them, `reserved_name` or `case_collision` | `ingest-type-mismatch` | false |
 | a load outgrows the session's memory or spill cap (`LOAD_TOO_LARGE`) | `ingest-stream-too-large` | false |

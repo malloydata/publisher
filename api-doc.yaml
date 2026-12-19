@@ -278,7 +278,30 @@ paths:
         A name that differs only in letter case from an existing environment's is refused with a
         400: on a case-insensitive file system both would resolve to one directory. A package
         with no name or no location is refused with a 400 too.
-        A `syncs` list is stored with the environment: see `Environment.syncs`.
+        A `syncs` list is stored with the environment: see `Environment.syncs`. A sync the write
+        refuses answers 400 `SYNC_INVALID` (see "Dry run" below).
+
+        ## Dry run
+
+        With `?dryRun=true` the request runs the checks the write runs and writes nothing: no
+        package is downloaded or installed, no row is stored, no sync schema is created. It
+        answers 200 with the environment as the write would leave it, in its public view:
+        `syncs` is the list the write would store, each with `withheldFields` and no secret;
+        `readme` is the one sent; `connections`, `storageDestinations` and `packages` are those
+        the environment has now (for a name that does not exist yet, the body's connections and
+        destinations, and no packages). Every refusal is the write's own 400, and a name that
+        does not exist is the PATCH's 404. A dry run validates the secrets it is sent and not
+        the ones it is not: a sync sent with no `secrets`, stored or new, passes, since the
+        write would keep the stored secrets, or store none. `dryRun` is `true` or `false`; any
+        other value is a 400.
+      parameters:
+        - name: dryRun
+          in: query
+          required: false
+          description: >-
+            Run the write's checks and store nothing. See "Dry run" above.
+          schema:
+            type: boolean
       requestBody:
         required: true
         content:
@@ -364,7 +387,15 @@ paths:
         `source`, `package` or `settings` it leaves out is kept, `null` clears `settings`, an
         entry that is exactly `{name}` keeps the sync whole, and one that leaves out `secrets` keeps
         them; a new sync without a `source` or a `package` is a 400). A `connections` or `storageDestinations` entry that
-        carries `syncs` is refused with a 400.
+        carries `syncs` is refused with a 400. A sync the write refuses answers 400 `SYNC_INVALID`, whose `details`
+        name the sync and the field.
+
+        With `?dryRun=true` the request runs the checks the write runs and stores nothing, installs nothing and
+        creates no schema, and answers 200 with the environment as the write would leave it, in its public view
+        (`syncs` as the write would store them, each with `withheldFields` and no secret; the rest as the environment
+        has it now). Every refusal, and the 404 for an environment that does not exist, is the write's own. A sync sent with no
+        `secrets` passes, since the write keeps the stored secrets, or stores none; a dry run does not validate
+        secrets it was not sent. `dryRun` is `true` or `false`; any other value is a 400.
       parameters:
         - name: environmentName
           in: path
@@ -372,6 +403,13 @@ paths:
           required: true
           schema:
             $ref: "#/components/schemas/IdentifierPattern"
+        - name: dryRun
+          in: query
+          required: false
+          description: >-
+            Run the write's checks and store nothing. See above.
+          schema:
+            type: boolean
       requestBody:
         required: true
         content:
@@ -14250,6 +14288,12 @@ components:
             refused the model file (`load-model-refused` or
             `load-import-refused`), Malloy's message in `why`. Absent
             otherwise.
+        details:
+          x-audience: host
+          $ref: "#/components/schemas/SyncInvalidDetails"
+          description: >-
+            With `reason: SYNC_INVALID` (a 400): the sync an environment write
+            refused and the field at fault. Absent otherwise.
         extract:
           x-audience: [host, public]
           $ref: "#/components/schemas/ExtractUnavailableDetails"
@@ -14634,6 +14678,18 @@ components:
             source, a table named twice, a ledger entry that does not fit);
             the message names which. Retrying unchanged fails the same way.
 
+            SYNC_INVALID, on a 400 from an environment write (`create-environment`,
+            `update-environment`, with or without `dryRun`), means a sync in its
+            `syncs` list breaks a rule: its name, a field, a setting, a secret,
+            or a new sync's missing `source` or `package`. The message says
+            which and never carries a secret, its key or a settings value;
+            `details` names the sync (`sync`, absent when the refusal names none,
+            such as a `syncs` that is not a list) and the field (`field`: `name`,
+            `source`, `package`, `secrets`, `settings.<key>`, an unknown field's
+            own name, or `syncs` for the list). Retrying unchanged fails the same
+            way. v1 answers it as `INVALID_REQUEST`, `details.field` naming the
+            sync and the field. A refused connection or storage destination keeps its plain 400.
+
             MATERIALIZATION_CONFLICT, on a 409, means a materialization run
             conflicts with another run or with the package's binding. Two of
             its cases clear on their own, so retry later: a run already active
@@ -14785,7 +14841,7 @@ components:
             VERSION_LOAD_REFUSED, EXTRACT_REFINEMENT_REFUSED, EXTRACT_TIMEZONE_REFUSED,
             EXTRACT_TARGET_REFUSED, EXTRACT_DESCRIBE_ORIGIN_REFUSED,
             MATERIALIZATION_REFUSED, TABLE_OWNED_ELSEWHERE,
-            TABLE_OWNERSHIP_UNVERIFIED, TABLE_IN_USE, BUILD_INSTRUCTIONS_INVALID,
+            TABLE_OWNERSHIP_UNVERIFIED, TABLE_IN_USE, BUILD_INSTRUCTIONS_INVALID, SYNC_INVALID,
             CONTRACT_UNREADABLE, CONTRACT_LOCATION_NOT_ALLOWED, MATERIALIZATION_CONFLICT, BUILD_PLAN_UNAVAILABLE, BUILD_PLAN_REFRESHING,
             MANIFEST_UNAVAILABLE, PACKAGE_VERSION_MISSING, PACKAGE_VERSION_INVALID,
             VERSION_CONFLICT, PACKAGE_IS_VERSIONED, PACKAGE_NOT_VERSIONED,
@@ -19203,6 +19259,30 @@ components:
             its literals and physical table and schema names; credentials are
             redacted. Publisher does not decide who reads a refusal or
             `/status`: the gateway in front of it does. Absent otherwise.
+
+    SyncInvalidDetails:
+      type: object
+      description: >-
+        `details` of a 400 `SYNC_INVALID`: the sync an environment write
+        refused, and the field at fault. Both are absent when the refusal names
+        neither.
+      properties:
+        sync:
+          x-audience: host
+          type: string
+          description: >-
+            The sync's name as sent; the first one at fault. Absent when the
+            refusal names no sync (a `syncs` that is not a list, an entry that is
+            not an object, a name that is not a string).
+        field:
+          x-audience: host
+          type: string
+          description: >-
+            The field at fault: `name`, `source`, `package`, `settings` or
+            `settings.<key>` (the path of the key), `secrets` (never the key of
+            a secret), the name of a field the sync does not define, or `syncs`
+            for the list itself.
+      readOnly: true
 
     ExtractUnavailableDetails:
       type: object

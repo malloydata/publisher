@@ -263,6 +263,7 @@ function registerEnvironmentRoutes(
    app.post(
       `${apiPrefix}/environments`,
       apiRoute(async (req) => {
+         const dryRun = booleanParam(req, "dryRun");
          // Redacted like every body-bearing log line: the body carries
          // connection and storage-destination configs.
          logger.info("Adding environment", { body: redactSensitive(req.body) });
@@ -277,6 +278,7 @@ function registerEnvironmentRoutes(
             Array.isArray(req.body?.connections) ? req.body.connections : [],
             destinations,
          );
+         if (dryRun) return environmentStore.dryRunAddEnvironment(req.body);
          const environment = await environmentStore.addEnvironment(req.body);
          return environmentStore.serializeEnvironment(environment);
       }),
@@ -298,8 +300,15 @@ function registerEnvironmentRoutes(
    app.patch(
       env,
       apiRoute(async (req) => {
+         const dryRun = booleanParam(req, "dryRun");
          // The environment the URL names, which a gateway authorizes by;
          // a body naming another is refused (updateEnvironment).
+         if (dryRun) {
+            return environmentStore.dryRunUpdateEnvironment(
+               req.params.environmentName,
+               req.body ?? {},
+            );
+         }
          const environment = await environmentStore.updateEnvironment(
             req.params.environmentName,
             req.body ?? {},

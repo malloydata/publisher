@@ -511,11 +511,13 @@ describe("mapChildCode", () => {
       expect(mapChildCode("type-mismatch")).toBe("ingest-type-mismatch");
       expect(mapChildCode("staging-full")).toBe("ingest-staging-full");
       expect(mapChildCode("stream-too-large")).toBe("ingest-stream-too-large");
+      expect(mapChildCode("config-rejected")).toBe("ingest-config-rejected");
       // A child cannot claim a code only the host decides.
       for (const hostOnly of [
          "ingest-sources-too-large",
          "ingest-staging-full",
          "ingest-type-mismatch",
+         "ingest-config-rejected",
          "ingest-path-outside-staging",
       ]) {
          expect(mapChildCode(hostOnly)).toBe("ingest-source-error");
@@ -527,8 +529,25 @@ describe("mapChildCode", () => {
       }
    });
 
+   it("lands a child's finished config-rejected as ingest-config-rejected, with the host's own message", () => {
+      expect(
+         parseOne({
+            type: "finished",
+            outcome: "failed",
+            code: "config-rejected",
+            detail: "missing key: account_sid",
+         }),
+      ).toEqual({
+         type: "finished",
+         outcome: "failed",
+         code: "ingest-config-rejected",
+         message: "The sync's settings are missing or malformed.",
+      });
+   });
+
    it("has a fixed message for every code it can return", () => {
       for (const code of [
+         "ingest-config-rejected",
          "ingest-credential-rejected",
          "ingest-source-error",
          "ingest-staging-full",

@@ -220,7 +220,7 @@ info:
 
     - A dry run (`?dryRun=true`) runs every check and stores nothing, and answers 200 with no `Location`, ignoring
     `Idempotency-Key`: a connection's answers its test result, a publish's the `Version` it would make, with no
-    `resource`, `revision` or timestamps, and with no `ETag`.
+    `resource`, `revision` or timestamps, and with no `ETag`, an environment's the environment it would leave.
 
     - Booleans are JSON `true`/`false` in bodies and `true`/`false` in query strings; anything else is 400
     `INVALID_REQUEST`.
@@ -458,10 +458,16 @@ paths:
         is exactly `{name}` keeps the stored entry whole, `configStamp` included. So an environment read and sent back,
         its server-set fields stripped, keeps every credential, and a destination's one secret is rotated by sending it
         alone. The environment's `syncs` list is such a list too: it replaces the stored syncs, each entry matched by
-        `name` and keeping its withheld `secrets` as above, and a new sync needs a `source` and a `package`. Use the connection routes to change one connection. Any change to the environment's
-        connections, destinations or syncs, by this route or the connection routes, advances its `revision`."
+        `name` and keeping its withheld `secrets` as above, and a new sync needs a `source` and a `package`. A sync the write refuses is a 400 `INVALID_REQUEST`, its `details.field`
+        naming the sync and the field (`syncs.<name>.<field>`, `syncs` for the list). Use the connection routes to change one connection. Any change to the environment's
+        connections, destinations or syncs, by this route or the connection routes, advances its `revision`. With
+        `?dryRun=true` it runs the write's checks and stores, installs and lands nothing, and answers 200 with the
+        environment as the write would leave it: `syncs` as it would store them, each with `withheldFields` and no
+        secret, the rest as stored now. A sync sent without `secrets` passes, so a dry run does not validate secret
+        values it was not sent."
       parameters:
         - $ref: "#/components/parameters/ifMatch"
+        - $ref: "#/components/parameters/dryRun"
         - $ref: "#/components/parameters/requestId"
       requestBody:
         required: true
@@ -4111,7 +4117,8 @@ components:
       description: "Run every check the write would run and store nothing. Every dry run answers 200, never with a `Location`,
         and ignores `Idempotency-Key`. A connection's answers its test result, every failure (unreachable, refused
         credentials, timeout) a 200 with `ok: false`; a publish's answers the `Version` the publish would make, with no
-        `resource`, `revision` or timestamps and no `ETag`, or the current one when it would make nothing."
+        `resource`, `revision` or timestamps and no `ETag`, or the current one when it would make nothing; an
+        environment's answers the environment the write would leave, its syncs in their public view."
     tableNames:
       name: name
       in: query

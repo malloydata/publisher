@@ -270,6 +270,7 @@ read a value you do not know as the status's generic case. Every value the serve
 | `TABLE_OWNERSHIP_UNVERIFIED`      | 409                | Who holds that table could not be read, so nothing proves it is this package's. |
 | `TABLE_IN_USE`                    | 409                | A table drop refused: a committed run, a loaded package's binding, or a registered version's build manifest (loaded or not) names the table; `heldBy` names the holder when one is named, and otherwise the message says what to do. |
 | `BUILD_INSTRUCTIONS_INVALID`      | 400                | A materialization create's body or build instructions are not a run this package can take. |
+| `SYNC_INVALID`                    | 400                | A sync in an environment write breaks a rule; `details` names the sync and the field. |
 | `MATERIALIZATION_CONFLICT`        | 409                | A materialization run conflicts with another run or the package's binding. When a run of the package is already active, `activeMaterializationId` names it (and `activeVersion` its version, if any). |
 | `BUILD_PLAN_UNAVAILABLE`          | 409                | The package's build plan could not be derived at load. Reload the package. |
 | `BUILD_PLAN_REFRESHING`           | 503                | The build plan is being derived again after a connection change. `Retry-After: 5`. |
