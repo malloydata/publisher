@@ -369,6 +369,13 @@ person or an agent.
 
 The safety rules, which `merge --execute` enforces:
 
+- **Releases are held while the train lands.** `merge --execute` (and `replay --execute`) refuses
+  to start unless the "Next release" issue carries `hold-release`; it finds the issue as
+  `release.yml` does (`preview.mjs`: the open issue labelled `release-preview` that starts with
+  its marker). Set it with
+  `GH_TOKEN=… node scripts/release/preview.mjs hold --reason "merge train landing"` (or
+  `gh issue edit <n> --add-label hold-release`). It is checked once, at the start, and a failed
+  lookup refuses too. The hold stays on until the maintainer cuts the minor; a dry run says so.
 - **Nothing merges until the full train is green**: a successful `build.yml` and
   `release-gates.yml` run on the train's head, and every PR head as built.
 - **Each step's tree must match.** Before step k, `main`'s tree must be step k-1's (the base's for
@@ -398,6 +405,66 @@ The cost rules:
 - `train.mjs costs --runs <id,id,...> --branch train/0.28.0` sums job-minutes by OS for those runs
   (from the Actions jobs API, each job rounded up to a minute) and records them in the manifest's
   Costs section.
+
+### Boarding a train one PR at a time
+
+From 0.29.0 the train opens when the first PR is ready, and PRs board it one at a time instead of
+in one `build`. The commands keep the same manifest (`.git/train/<branch>/`, local to this
+clone). Their own merges and commits run with `-c rerere.enabled=true -c rerere.autoupdate=true`;
+nothing is written to the repository's config, which every worktree of the clone shares. A conflict
+is resolved once, when its PR boards, and `replay` teaches rerere every resolution again from the
+train's merges, so a resolution committed without rerere (by hand, or `build --resume`) still
+counts.
+
+1. **Board a PR.** With `train/<v>` checked out in a clean worktree:
+   `node scripts/release/train.mjs add 2801 --branch train/0.29.0`. It merges the PR's current
+   head onto the train's tip as a merge commit whose subject carries `[skip ci]` and whose
+   trailers name the PR and head (`Train-PR`, `Train-PR-Head`), and records the boarding (PR,
+   head, time, train commit, tree, resolved files). The first `add` opens the train at `--base`
+   (default `origin/main`). It refuses a PR whose checks are not all green (`--force` overrides,
+   with a warning), a head that is already its latest boarding, and a new head that does not
+   contain the boarded one (a force-push: rebuild the train, or `--force`). A conflict stops it: resolve the files,
+   `git add` them, and run `add --resume`. Push with `git push origin HEAD:refs/heads/train/<v>`.
+2. **Board a fix.** A fix goes to its PR and its review, then `add` again: the newer head boards
+   only its delta. The replay uses the PR's latest boarded head, at its first boarding's position.
+3. **Stay in step with `main`.** After a patch release, merge `origin/main` into the train once.
+4. **Record a checkpoint.** After the heavy tier passes on the train,
+   `train.mjs checkpoint [--sha <commit>]` (default `origin/train/<v>`) checks that `build.yml`
+   and `release-gates.yml` passed on that commit and records it with its tree.
+5. **Replay.** `train.mjs replay` rebuilds the squash sequence on the current `origin/main` in a
+   scratch worktree: one merge per PR, in boarding order, each at its latest boarded head. It
+   first teaches rerere every resolution the train's own merges made (its first-parent merges,
+   up to the checkpoint, as `contrib/rerere-train.sh` does, replacing any older recorded
+   resolution of the same conflict), so an expired or stale rerere cache does not matter. Run it
+   in the clone that boarded the train: the manifest is local. A conflict the train never had
+   (a fix boarded as a delta now merges before a PR it conflicted with) stops it with a scratch
+   worktree left in place: resolve there, `git add`, `git commit --no-edit`, and run `replay`
+   again, which teaches rerere that commit's resolution before it starts. rerere repeats a
+   resolution only inside the files a merge conflicted on, so the replay also carries what the
+   train changed beyond git's own merge: for each commit on the train's first-parent history,
+   its tree minus `git merge-tree --write-tree` of its parents (a commit straight on the train:
+   minus its parent), outside the files that merge conflicted on. That is a cross-PR fix, a
+   renumbered migration, a regenerated golden. A PR's first boarding carries its changes at its
+   own step; a delta boarding, `main` merged in, or a straight commit carries them at the step of
+   the last PR boarded before it. Each is applied with `git apply --3way` (binary-safe, renames
+   included), skipping a file already as the train has it; one that does not apply stops the
+   replay, naming the step and the files. A conflict whose inputs (base, ours and theirs blobs)
+   are exactly those of a conflict the train resolved takes the train's result, whatever rerere
+   made of it. The plan's log, and the manifest's "Last replay" table, say how many files each
+   step carried. It then checks that the final tree equals the last checkpoint's (or
+   `--checkpoint <commit|tree>`) and prints the plan. It is a dry run unless `--execute`.
+6. **Land it (the maintainer).** `train.mjs replay --execute` is run by the maintainer with their
+   own credentials; agents and the dev box's token do not run it. Like `merge --execute`, it
+   refuses to start unless the Next release issue carries `hold-release`, which stays on until
+   the minor is cut. It lands the replay with the
+   same mechanics, checks and `gh pr merge --squash --admin --match-head-commit` commands as
+   `merge --execute`, and the same safety rules above. It requires a checkpoint commit (not a bare
+   tree) with passing runs, every PR open, based on `main`, not from a fork, and at its boarded
+   head. `[skip ci]` goes on every squash but the last. A stop part-way is fixed forward, as for
+   `merge`: the manifest does not record the steps that landed.
+
+A train built with `build` can board more PRs with `add`; from then on, `merge` refuses it, and
+`replay` lands it, with the built steps first.
 
 ## Breaking changes
 
