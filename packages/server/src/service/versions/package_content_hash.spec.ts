@@ -183,15 +183,20 @@ describe("hashPackageTreeWithFiles", () => {
    );
 
    // Computed with the content hash as it was before the manifest shared
-   // its read.
-   it("pins the content hash of a tree with links to the value it has always had", async () => {
-      const dir = root();
-      fs.writeFileSync(path.join(dir, "m.malloy"), "source: s is x");
-      fs.symlinkSync("m.malloy", path.join(dir, "in.malloy"));
-      fs.symlinkSync("missing", path.join(dir, "gone"));
-      fs.symlinkSync("/nowhere/out", path.join(dir, "out"));
-      expect((await hashPackageTreeWithFiles(dir)).contentHash).toBe(
-         "5e86ca75b97cc78733d09ff57ee95a484571e7e66f323ba30f12571ff9c01c3d",
-      );
-   });
+   // its read. A link is hashed as the target it holds, and on Windows a
+   // link made to "/nowhere/out" holds "D:\nowhere\out" (the current
+   // drive): a different link, so the pin holds only where it is written.
+   it.skipIf(process.platform === "win32")(
+      "pins the content hash of a tree with links to the value it has always had",
+      async () => {
+         const dir = root();
+         fs.writeFileSync(path.join(dir, "m.malloy"), "source: s is x");
+         fs.symlinkSync("m.malloy", path.join(dir, "in.malloy"));
+         fs.symlinkSync("missing", path.join(dir, "gone"));
+         fs.symlinkSync("/nowhere/out", path.join(dir, "out"));
+         expect((await hashPackageTreeWithFiles(dir)).contentHash).toBe(
+            "5e86ca75b97cc78733d09ff57ee95a484571e7e66f323ba30f12571ff9c01c3d",
+         );
+      },
+   );
 });
