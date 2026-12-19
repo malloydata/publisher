@@ -130,14 +130,16 @@ describe("a re-sent instruction", () => {
       name: string,
       generation: number,
       ledger: unknown[] = [],
+      tableId?: string,
    ): Promise<Materialization> {
-      return instructAll([[name, generation]], ledger);
+      return instructAll([[name, generation]], ledger, tableId);
    }
 
    /** One run of the host's instructions, each source `name` into `host_<name>` at its generation. */
    async function instructAll(
       builds: [name: string, generation: number][],
       ledger: unknown[] = [],
+      tableId?: string,
    ): Promise<Materialization> {
       const pkg = await env.getPackage(parsePackageName(PKG), false);
       const sources = Object.values(pkg.getBuildPlan()!.sources);
@@ -147,7 +149,7 @@ describe("a re-sent instruction", () => {
             return {
                sourceEntityId: source.sourceEntityId,
                sourceID: source.sourceID,
-               materializedTableId: `mt-${name}`,
+               materializedTableId: tableId ?? `mt-${name}`,
                generation,
                physicalTableName: `host_${name}`,
                realization: "COPY",
@@ -213,6 +215,16 @@ describe("a re-sent instruction", () => {
       expect(entry.generation).toBe(3);
       expect(entry.builtAt).toBe(entryOf(first, "drawn").builtAt);
       expect(await drawn()).toBe(before);
+   });
+
+   it("echoes the re-sent instruction's table id on the recorded build's entry", async () => {
+      await instruct("drawn", 3);
+      const entry = entryOf(
+         await instruct("drawn", 3, [], "mt-again"),
+         "drawn",
+      );
+      expect(entry.reused).toBe("already_built");
+      expect(entry.materializedTableId).toBe("mt-again");
    });
 
    it("builds again when the recorded build's table was dropped since", async () => {

@@ -141,7 +141,8 @@ export interface InstructedBuildOptions {
       physicalTableName: string;
       address: string;
       generation: number;
-   }) => Promise<boolean | "unknown">;
+      run?: string;
+   }) => Promise<boolean | "unknown" | "attempt_unknown">;
    /**
     * Auto-run only: the inline uniqueness checks' passes, read from the run
     * before and recorded for the run after (inline_uniqueness.ts). Undefined

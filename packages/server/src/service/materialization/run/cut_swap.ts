@@ -43,12 +43,23 @@ export interface CommittedBuildQuery {
    physicalTableName: string;
    address: string;
    generation: number;
+   /**
+    * The run that wrote the table at the name, when it is the cut build: a
+    * same-generation rebuild has the same table, address and generation as
+    * the build a manifest committed, so only the run tells them apart.
+    */
+   run?: string;
 }
 
-/** Whether a committed manifest names a build; `unknown` when that cannot be read. */
+/**
+ * Whether a committed manifest names a build; `unknown` when that cannot be
+ * read; `attempt_unknown` when a manifest names the build but not which
+ * run's attempt it committed (a host's registered manifest), so the cut
+ * build may be another attempt at it.
+ */
 export type CommittedBuild = (
    build: CommittedBuildQuery,
-) => Promise<boolean | "unknown">;
+) => Promise<boolean | "unknown" | "attempt_unknown">;
 
 /** What settling a cut-short swap decided. */
 export interface CutSwapSettled {
@@ -268,13 +279,14 @@ async function settleBesideServed(
       ]);
    }
    const cutBuild = servedStamp.run === backup.run;
-   let committed: boolean | "unknown" = "unknown";
+   let committed: boolean | "unknown" | "attempt_unknown" = "unknown";
    try {
       if (args.committed) {
          committed = await args.committed({
             physicalTableName: physical,
             address,
             generation: servedStamp.generation,
+            ...(cutBuild ? { run: backup.run } : {}),
          });
       }
    } catch {
@@ -285,6 +297,15 @@ async function settleBesideServed(
          "whether the table at its name is a committed build could not be read",
          [perRun, ...owesBeside],
       );
+   }
+   if (committed === "attempt_unknown") {
+      // A manifest names this build, but maybe another attempt at it: the
+      // table at the name stays, and so does the older copy, owed.
+      logger.info(
+         "Kept a cut-short swap's backup: a committed manifest names the build at its name, but not which attempt",
+         { physicalTableName: physical, backup: perRun },
+      );
+      return { found: true, owes: [perRun, ...owesBeside] };
    }
    if (committed) {
       try {

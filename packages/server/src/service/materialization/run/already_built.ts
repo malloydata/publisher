@@ -96,7 +96,8 @@ export async function alreadyBuilt(args: {
       physicalTableName: string;
       address: string;
       generation: number;
-   }) => Promise<boolean | "unknown">;
+      run?: string;
+   }) => Promise<boolean | "unknown" | "attempt_unknown">;
    /** Record tables this re-send leaves owed on its target. */
    owe?: (names: string[]) => Promise<void>;
 }): Promise<AlreadyBuilt | undefined> {
@@ -133,6 +134,9 @@ export async function alreadyBuilt(args: {
       return {
          entry: {
             ...(recorded as unknown as ManifestEntry),
+            // The id is the current instruction's, which the host echoes;
+            // the build's own timestamps, contract and ledger are kept.
+            materializedTableId: instruction.materializedTableId,
             reused: ALREADY_BUILT,
          },
       };
