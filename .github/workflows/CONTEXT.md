@@ -213,9 +213,10 @@ When it skips:
 - `Release` and `DCO` are untouched: they run on every change.
 
 One step of `npx test`, the dlt-sync lifecycle against this build, is scoped by the gate job's `dlt_live`
-output: it runs when the diff reaches `skills/dlt-sync/` or the admin load and `sqlQuery` code it drives
-(the pattern is in `test_gate`), and on a push or a diff the gate cannot read. A `paths:` filter would leave
-the required `npx test` pending instead.
+output: it runs when the diff reaches `skills/dlt-sync/` or the admin load, connection read and `sqlQuery`
+code it drives (the pattern is in `test_gate`), and on a push or a diff the gate cannot read. A `paths:` filter
+would leave the required `npx test` pending instead. `Setup uv` sits directly before it, after the DuckDB CLI
+install, which skips whenever uv is on PATH: earlier, uv would stop the pinned CLI being installed on a hosted runner.
 
 The action runs `test-gate.mjs` and `docs-only.mjs` as the target branch has them: the merge's first
 parent on a pull request, and `main` itself (`origin/<base_ref>`) in the queue, never an entry queued

@@ -104,7 +104,7 @@ jobs:
           run=true
           if [ "$GITHUB_EVENT_NAME" = pull_request ] || [ "$GITHUB_EVENT_NAME" = merge_group ]; then
             if files=$(git diff --name-only HEAD^1 HEAD); then
-              if ! grep -Eq '^(skills/dlt-sync/|docs/dlt-child-protocol\.yaml|packages/server/src/(service/(catalog_admin|connection)\.ts|service/materialization/run/|controller/connection\.controller\.ts|routes/(admin|api)\.ts))' <<<"$files"; then
+              if ! grep -Eq '^(skills/dlt-sync/|docs/dlt-child-protocol\.yaml|packages/server/src/(service/(catalog_admin|connection|connection_public_view|connection_config|connection_type|managed_catalog_scope|single_select)\.ts|service/dialects/ducklake|service/materialization/run/|controller/connection\.controller\.ts|routes/(admin|api)\.ts))' <<<"$files"; then
                 run=false
               fi
             fi
@@ -333,12 +333,6 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: "24"
-      - name: Setup uv
-        if: matrix.runtime == 'npx'
-        uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
-        with:
-          version: "0.13.6"
-          enable-cache: false
       - name: Install Bun
         uses: oven-sh/setup-bun@v2
         with:
@@ -478,6 +472,13 @@ jobs:
         env:
           HISTORY_SERVER_REQUIRED: "1"
         run: python3 -m unittest history_malloy_test history_model_test record_test
+      # After the DuckDB CLI step: that step skips when uv is on PATH, and this one puts it there.
+      - name: Setup uv
+        if: matrix.runtime == 'npx' && needs.test_gate.outputs.dlt_live != 'false'
+        uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
+        with:
+          version: "0.13.6"
+          enable-cache: false
       # The dlt-sync skill's whole lifecycle against this job's own build: its setup, a first run,
       # a model over the tables, a rerun, new rows, a snapshot expiry, a refused range, an emptied
       # replace and a reset. The test starts its own server, over the Postgres service, from the
