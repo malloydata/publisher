@@ -69,7 +69,7 @@ import {
    SUPERSEDED_TABLES_KEY,
    tableNamesIn,
    WRITES_TABLES_KEY,
-   WRITES_TARGETS_KEY,
+   withWriteTargets,
    writeTargetsIn,
    type WriteTarget,
 } from "../domain/serving_line";
@@ -435,7 +435,7 @@ async function presentGenerationTables(
 
 /**
  * The tables an archived version's run owes back: its manifest's entries, and
- * every table it recorded writing (WRITES_TARGETS_KEY) that the
+ * every table it recorded writing (WRITES_KEY, its targets) that the
  * manifest does not name. For a run that failed or was cancelled before it
  * committed, the manifest names none, so the recorded tables are all of them;
  * without them the reclaim would delete the run's record and leave its tables
@@ -1690,12 +1690,10 @@ export class Reclaimer {
       );
       const current = await this.repository.getMaterializationById(m.id);
       if (!current) return;
-      const metadata = { ...(current.metadata ?? {}) };
       const kept = writeTargetsIn(current.metadata ?? null).filter(
          (t) => !dropped.has(recordedTableKey(t)),
       );
-      if (kept.length > 0) metadata[WRITES_TARGETS_KEY] = kept;
-      else delete metadata[WRITES_TARGETS_KEY];
+      const metadata = withWriteTargets(current.metadata ?? null, kept);
       if (owed.length === 0) metadata[SWEPT_RECLAIMED_KEY] = true;
       await this.repository.updateMaterialization(m.id, { metadata });
       if (owed.length > 0 && !deadline.aborted) {
@@ -4367,8 +4365,7 @@ export class Reclaimer {
                ),
             } as Materialization["manifest"],
             metadata: {
-               ...(m.metadata ?? {}),
-               [WRITES_TARGETS_KEY]: [],
+               ...withWriteTargets(m.metadata ?? null, []),
                [SUPERSEDED_TABLES_KEY]: [
                   ...new Set([
                      ...tableNamesIn(m.metadata, SUPERSEDED_TABLES_KEY),
@@ -4634,8 +4631,7 @@ export class Reclaimer {
                   ),
                } as Materialization["manifest"],
                metadata: {
-                  ...(m.metadata ?? {}),
-                  [WRITES_TARGETS_KEY]: [],
+                  ...withWriteTargets(m.metadata ?? null, []),
                   [SUPERSEDED_TABLES_KEY]: [
                      ...new Set([
                         ...tableNamesIn(m.metadata, SUPERSEDED_TABLES_KEY),

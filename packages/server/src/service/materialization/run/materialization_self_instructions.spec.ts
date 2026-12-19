@@ -109,6 +109,38 @@ describe("deriveSelfInstructions", () => {
       ).toEqual({ b1aaaaaaaaaaaaaa: 5, b2bbbbbbbbbbbbbb: 1 });
    });
 
+   it("mints past a generation a run recorded writing and never committed", () => {
+      const compiled = compiledWith(
+         {
+            s1: fakeSource({ name: "s1", sourceEntityId: "b1aaaaaaaaaaaaaa" }),
+            s2: fakeSource({ name: "s2", sourceEntityId: "b2bbbbbbbbbbbbbb" }),
+         },
+         [["s1", "s2"]],
+      );
+      const { instructions } = (
+         ctx.service.collaborators as unknown as {
+            deriveSelfInstructions: (
+               c: unknown,
+               n: string[] | undefined,
+               p: unknown,
+               i: undefined,
+               t: undefined,
+               o: unknown,
+            ) => { instructions: BuildInstruction[] };
+         }
+      ).deriveSelfInstructions(compiled, undefined, {}, undefined, undefined, {
+         writtenGenerations: [
+            { address: "b1aaaaaaaaaaaaaa", generation: 7 },
+            { address: "elsewhere", generation: 30 },
+         ],
+      });
+      expect(
+         Object.fromEntries(
+            instructions.map((i) => [i.sourceEntityId, i.generation]),
+         ),
+      ).toEqual({ b1aaaaaaaaaaaaaa: 8, b2bbbbbbbbbbbbbb: 1 });
+   });
+
    it("carries forward unchanged sourceEntityIds and builds the rest (deduping repeats)", () => {
       const compiled = compiledWith(
          {

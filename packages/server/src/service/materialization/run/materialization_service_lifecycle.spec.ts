@@ -1093,11 +1093,13 @@ describe("runBuild (branch behavior)", () => {
    function stubEngine(
       extra: Partial<RunCollaborators> = {},
    ): RunBuildInternals {
+      // As the build writes it: at its instruction's generation.
       const entries = {
          "build-orders": {
             sourceEntityId: "build-orders",
             physicalTableName: '"orders_v1"',
             connectionName: "duckdb",
+            generation: 1,
          },
       };
       const stubs = {
@@ -1629,6 +1631,7 @@ describe("runBuild (branch behavior)", () => {
                   sourceEntityId: "build-orders",
                   physicalTableName: '"orders_v1"',
                   connectionName: "duckdb",
+                  generation: 1,
                },
             },
             failures: {},

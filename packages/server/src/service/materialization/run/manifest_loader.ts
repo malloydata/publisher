@@ -666,7 +666,7 @@ export function splitManifestEntries(
             ? { mergeKeyNotUnique: entry.mergeKeyNotUnique }
             : {}),
          // Every incremental entry's: which build of its table it describes
-         // (`advancedBy`, `seededBy`, `advances`), what an extension over it
+         // (`generation`, `seededGeneration`, `advances`), what an extension over it
          // compares with the build it last read (incremental_upstream.ts).
          ...(entry.ledger ? { ledger: entry.ledger } : {}),
          ...(entry.builtFrom?.length ? { builtFrom: entry.builtFrom } : {}),

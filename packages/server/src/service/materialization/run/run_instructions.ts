@@ -12,7 +12,11 @@
  * refuses. A source the eligibility gate refuses is returned as refused and serves live.
  */
 
-import { generationMinter } from "../domain/generation";
+import {
+   generationMinter,
+   isGeneration,
+   sameBuild,
+} from "../domain/generation";
 import { parseSourceID } from "../../source_identity";
 import {
    contractDigest,
@@ -897,6 +901,13 @@ interface SelfInstructionOptions {
     * prior; never its name.
     */
    incrementalPriors?: Readonly<Record<string, ManifestEntry>>;
+   /**
+    * The generation each write record of the package's runs names, at the
+    * address it names (domain/serving_line.ts, WRITES_KEY), whatever the
+    * run's status: a generation a run swapped in and never committed, which
+    * is never minted again.
+    */
+   writtenGenerations?: readonly { address: string; generation: number }[];
 }
 
 /**
@@ -939,8 +950,8 @@ function deltaPathTakes(
 
 /**
  * A standalone run mints each address's generation: one past every
- * generation its run store knows there, in its newest entries and its
- * incremental sources' newest.
+ * generation its run store knows there, in its newest entries, its
+ * incremental sources' newest and every run's write records.
  */
 function runStoreMinter(
    priorEntries: Record<string, ManifestEntry>,
@@ -949,6 +960,10 @@ function runStoreMinter(
    return generationMinter([
       ...Object.values(priorEntries),
       ...Object.values(options.incrementalPriors ?? {}),
+      ...(options.writtenGenerations ?? []).map(({ address, generation }) => ({
+         builtAddress: address,
+         generation,
+      })),
    ]);
 }
 
@@ -1392,7 +1407,8 @@ function rebuildStaleUpstreams(
 /**
  * Rebuild, rather than carry, each carried table built from an upstream
  * table that is not the one it would read now (its `builtFrom`): one this
- * run rebuilds, or a carried one of another build (`builtAt`) or another
+ * run rebuilds, or a carried one of another build (its generation, at the
+ * address it was read at: domain/generation.ts, `sameBuild`) or another
  * column contract (`contractDigest`, when both record one). Transitive: a
  * reader moved to `instructions` makes its own readers rebuild. Moves each
  * such table from `carried` (and `recheck`) to `instructions`.
@@ -1413,7 +1429,14 @@ function rebuildReaders(
          if (rebuilt.has(read.sourceEntityId)) return true;
          const now = carried[read.sourceEntityId];
          if (now === undefined) return false;
-         if (now.builtAt !== read.builtAt) return true;
+         if (
+            !sameBuild(
+               { entry: now, at: read.sourceEntityId },
+               { entry: read, at: read.sourceEntityId },
+            )
+         ) {
+            return true;
+         }
          const digest = read.contractDigest && digestOf(now);
          return digest !== undefined && digest !== read.contractDigest;
       });
@@ -1649,8 +1672,9 @@ export function refuseRetiredLedgerPlaces(
 }
 
 /**
- * Where each instructed table lives, as {@link WRITES_TARGETS_KEY} records it:
- * the instruction's table, with the connection of the plan
+ * Where each instructed table lives, as a target write record
+ * (domain/serving_line.ts, WRITES_KEY) records it: the instruction's table
+ * and generation, with the connection of the plan
  * source it builds. Matched by sourceID when the instruction carries one, else
  * by content address, the order the build matches instructions in. An
  * instruction the plan does not know is left out.
@@ -1674,6 +1698,9 @@ export function writeTargetsFor(
          sourceEntityId: instruction.sourceEntityId,
          physicalTableName: instruction.physicalTableName,
          connectionName: source.connectionName,
+         ...(isGeneration(instruction.generation)
+            ? { generation: instruction.generation }
+            : {}),
       });
    }
    return targets;
