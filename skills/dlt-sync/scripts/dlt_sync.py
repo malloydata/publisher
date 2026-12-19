@@ -21,6 +21,7 @@ import argparse
 import base64
 import contextlib
 import errno
+import fcntl
 import http.client
 import importlib.util
 import inspect
@@ -1914,6 +1915,7 @@ DEFAULT_CATALOG = "dlt_sync"
 DEFAULT_ENVIRONMENT = "dlt-sync"
 DEFAULT_CONNECTION = "lake"
 STAGING_DIR = "dlt-sync-staging"  # a hyphen, so no schema (which DuckLake keeps at <dataPath>/<schema>/) can have this name
+RUN_LOCK = ".run.lock"
 READ_TIMEOUT = 60
 LOAD_TIMEOUT = 660  # above Publisher's 600 s admin.requestTimeoutMs, whose doc says the caller's timeout stays above it
 GUARD_FLOOR = 100
@@ -2126,6 +2128,19 @@ def staging_dir(data_path: str, sync: str, run: str | None = None) -> Path:
     """Where a sync's staged files live, for `run` and `reset` alike."""
     root = Path(data_path) / STAGING_DIR / sync
     return root / run if run else root
+
+
+def lock_sync(data_path: str, sync: str) -> BinaryIO:
+    """Take the sync's run lock without waiting; the lock goes with the returned file, so the caller holds it until the run ends."""
+    directory = staging_dir(data_path, sync)
+    directory.mkdir(parents=True, exist_ok=True)
+    handle = open(directory / RUN_LOCK, "wb")
+    try:
+        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        handle.close()
+        raise Refusal(f"another run of sync {sync} is in progress", f"wait for it to finish, then run again (the lock is {directory / RUN_LOCK})") from None
+    return handle
 
 
 def fix_for(error: ApiError) -> str | None:
@@ -2528,6 +2543,7 @@ def run_command(args: argparse.Namespace) -> int:
     global STAGING_BUDGET
     start = start_command(args)
     now, given, source, sources_dir = start.now, start.given, start.source, start.sources_dir
+    lock = None
     admin = Admin(args.admin)
     api = Admin(args.api, "serving API", "start Publisher (`npx @malloy-publisher/server@latest --config publisher.config.json`), or pass --api")
     try:
@@ -2545,6 +2561,7 @@ def run_command(args: argparse.Namespace) -> int:
 
         run_id = uuid.uuid4().hex
         data_path = ensure_catalog(admin, args.catalog)
+        lock = lock_sync(data_path, sync)
         check_same_lake(api, args.environment, args.connection, args.catalog)
         admin.call("PUT", f"/catalogs/{_segment(args.catalog)}/schemas/{_segment(sync)}")
         staging_base = staging_dir(data_path, sync, run_id)
@@ -2578,6 +2595,8 @@ def run_command(args: argparse.Namespace) -> int:
     finally:
         STAGING_BUDGET = None
         shutil.rmtree(start.workdir, ignore_errors=True)
+        if lock:
+            lock.close()
 
 
 def reset_command(args: argparse.Namespace) -> int:

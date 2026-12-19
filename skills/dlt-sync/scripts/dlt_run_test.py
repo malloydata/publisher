@@ -943,6 +943,19 @@ class RunCommandTests(unittest.TestCase):
         self.assertIn("fix: serve environment", err)
         self.assertEqual([r for r in self.publisher.requests if r[0] != "GET"], [])
 
+    def test_a_second_run_of_a_sync_is_refused_at_once_while_the_first_holds_its_lock(self):
+        first = dlt_sync.lock_sync(self.publisher.data_path, "shop")
+        try:
+            code, out, err = self.run_cli()
+            self.assertEqual(code, 1, out + err)
+            self.assertIn("error: another run of sync shop is in progress", err)
+            self.assertIn("fix: wait for it to finish, then run again", err)
+            self.assertEqual([r for r in self.publisher.requests if r[0] in ("PUT", "DELETE")] + self.publisher.loads, [])
+        finally:
+            first.close()
+        code, out, err = self.run_cli()
+        self.assertEqual(code, 0, out + err)  # the lock goes with the run that held it
+
     def test_a_table_already_at_the_column_cap_refuses_a_run_that_adds_a_column(self):
         columns = {"id": "BIGINT", "updated_at": "TIMESTAMP WITH TIME ZONE", **{f"extra_{i}": "VARCHAR" for i in range(dlt_sync.MAX_COLUMNS - 2)}}
         self.publisher.tables[("shop", "orders")] = {"columns": columns, "rows": 10, "cursor_max": "2025-01-01 09:00:00+00"}
