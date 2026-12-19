@@ -403,9 +403,11 @@ The cost rules:
 
 From 0.29.0 the train opens when the first PR is ready, and PRs board it one at a time instead of
 in one `build`. The commands keep the same manifest (`.git/train/<branch>/`, local to this
-clone), and `build`, `add` and `replay` turn on `rerere.enabled` and `rerere.autoupdate` in this
-repository's config (every worktree of the clone shares it), so a conflict is resolved once,
-when its PR boards.
+clone). Their own merges and commits run with `-c rerere.enabled=true -c rerere.autoupdate=true`;
+nothing is written to the repository's config, which every worktree of the clone shares. A conflict
+is resolved once, when its PR boards, and `replay` teaches rerere every resolution again from the
+train's merges, so a resolution committed without rerere (by hand, or `build --resume`) still
+counts.
 
 1. **Board a PR.** With `train/<v>` checked out in a clean worktree:
    `node scripts/release/train.mjs add 2801 --branch train/0.29.0`. It merges the PR's current
@@ -430,7 +432,7 @@ when its PR boards.
    in the clone that boarded the train: the manifest is local. A conflict the train never had
    (a fix boarded as a delta now merges before a PR it conflicted with) stops it with a scratch
    worktree left in place: resolve there, `git add`, `git commit --no-edit`, and run `replay`
-   again. It warns about a commit on the train that is not a merge, which the replay cannot
+   again, which teaches rerere that commit's resolution before it starts. It warns about a commit on the train that is not a merge, which the replay cannot
    reproduce. It then checks that the final tree equals the last checkpoint's (or
    `--checkpoint <commit|tree>`) and prints the plan. It is a dry run unless `--execute`.
 6. **Land it (the maintainer).** `train.mjs replay --execute` is run by the maintainer with their

@@ -23,7 +23,8 @@
 // commit whose subject carries `[skip ci]` and whose trailers name the PR and
 // head. It refuses a PR whose checks are not all green (unless --force), and
 // its latest boarded head; a newer head of a boarded PR boards its delta. rerere
-// is on (this repository's config), so each conflict is resolved once: a
+// is on for the train's own git commands (`-c`, never the repository's
+// config), so each conflict is resolved once: a
 // conflict stops it, resolve and `git add`, then `add --resume`.
 // `checkpoint` records a commit (default origin/train/<v>) whose build.yml and
 // release-gates.yml runs passed. `replay` rebuilds the squash sequence on
@@ -68,6 +69,15 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 export const SKIP_CI = "[skip ci]";
+/** rerere for the train's own merges and commits, per command: nothing is
+ * written to the repository's config, which its worktrees share. rr-cache
+ * stays where git keeps it. */
+export const RERERE = [
+  "-c",
+  "rerere.enabled=true",
+  "-c",
+  "rerere.autoupdate=true",
+];
 /** The workflows that must pass on the train's head before anything merges. */
 export const GREEN_WORKFLOWS = ["build.yml", "release-gates.yml"];
 
@@ -553,7 +563,6 @@ export class Train {
     if (this.git("status", "--porcelain", "--untracked-files=no")) {
       throw new Error("the worktree has changes; build needs a clean one");
     }
-    this.ensureRerere();
     this.git("fetch", "--quiet", "origin");
     const baseSha = this.git("rev-parse", `${base}^{commit}`);
     const steps = prs.map((n, i) => {
@@ -625,6 +634,7 @@ export class Train {
     }
     // The message is the train's, whatever the editor left.
     this.git(
+      ...RERERE,
       "commit",
       "--amend",
       "--quiet",
@@ -649,7 +659,7 @@ export class Train {
       const message = stepMessage({ ...s, branch: m.branch, total });
       const r = this.sh(
         "git",
-        ["merge", "--no-ff", "--no-edit", "-m", message, s.prHead],
+        [...RERERE, "merge", "--no-ff", "--no-edit", "-m", message, s.prHead],
         {
           allowFail: true,
         },
@@ -855,13 +865,6 @@ export class Train {
 
   // ------------------------------------------- the incremental train
 
-  /** rerere on, in this repository's own config only: it records each
-   * conflict resolution so a later merge of the same conflict repeats it. */
-  ensureRerere() {
-    this.git("config", "--local", "rerere.enabled", "true");
-    this.git("config", "--local", "rerere.autoupdate", "true");
-  }
-
   exists() {
     return existsSync(this.file);
   }
@@ -926,7 +929,6 @@ export class Train {
     if (this.git("status", "--porcelain", "--untracked-files=no")) {
       throw new Error("the worktree has changes; add needs a clean one");
     }
-    this.ensureRerere();
     const m = this.exists() ? this.load() : this.open(base);
     if (m.status !== "boarding" && m.status !== "built") {
       throw new Error(`cannot board a train that is ${m.status}`);
@@ -1006,7 +1008,7 @@ export class Train {
     const message = boardMessage({ ...boarding, branch: m.branch });
     const r = this.sh(
       "git",
-      ["merge", "--no-ff", "--no-edit", "-m", message, boarding.sha],
+      [...RERERE, "merge", "--no-ff", "--no-edit", "-m", message, boarding.sha],
       { allowFail: true },
     );
     const byRerere = rerereResolved(`${r.out}\n${r.err}`);
@@ -1039,7 +1041,7 @@ export class Train {
       // Pending first, so a failed commit leaves add --resume to finish it.
       m.pending = { ...boarding, files: byRerere };
       this.save(m);
-      this.git("commit", "--quiet", "--no-verify", "-m", message);
+      this.git(...RERERE, "commit", "--quiet", "--no-verify", "-m", message);
       delete m.pending;
     }
     return this.recordBoarding(m, boarding, {
@@ -1084,7 +1086,7 @@ export class Train {
           `the merge in progress is not #${b.pr} at ${b.sha.slice(0, 12)}`,
         );
       }
-      this.git("commit", "--quiet", "--no-verify", "-m", message);
+      this.git(...RERERE, "commit", "--quiet", "--no-verify", "-m", message);
     } else {
       const [, ...parents] = this.git(
         "rev-list",
@@ -1098,7 +1100,15 @@ export class Train {
           `HEAD is not #${b.pr}'s boarding merge (second parent ${b.sha.slice(0, 7)})`,
         );
       }
-      this.git("commit", "--amend", "--quiet", "--no-verify", "-m", message);
+      this.git(
+        ...RERERE,
+        "commit",
+        "--amend",
+        "--quiet",
+        "--no-verify",
+        "-m",
+        message,
+      );
     }
     const { files, ...boarding } = b;
     delete m.pending;
@@ -1211,6 +1221,8 @@ export class Train {
           "-C",
           wt,
           "-c",
+          "rerere.enabled=true",
+          "-c",
           "rerere.autoupdate=false",
           "merge",
           "--no-commit",
@@ -1228,7 +1240,7 @@ export class Train {
       if (files.length) {
         const f = this.sh(
           "git",
-          ["-C", wt, "rerere", "forget", "--", ...files],
+          ["-C", wt, ...RERERE, "rerere", "forget", "--", ...files],
           { allowFail: true },
         );
         if (f.status !== 0) {
@@ -1239,11 +1251,11 @@ export class Train {
         // forget leaves the old resolution in the files; put the markers back
         // so rerere records a preimage, not that resolution.
         g("checkout", "-m", "--", ...files);
-        g("rerere");
+        g(...RERERE, "rerere");
         this.sh("git", ["-C", wt, "checkout", "-q", commit, "--", ...files], {
           allowFail: true,
         });
-        g("rerere");
+        g(...RERERE, "rerere");
         learned++;
       }
       g("reset", "-q", "--hard");
@@ -1256,8 +1268,18 @@ export class Train {
    * rerere repeating the resolutions. Throws on a conflict rerere cannot
    * resolve. */
   replayBuild(m, { main, upTo }) {
-    this.ensureRerere();
+    // A resolution committed by hand in a kept replay worktree: taught to
+    // rerere below, since a plain `git commit` there records nothing.
+    let handResolved = null;
     if (m.replayWorktree) {
+      const h = this.sh(
+        "git",
+        ["-C", m.replayWorktree, "rev-list", "--parents", "-n", "1", "HEAD"],
+        { allowFail: true },
+      );
+      if (h.status === 0 && h.out.split(" ").length === 3) {
+        handResolved = h.out.split(" ")[0];
+      }
       this.sh("git", ["worktree", "remove", "--force", m.replayWorktree], {
         allowFail: true,
       });
@@ -1306,7 +1328,10 @@ export class Train {
     this.git("worktree", "add", "--quiet", "--detach", wt, baseSha);
     const g = (...a) => this.git("-C", wt, ...a);
     try {
-      const learned = this.learn(wt, m.base.sha, to);
+      let learned = this.learn(wt, m.base.sha, to);
+      if (handResolved) {
+        learned += this.learn(wt, `${handResolved}^1`, handResolved);
+      }
       g("checkout", "-q", "--detach", baseSha);
       const steps = [];
       let prevTree = g("rev-parse", "HEAD^{tree}");
@@ -1318,7 +1343,17 @@ export class Train {
         });
         const r = this.sh(
           "git",
-          ["-C", wt, "merge", "--no-ff", "--no-edit", "-m", message, s.prHead],
+          [
+            "-C",
+            wt,
+            ...RERERE,
+            "merge",
+            "--no-ff",
+            "--no-edit",
+            "-m",
+            message,
+            s.prHead,
+          ],
           { allowFail: true },
         );
         const byRerere = rerereResolved(`${r.out}\n${r.err}`);
@@ -1328,7 +1363,7 @@ export class Train {
             .filter(Boolean);
           if (files.length) {
             // A conflict the train never had (a delta merged in a new order):
-            // resolve it here once; rerere records it for the next replay.
+            // resolve it here once; the next replay teaches rerere that commit.
             keep = true;
             m.replayWorktree = wt;
             this.save(m);
@@ -1336,7 +1371,7 @@ export class Train {
               [
                 `replay step ${s.step} (#${s.pr}): rerere has no resolution for ${files.join(", ")}.`,
                 `Resolve it in ${wt}, \`git add\` the files and \`git commit --no-edit\` there`,
-                "(rerere records it), then run replay again. The final tree is still checked",
+                "then run replay again (it teaches rerere that resolution). The final tree is still checked",
                 "against the checkpoint.",
               ].join("\n"),
             );
@@ -1346,7 +1381,7 @@ export class Train {
               `replay step ${s.step} (#${s.pr}): git merge failed\n${r.err}`,
             );
           }
-          g("commit", "--quiet", "--no-verify", "-m", message);
+          g(...RERERE, "commit", "--quiet", "--no-verify", "-m", message);
         }
         const commit = g("rev-parse", "HEAD");
         const tree = g("rev-parse", "HEAD^{tree}");

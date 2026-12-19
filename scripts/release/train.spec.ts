@@ -743,8 +743,11 @@ describe("add and replay on a real repository", () => {
     const now = () => new Date("2026-12-19T00:00:00Z");
 
     expect(t.add({ pr: 1, now }).status).toBe("boarded");
-    expect(git(work, "config", "--local", "rerere.enabled")).toBe("true");
-    expect(git(work, "config", "--local", "rerere.autoupdate")).toBe("true");
+    // rerere is per command: nothing in the config the worktrees share.
+    expect(
+      spawnSync("git", ["config", "--get", "rerere.enabled"], { cwd: work })
+        .status,
+    ).toBe(1);
     expect(() => t.add({ pr: 1, now })).toThrow("already boarded");
     expect(() => t.add({ pr: 3, now })).toThrow("not all green");
 
