@@ -186,4 +186,23 @@ describe("reorg.mjs", () => {
     }
     expect(out).toContain("stale path: docs/b.md: src/service/model.ts");
   });
+
+  it("apply refuses a --phase that names nothing or an unknown phase, before moving", () => {
+    for (const args of [["--phase"], ["--phase", "MX"], ["--phase", "M1,MX"]]) {
+      let err = "";
+      try {
+        run("apply", ...args);
+      } catch (e) {
+        err = String((e as { stderr?: string }).stderr);
+      }
+      expect(err).toContain("--phase takes a list of");
+    }
+  });
+
+  it("a rerun with --commit after the phases are done makes no empty commit", () => {
+    git("rm", "-qf", "docs/b.md");
+    const before = git("rev-parse", "HEAD");
+    run("apply", "--phase", "M2", "--commit");
+    expect(git("rev-parse", "HEAD")).toBe(before);
+  });
 });

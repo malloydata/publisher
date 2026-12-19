@@ -71,6 +71,9 @@ const ID_FILES = [
   `${SERVER}/driveless_file_url_baseline.mjs`,
 ];
 // Files the build generates (gitignored) that the source imports.
+// A path as it reads inside a regular expression literal: backslash first.
+const escapeRe = (t) =>
+  t.replace(/\\/g, "\\\\").replace(/\//g, "\\/").replace(/\./g, "\\.");
 const GENERATED = [`${SRC}/api.ts`];
 // Specs whose relative specifiers are lint or lexer fixtures, not imports
 // (`check` skips both; the rewrite skips the import-direction fixtures,
@@ -229,7 +232,11 @@ function planPhase(phase, files, realOf = (p) => p) {
 const RESOLVE_TRIES = ["", ".ts", ".tsx", ".d.ts", ".js", ".mjs", "/index.ts"];
 function resolveRel(dir, spec, have) {
   const base = path.posix.normalize(path.posix.join(dir, spec));
-  for (const t of RESOLVE_TRIES) if (have.has(base + t)) return base + t;
+  const bare = base.replace(/\/+$/, "");
+  for (const t of RESOLVE_TRIES) {
+    const c = t === "/index.ts" ? bare + t : base + t;
+    if (have.has(c)) return c;
+  }
   // A `.js` specifier naming a `.ts` file.
   const js = base.replace(/\.js$/, ".ts");
   if (js !== base && have.has(js)) return js;
@@ -307,8 +314,8 @@ function rewriteAll(phase, repoMoves, oldFiles) {
   for (const [o, n] of idMap)
     if (/\.ts$/.test(o) && o.includes("/"))
       escapedIds.push([
-        o.replace(/\//g, "\\/").replace(/\./g, "\\."),
-        n.replace(/\//g, "\\/").replace(/\./g, "\\."),
+        escapeRe(o),
+        escapeRe(n),
       ]);
   const escapedIdMap = new Map(escapedIds);
   const escapedIdRe = escapedIds.length
@@ -492,8 +499,8 @@ function rewriteAll(phase, repoMoves, oldFiles) {
     if (idFile) {
       // Paths inside regular expressions: service\/governance\/ir
       for (const [o, n] of dirIdMap) {
-        const eo = o.replace(/\//g, "\\/");
-        const en = n.replace(/\//g, "\\/");
+        const eo = escapeRe(o);
+        const en = escapeRe(n);
         text = text.split(`^${eo}`).join(`^${en}`);
       }
     }
@@ -575,7 +582,10 @@ function mapPathTail(rest, mapId) {
   const trail = rest.match(/\.+$/)?.[0] ?? "";
   const body = trail ? rest.slice(0, -trail.length) : rest;
   const direct = mapId(body);
-  if (direct !== undefined) return direct + trail;
+  if (direct !== undefined) {
+    if (body.includes("*")) GLOBS_SEEN.set(body, direct);
+    return direct + trail;
+  }
   // `dir/**`, `dir/*.ts`: map the directory part.
   const glob = body.indexOf("*");
   if (glob > 0) {
@@ -596,6 +606,54 @@ function mapPathTail(rest, mapId) {
 // recognise.
 const GUARD_EDITS = [
   {
+    // R21's own ratchet is the only excuse for R21: a pair the shared
+    // allowlist excuses for another rule is still judged by R21.
+    file: `${SERVER}/eslint.config.mjs`,
+    anchor: "            if (Object.hasOwn(allow, key)) continue;\n            context.report({",
+    replace:
+      '            if (r.id !== "R21" && Object.hasOwn(allow, key)) continue;\n            context.report({',
+  },
+  {
+    // The bundle's outputs follow their entry points' places under src/, so
+    // they move with them; find each where the build wrote it.
+    file: `${SERVER}/build.ts`,
+    anchor: [
+      'fs.renameSync("./dist/server.js", "./dist/server.mjs");',
+      'fs.renameSync("./dist/instrumentation.js", "./dist/instrumentation.mjs");',
+    ].join("\n"),
+    replace: [
+      "const emitted = (candidates: string[]): string => {",
+      "   const found = candidates.find((c) => fs.existsSync(c));",
+      '   if (!found) throw new Error(`build output not found: ${candidates.join(" | ")}`);',
+      "   return found;",
+      "};",
+      'fs.renameSync(emitted(["./dist/server.js", "./dist/boot/server.js"]), "./dist/server.mjs");',
+      "fs.renameSync(",
+      '   emitted(["./dist/instrumentation.js", "./dist/boot/instrumentation.js"]),',
+      '   "./dist/instrumentation.mjs",',
+      ");",
+    ].join("\n"),
+  },
+  {
+    file: `${SERVER}/build.ts`,
+    anchor: '} else if (fs.existsSync("./dist/package_load_worker.js")) {',
+    replace: [
+      '} else if (fs.existsSync("./dist/service/package/load/package_load_worker.js")) {',
+      "   fs.renameSync(",
+      '      "./dist/service/package/load/package_load_worker.js",',
+      '      "./dist/package_load_worker.mjs",',
+      "   );",
+      '   for (const d of ["package/load", "package", ""]) {',
+      "      try {",
+      '         fs.rmdirSync(`./dist/service/${d}`.replace(/\\/$/, ""));',
+      "      } catch {",
+      "         /* non-empty: leave it */",
+      "      }",
+      "   }",
+      '} else if (fs.existsSync("./dist/package_load_worker.js")) {',
+    ].join("\n"),
+  },
+  {
     file: `${SERVER}/eslint.config.mjs`,
     anchor: [
       "         !/^settings(\\/|$)/.test(m) &&",
@@ -608,7 +666,7 @@ const GUARD_EDITS = [
       "         !/^settings(\\/|$)/.test(m) &&",
       "         !/^service\\/locks(\\/|$)/.test(m) &&",
       "         !/^deprecations(\\/|$)/.test(m) &&",
-      "         m !== HASH_PRIMITIVES &&",
+      '         m !== "service/address/digest" &&',
       "         !isRootLeaf(m),",
       "      allowTypeImports: false,",
       "      message:",
@@ -776,8 +834,10 @@ async function seedModulePublicAllowlist() {
 // ---------------------------------------------------------------------------
 // check: what still points at an old path, and what the map no longer finds.
 function check({ quiet } = {}) {
-  const have = new Set(tracked());
-  const files = [...have].filter((f) => fs.existsSync(path.join(ROOT, f)));
+  // What is on disk, as the checkout has it: an unstaged deletion is gone.
+  // The generated api.ts is the one file allowed to be absent.
+  const files = tracked().filter((f) => fs.existsSync(path.join(ROOT, f)));
+  const have = new Set([...files, ...GENERATED]);
   const problems = [];
   const warnings = [];
   const allOld = new Map();
@@ -978,6 +1038,8 @@ function commitAll(subject, trailers) {
   const email = git("config", "user.email").trim();
   const lines = [`Signed-off-by: ${name} <${email}>`, ...trailers];
   git("add", "-A");
+  // A phase that had nothing left to move: no empty commit.
+  if (!git("diff", "--cached", "--name-only").trim()) return;
   git("commit", "-q", "-m", `${subject}\n\n${lines.join("\n")}`);
 }
 
@@ -998,6 +1060,12 @@ async function apply(phases, { commit, trailers }) {
     const repoMoves = new Map(
       [...p.moves].map(([o, n]) => [`${SRC}/${o}`, `${SRC}/${n}`]),
     );
+    const tracked0 = new Set(files);
+    for (const n of repoMoves.values())
+      if (fs.existsSync(path.join(ROOT, n)) && !tracked0.has(n))
+        throw new Error(
+          `${n} exists on disk but is not tracked; remove it before ${phase} (nothing moved)`,
+        );
     for (const [o, n] of repoMoves) {
       fs.mkdirSync(path.join(ROOT, path.dirname(n)), { recursive: true });
       git("mv", o, n);
@@ -1044,12 +1112,16 @@ async function apply(phases, { commit, trailers }) {
 const [cmd, ...rest] = process.argv.slice(2);
 const opt = (name) => rest.includes(name);
 const phaseArg = rest[rest.indexOf("--phase") + 1];
-const phases =
-  rest.includes("--phase") && phaseArg
-    ? phaseArg.split(",").filter((p) => PHASES.includes(p))
-    : PHASES;
+const phases = rest.includes("--phase")
+  ? (phaseArg ?? "").split(",")
+  : PHASES;
 
 try {
+  const unknown = phases.filter((p) => !PHASES.includes(p));
+  if (unknown.length)
+    throw new Error(
+      `--phase takes a list of ${PHASES.join(", ")}; got ${JSON.stringify(unknown.join(",") || phaseArg)}`,
+    );
   if (cmd === "plan") plan(phases);
   else if (cmd === "apply") {
     const trailers = rest
