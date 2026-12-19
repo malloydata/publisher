@@ -127,7 +127,7 @@ import {
    type EligibilityTier,
    planRefusalOf,
 } from "./materialization_instructed_run";
-import { isActiveRun, outcomeFor } from "./run_status";
+import { interruptedByShutdown, isActiveRun, outcomeFor } from "./run_status";
 import { packageRelativeRun, withPackageScope } from "./build_upstreams";
 import { recordSweptRuns, tallySources } from "./run_telemetry";
 import type { QueryContext } from "../../query_metadata";
@@ -1546,7 +1546,7 @@ export class MaterializationService {
          (version === null && !environment.hasLoadedPackage(packageName))
       ) {
          // Aborted by the server's shutdown: interrupted, not cancelled.
-         if (retired.aborted && this.lifecycle.interrupting) {
+         if (interruptedByShutdown(retired)) {
             return this.lifecycle.transition(
                created.id,
                "FAILED",
