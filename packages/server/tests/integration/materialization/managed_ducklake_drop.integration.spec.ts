@@ -266,7 +266,6 @@ describe.skipIf(!url)(
                   {
                      sourceEntityId: amounts.sourceEntityId,
                      materializedTableId: physicalTableName,
-                     generation: 1,
                      physicalTableName,
                   },
                ],

@@ -82,7 +82,6 @@ const instruction = (
 ): BuildInstruction => ({
    sourceEntityId,
    materializedTableId: `mt-${sourceEntityId}`,
-   generation: 1,
    physicalTableName,
    realization: "COPY",
 });

@@ -30,10 +30,12 @@ const SENTINEL = "SENTINEL-SECRET-DO-NOT-RETURN";
  */
 const COMPUTED_FIELDS: Readonly<Record<string, readonly string[]>> = {
    Connection: ["withheldFields"],
+   Sync: ["withheldFields"],
 };
 
 const KNOWN_SECRET_FIELDS: Readonly<Record<string, readonly string[]>> = {
    Connection: [],
+   Sync: ["secrets"],
    PostgresConnection: ["password", "connectionString"],
    BigqueryConnection: ["serviceAccountKeyJson"],
    SnowflakeConnection: ["password", "privateKey", "privateKeyPass"],

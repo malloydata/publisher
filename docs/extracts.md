@@ -1211,10 +1211,9 @@ resolves to `refuse`, and so does every stored entry, planned or refused, whose 
 ### Building a generation
 
 The host chooses each build's generation. An extract's `BuildInstruction` carries
-`generation` (an integer of 1 or more): required on every instruction from 0.28.0, an extract's and
-a stored table's alike, and written back on the table's manifest entry (see
-`BuildInstruction.generation`). Only an extract names its table after its generation; a stored
-build still swaps onto its table's stable name. In v0, `extract.generation` (`ExtractInstruction`) is its deprecated alias, read when
+`generation` (an integer of 1 or more): required on an extract's instruction. A stored table's
+instruction may carry one too, from 0.27.2: it is written back on the table's manifest entry and
+decides nothing (required from 0.28.0; see `BuildInstruction.generation`). In v0, `extract.generation` (`ExtractInstruction`) is its deprecated alias, read when
 `generation` is absent: each use counts as `publisher_deprecated_usage_total{feature="extract_generation"}`,
 the server logs a warning once per extract (code `deprecated-extract-generation-alias`), and the run
 records it in its `metadata.deprecations`. When both are sent they must be equal, or the request
@@ -1480,8 +1479,9 @@ which checks this package's run records and this server's loaded copies: it refu
 stored manifest bound to a loaded version names the generation, and no serving replica reports it),
 then drops it through the admin API's catalog route (`DELETE
 /catalogs/{catalog}/schemas/{schema}/tables/{table}`), which checks nothing. From 0.26.0 that admin route
-refuses a table in a destination's build schema (`409 SCHEMA_IS_DESTINATION`) while an environment on that
-server holds the destination, so a 0.26.0 host uses `drop-storage-materialized-table`.
+refuses a table in a destination's build schema (`409 SCHEMA_IS_DESTINATION`), and from 0.27.3 in a schema one of an
+environment's syncs lands in, while an environment on that server holds the destination or the sync, so a 0.26.0 host uses
+`drop-storage-materialized-table`.
 
 ### `/status`: extracts per version
 

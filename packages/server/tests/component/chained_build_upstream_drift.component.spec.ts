@@ -283,7 +283,6 @@ for (const [tier, mechanism] of tiers.flatMap((t) =>
                   sourceID: downstream.sourceID,
                   materializedTableId: "mt-instructed",
                   physicalTableName: "cd_instructed",
-                  generation: 1,
                   realization: "COPY",
                },
             ],

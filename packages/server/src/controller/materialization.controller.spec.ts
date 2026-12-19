@@ -75,7 +75,6 @@ describe("MaterializationController.createMaterialization validation", () => {
                   sourceEntityId: "b1",
                   sourceID: "orders@m",
                   materializedTableId: "mt-1",
-                  generation: 1,
                   physicalTableName: "orders_v1",
                   realization: "COPY",
                },
@@ -88,7 +87,6 @@ describe("MaterializationController.createMaterialization validation", () => {
                sourceEntityId: "b1",
                sourceID: "orders@m",
                materializedTableId: "mt-1",
-               generation: 1,
                physicalTableName: "orders_v1",
                realization: "COPY",
             },
@@ -100,7 +98,6 @@ describe("MaterializationController.createMaterialization validation", () => {
       const source = (physicalTableName: string) => ({
          sourceEntityId: "b1",
          materializedTableId: "mt-1",
-         generation: 1,
          physicalTableName,
       });
       const bodies: [string, (name: string) => Record<string, unknown>][] = [
@@ -167,7 +164,6 @@ describe("MaterializationController.createMaterialization validation", () => {
                {
                   sourceEntityId: "b1",
                   materializedTableId: "mt-1",
-                  generation: 1,
                   physicalTableName: "ok_v1",
                },
             ],
@@ -210,7 +206,6 @@ describe("MaterializationController.createMaterialization validation", () => {
                {
                   sourceEntityId: "b2",
                   materializedTableId: "mt-2",
-                  generation: 1,
                   physicalTableName: "downstream_v1",
                   realization: "COPY",
                },
@@ -226,7 +221,6 @@ describe("MaterializationController.createMaterialization validation", () => {
                sourceEntityId: "b2",
                sourceID: undefined,
                materializedTableId: "mt-2",
-               generation: 1,
                physicalTableName: "downstream_v1",
                realization: "COPY",
             },
@@ -248,7 +242,6 @@ describe("MaterializationController.createMaterialization validation", () => {
                {
                   sourceEntityId: "b2",
                   materializedTableId: "mt-2",
-                  generation: 1,
                   physicalTableName: "downstream_v1",
                },
             ],
@@ -299,7 +292,6 @@ describe("MaterializationController.createMaterialization validation", () => {
                {
                   sourceEntityId: "b2",
                   materializedTableId: "mt-2",
-                  generation: 1,
                   physicalTableName: "downstream_v1",
                },
             ],
@@ -343,7 +335,6 @@ describe("MaterializationController.createMaterialization validation", () => {
                {
                   sourceEntityId: "b2",
                   materializedTableId: "mt-2",
-                  generation: 1,
                   physicalTableName: "downstream_v1",
                },
             ],
@@ -404,7 +395,6 @@ describe("MaterializationController.createMaterialization validation", () => {
                {
                   sourceEntityId: "b2",
                   materializedTableId: "mt-2",
-                  generation: 1,
                   physicalTableName: "downstream_v1",
                },
             ],
@@ -478,7 +468,6 @@ describe("MaterializationController.createMaterialization validation", () => {
                {
                   sourceEntityId: "b2",
                   materializedTableId: "mt-2",
-                  generation: 1,
                   physicalTableName: "downstream_v1",
                },
             ],
@@ -525,7 +514,6 @@ describe("MaterializationController.createMaterialization validation", () => {
                {
                   sourceEntityId: "b2",
                   materializedTableId: "mt-2",
-                  generation: 1,
                   physicalTableName: "downstream_v1",
                   realization: "COPY",
                   destination: "lake",
@@ -538,7 +526,6 @@ describe("MaterializationController.createMaterialization validation", () => {
             sourceEntityId: "b2",
             sourceID: undefined,
             materializedTableId: "mt-2",
-            generation: 1,
             physicalTableName: "downstream_v1",
             realization: "COPY",
             destination: "lake",
@@ -557,7 +544,6 @@ describe("MaterializationController.createMaterialization validation", () => {
                      {
                         sourceEntityId: "b2",
                         materializedTableId: "mt-2",
-                        generation: 1,
                         physicalTableName: "downstream_v1",
                         destination: bad,
                      },
@@ -587,7 +573,6 @@ describe("MaterializationController.createMaterialization validation", () => {
                {
                   sourceEntityId: "b1",
                   materializedTableId: "mt-1",
-                  generation: 1,
                   physicalTableName: "orders_v1",
                   realization: "COPY",
                   reseed: true,
@@ -595,7 +580,6 @@ describe("MaterializationController.createMaterialization validation", () => {
                {
                   sourceEntityId: "b2",
                   materializedTableId: "mt-2",
-                  generation: 1,
                   physicalTableName: "events_v1",
                   realization: "COPY",
                },
@@ -634,7 +618,6 @@ describe("MaterializationController.createMaterialization validation", () => {
                   {
                      sourceEntityId: "b1",
                      materializedTableId: "mt-1",
-                     generation: 1,
                      physicalTableName: "orders_v1",
                      realization: "COPY",
                      reseed: "yes",
@@ -663,7 +646,6 @@ describe("MaterializationController.createMaterialization validation", () => {
          {
             sourceEntityId: "b1",
             materializedTableId: "mt-1",
-            generation: 1,
             physicalTableName: "orders_v1",
             realization: "COPY",
          },
@@ -716,7 +698,6 @@ describe("MaterializationController.createMaterialization validation", () => {
                {
                   sourceEntityId: "b2",
                   materializedTableId: "mt-2",
-                  generation: 1,
                   physicalTableName: "ext_v1",
                },
             ],
@@ -796,7 +777,6 @@ describe("MaterializationController.createMaterialization validation", () => {
                {
                   sourceEntityId: "b1",
                   materializedTableId: "mt-1",
-                  generation: 1,
                   physicalTableName: "orders_v1",
                   realization: "COPY",
                },
@@ -882,7 +862,6 @@ describe("MaterializationController.createMaterialization validation", () => {
                      {
                         sourceEntityId: "b1",
                         materializedTableId: "mt-1",
-                        generation: 1,
                         physicalTableName: "orders_v1",
                      },
                   ],
@@ -915,7 +894,6 @@ describe("MaterializationController.createMaterialization validation", () => {
                {
                   sourceEntityId: "b1",
                   materializedTableId: "mt-1",
-                  generation: 1,
                   physicalTableName: "orders_v1",
                },
             ],
@@ -936,7 +914,6 @@ describe("MaterializationController.createMaterialization validation", () => {
                {
                   sourceEntityId: "b2",
                   materializedTableId: "mt-2",
-                  generation: 1,
                   physicalTableName: "downstream_v1",
                   realization: "COPY",
                },
@@ -968,7 +945,6 @@ describe("MaterializationController.createMaterialization validation", () => {
                   {
                      sourceEntityId: "b2",
                      materializedTableId: "mt-2",
-                     generation: 1,
                      physicalTableName: "downstream_v1",
                      realization: "COPY",
                   },
@@ -984,7 +960,6 @@ describe("MaterializationController.createMaterialization validation", () => {
       const SOURCE = {
          sourceEntityId: "b2",
          materializedTableId: "mt-2",
-         generation: 1,
          physicalTableName: "downstream_v1",
          realization: "COPY",
       };
@@ -1016,7 +991,6 @@ describe("MaterializationController.createMaterialization validation", () => {
       const SOURCE = {
          sourceEntityId: "b2",
          materializedTableId: "mt-2",
-         generation: 1,
          physicalTableName: "downstream_v1",
          realization: "COPY",
       };
@@ -1072,7 +1046,6 @@ describe("MaterializationController.createMaterialization validation", () => {
                   {
                      sourceEntityId: "b1",
                      materializedTableId: "mt-1",
-                     generation: 1,
                      physicalTableName: "orders_v1",
                      realization: "MERGE",
                   },

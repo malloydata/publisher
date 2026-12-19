@@ -329,6 +329,98 @@ describe("MaterializationService", () => {
          expect(runBuild.called).toBe(false);
       });
 
+      it("records FAILED as interrupted, not CANCELLED, a create the server's shutdown aborted during its record's insert", async () => {
+         const runBuild = sinon.stub().resolves();
+         const service = serviceWith(ctx, {
+            runBuild: runBuild as unknown as RunCollaborators["runBuild"],
+         });
+         ctx.repository.getActiveMaterialization.resolves(null);
+         const pending = makeMaterialization({
+            id: "m-shutdown",
+            status: "PENDING",
+         });
+         let insert!: () => void;
+         ctx.repository.createMaterialization.callsFake(
+            () =>
+               new Promise((resolve) => {
+                  insert = () => resolve(pending);
+               }),
+         );
+         let status = "PENDING" as MaterializationStatus;
+         ctx.repository.getMaterializationById.callsFake(async () => ({
+            ...pending,
+            status,
+         }));
+         ctx.repository.updateMaterialization.callsFake(async (_id, update) => {
+            status = (update.status as MaterializationStatus) ?? status;
+            return { ...pending, ...update } as never;
+         });
+
+         const created = service.createMaterialization("my-env", "pkg");
+         while (!ctx.repository.createMaterialization.called) {
+            await new Promise((r) => setTimeout(r, 1));
+         }
+         const stopped = service.stopRunsForShutdown({
+            drainMs: 0,
+            cancelMs: 5_000,
+         });
+         insert();
+         const result = await created;
+         await stopped;
+
+         expect(result.status).toBe("FAILED");
+         expect(result.error).toBe("Interrupted: the server shut down");
+         expect(result.metadata).toMatchObject({
+            errorCode: "RUN_INTERRUPTED",
+            errorRetryable: true,
+         });
+         expect(runBuild.called).toBe(false);
+      });
+
+      it("keeps a create its package's retirement aborted CANCELLED when the shutdown follows", async () => {
+         const runBuild = sinon.stub().resolves();
+         const service = serviceWith(ctx, {
+            runBuild: runBuild as unknown as RunCollaborators["runBuild"],
+         });
+         ctx.repository.getActiveMaterialization.resolves(null);
+         const pending = makeMaterialization({
+            id: "m-retired-then-shutdown",
+            status: "PENDING",
+         });
+         let insert!: () => void;
+         ctx.repository.createMaterialization.callsFake(
+            () =>
+               new Promise((resolve) => {
+                  insert = () => resolve(pending);
+               }),
+         );
+         let status = "PENDING" as MaterializationStatus;
+         ctx.repository.getMaterializationById.callsFake(async () => ({
+            ...pending,
+            status,
+         }));
+         ctx.repository.updateMaterialization.callsFake(async (_id, update) => {
+            status = (update.status as MaterializationStatus) ?? status;
+            return { ...pending, ...update } as never;
+         });
+
+         const created = service.createMaterialization("my-env", "pkg");
+         while (!ctx.repository.createMaterialization.called) {
+            await new Promise((r) => setTimeout(r, 1));
+         }
+         const retired = service.abortPackageRuns("my-env", "pkg", 5_000);
+         const stopped = service.stopRunsForShutdown({
+            drainMs: 0,
+            cancelMs: 5_000,
+         });
+         insert();
+         const result = await created;
+         await Promise.all([retired, stopped]);
+
+         expect(result.status).toBe("CANCELLED");
+         expect(runBuild.called).toBe(false);
+      });
+
       it("starts the build when no abort lands during the insert", async () => {
          const runBuild = sinon.stub().resolves();
          const service = serviceWith(ctx, {
@@ -1630,17 +1722,11 @@ describe("runBuild (branch behavior)", () => {
       // field and any mid-upgrade fleet — which is what makes it additive.
       expect((await contextArgsFor({})).ledger).toBeUndefined();
       expect(
-         (await contextArgsFor({ buildInstructions: [{ generation: 1 }] }))
-            .ledger,
+         (await contextArgsFor({ buildInstructions: [{}] })).ledger,
       ).toBeUndefined();
       // Present — even empty — means the caller owns it for this run.
       expect(
-         (
-            await contextArgsFor({
-               buildInstructions: [{ generation: 1 }],
-               ledger: [],
-            })
-         ).ledger,
+         (await contextArgsFor({ buildInstructions: [{}], ledger: [] })).ledger,
       ).toEqual([]);
    });
 
@@ -1657,7 +1743,7 @@ describe("runBuild (branch behavior)", () => {
       expect(
          await contextArgsFor({
             forceRefresh: true,
-            buildInstructions: [{ generation: 1 }],
+            buildInstructions: [{}],
          }),
       ).toMatchObject({ reseed: false });
    });
@@ -1824,6 +1910,128 @@ describe("runInBackground (terminal recording)", () => {
       expect(
          ctx.repository.updateMaterialization.firstCall.args[1],
       ).toMatchObject({ status: "FAILED", error: "boom" });
+   });
+
+   describe("a shutdown", () => {
+      /** A run that unwinds as its build does: at its abort, with the loop's own error. */
+      const unwindsOnAbort = (signal: AbortSignal) =>
+         new Promise<void>((_resolve, reject) => {
+            const unwind = () =>
+               setTimeout(() => reject(new BuildCancelledError()), 5);
+            if (signal.aborted) unwind();
+            else signal.addEventListener("abort", unwind);
+         });
+
+      it("aborts a run in flight, waits for it to unwind, and records it FAILED as interrupted", async () => {
+         let signal: AbortSignal | undefined;
+         background().runInBackground("bg-shutdown", (s) => {
+            signal = s;
+            return unwindsOnAbort(s);
+         });
+
+         await ctx.service.stopRunsForShutdown({ drainMs: 0, cancelMs: 5_000 });
+
+         expect(signal?.aborted).toBe(true);
+         expect(ctx.service.runsInFlight).toBe(0);
+         expect(
+            ctx.repository.updateMaterialization.firstCall.args[1],
+         ).toMatchObject({
+            status: "FAILED",
+            error: "Interrupted: the server shut down",
+            // Interrupted, not cancelled: a host may build it again.
+            metadata: { errorCode: "RUN_INTERRUPTED", errorRetryable: true },
+         });
+      });
+
+      it("lets a run finish within the drain before interrupting anything", async () => {
+         let signal: AbortSignal | undefined;
+         background().runInBackground(
+            "bg-drained",
+            (s) =>
+               new Promise<void>((resolve) => {
+                  signal = s;
+                  setTimeout(resolve, 20);
+               }),
+         );
+
+         await ctx.service.stopRunsForShutdown({
+            drainMs: 5_000,
+            cancelMs: 5_000,
+         });
+
+         expect(signal?.aborted).toBe(false);
+         expect(ctx.repository.updateMaterialization.called).toBe(false);
+      });
+
+      it("interrupts a run the drain did not see finish", async () => {
+         let signal: AbortSignal | undefined;
+         background().runInBackground("bg-slow", (s) => {
+            signal = s;
+            return unwindsOnAbort(s);
+         });
+
+         await ctx.service.stopRunsForShutdown({
+            drainMs: 20,
+            cancelMs: 5_000,
+         });
+
+         expect(signal?.aborted).toBe(true);
+         expect(
+            ctx.repository.updateMaterialization.firstCall.args[1],
+         ).toMatchObject({ status: "FAILED" });
+      });
+
+      it("stops waiting for a run that ignores its abort once the cancel wait ends, and records nothing for it", async () => {
+         let finish!: () => void;
+         background().runInBackground(
+            "bg-stuck",
+            () => new Promise<void>((resolve) => (finish = resolve)),
+         );
+
+         const started = Date.now();
+         await ctx.service.stopRunsForShutdown({ drainMs: 0, cancelMs: 50 });
+
+         expect(Date.now() - started).toBeGreaterThanOrEqual(45);
+         expect(ctx.service.runsInFlight).toBe(1);
+         // Its record stays active for the next boot's sweep.
+         expect(ctx.repository.updateMaterialization.called).toBe(false);
+         finish();
+         await flush();
+      });
+
+      it("keeps a run stopped before the shutdown CANCELLED, not interrupted", async () => {
+         const bg = background();
+         bg.runInBackground("bg-stopped", (s) => unwindsOnAbort(s));
+         // The stop lands first; the shutdown comes while it unwinds.
+         bg.runningAbortControllers.get("bg-stopped")!.abort();
+         await ctx.service.stopRunsForShutdown({ drainMs: 0, cancelMs: 5_000 });
+
+         const recorded = ctx.repository.updateMaterialization.firstCall
+            .args[1] as { status: string; metadata?: unknown };
+         expect(recorded).toMatchObject({
+            status: "CANCELLED",
+            error: "Cancelled",
+         });
+         expect(recorded.metadata).toBeUndefined();
+      });
+
+      it("interrupts a run handed off after the shutdown began", async () => {
+         await ctx.service.stopRunsForShutdown({ drainMs: 0, cancelMs: 0 });
+         let signal: AbortSignal | undefined;
+         background().runInBackground("bg-late", (s) => {
+            signal = s;
+            return unwindsOnAbort(s);
+         });
+         await flush();
+
+         expect(signal?.aborted).toBe(true);
+         expect(
+            ctx.repository.updateMaterialization.firstCall.args[1],
+         ).toMatchObject({
+            status: "FAILED",
+            error: "Interrupted: the server shut down",
+         });
+      });
    });
 
    it("records CANCELLED when the run aborts cooperatively", async () => {

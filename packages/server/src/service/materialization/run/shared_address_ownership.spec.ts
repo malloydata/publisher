@@ -476,7 +476,6 @@ describe("the build loop: one ownership decision per shared table", () => {
                {
                   sourceEntityId: ADDRESS,
                   materializedTableId: "local-shared",
-                  generation: 1,
                   physicalTableName: "named_t",
                   realization: "COPY",
                },

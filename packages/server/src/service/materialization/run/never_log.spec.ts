@@ -170,7 +170,6 @@ describe("incremental refresh logs never carry a watermark value", () => {
       const instruction = {
          sourceEntityId: "abcdef1234567890",
          materializedTableId: "mt-1",
-         generation: 1,
          physicalTableName: "orders_v1",
          realization: "COPY",
          ...(params.reseed === undefined ? {} : { reseed: params.reseed }),
@@ -333,14 +332,12 @@ describe("build failure logs never carry the driver's message", () => {
             {
                sourceEntityId: "a1aaaaaaaaaaaaaa",
                materializedTableId: "mt-1",
-               generation: 1,
                physicalTableName: "t1",
                realization: "COPY",
             },
             {
                sourceEntityId: "a2bbbbbbbbbbbbbb",
                materializedTableId: "mt-2",
-               generation: 1,
                physicalTableName: "t2",
                realization: "COPY",
             },

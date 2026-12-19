@@ -14,7 +14,6 @@
  * committer does.
  */
 
-import { isGeneration } from "../domain/generation";
 import { parseSourceID } from "../../source_identity";
 import { rollupLabel } from "../domain/rollup_measures";
 import { tableNamesFoldCase } from "../domain/storage_table_path";
@@ -2477,20 +2476,14 @@ async function readableRollupBase(
 /**
  * `entry` with the generation its instruction named, written back as it
  * came. An entry's generation is the build that last wrote its table, so a
- * refresh that applied nothing (`refresh: "none"`) keeps the generation it
- * carries, that build's; one whose bound entry did not prove that build
- * takes the instruction's, a build of its own to every reader (a rebuild,
- * never a wrong row). An instruction without one writes an entry without
- * one.
+ * refresh that applied nothing (`refresh: "none"`) carries none. Optional:
+ * an instruction without one writes an entry without one. Nothing reads it.
  */
 export function withInstructedGeneration(
    entry: ManifestEntry,
    instruction: Pick<BuildInstruction, "generation">,
 ): ManifestEntry {
-   if (entry.refresh === "none" && isGeneration(entry.generation)) {
-      return entry;
-   }
-   return instruction.generation !== undefined
+   return instruction.generation !== undefined && entry.refresh !== "none"
       ? { ...entry, generation: instruction.generation }
       : entry;
 }
@@ -2519,9 +2512,6 @@ function withBuiltProvenance(
             ? { storageDestinationName: entryDestination(read) }
             : {}),
          ...(read.builtAt ? { builtAt: read.builtAt } : {}),
-         ...(isGeneration(read.generation)
-            ? { generation: read.generation }
-            : {}),
          ...(read.ledger ? { coveredThrough: read.ledger.coveredThrough } : {}),
       });
    }

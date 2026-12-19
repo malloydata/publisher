@@ -131,6 +131,8 @@
   },
   "shutdown": {
     "drainDurationSeconds": 0,
+    "runDrainSeconds": 0,
+    "runCancelSeconds": 10,
     "gracefulCloseTimeoutSeconds": 0
   },
   "retrieval": {

@@ -45,7 +45,6 @@ describe.skipIf(process.platform === "win32")(
          const instruction: BuildInstruction = {
             sourceEntityId: "abcdef1234567890",
             materializedTableId: "mt-1",
-            generation: 1,
             physicalTableName,
             realization: "COPY",
          };

@@ -13,7 +13,6 @@
  * package-relative.
  */
 
-import { isGeneration } from "../domain/generation";
 import {
    connectionRefusalDetail,
    pinBuild,
@@ -621,10 +620,6 @@ function builtFromAddresses(
             ? { storageDestinationName: entryDestination(entry) }
             : {}),
          ...(entry.builtAt ? { builtAt: entry.builtAt } : {}),
-         // Which build of it was read, counted at its own address.
-         ...(isGeneration(entry.generation)
-            ? { generation: entry.generation }
-            : {}),
          // An incremental upstream's boundary as read: an extension's range
          // ends no later (incremental_upstream.ts).
          ...(entry.ledger

@@ -374,7 +374,6 @@ for (const shape of SHAPES) {
                   sourceEntityId: reader.sourceEntityId,
                   physicalTableName: `pe_${shape.reader}__g2`,
                   materializedTableId: `mt-pe-${shape.reader}-g2`,
-                  generation: 2,
                   realization: "COPY",
                },
             ],

@@ -33,8 +33,7 @@
  * and acts on the verdict (the drop, the record of what it kept).
  */
 
-import { entryGeneration } from "./generation";
-import { namesExtractGeneration } from "./extract_generation";
+import { entryGeneration, namesExtractGeneration } from "./extract_generation";
 import { recordedTableKey } from "./physical_table";
 import {
    entryDestination,

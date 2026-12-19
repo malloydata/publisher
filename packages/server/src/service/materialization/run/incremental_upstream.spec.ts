@@ -385,22 +385,6 @@ describe("the parent a boundary records", () => {
       expect(ledgerParentOf(lineageOf())).toBeUndefined();
    });
 
-   it("names the parent's generation, counted at its address, when its entry names one", () => {
-      const parent = parentOf();
-      const named = {
-         ...parent,
-         entry: {
-            ...parent.entry!,
-            builtAddress: "parent-addr",
-            generation: 6,
-         },
-      };
-      expect(ledgerParentOf(lineageOf(named))).toEqual({
-         ...READ_PREVIOUS,
-         generation: 6,
-      });
-   });
-
    it("is read back from a bound entry's ledger, else its builtFrom", () => {
       const reads = boundParentReads([
          [

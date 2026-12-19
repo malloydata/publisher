@@ -8,7 +8,6 @@
  * concrete classes, and a spec can hand it a fake of exactly this surface.
  */
 
-import type { BoundBuild } from "./domain/types";
 import type { Connection as MalloyConnection } from "@malloydata/malloy";
 import type {
    Materialization,
@@ -79,11 +78,13 @@ export interface BoundTables {
     */
    boundParentReads(): ReadonlyMap<string, readonly LedgerParent[]>;
    /**
-    * Each bound entry's `builtAt`, `ledger`, `generation` and
-    * `builtAddress`, by content address: the build an incremental source's
-    * step starts from.
+    * Each bound entry's `builtAt` and `ledger`, by content address: the
+    * build an incremental source's step starts from.
     */
-   boundIncrementalEntries(): ReadonlyMap<string, BoundBuild>;
+   boundIncrementalEntries(): ReadonlyMap<
+      string,
+      Pick<ManifestEntry, "builtAt" | "ledger">
+   >;
    /** The column contract bound for the database table of `sourceID`. */
    boundTableContract(sourceID: string): ColumnContract | undefined;
 }

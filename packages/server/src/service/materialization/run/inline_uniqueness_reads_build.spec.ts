@@ -80,7 +80,6 @@ async function hostDriven(model = MODEL, orchestrated = true) {
          ...(orchestrated ? { sourceID: byName.get(name) } : {}),
          sourceEntityId: planned[byName.get(name)!],
          materializedTableId: `mt-${name}`,
-         generation: 1,
          physicalTableName: `${name}_t`,
          realization: "COPY",
       }) as BuildInstruction;

@@ -228,7 +228,6 @@ async function fixture(
                   sourceID: entryOf("c_mat")[0],
                   materializedTableId: `mt-${physicalTableName}`,
                   physicalTableName,
-                  generation: 1,
                   realization: "COPY",
                },
             ],

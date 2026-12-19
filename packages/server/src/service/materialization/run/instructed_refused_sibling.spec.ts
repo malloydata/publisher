@@ -98,7 +98,6 @@ function harness(
             {
                sourceEntityId: ADDRESS,
                materializedTableId: "mt-shared",
-               generation: 1,
                physicalTableName: "shared_v1",
                realization: "COPY",
             },

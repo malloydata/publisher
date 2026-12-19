@@ -372,7 +372,6 @@ describe("one freshness model for every mechanism, on a standalone server", () =
             sourceEntityId: s.sourceEntityId,
             materializedTableId: `host-${s.name}`,
             physicalTableName: `host_${s.name.replace(/[^A-Za-z0-9_]/g, "_")}`,
-            generation: 1,
             realization: "COPY",
          })),
       });

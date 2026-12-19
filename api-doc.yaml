@@ -278,6 +278,7 @@ paths:
         A name that differs only in letter case from an existing environment's is refused with a
         400: on a case-insensitive file system both would resolve to one directory. A package
         with no name or no location is refused with a 400 too.
+        A `syncs` list is stored with the environment: see `Environment.syncs`.
       requestBody:
         required: true
         content:
@@ -358,7 +359,12 @@ paths:
         modify environment settings, update the README, change the location, or update other
         environment-level properties. The environment must exist and be accessible.
         The update applies only to the environment the path names: a body whose `name` names
-        another environment is refused with a 400.
+        another environment is refused with a 400. A `syncs` list replaces the environment's
+        syncs, each entry merging into its stored sync by `name` as a connection entry does (a
+        `source`, `package` or `settings` it leaves out is kept, `null` clears `settings`, an
+        entry that is exactly `{name}` keeps the sync whole, and one that leaves out `secrets` keeps
+        them; a new sync without a `source` or a `package` is a 400). A `connections` or `storageDestinations` entry that
+        carries `syncs` is refused with a 400.
       parameters:
         - name: environmentName
           in: path
@@ -5835,6 +5841,11 @@ components:
       pattern: "^[a-zA-Z0-9_-]+$"
       description: Standard identifier pattern for resource names
 
+    SyncName:
+      type: string
+      pattern: "^[a-z][a-z0-9_]{0,62}$"
+      description: A sync's name, which is also its lake schema
+
     VersionIdPattern:
       type: string
       pattern: '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?(\+[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$'
@@ -6968,6 +6979,29 @@ components:
             destinations.
           items:
             $ref: "#/components/schemas/Connection"
+        syncs:
+          type: array
+          description: >
+            The environment's dlt sources, a sibling of `connections` and
+            `storageDestinations`. Each lands in the lake schema its name
+            gives, so no connection holds one. Stored apart from the
+            connections: a write to either leaves the other alone, and
+            deleting a connection leaves the syncs. A write replaces the list,
+            each entry merging into its stored sync by `name` as a connection
+            entry does: what it omits is kept (`source`, `package`, `settings`, `secrets`), an
+            entry that is exactly `{name}` keeps the sync whole, `null` clears
+            `settings`, and a new sync needs a `source`;
+            omitting the field leaves the stored syncs as they are. A read
+            returns each sync without its `secrets`, and `withheldFields`
+            names the ones that are set; `GET`, `POST` and `PATCH` of an
+            environment show them, while `/status` and the environment list
+            omit them.
+            When a sync is added, Publisher creates its schema in the catalog
+            of each managed connection that lists it in `readableSchemas`, if
+            a storage destination writes to that catalog, and re-opens the
+            environment's connections.
+          items:
+            $ref: "#/components/schemas/Sync"
         packages:
           type: array
           description: List of Malloy packages in this environment
@@ -6978,6 +7012,86 @@ components:
           description: Reserved for a per-environment theme override. Not yet
             populated by the server or applied by the client; viewers currently
             use the instance-level theme only.
+
+    Sync:
+      type: object
+      description: >
+        A dlt source with its settings and its write-only secrets, held by an
+        environment. A sync is named by the schema it lands in; it does not
+        run on its own. A new sync needs `source` and `package` (a write
+        without either is a 400), so only `name` is required here: an entry
+        for a stored sync may omit anything else, and the stored value is
+        kept. `null` clears `settings`, `secrets` or one secret.
+      additionalProperties: false
+      required:
+        - name
+      properties:
+        name:
+          allOf:
+            - $ref: "#/components/schemas/SyncName"
+          description: >
+            Names the sync within its environment, and its lake schema.
+            Lowercase letters, digits and underscores, starting with a letter,
+            at most 63 characters; `main`, `memory`, `system`, `temp`,
+            `information_schema`, `pg_catalog`, `materialized` and `staging`
+            are reserved.
+        source:
+          type: string
+          minLength: 1
+          pattern: "^builtin:[a-z][a-z0-9_]*$"
+          description: >
+            The dlt source the sync reads: `builtin:<name>`, a source the dlt
+            child ships. Anything else, a file source included, is refused with
+            a 400 whose message names `source`. Set on create;
+            a write may change it, and the stored sync takes the new one, with
+            none of the stored secrets unless the entry sends them again.
+        package:
+          type: string
+          minLength: 1
+          description: >
+            The package that owns the sync; nothing reads it yet. Required on a new sync; an entry that leaves it out
+            keeps the stored one. Not a secret, and returned on a read.
+        settings:
+          type: ["object", "null"]
+          additionalProperties: true
+          description: >
+            The source's non-secret settings (a start date, a list of
+            endpoints). Round-tripped verbatim on a read, so a credential belongs in `secrets`:
+            a write whose `settings` holds one is refused with a 400 naming the key. That is a value
+            under a key that names a secret, or a string, of any length, under a key that contains one or
+            anywhere below one (`stripe_api_key`, `db_password`) other than a few harmless compounds (`token_type`, `max_tokens`, `bypass_cache`, `bypass_ssl`, `cookie_name`, `credential_type`, and a few others); a string a redaction pass would mask (a token, a
+            `password=…`, an `Authorization` value: any `Bearer …`, or a token-shaped `Basic …`, `Digest …` or `Token …`); a `value`, `header_value` or `val` beside a `name`, `key`, `header`,
+            `header_name` or `param` that contains a secret's name, in any case (`{name: "X-Api-Key", value: …}`); the second of a pair whose first item contains a secret's name (`["X-Api-Key", …]`) when the pair is a list item or its
+            name is hyphenated, or, under a key ending in `header` or `headers`, when its name is a credential's exact name (`Authorization`); and a URL with a query string, userinfo or fragment, `user:password@host` included.
+            A number or a flag under such a key (`bypass_cache: true`) is allowed, as is an http(s) URL under `token_url` or `access_token_url`, and an object hint in a dlt `columns` map
+            keyed by a column name that contains a secret's name (`password_hash: {data_type: "text"}`); a column named as a secret (`password`), or a string directly under a column name, is still refused.
+        secrets:
+          type: ["object", "null"]
+          writeOnly: true
+          additionalProperties:
+            type: ["string", "null"]
+          description: >
+            The source's credentials, by the key the source reads (any name
+            but `__proto__`, `constructor` and `prototype`, which are refused).
+            Write-only: accepted on a write, never returned by a read, and
+            never logged. On an update a key left out keeps its stored value, a
+            key sent replaces it, and a key sent as an empty string or `null`
+            is removed; `secrets` sent as `null` removes them all. An entry
+            that changes `source` starts with no stored secrets, so a credential
+            given to one source is never read by another: it sends the ones it
+            needs again.
+            A write is refused with a 400 when a value is shorter than 8
+            characters (use the source's API token or a longer secret), holds a
+            NUL byte or is over 128 KiB less 64 bytes, or when the values, merged
+            with the stored ones, total over 1 MiB.
+        withheldFields:
+          type: array
+          readOnly: true
+          items:
+            type: string
+          description: >
+            Dotted paths of the stored fields a read does not return, by name
+            only: `secrets.<key>` for each secret that is set.
 
     PackageStatus:
       type: object
@@ -7935,19 +8049,11 @@ components:
           description: >-
             With `contract_missing` or `incompatible` (or, from an older
             server, `upstream_unread`): the
-            table generation the verdict judged, its `physicalTableName`, and
-            the `generation` (from 0.28.0) and `builtAt` its entry carried
-            (each absent when the entry carried none).
+            table generation the verdict judged, its `physicalTableName` and the `builtAt` its
+            entry carried (absent when the entry carried none).
           properties:
             physicalTableName:
               type: string
-            generation:
-              type: integer
-              format: int64
-              minimum: 1
-              description: >-
-                From 0.28.0: the judged entry's `generation`, the build the
-                verdict is about, counted at the table's address.
             builtAt:
               type: string
               format: date-time
@@ -15320,8 +15426,11 @@ components:
             `manifest.failures`: `false` when every source failed
             deterministically or was refused, `true` when any failure was
             transient, with the same rules as `SourceFailure.retryable`.
-            Absent when unclassified, for a cancelled run, and from a
-            Publisher that predates it.
+            It is also `true` on a run that was interrupted (see
+            `errorCode`). Absent when unclassified, for a cancelled run, and
+            from a Publisher that predates it.
+            `errorCode` (string) names why a FAILED run failed, where
+            Publisher has a code for it (see the property below).
             `errorAtCancel` (string) is set on a CANCELLED run whose last
             error was not the cancellation itself: the message of the failure
             the cancel raced, which `error` reports only as "Cancelled".
@@ -15337,6 +15446,22 @@ components:
             0.27.0.
           additionalProperties: true
           properties:
+            errorCode:
+              x-audience: [host, public]
+              type: string
+              description: >-
+                Why a FAILED run failed, as a code, where Publisher has one;
+                absent otherwise, and from a Publisher that predates it. An
+                open set: a client treats a code it does not know as a
+                generic failure. `RUN_INTERRUPTED`: the process running the
+                run went away mid-run, so its failure says nothing of its
+                inputs and building it again can succeed (`errorRetryable`
+                is `true`). Its process's shutdown interrupted it (`error`
+                "Interrupted: the server shut down"), a later boot found it
+                unsettled ("Interrupted: the server restarted during this
+                run"), or its lease lapsed. A host retries it, or lets its
+                next scheduled run rebuild it. It is FAILED, never
+                CANCELLED, which says someone asked for the run to stop.
             keptTables:
               type: array
               description: >-
@@ -16693,12 +16818,11 @@ components:
           minimum: 1
           description: >-
             The upstream entry's top-level `generation`, sent back as it
-            came, and carried onto the run's manifest with the reference: a
-            build over it names it in `builtFrom`, and an extract over it in
-            its `extract.upstreams`. A host echoes it on every reference whose
-            entry carries one; a reference without it costs its readers a
-            rebuild, never a wrong row. A value that is not an integer of 1
-            or more is dropped, never refused.
+            came. Accepted from 0.27.2 and carried onto the run's manifest
+            with the reference; 0.27.x reads nothing from it, and a value
+            that is not an integer of 1 or more is dropped, never refused.
+            Optional; from 0.28.0 a host echoes it on every reference whose
+            entry carries one.
         builtAddress:
           type: [string, "null"]
           description: >-
@@ -16805,19 +16929,19 @@ components:
             number of the address's one sequence for an incremental one;
             required, here or as the deprecated `extract.generation`. On a
             stored table's instruction: the host's number for this build of
-            the table, monotonic per the address the table is built at,
-            written back, as it came, as the top-level `generation` of the
-            manifest entry the build produces. Required from 0.28.0 on every
-            instruction, a stored table's and an extract's alike: one without
-            it, or with a value that is not an integer of 1 or more, is
-            refused (400 `BUILD_INSTRUCTIONS_INVALID`); 0.27.2 accepted it on
-            a stored instruction as optional. An entry's generation is the
-            build that last wrote its table: a refresh that applied nothing
-            keeps the previous one, so the number sent may be absent from the
-            manifest the run commits. 0.28.0 does not check it against an
-            earlier generation of the table; 0.29.0 may refuse a stored
-            instruction whose generation is not newer than the newest
-            Publisher has committed for the table's address. On an extract's instruction, when
+            the table, accepted from 0.27.2 and written back, as it came, as
+            the top-level `generation` of the manifest entry the build
+            produces. Optional in 0.27.x, where an instruction without it
+            builds as before and its entry carries none; required from 0.28.0.
+            An entry's generation is the build that last wrote its table; a
+            refresh that applied nothing carries none here, and from 0.28.0
+            keeps the previous one.
+            Publisher does not read it to decide anything in 0.27.x, and does
+            not check it against an earlier generation of the table; a later
+            release may refuse a stored instruction whose generation is not
+            newer than the newest it has committed for the table's address.
+            A value that is not an integer of 1 or more is refused (400
+            `BUILD_INSTRUCTIONS_INVALID`). On an extract's instruction, when
             both are sent they must be equal, or the request answers 400. `extract.generation` is read as a
             deprecated alias of this field: deprecated in 0.26.0, refusal
             (400) planned for 0.28.0. A run that read it records a
@@ -17004,14 +17128,6 @@ components:
               type: string
               format: date-time
               description: The parent entry's `builtAt` when the extension read it.
-            generation:
-              type: integer
-              format: int64
-              minimum: 1
-              description: >-
-                From 0.28.0: the parent entry's `generation` when the
-                extension read it, counted at the parent's address. Absent
-                when the parent's entry named none.
             coveredThrough:
               type: string
               description: >-
@@ -17049,9 +17165,9 @@ components:
           minimum: 1
           description: >-
             The upstream entry's `generation`: which build of that table was
-            read, counted at the upstream's own address. Written from 0.28.0
-            whenever the upstream's entry names one (absent for an entry
-            written before 0.28.0); kept as it came on an entry a host echoes.
+            read. Accepted from 0.27.2 on an entry a host echoes, and kept as
+            it came; 0.27.x does not write it and reads nothing from it.
+            Written from 0.28.0.
         contractDigest:
           type: string
           description: >-
@@ -17523,29 +17639,17 @@ components:
           format: int64
           minimum: 1
           description: >-
-            The generation of the build that last wrote the entry's table: an
-            integer of 1 or more, monotonic per the address the table was
-            built at (a stored entry's `builtAddress`, an extract's
-            `extract.address`); two generations of different addresses are
-            never equal and never ordered. Written on every entry a 0.28.0
-            build writes, a stored table's and an extract's alike, as its
-            build instruction named it, or, for a standalone run, as
-            Publisher minted it (one past the largest its run store knows at
-            the address). A carried or reused entry, and an incremental
-            refresh that applied nothing, keep the previous generation; a
-            delta is a new one. So the generation an instruction named may be
-            absent from the manifest its run commits. On a stored table's
-            entry the generation names a build, not a table to roll back to:
-            a stored build replaces its table's rows in place, so an older
-            stored entry names a table that now holds a newer build's rows.
-            A stored entry written before 0.28.0 names none: it is still
-            read, as a build of its own, counted and logged
-            (`deprecated-stored-entry-without-generation`); refusing it is
-            planned for 0.29.0. On an extract's entry Publisher also writes
-            it, for one release, as the deprecated `extract.generation`; it
-            reads this field first, and an entry whose two values differ is
-            refused. A host stores and echoes whichever it was given. An
-            entry whose host sends only
+            The generation of the build that wrote the entry's table, as its
+            build instruction named it. On an extract's entry Publisher writes
+            it here and, for one release, also as the deprecated
+            `extract.generation`; it reads this field first, and an entry
+            whose two values differ is refused. On a stored table's entry it
+            is written from 0.27.2 when the instruction named one, and absent
+            otherwise; 0.27.x carries it and reads nothing from it, and an
+            entry without it stays valid. An entry's generation is the build
+            that last wrote its table; a refresh that applied nothing carries
+            none here, and from 0.28.0 keeps the previous one. A host stores
+            and echoes whichever it was given. An entry whose host sends only
             `extract.generation` is read in 0.26.0, counted and logged
             (`deprecated-extract-generation-entry`); refusing it is planned
             for 0.27.0, so a host sends `generation`.
@@ -18321,9 +18425,10 @@ components:
         replica reports it), then drops it through the admin API's catalog
         route (`DELETE /catalogs/{catalog}/schemas/{schema}/tables/{table}`),
         which checks nothing. From 0.26.0 that admin route refuses a table in
-        a destination's build schema (`409 SCHEMA_IS_DESTINATION`) while an
-        environment on that server holds the destination, so a 0.26.0 host
-        uses `drop-storage-materialized-table`.
+        a destination's build schema (`409 SCHEMA_IS_DESTINATION`), and from
+        0.27.3 in a schema one of an environment's syncs lands in, while an
+        environment on that server holds the destination or the sync, so a
+        0.26.0 host uses `drop-storage-materialized-table`.
       required: [target, address, snapshot]
       properties:
         target:
@@ -18448,7 +18553,7 @@ components:
         the strict upstream rule. Its build is the one named, and the
         extract's `dataAsOf` is no newer than the start of the run (or
         incremental refresh) that built it.
-      required: [kind, sourceEntityId, physicalTableName]
+      required: [kind, sourceEntityId, physicalTableName, builtAt]
       properties:
         kind:
           type: string
@@ -18463,10 +18568,8 @@ components:
           type: string
           format: date-time
           description: >-
-            Its manifest entry's `builtAt`: when the build the extract read
-            finished. Optional from 0.28.0, provenance only; it names the
-            build only for a stored entry written before 0.28.0, which names
-            no generation.
+            Its manifest entry's `builtAt`: which build of the table the
+            extract read.
         generation:
           x-audience: host
           type: integer
@@ -18474,15 +18577,10 @@ components:
           minimum: 1
           description: >-
             Its manifest entry's `generation`: which build of the table the
-            extract read, counted at the stored table's address. Present on
-            every stored upstream Publisher writes from 0.28.0 whose entry
-            names one, which every entry a 0.28.0 build writes does; a stored
-            build instruction requires its generation from 0.28.0. Optional
-            in the schema: an echoed entry without one is accepted through
-            0.28.x, for a stored entry written before 0.28.0 (deprecated,
-            `stored-entry-without-generation`), which is named by its
-            `builtAt` alone; the build of an extract over a stored entry that
-            names neither is refused.
+            extract read. Accepted from 0.27.2 beside `builtAt` on an entry a
+            host echoes, and kept as it came; 0.27.x does not write it and
+            reads nothing from it. From 0.28.0 it is written and required,
+            and `builtAt` becomes optional.
 
     ExtractStatus:
       type: object

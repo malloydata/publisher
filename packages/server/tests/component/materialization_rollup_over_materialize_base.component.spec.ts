@@ -639,7 +639,6 @@ source: clipped is raw extend {
                   sourceEntityId: rollup.sourceEntityId,
                   materializedTableId: "host-rollup",
                   physicalTableName: `host_rollup_${Math.random().toString(36).slice(2, 8)}`,
-                  generation: 1,
                   realization: "COPY",
                },
             ],

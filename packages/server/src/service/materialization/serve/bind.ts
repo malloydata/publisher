@@ -488,14 +488,12 @@ export interface WidenedTable {
 
 /**
  * One bound table that no longer matches its column contract, which the bind
- * left out (it answers live): the generation it judged (`tableName`, its
- * `generation` and the `builtAt` it compared against), what changed, and
- * which columns.
+ * left out (it answers live): the generation it judged (`tableName`, and the
+ * `builtAt` it compared against), what changed, and which columns.
  */
 export interface IncompatibleTable {
    sourceEntityId: string;
    tableName: string;
-   generation?: number;
    builtAt?: string;
    code: IncompatibleCode;
    columns: string[];
@@ -622,9 +620,6 @@ export function applyObservedColumns(args: {
       const tableOf = {
          sourceEntityId: id,
          tableName: entry.tableName,
-         ...(entry.generation !== undefined
-            ? { generation: entry.generation }
-            : {}),
          ...(entry.builtAt ? { builtAt: entry.builtAt } : {}),
       };
       if (!verdict.ok) {

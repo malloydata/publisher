@@ -19,6 +19,7 @@
  *    table.
  */
 
+import { spyOnDuckDB } from "../../src/test_helpers/duckdb_prototype_spy";
 import { DuckDBConnection as MalloyDuckDBConnection } from "@malloydata/db-duckdb";
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import * as fs from "fs";
@@ -139,10 +140,7 @@ describe("a database rollup over a database #@ persist base", () => {
       ));
       statements = [];
       const runSQL = MalloyDuckDBConnection.prototype.runSQL;
-      spy = spyOn(
-         MalloyDuckDBConnection.prototype,
-         "runSQL",
-      ).mockImplementation(function (
+      spy = spyOnDuckDB("runSQL").mockImplementation(function (
          this: MalloyDuckDBConnection,
          sql: string,
          ...rest: unknown[]
@@ -568,7 +566,6 @@ source: summed is daily extend { ${where}dimension: big is total > 5 }
                   sourceEntityId: rollup.sourceEntityId,
                   materializedTableId: "host-rollup",
                   physicalTableName: `host_rollup_${Math.random().toString(36).slice(2, 8)}`,
-                  generation: 1,
                   realization: "COPY",
                },
             ],

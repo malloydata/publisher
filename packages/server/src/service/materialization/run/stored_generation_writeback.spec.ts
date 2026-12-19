@@ -2,11 +2,11 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * A stored table's build instruction names the host's `generation` for the
- * build, and the entry the build produces carries it back at the top level.
- * Required: an instruction without one is refused. A reference's
- * `generation` is carried with it, and names the build its readers read.
- * Built end to end on DuckDB.
+ * A stored table's build instruction may name the host's `generation` for
+ * the build, and the entry the build produces carries it back at the top
+ * level. Optional: an instruction without one builds as before, and its
+ * entry carries none. A reference's `generation` is carried with it and
+ * decides nothing. Built end to end on DuckDB.
  */
 
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
@@ -172,17 +172,16 @@ describe("a stored table's instruction generation", () => {
       expect(entry.extract).toBeUndefined();
    }, 120_000);
 
-   it("refuses an instruction without one, before any build", async () => {
-      let err: unknown;
-      try {
-         await buildDaily("sg_daily_plain");
-      } catch (e) {
-         err = e;
-      }
-      expect(err).toBeInstanceOf(BuildInstructionsInvalidError);
-      expect(String((err as Error).message)).toContain(
-         "carry no generation: a build instruction names the generation it builds",
-      );
+   it("without one, builds as before and writes an entry with none", async () => {
+      const without = await buildDaily("sg_daily_plain");
+      expect(without.status).toBe("MANIFEST_FILE_READY");
+      const plain = entryNamed(without, "daily");
+      expect("generation" in plain).toBe(false);
+      // The same build with a generation differs by that field alone.
+      const withIt = await buildDaily("sg_daily_plain", 2);
+      expect(withIt.status).toBe("MANIFEST_FILE_READY");
+      const named = entryNamed(withIt, "daily");
+      expect(stable(named)).toEqual({ ...stable(plain), generation: 2 });
    }, 120_000);
 
    it("refuses one that is not an integer of 1 or more, before any build", async () => {
@@ -225,7 +224,6 @@ describe("a stored table's instruction generation", () => {
                   physicalTableName: table,
                   materializedTableId: `mt-${table}`,
                   realization: "COPY",
-                  generation: 1,
                },
             ],
             referenceManifest: [reference],
@@ -251,16 +249,10 @@ describe("a stored table's instruction generation", () => {
          "MANIFEST_FILE_READY",
          "MANIFEST_FILE_READY",
       ]);
-      // The rollup built over the referenced table either way, alike but
-      // for the build of it its builtFrom names.
+      // The rollup built over the referenced table either way, alike.
       const plainRollup = entryNamed(plainRun, "rollup");
       const namedRollup = entryNamed(namedRun, "rollup");
-      const { builtFrom: namedFrom, ...namedRest } = stable(namedRollup);
-      const { builtFrom: plainFrom, ...plainRest } = stable(plainRollup);
-      expect(namedRest).toEqual(plainRest);
-      expect(namedFrom).toEqual([
-         { ...(plainFrom as object[])[0], generation: 5 },
-      ]);
+      expect(stable(namedRollup)).toEqual(stable(plainRollup));
       expect(namedRollup.builtFrom?.map((b) => b.physicalTableName)).toEqual([
          "sg_daily_ref",
       ]);
@@ -285,23 +277,11 @@ describe("the generation an instructed build writes back", () => {
       }
    });
 
-   it("keeps the generation of the build that last wrote the table for a refresh that applied nothing", () => {
-      const skipped: ManifestEntry = {
-         ...built,
-         refresh: "none",
-         generation: 2,
-      };
-      expect(withInstructedGeneration(skipped, { generation: 4 })).toEqual(
-         skipped,
-      );
-   });
-
-   it("is the instruction's for a refresh that applied nothing over a build it cannot prove", () => {
+   it("is none for an incremental refresh that applied nothing, which did not write the table", () => {
       const skipped: ManifestEntry = { ...built, refresh: "none" };
-      expect(withInstructedGeneration(skipped, { generation: 4 })).toEqual({
-         ...skipped,
-         generation: 4,
-      });
+      const entry = withInstructedGeneration(skipped, { generation: 4 });
+      expect(entry).toEqual(skipped);
+      expect("generation" in entry).toBe(false);
    });
 
    it("is none when the instruction names none", () => {

@@ -145,10 +145,10 @@ import {
    destinationTablePath,
 } from "../materialization/domain/destination_table_path";
 import {
+   entryGeneration,
    generationPrefix,
    type PlannedExtract,
 } from "../materialization/domain/extract_generation";
-import { entryGeneration } from "../materialization/domain/generation";
 import {
    freshnessBoundSeconds,
    freshnessWindowSeconds,
@@ -230,7 +230,8 @@ import {
    extractQueryShape,
    type ExtractQueryShape,
 } from "./extract_target_shape";
-import { extractPhysicalName, scrubPhysicalNames } from "./extract_name";
+import { extractPhysicalName } from "../address/extract_name";
+import { scrubPhysicalNames } from "./extract_name";
 import { renameIdentifiers } from "./extract_rename";
 import { isTransientDatabaseError } from "../../transient_database_errors";
 import {
@@ -994,7 +995,7 @@ function withUrlsNormalized(
 }
 
 /** `pattern` (a package-relative path, `*`, `?` and `**` allowed) as a regular expression. */
-function globRe(pattern: string): RegExp {
+export function globRe(pattern: string): RegExp {
    let re = "";
    for (let i = 0; i < pattern.length; i++) {
       const c = pattern[i];
@@ -1076,7 +1077,7 @@ function hashOf(
  * {@link PACKAGE_FILE_COUNT_CAP} and total at most
  * {@link PACKAGE_FILE_HASH_CAP} bytes.
  */
-async function packageFilesIdentity(
+export async function packageFilesIdentity(
    root: string,
    relative: string,
 ): Promise<{ identity: string } | { refused: string } | { missing: true }> {

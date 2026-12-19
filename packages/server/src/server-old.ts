@@ -138,7 +138,7 @@ export function registerLegacyRoutes(
          // server cannot read must not come back as a 200 that quietly omits it.
          processStorageDestinationsOrThrow(req.body?.storageDestinations ?? []);
          const environment = await environmentStore.addEnvironment(req.body);
-         return environment.serialize();
+         return environmentStore.serializeEnvironment(environment);
       }),
    );
 
@@ -151,7 +151,7 @@ export function registerLegacyRoutes(
          const environment = await environmentStore.getEnvironment(
             parseEnvironmentName(req.params.projectName),
          );
-         return environment.serialize();
+         return environmentStore.serializeEnvironment(environment);
       }),
    );
 
@@ -163,7 +163,7 @@ export function registerLegacyRoutes(
             req.params.projectName,
             req.body ?? {},
          );
-         return environment.serialize();
+         return environmentStore.serializeEnvironment(environment);
       }),
    );
 

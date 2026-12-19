@@ -224,7 +224,6 @@ describe("Materialization REST API: single-call (E2E)", () => {
                         sourceEntityId: source.sourceEntityId,
                         sourceID: source.sourceID,
                         materializedTableId: "mt-order-summary",
-                        generation: 1,
                         physicalTableName,
                         realization: "COPY",
                      },
@@ -275,7 +274,6 @@ describe("Materialization REST API: single-call (E2E)", () => {
                   {
                      sourceEntityId: "not-a-real-build-id",
                      materializedTableId: "mt",
-                     generation: 1,
                      physicalTableName: "t",
                      realization: "COPY",
                   },

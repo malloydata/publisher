@@ -24,8 +24,6 @@
  * Effects: the delta's SQL in the warehouse; logs and counts each step.
  */
 
-import type { BoundBuild } from "../domain/types";
-import { isGeneration } from "../domain/generation";
 import { captureDatabaseContract } from "./column_contract_capture";
 import { builtTableSchema } from "./database_schema_capture";
 import type { Connection as ReadConnectionSource } from "@malloydata/malloy";
@@ -244,21 +242,16 @@ export interface IncrementalRunContext {
     */
    skippedAdvancedBy?: Map<string, string>;
    /**
-    * The package's bound manifest entries' `builtAt`, `ledger`, `generation`
-    * and `builtAddress`, by content address, as bound when the run started:
-    * the build an incremental source's step starts from, as its entry names
-    * it. Each is read only while the entry's `ledger.advancedBy` is the
-    * recorded boundary's, so a bound manifest that lags the boundary in
-    * force proves nothing.
+    * The package's bound manifest entries' `builtAt` and `ledger`, by content
+    * address, as bound when the run started: the build an incremental
+    * source's step starts from, as its entry names it. Each is read only
+    * while the entry's `ledger.advancedBy` is the recorded boundary's, so a
+    * bound manifest that lags the boundary in force proves nothing.
     */
-   boundEntries?: ReadonlyMap<string, BoundBuild>;
-   /**
-    * For each source whose refresh applied nothing: the generation of the
-    * build that last wrote its table, by content address, when its bound
-    * entry is that build at this address. A refresh that applied nothing
-    * keeps it.
-    */
-   skippedGeneration?: Map<string, number>;
+   boundEntries?: ReadonlyMap<
+      string,
+      Pick<ManifestEntry, "builtAt" | "ledger">
+   >;
 }
 
 /** The `LedgerEntry` keys this release reads; any other key is an extension. */
@@ -700,19 +693,6 @@ function noteStep(
       (context.skippedAdvancedBy ??= new Map()).set(
          lineage.sourceEntityId,
          priorAdvancedBy,
-      );
-   }
-   // The build that last wrote the table, counted at its own address: what
-   // a refresh that writes nothing keeps.
-   if (
-      step.mode === "skip" &&
-      boundIsPrior &&
-      isGeneration(bound?.generation) &&
-      bound?.builtAddress === lineage.sourceEntityId
-   ) {
-      (context.skippedGeneration ??= new Map()).set(
-         lineage.sourceEntityId,
-         bound.generation,
       );
    }
    const parent = lineage.parent;
@@ -1598,29 +1578,11 @@ export async function refreshOneSourceIncrementally(params: {
          ),
       ),
       ...refreshFields(outcome.refresh),
-      ...keptGenerationFields(context, lineage, outcome.refresh),
       ...lateRowsFields(outcome.lateRows),
       ...mergeKeyNotUniqueFields(context, lineage),
       schema,
       ...(nativeSchema?.length ? { nativeSchema } : {}),
    };
-}
-
-/**
- * A refresh that applied nothing wrote no build: its entry keeps the
- * generation of the build that last wrote its table, when the bound entry
- * proves it ({@link IncrementalRunContext.skippedGeneration}).
- */
-function keptGenerationFields(
-   context: IncrementalRunContext,
-   lineage: IncrementalLineage,
-   did: "delta" | "none" | undefined,
-): { generation?: number } {
-   const kept =
-      did === "none"
-         ? context.skippedGeneration?.get(lineage.sourceEntityId)
-         : undefined;
-   return kept !== undefined ? { generation: kept } : {};
 }
 
 /**

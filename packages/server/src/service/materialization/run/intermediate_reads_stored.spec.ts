@@ -232,7 +232,6 @@ for (const shape of SHAPES) {
                   sourceEntityId: rollup!.sourceEntityId,
                   physicalTableName: "ir_rollup__g2",
                   materializedTableId: "mt-ir-rollup-g2",
-                  generation: 2,
                   realization: "COPY",
                },
             ],

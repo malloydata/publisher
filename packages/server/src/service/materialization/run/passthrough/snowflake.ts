@@ -116,6 +116,17 @@ const SNOWFLAKE_SESSION_PARAMETERS = [
 ] as const;
 
 /**
+ * What a build session sets beyond Malloy's live settings: that a statement
+ * whose client goes away is aborted (`ABORT_DETACHED_QUERY`). The account
+ * default lets a detached statement run, and bill, to its timeout, so a
+ * Publisher process that dies mid-read would leave its read running.
+ * Best-effort: a role that may not set it builds without it, logged.
+ */
+const SNOWFLAKE_BUILD_SESSION_PARAMETERS = [
+   "ALTER SESSION SET ABORT_DETACHED_QUERY = TRUE",
+] as const;
+
+/**
  * The settings a build session must hold before it reads, each with the
  * value Malloy's live session holds: a day or week bucket computed under
  * another is stored as another bucket than live answers.
@@ -144,6 +155,17 @@ export function snowflakeSessionParitySQL(secretName: string): string[] {
 }
 
 /**
+ * The statements that set a Snowflake build session's own parameters
+ * ({@link SNOWFLAKE_BUILD_SESSION_PARAMETERS}), each through the passthrough
+ * on `secretName`.
+ */
+export function snowflakeBuildSessionSQL(secretName: string): string[] {
+   return SNOWFLAKE_BUILD_SESSION_PARAMETERS.map((inner) =>
+      throughSnowflake(inner, secretName),
+   );
+}
+
+/**
  * The reads that check a Snowflake build session holds each required setting
  * ({@link SNOWFLAKE_REQUIRED_SETTINGS}), on the same handle the build reads
  * through: one `SHOW PARAMETERS … IN SESSION` each, with the value it must
@@ -164,7 +186,8 @@ export function snowflakeSessionCheckSQL(
 
 /**
  * Give a Snowflake build session the session parameters Malloy's live
- * connection runs with (`snowflakeSessionParitySQL`), before any read, so the
+ * connection runs with (`snowflakeSessionParitySQL`), and its own
+ * (`snowflakeBuildSessionSQL`), before any read, so the
  * stored rows are the rows live computes: the same UTC day and the same
  * Sunday week, and the same column-name case. Each is set the way the query
  * tag is; then `TIMEZONE` and `WEEK_START` are read back on the same handle
@@ -188,6 +211,16 @@ async function alignSnowflakeSession(
                statement: sql,
                code: errorCodeOf(error),
             },
+         );
+      }
+   }
+   for (const sql of snowflakeBuildSessionSQL(handle)) {
+      try {
+         await session.runSQL(sql);
+      } catch (error) {
+         logger.warn(
+            "Could not set ABORT_DETACHED_QUERY on the Snowflake build session; a read Publisher abandons may run on",
+            { statement: sql, code: errorCodeOf(error) },
          );
       }
    }

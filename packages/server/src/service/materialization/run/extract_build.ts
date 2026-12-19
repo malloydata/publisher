@@ -185,10 +185,7 @@ export interface StoredRead {
    upstreams: {
       sourceEntityId: string;
       physicalTableName: string;
-      /** The build of it read: its entry's generation, counted at its address. */
-      generation?: number;
-      /** When that build finished; the build's name for an entry written before generations. */
-      builtAt?: string;
+      builtAt: string;
       dataAsOf: string;
    }[];
 }
@@ -484,10 +481,7 @@ async function buildOne(
                    kind: "stored" as const,
                    sourceEntityId: u.sourceEntityId,
                    physicalTableName: u.physicalTableName,
-                   ...(u.generation !== undefined
-                      ? { generation: u.generation }
-                      : {}),
-                   ...(u.builtAt !== undefined ? { builtAt: u.builtAt } : {}),
+                   builtAt: u.builtAt,
                 })),
              }
            : {}),

@@ -65,13 +65,11 @@ interface Entry {
    sourceName?: string;
    physicalTableName: string;
    builtAt?: string;
-   generation?: number;
    dataAsOf?: string;
    builtFrom?: {
       sourceEntityId: string;
       physicalTableName: string;
       builtAt?: string;
-      generation?: number;
    }[];
 }
 
@@ -233,13 +231,10 @@ describe("a #(materialize) source inlining a join to a #@ persist source", () =>
       const [, ma] = entryNamed(scoped, "ma");
       const upstream = (name: string) => {
          const [sourceEntityId, e] = entryNamed(scoped, name);
-         // A build writes its generation: never absent on either side.
-         expect(e.generation).toBeGreaterThanOrEqual(1);
          return {
             sourceEntityId,
             physicalTableName: e.physicalTableName,
             builtAt: e.builtAt,
-            generation: e.generation,
          };
       };
       const byAddress = (a: { sourceEntityId: string }, b: typeof a) =>

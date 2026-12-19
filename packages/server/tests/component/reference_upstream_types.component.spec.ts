@@ -110,7 +110,6 @@ describe("a host's reference is checked against the nativeSchema it carries", ()
                sourceID: b.sourceID,
                materializedTableId: `mt-${table}`,
                physicalTableName: table,
-               generation: 1,
                realization: "COPY",
             },
          ],
