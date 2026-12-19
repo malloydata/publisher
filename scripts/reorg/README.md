@@ -11,7 +11,8 @@ generated, not hand-merged, so a rebase re-runs this script on the `main` of the
 
 ## What it moves
 
-`moves.json` is the move map of record, from the server structure plan accepted on 2026-12-18 (all
+`moves.json` is the move map of record, from the server structure plan accepted on 2026-12-18,
+[docs/design/server-structure.md](../../docs/design/server-structure.md) (all
 seven decisions: `Model` to `service/package/model.ts`, declared public files plus a lint rather than
 barrels, `service/server_root/`, `dialects/` to `service/connections/types/`, `package_load/` to
 `service/package/load/`, the export rule tree-wide, and materialization's moves as one batch). Paths
@@ -77,8 +78,8 @@ another directory has to be listed by hand. The two lint-fixture specs (`import_
 `malloy_lexer_ratchet`) are not rewritten: their paths are synthetic. Prettier formats what changed
 under `packages/server` only.
 
-History is not re-pointed: `CHANGELOG.md`, `RELEASE_NOTES.md`, `docs/releases/` and the upgrade guides
-keep the paths they were written with.
+History is not re-pointed: `CHANGELOG.md`, `RELEASE_NOTES.md`, `docs/releases/`, the upgrade guides
+and the design record `docs/design/server-structure.md` keep the paths they were written with.
 
 With M1 it applies the guard edits the moves need that are not paths (the plan's A1): R15 admits
 `service/locks/`, `deprecations/` and the hash primitives (`service/address/digest`), and its

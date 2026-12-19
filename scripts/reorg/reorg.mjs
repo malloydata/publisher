@@ -60,6 +60,8 @@ const HISTORY = [
   /^docs\/releases\//,
   /^docs\/upgrading-to-[\d.]+\.md$/,
   /^scripts\/reorg\//,
+  // The design record of these moves names both sides of each one.
+  /^docs\/design\/server-structure\.md$/,
 ];
 // Files whose string literals are src-relative module ids (no `src/`).
 const ID_FILES = [
