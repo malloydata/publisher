@@ -206,8 +206,9 @@ async function npm(
          return await runOrThrow(cmd, opts);
       } catch (e) {
          if (attempt >= 3) throw e;
+         const reason = (e as Error).message.split("\n")[0];
          log.info(
-            `${cmd.slice(0, 2).join(" ")} failed (attempt ${attempt} of 3), retrying in 20 s`,
+            `${cmd.slice(0, 2).join(" ")} failed (attempt ${attempt} of 3: ${reason}), retrying in 20 s`,
          );
          await Bun.sleep(20_000);
       }
@@ -340,7 +341,8 @@ async function main(): Promise<void> {
             "--loglevel=error",
             `@malloy-publisher/server@${fromVersion}`,
          ],
-         { cwd: releasedDir, timeoutMs: 10 * 60_000 },
+         // Three tries must fit the job's 30 minutes.
+         { cwd: releasedDir, timeoutMs: 6 * 60_000 },
       );
       const releasedEntry = path.join(
          releasedDir,
