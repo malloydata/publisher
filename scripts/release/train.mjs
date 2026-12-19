@@ -1401,9 +1401,11 @@ export class Train {
         ],
         { allowFail: true },
       );
-      const files = g("diff", "--name-only", "--diff-filter=U")
-        .split("\n")
-        .filter(Boolean);
+      // Only conflicts with both sides (rerere records nothing else, and
+      // `checkout -m` cannot recreate a modify/delete); -z keeps paths raw.
+      const files = [...conflictStages(g("ls-files", "-u", "-z").split("\0"))]
+        .filter(([, v]) => v.includes("2:") && v.includes("3:"))
+        .map(([p]) => p);
       // MERGE_RR can be empty when rerere already holds a resolution, so
       // the unmerged files decide.
       if (files.length) {
@@ -1479,7 +1481,19 @@ export class Train {
         }
         const mt = parseMergeTree(r.out);
         ({ tree: auto, conflicted } = mt);
-        for (const [p, sig] of mt.stages) resolved.set(`${p} ${sig}`, commit);
+        for (const [p, sig] of mt.stages) {
+          resolved.set(`${p} ${sig}`, commit);
+          // `main` merged into the train: the replay merges with the sides
+          // swapped (main is ours there).
+          const swapped = sig
+            .split(" ")
+            .map((x) => x.replace(/^[23]:/, (m) => (m === "2:" ? "3:" : "2:")))
+            .sort()
+            .join(" ");
+          if (!resolved.has(`${p} ${swapped}`)) {
+            resolved.set(`${p} ${swapped}`, commit);
+          }
+        }
       }
       const entries = parseNameStatus(
         this.git(
@@ -1530,6 +1544,24 @@ export class Train {
       taken.push(p);
     }
     return taken;
+  }
+
+  /** After a `git apply --3way` that left conflicts in `wt`: lets rerere
+   * resolve what it knows, stages each file it left without conflict
+   * markers, and returns the paths still unmerged. */
+  rerereUnmerged(wt) {
+    const g = (...a) => this.git("-C", wt, "--literal-pathspecs", ...a);
+    this.sh("git", ["-C", wt, ...RERERE, "rerere"], { allowFail: true });
+    const left = [];
+    for (const p of conflictStages(
+      g("ls-files", "-u", "-z").split("\0"),
+    ).keys()) {
+      const full = path.join(wt, p);
+      const text = existsSync(full) ? readFileSync(full, "utf8") : null;
+      if (text !== null && !/^(<{7}|>{7})( |$)/m.test(text)) g("add", "--", p);
+      else left.push(p);
+    }
+    return left;
   }
 
   /** Applies carried changes `c` (from `carried`) in worktree `wt`, on top of
@@ -1584,15 +1616,21 @@ export class Train {
         ["-C", wt, "apply", "--3way", "--index", "--whitespace=nowarn", patch],
         { allowFail: true },
       );
-      if (r.status !== 0) {
-        const unmerged = g("diff", "--name-only", "--diff-filter=U")
-          .split("\n")
-          .filter(Boolean);
+      // A conflict the train resolved later (a delta boarding that adopted
+      // this change differently): rerere, taught by learn(), repeats it.
+      // A failure that left no conflict (a patch git would not take) is fatal.
+      const unmerged =
+        r.status === 0
+          ? []
+          : g("ls-files", "-u").length
+            ? this.rerereUnmerged(wt)
+            : files;
+      if (unmerged.length) {
         throw new Error(
           [
             `replay step ${s.step} (#${s.pr}): the train's resolution in ${d.commit.slice(0, 12)} ` +
               "does not apply; nothing is merged. Files:",
-            ...(unmerged.length ? unmerged : files).map((f) => `  ${f}`),
+            ...unmerged.map((f) => `  ${f}`),
             r.err.trim(),
           ].join("\n"),
         );

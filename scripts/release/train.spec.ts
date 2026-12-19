@@ -1234,6 +1234,81 @@ describe("add and replay on a real repository", () => {
     );
     expect([...r.replay.steps[1].byTrain].sort()).toEqual(["x1.txt", "x2.txt"]);
   });
+
+  const onMainAndDetach = (files: Record<string, string>) => {
+    git(seed, "checkout", "-q", "main");
+    for (const [f, text] of Object.entries(files)) {
+      writeFileSync(path.join(seed, f), text);
+    }
+    git(seed, "add", ".");
+    git(seed, "commit", "-q", "-m", Object.keys(files).join(" "));
+    git(seed, "push", "-q", "origin", "main");
+    git(work, "fetch", "-q", "origin");
+    git(work, "checkout", "-q", "--detach", "origin/main");
+  };
+
+  it("repeats a carried change a later delta boarding resolved against", async () => {
+    // The train fixes g2.txt while resolving #11 × #12; #11's fix then
+    // changes the same line, and boarding it resolves that conflict. The
+    // replay merges #11's fix first, so #12's carried g2.txt conflicts, and
+    // the train's own later resolution (rerere) settles it.
+    onMainAndDetach({ "f2.txt": "1\n2\n3\n", "g2.txt": "g1\ng2\ng3\n" });
+    const t = new Train({
+      sh: sh as never,
+      log: () => {},
+      branch: "train/five",
+      dir: path.join(root, "manifest5"),
+    });
+    commitOn(11, "f2.txt", "1\nF11\n3\n");
+    commitOn(12, "f2.txt", "1\nF12\n3\n");
+    expect(t.add({ pr: 11 }).status).toBe("boarded");
+    expect(t.add({ pr: 12 }).status).toBe("conflict");
+    writeFileSync(path.join(work, "f2.txt"), "1\nAB\n3\n");
+    writeFileSync(path.join(work, "g2.txt"), "g1 by the train\ng2\ng3\n");
+    git(work, "add", "f2.txt", "g2.txt");
+    t.addResume();
+    commitOn(11, "g2.txt", "g1 by 11\ng2\ng3\n");
+    expect(t.add({ pr: 11 }).status).toBe("conflict");
+    writeFileSync(path.join(work, "g2.txt"), "g1 by 11\ng2\ng3\n");
+    git(work, "add", "g2.txt");
+    t.addResume();
+    const checkpoint = git(work, "rev-parse", "HEAD");
+    const r = await t.replay({ checkpoint });
+    expect(r.status).toBe("dry-run");
+    expect(r.replay.headTree).toBe(
+      git(work, "rev-parse", `${checkpoint}^{tree}`),
+    );
+  });
+
+  it("replays a modify/delete conflict the train resolved", async () => {
+    onMainAndDetach({ "md.txt": "m1\nm2\n", "k.txt": "1\n2\n3\n" });
+    const t = new Train({
+      sh: sh as never,
+      log: () => {},
+      branch: "train/six",
+      dir: path.join(root, "manifest6"),
+    });
+    commitOn(13, "k.txt", "1\nK13\n3\n");
+    commitOn(14, "k.txt", "1\nK14\n3\n");
+    commitOn(15, "md.txt", "m1\nm2 changed\n");
+    commitOn(15, "x15.txt", "x\n");
+    expect(t.add({ pr: 13 }).status).toBe("boarded");
+    expect(t.add({ pr: 14 }).status).toBe("conflict");
+    writeFileSync(path.join(work, "k.txt"), "1\nK13 K14\n3\n");
+    git(work, "rm", "-q", "md.txt");
+    git(work, "add", "k.txt");
+    t.addResume();
+    expect(t.add({ pr: 15 }).status).toBe("conflict");
+    git(work, "rm", "-q", "md.txt");
+    t.addResume();
+    const checkpoint = git(work, "rev-parse", "HEAD");
+    const r = await t.replay({ checkpoint });
+    expect(r.status).toBe("dry-run");
+    expect(r.replay.headTree).toBe(
+      git(work, "rev-parse", `${checkpoint}^{tree}`),
+    );
+    expect(r.replay.steps[2].byTrain).toEqual(["md.txt"]);
+  });
 });
 
 describe("the replay's resolution helpers", () => {
