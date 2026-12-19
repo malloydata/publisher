@@ -161,18 +161,11 @@ export interface PlannedExtract {
    freshnessMaxSeconds?: number;
    /** The columns declared to compare exactly once extracted. */
    exactCompare: string[];
-   /** The retired `storage=` declaration it was generated from, when it was. */
-   generatedFrom?: ExtractPlanWire["generatedFrom"];
    /**
     * Its `#(extract)`'s `query_metadata`: its origin reads carry it over the
     * package's. Never on the wire.
     */
    queryMetadata?: Record<string, string>;
-   /**
-    * A generated extract's decision digest (extract_scan.ts), which its
-    * build records in its generation's snapshot tag. Never on the wire.
-    */
-   decision?: string;
    /**
     * The package-file patterns its address hashes (a CSV in the package),
     * as written: its build checks it read the files its load hashed
@@ -323,8 +316,7 @@ type GenerationCarrier = { generation?: unknown; extract?: object };
 
 /**
  * The generation a manifest entry names, read as {@link namedGeneration}
- * reads it (the top-level field first), or undefined when it names none or
- * its two fields differ.
+ * reads it, or undefined when it names none.
  */
 export function entryGeneration(entry: GenerationCarrier): number | undefined {
    const named = namedGeneration(entry);
@@ -335,25 +327,22 @@ export function entryGeneration(entry: GenerationCarrier): number | undefined {
 
 /**
  * The generation a build instruction or a manifest entry names: its
- * top-level `generation`, else `extract.generation`, the deprecated alias
- * read for one release (`viaAlias`). A problem when both are present and
- * differ. Neither is checked here to be a generation ({@link isGeneration}).
- * deprecation:extract-generation
+ * top-level `generation`. A problem when it names one only as
+ * `extract.generation`, a name that is no longer read. Not checked here to
+ * be a generation ({@link isGeneration}).
  */
 export function namedGeneration(
    x: GenerationCarrier,
-): { generation: unknown; viaAlias: boolean } | { problem: string } {
-   const top = x.generation;
-   const alias = (x.extract as { generation?: unknown } | undefined)
+): { generation: unknown } | { problem: string } {
+   const nested = (x.extract as { generation?: unknown } | undefined)
       ?.generation;
-   if (top !== undefined && alias !== undefined && top !== alias) {
+   if (x.generation === undefined && nested !== undefined) {
       return {
-         problem: `its generation ${String(top)} and its extract.generation ${String(alias)} differ: send generation alone (extract.generation is its deprecated alias)`,
+         problem:
+            "it names its generation only as extract.generation, which is no longer read: send it as generation",
       };
    }
-   return top !== undefined
-      ? { generation: top, viaAlias: false }
-      : { generation: alias, viaAlias: alias !== undefined };
+   return { generation: x.generation };
 }
 
 /**
@@ -503,9 +492,6 @@ export function extractManifestEntry(
    const extract: ExtractFields = {
       target: planned.target,
       address: planned.address,
-      // The deprecated mirror of the entry's `generation`, for one release.
-      // deprecation:extract-generation
-      generation: order.generation,
       // Every generation names the snapshot it is read at: a full one the
       // snapshot that created its table, an incremental one the snapshot
       // holding its delta, beside the generation it extends.
@@ -571,7 +557,7 @@ export function extractTargetFormOf(
 
 /**
  * The plan's mechanism for an extract (`origin` in v0): `query` for a named
- * query, `view` for a view, `persist` for a query-shaped source.
+ * query, `view` for a view, `materialize` for a query-shaped source.
  */
 export function extractOriginOf(
    planned: Pick<PlannedExtract, "targetKind">,
@@ -579,7 +565,7 @@ export function extractOriginOf(
    return planned.targetKind === "view"
       ? "view"
       : planned.targetKind === "source"
-        ? "persist"
+        ? "materialize"
         : "query";
 }
 
@@ -590,9 +576,6 @@ export function extractPlanWire(planned: PlannedExtract): ExtractPlanWire {
       address: planned.address,
       ...extractTargetFormOf(planned),
       modelPath: planned.modelPath,
-      ...(planned.generatedFrom
-         ? { generatedFrom: { ...planned.generatedFrom } }
-         : {}),
       exactCompare: [...planned.exactCompare],
    };
 }

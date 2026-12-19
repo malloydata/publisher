@@ -235,8 +235,6 @@ const ENTRY_EXPORTS = [
    "./text/source_map:sourceChain",
    "./plan_lifecycle:BUILD_PLAN_REFRESH_WAIT_MS",
    "./plan_lifecycle:reportRefusedLoadPlan",
-   "./reads/gate_reads:gateReadsOfSource",
-   "./reads/gate_reads:queryFilterReadsOfQuery",
    "./run/cron_evaluator:CronEvaluator",
    "./run/ducklake_table_stats:readDuckLakeTableStats",
    "./run/extract_catalog:snapshotsChangingTables",

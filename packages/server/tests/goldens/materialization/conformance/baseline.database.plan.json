@@ -1,30 +1,6 @@
 {
   "internal": {
-    "annotationFindings": [
-      {
-        "at": {
-          "range": {
-            "end": {
-              "character": 24,
-              "line": 3
-            },
-            "start": {
-              "character": 0,
-              "line": 3
-            }
-          },
-          "url": "<pkg>/m.malloy"
-        },
-        "code": "deprecated-persist-keys",
-        "key": "name",
-        "message": "#@ persist source \"daily\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. 0.28.0 fails the load (`persist-retired`)",
-        "model": "m.malloy",
-        "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"daily\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
-        "route": "@",
-        "subject": "daily"
-      }
-    ],
+    "annotationFindings": [],
     "builds": [
       {
         "connectionName": "duckdb",
@@ -62,12 +38,17 @@
             "column": "n",
             "computed": false,
             "dimension": "n"
+          },
+          {
+            "column": "big",
+            "computed": true,
+            "dimension": "big",
+            "zoneFree": true
           }
         ],
         "persist": {
           "name": "daily"
         },
-        "persistSynonym": true,
         "sourceID": "daily@<pkg>/m.malloy",
         "sourceName": "daily",
         "storedColumns": [
@@ -86,6 +67,10 @@
           {
             "name": "n",
             "type": "BIGINT"
+          },
+          {
+            "name": "big",
+            "type": "BOOLEAN"
           }
         ],
         "zoneFreeRows": true
@@ -102,15 +87,7 @@
       "daily@<pkg>/m.malloy": "m.malloy"
     }
   },
-  "loadWarnings": [
-    {
-      "code": "deprecated-persist-keys",
-      "message": "#@ persist source \"daily\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. 0.28.0 fails the load (`persist-retired`); write `#(materialize) name=\"daily\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
-      "model": "m.malloy",
-      "severity": "warn",
-      "subject": "daily"
-    }
-  ],
+  "loadWarnings": [],
   "wirePlan": {
     "graphs": [
       {
@@ -130,7 +107,6 @@
     "refusedSources": {},
     "sources": {
       "daily@<pkg>/m.malloy": {
-        "addressScheme": "publisher-stored/1",
         "annotationFields": {
           "name": "daily"
         },
@@ -150,6 +126,10 @@
           {
             "name": "n",
             "type": "number"
+          },
+          {
+            "name": "big",
+            "type": "boolean"
           }
         ],
         "connectionName": "duckdb",
@@ -161,9 +141,9 @@
         "preaggregate": null,
         "queryMetadata": null,
         "refresh": null,
-        "sourceEntityId": "0570d4caf681b54fa22a85e03168201f665e9fbafa32e84a774dd1a9675711a1",
+        "sourceEntityId": "9bb02ad5a6d9a5376a2b6505820469260321bc0737501bc008f516da04b133b3",
         "sourceID": "daily@<pkg>/m.malloy",
-        "sql": "sha256:32674d621b070b94"
+        "sql": "sha256:f8cfa730b6c190d7"
       }
     }
   }

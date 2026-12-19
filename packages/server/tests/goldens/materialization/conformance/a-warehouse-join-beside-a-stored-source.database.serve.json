@@ -10,13 +10,7 @@
     "verdicts": [
       "cust_b:serves"
     ],
-    "warnings": [
-      {
-        "code": "deprecated-persist-keys",
-        "message": "#@ persist source \"cust_b\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. 0.28.0 fails the load (`persist-retired`); write `#(materialize) name=\"cust_b\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
-        "subject": "cust_b"
-      }
-    ]
+    "warnings": []
   },
   "queries": [
     {
@@ -61,7 +55,7 @@
             "origin": "materialize",
             "outcome": "used",
             "sourceName": "cust_b",
-            "tableId": "698964b3b723614ac770da0cadac110c2adf09b8e1598b21220720ff29589d8c"
+            "tableId": "f234b5b635601c6ab30e41520cbfb0ca5dea189f42b4cf1a6e29af2245250b6a"
           }
         ],
         "notConsidered": [],
@@ -79,7 +73,7 @@
           "measuredOn": "table",
           "mode": "local",
           "origin": "materialize",
-          "tableId": "698964b3b723614ac770da0cadac110c2adf09b8e1598b21220720ff29589d8c",
+          "tableId": "f234b5b635601c6ab30e41520cbfb0ca5dea189f42b4cf1a6e29af2245250b6a",
           "tableSql": "sha256:5d62a6d40bafd18e",
           "tier": "database",
           "via": "served_copy"
@@ -137,7 +131,7 @@
             "origin": "materialize",
             "outcome": "used",
             "sourceName": "cust_b",
-            "tableId": "698964b3b723614ac770da0cadac110c2adf09b8e1598b21220720ff29589d8c"
+            "tableId": "f234b5b635601c6ab30e41520cbfb0ca5dea189f42b4cf1a6e29af2245250b6a"
           }
         ],
         "notConsidered": [],
@@ -157,7 +151,7 @@
           "measuredOn": "table",
           "mode": "local",
           "origin": "materialize",
-          "tableId": "698964b3b723614ac770da0cadac110c2adf09b8e1598b21220720ff29589d8c",
+          "tableId": "f234b5b635601c6ab30e41520cbfb0ca5dea189f42b4cf1a6e29af2245250b6a",
           "tableSql": "sha256:a92106a08b3223c2",
           "tier": "database",
           "via": "served_copy"

@@ -1,30 +1,6 @@
 {
   "internal": {
-    "annotationFindings": [
-      {
-        "at": {
-          "range": {
-            "end": {
-              "character": 34,
-              "line": 9
-            },
-            "start": {
-              "character": 0,
-              "line": 9
-            }
-          },
-          "url": "<hammer>/wmf/wmf.malloy"
-        },
-        "code": "deprecated-persist-keys",
-        "key": "name",
-        "message": "#@ persist source \"_orders_fact\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. 0.28.0 fails the load (`persist-retired`)",
-        "model": "wmf.malloy",
-        "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"wmf_orders_fact\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
-        "route": "@",
-        "subject": "_orders_fact"
-      }
-    ],
+    "annotationFindings": [],
     "builds": [
       {
         "connectionName": "orders_pg",
@@ -86,7 +62,6 @@
         "persist": {
           "name": "wmf_orders_fact"
         },
-        "persistSynonym": true,
         "readTimeTerms": [
           {
             "at": [
@@ -181,7 +156,6 @@
     "refusedSources": {},
     "sources": {
       "_orders_fact@<hammer>/wmf/wmf.malloy": {
-        "addressScheme": "publisher-stored/1",
         "annotationFields": {
           "name": "wmf_orders_fact"
         },
@@ -212,9 +186,9 @@
         "preaggregate": null,
         "queryMetadata": null,
         "refresh": null,
-        "sourceEntityId": "f450065535a6f7a86a8072120c95397959008d08601b87e06b4f18d753187ca9",
+        "sourceEntityId": "8b630499659efdab15567105ff8bb72fb50a39bfc43a4cd74aadbc9735fcb995",
         "sourceID": "_orders_fact@<hammer>/wmf/wmf.malloy",
-        "sql": "sha256:6ef54ac9444e1bcc",
+        "sql": "sha256:0f2f2c72fe5f0030",
         "strippedTerms": [
           {
             "code": "org_id = $ORG_ID",

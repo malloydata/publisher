@@ -79,7 +79,7 @@ describe("computeServeVerdicts", () => {
          } as never,
       });
       expect(verdicts.map((v) => [v.sourceName, v.origin])).toEqual([
-         ["orders", "persist"],
+         ["orders", "materialize"],
          ["mat", "materialize"],
          ["ops__by_carrier__view", "view"],
          ["top__query", "query"],
@@ -93,7 +93,7 @@ describe("computeServeVerdicts", () => {
       expect(unbound).toMatchObject({
          sourceName: "orders",
          tier: "database",
-         origin: "persist",
+         origin: "materialize",
          verdict: "awaiting_build",
       });
       const [bound] = computeServeVerdicts(
@@ -343,7 +343,7 @@ describe("computeServeVerdicts", () => {
       expect(
          verdicts.map((v) => [v.sourceName, v.origin, v.verdict, v.reason]),
       ).toEqual([
-         ["daily", "persist", "serves", undefined],
+         ["daily", "materialize", "serves", undefined],
          ["daily__rollup__category__1a2b3c4d", "rollup", "serves", undefined],
       ]);
    });
@@ -438,7 +438,7 @@ describe("reachableSourceIDs", () => {
       notServedIn: [{ model: "m.malloy", reasons: ["compile_failed"] }],
    };
 
-   it("judges a #(materialize) and a #@ persist source alike when no copy reads its table", () => {
+   it("judges a #(materialize) and a #(materialize) source alike when no copy reads its table", () => {
       const judged = (materialize: "serves" | undefined) =>
          computeServeVerdicts(
             facts([plan("orders")], {

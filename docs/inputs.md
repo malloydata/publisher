@@ -819,9 +819,8 @@ when the broken binding is upstream, the input a build reads:
 
 `refuse` changes only the case where no stored table satisfies the contract: within the bound,
 the table still answers, marked stale past the window ([freshness](freshness.md), Decision 6).
-`stale_ok` is retired in 0.25.0 (decided 2026-12-12; earlier drafts said 0.24.0, which did not ship
-it): it is read as `refuse` past the bound, with the load warning `freshness-stale-ok-retired`
-telling the author to write `refuse`; within the bound the table serves stale
+`stale_ok` was retired in 0.25.0, read as `refuse` past the bound with a load warning, and fails
+the load from 0.28.0, which names the fix: write `refuse`. Within the bound the table serves stale
 anyway.
 
 This replaces two behaviours of Publisher on main: a source whose upstream changed under its table

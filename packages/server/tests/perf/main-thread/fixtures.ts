@@ -117,13 +117,13 @@ source: orders is duckdb.table('data/orders.parquet') extend {
     revenue is amount.sum()
 }
 
-#@ persist name="mtr_mini_by_category"
+#(materialize) name="mtr_mini_by_category"
 source: by_category is orders -> {
   group_by: category
   aggregate: order_count, revenue
 }
 
-#@ persist name="mtr_mini_by_region"
+#(materialize) name="mtr_mini_by_region"
 source: by_region is orders -> {
   group_by: region
   aggregate: order_count, revenue
@@ -160,7 +160,7 @@ function matModel(indexReports = false): string {
          `import { ${r.over} } from "model_${r.over.split("_")[1].padStart(2, "0")}.malloy"`,
    );
    const rollups = ROLLUPS.map(
-      (r) => `#@ persist name="mtr_${r.name}"
+      (r) => `#(materialize) name="mtr_${r.name}"
 source: ${r.name} is ${r.over} -> {
   group_by: ${r.keys}
   aggregate:

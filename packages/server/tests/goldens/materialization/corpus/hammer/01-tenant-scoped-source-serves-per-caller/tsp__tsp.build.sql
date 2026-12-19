@@ -5,30 +5,24 @@
 -- ==== source orders
 -- sourceID: orders@<hammer>/tsp/tsp.malloy
 -- connection: orders_pg
--- sourceEntityId: 5d3194d3b8ec27222f8735302cf2fb013f4d5afe6682bf1c9d7185b3d81287a8
--- compiler key: b70997a611486d9e251b1e3bf78bf04e973b4429213e5933e3a99c2cd7c2ab56
+-- sourceEntityId: 0b90ad49dc296f57936aa9f120a3712bc5b2338b710d3e1092d55721b930a6db
+-- compiler key: 0b90ad49dc296f57936aa9f120a3712bc5b2338b710d3e1092d55721b930a6db (the sourceEntityId)
 -- build SQL:
+WITH __stage0 AS (
+  SELECT 
+     base."amount" as "amount",
+     base."order_id" as "order_id",
+     base."org_id" as "org_id"
+  FROM (SELECT order_id, org_id, amount FROM public.tsp_orders) as base
+)
 SELECT 
    base."amount" as "amount",
    base."order_id" as "order_id",
    base."org_id" as "org_id"
-FROM (SELECT order_id, org_id, amount FROM public.tsp_orders) as base
+FROM __stage0 as base
+WHERE true
 
 -- generated files
-
--- ==== <hammer>/tsp/tsp.malloy
-##! experimental.persistence
-##! experimental.givens
-
-given:
-  ORG_ID :: number is 1
-
-source: raw is orders_pg.sql('SELECT order_id, org_id, amount FROM public.tsp_orders')
-
-                              
-source: orders is raw -> { select: * } extend {
-  where: org_id = $ORG_ID
-}
 
 -- ==== <hammer>/tsp/tsp.malloy.0.materialize-build.malloy
 ##! experimental.persistence
@@ -39,7 +33,7 @@ given:
 
 source: raw is orders_pg.sql('SELECT order_id, org_id, amount FROM public.tsp_orders')
 
-                              
+#(materialize) name="tsp_orders_t"
 source: orders is raw -> { select: * } extend {
   where: true
 }
@@ -50,6 +44,11 @@ import { orders__mat__base is orders } from 'tsp.malloy.0.materialize-build.mall
 import { ORG_ID } from 'tsp.malloy'
 
 #@ persist name="tsp_orders_t"
-source: orders__mat is orders__mat__base extend {
+source: orders__mat is orders__mat__base -> {
+  select:
+    amount,
+    order_id,
+    org_id
+} extend {
   where: org_id = $ORG_ID
 }

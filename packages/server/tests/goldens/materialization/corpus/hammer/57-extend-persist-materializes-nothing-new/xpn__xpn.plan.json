@@ -1,59 +1,14 @@
 {
   "internal": {
-    "annotationFindings": [
-      {
-        "at": {
-          "range": {
-            "end": {
-              "character": 28,
-              "line": 4
-            },
-            "start": {
-              "character": 0,
-              "line": 4
-            }
-          },
-          "url": "<hammer>/xpn/xpn.malloy"
-        },
-        "code": "deprecated-persist-keys",
-        "key": "name",
-        "message": "#@ persist source \"daily\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. 0.28.0 fails the load (`persist-retired`)",
-        "model": "xpn.malloy",
-        "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"daily_tbl\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
-        "route": "@",
-        "subject": "daily"
-      },
-      {
-        "at": {
-          "range": {
-            "end": {
-              "character": 37,
-              "line": 12
-            },
-            "start": {
-              "character": 0,
-              "line": 12
-            }
-          },
-          "url": "<hammer>/xpn/xpn.malloy"
-        },
-        "code": "deprecated-persist-keys",
-        "key": "name",
-        "message": "#@ persist source \"daily_with_avg\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. 0.28.0 fails the load (`persist-retired`)",
-        "model": "xpn.malloy",
-        "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"daily_with_avg_tbl\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
-        "route": "@",
-        "subject": "daily_with_avg"
-      }
-    ],
+    "annotationFindings": [],
     "builds": [
       {
         "connectionName": "orders_pg",
         "dependsOn": {
           "daily@<hammer>/xpn/xpn.malloy": [],
-          "daily_with_avg@<hammer>/xpn/xpn.malloy": []
+          "daily_with_avg@<hammer>/xpn/xpn.malloy": [
+            "daily@<hammer>/xpn/xpn.malloy"
+          ]
         },
         "order": [
           "daily@<hammer>/xpn/xpn.malloy",
@@ -88,7 +43,6 @@
         "persist": {
           "name": "daily_tbl"
         },
-        "persistSynonym": true,
         "sourceID": "daily@<hammer>/xpn/xpn.malloy",
         "sourceName": "daily",
         "storedColumns": [
@@ -109,6 +63,39 @@
       },
       "daily_with_avg@<hammer>/xpn/xpn.malloy": {
         "buildSourceName": "daily_with_avg__mat",
+        "buildsOver": {
+          "declaration": {
+            "range": {
+              "end": {
+                "character": 1,
+                "line": 10
+              },
+              "start": {
+                "character": 8,
+                "line": 5
+              }
+            },
+            "url": "<hammer>/xpn/xpn.malloy"
+          },
+          "mode": {},
+          "path": [
+            {
+              "range": {
+                "end": {
+                  "character": 1,
+                  "line": 15
+                },
+                "start": {
+                  "character": 8,
+                  "line": 13
+                }
+              },
+              "url": "<hammer>/xpn/xpn.malloy"
+            }
+          ],
+          "sourceID": "daily@<hammer>/xpn/xpn.malloy",
+          "sourceName": "daily"
+        },
         "columns": [
           {
             "column": "order_date",
@@ -124,12 +111,17 @@
             "column": "num_orders",
             "computed": false,
             "dimension": "num_orders"
+          },
+          {
+            "column": "avg_order_value",
+            "computed": true,
+            "dimension": "avg_order_value",
+            "zoneFree": true
           }
         ],
         "persist": {
           "name": "daily_with_avg_tbl"
         },
-        "persistSynonym": true,
         "sourceID": "daily_with_avg@<hammer>/xpn/xpn.malloy",
         "sourceName": "daily_with_avg",
         "storedColumns": [
@@ -144,6 +136,10 @@
           {
             "name": "num_orders",
             "type": "BIGINT"
+          },
+          {
+            "name": "avg_order_value",
+            "type": "DOUBLE"
           }
         ],
         "zoneFreeRows": true
@@ -177,7 +173,9 @@
               "sourceID": "daily@<hammer>/xpn/xpn.malloy"
             },
             {
-              "dependsOn": [],
+              "dependsOn": [
+                "daily@<hammer>/xpn/xpn.malloy"
+              ],
               "sourceID": "daily_with_avg@<hammer>/xpn/xpn.malloy"
             }
           ]
@@ -189,7 +187,6 @@
     "refusedSources": {},
     "sources": {
       "daily@<hammer>/xpn/xpn.malloy": {
-        "addressScheme": "publisher-stored/1",
         "annotationFields": {
           "name": "daily_tbl"
         },
@@ -222,12 +219,11 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "e84b26969168986722402b41920a75e8e5ebaac137ea9ff9d571ab9e2b61dc25",
+        "sourceEntityId": "63db49bfb4887bf6f7c7d52cbe87b26a4101dc2bfbc8923de64782fefbc87825",
         "sourceID": "daily@<hammer>/xpn/xpn.malloy",
-        "sql": "sha256:41531151ec7cdf8b"
+        "sql": "sha256:48e059398c10cea4"
       },
       "daily_with_avg@<hammer>/xpn/xpn.malloy": {
-        "addressScheme": "publisher-stored/1",
         "annotationFields": {
           "name": "daily_with_avg_tbl"
         },
@@ -242,6 +238,10 @@
           },
           {
             "name": "num_orders",
+            "type": "number"
+          },
+          {
+            "name": "avg_order_value",
             "type": "number"
           }
         ],
@@ -260,9 +260,9 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "e8777b58c3b9465d3179acbac66f199f1b7a90740222b2c4dd9ac0afcab97e77",
+        "sourceEntityId": "10af0a689ab1d33fa267edccfee9b38f232a481a836609bdfba15e481a9dc305",
         "sourceID": "daily_with_avg@<hammer>/xpn/xpn.malloy",
-        "sql": "sha256:41531151ec7cdf8b"
+        "sql": "sha256:7783380593fb944f"
       }
     }
   }

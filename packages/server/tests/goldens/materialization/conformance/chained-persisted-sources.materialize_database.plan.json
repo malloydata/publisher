@@ -6,7 +6,9 @@
         "connectionName": "duckdb",
         "dependsOn": {
           "orders_base@<pkg>/base.malloy": [],
-          "orders_rollup@<pkg>/base.malloy": []
+          "orders_rollup@<pkg>/base.malloy": [
+            "orders_base@<pkg>/base.malloy"
+          ]
         },
         "order": [
           "orders_base@<pkg>/base.malloy",
@@ -16,9 +18,13 @@
       {
         "connectionName": "duckdb",
         "dependsOn": {
-          "orders_rollup_x@<pkg>/rollup.malloy": []
+          "orders_base@<pkg>/base.malloy": [],
+          "orders_rollup_x@<pkg>/rollup.malloy": [
+            "orders_base@<pkg>/base.malloy"
+          ]
         },
         "order": [
+          "orders_base@<pkg>/base.malloy",
           "orders_rollup_x@<pkg>/rollup.malloy"
         ]
       }
@@ -72,6 +78,25 @@
       },
       "orders_rollup@<pkg>/base.malloy": {
         "buildSourceName": "orders_rollup__mat",
+        "buildsOver": {
+          "declaration": {
+            "range": {
+              "end": {
+                "character": 1,
+                "line": 7
+              },
+              "start": {
+                "character": 8,
+                "line": 4
+              }
+            },
+            "url": "<pkg>/base.malloy"
+          },
+          "mode": {},
+          "path": [],
+          "sourceID": "orders_base@<pkg>/base.malloy",
+          "sourceName": "orders_base"
+        },
         "columns": [
           {
             "column": "status",
@@ -113,6 +138,29 @@
       },
       "orders_rollup_x@<pkg>/rollup.malloy": {
         "buildSourceName": "orders_rollup_x__mat",
+        "buildsOver": {
+          "crossFile": {
+            "buildSourceURL": "<pkg>/base.malloy.0.materialize-level.malloy",
+            "modelFile": "<pkg>/base.malloy"
+          },
+          "declaration": {
+            "range": {
+              "end": {
+                "character": 1,
+                "line": 7
+              },
+              "start": {
+                "character": 8,
+                "line": 4
+              }
+            },
+            "url": "<pkg>/base.malloy"
+          },
+          "mode": {},
+          "path": [],
+          "sourceID": "orders_base@<pkg>/base.malloy",
+          "sourceName": "orders_base"
+        },
         "columns": [
           {
             "column": "region",
@@ -186,7 +234,9 @@
               "sourceID": "orders_base@<pkg>/base.malloy"
             },
             {
-              "dependsOn": [],
+              "dependsOn": [
+                "orders_base@<pkg>/base.malloy"
+              ],
               "sourceID": "orders_rollup@<pkg>/base.malloy"
             }
           ]
@@ -198,6 +248,12 @@
           [
             {
               "dependsOn": [],
+              "sourceID": "orders_base@<pkg>/base.malloy"
+            },
+            {
+              "dependsOn": [
+                "orders_base@<pkg>/base.malloy"
+              ],
               "sourceID": "orders_rollup_x@<pkg>/rollup.malloy"
             }
           ]
@@ -209,7 +265,6 @@
     "refusedSources": {},
     "sources": {
       "orders_base@<pkg>/base.malloy": {
-        "addressScheme": "publisher-stored/1",
         "annotationFields": {
           "name": "orders_base"
         },
@@ -236,12 +291,11 @@
         "preaggregate": null,
         "queryMetadata": null,
         "refresh": null,
-        "sourceEntityId": "625a92a24c8b175a7f400c7ef78c7aa6cdb056d1b70180a27b8c66624be0e87d",
+        "sourceEntityId": "8c2bf9a494a8b47b9c6c6a775e60743cfd4d9aff10c10303af8020ffa8b5b370",
         "sourceID": "orders_base@<pkg>/base.malloy",
         "sql": "sha256:5538f2bdc4e828f4"
       },
       "orders_rollup@<pkg>/base.malloy": {
-        "addressScheme": "publisher-stored/1",
         "annotationFields": {
           "name": "orders_rollup"
         },
@@ -268,12 +322,11 @@
         "preaggregate": null,
         "queryMetadata": null,
         "refresh": null,
-        "sourceEntityId": "f760b9f36e521801bfb129c868cf54b16e75acabc4c1a88aaff770e06fa6143c",
+        "sourceEntityId": "202664934aaffbb9650a550282e4fa1cacea869f8ec153cfea348fd0df64d6d2",
         "sourceID": "orders_rollup@<pkg>/base.malloy",
-        "sql": "sha256:48fed4362a0c903e"
+        "sql": "sha256:6ccf9c22a6c70b11"
       },
       "orders_rollup_x@<pkg>/rollup.malloy": {
-        "addressScheme": "publisher-stored/1",
         "annotationFields": {
           "name": "orders_rollup_x"
         },
@@ -300,9 +353,9 @@
         "preaggregate": null,
         "queryMetadata": null,
         "refresh": null,
-        "sourceEntityId": "e0c9454d868da83dae52c391aed1eda81671b08b5d81c60a3c4d7e58f89f14d6",
+        "sourceEntityId": "1a3bd096ce3e172e51ef090da9010d44e52124adb5bbda8e7d1db495cb03c91b",
         "sourceID": "orders_rollup_x@<pkg>/rollup.malloy",
-        "sql": "sha256:e75658791c5f0750"
+        "sql": "sha256:15dad5cb86fdc000"
       }
     }
   }

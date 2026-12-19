@@ -15,18 +15,7 @@
       "customer_dim:serves",
       "order_facts:serves"
     ],
-    "warnings": [
-      {
-        "code": "deprecated-persist-keys",
-        "message": "#@ persist source \"customer_dim\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. 0.28.0 fails the load (`persist-retired`); write `#(materialize) name=\"customer_dim\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
-        "subject": "customer_dim"
-      },
-      {
-        "code": "deprecated-persist-keys",
-        "message": "#@ persist source \"order_facts\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. 0.28.0 fails the load (`persist-retired`); write `#(materialize) name=\"order_facts\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
-        "subject": "order_facts"
-      }
-    ]
+    "warnings": []
   },
   "queries": [
     {
@@ -80,7 +69,7 @@
             "origin": "materialize",
             "outcome": "used",
             "sourceName": "order_facts",
-            "tableId": "a3e46628627be45011db7b8660ee0485ab3a02c691bfaaeb2070aa2057535f23"
+            "tableId": "ced04b2336c2cf76901620ecf674c5152d408fad1d03e7774cd61f272389778e"
           }
         ],
         "notConsidered": [],
@@ -101,7 +90,7 @@
           "measuredOn": "table",
           "mode": "local",
           "origin": "materialize",
-          "tableId": "a3e46628627be45011db7b8660ee0485ab3a02c691bfaaeb2070aa2057535f23",
+          "tableId": "ced04b2336c2cf76901620ecf674c5152d408fad1d03e7774cd61f272389778e",
           "tableSql": "sha256:0ade487ae01200e5",
           "tier": "database",
           "via": "served_copy"
@@ -159,7 +148,7 @@
             "origin": "materialize",
             "outcome": "used",
             "sourceName": "customer_dim",
-            "tableId": "3a67691f16f783681e20a6ea8031dad17cea2d2236d82e72ceb8cdd4451ffdcd"
+            "tableId": "bf4286a91b893ea3bbeb2399ae99134474169fa1ea85a6dec9df7b2e2c845f59"
           }
         ],
         "notConsidered": [],
@@ -179,7 +168,7 @@
           "measuredOn": "table",
           "mode": "local",
           "origin": "materialize",
-          "tableId": "3a67691f16f783681e20a6ea8031dad17cea2d2236d82e72ceb8cdd4451ffdcd",
+          "tableId": "bf4286a91b893ea3bbeb2399ae99134474169fa1ea85a6dec9df7b2e2c845f59",
           "tableSql": "sha256:6fef02adabb80b29",
           "tier": "database",
           "via": "served_copy"

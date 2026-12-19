@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * A query source whose input is written in place over a `#@ persist` source
+ * A query source whose input is written in place over a `#(materialize)` source
  * (`pq is pa extend { … } -> { … }`) builds over that source's table, as a
  * query over it named (`pq is pa -> { … }`) or over a named refinement of
  * it does: the build depends on it and reads its table, so a change to any
@@ -39,16 +39,16 @@ source: raw2 is duckdb.sql("""
 """)`;
 
 /** `pa` is derived from a stored `py`; `pq` refines `pa` in place. */
-const chain = (py: string) => `#@ persist name="py"
+const chain = (py: string) => `#(materialize) name="py"
 source: py is ${py}
 
-#@ persist name="pz"
+#(materialize) name="pz"
 source: pz is raw2 -> { group_by: id, e }
 
-#@ persist name="pa"
+#(materialize) name="pa"
 source: pa is py extend { dimension: c2 is upper(c) } -> { group_by: id, c2, label }
 
-#@ persist name="pq"
+#(materialize) name="pq"
 source: pq is pa extend {
   join_one: pz on pz.id = id
 } -> { group_by: c2, e is pz.e; aggregate: n is count() }`;
@@ -56,12 +56,12 @@ source: pq is pa extend {
 const PY = `raw -> { group_by: id, c, label }`;
 
 /** A query source that is not stored, written in place, between them. */
-const THROUGH_UNSTORED = `#@ persist name="py"
+const THROUGH_UNSTORED = `#(materialize) name="py"
 source: py is ${PY}
 
 source: mid is py extend { dimension: c3 is upper(c) } -> { group_by: id, c3, label }
 
-#@ persist name="pw"
+#(materialize) name="pw"
 source: pw is mid extend { dimension: c4 is lower(c3) } -> { group_by: c4, label }`;
 
 async function planned(model: string | Record<string, string>) {
@@ -164,12 +164,12 @@ describe("a query source whose input is written in place over a stored source", 
             "a.malloy": [
                HEADER,
                RAW,
-               `#@ persist name="py"\nsource: py is ${PY}`,
+               `#(materialize) name="py"\nsource: py is ${PY}`,
             ].join("\n\n"),
             "b.malloy": [
                HEADER,
                'import "a.malloy"',
-               `#@ persist name="pq"
+               `#(materialize) name="pq"
 source: pq is py extend { dimension: c2 is upper(c) } -> { group_by: c2, label }`,
             ].join("\n\n"),
          });

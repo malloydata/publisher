@@ -11,10 +11,10 @@
  * Each manifest is run through a frozen copy of v0.17.2's projection
  * (frozen/manifest_loader_0_17_2.ts):
  *
- *  - a manifest a real run writes now: DuckDB's database tier (a `#@ persist`
+ *  - a manifest a real run writes now: DuckDB's database tier (a `#(materialize)`
  *    source, a `#(materialize)` table, a pair table and a persisted view over
  *    one), and, when `PUBLISHER_TEST_POSTGRES_URL` names a Postgres, a
- *    `#@ persist` table and a `#(materialize)` one in a Postgres warehouse;
+ *    `#(materialize)` table and a `#(materialize)` one in a Postgres warehouse;
  *  - a frozen golden of every tier and origin a release has written
  *    (frozen/manifest_with_contract.golden.json), covered on every run.
  *
@@ -160,7 +160,7 @@ const MODEL = `##! experimental { persistence }
 source: raw is warehouse.table('__T__mv_orders')
 source: items is warehouse.table('__T__mv_items') extend { primary_key: item_id }
 
-#@ persist name="__T__mv_daily"
+#(materialize) name="__T__mv_daily"
 source: daily is raw -> { group_by: cat; aggregate: total is amount.sum() }
 
 #(materialize)
@@ -346,7 +346,7 @@ describe.skipIf(!POSTGRES_URL)(
                "m.malloy": `##! experimental { persistence }
 source: raw is warehouse.table('public.mv_orders')
 
-#@ persist name="public.mv_daily"
+#(materialize) name="public.mv_daily"
 source: daily is raw -> { group_by: cat; aggregate: total is amount.sum() }
 
 #(materialize) name="public.mv_plain"

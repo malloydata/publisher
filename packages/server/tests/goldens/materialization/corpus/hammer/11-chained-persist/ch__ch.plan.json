@@ -1,53 +1,6 @@
 {
   "internal": {
-    "annotationFindings": [
-      {
-        "at": {
-          "range": {
-            "end": {
-              "character": 27,
-              "line": 4
-            },
-            "start": {
-              "character": 0,
-              "line": 4
-            }
-          },
-          "url": "<hammer>/ch/ch.malloy"
-        },
-        "code": "deprecated-persist-keys",
-        "key": "name",
-        "message": "#@ persist source \"daily\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. 0.28.0 fails the load (`persist-retired`)",
-        "model": "ch.malloy",
-        "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"ch_daily\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
-        "route": "@",
-        "subject": "daily"
-      },
-      {
-        "at": {
-          "range": {
-            "end": {
-              "character": 28,
-              "line": 10
-            },
-            "start": {
-              "character": 0,
-              "line": 10
-            }
-          },
-          "url": "<hammer>/ch/ch.malloy"
-        },
-        "code": "deprecated-persist-keys",
-        "key": "name",
-        "message": "#@ persist source \"rollup\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. 0.28.0 fails the load (`persist-retired`)",
-        "model": "ch.malloy",
-        "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"ch_rollup\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
-        "route": "@",
-        "subject": "rollup"
-      }
-    ],
+    "annotationFindings": [],
     "builds": [
       {
         "connectionName": "orders_pg",
@@ -85,7 +38,6 @@
         "persist": {
           "name": "ch_daily"
         },
-        "persistSynonym": true,
         "sourceID": "daily@<hammer>/ch/ch.malloy",
         "sourceName": "daily",
         "storedColumns": [
@@ -131,7 +83,6 @@
         "persist": {
           "name": "ch_rollup"
         },
-        "persistSynonym": true,
         "sourceID": "rollup@<hammer>/ch/ch.malloy",
         "sourceName": "rollup",
         "storedColumns": [
@@ -185,7 +136,6 @@
     "refusedSources": {},
     "sources": {
       "daily@<hammer>/ch/ch.malloy": {
-        "addressScheme": "publisher-stored/1",
         "annotationFields": {
           "name": "ch_daily"
         },
@@ -214,12 +164,11 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "721bfaf0598f0c568d91dd9e94bc87a3bdd0358ffcaee3cf3efaa72d5162a502",
+        "sourceEntityId": "275586effd88ade645637e6eed479177b70df88c1334378a16a0bc13fa19a2af",
         "sourceID": "daily@<hammer>/ch/ch.malloy",
-        "sql": "sha256:7ddcc52c9ba38d85"
+        "sql": "sha256:eb41d8aaf86cb697"
       },
       "rollup@<hammer>/ch/ch.malloy": {
-        "addressScheme": "publisher-stored/1",
         "annotationFields": {
           "name": "ch_rollup"
         },
@@ -244,9 +193,9 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "e880fd25a556d53d6fcdbe231e5105551c31f577881a977f9601384408daa6ae",
+        "sourceEntityId": "372a7a72e3fbd319ba446215bdcad057099fb10e3ddfed8719753a86fbb17218",
         "sourceID": "rollup@<hammer>/ch/ch.malloy",
-        "sql": "sha256:623ac87b0f52b311"
+        "sql": "sha256:4dab7bb7ce175575"
       }
     }
   }

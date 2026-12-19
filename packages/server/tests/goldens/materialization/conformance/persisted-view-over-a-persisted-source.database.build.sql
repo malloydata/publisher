@@ -5,30 +5,38 @@
 -- ==== source pv_base
 -- sourceID: pv_base@<pkg>/m.malloy
 -- connection: duckdb
--- sourceEntityId: 0c3490a62a64f445d3a71f73c498af9558d13c753a936c41ee26bcef8a6b1ff2
--- compiler key: 8c98767eac2f2caa728cf31081e45f40c637955c2a62deaea2247369207b6792
+-- sourceEntityId: cca1df00b9373e067e5ea94d46dc1396e1ca1d6841cf3b625670efbda19b4da2
+-- compiler key: cca1df00b9373e067e5ea94d46dc1396e1ca1d6841cf3b625670efbda19b4da2 (the sourceEntityId)
 -- build SQL:
+WITH __stage0 AS (
+  SELECT 
+     base."id" as "id",
+     base."region" as "region",
+     base."status" as "status",
+     base."amount" as "amount"
+  FROM (
+    SELECT CAST(id AS BIGINT) AS id, CAST(customer_id AS BIGINT) AS customer_id,
+           region, status,
+           CAST(amount AS DOUBLE) AS amount, CAST(discount AS DOUBLE) AS discount,
+           CAST(order_date AS DATE) AS order_date,
+           CAST(created_at AS TIMESTAMP) AS created_at,
+           CAST("order" AS BIGINT) AS "order"
+    FROM read_csv('data/orders.csv', header=true, all_varchar=true)
+  ) as base
+)
 SELECT 
    base."id" as "id",
    base."region" as "region",
    base."status" as "status",
    base."amount" as "amount"
-FROM (
-  SELECT CAST(id AS BIGINT) AS id, CAST(customer_id AS BIGINT) AS customer_id,
-         region, status,
-         CAST(amount AS DOUBLE) AS amount, CAST(discount AS DOUBLE) AS discount,
-         CAST(order_date AS DATE) AS order_date,
-         CAST(created_at AS TIMESTAMP) AS created_at,
-         CAST("order" AS BIGINT) AS "order"
-  FROM read_csv('data/orders.csv', header=true, all_varchar=true)
-) as base
+FROM __stage0 as base
 
 -- ==== source pv_base__by_region__view
 -- sourceID: pv_base__by_region__view@<pkg>/m.malloy.persist-view.malloy
 -- connection: duckdb
 -- reads: pv_base@<pkg>/m.malloy
--- sourceEntityId: 0239e8d305b59ffa9d3c0540ed2a52b15420312b51dc5311e8cf1945092cd848
--- compiler key: a634b528cb34b67c79aaa476de57cdfa5f64b1c47abd877843a927606a776a4b
+-- sourceEntityId: a634b528cb34b67c79aaa476de57cdfa5f64b1c47abd877843a927606a776a4b
+-- compiler key: a634b528cb34b67c79aaa476de57cdfa5f64b1c47abd877843a927606a776a4b (the sourceEntityId)
 -- build SQL:
 WITH __stage0 AS (
   SELECT 
@@ -55,25 +63,18 @@ ORDER BY 2 desc NULLS LAST
 
 -- generated files
 
--- ==== <pkg>/m.malloy
-##! experimental { persistence }
-import "raw.malloy"
-
-                         
-source: pv_base is orders_raw -> {
-  select: id, region, status, amount
-} extend {
-  measure: total is amount.sum()
-  #(materialize) name="pv_base_by_region"
-  view: by_region is { group_by: region; aggregate: total }
-}
-
 -- ==== <pkg>/m.malloy.materialize.malloy
 ##! experimental.persistence
 import { pv_base__mat__base is pv_base } from 'm.malloy'
 
 #@ persist name="pv_base"
-source: pv_base__mat is pv_base__mat__base
+source: pv_base__mat is pv_base__mat__base -> {
+  select:
+    id,
+    region,
+    status,
+    amount
+}
 
 -- ==== <pkg>/m.malloy.persist-view.malloy (text 1 of 2)
 ##! experimental.persistence
@@ -94,5 +95,9 @@ source: pv_base__by_region__view is pv_base__pv_base -> by_region
 import { pv_base__mat } from 'm.malloy.materialize.malloy'
 import "raw.malloy"
 
-                         
-source: pv_base is pv_base__mat
+#(materialize) name="pv_base"
+source: pv_base is pv_base__mat extend {
+  measure: total is amount.sum()
+  #(materialize) name="pv_base_by_region"
+  view: by_region is { group_by: region; aggregate: total }
+}

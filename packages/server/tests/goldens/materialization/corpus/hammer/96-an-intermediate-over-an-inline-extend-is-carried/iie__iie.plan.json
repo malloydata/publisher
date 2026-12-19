@@ -1,76 +1,6 @@
 {
   "internal": {
-    "annotationFindings": [
-      {
-        "at": {
-          "range": {
-            "end": {
-              "character": 28,
-              "line": 5
-            },
-            "start": {
-              "character": 0,
-              "line": 5
-            }
-          },
-          "url": "<hammer>/iie/iie.malloy"
-        },
-        "code": "deprecated-persist-keys",
-        "key": "name",
-        "message": "#@ persist source \"daily\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. 0.28.0 fails the load (`persist-retired`)",
-        "model": "iie.malloy",
-        "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"iie_daily\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
-        "route": "@",
-        "subject": "daily"
-      },
-      {
-        "at": {
-          "range": {
-            "end": {
-              "character": 32,
-              "line": 11
-            },
-            "start": {
-              "character": 0,
-              "line": 11
-            }
-          },
-          "url": "<hammer>/iie/iie.malloy"
-        },
-        "code": "deprecated-persist-keys",
-        "key": "name",
-        "message": "#@ persist source \"regions_kept\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. 0.28.0 fails the load (`persist-retired`)",
-        "model": "iie.malloy",
-        "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"iie_regions_t\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
-        "route": "@",
-        "subject": "regions_kept"
-      },
-      {
-        "at": {
-          "range": {
-            "end": {
-              "character": 29,
-              "line": 23
-            },
-            "start": {
-              "character": 0,
-              "line": 23
-            }
-          },
-          "url": "<hammer>/iie/iie.malloy"
-        },
-        "code": "deprecated-persist-keys",
-        "key": "name",
-        "message": "#@ persist source \"rollup\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. 0.28.0 fails the load (`persist-retired`)",
-        "model": "iie.malloy",
-        "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"iie_rollup\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
-        "route": "@",
-        "subject": "rollup"
-      }
-    ],
+    "annotationFindings": [],
     "builds": [
       {
         "connectionName": "orders_pg",
@@ -111,7 +41,6 @@
         "persist": {
           "name": "iie_daily"
         },
-        "persistSynonym": true,
         "sourceID": "daily@<hammer>/iie/iie.malloy",
         "sourceName": "daily",
         "storedColumns": [
@@ -143,7 +72,6 @@
         "persist": {
           "name": "iie_regions_t"
         },
-        "persistSynonym": true,
         "sourceID": "regions_kept@<hammer>/iie/iie.malloy",
         "sourceName": "regions_kept",
         "storedColumns": [
@@ -221,7 +149,6 @@
         "persist": {
           "name": "iie_rollup"
         },
-        "persistSynonym": true,
         "sourceID": "rollup@<hammer>/iie/iie.malloy",
         "sourceName": "rollup",
         "storedColumns": [
@@ -288,7 +215,6 @@
     "refusedSources": {},
     "sources": {
       "daily@<hammer>/iie/iie.malloy": {
-        "addressScheme": "publisher-stored/1",
         "annotationFields": {
           "name": "iie_daily"
         },
@@ -317,12 +243,11 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "b55733ef64bbcdca76a06f41f8d1b04e644324c983651cf91567b7808aceb822",
+        "sourceEntityId": "4155fdf0ab3dd8d1ba60d72f57db185cac77c3f93974a7b4665158ccad9da0cd",
         "sourceID": "daily@<hammer>/iie/iie.malloy",
-        "sql": "sha256:19c703df3eb94b5c"
+        "sql": "sha256:f05aa8bac0e2f852"
       },
       "regions_kept@<hammer>/iie/iie.malloy": {
-        "addressScheme": "publisher-stored/1",
         "annotationFields": {
           "name": "iie_regions_t"
         },
@@ -351,12 +276,11 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "eeca43cb99d4267a11027c6b734c8ad71f3a354af3acb481de3982ec98520be6",
+        "sourceEntityId": "a8fa2cbfb2563a3a726aca6c93d105b6fcc697822206f90a5387f943d1244c64",
         "sourceID": "regions_kept@<hammer>/iie/iie.malloy",
-        "sql": "sha256:9fa137a0d56ca501"
+        "sql": "sha256:024d9be804d1bfaf"
       },
       "rollup@<hammer>/iie/iie.malloy": {
-        "addressScheme": "publisher-stored/1",
         "annotationFields": {
           "name": "iie_rollup"
         },
@@ -389,9 +313,9 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "05d3cce0decdc003d8632f9ca9e68a1a5d1ef22cf3f52b141bb85403ab6cb838",
+        "sourceEntityId": "54ae3891de6edb71cb1341f36e93caf9c5f9c6ac7f20db14d8f1d3a3f984330e",
         "sourceID": "rollup@<hammer>/iie/iie.malloy",
-        "sql": "sha256:4882ed161ff98e8c"
+        "sql": "sha256:3bbc629874b045bf"
       }
     }
   }

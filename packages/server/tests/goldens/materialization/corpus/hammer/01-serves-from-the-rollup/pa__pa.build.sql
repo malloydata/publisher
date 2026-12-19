@@ -5,22 +5,30 @@
 -- ==== source orders
 -- sourceID: orders@<hammer>/pa/pa.malloy
 -- connection: orders_pg
--- sourceEntityId: 5e0d72cec9cc28e22d6819648c52a83befd0f3a4e56ca696cde992594998ea3d
--- compiler key: 92d61a9306e44a690f5cf72f43d6fc00acf3c3f2d0c9298a70d7cdd211b05067
+-- sourceEntityId: 96ffae075246a0aae48fec1d8ec070a82faa67b26ba6df168ce96b30e67b5403
+-- compiler key: 96ffae075246a0aae48fec1d8ec070a82faa67b26ba6df168ce96b30e67b5403 (the sourceEntityId)
 -- build SQL:
+WITH __stage0 AS (
+  SELECT 
+     base."order_id" as "order_id",
+     base."category" as "category",
+     base."region" as "region",
+     base."amount" as "amount"
+  FROM public.pa_orders as base
+)
 SELECT 
    base."order_id" as "order_id",
    base."category" as "category",
    base."region" as "region",
    base."amount" as "amount"
-FROM public.pa_orders as base
+FROM __stage0 as base
 
 -- ==== source orders__rollup__category__389984bb
 -- sourceID: orders__rollup__category__389984bb@<hammer>/pa/pa.malloy.preaggregate.malloy
 -- connection: orders_pg
 -- reads: orders@<hammer>/pa/pa.malloy
--- sourceEntityId: d058c670b74c293adcb179d7d839d25e958366cc7f90d831f366605df1802389
--- compiler key: 04803cb53503036fdb1f5e6b1b64ca6941a7f419563f2b6f31e222f7825a5bdc
+-- sourceEntityId: 04803cb53503036fdb1f5e6b1b64ca6941a7f419563f2b6f31e222f7825a5bdc
+-- compiler key: 04803cb53503036fdb1f5e6b1b64ca6941a7f419563f2b6f31e222f7825a5bdc (the sourceEntityId)
 -- build SQL:
 WITH __stage0 AS (
   SELECT 
@@ -41,8 +49,8 @@ ORDER BY 2 desc NULLS LAST
 -- sourceID: orders__rollup__region__85a0fa84@<hammer>/pa/pa.malloy.preaggregate.malloy
 -- connection: orders_pg
 -- reads: orders@<hammer>/pa/pa.malloy
--- sourceEntityId: 2efae985af4cc2188f1e01479e8399bb6c15effa7e8a0129d2cb1cfca587bc69
--- compiler key: 4f696de650cac5319e7ccbb2bf531fd7ba3c436d45ac7cea6a9ff42c8dce83f3
+-- sourceEntityId: 4f696de650cac5319e7ccbb2bf531fd7ba3c436d45ac7cea6a9ff42c8dce83f3
+-- compiler key: 4f696de650cac5319e7ccbb2bf531fd7ba3c436d45ac7cea6a9ff42c8dce83f3 (the sourceEntityId)
 -- build SQL:
 WITH __stage0 AS (
   SELECT 
@@ -61,29 +69,18 @@ ORDER BY 2 desc NULLS LAST
 
 -- generated files
 
--- ==== <hammer>/pa/pa.malloy
-##! experimental { persistence composite_sources }
-
-source: pa_orders is orders_pg.table('public.pa_orders')
-
-                                         
-source: orders is pa_orders -> {
-  select: order_id, category, region, amount
-} extend {
-  measure:
-    #(rollup) grain=["region"] name="rollups.by_region"
-    regional is amount.sum()
-  measure:
-    #(rollup) grain=["category"]
-    total is amount.sum()
-}
-
 -- ==== <hammer>/pa/pa.malloy.materialize.malloy
 ##! experimental.persistence
 import { orders__mat__base is orders } from 'pa.malloy'
 
 #@ persist name="analytics.pa_orders_tbl"
-source: orders__mat is orders__mat__base
+source: orders__mat is orders__mat__base -> {
+  select:
+    order_id,
+    category,
+    region,
+    amount
+}
 
 -- ==== <hammer>/pa/pa.malloy.orders.rollup-stored-base.malloy
 ##! experimental { persistence composite_sources }
@@ -91,8 +88,15 @@ source: orders__mat is orders__mat__base
 import { orders__mat } from 'pa.malloy.materialize.malloy'
 source: pa_orders is orders_pg.table('public.pa_orders')
 
-                                         
-source: orders is orders__mat
+#(materialize) name="analytics.pa_orders_tbl"
+source: orders is orders__mat extend {
+  measure:
+    #(rollup) grain=["region"] name="rollups.by_region"
+    regional is amount.sum()
+  measure:
+    #(rollup) grain=["category"]
+    total is amount.sum()
+}
 
 -- ==== <hammer>/pa/pa.malloy.preaggregate.malloy (text 1 of 2)
 ##! experimental.persistence

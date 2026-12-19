@@ -53,7 +53,6 @@ import {
 } from "../../utils";
 import {
    declaresRoute,
-   governanceRouteOf,
    payloadOfNote,
    routeOfNote,
    sigilLineNames,
@@ -82,19 +81,14 @@ import { nameTokenPattern, viewCallPattern } from "../view_call";
 import { declares, readRoute } from "../materialization/plan/declaration";
 import {
    MAY_DECLARE_STORAGE,
-   rewriteStorage,
-   storageSources,
+   retiredStorageFindings,
    extractSources,
    queryRootedExtracts,
-   type GeneratedFrom,
    type SourceRoots,
    type StorageDefinition,
    type StorageFile,
    type StorageNote,
    type StorageRewriteContext,
-   type StorageRewritten,
-   type StorageWarning,
-   keyLineOf,
 } from "./storage_rewrite";
 
 /** The route an extract is declared on: `#(extract)`. */
@@ -133,52 +127,8 @@ export interface ExtractDeclaration {
    viewName?: string;
    /** The output columns declared `#(column) compare="exact"`. */
    exactCompare: string[];
-   /**
-    * The retired `storage=` declaration it was generated from at load
-    * (storage_rewrite.ts), when it was: its extract query exists in no file,
-    * and a finding that refuses it fails the package's load.
-    */
-   generatedFrom?: GeneratedFrom;
    /** Its `#(extract)`'s `query_metadata`, which its origin reads carry. */
    queryMetadata?: QueryMetadata;
-   /**
-    * The names a query-shaped source target's access gates, and its
-    * extension's given-reading `where:`, read: a generated extract refuses
-    * an inferred `compare="exact"` on any of them.
-    */
-   gateReads?: string[];
-   /**
-    * The sources whose gates and `where:` apply over a generated extract's
-    * copy: its target (or a view target's source) and every source in the
-    * package that reads it. The binder resolves what they read to columns
-    * from the compiled model.
-    */
-   gateReaders?: {
-      modelPath: string;
-      name: string;
-      kind: "source" | "query";
-   }[];
-   /**
-    * A generated extract's gate readers cannot all be read: a notebook in
-    * the package imports a model, and its cells are not scanned. Refuses
-    * every column it would infer exact, and any hold on a bound generation.
-    */
-   gateReadersUnreadable?: boolean;
-   /**
-    * A generated extract's target, or a definition it reads, carries a
-    * `#(classification)` or `#(carries)` note in its text: when its query
-    * cannot be compiled to check what its copy would drop, it is refused.
-    */
-   classifiedText?: boolean;
-   /**
-    * A generated extract's decision digest: a hash of the text as written,
-    * notes included, of its target, every definition it reads (imports
-    * included), every definition that reads it, and their files' compiler
-    * flags and model-level gate notes. Recorded with each generation its
-    * build commits; a generation held while its origin cannot be read is
-    * served only while the digest still matches.
-    */
-   decisionDigest?: string;
    /**
     * A hand-written source target built on a name whose compiled root its
     * origin's state kept the load from reading: copied from its text, and
@@ -188,31 +138,12 @@ export interface ExtractDeclaration {
    shapeUndecided?: { code: string; message: string };
    /**
     * What a hand-written extract's describe at load found of its origin:
-    * the first finding, once its binder described it. The outcome rule
-    * decides it as a generated extract's (extract_origin_state.ts).
+    * the first finding, once its binder described it, which the outcome
+    * rule decides (extract_origin_state.ts).
     */
    originFinding?: { code: string; message: string; detail?: string };
    /** Every finding that describe found, {@link originFinding} first. */
    originFindings?: OriginFinding[];
-   /**
-    * What a generated extract inferred from its origin at load, once its
-    * binder derived it: named in its `storage-rewritten` warning.
-    */
-   rewrite?: {
-      exact: string[];
-      casts: { column: string; type: string }[];
-      orderings: string[];
-      /** BigQuery tables it reads without a project, read in the connection's default. */
-      projects: { connection: string; table: string; project: string }[];
-      /** A finding from the origin's state its bound generation outlasts. */
-      originFinding?: { code: string; message: string; why?: string };
-      /** Every finding its inference found, {@link originFinding} first. */
-      originFindings?: OriginFinding[];
-      /** Outputs whose annotations (`#(doc)` and the like) its copy does not carry. */
-      annotationsDropped?: string[];
-      /** Why it is refused alone, whatever generation is bound. */
-      refused?: { code: string; message: string };
-   };
    /**
     * Its freshness window, resolved most specific first: the tag's
     * `freshness.window=`, the model file's, then the package's. Absent when
@@ -372,16 +303,20 @@ export interface ExtractScan {
     * rewritten text, which is what is scanned and compiled.
     */
    originals?: ReadonlyMap<string, string>;
-   /** Each retired `storage=` declaration rewritten into a generated extract. */
-   storageRewritten?: StorageRewritten[];
-   /** The rewrite's own warnings (a rollup's dropped `storage=`). */
-   storageWarnings?: StorageWarning[];
    /**
     * The freshness checks' warnings on an extract: a `freshness.max`
     * shorter than the package default window it takes
     * (`freshness-max-below-window`), a warning before it fails the load.
     */
-   freshnessWarnings?: StorageWarning[];
+   freshnessWarnings?: ExtractWarning[];
+}
+
+/** A load warning on an extract. */
+export interface ExtractWarning {
+   code: string;
+   modelPath: string;
+   subject: string;
+   message: string;
 }
 
 /** One edit of a file's text: `start` to `end` replaced by `text`. */
@@ -1234,8 +1169,9 @@ export interface ExtractScanInput {
     */
    overlay?: ReadonlyMap<string, string>;
    /**
-    * Rewrite each retired `storage=` declaration into a generated extract
-    * (storage_rewrite.ts), over the managed connections it names.
+    * Refuse each retired `storage=` declaration, naming the `#(extract)` to
+    * write over the managed connections it names, and copy each hand-written
+    * `#(extract)` source as a query (storage_rewrite.ts).
     */
    storage?: StorageRewriteContext;
 }
@@ -1317,8 +1253,6 @@ export async function scanExtracts(
    // A notebook's cells are compiled with the package but never bound: an
    // extract declared in one would read its target's name live.
    const notebooks: ExtractFinding[] = [];
-   /** Whether a notebook's cell imports a model: its readers are not scanned. */
-   let notebookImports = false;
    for (const file of tree.filter((f) => f.endsWith(NOTEBOOK_FILE_SUFFIX))) {
       const text = await readIfPresent(root, file);
       if (text === undefined) continue;
@@ -1333,14 +1267,9 @@ export async function scanExtracts(
                "#(extract) is declared in a notebook, where it is never bound: declare it in a .malloy file",
          });
       }
-      let imports = false;
       for (const cell of cells) {
-         for (const imported of importsIn(url, cell)) {
-            imports = true;
-            await reach(imported);
-         }
+         for (const imported of importsIn(url, cell)) await reach(imported);
       }
-      if (imports) notebookImports = true;
    }
    // Most packages declare none, and pay one read per file. One that does
    // is parsed whole: a refinement of an extract query may be in any
@@ -1365,11 +1294,10 @@ export async function scanExtracts(
       if (text !== undefined) statementsAt(abs, text);
    }
 
-   // The retired storage= declarations, rewritten into generated extracts
-   // in the text the scan reads and the compile reads, never on disk.
-   // A hand-written #(extract) source not written as a query is copied as
-   // one when the compiler roots it on a query or a .sql() read.
-   let storage: ReturnType<typeof rewriteStorage> | undefined;
+   // The retired storage= declarations, each refused with its rewrite. A
+   // hand-written #(extract) source not written as a query is copied as one
+   // when the compiler roots it on a query or a .sql() read.
+   let storage: ReturnType<typeof retiredStorageFindings> | undefined;
    let queryRooted: ReturnType<typeof queryRootedExtracts> | undefined;
    if (input.storage) {
       const files = [...parsed.values()]
@@ -1379,14 +1307,11 @@ export async function scanExtracts(
          .map((f) => ({
             url: f.url,
             modelPath: f.storage.modelPath,
-            sources: [
-               ...storageSources(f.storage),
-               ...extractSources(f.storage),
-            ],
+            sources: extractSources(f.storage),
          }))
          .filter((f) => f.sources.length > 0);
       // Each source's root is the compiler's answer, from the files as they
-      // are before the rewrite.
+      // are before the copy.
       const roots: SourceRoots =
          declaring.length > 0 && input.storage.sourceRoots
             ? await input.storage.sourceRoots(declaring, async (url) => {
@@ -1400,20 +1325,16 @@ export async function scanExtracts(
                  }
               })
             : new Map();
-      storage = rewriteStorage(
+      storage = retiredStorageFindings(
          files.map((f) => f.storage),
          input.storage,
-         roots,
       );
       queryRooted = queryRootedExtracts(
          files.map((f) => f.storage),
          roots,
       );
    }
-   const allEdits = new Map(storage?.edits ?? []);
-   for (const [modelPath, edits] of queryRooted?.edits ?? []) {
-      allEdits.set(modelPath, [...(allEdits.get(modelPath) ?? []), ...edits]);
-   }
+   const allEdits = queryRooted?.edits ?? new Map();
    const originals = new Map<string, string>();
    for (const [modelPath, edits] of allEdits) {
       const abs = path.resolve(root, modelPath);
@@ -1428,42 +1349,25 @@ export async function scanExtracts(
       originals.set(modelPath, before.file.text);
       parsed.set(abs, statementsOf(file));
    }
-   const generated = new Map(
-      (storage?.rewritten ?? []).map((r) => [
-         `${r.modelPath}\u0000${r.line}`,
-         r,
-      ]),
-   );
-
    const scan = declarationsOf(
       [...parsed.values()].filter((s): s is FileStatements => !!s),
       await packageWindowOf(root),
-      generated,
    );
    for (const u of queryRooted?.undecided ?? []) {
       const d = scan.declarations.find(
          (x) =>
-            !x.generatedFrom &&
             x.modelPath === u.modelPath &&
             x.targetKind === "source" &&
             x.sourceName === u.name,
       );
       if (d) d.shapeUndecided = { code: u.code, message: u.message };
    }
-   // A notebook cell's gate over a reader of a generated extract's target
-   // is not read here: fail closed. This alone keeps every generated
-   // extract in the package from holding a bound generation.
-   if (notebookImports) {
-      for (const d of scan.declarations) {
-         if (d.generatedFrom) d.gateReadersUnreadable = true;
-      }
-   }
    // In a stable order, whichever file a load finished reading first: by
    // file, then line, in the order each file's findings were found.
    const files = [...parsed.values()].filter((s): s is FileStatements => !!s);
    const findings = [
       ...notebooks,
-      ...(storage?.findings ?? []),
+      ...(storage ?? []),
       ...(queryRooted?.findings ?? []),
       // One finding per source: its query-shape pass already said why.
       ...scan.findings.filter(
@@ -1482,12 +1386,6 @@ export async function scanExtracts(
       ...scan,
       findings,
       ...(originals.size > 0 ? { originals } : {}),
-      ...(storage?.rewritten.length
-         ? { storageRewritten: storage.rewritten }
-         : {}),
-      ...(storage?.warnings.length
-         ? { storageWarnings: storage.warnings }
-         : {}),
    };
 }
 
@@ -1857,79 +1755,6 @@ function givensOutsideCopiedQuery(
       if (symbol === "GIVEN_REF") out.add(text.replace(/^\$/, ""));
    }
    return out;
-}
-
-/**
- * The names `def`'s access gates and its given-reading `where:` read: every
- * identifier in their text, so a name is never missed (a keyword read as
- * one refuses nothing a column of that name would not). A target's own
- * copied query part (`def.queryNode`) is left out (`ownQuery`); a reader's
- * is not.
- */
-function gateReadsOf(
-   file: FileStatements,
-   def: Definition,
-   ownQuery = true,
-): string[] {
-   const names = new Set<string>();
-   const read = (text: string) => {
-      for (const m of text.matchAll(/`([^`]+)`|([A-Za-z_][A-Za-z0-9_]*)/g)) {
-         names.add((m[1] ?? m[2]).toLowerCase());
-      }
-   };
-   const notes = [...def.blockNotes, ...def.notes];
-   for (const text of file.modelGateTexts) read(text.replace(/^##\S*\)/, ""));
-   for (const route of [
-      ...gateRoutesOf(file.file, [], notes),
-      ...file.modelGates,
-   ]) {
-      for (const n of notes) {
-         if (gateRoutesOf(file.file, [], [n]).includes(route)) {
-            read(n.text.replace(/^#\S*\)/, ""));
-         }
-      }
-   }
-   const query = ownQuery ? def.queryNode : undefined;
-   for (const node of parseNodesOf(def.node)) {
-      if (!call(node, "WHERE") || !node.start || !node.stop) continue;
-      if (
-         query?.start &&
-         query.stop &&
-         node.start.tokenIndex >= query.start.tokenIndex &&
-         node.stop.tokenIndex <= query.stop.tokenIndex
-      ) {
-         continue;
-      }
-      const text = textOf(file.file, node);
-      if (text.includes("$")) read(text.replace(/^where\s*:/i, ""));
-   }
-   return [...names].sort();
-}
-
-/** `def`'s text as written, its notes included. */
-function writtenTextOf(file: ParsedFile, def: Definition): string {
-   const notes = [...def.blockNotes, ...def.notes].map((n) => n.text);
-   const body =
-      def.node.start && def.node.stop
-         ? file.text.slice(
-              file.at(def.node.start.start),
-              file.at(def.node.stop.stop + 1),
-           )
-         : "";
-   return [...notes, body].join("\n");
-}
-
-/** Whether `def`'s text, its notes included, carries a `#(classification)` or `#(carries)` note. */
-function classifiesInText(file: ParsedFile, def: Definition): boolean {
-   const access = (text: string) => {
-      const route = governanceRouteOf(text);
-      return route === "classification" || route === "carries";
-   };
-   if ([...def.blockNotes, ...def.notes].some((n) => access(n.text))) {
-      return true;
-   }
-   if (!def.node.start || !def.node.stop) return true;
-   return innerNotesOf(file, def).some(access);
 }
 
 /** Every parse node under `node`, `node` included. */
@@ -2635,12 +2460,10 @@ function walkAncestry(
 function declarationsOf(
    files: FileStatements[],
    packageWindow: string | undefined,
-   /** The retired storage= declarations rewritten into extracts, by file and line. */
-   generated: ReadonlyMap<string, StorageRewritten> = new Map(),
 ): ExtractScan {
    const byUrl = new Map(files.map((f) => [f.file.url, f]));
    const findings: ExtractFinding[] = [];
-   const freshnessWarnings: StorageWarning[] = [];
+   const freshnessWarnings: ExtractWarning[] = [];
    const declarations: ExtractDeclaration[] = [];
    /** A view's source definition, from the definitions the view's file declares. */
    const sourceOf = (view: Definition): Definition | undefined => {
@@ -2669,8 +2492,6 @@ function declarationsOf(
    }
    /** What each declaration's query and ancestors read. */
    const readsOf = new Map<ExtractDeclaration, SourceRead[]>();
-   /** The definition each generated extract's readers read: its target, or a view target's source. */
-   const readTargetOf = new Map<ExtractDeclaration, Definition>();
    /** Each declaration's compile text, in parts: what a chained upstream re-roots. */
    const compiledOf = new Map<
       ExtractDeclaration,
@@ -2744,38 +2565,16 @@ function declarationsOf(
                line,
                ...(into ? { into } : {}),
             });
-         const rewrite = generated.get(`${file.file.modelPath}\u0000${line}`);
-         /**
-          * A finding on the declaration about `message`, which starts with
-          * the key it is about: a hand-written one's at its definition,
-          * named `#(extract) on <q>`; a rewritten one's at the line of its
-          * note that writes that key, named as its author wrote it.
-          */
+         /** A finding on the declaration about `message`, at its definition. */
          const declarationFinding = (
             code: string,
             q: string,
             message: string,
             /** The parsed `into=` target, once it has parsed. */
             into?: ExtractFinding["into"],
-         ) => {
-            if (!rewrite) {
-               finding(code, `#(extract) on ${q}: ${message}`, into);
-               return;
-            }
-            const at = keyLineOf(rewrite, /^[A-Za-z_]*/.exec(message)![0]);
-            findings.push({
-               code,
-               modelPath: file.file.modelPath,
-               line: at,
-               message: `${rewrite.authored} on ${q} (${rewrite.modelPath}:${at + 1}): ${message}`,
-               ...(into ? { into } : {}),
-            });
-         };
-         // A rollup inside a hand-written extract: one inside a rewritten
-         // storage= declaration is refused alone (readerStored).
-         const stored =
-            read.stored ??
-            (rewrite ? undefined : innerRollupOf(file.file, def));
+         ) => finding(code, `#(extract) on ${q}: ${message}`, into);
+         // A rollup inside an extract's target.
+         const stored = read.stored ?? innerRollupOf(file.file, def);
          if (stored) {
             finding(
                "extract-and-stored",
@@ -2799,7 +2598,7 @@ function declarationsOf(
                code: "extract-unparseable",
                modelPath: file.file.modelPath,
                line: problem.line ?? line,
-               message: `${rewrite ? `${rewrite.authored} on ${q}` : `#(extract) on ${q}`}: the payload does not parse (${problem.message}), so none of its keys can be read: fix its syntax, as #(extract) into="credible.orders"`,
+               message: `#(extract) on ${q}: the payload does not parse (${problem.message}), so none of its keys can be read: fix its syntax, as #(extract) into="credible.orders"`,
             });
          }
          // A payload that does not parse has no keys to check.
@@ -2924,13 +2723,6 @@ function declarationsOf(
                       def.name,
                    );
          }
-         const generatedFrom = rewrite?.generatedFrom;
-         const gateSource =
-            target.kind === "view"
-               ? sourceOf(def)
-               : target.kind === "source"
-                 ? def
-                 : undefined;
          const declaration: ExtractDeclaration = {
             modelPath: file.file.modelPath,
             queryName: q,
@@ -2940,12 +2732,6 @@ function declarationsOf(
             ...declared,
             ...(window !== undefined ? { freshnessWindow: window } : {}),
             exactCompare,
-            ...(generatedFrom
-               ? {
-                    generatedFrom,
-                    gateReads: gateSource ? gateReadsOf(file, gateSource) : [],
-                 }
-               : {}),
             queryText,
             compileQueryName:
                target.kind === "query" ? def.name : EXTRACT_QUERY_NAME,
@@ -2991,17 +2777,6 @@ function declarationsOf(
          };
          declarations.push(declaration);
          readsOf.set(declaration, reads);
-         if (generatedFrom) {
-            readTargetOf.set(declaration, gateSource ?? def);
-            if (
-               classifiesInText(file.file, def) ||
-               [...entryOf.values()].some((e) =>
-                  classifiesInText(e.file, e.def),
-               )
-            ) {
-               declaration.classifiedText = true;
-            }
-         }
          compiledOf.set(declaration, {
             flags: [...flags],
             ordered,
@@ -3045,79 +2820,6 @@ function declarationsOf(
                   : `${unchained.connection}.${unchained.method}(…)`,
          };
       }
-   }
-
-   // A generated extract's readers apply their gates and given-reading
-   // `where:` over its copy as its own do: a column any of them reads is
-   // never inferred exact. Every definition in the package that reaches the
-   // target, through any chain of names and imports, counts.
-   /** Whether `def` (in `file`) reads `target`, through any chain of names. */
-   const reaches = (
-      def: Definition,
-      file: FileStatements,
-      target: Definition,
-      seen: Set<Definition>,
-   ): boolean => {
-      const visible = scopeOf(file, byUrl);
-      for (const name of referencesOf(file.file, def.node).names) {
-         const found = visible.get(name);
-         if (!found) continue;
-         if (found.def === target) return true;
-         if (seen.has(found.def)) continue;
-         seen.add(found.def);
-         if (reaches(found.def, found.file, target, seen)) return true;
-      }
-      return false;
-   };
-   for (const [d, target] of readTargetOf) {
-      const names = new Set(d.gateReads ?? []);
-      const readers: NonNullable<ExtractDeclaration["gateReaders"]> = [];
-      /** What its decision digest covers: each definition, by file, as written. */
-      const decided = new Map<string, string>();
-      const decides = (file: FileStatements, def: Definition) =>
-         decided.set(
-            `${file.file.modelPath}\u0000${def.name}`,
-            [
-               ...file.flags,
-               ...file.modelGateTexts,
-               writtenTextOf(file.file, def),
-            ].join("\n"),
-         );
-      for (const e of compiledOf.get(d)?.entryOf.values() ?? []) {
-         decides(e.statements, e.def);
-      }
-      const reader = (file: FileStatements, def: Definition) => {
-         decides(file, def);
-         if (def.kind === "source" || def.kind === "query") {
-            readers.push({
-               modelPath: file.file.modelPath,
-               name: def.name,
-               kind: def.kind,
-            });
-         }
-      };
-      for (const file of files) {
-         for (const def of file.definitions) {
-            if (def.kind === "view") continue;
-            if (def === target) {
-               decides(file, def);
-               if (def.kind === "source") reader(file, def);
-               continue;
-            }
-            if (!reaches(def, file, target, new Set([def]))) continue;
-            for (const n of gateReadsOf(file, def, false)) names.add(n);
-            reader(file, def);
-         }
-      }
-      d.gateReads = [...names].sort();
-      d.gateReaders = readers;
-      d.decisionDigest = createHash("sha256")
-         .update(
-            JSON.stringify(
-               [...decided].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)),
-            ),
-         )
-         .digest("hex");
    }
 
    // A stored table over an extract's reader (a #(materialize), a rollup, a
@@ -3318,17 +3020,6 @@ function declarationsOf(
       for (const def of file.definitions) {
          if (def.kind === "view" || !storesATable(file.file, def)) continue;
          const own = targetOfDef.get(`${file.file.modelPath}\u0000${def.name}`);
-         // A rollup on a source rewritten from storage=: its table would be
-         // built over the extract's copy, which a refresh does not rebuild.
-         if (own?.generatedFrom) {
-            readerStored.push({
-               modelPath: file.file.modelPath,
-               sourceName: def.name,
-               line: (def.node.start?.line ?? 1) - 1,
-               message: `${def.name} stores a table over ${def.name}, which reads the extract into ${own.connection}.${own.target}: an extract's refresh would not rebuild it. Drop the rollup, or drop storage= from ${def.name}`,
-            });
-            continue;
-         }
          if (own) continue;
          const read = readerOf(def, file, new Set([def]));
          if (!read) continue;

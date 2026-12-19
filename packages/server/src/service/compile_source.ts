@@ -1598,6 +1598,27 @@ function finalQueryIsCallers(
    return (queryList?.length ?? 0) > 0;
 }
 
+/**
+ * The SQL serving runs for append-scope text a stored table answers, routed
+ * by the served model as the query route routes it (`Model.routedSql`), or
+ * undefined when it answers live, so the compile's own SQL stands. The
+ * compile's runtime substitutes only what Malloy's build manifest names,
+ * never a table the served copy reads. Only at "append", where the caller's
+ * text is an ad-hoc query on the served model; a whole file is not the
+ * model serving runs, and an extract's re-rooted view call already reads
+ * its stored copy.
+ */
+async function servedSql(
+   ctx: CompileContext,
+   rerootedViewCall: boolean,
+): Promise<string | undefined> {
+   if (ctx.scope !== "append" || rerootedViewCall) return undefined;
+   if (ctx.source === undefined || !plansAnyTable(ctx.pkg)) return undefined;
+   const served = ctx.pkg.getModel(ctx.modelName);
+   if (!served?.getModelDef()) return undefined;
+   return served.routedSql(ctx.source, ctx.givens);
+}
+
 async function compileVirtualFile(
    ctx: CompileContext,
    /** A notebook's model: the virtual file extends it rather than loading alone. */
@@ -1725,7 +1746,9 @@ async function compileVirtualFile(
       if (includeSql && hasRunnable && (governed || queryMaterializer)) {
          try {
             if (governed) {
+               // Compiled first, so a bad given is refused as before.
                sql = await compiledSQL(governed, { givens });
+               sql = (await servedSql(ctx, rerooted !== undefined)) ?? sql;
             } else if (queryMaterializer) {
                // The SQL is withheld, but its givens are still bound, as
                // the SQL's compile would bind them: a given with no value

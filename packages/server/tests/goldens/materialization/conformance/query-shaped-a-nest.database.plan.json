@@ -1,30 +1,6 @@
 {
   "internal": {
-    "annotationFindings": [
-      {
-        "at": {
-          "range": {
-            "end": {
-              "character": 25,
-              "line": 3
-            },
-            "start": {
-              "character": 0,
-              "line": 3
-            }
-          },
-          "url": "<pkg>/m.malloy"
-        },
-        "code": "deprecated-persist-keys",
-        "key": "name",
-        "message": "#@ persist source \"nested\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. 0.28.0 fails the load (`persist-retired`)",
-        "model": "m.malloy",
-        "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"nested\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
-        "route": "@",
-        "subject": "nested"
-      }
-    ],
+    "annotationFindings": [],
     "builds": [
       {
         "connectionName": "duckdb",
@@ -62,7 +38,6 @@
         "persist": {
           "name": "nested"
         },
-        "persistSynonym": true,
         "sourceID": "nested@<pkg>/m.malloy",
         "sourceName": "nested",
         "storedColumns": [
@@ -93,15 +68,7 @@
       "nested@<pkg>/m.malloy": "m.malloy"
     }
   },
-  "loadWarnings": [
-    {
-      "code": "deprecated-persist-keys",
-      "message": "#@ persist source \"nested\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. 0.28.0 fails the load (`persist-retired`); write `#(materialize) name=\"nested\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
-      "model": "m.malloy",
-      "severity": "warn",
-      "subject": "nested"
-    }
-  ],
+  "loadWarnings": [],
   "wirePlan": {
     "graphs": [
       {
@@ -121,7 +88,6 @@
     "refusedSources": {},
     "sources": {
       "nested@<pkg>/m.malloy": {
-        "addressScheme": "publisher-stored/1",
         "annotationFields": {
           "name": "nested"
         },
@@ -144,9 +110,9 @@
         "preaggregate": null,
         "queryMetadata": null,
         "refresh": null,
-        "sourceEntityId": "548a5cd701d198558032a076ae46e8c77ca59cdd2b2d81423779a674ddde0a22",
+        "sourceEntityId": "2dd1093d430137e8a6481be81760193ed55b86915c232e4d9ed5f68efd17443c",
         "sourceID": "nested@<pkg>/m.malloy",
-        "sql": "sha256:60917d847503c16f"
+        "sql": "sha256:74a679f387aea669"
       }
     }
   }

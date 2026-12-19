@@ -178,7 +178,7 @@ const NEW: [string, string, OldFormPlacement | undefined][] = [
    ],
    ["extract", 'into="t" merge_key=["id"] lookback=100', undefined],
    ["", 'query_metadata.team="ops"', "model"],
-   // A lookback on #@ persist and #(materialize) is a duration: a quoted
+   // A lookback on #(materialize) and #(materialize) is a duration: a quoted
    // number there is not a quoted-number old form (`lookback=100` would be
    // no duration either).
    ["@", 'persist lookback="100"', undefined],

@@ -35,7 +35,6 @@ import { logger } from "../../../logger";
 import { reportSourceBuilt } from "./run_telemetry";
 import { resetMaterializationTelemetryForTesting } from "../../../materialization_metrics";
 import { startMetricsHarness } from "../../../test_helpers/metrics_harness";
-import { resetDeprecatedUsageMetricsForTest } from "../../../deprecated_usage_metrics";
 
 /**
  * The run lifecycle of MaterializationService: create (auto-run and
@@ -540,7 +539,7 @@ describe("MaterializationService", () => {
          expect(ctx.repository.createMaterialization.called).toBe(false);
       });
 
-      it("builds a managed connection's stored table in the connection, warning once per lineage and recording the ignored destination", async () => {
+      it("refuses (400) a destination on a managed connection's stored table, which builds only in the connection", async () => {
          setPackage(ctx.environmentStore, {
             getBuildPlan: () => makeBuildPlan(),
          });
@@ -556,49 +555,14 @@ describe("MaterializationService", () => {
             }),
          });
          ctx.repository.getActiveMaterialization.resolves(null);
-         ctx.repository.createMaterialization.resolves(
-            makeMaterialization({ status: "PENDING" }),
+         await expect(
+            ctx.service.createMaterialization("my-env", "pkg", {
+               buildInstructions: [makeInstruction({ destination: "lake" })],
+            }),
+         ).rejects.toThrow(
+            "BuildInstruction.destination is retired for a stored table",
          );
-         const runBuild = sinon.stub().resolves();
-         const service = serviceWith(ctx, { runBuild });
-         resetDeprecatedUsageMetricsForTest();
-         const warn = sinon.spy(logger, "warn");
-         try {
-            const instruction = makeInstruction({ destination: "lake" });
-            for (let i = 0; i < 2; i++) {
-               await service.createMaterialization("my-env", "pkg", {
-                  buildInstructions: [instruction],
-               });
-            }
-            // Built as before, with no destination.
-            expect(
-               (runBuild.firstCall.args[3] as RunBuildOptions)
-                  .buildInstructions?.[0],
-            ).not.toHaveProperty("destination");
-            const code = "deprecated-build-instruction-destination";
-            const warned = warn
-               .getCalls()
-               .filter(
-                  (c) =>
-                     ((c.args as unknown[])[1] as { code?: string } | undefined)
-                        ?.code === code,
-               );
-            expect(warned).toHaveLength(1);
-            expect(String((warned[0].args as unknown[])[0])).toContain(
-               "Deprecated in 0.26.0, refusal (400) planned for 0.28.0: omit destination for a stored table",
-            );
-            for (const call of [0, 1]) {
-               const metadata = ctx.repository.createMaterialization.getCall(
-                  call,
-               ).args[3] as { deprecations?: { code: string }[] };
-               expect(metadata.deprecations?.map((d) => d.code)).toEqual([
-                  code,
-               ]);
-            }
-         } finally {
-            warn.restore();
-            resetDeprecatedUsageMetricsForTest();
-         }
+         expect(ctx.repository.createMaterialization.called).toBe(false);
       });
 
       it("rejects SNAPSHOT realization", async () => {
@@ -778,7 +742,8 @@ describe("MaterializationService", () => {
                         materializedTableId: "m1",
                         physicalTableName: `${address}__g1`,
                         destination: "credible",
-                        extract: { generation: 1 },
+                        generation: 1,
+                        extract: {},
                      } as BuildInstruction,
                   ],
                   ledger: [
@@ -794,7 +759,7 @@ describe("MaterializationService", () => {
             expect(ctx.repository.createMaterialization.called).toBe(false);
          });
 
-         it("accepts, warns once per lineage, counts and records an extract's instruction that names its generation only as the deprecated extract.generation", async () => {
+         it("refuses (400) an extract's instruction that names its generation only as extract.generation, and builds one that names generation", async () => {
             const address = "orders__x0123456789abcdef";
             setPackage(ctx.environmentStore, {
                getBuildPlan: () => null,
@@ -823,81 +788,36 @@ describe("MaterializationService", () => {
             ctx.repository.createMaterialization.resolves(
                makeMaterialization({ status: "PENDING" }),
             );
-            const harness = await startMetricsHarness();
-            resetDeprecatedUsageMetricsForTest();
-            const warn = sinon.spy(logger, "warn");
-            const args = (c: sinon.SinonSpyCall) => c.args as unknown[];
-            const deprecation = `An extract's build instruction for '${address}' names its generation as extract.generation. Deprecated in 0.26.0, refusal (400) planned for 0.28.0: send BuildInstruction.generation`;
-            // The log line is fixed text, its subject in the fields; the
-            // run's metadata carries the message naming the instruction.
-            const logged =
-               "An extract's build instruction names its generation as extract.generation. Deprecated in 0.26.0, refusal (400) planned for 0.28.0: send BuildInstruction.generation";
-            try {
-               const create = (generation: Partial<BuildInstruction>) =>
-                  serviceWith(ctx, {
-                     runBuild: sinon.stub().resolves(),
-                  }).createMaterialization("my-env", "pkg", {
-                     buildInstructions: [
-                        {
-                           sourceEntityId: address,
-                           materializedTableId: "m1",
-                           physicalTableName: `${address}__g1`,
-                           destination: "credible",
-                           ...generation,
-                        } as BuildInstruction,
-                     ],
-                  });
-               const metadataOf = (call: number) =>
-                  ctx.repository.createMaterialization.getCall(call)
-                     .args[3] as Record<string, unknown>;
-               // The top-level field, alone or beside an equal alias: no warning.
-               await create({ generation: 1 });
-               await create({ generation: 1, extract: { generation: 1 } });
-               expect(
-                  warn.getCalls().filter((c) => args(c)[0] === logged),
-               ).toHaveLength(0);
-               expect(metadataOf(1)).not.toHaveProperty("deprecations");
-               expect(
-                  await harness.collectCounter(
-                     "publisher_deprecated_usage_total",
-                     { feature: "extract_generation" },
-                  ),
-               ).toBe(0);
-               // The alias alone, twice: built as before, warned once for
-               // the lineage, counted twice, and recorded on each run.
-               await create({ extract: { generation: 1 } });
-               await create({ extract: { generation: 1 } });
-               expect(
-                  warn
-                     .getCalls()
-                     .filter((c) => args(c)[0] === logged)
-                     .map((c) => args(c)[1]),
-               ).toEqual([
-                  {
-                     code: "deprecated-extract-generation-alias",
-                     packageName: "pkg",
-                     sourceEntityId: address,
-                  },
-               ]);
-               expect(
-                  await harness.collectCounter(
-                     "publisher_deprecated_usage_total",
-                     { feature: "extract_generation" },
-                  ),
-               ).toBe(2);
-               for (const call of [2, 3]) {
-                  expect(metadataOf(call).deprecations).toEqual([
+            const create = (generation: Partial<BuildInstruction>) =>
+               serviceWith(ctx, {
+                  runBuild: sinon.stub().resolves(),
+               }).createMaterialization("my-env", "pkg", {
+                  buildInstructions: [
                      {
-                        code: "deprecated-extract-generation-alias",
                         sourceEntityId: address,
-                        message: deprecation,
-                     },
-                  ]);
-               }
-            } finally {
-               warn.restore();
-               resetDeprecatedUsageMetricsForTest();
-               await harness.shutdown();
+                        materializedTableId: "m1",
+                        physicalTableName: `${address}__g1`,
+                        destination: "credible",
+                        ...generation,
+                     } as BuildInstruction,
+                  ],
+               });
+            await expect(
+               create({ extract: { generation: 1 } as never }),
+            ).rejects.toThrow(
+               "name their generation only as extract.generation, which is no longer read",
+            );
+            expect(ctx.repository.createMaterialization.called).toBe(false);
+            await create({ generation: 1 });
+            await create({
+               generation: 1,
+               extract: { generation: 1 } as never,
+            });
+            expect(ctx.repository.createMaterialization.callCount).toBe(2);
+            for (const call of [0, 1]) {
+               expect(
+                  ctx.repository.createMaterialization.getCall(call).args[3],
+               ).not.toHaveProperty("deprecations");
             }
          });
 

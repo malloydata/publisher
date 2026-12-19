@@ -29,11 +29,6 @@ import type {
 } from "./domain/types";
 import { PlanLifecycle } from "./plan_lifecycle";
 import type { SimulatedBuild } from "./simulated_build";
-import { resetDeprecatedUsageMetricsForTest } from "../../deprecated_usage_metrics";
-import {
-   startMetricsHarness,
-   type MetricsHarness,
-} from "../../test_helpers/metrics_harness";
 
 const ADDRESS = "build-orders";
 const COLUMNS = [{ name: "id", type: "INTEGER" }];
@@ -297,54 +292,5 @@ describe("a released lifecycle", () => {
       // Its read landed after the release: nothing committed, nothing more read.
       expect(b.hasUnreadDatabaseTables()).toBe(true);
       expect(reads).toEqual(["retry"]);
-   });
-});
-
-describe("a host's bind counts the deprecated entry fields it sends", () => {
-   let harness: MetricsHarness;
-   beforeEach(async () => {
-      harness = await startMetricsHarness();
-      resetDeprecatedUsageMetricsForTest();
-   });
-   afterEach(async () => {
-      resetDeprecatedUsageMetricsForTest();
-      await harness.shutdown();
-   });
-   const used = (feature: string) =>
-      harness.collectCounter("publisher_deprecated_usage_total", { feature });
-
-   it("counts an ignored freshness field and origin: preaggregate on a bind as given, once per entry per bind", async () => {
-      const { source } = recordingSource(() => READ);
-      const b = await lifecycle(source);
-      const sent = {
-         [ADDRESS]: {
-            ...database()[ADDRESS],
-            freshnessWindowSeconds: 3600,
-            origin: "preaggregate",
-         },
-         other: { ...database()[ADDRESS], freshnessFallback: "stale_ok" },
-         plain: database()[ADDRESS],
-      } as unknown as FreshnessManifest;
-      for (let i = 0; i < 2; i++) {
-         await b.bindCompiled({
-            database: sent,
-            databaseAsGiven: true,
-            observed: new Map([[ADDRESS, READ]]),
-         });
-      }
-      expect(await used("entry_freshness_fields")).toBe(4);
-      expect(await used("entry_origin_preaggregate")).toBe(2);
-   });
-
-   it("counts nothing for entries that send neither", async () => {
-      const { source } = recordingSource(() => READ);
-      const b = await lifecycle(source);
-      await b.bindCompiled({
-         database: database(),
-         databaseAsGiven: true,
-         observed: new Map([[ADDRESS, READ]]),
-      });
-      expect(await used("entry_freshness_fields")).toBe(0);
-      expect(await used("entry_origin_preaggregate")).toBe(0);
    });
 });

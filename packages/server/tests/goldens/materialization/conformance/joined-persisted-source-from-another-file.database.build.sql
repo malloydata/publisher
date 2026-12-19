@@ -5,95 +5,78 @@
 -- ==== source customer_dim
 -- sourceID: customer_dim@<pkg>/dims.malloy
 -- connection: duckdb
--- sourceEntityId: c766d3f19567e5686dc4d6296c3660cb037209c8cd2a4450d589379ccba97f49
--- compiler key: d14b4a5efb2857d27e71fe2eaae8c5206671492506854fc37a6bfa2c53f2528e
+-- sourceEntityId: bf4286a91b893ea3bbeb2399ae99134474169fa1ea85a6dec9df7b2e2c845f59
+-- compiler key: bf4286a91b893ea3bbeb2399ae99134474169fa1ea85a6dec9df7b2e2c845f59 (the sourceEntityId)
 -- build SQL:
+WITH __stage0 AS (
+  SELECT 
+     base."id" as "id",
+     base."segment" as "segment",
+     base."home_region" as "home_region"
+  FROM (
+    SELECT CAST(id AS BIGINT) AS id, name, segment, home_region,
+           CAST(signup_date AS DATE) AS signup_date
+    FROM read_csv('data/customers.csv', header=true, all_varchar=true)
+  ) as base
+)
 SELECT 
    base."id" as "id",
    base."segment" as "segment",
    base."home_region" as "home_region"
-FROM (
-  SELECT CAST(id AS BIGINT) AS id, name, segment, home_region,
-         CAST(signup_date AS DATE) AS signup_date
-  FROM read_csv('data/customers.csv', header=true, all_varchar=true)
-) as base
+FROM __stage0 as base
 
 -- ==== source order_facts
 -- sourceID: order_facts@<pkg>/facts.malloy
 -- connection: duckdb
--- sourceEntityId: c1773bb7cf47f8c80cfcec7b24c2cebf3f88052bd96f36a134a18635b1d47239
--- compiler key: f68477c5c4c6c8217554876309cf1fe3d9adc67f71f024f9e5ccfd74d6ad1bee
+-- sourceEntityId: ced04b2336c2cf76901620ecf674c5152d408fad1d03e7774cd61f272389778e
+-- compiler key: ced04b2336c2cf76901620ecf674c5152d408fad1d03e7774cd61f272389778e (the sourceEntityId)
 -- build SQL:
+WITH __stage0 AS (
+  SELECT 
+     base."id" as "id",
+     base."customer_id" as "customer_id",
+     base."region" as "region",
+     base."amount" as "amount"
+  FROM (
+    SELECT CAST(id AS BIGINT) AS id, CAST(customer_id AS BIGINT) AS customer_id,
+           region, status,
+           CAST(amount AS DOUBLE) AS amount, CAST(discount AS DOUBLE) AS discount,
+           CAST(order_date AS DATE) AS order_date,
+           CAST(created_at AS TIMESTAMP) AS created_at,
+           CAST("order" AS BIGINT) AS "order"
+    FROM read_csv('data/orders.csv', header=true, all_varchar=true)
+  ) as base
+)
 SELECT 
    base."id" as "id",
    base."customer_id" as "customer_id",
    base."region" as "region",
    base."amount" as "amount"
-FROM (
-  SELECT CAST(id AS BIGINT) AS id, CAST(customer_id AS BIGINT) AS customer_id,
-         region, status,
-         CAST(amount AS DOUBLE) AS amount, CAST(discount AS DOUBLE) AS discount,
-         CAST(order_date AS DATE) AS order_date,
-         CAST(created_at AS TIMESTAMP) AS created_at,
-         CAST("order" AS BIGINT) AS "order"
-  FROM read_csv('data/orders.csv', header=true, all_varchar=true)
-) as base
+FROM __stage0 as base
 
 -- generated files
-
--- ==== <pkg>/dims.malloy
-##! experimental { persistence }
-import "raw.malloy"
-
-                              
-source: customer_dim is customers_raw -> {
-  select: id, segment, home_region
-} extend {
-  primary_key: id
-}
-
--- ==== <pkg>/dims.malloy.facts.malloy.0.materialize-chain.malloy
-##! experimental { persistence }
-import { customer_dim__mat } from './dims.malloy.materialize.malloy'
-import "raw.malloy"
-
-                              
-source: customer_dim is customer_dim__mat
 
 -- ==== <pkg>/dims.malloy.materialize.malloy
 ##! experimental.persistence
 import { customer_dim__mat__base is customer_dim } from 'dims.malloy'
 
 #@ persist name="customer_dim"
-source: customer_dim__mat is customer_dim__mat__base
-
--- ==== <pkg>/facts.malloy
-##! experimental { persistence }
-import "raw.malloy"
-import "dims.malloy"
-
-                             
-source: order_facts is orders_raw -> {
-  select: id, customer_id, region, amount
-} extend {
-  join_one: c is customer_dim on customer_id = c.id
-}
-
--- ==== <pkg>/facts.malloy.0.materialize-build.malloy
-##! experimental { persistence }
-import "raw.malloy"
-import './dims.malloy.facts.malloy.0.materialize-chain.malloy'
-
-                             
-source: order_facts is orders_raw -> {
-  select: id, customer_id, region, amount
-} extend {
-  join_one: c is customer_dim on customer_id = c.id
+source: customer_dim__mat is customer_dim__mat__base -> {
+  select:
+    id,
+    segment,
+    home_region
 }
 
 -- ==== <pkg>/facts.malloy.materialize.malloy
 ##! experimental.persistence
-import { order_facts__mat__base is order_facts } from 'facts.malloy.0.materialize-build.malloy'
+import { order_facts__mat__base is order_facts } from 'facts.malloy'
 
 #@ persist name="order_facts"
-source: order_facts__mat is order_facts__mat__base
+source: order_facts__mat is order_facts__mat__base -> {
+  select:
+    id,
+    customer_id,
+    region,
+    amount
+}

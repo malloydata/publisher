@@ -144,8 +144,8 @@ export async function autoExtractOrders(
             materializedTableId: `${context.runId}:${p.address}__g${generation}`,
             physicalTableName: table,
             destination: site.destinationName,
+            generation,
             extract: {
-               generation,
                ...(mode.mode === "incremental"
                   ? { mode: "incremental", base: { generation: mode.base } }
                   : {}),

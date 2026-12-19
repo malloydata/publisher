@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * A `#@ persist` source whose query reads a stored `#@ persist` parent
- * through sources that are not stored (`mid is daily -> { select: * }`,
+ * A `#(materialize)` source whose query reads a stored `#(materialize)`
+ * parent through sources that are not stored (`mid is daily -> { select: * }`,
  * `rollup is mid -> { … }`) is built over the parent's table, as the direct
  * form (`rollup is daily -> { … }`) is: the build copy carries the sources
  * between them as written, over the parent re-rooted on its build source.
@@ -14,10 +14,13 @@
  * manifest entry: it read the parent's table (`builtFrom`, `upstreamReuse`),
  * and its answer is live's. A strict (orchestrated) build of the rollup
  * alone, with no table for the parent, is refused naming it, as on 0.24.x,
- * where it recomputed the parent silently from 0.25.0.
+ * where it recomputed the parent silently from 0.25.0. The plan names the
+ * parent in the rollup's `dependsOn`, and the rollup's `CREATE TABLE` reads
+ * the parent's table, never the warehouse.
  */
 
-import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { DuckDBConnection as MalloyDuckDB } from "@malloydata/db-duckdb";
+import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import * as path from "path";
 import { unrecordedAudit } from "../../access_record";
 import { __setPackageLoadPoolForTests } from "../../../package_load/package_load_pool";
@@ -56,7 +59,7 @@ source: orders is warehouse.sql("""
   ) AS t(order_date, amount)
 """)
 
-#@ persist name="ir_daily"
+#(materialize) name="ir_daily"
 source: daily is orders -> {
   group_by: order_date
   aggregate: total_amount is amount.sum()
@@ -66,7 +69,7 @@ source: daily is orders -> {
 
 function rollupOver(base: string): string {
    return `
-#@ persist name="ir_rollup"
+#(materialize) name="ir_rollup"
 source: rollup is ${base} -> {
   aggregate: grand_total is total_amount.sum()
 }
@@ -142,7 +145,7 @@ ${ROLLUP}`,
 ];
 
 for (const shape of SHAPES) {
-   describe(`a #@ persist query over a stored parent through ${shape.label}`, () => {
+   describe(`a #(materialize) query over a stored parent through ${shape.label}`, () => {
       let root: string;
       let envPath: string;
       let db: DuckDBConnection;
@@ -251,7 +254,34 @@ for (const shape of SHAPES) {
 
       it("builds the rollup over the parent's table", async () => {
          expect(await total()).toBe(shape.total);
-         const built = await build();
+         const pkg = await env.getPackage(parsePackageName("pa"), false);
+         const plan = pkg.getBuildPlan();
+         const idOf = (name: string) =>
+            Object.values(plan.sources).find((p) => p.name === name)!.sourceID;
+         const rollupNode = plan.graphs
+            .flatMap((g) => g.nodes.flat())
+            .find((n) => n.sourceID === idOf("rollup"));
+         expect(rollupNode?.dependsOn).toEqual([idOf("daily")]);
+         // Every statement the warehouse runs, to read the rollup's CREATE.
+         const statements: string[] = [];
+         const common = Object.getPrototypeOf(MalloyDuckDB.prototype) as {
+            runSQL: (sql: string, options?: unknown) => Promise<unknown>;
+         };
+         const runSQL = common.runSQL;
+         const spy = spyOn(common, "runSQL").mockImplementation(async function (
+            this: unknown,
+            sql: string,
+            options?: unknown,
+         ) {
+            statements.push(sql);
+            return runSQL.call(this, sql, options);
+         });
+         let built: Materialization;
+         try {
+            built = await build();
+         } finally {
+            spy.mockRestore();
+         }
          expect(built.status).toBe("MANIFEST_FILE_READY");
          const entries = Object.values(built.manifest?.entries ?? {});
          const daily = entries.find((e) => e.sourceName === "daily");
@@ -261,6 +291,11 @@ for (const shape of SHAPES) {
             reuse: rollup?.upstreamReuse,
             from: (rollup?.builtFrom ?? []).map((u) => u.physicalTableName),
          }).toEqual({ reuse: "reused", from: [daily!.physicalTableName] });
+         const create = statements.find((s) =>
+            /^CREATE TABLE "ir_rollup/.test(s),
+         );
+         expect(create).toContain(`FROM "${daily!.physicalTableName}"`);
+         expect(create).not.toContain("VALUES");
          expect(await total()).toBe(shape.total);
       }, 120_000);
    });

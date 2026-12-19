@@ -10,13 +10,7 @@
     "verdicts": [
       "split_daily:serves"
     ],
-    "warnings": [
-      {
-        "code": "deprecated-persist-keys",
-        "message": "#@ persist source \"split_daily\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. 0.28.0 fails the load (`persist-retired`); write `#(materialize) name=\"split_daily\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
-        "subject": "split_daily"
-      }
-    ]
+    "warnings": []
   },
   "queries": [
     {
@@ -65,7 +59,7 @@
             "origin": "materialize",
             "outcome": "used",
             "sourceName": "split_daily",
-            "tableId": "8ce44402b8461a4fd827249a7484cd95d6c5173b4c54c22fda0b4db356304683"
+            "tableId": "09f64f2baf7771d31d2a507ee84c592fa7b73dd950f6b515f995edbe3fee3b68"
           }
         ],
         "notConsidered": [],
@@ -85,8 +79,8 @@
           "measuredOn": "table",
           "mode": "local",
           "origin": "materialize",
-          "tableId": "8ce44402b8461a4fd827249a7484cd95d6c5173b4c54c22fda0b4db356304683",
-          "tableSql": "sha256:1ba5e0925d8b08b3",
+          "tableId": "09f64f2baf7771d31d2a507ee84c592fa7b73dd950f6b515f995edbe3fee3b68",
+          "tableSql": "sha256:a1fb6e413f4219d5",
           "tier": "database",
           "via": "served_copy"
         },

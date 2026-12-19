@@ -459,7 +459,7 @@ source: gated is orders_raw extend {
       }
    });
 
-   it("binds a v1 database #@ persist on the served copy, which answers it (the v1 cutover, G1)", async () => {
+   it("binds a v1 database #(materialize) on the served copy, which answers it (the v1 cutover, G1)", async () => {
       const restore = installSettings({
          env: {},
       }).restore;
@@ -470,7 +470,7 @@ source: gated is orders_raw extend {
          "m.malloy": `##! experimental { persistence }
 import "raw.malloy"
 
-#@ persist
+#(materialize)
 source: v1 is orders_raw -> {
   group_by: region
   aggregate: total is amount.sum()

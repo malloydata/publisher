@@ -1,30 +1,6 @@
 {
   "internal": {
-    "annotationFindings": [
-      {
-        "at": {
-          "range": {
-            "end": {
-              "character": 28,
-              "line": 6
-            },
-            "start": {
-              "character": 0,
-              "line": 6
-            }
-          },
-          "url": "<pkg>/m.malloy"
-        },
-        "code": "deprecated-persist-keys",
-        "key": "name",
-        "message": "#@ persist source \"annotated\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. 0.28.0 fails the load (`persist-retired`)",
-        "model": "m.malloy",
-        "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"annotated\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
-        "route": "@",
-        "subject": "annotated"
-      }
-    ],
+    "annotationFindings": [],
     "builds": [
       {
         "connectionName": "duckdb",
@@ -62,7 +38,6 @@
         "persist": {
           "name": "annotated"
         },
-        "persistSynonym": true,
         "sourceID": "annotated@<pkg>/m.malloy",
         "sourceName": "annotated",
         "storedColumns": [
@@ -93,15 +68,7 @@
       "annotated@<pkg>/m.malloy": "m.malloy"
     }
   },
-  "loadWarnings": [
-    {
-      "code": "deprecated-persist-keys",
-      "message": "#@ persist source \"annotated\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. 0.28.0 fails the load (`persist-retired`); write `#(materialize) name=\"annotated\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
-      "model": "m.malloy",
-      "severity": "warn",
-      "subject": "annotated"
-    }
-  ],
+  "loadWarnings": [],
   "wirePlan": {
     "graphs": [
       {
@@ -121,7 +88,6 @@
     "refusedSources": {},
     "sources": {
       "annotated@<pkg>/m.malloy": {
-        "addressScheme": "publisher-stored/1",
         "annotationFields": {
           "name": "annotated"
         },
@@ -148,9 +114,9 @@
         "preaggregate": null,
         "queryMetadata": null,
         "refresh": null,
-        "sourceEntityId": "51e2e976c4c2043af2fcb5581bb238da01e3349efc506b64e47a4291715f48f3",
+        "sourceEntityId": "f1dee6fcac5854ef5cbc18ffe4c360fd800e9d68696ddab1c2c15deef9e85584",
         "sourceID": "annotated@<pkg>/m.malloy",
-        "sql": "sha256:e769eaed28ff99e4"
+        "sql": "sha256:3051a723d696dab0"
       }
     }
   }

@@ -10,9 +10,8 @@ SPDX-License-Identifier: MIT
 
 # Every reading of a filtered parent applies its filter
 
-`deals` is stored with `extend { where: not is_deleted }`; its table holds
-every deal, deleted ones included, and the filter applies when the table is
-read. Three stored downstreams read it three ways: `x` through an extension
+`deals` is stored with `extend { where: not is_deleted }`; its build applies
+that filter, and every reading of its table applies it again. Three stored downstreams read it three ways: `x` through an extension
 that adds a `where:` of its own (`pipeline_now is deals extend { where:
 is_open }`), `y` through a rename (`deals_alias is deals`), and `z` directly.
 Each must count only the deals the parent's own filter admits — and `x` only
@@ -43,7 +42,7 @@ rows: 1350.
 
 source: t is orders_pg.table('public.frp_deals')
 
-#@ persist name="frp_deals_t"
+#(materialize) name="frp_deals_t"
 source: deals is t -> { select: * } extend {
   where: not is_deleted
 }
@@ -51,13 +50,13 @@ source: deals is t -> { select: * } extend {
 source: pipeline_now is deals extend { where: is_open }
 source: deals_alias is deals
 
-#@ persist name="frp_x"
+#(materialize) name="frp_x"
 source: x is pipeline_now -> { aggregate: total is amount.sum() }
 
-#@ persist name="frp_y"
+#(materialize) name="frp_y"
 source: y is deals_alias -> { aggregate: total is amount.sum() }
 
-#@ persist name="frp_z"
+#(materialize) name="frp_z"
 source: z is deals -> { aggregate: total is amount.sum(), n is count() }
 ```
 
@@ -109,8 +108,8 @@ Expect:
 
 ## Operator orders_pg
 
-The parent's table holds the deleted deal: the filter is a reading, not a
-property of the rows.
+The parent's table holds only the deals its own filter admits: its build
+applies the `where:`.
 
 ```sql
 SELECT count(*) AS n FROM frp_deals_t;
@@ -120,4 +119,4 @@ Expect:
 
 | n:int |
 | ----- |
-| 4     |
+| 3     |

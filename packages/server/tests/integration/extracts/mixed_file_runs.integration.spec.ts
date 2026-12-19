@@ -2,12 +2,11 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * One model file that declares an extract (a hand-written `#(extract)`, or a
- * retired `storage=` the load rewrites into one) beside a stored source that
+ * One model file that declares an extract (`#(extract)`) beside a stored source that
  * builds in its own warehouse (`#(materialize)`, or a keyed or bare
- * `#@ persist`): one run builds both. The run compiles its plan on the main
+ * `#(materialize)`): one run builds both. The run compiles its plan on the main
  * thread, where every file is read through the extract re-rooting reader;
- * the `#@ persist` companion is that file's blanked text with build sources
+ * the `#(materialize)` companion is that file's blanked text with build sources
  * appended, served at the file's own URL, and must compile there as the
  * load worker compiles it, never refused as an edit the scan did not read.
  * Bound, the stored source answers from its table through the served copy,
@@ -59,39 +58,6 @@ const PACKAGES: Record<
       files?: Record<string, string>;
    }
 > = {
-   rewritten_persist: {
-      text: `#@ persist storage="lake"
-source: a is pg.table('public.orders') -> { select: id, amount }
-
-#@ persist
-source: b is pg2.table('public.amounts') -> { select: id, amount }
-`,
-      extract: "a",
-      destination: "lake",
-      stored: "b",
-   },
-   rewritten_keyed: {
-      text: `#@ persist storage="lake"
-source: a is pg.table('public.orders') -> { select: id, amount }
-
-#@ persist name="b_keyed"
-source: b is pg2.table('public.amounts') -> { select: id, amount }
-`,
-      extract: "a",
-      destination: "lake",
-      stored: "b",
-   },
-   rewritten_materialize: {
-      text: `#(materialize) storage="lake"
-source: a is pg.table('public.orders') -> { select: id, amount }
-
-#(materialize)
-source: b is pg2.table('public.amounts') -> { select: id, amount }
-`,
-      extract: "a",
-      destination: "lake",
-      stored: "b",
-   },
    extract_materialize: {
       text: `#(extract) into="credible.em_a"
 query: a is pg.table('public.orders') -> { select: id, amount }
@@ -122,7 +88,7 @@ source: b is pg2.table('public.amounts') -> { select: id, amount }
       text: `#(extract) into="credible.ek_a"
 query: a is pg.table('public.orders') -> { select: id, amount }
 
-#@ persist name="ek_b"
+#(materialize) name="ek_b"
 source: b is pg2.table('public.amounts') -> { select: id, amount }
 `,
       extract: "a",
@@ -133,19 +99,8 @@ source: b is pg2.table('public.amounts') -> { select: id, amount }
       text: `#(extract) into="credible.eb_a"
 query: a is pg.table('public.orders') -> { select: id, amount }
 
-#@ persist
+#(materialize)
 source: b is pg2.table('public.amounts') -> { select: id, amount }
-`,
-      extract: "a",
-      destination: "lake",
-      stored: "b",
-   },
-   duck_rewritten: {
-      text: `#@ persist storage="lake"
-source: a is duckdb.table('data/orders.csv') -> { select: id, amount }
-
-#@ persist
-source: b is duckdb.table('data/orders.csv') -> { select: id }
 `,
       extract: "a",
       destination: "lake",
@@ -155,7 +110,7 @@ source: b is duckdb.table('data/orders.csv') -> { select: id }
       text: `#(extract) into="credible.de_a"
 query: a is duckdb.table('data/orders.csv') -> { select: id, amount }
 
-#@ persist
+#(materialize)
 source: b is duckdb.table('data/orders.csv') -> { select: id }
 `,
       extract: "a",
@@ -377,7 +332,8 @@ describe.skipIf(!url)("an extract and a stored source in one file", () => {
                         materializedTableId: "a1",
                         physicalTableName: `${extractAddress}__g1`,
                         destination: spec.destination,
-                        extract: { generation: 1 },
+                        generation: 1,
+                        extract: {},
                      },
                      {
                         sourceEntityId: storedAddress,

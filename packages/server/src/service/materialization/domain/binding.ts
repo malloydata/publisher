@@ -255,8 +255,8 @@ export type HandleEntry =
         /** The bindings that read it (the served copy's tables). */
         readonly bindings: readonly Binding[];
         /**
-         * Planned with a `freshness.fallback` that refuses live (`refuse`, or
-         * the retired `stale_ok`), with the sources it stores: whether or
+         * Planned with a `freshness.fallback` that refuses live (`refuse`),
+         * with the sources it stores: whether or
          * not a table is bound for it now (none built yet, withdrawn for
          * drift or an incompatibility, or expired). A query that reaches one
          * of those sources while no table of it serves is refused, never

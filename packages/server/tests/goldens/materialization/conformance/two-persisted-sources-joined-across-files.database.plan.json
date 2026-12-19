@@ -1,53 +1,6 @@
 {
   "internal": {
-    "annotationFindings": [
-      {
-        "at": {
-          "range": {
-            "end": {
-              "character": 31,
-              "line": 3
-            },
-            "start": {
-              "character": 0,
-              "line": 3
-            }
-          },
-          "url": "<pkg>/m.malloy"
-        },
-        "code": "deprecated-persist-keys",
-        "key": "name",
-        "message": "#@ persist source \"dim_c\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. 0.28.0 fails the load (`persist-retired`)",
-        "model": "m.malloy",
-        "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"dim_database\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
-        "route": "@",
-        "subject": "dim_c"
-      },
-      {
-        "at": {
-          "range": {
-            "end": {
-              "character": 32,
-              "line": 10
-            },
-            "start": {
-              "character": 0,
-              "line": 10
-            }
-          },
-          "url": "<pkg>/m.malloy"
-        },
-        "code": "deprecated-persist-keys",
-        "key": "name",
-        "message": "#@ persist source \"fact_s\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. 0.28.0 fails the load (`persist-retired`)",
-        "model": "m.malloy",
-        "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"fact_database\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
-        "route": "@",
-        "subject": "fact_s"
-      }
-    ],
+    "annotationFindings": [],
     "builds": [
       {
         "connectionName": "duckdb",
@@ -83,7 +36,6 @@
         "persist": {
           "name": "dim_database"
         },
-        "persistSynonym": true,
         "sourceID": "dim_c@<pkg>/m.malloy",
         "sourceName": "dim_c",
         "storedColumns": [
@@ -125,7 +77,6 @@
         "persist": {
           "name": "fact_database"
         },
-        "persistSynonym": true,
         "sourceID": "fact_s@<pkg>/m.malloy",
         "sourceName": "fact_s",
         "storedColumns": [
@@ -165,22 +116,7 @@
       "fact_s@<pkg>/m.malloy": "m.malloy"
     }
   },
-  "loadWarnings": [
-    {
-      "code": "deprecated-persist-keys",
-      "message": "#@ persist source \"dim_c\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. 0.28.0 fails the load (`persist-retired`); write `#(materialize) name=\"dim_database\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
-      "model": "m.malloy",
-      "severity": "warn",
-      "subject": "dim_c"
-    },
-    {
-      "code": "deprecated-persist-keys",
-      "message": "#@ persist source \"fact_s\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. 0.28.0 fails the load (`persist-retired`); write `#(materialize) name=\"fact_database\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
-      "model": "m.malloy",
-      "severity": "warn",
-      "subject": "fact_s"
-    }
-  ],
+  "loadWarnings": [],
   "wirePlan": {
     "graphs": [
       {
@@ -204,7 +140,6 @@
     "refusedSources": {},
     "sources": {
       "dim_c@<pkg>/m.malloy": {
-        "addressScheme": "publisher-stored/1",
         "annotationFields": {
           "name": "dim_database"
         },
@@ -227,12 +162,11 @@
         "preaggregate": null,
         "queryMetadata": null,
         "refresh": null,
-        "sourceEntityId": "698964b3b723614ac770da0cadac110c2adf09b8e1598b21220720ff29589d8c",
+        "sourceEntityId": "f234b5b635601c6ab30e41520cbfb0ca5dea189f42b4cf1a6e29af2245250b6a",
         "sourceID": "dim_c@<pkg>/m.malloy",
-        "sql": "sha256:81fe99d466a9c86b"
+        "sql": "sha256:bdab8c28cb0a7dbb"
       },
       "fact_s@<pkg>/m.malloy": {
-        "addressScheme": "publisher-stored/1",
         "annotationFields": {
           "name": "fact_database"
         },
@@ -263,9 +197,9 @@
         "preaggregate": null,
         "queryMetadata": null,
         "refresh": null,
-        "sourceEntityId": "66d9b3db4c817ea57cbccf46837b0a9a0473bfedb880b10f1e0b01518a830cae",
+        "sourceEntityId": "ced04b2336c2cf76901620ecf674c5152d408fad1d03e7774cd61f272389778e",
         "sourceID": "fact_s@<pkg>/m.malloy",
-        "sql": "sha256:21e13ad9d9bed26f"
+        "sql": "sha256:8ef05e37e9bb47eb"
       }
     }
   }

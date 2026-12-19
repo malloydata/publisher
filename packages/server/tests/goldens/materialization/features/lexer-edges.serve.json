@@ -20,18 +20,7 @@
       "via_sql:serves",
       "注文:serves"
     ],
-    "warnings": [
-      {
-        "code": "deprecated-persist",
-        "message": "#@ persist source \"café\": `#@ persist` on a source is deprecated: write `#(materialize)`, which Publisher reads it as, and which plans, builds and serves it the same way. 0.28.0 fails the load (`persist-retired`); write `#(materialize)` in place of the `#@ persist` line (`#@ -persist` stays valid). A query-shaped source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
-        "subject": "café"
-      },
-      {
-        "code": "deprecated-persist",
-        "message": "#@ persist source \"via_sql\": `#@ persist` on a source is deprecated: write `#(materialize)`, which Publisher reads it as, and which plans, builds and serves it the same way. 0.28.0 fails the load (`persist-retired`); write `#(materialize)` in place of the `#@ persist` line (`#@ -persist` stays valid). A query-shaped source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
-        "subject": "via_sql"
-      }
-    ]
+    "warnings": []
   },
   "queries": [
     {
@@ -80,7 +69,7 @@
             "origin": "materialize",
             "outcome": "used",
             "sourceName": "café",
-            "tableId": "4e081b786c33dd59be75dd1ec6a6edfcc52ce4127044c5c4d86e13de7ca9ee5d"
+            "tableId": "84c304a37b7fbbfcffe27a118ec0b2b1b4d2d6087a12db433fcc18f57862c963"
           }
         ],
         "notConsidered": [
@@ -90,7 +79,7 @@
             "origin": "materialize",
             "relationship": "sibling",
             "sourceName": "注文",
-            "tableId": "69bbd69bdce3e98002c5d5ba4fafc726830b84d674552ca1dc95161addfa3bac"
+            "tableId": "f82b7a7c65d7a942ab50f90ce47c7d11515bc1234214e9c8e799d4dfe78ac652"
           }
         ],
         "query": {
@@ -109,7 +98,7 @@
           "measuredOn": "table",
           "mode": "local",
           "origin": "materialize",
-          "tableId": "4e081b786c33dd59be75dd1ec6a6edfcc52ce4127044c5c4d86e13de7ca9ee5d",
+          "tableId": "84c304a37b7fbbfcffe27a118ec0b2b1b4d2d6087a12db433fcc18f57862c963",
           "tableSql": "sha256:d8762ab122ded980",
           "tier": "database",
           "via": "served_copy"
@@ -167,7 +156,7 @@
             "origin": "materialize",
             "outcome": "used",
             "sourceName": "注文",
-            "tableId": "69bbd69bdce3e98002c5d5ba4fafc726830b84d674552ca1dc95161addfa3bac"
+            "tableId": "f82b7a7c65d7a942ab50f90ce47c7d11515bc1234214e9c8e799d4dfe78ac652"
           }
         ],
         "notConsidered": [
@@ -177,7 +166,7 @@
             "origin": "materialize",
             "relationship": "sibling",
             "sourceName": "café",
-            "tableId": "4e081b786c33dd59be75dd1ec6a6edfcc52ce4127044c5c4d86e13de7ca9ee5d"
+            "tableId": "84c304a37b7fbbfcffe27a118ec0b2b1b4d2d6087a12db433fcc18f57862c963"
           }
         ],
         "query": {
@@ -196,7 +185,7 @@
           "measuredOn": "table",
           "mode": "local",
           "origin": "materialize",
-          "tableId": "69bbd69bdce3e98002c5d5ba4fafc726830b84d674552ca1dc95161addfa3bac",
+          "tableId": "f82b7a7c65d7a942ab50f90ce47c7d11515bc1234214e9c8e799d4dfe78ac652",
           "tableSql": "sha256:d3a6d6b520b389dc",
           "tier": "database",
           "via": "served_copy"
@@ -253,7 +242,7 @@
             "origin": "materialize",
             "outcome": "used",
             "sourceName": "via_sql",
-            "tableId": "3fa59124aa4620aedbaa2c2a8ac68247147f0decbdb41b0d91a335acdb0a4a68"
+            "tableId": "635f9b9a929091368b3ccee1bcbc7a1b3ae64736416461afaf01fb8bdfb254e9"
           }
         ],
         "notConsidered": [],
@@ -272,7 +261,7 @@
           "measuredOn": "table",
           "mode": "local",
           "origin": "materialize",
-          "tableId": "3fa59124aa4620aedbaa2c2a8ac68247147f0decbdb41b0d91a335acdb0a4a68",
+          "tableId": "635f9b9a929091368b3ccee1bcbc7a1b3ae64736416461afaf01fb8bdfb254e9",
           "tableSql": "sha256:2d02156255496fdd",
           "tier": "database",
           "via": "served_copy"

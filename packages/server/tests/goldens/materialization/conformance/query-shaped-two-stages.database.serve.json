@@ -10,13 +10,7 @@
     "verdicts": [
       "two_stage:serves"
     ],
-    "warnings": [
-      {
-        "code": "deprecated-persist-keys",
-        "message": "#@ persist source \"two_stage\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. 0.28.0 fails the load (`persist-retired`); write `#(materialize) name=\"two_stage\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
-        "subject": "two_stage"
-      }
-    ]
+    "warnings": []
   },
   "queries": [
     {
@@ -70,7 +64,7 @@
             "origin": "materialize",
             "outcome": "used",
             "sourceName": "two_stage",
-            "tableId": "f58aeea53601060ef41472142cf69470ed74ce9f0cb42186f64123eca7e28c9e"
+            "tableId": "2c9a41b07b97b53c525b3357ea2ac18d040c22dc82548fe282a2d81b9ea3a549"
           }
         ],
         "notConsidered": [],
@@ -91,7 +85,7 @@
           "measuredOn": "table",
           "mode": "local",
           "origin": "materialize",
-          "tableId": "f58aeea53601060ef41472142cf69470ed74ce9f0cb42186f64123eca7e28c9e",
+          "tableId": "2c9a41b07b97b53c525b3357ea2ac18d040c22dc82548fe282a2d81b9ea3a549",
           "tableSql": "sha256:8dcc5ad6ea820607",
           "tier": "database",
           "via": "served_copy"

@@ -5,8 +5,8 @@
 -- ==== source mq
 -- sourceID: mq@<hammer>/qmo/qmo.malloy
 -- connection: orders_pg
--- sourceEntityId: 4c7eebe9742699a82d5ffe6e599a2e85413b8ee40e3dc55e37fdf2e8b497f2fb
--- compiler key: d30367c39bb0b372836bfb71bcff977377f333a248185ed28edfa3daa39f3a0d
+-- sourceEntityId: d30367c39bb0b372836bfb71bcff977377f333a248185ed28edfa3daa39f3a0d
+-- compiler key: d30367c39bb0b372836bfb71bcff977377f333a248185ed28edfa3daa39f3a0d (the sourceEntityId)
 -- build SQL:
 SELECT 
    base."order_id" as "order_id",
@@ -18,15 +18,23 @@ FROM public.qmo_orders as base
 -- ==== source qm_base
 -- sourceID: qm_base@<hammer>/qmo/qmo.malloy
 -- connection: orders_pg
--- sourceEntityId: dfbaa640c415534af44b0c3ecbf3fad26fb3b50befae5738a4408627ee1ee1f9
--- compiler key: 59c3fb84a443df9e2ca278535e6d7bf8b22c4081fc9842d5a5cb0f139b8fa717
+-- sourceEntityId: 78500386ed7698c950933b1ed3c268edb9a7e9a65431c6fde6410b841894103e
+-- compiler key: 78500386ed7698c950933b1ed3c268edb9a7e9a65431c6fde6410b841894103e (the sourceEntityId)
 -- build SQL:
+WITH __stage0 AS (
+  SELECT 
+     base."amount" as "amount",
+     base."order_date" as "order_date",
+     base."order_id" as "order_id",
+     base."region" as "region"
+  FROM public.qmo_orders as base
+)
 SELECT 
    base."amount" as "amount",
    base."order_date" as "order_date",
    base."order_id" as "order_id",
    base."region" as "region"
-FROM public.qmo_orders as base
+FROM __stage0 as base
 
 -- generated files
 
@@ -45,7 +53,7 @@ source: tagged_query is orders -> { group_by: region }
                             
 source: mq is orders extend { measure: n is count() }
 
-                          
+#(materialize) name="qmo_base"
 source: qm_base is orders -> { select: * }
 
                             
@@ -66,4 +74,10 @@ source: mq__mat is mq__mat__base -> {
 }
 
 #@ persist name="qmo_base"
-source: qm_base__mat is qm_base__mat__base
+source: qm_base__mat is qm_base__mat__base -> {
+  select:
+    amount,
+    order_date,
+    order_id,
+    region
+}

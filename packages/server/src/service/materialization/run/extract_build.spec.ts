@@ -130,8 +130,8 @@ async function build(
                ? base.physicalTableName
                : `${p.address}__g${generation}`,
             destination: "lake",
+            generation,
             extract: {
-               generation,
                ...(base
                   ? {
                        mode: "incremental" as const,
@@ -174,10 +174,10 @@ describe("what an extract build reports", () => {
          physicalTableName: `${ADDRESS}__g1`,
          destination: "lake",
          rowCount: 2,
+         generation: 1,
          extract: {
             target: "credible.orders",
             address: ADDRESS,
-            generation: 1,
          },
       });
       expect(typeof first.entry.extract?.snapshot).toBe("number");
@@ -395,7 +395,8 @@ describe("what an extract build reports", () => {
       expect(reseeded.failure).toBeUndefined();
       expect(reseeded.entry).toMatchObject({
          physicalTableName: `${ADDRESS}__g2`,
-         extract: { generation: 2 },
+         generation: 2,
+         extract: {},
       });
       expect(reseeded.entry.extract?.base).toBeUndefined();
       // A base snapshot the table does not hold cannot be extended.
@@ -837,7 +838,8 @@ describe("a chained full generation, and a cancel after COMMIT", () => {
             materializedTableId: `m-${p.address}`,
             physicalTableName: `${p.address}__g1`,
             destination: "lake",
-            extract: { generation: 1 },
+            generation: 1,
+            extract: {},
          })),
          [up, down],
       );

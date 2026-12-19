@@ -11,7 +11,7 @@
  * leave every row as it is. Rows changed since, by maintainer decision:
  * database `#(materialize)` keeps its own row-level gate under G3 with the
  * gated-sources switch off, as v1 database does. An entry point that only extends a
- * `#@ persist` source (`secure_persist_*`) has no table of its own: it reads
+ * `#(materialize)` source (`secure_persist_*`) has no table of its own: it reads
  * its base's, so it has no row here. A wrong row lets a
  * leg past a veto; `govern()`'s re-proof stays behind every row, and is
  * tested by the routed gate suites.

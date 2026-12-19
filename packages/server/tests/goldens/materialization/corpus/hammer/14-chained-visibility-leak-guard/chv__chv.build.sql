@@ -5,23 +5,8 @@
 -- ==== source daily
 -- sourceID: daily@<hammer>/chv/chv.malloy
 -- connection: orders_pg
--- sourceEntityId: 448707c7b9225c8267044aec5efc74bd0ee652fcad0e3d6460c2fad2f2bf29de
--- compiler key: dd81ffda61591cfd3fdd71ca8b05a84ef34a4c12e0aff4fa37a29bfefc5097f0
--- build SQL:
-SELECT 
-   base."order_date" as "order_date",
-   base."region" as "region",
-   COALESCE(SUM(base."amount"),0) as "total_amount"
-FROM public.chv_orders as base
-GROUP BY 1,2
-ORDER BY 1 desc NULLS LAST
-
--- ==== source rollup
--- sourceID: rollup@<hammer>/chv/chv.malloy
--- connection: orders_pg
--- reads: daily@<hammer>/chv/chv.malloy
--- sourceEntityId: ebb319bc22cbced41e00ea8ae87c8f7875767a711e1f3ecf81c5ac40a87e9c0f
--- compiler key: 916655bef3e5990a7592e3ee3b894aa63bafa69315263fd5dda140675acf7581
+-- sourceEntityId: c769d21dc9ce4fad6adb1e55b632d9b4cc0825ff305631d1d657f7a955f8ac84
+-- compiler key: c769d21dc9ce4fad6adb1e55b632d9b4cc0825ff305631d1d657f7a955f8ac84 (the sourceEntityId)
 -- build SQL:
 WITH __stage0 AS (
   SELECT 
@@ -35,39 +20,61 @@ WITH __stage0 AS (
 SELECT 
    base."order_date" as "order_date",
    base."region" as "region",
-   COALESCE(SUM(base."total_amount"),0) as "t"
+   base."total_amount" as "total_amount"
 FROM __stage0 as base
-GROUP BY 1,2
-ORDER BY 1 desc NULLS LAST
--- build SQL with every other planned source built:
+
+-- ==== source rollup
+-- sourceID: rollup@<hammer>/chv/chv.malloy
+-- connection: orders_pg
+-- reads: daily@<hammer>/chv/chv.malloy
+-- sourceEntityId: e18cdeecda0a3e2f47962e6596bdf49bd0a7afe43068e99950811c16f64625dc
+-- compiler key: e18cdeecda0a3e2f47962e6596bdf49bd0a7afe43068e99950811c16f64625dc (the sourceEntityId)
+-- build SQL:
+WITH __stage0 AS (
+  SELECT 
+     base."order_date" as "order_date",
+     base."region" as "region",
+     COALESCE(SUM(base."amount"),0) as "total_amount"
+  FROM public.chv_orders as base
+  GROUP BY 1,2
+  ORDER BY 1 desc NULLS LAST
+)
+, __stage1 AS (
+  SELECT 
+     base."order_date" as "order_date",
+     base."region" as "region",
+     base."total_amount" as "total_amount"
+  FROM __stage0 as base
+)
+, __stage2 AS (
+  SELECT 
+     base."order_date" as "order_date",
+     base."region" as "region",
+     COALESCE(SUM(base."total_amount"),0) as "t"
+  FROM __stage1 as base
+  GROUP BY 1,2
+  ORDER BY 1 desc NULLS LAST
+)
 SELECT 
    base."order_date" as "order_date",
-   base."region" as "region",
-   COALESCE(SUM(base."total_amount"),0) as "t"
-FROM built.daily as base
-GROUP BY 1,2
-ORDER BY 1 desc NULLS LAST
+   base."t" as "t"
+FROM __stage2 as base
+-- build SQL with every other planned source built:
+WITH __stage0 AS (
+  SELECT 
+     base."order_date" as "order_date",
+     base."region" as "region",
+     COALESCE(SUM(base."total_amount"),0) as "t"
+  FROM built.daily as base
+  GROUP BY 1,2
+  ORDER BY 1 desc NULLS LAST
+)
+SELECT 
+   base."order_date" as "order_date",
+   base."t" as "t"
+FROM __stage0 as base
 
 -- generated files
-
--- ==== <hammer>/chv/chv.malloy
-##! experimental.persistence
-
-source: orders is orders_pg.table('public.chv_orders')
-
-                           
-source: daily is orders -> {
-  group_by: order_date, region
-  aggregate: total_amount is amount.sum()
-}
-
-                            
-source: rollup is daily -> {
-  group_by: order_date, region
-  aggregate: t is total_amount.sum()
-} extend {
-  except: region
-}
 
 -- ==== <hammer>/chv/chv.malloy.0.materialize-build.malloy
 ##! experimental.persistence
@@ -75,10 +82,10 @@ source: rollup is daily -> {
 import { daily__mat } from 'chv.malloy.0.materialize-level.malloy'
 source: orders is orders_pg.table('public.chv_orders')
 
-                           
+#(materialize) name="chv_daily"
 source: daily is daily__mat
 
-                            
+#(materialize) name="chv_rollup"
 source: rollup is daily -> {
   group_by: order_date, region
   aggregate: t is total_amount.sum()
@@ -91,14 +98,23 @@ source: rollup is daily -> {
 import { daily__mat__base is daily } from 'chv.malloy'
 
 #@ persist name="chv_daily"
-source: daily__mat is daily__mat__base
+source: daily__mat is daily__mat__base -> {
+  select:
+    order_date,
+    region,
+    total_amount
+}
 
 -- ==== <hammer>/chv/chv.malloy.1.materialize-level.malloy
 ##! experimental.persistence
 import { rollup__mat__base is rollup } from 'chv.malloy.0.materialize-build.malloy'
 
 #@ persist name="chv_rollup"
-source: rollup__mat is rollup__mat__base
+source: rollup__mat is rollup__mat__base -> {
+  select:
+    order_date,
+    t
+}
 
 -- ==== <hammer>/chv/chv.malloy.materialize.malloy
 ##! experimental.persistence

@@ -64,7 +64,7 @@ describe("the dry run's verdicts", () => {
    describe("v1 cutover: the dry run's serve path", () => {
       afterEach(freshLoadPool);
 
-      it("names the served copy for #@ persist and #(materialize) sources", async () => {
+      it("names the served copy for #(materialize) and #(materialize) sources", async () => {
          for (const variant of ["database", "materialize_database"] as const) {
             const paths = await preview("baseline", variant);
             expect(paths.daily).toEqual(["served_copy", undefined]);
@@ -98,7 +98,7 @@ given: REGIONS :: string[]
 #(access_filter) region in $REGIONS
 source: rows_base is orders_raw extend {}
 
-#@ persist
+#(materialize)
 source: inherited is rows_base -> { select: id, region, amount }
 `,
          });
@@ -298,7 +298,7 @@ describe("the runner's refusals", () => {
 import "raw.malloy"
 given: ROLE :: string
 #(authorize) $ROLE = 'admin'
-#@ persist name="authz"
+#(materialize) name="authz"
 source: authz is orders_raw -> { select: id, region, amount } extend {
   measure: total is amount.sum()
 }

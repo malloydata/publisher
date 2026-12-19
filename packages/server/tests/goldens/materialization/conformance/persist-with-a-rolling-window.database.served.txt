@@ -18,8 +18,8 @@ type: recent_body__served is {
 
 import "raw.malloy"
 
-#@ persist name="recent_body"
-source: recent_body is duckdb.virtual('5a70bb0741e7b5da2fe63fb17f00f601f339d058a462847d5c97202fb2786e2c')::recent_body__served extend {
+#(materialize) name="recent_body"
+source: recent_body is duckdb.virtual('4b6a62ecb74e4f92cbcb3d101a052e791a6ba061a4f3351721593ae7239ceee5')::recent_body__served extend {
   private rename:
     id__stored is id
   dimension:
@@ -27,8 +27,8 @@ source: recent_body is duckdb.virtual('5a70bb0741e7b5da2fe63fb17f00f601f339d058a
   measure: total is amount.sum()
 }
 
-#@ persist name="recent_read"
-source: recent_read is duckdb.virtual('0aa9568d848e19bba4c51cf0484b38c62a0630051277d43f09f9f8806024a1b9')::recent_read__served extend { where: created_at >= now - 3650 days } extend {
+#(materialize) name="recent_read"
+source: recent_read is duckdb.virtual('6c28f90ce6885ec0bd561386059fae6392092036bba3cc7848d361755ec25d1c')::recent_read__served extend { where: created_at >= now - 3650 days } extend {
   private rename:
     id__stored is id
   dimension:

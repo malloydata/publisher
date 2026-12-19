@@ -81,7 +81,7 @@ const ROLLUP = process.argv.includes("--rollup");
 const rollupOn = (first: boolean) =>
    ROLLUP && first ? `#(rollup) grain=["region_code"] storage="lake"\n  ` : "";
 const persisted = (name: string, where: string, first = false) => `
-#@ persist name="${name}_rows" storage="lake"
+#(materialize) name="${name}_rows" storage="lake"
 source: ${name} is duckdb.table('fact') -> { select: *${where} } extend {
   primary_key: id
   join_one: regions with region_code

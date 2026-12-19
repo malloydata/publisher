@@ -1,30 +1,6 @@
 {
   "internal": {
-    "annotationFindings": [
-      {
-        "at": {
-          "range": {
-            "end": {
-              "character": 26,
-              "line": 3
-            },
-            "start": {
-              "character": 0,
-              "line": 3
-            }
-          },
-          "url": "<pkg>/m.malloy"
-        },
-        "code": "deprecated-persist-keys",
-        "key": "name",
-        "message": "#@ persist source \"pv_base\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. 0.28.0 fails the load (`persist-retired`)",
-        "model": "m.malloy",
-        "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"pv_base\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
-        "route": "@",
-        "subject": "pv_base"
-      }
-    ],
+    "annotationFindings": [],
     "builds": [
       {
         "connectionName": "duckdb",
@@ -79,7 +55,6 @@
         "persist": {
           "name": "pv_base"
         },
-        "persistSynonym": true,
         "sourceID": "pv_base@<pkg>/m.malloy",
         "sourceName": "pv_base",
         "storedColumns": [
@@ -119,15 +94,7 @@
       "pv_base__by_region__view@<pkg>/m.malloy.persist-view.malloy": "m.malloy"
     }
   },
-  "loadWarnings": [
-    {
-      "code": "deprecated-persist-keys",
-      "message": "#@ persist source \"pv_base\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. 0.28.0 fails the load (`persist-retired`); write `#(materialize) name=\"pv_base\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
-      "model": "m.malloy",
-      "severity": "warn",
-      "subject": "pv_base"
-    }
-  ],
+  "loadWarnings": [],
   "wirePlan": {
     "graphs": [
       {
@@ -160,7 +127,6 @@
     "refusedSources": {},
     "sources": {
       "pv_base@<pkg>/m.malloy": {
-        "addressScheme": "publisher-stored/1",
         "annotationFields": {
           "name": "pv_base"
         },
@@ -191,12 +157,11 @@
         "preaggregate": null,
         "queryMetadata": null,
         "refresh": null,
-        "sourceEntityId": "0c3490a62a64f445d3a71f73c498af9558d13c753a936c41ee26bcef8a6b1ff2",
+        "sourceEntityId": "cca1df00b9373e067e5ea94d46dc1396e1ca1d6841cf3b625670efbda19b4da2",
         "sourceID": "pv_base@<pkg>/m.malloy",
-        "sql": "sha256:1c11c4f32b8df464"
+        "sql": "sha256:39c379d1a9e6f2cd"
       },
       "pv_base__by_region__view@<pkg>/m.malloy.persist-view.malloy": {
-        "addressScheme": "publisher-stored/1",
         "annotationFields": {
           "name": "pv_base_by_region"
         },
@@ -220,7 +185,7 @@
         "preaggregate": null,
         "queryMetadata": null,
         "refresh": null,
-        "sourceEntityId": "0239e8d305b59ffa9d3c0540ed2a52b15420312b51dc5311e8cf1945092cd848",
+        "sourceEntityId": "a634b528cb34b67c79aaa476de57cdfa5f64b1c47abd877843a927606a776a4b",
         "sourceID": "pv_base__by_region__view@<pkg>/m.malloy.persist-view.malloy",
         "sql": "sha256:f27d084b1f69793b"
       }

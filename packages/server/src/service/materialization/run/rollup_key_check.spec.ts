@@ -516,7 +516,7 @@ describe("the joined source's own primary key check, on a build", () => {
 
 /** `crew`'s rows are a persisted source's: the rollup's build reads its table. */
 const STACKED = `##! experimental { persistence }
-#@ persist name="crew_p"
+#(materialize) name="crew_p"
 source: crew_base is duckdb.table('crew_src') -> { select: * }
 
 source: crew is crew_base extend {

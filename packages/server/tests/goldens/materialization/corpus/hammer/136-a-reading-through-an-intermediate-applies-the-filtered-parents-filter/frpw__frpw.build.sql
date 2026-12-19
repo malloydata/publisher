@@ -5,22 +5,31 @@
 -- ==== source deals
 -- sourceID: deals@<hammer>/frpw/frpw.malloy
 -- connection: orders_pg
--- sourceEntityId: 54ca58635fb51e88db51ea97550bebd1b351c559c0f86a5ccd7df0f813683941
--- compiler key: 2485b1a18bf2d06376435e605ab6484e9e53eb88ad3e65e135be3ea92a1b37fc
+-- sourceEntityId: dbb8bc46b89ca703ba6be8cdef12519081e651bc516c0fe466b6c8affb69d580
+-- compiler key: dbb8bc46b89ca703ba6be8cdef12519081e651bc516c0fe466b6c8affb69d580 (the sourceEntityId)
 -- build SQL:
+WITH __stage0 AS (
+  SELECT 
+     base."amount" as "amount",
+     base."deal_id" as "deal_id",
+     base."is_deleted" as "is_deleted",
+     base."is_open" as "is_open"
+  FROM public.frpw_deals as base
+)
 SELECT 
    base."amount" as "amount",
    base."deal_id" as "deal_id",
    base."is_deleted" as "is_deleted",
    base."is_open" as "is_open"
-FROM public.frpw_deals as base
+FROM __stage0 as base
+WHERE COALESCE(NOT base."is_deleted",TRUE)
 
 -- ==== source w
 -- sourceID: w@<hammer>/frpw/frpw.malloy
 -- connection: orders_pg
 -- reads: deals@<hammer>/frpw/frpw.malloy
--- sourceEntityId: 4d2ce8ce1ec284eebb073a76e5bef910073328990532fd46c4acd2d4e5d4d46c
--- compiler key: ad677b226dc500eab6e8a8d135cc323ac8e9313e4cae1ba3574055908a467b2f
+-- sourceEntityId: a560e442709f25d42ab25b267b71f6a51179733054740568abb969c68470fc47
+-- compiler key: a560e442709f25d42ab25b267b71f6a51179733054740568abb969c68470fc47 (the sourceEntityId)
 -- build SQL:
 WITH __stage0 AS (
   SELECT 
@@ -39,9 +48,23 @@ WITH __stage0 AS (
   FROM __stage0 as base
   WHERE COALESCE(NOT base."is_deleted",TRUE)
 )
+, __stage2 AS (
+  SELECT 
+     base."amount" as "amount",
+     base."deal_id" as "deal_id",
+     base."is_deleted" as "is_deleted",
+     base."is_open" as "is_open"
+  FROM __stage1 as base
+  WHERE COALESCE(NOT base."is_deleted",TRUE)
+)
+, __stage3 AS (
+  SELECT 
+     COALESCE(SUM(base."amount"),0) as "total"
+  FROM __stage2 as base
+)
 SELECT 
-   COALESCE(SUM(base."amount"),0) as "total"
-FROM __stage1 as base
+   base."total" as "total"
+FROM __stage3 as base
 -- build SQL with every other planned source built:
 WITH __stage0 AS (
   SELECT 
@@ -52,26 +75,16 @@ WITH __stage0 AS (
   FROM built.deals as base
   WHERE COALESCE(NOT base."is_deleted",TRUE)
 )
+, __stage1 AS (
+  SELECT 
+     COALESCE(SUM(base."amount"),0) as "total"
+  FROM __stage0 as base
+)
 SELECT 
-   COALESCE(SUM(base."amount"),0) as "total"
-FROM __stage0 as base
+   base."total" as "total"
+FROM __stage1 as base
 
 -- generated files
-
--- ==== <hammer>/frpw/frpw.malloy
-##! experimental.persistence
-
-source: t is orders_pg.table('public.frpw_deals')
-
-                              
-source: deals is t -> { select: * } extend {
-  where: not is_deleted
-}
-
-source: deals_wide is deals -> { select: * }
-
-                        
-source: w is deals_wide -> { aggregate: total is amount.sum() }
 
 -- ==== <hammer>/frpw/frpw.malloy.0.materialize-build.malloy
 ##! experimental.persistence
@@ -79,12 +92,14 @@ source: w is deals_wide -> { aggregate: total is amount.sum() }
 import { deals__mat } from 'frpw.malloy.0.materialize-level.malloy'
 source: t is orders_pg.table('public.frpw_deals')
 
-                              
-source: deals is deals__mat
+#(materialize) name="frpw_deals_t"
+source: deals is deals__mat extend {
+  where: not is_deleted
+}
 
 source: deals_wide is deals -> { select: * }
 
-                        
+#(materialize) name="frpw_w"
 source: w is deals_wide -> { aggregate: total is amount.sum() }
 
 -- ==== <hammer>/frpw/frpw.malloy.0.materialize-level.malloy
@@ -92,14 +107,23 @@ source: w is deals_wide -> { aggregate: total is amount.sum() }
 import { deals__mat__base is deals } from 'frpw.malloy'
 
 #@ persist name="frpw_deals_t"
-source: deals__mat is deals__mat__base
+source: deals__mat is deals__mat__base -> {
+  select:
+    amount,
+    deal_id,
+    is_deleted,
+    is_open
+}
 
 -- ==== <hammer>/frpw/frpw.malloy.1.materialize-level.malloy
 ##! experimental.persistence
 import { w__mat__base is w } from 'frpw.malloy.0.materialize-build.malloy'
 
 #@ persist name="frpw_w"
-source: w__mat is w__mat__base
+source: w__mat is w__mat__base -> {
+  select:
+    total
+}
 
 -- ==== <hammer>/frpw/frpw.malloy.materialize.malloy
 ##! experimental.persistence

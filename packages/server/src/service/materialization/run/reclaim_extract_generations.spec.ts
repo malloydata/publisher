@@ -76,7 +76,8 @@ function entry(
       physicalTableName: `${address}__g1`,
       connectionName: "pg",
       storageDestinationName: "lake",
-      extract: { target: `credible.${address}`, address, generation, snapshot },
+      generation,
+      extract: { target: `credible.${address}`, address, snapshot },
    } as ManifestEntry;
 }
 

@@ -32,7 +32,7 @@ describe("onMotlyRoute against the previous prefix test", () => {
       ['##" doc', false, false],
       ["#! flag", false, false],
       ["##! flag", false, false],
-      ["#@ persist", false, false],
+      ["#(materialize)", false, false],
       ["#( x", false, false],
       ["#() x", false, false],
       ["# label=1", false, false],

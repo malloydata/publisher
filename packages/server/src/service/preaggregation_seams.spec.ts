@@ -144,7 +144,7 @@ describe("the build-plan seam", () => {
       "plans nothing for a model that declares no rollup",
       async () => {
          // The seam runs for every model, so the case that keeps it honest is a
-         // model it must leave alone: no `#(rollup)` and no `#@ persist`
+         // model it must leave alone: no `#(rollup)` and no `#(materialize)`
          // means no plan at all, rather than an empty rollup invented for it.
          const pkg = await loadPackage(MODEL_UNANNOTATED);
          expect(planSources(pkg)).toEqual([]);
@@ -209,7 +209,7 @@ source: orders is duckdb.sql("""SELECT 10 AS amount, 'A' AS category""") extend 
       "plans a rollup for a model that declares no experimental flags",
       async () => {
          // The author's model needs no `##! experimental` of its own: the
-         // synthesized companion uses `compose()` and `#@ persist` in its own
+         // synthesized companion uses `compose()` and `#(materialize)` in its own
          // right and declares the flags for them, and `##!` flags do not cross an
          // import. Asserted because requiring one would be invisible — an
          // un-flagged model's annotation would go quietly inert, which is the
@@ -233,7 +233,7 @@ source: orders is duckdb.sql("""SELECT 10 AS amount, 'A' AS category""") extend 
             await loadPackage(`##! experimental { persistence composite_sources }
 source: raw is duckdb.sql("""SELECT 10 AS amount, 'A' AS category""")
 
-#@ persist name="orders_t"
+#(materialize) name="orders_t"
 source: orders is raw -> { group_by: category; aggregate: amount_sum is amount.sum() } extend {
   #(rollup) grain=["category"]
   measure: total is amount_sum.sum()
@@ -246,7 +246,7 @@ source: orders is raw -> { group_by: category; aggregate: amount_sum is amount.s
          // sees `orders` too, and counting it twice would look like two plan
          // entries for one table (a persist-target collision).
          expect(sources).toHaveLength(2);
-         // `#@ persist` on a source is `#(materialize)`'s synonym.
+         // `#(materialize)` on a source is `#(materialize)`'s synonym.
          expect(byOrigin.get("materialize")?.name).toBe("orders");
          expect(byOrigin.get("materialize")?.preaggregate ?? null).toBeNull();
          expect(byOrigin.get("rollup")?.preaggregate?.baseSourceName).toBe(
@@ -269,7 +269,7 @@ source: orders is raw -> { group_by: category; aggregate: amount_sum is amount.s
             await loadPackage(`##! experimental { persistence composite_sources }
 source: raw is duckdb.sql("""SELECT 10 AS amount, 'A' AS category""")
 
-#@ persist name="orders_t"
+#(materialize) name="orders_t"
 source: orders is raw -> { group_by: category; aggregate: amount_sum is amount.sum() } extend {
   #(rollup) grain=["category"]
   measure: total is amount_sum.sum()

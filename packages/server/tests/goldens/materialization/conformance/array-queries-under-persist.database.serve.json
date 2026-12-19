@@ -15,18 +15,7 @@
       "cart_rows:serves",
       "cart_totals:serves"
     ],
-    "warnings": [
-      {
-        "code": "deprecated-persist-keys",
-        "message": "#@ persist source \"cart_rows\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. 0.28.0 fails the load (`persist-retired`); write `#(materialize) name=\"cart_rows\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
-        "subject": "cart_rows"
-      },
-      {
-        "code": "deprecated-persist-keys",
-        "message": "#@ persist source \"cart_totals\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. 0.28.0 fails the load (`persist-retired`); write `#(materialize) name=\"cart_totals\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
-        "subject": "cart_totals"
-      }
-    ]
+    "warnings": []
   },
   "queries": [
     {
@@ -75,7 +64,7 @@
             "origin": "materialize",
             "outcome": "used",
             "sourceName": "cart_totals",
-            "tableId": "ce2da4c76a39c77b40ab9dc2512ef22be53a853bced4fcd74cec47233aae8c3c"
+            "tableId": "55188fed7da85d8ab0f461aa6631fc2160d0bc2461a1f37ffcfb6f28faddbe33"
           }
         ],
         "notConsidered": [
@@ -85,7 +74,7 @@
             "origin": "materialize",
             "relationship": "sibling",
             "sourceName": "cart_rows",
-            "tableId": "77b4a8d7bb7ec35f53eff1576c42c41cba39ea26265d74bf9081077c7c8908f7"
+            "tableId": "94337d64da6f769f74675d99ec9a24e277d11f5b4659313035fad98e3123a032"
           }
         ],
         "query": {
@@ -104,7 +93,7 @@
           "measuredOn": "table",
           "mode": "local",
           "origin": "materialize",
-          "tableId": "ce2da4c76a39c77b40ab9dc2512ef22be53a853bced4fcd74cec47233aae8c3c",
+          "tableId": "55188fed7da85d8ab0f461aa6631fc2160d0bc2461a1f37ffcfb6f28faddbe33",
           "tableSql": "sha256:0c5fb43b93f7d22d",
           "tier": "database",
           "via": "served_copy"
@@ -165,7 +154,7 @@
             "origin": "materialize",
             "outcome": "used",
             "sourceName": "cart_rows",
-            "tableId": "77b4a8d7bb7ec35f53eff1576c42c41cba39ea26265d74bf9081077c7c8908f7"
+            "tableId": "94337d64da6f769f74675d99ec9a24e277d11f5b4659313035fad98e3123a032"
           }
         ],
         "notConsidered": [
@@ -175,7 +164,7 @@
             "origin": "materialize",
             "relationship": "sibling",
             "sourceName": "cart_totals",
-            "tableId": "ce2da4c76a39c77b40ab9dc2512ef22be53a853bced4fcd74cec47233aae8c3c"
+            "tableId": "55188fed7da85d8ab0f461aa6631fc2160d0bc2461a1f37ffcfb6f28faddbe33"
           }
         ],
         "query": {
@@ -194,7 +183,7 @@
           "measuredOn": "table",
           "mode": "local",
           "origin": "materialize",
-          "tableId": "77b4a8d7bb7ec35f53eff1576c42c41cba39ea26265d74bf9081077c7c8908f7",
+          "tableId": "94337d64da6f769f74675d99ec9a24e277d11f5b4659313035fad98e3123a032",
           "tableSql": "sha256:c73c5f7079b06e37",
           "tier": "database",
           "via": "served_copy"

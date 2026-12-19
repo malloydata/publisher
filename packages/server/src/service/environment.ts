@@ -200,8 +200,6 @@ import {
    simulateBuild,
    simulationNoteMessage,
    snapshotsChangingTables,
-   gateReadsOfSource,
-   queryFilterReadsOfQuery,
 } from "./materialization";
 import {
    ownedDuckDBCallsInFlight,
@@ -2189,12 +2187,6 @@ export class Environment {
          destinationConfig: () => this.getStorageDestinationMalloyConfig(),
          root: this.environmentPath,
          snapshotsChangingTables,
-         gateReads: (struct, modelDef) => gateReadsOfSource(struct, modelDef),
-         queryFilterReads: (runnable) =>
-            queryFilterReadsOfQuery(runnable, new Set(), {
-               fromStage: 0,
-               namedMeasures: true,
-            }),
       };
    }
 
@@ -8638,7 +8630,7 @@ export class Environment {
       // load, after every gate and publish check, so a refused publish and a
       // PATCH that re-runs the gates count nothing.
       recordAnnotationFindings(pkg.annotationFindingWarnings());
-      // The deprecated forms its warnings name (`storage=`, `stale_ok`).
+      // The deprecated forms its warnings name.
       recordDeprecatedFindings(pkg.getPackageMetadata().warnings);
       this.notifyPackageLoaded(pkg);
       // Serving, and a package that failed earlier is fixed without a restart.

@@ -23,10 +23,10 @@ source: carts is duckdb.sql("""
   ) AS t(id, g, items)
 """)
 
-#@ persist name="cart_totals"
-source: cart_totals is duckdb.virtual('ce2da4c76a39c77b40ab9dc2512ef22be53a853bced4fcd74cec47233aae8c3c')::cart_totals__served extend {
+#(materialize) name="cart_totals"
+source: cart_totals is duckdb.virtual('55188fed7da85d8ab0f461aa6631fc2160d0bc2461a1f37ffcfb6f28faddbe33')::cart_totals__served extend {
   measure: total is t.sum()
 }
 
-#@ persist name="cart_rows"
-source: cart_rows is duckdb.virtual('77b4a8d7bb7ec35f53eff1576c42c41cba39ea26265d74bf9081077c7c8908f7')::cart_rows__served
+#(materialize) name="cart_rows"
+source: cart_rows is duckdb.virtual('94337d64da6f769f74675d99ec9a24e277d11f5b4659313035fad98e3123a032')::cart_rows__served
