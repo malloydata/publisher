@@ -23,6 +23,7 @@ import {
    DefinitionChangedError,
    SchemaIncompatibleError,
    UpstreamConnectionUnprovenError,
+   CutSwapUnsettledError,
 } from "../../../errors";
 import { logger } from "../../../logger";
 import type {
@@ -690,7 +691,8 @@ export function recordInstructedBuildFailure(
       buildErr instanceof ContractCaptureFailedError ||
       buildErr instanceof SchemaIncompatibleError ||
       buildErr instanceof UpstreamConnectionUnprovenError ||
-      buildErr instanceof MergeKeyNullError
+      buildErr instanceof MergeKeyNullError ||
+      buildErr instanceof CutSwapUnsettledError
          ? { code: buildErr.code }
          : {}),
       // The session broker refused one of its statements: when to try again,

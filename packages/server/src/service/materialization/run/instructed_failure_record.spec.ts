@@ -12,12 +12,15 @@
  * - a managed DuckLake connection's build, which writes with the storage
  *   destination's credentials, records none of the destination's secrets;
  * - #2379: a DuckDB INTERNAL or FATAL error is recorded as fixed words, not
- *   DuckDB's text, which can quote a value or a server path.
+ *   DuckDB's text, which can quote a value or a server path;
+ * - a re-send refused by a swap it could not settle carries its bounded
+ *   code, `cut_swap_unsettled`, and is retryable.
  */
 
 import { describe, expect, it } from "bun:test";
 import { recordInstructedBuildFailure } from "./materialization_instructed_run";
 import { SessionBroker } from "../../sessions/broker";
+import { CutSwapUnsettledError } from "../../../errors";
 
 const ID = "srcaaaaaaaaaaaa";
 
@@ -213,6 +216,17 @@ describe("a source's failure record", () => {
             lane: "build",
             cause: "cap",
          }),
+      });
+   });
+
+   it("a re-send refused by a swap it could not settle carries code cut_swap_unsettled, retryable", () => {
+      const failure = record(
+         runOf(),
+         new CutSwapUnsettledError("lake.orders_t", "its backup did not move"),
+      ) as Record<string, unknown>;
+      expect(failure).toMatchObject({
+         code: "cut_swap_unsettled",
+         retryable: true,
       });
    });
 });

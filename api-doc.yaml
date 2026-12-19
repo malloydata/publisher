@@ -17566,6 +17566,10 @@ components:
             so the previous table is left as it was; an incremental delta,
             which writes in place, fails after its write, and its previous
             entry then understates the table's freshness, never its rows.
+            `cut_swap_unsettled` (a re-sent instruction found a swap another
+            runner cut short at its table, and could neither put the previous
+            table back nor prove the table at the name is a committed build;
+            nothing was written; `retryable`).
             `schema_incompatible` (a build whose upstream's stored table is
             not what it was planned or built over: an upstream table altered
             since its build). It
