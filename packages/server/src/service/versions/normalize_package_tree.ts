@@ -35,8 +35,7 @@ export type DroppedReason =
     * a publish reports never depends on whether a path outside the package
     * exists.
     */
-   | "link-unresolved"
-   | "special-file";
+   "link-unresolved" | "special-file";
 
 export interface DroppedEntry {
    /** Package-relative, `/`-separated. */
