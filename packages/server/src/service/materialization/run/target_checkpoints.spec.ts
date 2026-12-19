@@ -46,6 +46,13 @@ function loggingCheckpoint(
       handles: async (extra) => {
          log.push(`handles:${JSON.stringify(extra)}`);
       },
+      settling: async (intent, owes = []) => {
+         log.push(
+            intent
+               ? `settling:${intent.parked},${intent.backup}`
+               : `settled:${owes.join(",")}`,
+         );
+      },
       owe: async (names) => {
          log.push(`owe:${names.join(",")}`);
       },
