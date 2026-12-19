@@ -12,6 +12,8 @@
  * only joins them for one warehouse table.
  */
 
+import { readBuildStamp } from "./table_ownership";
+import { databaseTableSite } from "./table_site";
 import { transactsInScriptingBlock } from "./warehouse_sql";
 import { TablePath } from "../../quoting";
 import { ManifestEntry } from "../domain/types";
@@ -70,6 +72,16 @@ export async function buildDatabaseDelta(
             // too: a cancel that arrived before the script starts stops it.
             ...(request.signal ? { runSignal: request.signal } : {}),
          }),
+         // The build stamp on the table, which the delta guard compares
+         // with the build its boundary describes.
+         readStamp: async () => {
+            const stamp = await readBuildStamp(
+               databaseTableSite(connection, runOptions),
+               instruction.physicalTableName,
+            );
+            if (stamp === "unread") return "unread";
+            return typeof stamp === "object" ? stamp : undefined;
+         },
          ...(checkpoint
             ? {
                  // The range and the generation recorded before the delta's
