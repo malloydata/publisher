@@ -4820,7 +4820,18 @@ export class EnvironmentStore
          if (!isLocalPath(pkg.location) || environment.isLive(pkg.name)) {
             continue;
          }
-         if (await versions.hasVersionRecords(pkg.name)) continue;
+         try {
+            if (await versions.hasVersionRecords(pkg.name)) continue;
+         } catch (error) {
+            // Its records could not be read: say so on the package, and let
+            // the environment's other packages load.
+            environment.setPackageMountError(
+               pkg.name,
+               `Could not read the package's versions to publish it: ${errMessage(error)}`,
+               error,
+            );
+            continue;
+         }
          const placed = await fs.promises
             .lstat(
                safeJoinUnderRoot(environment.getEnvironmentPath(), pkg.name),

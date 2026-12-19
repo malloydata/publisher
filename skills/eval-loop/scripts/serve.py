@@ -195,8 +195,8 @@ def init_decision(root: pathlib.Path, reinit: bool,
 
 def mounted_in_place(root: pathlib.Path | None, watch_env: str) -> bool:
     """Whether the server root already mounts the environment's packages in
-    place: each is a link to its folder, which is how Publisher leaves a
-    package it first loaded under --watch-env. A root with a copied package,
+    place: each is a link to its folder, which is how a release before 0.28.0
+    leaves a package it first loaded under --watch-env. A root with a copied package,
     or with none yet, is not."""
     if root is None:
         return False
@@ -776,12 +776,13 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--trace-retrieval", action="store_true")
     ap.add_argument("--watch-env", metavar="ENV",
                     help="serve ENV in watch mode (PUBLISHER_WATCH_ENVIRONMENTS): its local "
-                         "packages are mounted in place, so an edit is read on "
-                         "reload, which eval-improve needs. Without it each "
-                         "package is a published version, which no edit "
-                         "reaches. The mount is decided when the environment "
-                         "is first loaded, so add --reinit to switch a server "
-                         "root that is already serving")
+                         "packages are served from their source directories, so "
+                         "an edit is read on reload, which eval-improve needs. "
+                         "Without it each package is a published version, which "
+                         "no edit reaches. From 0.28.0 it takes effect on any "
+                         "boot; on an older pinned release the mount is decided "
+                         "when the environment is first loaded, so add --reinit "
+                         "to switch a server root that is already serving")
     ap.add_argument("--materialize-simulate", action="store_true",
                     help="serve with simulated materialization: every materialized "
                          "source, view and rollup is planned and routed by the real "
@@ -873,7 +874,7 @@ def main(argv: list[str] | None = None) -> int:
 
     if a.materialize_simulate and not a.watch_env:
         raise SystemExit("--materialize-simulate needs --watch-env: Publisher simulates "
-                         "only the packages watch mode mounts in place, and refuses to "
+                         "only the packages watch mode serves from source, and refuses to "
                          "start without one")
     if a.warm_retrieval and not (a.environment and a.package):
         raise SystemExit("--warm-retrieval needs --environment and --package")
