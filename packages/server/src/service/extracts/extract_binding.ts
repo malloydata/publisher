@@ -90,7 +90,6 @@ import {
    pinnedExtractInstant,
    pinnedRelations,
 } from "./extract_pin";
-import { createHash } from "crypto";
 import { constants as fsConstants, promises as fsp } from "fs";
 import type { FileHandle } from "fs/promises";
 import * as nodePath from "path";
@@ -273,6 +272,12 @@ import {
 import { liveCallOf, type LiveCall } from "./extract_result_metadata";
 import { runSQLBounded } from "../bounded_sql";
 import { quoteIdentifier, sqlString, TablePath } from "../quoting";
+import {
+   canonicalJson,
+   sha256Hex,
+   sha256Stream,
+   short,
+} from "../address/digest";
 
 type ApiConnection = components["schemas"]["Connection"];
 
@@ -1028,7 +1033,7 @@ function hashOf(
       return found;
    }
    found = (async () => {
-      const hash = createHash("sha256");
+      const hash = sha256Stream();
       const buffer = Buffer.alloc(1 << 20);
       let position = 0;
       for (;;) {
@@ -1042,7 +1047,7 @@ function hashOf(
          hash.update(buffer.subarray(0, bytesRead));
          position += bytesRead;
       }
-      return hash.digest("hex");
+      return hash.hex();
    })();
    fileHashes.set(key, found);
    found.catch(() => fileHashes.delete(key));
@@ -5141,17 +5146,18 @@ export class ExtractBinder {
       }
       const known = byKey.get(key);
       if (known) return remember(known);
-      const digest = `extract:${createHash("sha256")
-         .update(
-            JSON.stringify([
+      // Its own preimage, kept: a connection digest the compiler's BuildID reads.
+      const digest = `extract:${short(
+         sha256Hex(
+            canonicalJson([
                this.env.environmentName,
                this.pkg.packageName,
                key,
                managed.getDigest(),
             ]),
-         )
-         .digest("hex")
-         .slice(0, 32)}`;
+         ),
+         32,
+      )}`;
       const bound = new ExtractBoundConnection({
          name,
          managed,

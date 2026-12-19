@@ -28,6 +28,7 @@ import {
    type FreshnessFallback,
    isFreshnessFallback,
 } from "./materialization/domain/freshness";
+import { canonicalJson } from "./address/digest";
 
 /** A package's publisher.json as read, or why it cannot be read as a manifest. */
 export type PackageManifestRead =
@@ -237,25 +238,9 @@ export function resolvePackageQueryMetadata(
  * JSON shape rather than assuming a flat string map.
  */
 function sameQueryMetadataBag(a: unknown, b: unknown): boolean {
-   return keySortedJson(a) === keySortedJson(b);
-}
-
-function keySortedJson(value: unknown): string {
-   if (value === null || typeof value !== "object") {
-      // `undefined` has no JSON form; name it so two absent values still match.
-      return JSON.stringify(value) ?? "undefined";
-   }
-   if (Array.isArray(value)) {
-      return `[${value.map(keySortedJson).join(",")}]`;
-   }
-   const entries = Object.entries(value as Record<string, unknown>).sort(
-      ([left], [right]) => (left < right ? -1 : left > right ? 1 : 0),
-   );
-   return `{${entries
-      .map(
-         ([name, nested]) => `${JSON.stringify(name)}:${keySortedJson(nested)}`,
-      )
-      .join(",")}}`;
+   // An absent bag matches only another absent one, never an explicit null.
+   if (a === undefined || b === undefined) return a === b;
+   return canonicalJson(a) === canonicalJson(b);
 }
 
 /** Which home a resolved bag came from, so warnings name the one the author wrote. */

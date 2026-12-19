@@ -37,6 +37,7 @@ import {
 } from "../governance/ir/column_reads";
 import type { InputVerdict } from "./verdict";
 import { columnNamed } from "../materialization/domain/column_diff";
+import { canonicalJson } from "../address/digest";
 
 /**
  * The machine form's format; a stored contract in another is not read. A
@@ -452,19 +453,6 @@ export function sameContractInputs(
    b: Pick<VersionContract, "inputs">,
 ): boolean {
    return canonicalJson(a.inputs) === canonicalJson(b.inputs);
-}
-
-/** `value` as JSON with every object's keys sorted. */
-function canonicalJson(value: unknown): string {
-   return JSON.stringify(value, (_key, v: unknown) =>
-      v !== null && typeof v === "object" && !Array.isArray(v)
-         ? Object.fromEntries(
-              Object.entries(v as Record<string, unknown>).sort(([x], [y]) =>
-                 x < y ? -1 : x > y ? 1 : 0,
-              ),
-           )
-         : v,
-   );
 }
 
 /** One input's contract as the publish answer lists it (`inferredContracts`). */

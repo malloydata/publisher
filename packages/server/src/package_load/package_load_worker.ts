@@ -41,7 +41,6 @@ import type { ApiPackageWarning } from "../service/classification";
 import * as fs from "fs";
 import * as path from "path";
 import { AsyncLocalStorage } from "node:async_hooks";
-import { createHash } from "node:crypto";
 import { parentPort, threadId, workerData } from "node:worker_threads";
 import { fileURLToPath, pathToFileURL } from "url";
 
@@ -237,6 +236,7 @@ import {
    indexFreshnessFactsOf,
    modelAnnotationFactsOf,
 } from "../service/annotation_facts";
+import { sha256Hex } from "../service/address/digest";
 
 if (!parentPort) {
    throw new Error(
@@ -1799,7 +1799,8 @@ function digestRenderTagResults(
          REFERENCE_ID,
          'reference_id = \\"\\"',
       );
-      return createHash("sha256").update(json).digest("hex");
+      // Its own JSON, kept: a per-load comparison of render-tag results.
+      return sha256Hex(json);
    } catch {
       return undefined;
    }
@@ -1955,10 +1956,7 @@ async function compileNotebookModel(
 
    const { runtime, urlReader } = buildRuntimeForModel(job, malloyConfig);
    const fileContents = await readPackageURL(job.packagePath, modelURL);
-   files.notebookShas.set(
-      urlKey(modelURL.href),
-      createHash("sha256").update(fileContents).digest("hex"),
-   );
+   files.notebookShas.set(urlKey(modelURL.href), sha256Hex(fileContents));
    const { materializer, cells } = await compileNotebookCells(
       runtime,
       importBaseURL,

@@ -119,7 +119,6 @@ import {
    targetContainerKey,
    type TargetContainerReadings,
 } from "./materialization/domain/target_containers";
-import { createHash } from "crypto";
 import * as fs from "fs/promises";
 import { realpathSync } from "fs";
 import * as path from "path";
@@ -411,6 +410,7 @@ import {
    inheritSessionCapConnections,
    sessionCapFindingsOf,
 } from "./sessions/cap_findings";
+import { sha256Hex } from "./address/digest";
 
 type ApiDatabase = components["schemas"]["Database"];
 type ApiModel = components["schemas"]["Model"];
@@ -5773,10 +5773,7 @@ export class Package implements LoadGatedPackage {
             const text = await fs
                .readFile(new URL(url), "utf8")
                .catch(() => undefined);
-            if (
-               text === undefined ||
-               createHash("sha256").update(text).digest("hex") !== digest
-            ) {
+            if (text === undefined || sha256Hex(text) !== digest) {
                return false;
             }
          }
@@ -5841,10 +5838,7 @@ export class Package implements LoadGatedPackage {
             const text = await fs
                .readFile(new URL(url), "utf8")
                .catch(() => undefined);
-            if (
-               text === undefined ||
-               createHash("sha256").update(text).digest("hex") !== digest
-            ) {
+            if (text === undefined || sha256Hex(text) !== digest) {
                return false;
             }
          }
@@ -5873,10 +5867,7 @@ export class Package implements LoadGatedPackage {
          const digest = digests.get(canonicalPath(file));
          if (digest === undefined) return false;
          const text = await fs.readFile(file, "utf8").catch(() => undefined);
-         if (
-            text === undefined ||
-            createHash("sha256").update(text).digest("hex") !== digest
-         ) {
+         if (text === undefined || sha256Hex(text) !== digest) {
             return false;
          }
       }

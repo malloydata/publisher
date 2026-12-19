@@ -15,7 +15,7 @@
  */
 
 import { addressSpelling } from "./address_spelling";
-import { sha256Hex } from "./digest";
+import { canonicalJson, sha256Hex, short } from "./digest";
 
 /** What the digest reads of a column contract (`ColumnContract`). */
 export interface DigestedContract {
@@ -34,5 +34,5 @@ export function contractDigest(contract: DigestedContract): string {
       addressSpelling(c.nativeType, contract.dialect),
       c.collation,
    ]);
-   return sha256Hex(JSON.stringify(canonical)).slice(0, 32);
+   return short(sha256Hex(canonicalJson(canonical)), 32);
 }

@@ -1,7 +1,6 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import { createHash } from "crypto";
 import { noCredentialIn } from "../llm/credential_file";
 import type { EmbeddingModel } from "../llm/types";
 import lunr from "lunr";
@@ -21,6 +20,7 @@ import {
    providerKeyFor,
    sanitizeLunrQuery,
 } from "../shared";
+import { sha256Hex } from "../../service/address/digest";
 
 /**
  * Ranking layer for `search_database_schema`: rank a schema's introspected
@@ -190,7 +190,8 @@ export function schemaFingerprint(tables: SchemaTableEntity[]): string {
       )
       .sort()
       .join("");
-   return createHash("sha256").update(canonical).digest("hex");
+   // Its own framing, kept: the stored embedding cache's key.
+   return sha256Hex(canonical);
 }
 
 /**
