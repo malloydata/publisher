@@ -498,10 +498,8 @@ output has no Malloy query behind it, only the relation the pipeline wrote. So p
   past its bound it is refused rather than answering from that generation.
 - **In place** (the default), a source over a dbt relation reads the relation dbt last wrote. It
   gains bound enforcement: past its bound it is refused, where before this decision it had no
-  past-bound question and answered from an old relation indefinitely. In-place enforcement follows
-  the freshness enforcement schedule (§3.6): first a warning, while the source keeps answering from
-  the old relation, then refusal, with the load failures planned for 0.28.0. Before enforcement, a
-  source past its bound answers from the relation as it stands, and the warning names it.
+  past-bound question and answered from an old relation indefinitely. dbt in place is not built
+  yet; when it is, it refuses past its bound as generations mode does, with no warning release.
 - **`freshness.fallback` does not decide it.** `fallback` applies only where a live answer exists
   (Decision 1), and a pipeline output has none, so the option of answering under `live` and
   refusing under `refuse` is rejected. As on `#(pipeline) dlt=`, a pipeline's fallback is `refuse`,

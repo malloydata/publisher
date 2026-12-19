@@ -723,6 +723,9 @@ export class PlanLifecycle {
          // package's `materialization`, which the worker's plan does not
          // carry, and a package that fails them never loads or publishes
          // (the main-thread load gate and the publish checks refuse it).
+         // Files edited since the load to fail them fail its reload too,
+         // which leaves the package stale, and `stale` below fails this
+         // re-derivation.
          const invalid = workerPlan?.ok
             ? loadGateText(workerPlan.packagePlan, {
                  versionScoped: this.versionOwnsTables(),

@@ -181,6 +181,30 @@ describe("a load its invalid annotations refuse", () => {
       }, 60000);
    }
 
+   it("leaves a package with a freshness finding to the main thread, so one refusal lists its freshness lines too", async () => {
+      const worker = await usePool();
+      const { message } = (await refusalOf(
+         {
+            "raw.malloy": RAW,
+            "m.malloy": `##! experimental.persistence
+import "raw.malloy"
+
+#@ persits
+source: by_region is orders -> { group_by: region }
+
+#(materialize) freshness.window="1h"
+source: by_category is orders -> { group_by: category }
+#@ freshness.window="30m"
+source: ext is by_category extend { dimension: z is 1 }
+`,
+         },
+         "freshness",
+      )) as { message: string };
+      expect(worker).toEqual([false]);
+      expect(message).toContain("[freshness-key-on-follower]");
+      expect(message).toContain("#@ persits");
+   }, 60000);
+
    it("checks a notebook cell's #(rollup) keys, which no planner reads there", async () => {
       await usePool();
       const { message } = (await refusalOf(

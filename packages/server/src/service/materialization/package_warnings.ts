@@ -176,13 +176,17 @@ const SCHEDULE_GAP_MEMO_SIZE = 256;
 /**
  * The freshness checks' findings that only warn, as package warnings, each
  * `warn`: a structural chain link. Every enforceable one fails the load
- * instead (`freshnessGateLines`).
+ * instead (`freshnessGateLines`), so it is left out, but `servedLate`: on a
+ * package that loaded, an enforceable finding is one the gate could not
+ * see (an extract's entry, planned after the gate when its planning
+ * outlasted the bound), which is said rather than dropped.
  */
 export function freshnessCheckWarnings(
    findings: readonly FreshnessCheckFinding[],
+   options: { servedLate?: boolean } = {},
 ): ApiPackageWarning[] {
    return findings
-      .filter((f) => !f.enforceable)
+      .filter((f) => options.servedLate || !f.enforceable)
       .map((f) => ({
          ...(f.model ? { model: f.model } : {}),
          ...(f.subject ? { subject: f.subject } : {}),

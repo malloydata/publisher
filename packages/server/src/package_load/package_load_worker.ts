@@ -2260,7 +2260,13 @@ async function loadPackage(
       translationsStored: files.stats.stored,
       translationsReused: files.stats.reused,
    };
-   const refused = workerLoadRefusal(job, models, buildPlan, versionScoped);
+   const refused = workerLoadRefusal(
+      job,
+      models,
+      buildPlan,
+      versionScoped,
+      packageMetadata.materialization,
+   );
    if (refused) {
       return {
          type: "load-package-result",

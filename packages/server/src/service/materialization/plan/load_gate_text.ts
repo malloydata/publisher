@@ -373,7 +373,17 @@ export function freshnessGateLines(
 ): string[] {
    return findings
       .filter((f) => f.enforceable)
-      .map((f) => codedLine(f.message, f.code));
+      .map((f) =>
+         codedLine(
+            // Located as every other gate line is, by its model, which
+            // a package compile reads back off the `<model>.malloy: `
+            // prefix.
+            f.model && !f.message.startsWith(f.model)
+               ? `${f.model}: ${f.message}`
+               : f.message,
+            f.code,
+         ),
+      );
 }
 
 /**

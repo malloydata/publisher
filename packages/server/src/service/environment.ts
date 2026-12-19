@@ -11075,8 +11075,16 @@ export class Environment {
       // runs only when the body touches its fields, so a PATCH is never newly
       // rejected for a warning the load tolerated (and a post-swap update
       // never fails, leaving the new tree serving unrecorded).
+      // A policy edit is judged by the freshness checks too, which read the
+      // package's schedule and window: a PATCH never installs what the
+      // load would refuse.
       const policyMsg = editingPolicy
-         ? _package.formatInvalidPersistencePolicy()
+         ? [
+              _package.formatInvalidPersistencePolicy(),
+              _package.formatFreshnessGateText(),
+           ]
+              .filter(Boolean)
+              .join("\n")
          : "";
       const exploresMsg =
          normalizedExplores !== undefined

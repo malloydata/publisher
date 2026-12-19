@@ -11,7 +11,9 @@
  * worker decides only where nothing ahead of that gate can fail the load
  * first: every model compiled, the plan was derived here, and the package
  * declares no extract (whose re-rooted files and bound connections the main
- * thread reads). The author SQL check, which runs ahead of the gate and needs
+ * thread reads), and nothing in it can raise a freshness finding, which the
+ * main thread's gate adds to the same text (so one refusal lists both). The
+ * author SQL check, which runs ahead of the gate and needs
  * DuckDB and the main thread's connections, is shipped as each model's
  * author SQL inventory for the main thread to judge.
  */
@@ -53,6 +55,7 @@ export function workerLoadRefusal(
    models: readonly SerializedModel[],
    buildPlan: WorkerBuildPlan | undefined,
    versionScoped: boolean,
+   materialization?: { schedule?: unknown; freshness?: unknown } | null,
 ): LoadRefusal | undefined {
    if (!job.refuseInvalidAnnotations || !buildPlan?.ok) return undefined;
    if (
@@ -63,6 +66,7 @@ export function workerLoadRefusal(
       return undefined;
    }
    if (models.some((model) => model.compilationError)) return undefined;
+   if (mayRaiseFreshnessFindings(models, materialization)) return undefined;
    const nameProblems: PersistNameProblem[] = [];
    for (const model of models) {
       if (!model.modelPath.endsWith(MODEL_FILE_SUFFIX)) continue;
@@ -91,6 +95,24 @@ export function workerLoadRefusal(
             authorSqlInventory(model.modelDef ?? {}),
       ]),
    };
+}
+
+/**
+ * Whether the freshness checks could find anything, conservatively: the
+ * package declares a schedule or a default window, or a model's text names
+ * freshness. The main thread judges such a package, whose gate text adds
+ * the freshness lines to the plan's.
+ */
+function mayRaiseFreshnessFindings(
+   models: readonly SerializedModel[],
+   materialization:
+      | { schedule?: unknown; freshness?: unknown }
+      | null
+      | undefined,
+): boolean {
+   if (materialization?.schedule != null) return true;
+   if (materialization?.freshness != null) return true;
+   return models.some((model) => model.modelSourceText?.includes("freshness"));
 }
 
 /** A model's load-failing near misses, as `Model.annotationNearMisses` places them. */

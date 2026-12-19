@@ -804,8 +804,8 @@ when the broken binding is upstream, the input a build reads:
     place and in generations mode alike: a pipeline output is never live, since it has no Malloy
     query behind it, only the relation the pipeline wrote, and its fallback is `refuse`, fixed
     (decided, planned; [freshness](freshness.md#5-open-decisions), Decision 13). In place this is
-    new: the source warns first, answering from the relation as it stands, and is refused with the
-    freshness load failures planned for 0.28.0. A warehouse-backed stored table over a dbt output
+    new, and not built yet: when dbt in place is built, a source past its bound is refused, as in
+    generations mode. A warehouse-backed stored table over a dbt output
     keeps its own fallback above, its own query reading the dbt relation.
 - **A rollup** follows the same rule for the queries it covers. A query the rollup cannot answer
   (a `select:` or `index:` stage, or a `having:` that aggregates, say) falls to its base source,

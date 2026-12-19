@@ -1366,8 +1366,8 @@ and the recorded failures stand.
 
 > **Freshness design v1.** 0.26.0 builds its declaration half: the model file's `##` layer goes,
 > a table takes only its own declaration or the package default, sources sharing a table no
-> longer fold, a rollup over a stored table follows that table, and the new rules warn (failing
-> the load is planned for 0.28.0). This section describes that, and notes what 0.25.0 did. See
+> longer fold, a rollup over a stored table follows that table, and the new rules warned on 0.26.x and
+> 0.27.x; from 0.28.0 they fail the publish and the load. This section describes that, and notes what 0.25.0 did. See
 > [freshness §3](freshness.md#3-planned-freshness-design-v1) for the design and
 > [§4](freshness.md#4-0250-as-built-vs-v1) for each difference.
 

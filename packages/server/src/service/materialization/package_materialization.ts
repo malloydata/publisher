@@ -1516,10 +1516,13 @@ export class PackageMaterialization {
     * The freshness checks' findings (plan/freshness_checks.ts) over the
     * plan in force, its facts, the package's `materialization` and its
     * models' `#(index)` dimensions that only warn: a structural chain link.
-    * Every other one fails the load ({@link loadGateText}).
+    * Every other one fails the load ({@link loadGateText}), so one here was
+    * found after the gate, and is a warning too.
     */
    freshnessCheckWarnings(): ApiPackageWarning[] {
-      return warnings.freshnessCheckWarnings(this.freshnessCheckFindings());
+      return warnings.freshnessCheckWarnings(this.freshnessCheckFindings(), {
+         servedLate: true,
+      });
    }
 
    /**
@@ -1563,6 +1566,15 @@ export class PackageMaterialization {
       );
       this.freshnessFindingsMemo = { plan, facts, models, config, findings };
       return findings;
+   }
+
+   /**
+    * The enforceable freshness findings, one coded line each, or "" when
+    * there is none: the freshness part of {@link loadGateText}, which a
+    * PATCH that edits the policy is judged by.
+    */
+   formatFreshnessGateText(): string {
+      return freshnessGateLines(this.freshnessCheckFindings()).join("\n");
    }
 
    /** {@link freshnessCheckFindings}' last answer, and what it was over. */

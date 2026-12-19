@@ -4500,6 +4500,11 @@ export class Package implements LoadGatedPackage {
       return this.mz.persistencePolicyWarnings();
    }
 
+   /** See {@link PackageMaterialization.formatFreshnessGateText}. */
+   public formatFreshnessGateText(): string {
+      return this.mz.formatFreshnessGateText();
+   }
+
    /** See {@link PackageMaterialization.formatInvalidPersistencePolicy}. */
    public formatInvalidPersistencePolicy(): string {
       return this.mz.formatInvalidPersistencePolicy();

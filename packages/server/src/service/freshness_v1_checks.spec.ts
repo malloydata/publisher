@@ -528,7 +528,7 @@ source: r is e extend { dimension: y is 2 }
 `);
       const found = lines(message, KEY_ON_FOLLOWER);
       expect(found).toHaveLength(1);
-      expect(found[0]).toStartWith('"e" declares');
+      expect(found[0]).toStartWith('model.malloy: "e" declares');
    });
 
    it("fails on an index on an extension a model imports from a dot directory", async () => {
@@ -631,7 +631,7 @@ source: persisted is ${ROWS} -> { select: * } extend {
       // takes from its base and does not declare.
       const found = lines(message, MAX_BELOW_WINDOW);
       expect(found).toHaveLength(1);
-      expect(found[0]).toStartWith('"persisted" declares');
+      expect(found[0]).toStartWith('model.malloy: "persisted" declares');
    });
 
    it("does not warn a max at or above the default", async () => {
@@ -743,7 +743,7 @@ source: persisted is ${ROWS} -> { select: * } extend {
       );
       const found = lines(message, MAX_BELOW_GAP);
       expect(found).toHaveLength(1);
-      expect(found[0]).toStartWith('"persisted" declares');
+      expect(found[0]).toStartWith('model.malloy: "persisted" declares');
    });
 
    it("fails on a max shorter than the gap of a schedule that fires more than once a day", async () => {
@@ -786,7 +786,54 @@ source: daily is ${ROWS} -> { group_by: category; aggregate: total is amount.sum
       await fs.writeFile(manifest, JSON.stringify(json));
       // Daily in the file: a 24h gap over the 2h max, which the compile
       // reports as the load would refuse it.
-      expect(await gapFindings()).toHaveLength(1);
+      const found = await gapFindings();
+      expect(found).toHaveLength(1);
+      // An error, at its model, as the load refuses it.
+      expect(found[0]).toMatchObject({
+         severity: "error",
+         model: "model.malloy",
+      });
+   });
+});
+
+describe("a PATCH of the policy is judged as the load judges it", () => {
+   const MODEL = (max: string) => `${HEAD}
+#(materialize) freshness.max="${max}"
+source: daily is ${ROWS} -> { group_by: category; aggregate: total is amount.sum() }
+`;
+
+   it("refuses a schedule the load would refuse, and keeps the old metadata", async () => {
+      await load(MODEL("2h"), { scope: "version", schedule: "0 * * * *" });
+      const { env, name } = loaded!;
+      const pkg = await env.getPackage(parsePackageName(name), false);
+      const before = pkg.getPackageMetadata().materialization;
+      let error: unknown;
+      try {
+         await env.updatePackage(name, {
+            name,
+            materialization: { schedule: "0 0 * * *" },
+         });
+      } catch (err) {
+         error = err;
+      }
+      expect(error, "the PATCH is refused").toBeInstanceOf(Error);
+      const [line] = lines((error as Error).message, MAX_BELOW_GAP);
+      expect(line).toStartWith('model.malloy: "daily" declares');
+      expect(pkg.getPackageMetadata().materialization).toEqual(before);
+      expect(pkg.formatLoadGateText()).toBe("");
+   });
+
+   it("accepts a schedule the load accepts", async () => {
+      await load(MODEL("2d"), { scope: "version", schedule: "0 * * * *" });
+      const { env, name } = loaded!;
+      await env.updatePackage(name, {
+         name,
+         materialization: { schedule: "0 0 * * *" },
+      });
+      const pkg = await env.getPackage(parsePackageName(name), false);
+      expect(pkg.getPackageMetadata().materialization?.schedule).toBe(
+         "0 0 * * *",
+      );
    });
 });
 
