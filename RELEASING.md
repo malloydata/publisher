@@ -439,8 +439,19 @@ counts.
    in the clone that boarded the train: the manifest is local. A conflict the train never had
    (a fix boarded as a delta now merges before a PR it conflicted with) stops it with a scratch
    worktree left in place: resolve there, `git add`, `git commit --no-edit`, and run `replay`
-   again, which teaches rerere that commit's resolution before it starts. It warns about a commit on the train that is not a merge, which the replay cannot
-   reproduce. It then checks that the final tree equals the last checkpoint's (or
+   again, which teaches rerere that commit's resolution before it starts. rerere repeats a
+   resolution only inside the files a merge conflicted on, so the replay also carries what the
+   train changed beyond git's own merge: for each commit on the train's first-parent history,
+   its tree minus `git merge-tree --write-tree` of its parents (a commit straight on the train:
+   minus its parent), outside the files that merge conflicted on. That is a cross-PR fix, a
+   renumbered migration, a regenerated golden. A PR's first boarding carries its changes at its
+   own step; a delta boarding, `main` merged in, or a straight commit carries them at the step of
+   the last PR boarded before it. Each is applied with `git apply --3way` (binary-safe, renames
+   included), skipping a file already as the train has it; one that does not apply stops the
+   replay, naming the step and the files. A conflict whose inputs (base, ours and theirs blobs)
+   are exactly those of a conflict the train resolved takes the train's result, whatever rerere
+   made of it. The plan's log, and the manifest's "Last replay" table, say how many files each
+   step carried. It then checks that the final tree equals the last checkpoint's (or
    `--checkpoint <commit|tree>`) and prints the plan. It is a dry run unless `--execute`.
 6. **Land it (the maintainer).** `train.mjs replay --execute` is run by the maintainer with their
    own credentials; agents and the dev box's token do not run it. Like `merge --execute`, it

@@ -30,7 +30,9 @@
 // release-gates.yml runs passed. `replay` rebuilds the squash sequence on
 // origin/main in a scratch worktree, one merge per PR in boarding order at
 // its latest boarded head, after teaching rerere every resolution the train's
-// own merges made, and checks its final tree is the checkpoint's. It prints
+// own merges made, carrying the train's changes outside its conflicted files
+// (which rerere does not repeat), and checks its final tree is the
+// checkpoint's. It prints
 // the plan (the default is a dry run). `--execute` is for the maintainer: it
 // lands the replay with `merge`'s mechanics (the same plan, checks and
 // squash merges), only from a green checkpoint commit.
@@ -447,6 +449,71 @@ export function rerereResolved(text) {
   return files;
 }
 
+/** Conflicted index entries, `<mode> <oid> <stage>\t<path>` NUL-separated (as
+ * `git ls-files -u -z` and `git merge-tree -z` write them): per path, the
+ * signature of its conflict's inputs, the same for the same conflict. */
+export function conflictStages(entries) {
+  const by = new Map();
+  for (const entry of entries) {
+    const tab = entry.indexOf("\t");
+    if (tab < 0) continue;
+    const p = entry.slice(tab + 1);
+    const [mode, oid, stage] = entry.slice(0, tab).split(" ");
+    by.set(p, [...(by.get(p) ?? []), `${stage}:${mode}:${oid}`]);
+  }
+  return new Map([...by].map(([p, v]) => [p, v.sort().join(" ")]));
+}
+
+/** `git merge-tree --write-tree -z` output: the tree it wrote (conflicted
+ * files with their markers) and its conflicts' inputs (conflictStages). */
+export function parseMergeTree(out) {
+  const [tree, ...rest] = String(out).split("\0");
+  const end = rest.indexOf("");
+  const stages = conflictStages(end < 0 ? rest : rest.slice(0, end));
+  return { tree: tree.trim(), conflicted: [...stages.keys()], stages };
+}
+
+/** `git diff-tree -r -z --name-status -M` output: one entry per change, a
+ * rename or copy naming both of its paths. */
+export function parseNameStatus(out) {
+  const parts = String(out)
+    .split("\0")
+    .filter((x) => x !== "");
+  const entries = [];
+  for (let i = 0; i < parts.length;) {
+    const status = parts[i++].trim();
+    const paths = /^[RC]/.test(status)
+      ? [parts[i++], parts[i++]]
+      : [parts[i++]];
+    entries.push({ status, paths });
+  }
+  return entries;
+}
+
+/** Where each commit of the train's first-parent history replays (an index
+ * into boardingOrder): a PR's first boarding at that PR's step; anything else
+ * (a delta boarding, `main` merged in, a commit straight on the train) at the
+ * step of the last PR first boarded before it, where the replay holds the PRs
+ * the train then held; 0 before any. `history` is [{ commit, parents }],
+ * oldest first. */
+export function resolutionSteps(history, m) {
+  const order = boardingOrder(m);
+  const idx = new Map(order.map((s, i) => [s.pr, i]));
+  const prOf = new Map();
+  for (const s of m.steps ?? []) prOf.set(s.prHead, s.pr);
+  for (const b of m.boardings ?? []) prOf.set(b.sha, b.pr);
+  const seen = new Set();
+  let at = 0;
+  return history.map(({ parents }) => {
+    const pr = parents.length === 2 ? prOf.get(parents[1]) : undefined;
+    if (pr !== undefined && !seen.has(pr)) {
+      seen.add(pr);
+      at = idx.get(pr);
+    }
+    return at;
+  });
+}
+
 /** MANIFEST.md, from the manifest. */
 export function renderMarkdown(m) {
   const out = [
@@ -500,6 +567,23 @@ export function renderMarkdown(m) {
       "",
     );
     for (const f of m.pending.files) out.push(`- \`${f}\``);
+  }
+  if (m.replayed) {
+    out.push(
+      "",
+      "## Last replay",
+      "",
+      `On \`${m.replayed.main.slice(0, 12)}\`, ending on tree \`${m.replayed.headTree.slice(0, 12)}\`.`,
+      "",
+      "| Step | PR | PR head | Tree | rerere | As the train resolved | Resolution files carried |",
+      "|---|---|---|---|---|---|---|",
+    );
+    for (const s of m.replayed.steps) {
+      out.push(
+        `| ${s.step} | #${s.pr} | \`${s.prHead.slice(0, 12)}\` | \`${s.tree.slice(0, 12)}\` | ` +
+          `${s.rerere.length} | ${s.byTrain?.length ?? 0} | ${s.resolution.length} |`,
+      );
+    }
   }
   if (m.checkpoints?.length) {
     out.push(
@@ -1348,6 +1432,179 @@ export class Train {
     return learned;
   }
 
+  /** What each commit of the train's first-parent history (`from`..`to`)
+   * changed beyond git's own merge of its parents: its tree minus `git
+   * merge-tree --write-tree` of them (a commit straight on the train: minus
+   * its parent). rerere repeats a resolution only in the files its merge
+   * conflicted on (there it replays the whole file), so the changes kept are
+   * the ones outside those files: a cross-PR fix, a renumbered migration, a
+   * regenerated golden. Each comes back with the replay step it belongs to
+   * (resolutionSteps). */
+  carried(m, from, to) {
+    const history = this.git(
+      "rev-list",
+      "--first-parent",
+      "--parents",
+      "--reverse",
+      `${from}..${to}`,
+    )
+      .split("\n")
+      .filter(Boolean)
+      .map((line) => {
+        const [commit, ...parents] = line.split(" ");
+        return { commit, parents };
+      });
+    const at = resolutionSteps(history, m);
+    const out = [];
+    // "<path> <stages>" → the commit that resolved that very conflict.
+    const resolved = new Map();
+    for (const [i, { commit, parents }] of history.entries()) {
+      if (parents.length > 2) {
+        throw new Error(
+          `${commit.slice(0, 12)} merges ${parents.length} parents; the replay takes two`,
+        );
+      }
+      let auto = this.git("rev-parse", `${parents[0]}^{tree}`);
+      let conflicted = [];
+      if (parents.length === 2) {
+        const r = this.sh(
+          "git",
+          ["merge-tree", "--write-tree", "-z", parents[0], parents[1]],
+          { allowFail: true },
+        );
+        if (r.status !== 0 && r.status !== 1) {
+          throw new Error(
+            `git merge-tree ${commit.slice(0, 12)}'s parents: ${r.err}`,
+          );
+        }
+        const mt = parseMergeTree(r.out);
+        ({ tree: auto, conflicted } = mt);
+        for (const [p, sig] of mt.stages) resolved.set(`${p} ${sig}`, commit);
+      }
+      const entries = parseNameStatus(
+        this.git(
+          "diff-tree",
+          "-r",
+          "-z",
+          "--name-status",
+          "-M",
+          auto,
+          `${commit}^{tree}`,
+        ),
+      ).filter((e) => !e.paths.some((p) => conflicted.includes(p)));
+      if (entries.length) {
+        out.push({ commit, base: auto, entries, step: at[i] });
+      }
+    }
+    return { deltas: out, resolved };
+  }
+
+  /** In worktree `wt`, in the middle of merging `theirs` into `ours`: each
+   * conflict whose inputs (the base, ours and theirs blobs) are exactly those
+   * of a conflict one of the train's merges resolved takes that merge's
+   * result, whatever rerere made of it (rerere keys a resolution on the
+   * conflict's text, so the same conflict in two files resolved two ways
+   * comes back one way, or not at all). Returns the paths. */
+  resolveKnown(wt, resolved, ours, theirs) {
+    const g = (...a) => this.git("-C", wt, "--literal-pathspecs", ...a);
+    const r = this.sh(
+      "git",
+      ["-C", wt, "merge-tree", "--write-tree", "-z", ours, theirs],
+      { allowFail: true },
+    );
+    if (r.status !== 0 && r.status !== 1) {
+      throw new Error(`git merge-tree ${ours} ${theirs}: ${r.err}`);
+    }
+    const taken = [];
+    for (const [p, sig] of parseMergeTree(r.out).stages) {
+      const commit = resolved.get(`${p} ${sig}`);
+      if (!commit) continue;
+      const inCommit =
+        this.sh(
+          "git",
+          ["-C", wt, "--literal-pathspecs", "cat-file", "-e", `${commit}:${p}`],
+          { allowFail: true },
+        ).status === 0;
+      if (inCommit) g("checkout", commit, "--", p);
+      else g("rm", "--quiet", "--force", "--ignore-unmatch", "--", p);
+      taken.push(p);
+    }
+    return taken;
+  }
+
+  /** Applies carried changes `c` (from `carried`) in worktree `wt`, on top of
+   * the replayed step's commit, and amends it; a change already in place is
+   * skipped. Returns the paths it changed. Throws, naming the step and files,
+   * when one does not apply: it is never dropped. */
+  applyCarried(wt, s, c, scratch) {
+    const g = (...a) => this.git("-C", wt, "--literal-pathspecs", ...a);
+    const changed = [];
+    for (const d of c) {
+      const paths = [...new Set(d.entries.flatMap((e) => e.paths))];
+      const ls = (rev) =>
+        new Map(
+          g("ls-tree", "-r", "-z", rev, "--", ...paths)
+            .split("\0")
+            .filter(Boolean)
+            .map((l) => {
+              const tab = l.indexOf("\t");
+              return [l.slice(tab + 1), l.slice(0, tab)];
+            }),
+        );
+      const have = ls("HEAD");
+      const want = ls(d.commit);
+      const todo = d.entries.filter((e) =>
+        e.paths.some((p) => have.get(p) !== want.get(p)),
+      );
+      if (!todo.length) continue;
+      const files = [...new Set(todo.flatMap((e) => e.paths))];
+      const patch = path.join(
+        scratch,
+        `carried-${d.commit.slice(0, 12)}.patch`,
+      );
+      // --output: the patch as git wrote it (the shell's output is trimmed).
+      g(
+        "diff",
+        "--binary",
+        "--full-index",
+        "--no-color",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--src-prefix=a/",
+        "--dst-prefix=b/",
+        "-M",
+        `--output=${patch}`,
+        d.base,
+        `${d.commit}^{tree}`,
+        "--",
+        ...files,
+      );
+      const r = this.sh(
+        "git",
+        ["-C", wt, "apply", "--3way", "--index", "--whitespace=nowarn", patch],
+        { allowFail: true },
+      );
+      if (r.status !== 0) {
+        const unmerged = g("diff", "--name-only", "--diff-filter=U")
+          .split("\n")
+          .filter(Boolean);
+        throw new Error(
+          [
+            `replay step ${s.step} (#${s.pr}): the train's resolution in ${d.commit.slice(0, 12)} ` +
+              "does not apply; nothing is merged. Files:",
+            ...(unmerged.length ? unmerged : files).map((f) => `  ${f}`),
+            r.err.trim(),
+          ].join("\n"),
+        );
+      }
+      for (const f of files) if (!changed.includes(f)) changed.push(f);
+    }
+    if (changed.length) {
+      g("commit", "--amend", "--quiet", "--no-verify", "--no-edit");
+    }
+    return changed;
+  }
+
   /** Rebuilds the squash sequence on `origin/<main>` in a scratch worktree:
    * one merge per PR in boarding order, each at its latest boarded head,
    * rerere repeating the resolutions. Throws on a conflict rerere cannot
@@ -1387,26 +1644,9 @@ export class Train {
       }).status === 0
         ? upTo
         : tip;
-    // Replay reproduces merges only; a commit straight on the train is not.
-    for (const line of this.git(
-      "rev-list",
-      "--first-parent",
-      "--no-merges",
-      "--parents",
-      `${m.base.sha}..${to}`,
-    )
-      .split("\n")
-      .filter(Boolean)) {
-      const [c, parent] = line.split(" ");
-      if (
-        this.git("rev-parse", `${c}^{tree}`) !==
-        this.git("rev-parse", `${parent}^{tree}`)
-      ) {
-        this.log(
-          `# warning: ${c.slice(0, 12)} changes the train outside a merge; the replay will not have it`,
-        );
-      }
-    }
+    // What rerere does not repeat, per replay step: the train's changes
+    // outside its merges' conflicted files, and its commits outside a merge.
+    const { deltas: carried, resolved } = this.carried(m, m.base.sha, to);
     let keep = false;
     const scratch = mkdtempSync(path.join(tmpdir(), "train-replay-"));
     const wt = path.join(scratch, "wt");
@@ -1420,12 +1660,13 @@ export class Train {
       g("checkout", "-q", "--detach", baseSha);
       const steps = [];
       let prevTree = g("rev-parse", "HEAD^{tree}");
-      for (const s of order) {
+      for (const [i, s] of order.entries()) {
         const message = replayMessage({
           ...s,
           branch: m.branch,
           total: order.length,
         });
+        const ours = g("rev-parse", "HEAD");
         const r = this.sh(
           "git",
           [
@@ -1442,7 +1683,9 @@ export class Train {
           { allowFail: true },
         );
         const byRerere = rerereResolved(`${r.out}\n${r.err}`);
+        let byTrain = [];
         if (r.status !== 0) {
+          byTrain = this.resolveKnown(wt, resolved, ours, s.prHead);
           const files = g("diff", "--name-only", "--diff-filter=U")
             .split("\n")
             .filter(Boolean);
@@ -1461,13 +1704,19 @@ export class Train {
               ].join("\n"),
             );
           }
-          if (!byRerere.length) {
+          if (!byRerere.length && !byTrain.length) {
             throw new Error(
               `replay step ${s.step} (#${s.pr}): git merge failed\n${r.err}`,
             );
           }
           g(...RERERE, "commit", "--quiet", "--no-verify", "-m", message);
         }
+        const resolution = this.applyCarried(
+          wt,
+          s,
+          carried.filter((c) => c.step === i),
+          scratch,
+        );
         const commit = g("rev-parse", "HEAD");
         const tree = g("rev-parse", "HEAD^{tree}");
         if (g("rev-parse", "HEAD^2") !== s.prHead) {
@@ -1480,7 +1729,14 @@ export class Train {
             `replay step ${s.step}: #${s.pr} adds nothing on ${main} (already merged?)`,
           );
         }
-        steps.push({ ...s, commit, tree, rerere: byRerere });
+        steps.push({
+          ...s,
+          commit,
+          tree,
+          rerere: byRerere,
+          byTrain,
+          resolution,
+        });
         prevTree = tree;
       }
       // Keeps the replayed commits reachable until merge pushes them.
@@ -1540,9 +1796,27 @@ export class Train {
     for (const s of r.steps) {
       this.log(
         `#   step ${s.step}: #${s.pr} at ${s.prHead.slice(0, 12)} → tree ${s.tree.slice(0, 12)}` +
-          (s.rerere.length ? ` (rerere: ${s.rerere.join(", ")})` : ""),
+          (s.rerere.length ? ` (rerere: ${s.rerere.join(", ")})` : "") +
+          (s.byTrain.length
+            ? ` (${s.byTrain.length} conflicts as the train resolved them)`
+            : "") +
+          `; carries ${s.resolution.length} resolution file${s.resolution.length === 1 ? "" : "s"}`,
       );
     }
+    m.replayed = {
+      main: r.base.sha,
+      headTree: r.headTree,
+      steps: r.steps.map((s) => ({
+        step: s.step,
+        pr: s.pr,
+        prHead: s.prHead,
+        tree: s.tree,
+        rerere: s.rerere,
+        byTrain: s.byTrain,
+        resolution: s.resolution,
+      })),
+    };
+    this.save(m);
     if (!c) {
       this.log(
         `# no checkpoint: record one with train.mjs checkpoint, or pass --checkpoint; final tree ${r.headTree}`,

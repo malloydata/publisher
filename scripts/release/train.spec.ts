@@ -16,6 +16,7 @@ import {
   HOLD_LINE,
   holdRefusal,
   collectTrailers,
+  conflictStages,
   endsWithSkipCi,
   headMessage,
   isBoarded,
@@ -26,9 +27,12 @@ import {
   moved,
   normalizeDiff,
   osOf,
+  parseMergeTree,
+  parseNameStatus,
   parsePrs,
   renderMarkdown,
   rerereResolved,
+  resolutionSteps,
   stepMessage,
   Train,
   wrapMessage,
@@ -1093,5 +1097,206 @@ describe("add and replay on a real repository", () => {
     );
     expect(t.load().replayWorktree).toBeUndefined();
     expect(git(work, "worktree", "list").split("\n").length).toBe(1);
+  });
+
+  it("replays the train's resolution edits outside a conflict, and stops when one no longer applies", async () => {
+    // Main gains f.txt, g.txt and old.md. #6 and #7 conflict in f.txt; the
+    // train resolves that hunk and, in the same commit, fixes g.txt (a file
+    // neither PR conflicted on) and renames old.md: rerere repeats only the
+    // hunk. #6's fix then boards as a delta that also touches g.txt.
+    git(seed, "checkout", "-q", "main");
+    writeFileSync(path.join(seed, "f.txt"), "1\n2\n3\n");
+    writeFileSync(path.join(seed, "g.txt"), "g1\ng2\ng3\ng4\ng5\n");
+    writeFileSync(path.join(seed, "old.md"), "a doc\nwith\nsome\nlines\n");
+    git(seed, "add", ".");
+    git(seed, "commit", "-q", "-m", "f g old");
+    git(seed, "push", "-q", "origin", "main");
+    git(work, "fetch", "-q", "origin");
+    git(work, "checkout", "-q", "--detach", "origin/main");
+    const t = new Train({
+      sh: sh as never,
+      log: () => {},
+      branch: "train/three",
+      dir: path.join(root, "manifest3"),
+    });
+    commitOn(6, "f.txt", "1\nsix\n3\n");
+    commitOn(7, "f.txt", "1\nseven\n3\n");
+    expect(t.add({ pr: 6 }).status).toBe("boarded");
+    expect(t.add({ pr: 7 }).status).toBe("conflict");
+    writeFileSync(path.join(work, "f.txt"), "1\nsix and seven\n3\n");
+    writeFileSync(path.join(work, "g.txt"), "G1 fixed\ng2\ng3\ng4\ng5\n");
+    git(work, "mv", "old.md", "new.md");
+    git(work, "add", "f.txt", "g.txt");
+    t.addResume();
+    commitOn(6, "g.txt", "g1\ng2\ng3\ng4\ng5 from 6\n");
+    expect(t.add({ pr: 6 }).status).toBe("boarded");
+    // A commit straight on the train is carried too.
+    writeFileSync(path.join(work, "s.txt"), "straight\n");
+    git(work, "add", "s.txt");
+    git(work, "commit", "-q", "-m", "straight");
+    const m = t.load();
+    t.save({ ...m, tip: git(work, "rev-parse", "HEAD") });
+    const tree = git(work, "rev-parse", "HEAD^{tree}");
+
+    // A patch lands on main, not merged into the train.
+    git(seed, "checkout", "-q", "main");
+    writeFileSync(path.join(seed, "p.txt"), "patch\n");
+    git(seed, "add", "p.txt");
+    git(seed, "commit", "-q", "-m", "patch p");
+    git(seed, "push", "-q", "origin", "main");
+    git(work, "fetch", "-q", "origin");
+    const expected = git(
+      work,
+      "merge-tree",
+      "--write-tree",
+      "HEAD",
+      "origin/main",
+    );
+
+    const r = await t.replay({ checkpoint: expected });
+    expect(r.status).toBe("dry-run");
+    expect(r.replay.headTree).toBe(expected);
+    expect(r.replay.headTree).not.toBe(tree);
+    const steps = r.replay.steps as {
+      pr: number;
+      prHead: string;
+      rerere: string[];
+      resolution: string[];
+    }[];
+    expect(steps.map((s) => s.pr)).toEqual([6, 7]);
+    expect(steps[0].prHead).toBe(prs.get(6)!.head);
+    expect(steps[0].resolution).toEqual([]);
+    expect(steps[1].rerere).toEqual(["f.txt"]);
+    expect([...steps[1].resolution].sort()).toEqual([
+      "g.txt",
+      "new.md",
+      "old.md",
+      "s.txt",
+    ]);
+    const saved = t.load().replayed;
+    expect(saved.headTree).toBe(expected);
+    expect(saved.steps[1].resolution).toHaveLength(4);
+    expect(
+      readFileSync(path.join(root, "manifest3", "MANIFEST.md"), "utf8"),
+    ).toContain("## Last replay");
+
+    // Main now changes the line the train's g.txt fix changed: the fix no
+    // longer applies, and the replay says where instead of dropping it.
+    git(seed, "checkout", "-q", "main");
+    writeFileSync(path.join(seed, "g.txt"), "g1 on main\ng2\ng3\ng4\ng5\n");
+    git(seed, "commit", "-q", "-am", "g on main");
+    git(seed, "push", "-q", "origin", "main");
+    let err = "";
+    try {
+      await t.replay({ checkpoint: expected });
+    } catch (e) {
+      err = String(e);
+    }
+    expect(err).toContain("replay step 2 (#7)");
+    expect(err).toContain("does not apply");
+    expect(err).toContain("g.txt");
+    expect(git(work, "worktree", "list").split("\n").length).toBe(1);
+  });
+
+  it("takes the train's resolution of a conflict rerere cannot repeat (one conflict, two files, two resolutions)", async () => {
+    git(seed, "checkout", "-q", "main");
+    writeFileSync(path.join(seed, "x1.txt"), "x\n1\ny\n");
+    writeFileSync(path.join(seed, "x2.txt"), "x\n1\ny\n");
+    git(seed, "add", ".");
+    git(seed, "commit", "-q", "-m", "x1 x2");
+    git(seed, "push", "-q", "origin", "main");
+    git(work, "fetch", "-q", "origin");
+    git(work, "checkout", "-q", "--detach", "origin/main");
+    const t = new Train({
+      sh: sh as never,
+      log: () => {},
+      branch: "train/four",
+      dir: path.join(root, "manifest4"),
+    });
+    for (const [n, text] of [
+      [8, "x\nA\ny\n"],
+      [9, "x\nB\ny\n"],
+    ] as const) {
+      commitOn(n, "x1.txt", text);
+      commitOn(n, "x2.txt", text);
+    }
+    expect(t.add({ pr: 8 }).status).toBe("boarded");
+    expect(t.add({ pr: 9 }).status).toBe("conflict");
+    writeFileSync(path.join(work, "x1.txt"), "x\nAB\ny\n");
+    writeFileSync(path.join(work, "x2.txt"), "x\nBA\ny\n");
+    git(work, "add", "x1.txt", "x2.txt");
+    t.addResume();
+    const checkpoint = git(work, "rev-parse", "HEAD");
+    const r = await t.replay({ checkpoint });
+    expect(r.status).toBe("dry-run");
+    expect(r.replay.headTree).toBe(
+      git(work, "rev-parse", `${checkpoint}^{tree}`),
+    );
+    expect([...r.replay.steps[1].byTrain].sort()).toEqual(["x1.txt", "x2.txt"]);
+  });
+});
+
+describe("the replay's resolution helpers", () => {
+  it("reads merge-tree's conflicts and a conflict's inputs", () => {
+    const out = [
+      "t".repeat(40),
+      `100644 ${"1".repeat(40)} 1\ta b.txt`,
+      `100644 ${"2".repeat(40)} 2\ta b.txt`,
+      `100644 ${"3".repeat(40)} 3\ta b.txt`,
+      `100644 ${"4".repeat(40)} 3\tadded.txt`,
+      "",
+      "1",
+      "a b.txt",
+      "Auto-merging",
+      "Auto-merging a b.txt",
+      "",
+    ].join("\0");
+    const r = parseMergeTree(out);
+    expect(r.tree).toBe("t".repeat(40));
+    expect(r.conflicted).toEqual(["a b.txt", "added.txt"]);
+    expect(r.stages.get("added.txt")).toBe(`3:100644:${"4".repeat(40)}`);
+    // The index lists the same entries the same way, in any order.
+    expect(
+      conflictStages([
+        `100644 ${"3".repeat(40)} 3\ta b.txt`,
+        `100644 ${"1".repeat(40)} 1\ta b.txt`,
+        `100644 ${"2".repeat(40)} 2\ta b.txt`,
+      ]).get("a b.txt"),
+    ).toBe(r.stages.get("a b.txt"));
+    expect(parseMergeTree(`${"t".repeat(40)}\0`).conflicted).toEqual([]);
+  });
+
+  it("reads renames with both paths", () => {
+    expect(
+      parseNameStatus(
+        ["M", "a.txt", "R087", "old.md", "new.md", "D", "gone"].join("\0"),
+      ),
+    ).toEqual([
+      { status: "M", paths: ["a.txt"] },
+      { status: "R087", paths: ["old.md", "new.md"] },
+      { status: "D", paths: ["gone"] },
+    ]);
+  });
+
+  it("places a delta boarding, main merged in and a straight commit at the last PR's step", () => {
+    const m = {
+      steps: [],
+      boardings: [
+        { pr: 1, sha: "h1" },
+        { pr: 2, sha: "h2" },
+        { pr: 1, sha: "h1b" },
+        { pr: 3, sha: "h3" },
+      ],
+    };
+    const history = [
+      { commit: "c0", parents: ["base"] }, // straight, before any PR
+      { commit: "c1", parents: ["c0", "h1"] },
+      { commit: "c2", parents: ["c1", "h2"] },
+      { commit: "c3", parents: ["c2", "h1b"] }, // #1's delta
+      { commit: "c4", parents: ["c3", "main2"] }, // main merged in
+      { commit: "c5", parents: ["c4"] }, // straight
+      { commit: "c6", parents: ["c5", "h3"] },
+    ];
+    expect(resolutionSteps(history, m)).toEqual([0, 0, 1, 1, 1, 1, 2]);
   });
 });
