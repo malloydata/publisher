@@ -8307,6 +8307,85 @@ components:
                     type: string
                   description: The source's `merge_key=` dimensions, in declared order.
 
+    MaterializationSchedule:
+      type: object
+      readOnly: true
+      description: "Where this server's standalone scheduler holds a schedule, read from memory. `state`: `armed` (fires at
+        `nextFireAt`, absent until the first sweep arms it), `due`, `held` (waiting for the run `heldBy`, or for the cap on
+        runs in flight: `reason` `at_capacity`), `stuck` (one run held it through two of its instants; not stopped) or
+        `disarmed` (not fired here; `reason` says why)."
+      required:
+        - cron
+        - state
+        - failureStreak
+      properties:
+        cron:
+          type: string
+        state:
+          type: string
+          enum: [armed, due, held, stuck, disarmed]
+        nextFireAt:
+          type: string
+          format: date-time
+        lastFireAt:
+          type: string
+          format: date-time
+        lastRunId:
+          type: string
+        lastOutcome:
+          type: string
+          enum: [fired, committed, failed, cancelled, held, create_failed, host_owned]
+        failureStreak:
+          type: integer
+          minimum: 0
+        heldBy:
+          type: string
+        reason:
+          type: string
+          enum:
+            - invalid_policy
+            - invalid_cron
+            - publisher_json_unreadable
+            - host_owned
+            - scheduler_off
+            - not_latest
+            - at_capacity
+
+    MaterializationSchedulerStatus:
+      type: object
+      readOnly: true
+      description: The standalone scheduler. With `enabled` false no other field is set. `schedules.failing` overlaps the
+        other counts.
+      required:
+        - enabled
+      properties:
+        enabled:
+          type: boolean
+        intervalMs:
+          type: integer
+        maxRuns:
+          type: integer
+          minimum: 0
+        inFlight:
+          type: integer
+          minimum: 0
+        schedules:
+          type: object
+          required: [armed, due, held, stuck, disarmed, failing]
+          properties:
+            armed:
+              type: integer
+            due:
+              type: integer
+            held:
+              type: integer
+            stuck:
+              type: integer
+            disarmed:
+              type: integer
+            failing:
+              type: integer
+
     MaterializationConfig:
       type: object
       description: The package's materialization policy from `publisher.json`'s `materialization` block, read verbatim so an
@@ -10421,6 +10500,12 @@ components:
         storage:
           $ref: "#/components/schemas/StorageStatus"
           readOnly: true
+        materializationScheduler:
+          x-audience: [host, public]
+          $ref: "#/components/schemas/MaterializationSchedulerStatus"
+          readOnly: true
+          description: The standalone scheduler's bounds and its schedules counted by state; each version's own schedule
+            is its `materializationSchedule`. The same object as v0's.
         initError:
           $ref: "#/components/schemas/EmbeddedError"
           description: Present only when initialization failed; `status` then stays `initializing`.
@@ -11867,6 +11952,12 @@ components:
         materialization:
           readOnly: true
           $ref: "#/components/schemas/MaterializationConfig"
+        materializationSchedule:
+          x-audience: [host, public]
+          readOnly: true
+          $ref: "#/components/schemas/MaterializationSchedule"
+          description: Where this server's standalone scheduler holds the schedule the version's `publisher.json`
+            declares. Absent when it declares none. The same object as v0's `Package.materializationSchedule`.
         archived:
           type: boolean
           default: false

@@ -219,6 +219,7 @@ export function startMaterializationSchedulerFromEnv(
       scheduler.latestMoved(environmentName, packageName);
    });
    scheduler.start();
+   store.attachMaterializationScheduler(scheduler);
    // No scheduled fire may start a build a shutdown would cut, whatever began
    // the shutdown: SIGTERM, shutdown(), or a stuck memory governor's exit.
    whenShutdownBegins(() => scheduler.stop());

@@ -506,7 +506,14 @@ const EMISSIONS: Record<string, () => void> = {
    publisher_materialization_simulation_reads_total: () =>
       recordSimulationReads("timed_out", 2),
    publisher_materialization_schedules: () =>
-      observeSchedules(() => ({ stuck: 1, failing: 0 })),
+      observeSchedules(() => ({
+         armed: 1,
+         due: 0,
+         held: 0,
+         stuck: 0,
+         disarmed: 0,
+         failing: 0,
+      })),
 };
 
 /** Every instrument name `materialization_metrics.ts` passes to a lazy constructor. */
