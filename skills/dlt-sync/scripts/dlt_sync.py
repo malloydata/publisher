@@ -51,6 +51,8 @@ UTC = timezone.utc
 
 RERUN_FIX = "fix the error above in the source, or run again if it was transient"
 OS_FIX = "check the staging directory's permissions and free space, then run again"
+DISK_ERRNOS = frozenset({errno.ENOSPC, errno.EDQUOT, errno.EROFS, errno.EIO})
+PATH_ERRNOS = frozenset({errno.EACCES, errno.EPERM})  # a disk's only when the error names a file: a socket's has none
 # The builder's rules: pins, destination, env, limits; references/contract.md states them.
 PINS = {"dlt": "1.33.0", "pyarrow": "26.0.1"}
 MIN_PYARROW_MAJOR = 19  # pa.json_ arrives in pyarrow 19
@@ -1651,6 +1653,13 @@ def check_range(run: ChildRun, stream: ChildStream, spec: Spec, files: Sequence[
     return [{"path": str(staged.path), "rows": staged.rows, "bytes": staged.path.stat().st_size} for staged in files]
 
 
+def disk_fix(error: BaseException) -> str | None:
+    """The staging directory's fix for a disk error; a refused address and a network error carry their own message."""
+    if not isinstance(error, OSError) or isinstance(error, NonPublicAddress):
+        return None
+    return OS_FIX if error.errno in DISK_ERRNOS or (error.errno in PATH_ERRNOS and error.filename is not None) else None
+
+
 def run_stream(run: ChildRun, stream: ChildStream, found: Pullable | BaseException | None, wire: Wire, pull: Pull, budget: Budget) -> None:
     """One stream's planned event and ranges, in order; its first failure ends it as a stream_failed and the run goes on."""
     index: int | None = None
@@ -1665,7 +1674,7 @@ def run_stream(run: ChildRun, stream: ChildStream, found: Pullable | BaseExcepti
         if found.check:
             found.check()  # before the plan, so a refused setting fails the stream before any pull
         if hints := declared_type_hints(found.facts.table):
-            warn(f"stream {stream.name}: the column type hints on {', '.join(hints)} are ignored; each type is inferred from the values, or given with --type")
+            warn(f"stream {stream.name}: the column type hints on {', '.join(hints)} are ignored; a column's type is the one the run declares, else inferred from the values")
         wire.emit(
             "planned",
             stream=stream.name,
@@ -1685,7 +1694,7 @@ def run_stream(run: ChildRun, stream: ChildStream, found: Pullable | BaseExcepti
     except Exception as error:  # noqa: BLE001 - the code is classified from the cause chain, never from its text
         if not wire.keeps_failed:
             discard_staged([f.path for f in staged], budget, "the stream failed")
-        fix = getattr(error, "fix", None) or (OS_FIX if isinstance(error, OSError) else None)
+        fix = getattr(error, "fix", None) or disk_fix(error)
         say(f"stream {stream.name}: {type(error).__name__}: {error}" + (f" (fix: {fix})" if fix else ""), run)
         wire.stream_failed(stream.name, index, child_code(error))
 
@@ -2332,7 +2341,7 @@ def read_progress(api: Admin, environment: str, connection: str, sql: str) -> tu
 def check_same_lake(api: Admin, environment: str, connection: str, catalog: str) -> None:
     """Refuses unless the connection the progress is read through is a ducklake over the catalog the loads write: a catalog is named by its `metadataSchema`, which the admin API sets to the catalog's name.
 
-    Another lake's table of the same name would otherwise give the wrong boundary and count, and a merge would skip rows. The Postgres database is not compared: the route does not return it."""
+    Another lake's table of the same name would otherwise give the wrong boundary and count, and a merge would skip rows. The Postgres database is not compared: the admin `Catalog` read never names it."""
     fix = f"serve environment {environment!r} with a ducklake connection {connection!r} whose catalog.metadataSchema is {catalog!r}, or pass --environment, --connection and --catalog that agree"
     try:
         found = api.get(f"/environments/{_segment(environment)}/connections/{_segment(connection)}")
@@ -2537,8 +2546,8 @@ class RunEvents(Wire):
         self.remove(objects)
 
     def remove(self, objects: Iterable[Mapping[str, Any]]) -> None:
-        """Delete the staged files of a committed or skipped range."""
-        discard_staged((Path(entry["path"]) for entry in objects), self.budget, "the load committed")
+        """Delete the staged files of a range that is finished: committed, skipped, or emptied."""
+        discard_staged((Path(entry["path"]) for entry in objects), self.budget, "they are no longer needed")
 
     def stream_ended(self, failure: Mapping[str, Any]) -> None:
         stream, index = failure["stream"], failure["range"]
@@ -2580,9 +2589,9 @@ def run_command(args: argparse.Namespace) -> int:
         opened = plan_streams(found, args, given, normalize, "run")
 
         run_id = uuid.uuid4().hex
+        check_same_lake(api, args.environment, args.connection, args.catalog)  # before anything is written, a new catalog included
         data_path = ensure_catalog(admin, args.catalog)
         lock = lock_sync(data_path, sync)
-        check_same_lake(api, args.environment, args.connection, args.catalog)
         admin.call("PUT", f"/catalogs/{_segment(args.catalog)}/schemas/{_segment(sync)}")
         staging_base = staging_dir(data_path, sync, run_id)
         stage_root = staging_base / "out"

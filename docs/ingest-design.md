@@ -472,7 +472,7 @@ A `cursor` stream needs a key, since only the keyed merge absorbs the lag's over
 
 **What every pipeline child shares is [external pipelines](external-pipelines.md#2-the-child-contract)':** transport,
 framing, secrets, identity, cancel, no free text, exit, redaction and where a child runs. This appendix holds only
-what is dlt's own, and [`dlt-child-protocol.yaml`](dlt-child-protocol.yaml) is the contract: where the two differ, the yaml is right. `sync.command` set on Windows refuses startup; one child runs at a time per Publisher process.
+what is dlt's own, and [`dlt-child-protocol.yaml`](dlt-child-protocol.yaml) is the contract. `sync.command` set on Windows refuses startup; one child runs at a time per Publisher process.
 
 | Request field | Meaning |
 |---|---|
@@ -535,7 +535,8 @@ what is dlt's own, and [`dlt-child-protocol.yaml`](dlt-child-protocol.yaml) is t
 | the sync's schema missing at build (defensive, since the load checks the landing) | `ingest-landing-missing`, cleared by a `syncs` change | false |
 | the sync's record could not be read | `ingest-sync-unreadable` | true |
 | staging past `sync.stagingMaxBytes` | `ingest-staging-full` | true |
-| the command missing or speaking another protocol; the child exits without `finished` | `ingest-child-unavailable`; `ingest-child-lost` | true |
+| the command missing, or its first line not a known event; the child exits without `finished` | `ingest-child-unavailable`; `ingest-child-lost` | true |
+| a `started` that names another version than the host's | `ingest-child-protocol-mismatch` | true |
 | a line that is not a known event | `pipeline-protocol-error` | true |
 | an API error | `ingest-source-error` | true |
 | another write changed the table (`LOAD_CONFLICT`) | `ingest-build-conflict` | true |

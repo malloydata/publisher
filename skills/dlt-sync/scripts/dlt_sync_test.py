@@ -1891,8 +1891,26 @@ class ChildMainTests(unittest.TestCase):
         found = self.fake.found()
         found.facts.table["columns"] = {"total": {"name": "total", "data_type": "decimal"}, "id": {"name": "id"}}
         _, err, _ = self.drive(run_input(self.root), {"orders": found})
-        self.assertIn("warning: stream orders: the column type hints on total are ignored", err)
+        self.assertIn("warning: stream orders: the column type hints on total are ignored; a column's type is the one the run declares, else inferred from the values", err)
+        self.assertNotIn("--type", err)
         self.assertEqual(dlt_sync.declared_type_hints({"columns": {"id": {"name": "id"}}}), [])
+
+    def test_a_refused_address_and_a_network_error_do_not_get_the_disk_fix(self):
+        for error in (dlt_sync.NonPublicAddress("10.0.0.1", False), OSError("no route"), ConnectionRefusedError(errno.ECONNREFUSED, "refused"), OSError(errno.EACCES, "denied")):  # a requests error is an OSError with no errno; a permission error with no file is a socket's
+            def pull(found, window, label, error=error):
+                raise error
+
+            _, err, _ = self.drive(run_input(self.root), {"orders": self.fake.found()}, pull=pull)
+            self.assertIn("stream orders:", err)
+            self.assertNotIn("free space", err, repr(error))
+
+    def test_a_full_or_read_only_disk_gets_the_disk_fix(self):
+        for number in (errno.ENOSPC, errno.EDQUOT, errno.EROFS, errno.EACCES, errno.EPERM):
+            def pull(found, window, label, number=number):
+                raise OSError(number, "disk", "/lake/dlt-sync-staging/x")
+
+            _, err, _ = self.drive(run_input(self.root), {"orders": self.fake.found()}, pull=pull)
+            self.assertIn("(fix: check the staging directory's permissions and free space, then run again)", err, errno.errorcode[number])
 
     def test_an_os_error_in_a_pull_says_how_to_fix_it(self):
         def pull(found, window, label):

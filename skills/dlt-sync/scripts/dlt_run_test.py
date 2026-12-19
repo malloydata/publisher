@@ -974,7 +974,8 @@ class RunCommandTests(unittest.TestCase):
         self.assertEqual(code, 1, out + err)
         self.assertIn("reads the catalog 'other_lake'", err)
         self.assertIn("fix: serve environment", err)
-        self.assertEqual([r for r in self.publisher.requests if r[0] != "GET"], [])
+        self.assertEqual([(r[0], r[1]) for r in self.publisher.requests], [("GET", "/api/v0/environments/dlt-sync/connections/lake")])  # not even the catalog is read, let alone created
+        self.assertFalse(self.lake.exists())
 
     def test_a_second_run_of_a_sync_is_refused_at_once_while_the_first_holds_its_lock(self):
         first = dlt_sync.lock_sync(self.publisher.data_path, "shop")
