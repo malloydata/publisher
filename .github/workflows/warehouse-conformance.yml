@@ -42,8 +42,9 @@
 # old; a BigQuery scratch dataset's tables also expire on their own after a day.
 #
 # Runs nightly, on demand, and on a same-repo pull request that touches
-# materialization (or this suite): when the `warehouse-conformance` label is
-# added, and on each push while it is on. Any other label change does
+# materialization (or this suite): when the `warehouse-conformance` label
+# (the conformance suite) or the `warehouse-crash-matrix` label (the crash
+# matrix's warehouse rows) is added, and on each push while it is on. Any other label change does
 # nothing. Never on a fork's pull request: it holds no secrets, and the suite
 # runs warehouse SQL a pull request writes.
 
@@ -62,12 +63,18 @@ on:
         description: "Only these variants, comma-separated (database, materialize_database)"
         required: false
         default: ""
+      suites:
+        description: "Which suites: conformance, crash, or both (empty: both)"
+        required: false
+        default: ""
   pull_request:
     types: [opened, synchronize, reopened, labeled]
     paths:
       - "packages/server/src/service/materialization/**"
       - "packages/server/tests/component/r4/conformance/**"
       - "packages/server/tests/component/r4/warehouse_conformance.component.spec.ts"
+      - "packages/server/tests/integration/crash_matrix_warehouse.integration.spec.ts"
+      - "packages/server/tests/integration/crash_matrix/warehouse_hold_preload.ts"
       - ".github/workflows/warehouse-conformance.yml"
 
 env:
@@ -82,7 +89,8 @@ permissions:
 concurrency:
   group: >-
     ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}${{
-    (github.event.action == 'labeled' && github.event.label.name != 'warehouse-conformance')
+    (github.event.action == 'labeled' && github.event.label.name != 'warehouse-conformance'
+     && github.event.label.name != 'warehouse-crash-matrix')
     && format('-ignored-{0}', github.run_id) || '' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
@@ -95,9 +103,11 @@ jobs:
       github.event_name != 'pull_request'
       || (github.event.pull_request.head.repo.full_name == github.repository
           && ((github.event.action == 'labeled'
-               && github.event.label.name == 'warehouse-conformance')
+               && (github.event.label.name == 'warehouse-conformance'
+                   || github.event.label.name == 'warehouse-crash-matrix'))
               || (github.event.action != 'labeled'
-                  && contains(github.event.pull_request.labels.*.name, 'warehouse-conformance'))))
+                  && (contains(github.event.pull_request.labels.*.name, 'warehouse-conformance')
+                      || contains(github.event.pull_request.labels.*.name, 'warehouse-crash-matrix')))))
     # The secrets are meant to live in a GitHub environment, not the
     # repository or the organization: `warehouse-conformance` deploying from
     # main only (the schedule, and a dispatch from main), and
@@ -109,7 +119,7 @@ jobs:
     # fly, and reads the repository and organization secrets as before.
     environment: ${{ github.event_name == 'pull_request' && 'warehouse-conformance-pr' || 'warehouse-conformance' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 150
+    timeout-minutes: 240
     strategy:
       fail-fast: false
       matrix:
@@ -272,7 +282,12 @@ jobs:
       # masks; it is never copied into the artifact.
       - name: Run warehouse conformance
         id: run
-        if: steps.bigquery.outputs.ready == 'true' || steps.snowflake.outputs.ready == 'true'
+        if: >-
+          (steps.bigquery.outputs.ready == 'true' || steps.snowflake.outputs.ready == 'true')
+          && (github.event_name == 'pull_request'
+              && contains(github.event.pull_request.labels.*.name, 'warehouse-conformance')
+              || github.event_name != 'pull_request'
+              && (inputs.suites == '' || inputs.suites == null || contains(inputs.suites, 'conformance')))
         timeout-minutes: 120
         env:
           SNOWFLAKE_ACCOUNT: ${{ matrix.dialect == 'snowflake' && secrets.SNOW_CI_ACCOUNT || '' }}
@@ -287,6 +302,41 @@ jobs:
         if: always() && (steps.bigquery.outputs.ready == 'true' || steps.snowflake.outputs.ready == 'true')
         timeout-minutes: 10
         env:
+          SNOWFLAKE_ACCOUNT: ${{ matrix.dialect == 'snowflake' && secrets.SNOW_CI_ACCOUNT || '' }}
+        run: |
+          cd packages/server
+          bun ./tests/component/r4/conformance/warehouse/sweep.ts --run-id "$WAREHOUSE_CONFORMANCE_RUN_ID"
+
+      # The crash matrix's rows on this warehouse
+      # (tests/integration/crash_matrix_warehouse.integration.spec.ts): a
+      # server killed mid-build, mid-swap, stopped by SIGTERM, and resumed on
+      # boot. Its own scratch area (a run id of its own, so the conformance
+      # step's cleanup and this one's never touch the other's), dropped by
+      # the spec and by the next step. It writes no artifact: its output is
+      # the job log only.
+      - name: Run the crash matrix on the warehouse
+        id: crash
+        if: >-
+          always()
+          && (steps.bigquery.outputs.ready == 'true' || steps.snowflake.outputs.ready == 'true')
+          && (github.event_name == 'pull_request'
+              && contains(github.event.pull_request.labels.*.name, 'warehouse-crash-matrix')
+              || github.event_name != 'pull_request'
+              && (inputs.suites == '' || inputs.suites == null || contains(inputs.suites, 'crash')))
+        timeout-minutes: 75
+        env:
+          WAREHOUSE_CRASH_MATRIX: "1"
+          WAREHOUSE_CONFORMANCE_RUN_ID: ${{ github.run_id }}x${{ github.run_attempt }}xc
+          SNOWFLAKE_ACCOUNT: ${{ matrix.dialect == 'snowflake' && secrets.SNOW_CI_ACCOUNT || '' }}
+        run: |
+          cd packages/server
+          bun test --timeout 1500000 --max-workers=1 ./tests/integration/crash_matrix_warehouse.integration.spec.ts
+
+      - name: Drop the crash matrix's scratch area
+        if: always() && steps.crash.outcome != 'skipped' && steps.crash.outcome != ''
+        timeout-minutes: 10
+        env:
+          WAREHOUSE_CONFORMANCE_RUN_ID: ${{ github.run_id }}x${{ github.run_attempt }}xc
           SNOWFLAKE_ACCOUNT: ${{ matrix.dialect == 'snowflake' && secrets.SNOW_CI_ACCOUNT || '' }}
         run: |
           cd packages/server
