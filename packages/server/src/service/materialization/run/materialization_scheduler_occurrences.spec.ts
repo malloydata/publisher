@@ -422,6 +422,18 @@ describe("MaterializationScheduler: a due occurrence whose create failed", () =>
       expect(h.started()).toEqual(["00:00", "01:07"]);
    });
 
+   it("starts the backoff afresh when its dispatch comes only after the next instant", async () => {
+      const h = harness();
+      await h.tickAt(T0);
+      h.createFaults.push(refused(), refused());
+      // 01:00 fails, with its retry due at 01:01, but no sweep runs again
+      // until 02:05, which fails too: 02:00's first failure, retried in 1
+      // minute, not 01:00's second, in 2.
+      await h.tickAt(T0 + HOUR);
+      await h.minutes(T0 + 2 * HOUR + 5 * MINUTE, T0 + 2 * HOUR + 10 * MINUTE);
+      expect(h.started()).toEqual(["00:00", "02:06"]);
+   });
+
    it("gives the occurrence to the next instant once the backoff would reach it", async () => {
       const h = harness();
       await h.tickAt(T0);
@@ -529,6 +541,18 @@ describe("MaterializationScheduler: a scheduled run that failed", () => {
       await h.minutes(T0 + 12 * MINUTE, T0 + HOUR + 20 * MINUTE);
       // 01:00 fails at 01:10 and is retried, as its own occurrence.
       expect(h.started()).toEqual(["00:00", "01:00", "01:12"]);
+   });
+
+   it("fires the next instant as its own, with its own retry, when the retry's dispatch comes only after it", async () => {
+      const h = harness();
+      h.plannedOutcomes.push(retryable, retryable, retryable);
+      // 00:00 fails at 00:10, and its retry is due at 00:12, but no sweep
+      // runs again until 01:05.
+      await h.minutes(T0, T0 + 10 * MINUTE);
+      await h.minutes(T0 + HOUR + 5 * MINUTE, T0 + HOUR + 30 * MINUTE);
+      // The 01:05 fire is 01:00's, not 00:00's retry: when it fails at 01:15
+      // it is retried at 01:17.
+      expect(h.started()).toEqual(["00:00", "01:05", "01:17"]);
    });
 
    it("does not retry a run whose failure a retry would not help", async () => {

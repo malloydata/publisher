@@ -70,8 +70,10 @@ interface ScheduleState {
     * After a create that failed in a way that clears on its own: the due
     * occurrence is tried again no earlier than `retryAtMs`, and `failures`
     * creates in a row have failed so (see {@link CREATE_RETRY_BASE_MS}).
+    * `beforeMs` is the cron instant the backoff runs up to: a dispatch at or
+    * past it fires that instant afresh.
     */
-   createRetry?: { retryAtMs: number; failures: number };
+   createRetry?: { retryAtMs: number; failures: number; beforeMs: number };
    /**
     * The run this schedule's last fire created, read on each sweep until it
     * settles; `retried` when that fire was already the occurrence's retry.
@@ -79,6 +81,11 @@ interface ScheduleState {
    watching?: { runId: string; retried: boolean };
    /** The failed run the next fire retries, when it is a retry. */
    retryOf?: string;
+   /**
+    * The cron instant the retry was brought forward from: a dispatch at or
+    * past it fires that instant, not the retry.
+    */
+   retryBeforeMs?: number;
    /**
     * Its last fire was refused because a host owns the package or version:
     * the next refusal in a row is logged at debug, not warned again.
@@ -465,6 +472,21 @@ export class MaterializationScheduler {
          }
          if (this.stopped || this.state.get(key) !== armed) return;
          if (nowMs < armed.nextFireAtMs) return; // not due yet
+         // A retry, or a create backoff, belongs to the occurrence before
+         // the instant it was armed against. A dispatch that only comes at
+         // or past that instant (a stalled or capped sweep) fires the
+         // instant itself, which keeps its own one retry and starts its
+         // backoff afresh.
+         if (
+            armed.retryBeforeMs !== undefined &&
+            nowMs >= armed.retryBeforeMs
+         ) {
+            delete armed.retryOf;
+            delete armed.retryBeforeMs;
+         }
+         if (armed.createRetry && nowMs >= armed.createRetry.beforeMs) {
+            delete armed.createRetry;
+         }
          // Due, and waiting out the backoff after a transient create error.
          if (armed.createRetry && nowMs < armed.createRetry.retryAtMs) return;
 
@@ -540,7 +562,11 @@ export class MaterializationScheduler {
                nowMs +
                this.jittered(CREATE_RETRY_BASE_MS * 2 ** (failures - 1));
             if (retryAtMs < nextInstantMs) {
-               armed.createRetry = { retryAtMs, failures };
+               armed.createRetry = {
+                  retryAtMs,
+                  failures,
+                  beforeMs: nextInstantMs,
+               };
                return;
             }
          }
@@ -559,6 +585,7 @@ export class MaterializationScheduler {
          // occurrence (cron cadence), never every tick.
          armed.nextFireAtMs = nextInstantMs;
          delete armed.retryOf;
+         delete armed.retryBeforeMs;
          if (outcome.kind === "host_owned") {
             // Warned once, when the refusals begin; each instant asks again.
             const fields = {
@@ -650,6 +677,7 @@ export class MaterializationScheduler {
       const delayMs = this.jittered(RUN_RETRY_DELAY_MS);
       const retryAtMs = nowMs + delayMs;
       if (retryAtMs + delayMs > armed.nextFireAtMs) return;
+      armed.retryBeforeMs = armed.nextFireAtMs;
       armed.nextFireAtMs = retryAtMs;
       armed.retryOf = run.id;
       logger.info("materialization.schedule.retry_due", {
@@ -718,6 +746,7 @@ export class MaterializationScheduler {
          // The occurrence is consumed: a retry or a backoff armed for it
          // does not carry over to the next one.
          delete armed.retryOf;
+         delete armed.retryBeforeMs;
          delete armed.createRetry;
          logger.info("materialization.schedule.skipped", {
             reason: "covered_by_run",
