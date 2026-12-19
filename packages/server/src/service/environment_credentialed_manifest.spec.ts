@@ -123,14 +123,8 @@ describe("a version bound from a credentialed read", () => {
    it("keeps what it kept when a refused bind's restore binds the same bytes again", async () => {
       await credentialedBind();
       expect(internals().lastBoundManifests.size).toBe(1);
-      const bound = (
-         env as unknown as {
-            boundManifests: WeakMap<
-               Package,
-               { uri: string; manifest: unknown }
-            >;
-         }
-      ).boundManifests.get(pkg)!;
+      // The copy's own record of what it bound (SD-P3's copy facts).
+      const bound = pkg.bindingFacts.boundManifest!;
       // What restoreBinding passes after a refused bind of another location:
       // the stored copy of the manifest, not the object a credentialed read made.
       await internals().bindManifest(
@@ -357,7 +351,7 @@ describe("a version bound from a credentialed read", () => {
       }
    });
 
-   it("retries a bind whose tables applied and whose extracts and put-back both failed with the read it made, not a stand-in", async () => {
+   it("retries a bind whose commit of both tiers failed transiently with the read it made, not a stand-in", async () => {
       setTransientRetryPolicyForTesting({
          firstDelayMs: 20,
          maxDelayMs: 40,
@@ -375,18 +369,15 @@ describe("a version bound from a credentialed read", () => {
       const transient = Object.assign(new Error("too many clients"), {
          code: "53300",
       });
+      // The commit of both tiers fails transiently: nothing is applied
+      // (it moves both tiers or neither). The retry's commit lands.
       let reloads = 0;
       const reload = spyOn(pkg, "reloadAllModels").mockImplementation(
          (async () => {
-            // The recompile applies the new tables; putting the old ones back fails.
-            if (++reloads > 1) throw new Error("the put-back failed");
+            if (++reloads === 1) throw transient;
             return true;
          }) as never,
       );
-      const bindCompiled = spyOn(
-         pkg.materialization(),
-         "bindCompiled",
-      ).mockRejectedValue(transient);
       const standIn = spyOn(
          env as unknown as {
             credentialedStandIn(...args: unknown[]): unknown;
@@ -412,10 +403,10 @@ describe("a version bound from a credentialed read", () => {
          // The retry binds the read that succeeded, never the older record.
          expect(standIn).not.toHaveBeenCalled();
          expect(await binds.mock.calls[1][3]).toBe(d2);
+         expect(reloads).toBeGreaterThanOrEqual(2);
       } finally {
          binds.mockRestore();
          standIn.mockRestore();
-         bindCompiled.mockRestore();
          reload.mockRestore();
          setTransientRetryPolicyForTesting(undefined);
       }
@@ -459,6 +450,7 @@ describe("a version bound from a credentialed read", () => {
             {
                getPackageName: () => name,
                getVersionId: () => versionId ?? undefined,
+               bindingFacts: { settled: false, storeUnread: false },
             },
             {
                uri: `https://h.test/${name}.json`,

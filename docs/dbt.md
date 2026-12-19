@@ -67,14 +67,14 @@ This reverses the roadmap's earlier ground rule that Publisher never runs dbt
   verifies the tree against it before it starts. That proves the run uses what was published, not
   where the packages came from. Publisher never resolves deps itself, in a build runner or
   elsewhere.
-- **A Postgres run's `threads` count against the session broker's build lane.** A dbt run on a
+- **A Postgres run's `threads` count against its connection's build pool.** A dbt run on a
   Postgres connection is a reservation, like a DuckDB attach to Postgres
-  ([build runner §7](build-runner.md#7-database-sessions)), from the build lane of that
-  connection's session broker (the [database-sessions design](database-sessions.md), #2456,
-  merged; the Postgres broker is built, #2461). As this design reads it (relayed,
+  ([build runner §7](build-runner.md#7-database-sessions)), from that connection's `build` pool
+  (since 0.27.0 sessions are pooled per connection; the [database-sessions design](database-sessions.md),
+  #2456, merged; the Postgres broker is built, #2461). As this design reads it (relayed,
   to confirm): Publisher reserves `threads + 1` sessions, since dbt holds one connection
   on its main thread beside its worker threads, and writes `threads` into the generated profile
-  from the sessions granted. A reservation above the build lane's ceiling waits, and then fails the
+  from the sessions granted. A reservation above the build pool's size waits, and then fails the
   run with 503.
 - **Selection.** A run's selection comes from its plan ([§4](#4-plan-run-and-manifest)). dbt has no
   `unique_id` selector method

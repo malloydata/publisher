@@ -11,6 +11,7 @@ import type { ConnectionRecord } from "./records/connection";
 import type { EnvironmentRecord } from "./records/environment";
 import type { PackageRecord } from "./records/package";
 import type { StorageDestination } from "./records/storage_destination";
+import type { SyncInput, SyncRecord } from "./records/sync";
 import type {
    NewVersion,
    Version,
@@ -23,6 +24,7 @@ export type { ConnectionRecord } from "./records/connection";
 export type { EnvironmentRecord } from "./records/environment";
 export type { PackageRecord } from "./records/package";
 export type { StorageDestination } from "./records/storage_destination";
+export type { SyncInput, SyncRecord } from "./records/sync";
 export type {
    NewVersion,
    Version,
@@ -124,8 +126,9 @@ export interface ResourceRepository extends Partial<VersionContractStore> {
    ): Promise<void>;
    /**
     * What one environment request changed, in one transaction: its
-    * description, and each list it carried as that list's desired state
-    * (environment_change.ts). Nothing it did not carry is read or written.
+    * description, each list it carried as that list's desired state, and its
+    * syncs (environment_change.ts). Nothing it did not carry is read or
+    * written, and a step that fails undoes the others.
     */
    applyEnvironmentChange(
       environmentId: string,
@@ -267,8 +270,9 @@ export interface ResourceRepository extends Partial<VersionContractStore> {
    ): Promise<Version>;
    /**
     * Mark a version host-owned (`Version.hostOwned`): a host bound it to a
-    * manifest that bound, or built it. Never cleared. A version with no row
-    * (yet) is left alone.
+    * manifest that bound, or built it. Writes its owner `host:legacy` (v0's
+    * implicit adopt) unless a host owns it already, and `host_owned` beside
+    * it. Never cleared on v0. A version with no row (yet) is left alone.
     */
    markVersionHostOwned(
       environmentId: string,
@@ -344,6 +348,18 @@ export interface ResourceRepository extends Partial<VersionContractStore> {
    deleteConnection(id: string): Promise<void>;
    /** Deletes the rows in one transaction: all of them, or none if a delete fails. */
    deleteConnections(ids: string[]): Promise<void>;
+
+   // Syncs, keyed by the id of the environment that holds them; the
+   // environment's cascade removes them.
+   listSyncs(environmentId: string): Promise<SyncRecord[]>;
+   /** Reads no secret, unlike {@link listSyncs}. */
+   listSyncNames(environmentId: string): Promise<string[]>;
+   getSync(environmentId: string, name: string): Promise<SyncRecord | null>;
+   /** Reads the environment's syncs and writes the list `decide` returns, in one transaction; answers the list as written, or undefined when the environment has no row. */
+   updateSyncs(
+      environment: string,
+      decide: (current: SyncRecord[]) => SyncInput[],
+   ): Promise<SyncRecord[] | undefined>;
 
    // Storage destinations
    listStorageDestinations(
@@ -426,12 +442,15 @@ export interface ResourceRepository extends Partial<VersionContractStore> {
    /**
     * Update a run only while its status is one of `fromStatuses`, in one
     * statement: null when it is not (or the run is gone), and nothing is
-    * written.
+    * written. With `whileLatest`, also only while the run's package's
+    * `latest` is that version or unset, read in the same statement and
+    * atomic against a concurrent move of it.
     */
    updateMaterializationFrom(
       id: string,
       updates: MaterializationUpdate,
       fromStatuses: readonly MaterializationStatus[],
+      whileLatest?: string,
    ): Promise<Materialization | null>;
    /**
     * Extend the lease of a run this process owns, while the run is still
@@ -454,6 +473,8 @@ export interface EnvironmentChange {
    description?: string;
    connections?: readonly NamedSettings[];
    storageDestinations?: readonly NamedSettings[];
+   /** The syncs `updateSyncs` takes: the environment's whole list, decided from what the transaction reads. */
+   syncs?: (current: SyncRecord[]) => SyncInput[];
    /**
     * Whether a list carried is its desired state, deleting the rows it does
     * not hold (the default), or entries to write over rows of the same name
@@ -502,6 +523,15 @@ export interface Materialization {
    leaseExpiresAt?: Date | null;
 }
 
+/**
+ * Set (`true`) in the metadata of a deleted version's run that still owes
+ * the drop of a table when a publish of the same version id begins
+ * (Reclaimer.reclaimOwedNow): the publish keeps that run rather than clear
+ * it with the deleted version's other runs, so a later reclaim of the
+ * version drops the table, and it is never left with no record naming it.
+ */
+export const OWES_DROPS_KEY = "owesDrops";
+
 /** The error a run the store's open sweep settles is FAILED with. */
 export const INTERRUPTED_RUN_ERROR =
    "Interrupted: the server restarted during this run";
@@ -511,15 +541,40 @@ export const LEASE_EXPIRED_RUN_ERROR =
    "Interrupted: the run stopped renewing its lease and was failed so its slot is free";
 
 /**
- * Whether a sweep settled `m`: the open sweep (its process died mid-run) or
- * the lease sweep (it stopped renewing its lease). Its tables are reclaimed
- * the next time its package's build plan is derived
- * (Reclaimer.reclaimSweptRunTables), never by the sweep.
+ * The error a run this process's shutdown interrupted is FAILED with: the
+ * shutdown aborted it and it unwound before the store closed.
+ */
+export const SHUTDOWN_INTERRUPTED_RUN_ERROR =
+   "Interrupted: the server shut down";
+
+/**
+ * The code an interrupted run records in its metadata (`errorCode`), beside
+ * `errorRetryable: true`: a run settled by a sweep or by its own process's
+ * shutdown ({@link isSweptRun}), whose failure says nothing of its inputs,
+ * so building it again can succeed. Not CANCELLED, which says someone asked
+ * for it to stop.
+ */
+export const RUN_INTERRUPTED_CODE = "RUN_INTERRUPTED";
+
+/** What an interrupted run's metadata gains as it is settled. */
+export const INTERRUPTED_RUN_METADATA = {
+   errorCode: RUN_INTERRUPTED_CODE,
+   errorRetryable: true,
+} as const;
+
+/**
+ * Whether `m` was settled because its process went away mid-run: the open
+ * sweep (its process died), the lease sweep (it stopped renewing its lease),
+ * or its own process's shutdown (aborted, and unwound before the store
+ * closed). Its tables are reclaimed the next time its package's build plan
+ * is derived (Reclaimer.reclaimSweptRunTables), never by what settled it.
  */
 export function isSweptRun(m: Materialization): boolean {
    return (
       m.status === "FAILED" &&
-      (m.error === INTERRUPTED_RUN_ERROR || m.error === LEASE_EXPIRED_RUN_ERROR)
+      (m.error === INTERRUPTED_RUN_ERROR ||
+         m.error === LEASE_EXPIRED_RUN_ERROR ||
+         m.error === SHUTDOWN_INTERRUPTED_RUN_ERROR)
    );
 }
 

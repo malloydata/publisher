@@ -26,7 +26,6 @@ import fs from "fs/promises";
 import os from "os";
 import path from "path";
 import { withNativeSchema } from "../test_helpers/host_manifest";
-import { withSettings } from "../test_helpers/settings_env";
 import { writePackageFiles } from "../test_helpers/temp_package";
 import type { ResourceRepository } from "../storage/DatabaseInterface";
 import { DuckDBConnection } from "../storage/duckdb/DuckDBConnection";
@@ -208,22 +207,18 @@ describe("boundManifestDigest, and a refused bind of a manifest rewritten in pla
          });
       });
 
-      it("reports the sha256 of the bound manifest's bytes, on the operational fields, /status and the package resource with inline fields on", async () => {
+      it("reports the sha256 of the bound manifest's bytes, on the operational fields and /status, never on the package resource", async () => {
          expect(await total(pkg)).toBe(42);
          expect(pkg.getOperationalFields()).toMatchObject({
             manifestBindingStatus: "bound",
             boundManifestUri: manifest,
             boundManifestDigest: sha256(build1),
          });
-         expect(pkg.getPackageMetadata().boundManifestDigest).toBeUndefined();
-         expect(
-            withSettings(
-               { env: { PUBLISHER_PACKAGE_INLINE_FIELDS: "on" } },
-               () => pkg.getPackageMetadata().boundManifestDigest,
-            ),
-         ).toBe(sha256(build1));
+         expect(pkg.getPackageMetadata()).not.toHaveProperty(
+            "boundManifestDigest",
+         );
          const [entry] = await env.listPackages({ operational: true });
-         expect(entry.boundManifestDigest).toBe(sha256(build1));
+         expect(entry).toMatchObject({ boundManifestDigest: sha256(build1) });
       });
 
       it("reports the new digest once a rewritten manifest binds", async () => {
@@ -283,9 +278,7 @@ describe("boundManifestDigest, and a refused bind of a manifest rewritten in pla
       it("with no record of the previous build in memory, ends a refused PATCH serving live, reported bind_failed, never the refused build", async () => {
          await fs.writeFile(manifest, build2);
          // As if the copy had bound its manifest some other way.
-         (
-            env as unknown as { boundManifests: WeakMap<object, unknown> }
-         ).boundManifests.delete(pkg);
+         pkg.bindingFacts.boundManifest = undefined;
          const restore = failNextBind(env, pkg, "after");
          const { seen, outcome } = await watch(
             env.updatePackage("pkg", {
@@ -303,6 +296,61 @@ describe("boundManifestDigest, and a refused bind of a manifest rewritten in pla
             loading: false,
          });
          expect(await total(pkg)).toBe(1);
+      });
+   });
+
+   describe("an unversioned package serving its own store, no manifest bound", () => {
+      let pkg: Package;
+
+      beforeEach(async () => {
+         const envPath = path.join(rootDir, "env");
+         writePackageFiles(
+            path.join(envPath, "pkg"),
+            { "m.malloy": MODEL },
+            { manifest: { name: "pkg" } },
+         );
+         env = await Environment.create("testEnv", envPath, []);
+         env.restoreUnversionedBindingsFromLocalStore();
+         // The store's table is summary_a (42); the refused build's is
+         // summary_b (7).
+         env.setRunStoreBindingResolver(async () => {
+            const id = idOf(pkg);
+            return JSON.parse(manifestText(id, "summary_a", "")).entries;
+         });
+         await env.addPackage("pkg");
+         pkg = await env.getPackage(parsePackageName("pkg"), false);
+         await createTables(pkg);
+         // Cleared: binds what the store holds.
+         await env.updatePackage("pkg", { name: "pkg", manifestLocation: "" });
+      });
+
+      it("names no manifest once a refused PATCH puts it back on its store", async () => {
+         expect(await total(pkg)).toBe(42);
+         expect(pkg.getOperationalFields()).toMatchObject({
+            manifestBindingStatus: "bound",
+            boundManifestUri: null,
+         });
+         await fs.writeFile(
+            manifest,
+            manifestText(idOf(pkg), "summary_b", "2026-01-02T00:00:00Z"),
+         );
+         const restore = failNextBind(env, pkg, "after");
+         const outcome = await env
+            .updatePackage("pkg", { name: "pkg", manifestLocation: manifest })
+            .then(
+               () => undefined,
+               (error: unknown) => error,
+            );
+         restore();
+         expect(outcome).toBeInstanceOf(Error);
+         // Bound to the store again, which no manifest names: never the
+         // refused one.
+         expect(pkg.getOperationalFields()).toMatchObject({
+            manifestBindingStatus: "bound",
+            boundManifestUri: null,
+            boundManifestDigest: null,
+         });
+         expect(await total(pkg)).toBe(42);
       });
    });
 

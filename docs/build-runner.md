@@ -68,7 +68,7 @@ on a serving Publisher, and a runner would keep it:
 | Input | Today | Open |
 | --- | --- | --- |
 | The package location | a placement's `location` ([inputs §2](inputs.md#2-contracts)), sent in the body of the publish a host makes, which may be a signed `https://` URL of a `.zip` for a runner with no cloud credentials (Decision 1) | none |
-| `contractLocation` | none: it exists only in the proposed [inputs §2](inputs.md#2-contracts) ("Where a contract lives"), as the per-version input contract a host would store and send on every placement, bind and reload | whether a runner reads it as a placement would, so a build checks its origin against the same capture ([inputs §4](inputs.md#4-the-binding-check), "A build checks its origin first") |
+| `contractLocation` | none: it exists only in the proposed [inputs §2](inputs.md#2-contracts) ("Where a contract lives"), as the per-version input contract a host would store and send on every placement, bind and reload | whether a runner reads it as a placement would, so a build checks its origin against the same capture ([inputs §4](inputs.md#4-the-binding-check), "A build checks its origin first"). On v1 a runner's placement `PUT` names it, with `contractHash` ([publisher-v1 A82](publisher-v1.md#the-host-slice-of-apiv1)) |
 | `buildInstructions` | the run request body ([api-doc.yaml](../api-doc.yaml) `BuildInstructions`; v1 [api-doc.v1.yaml](../api-doc.v1.yaml) `BuildInstructions`) | decided: the same shape, in the run request body (Decision 1) |
 | Credentials | a serving Publisher's connections carry the credentials it serves with | credentials scoped to the build: read on its origins, write on its destinations only (Decision 4) |
 
@@ -118,18 +118,25 @@ Decision 4:
 ## 7. Database sessions
 
 From the [database-sessions design](database-sessions.md) (#2456, merged; the Postgres broker it
-describes is built, #2461):
+describes is built, #2461), as changed in 0.27.0: the connection is the unit of isolation, and
+nothing is kept per database.
 
-- **A runner has its own session broker.** A runner is its own Publisher process, so it has its
-  own broker, with the same caps as a serving Publisher and a small default per database: 3
-  sessions.
-- **The host budgets runners against the database.** Each runner may hold up to its cap, so the
-  host budgets `runner cap × concurrent runners per connection` against what the database allows.
-  Admitting runners per connection is the host's decision (Decision 8).
-- **A runner may run a whole run's plan with internal parallelism,** within its broker's cap.
-  Whether a runner runs one source or a whole plan stays open (Decision 6).
-- **A DuckDB attach to Postgres reserves 1 session.** A build whose DuckDB session attaches to a
-  Postgres origin reserves 1 session from the runner's broker for that attach.
+- **A runner has its own session broker, with per-connection pools.** A runner is its own Publisher
+  process, so it has its own broker and the same pools a serving Publisher has: for each
+  connection it uses, a `query` pool and a `build` pool (`sessions.queryPoolSize`,
+  `sessions.buildPoolSize`, or the connection's own `queryPoolSize` and `buildPoolSize`), and a
+  catalog connection whose `query` pool carries its catalog reads. The per-database runner cap once
+  planned (`sessions.runnerPerDatabase`, 3 per database) is retired before it was built.
+- **The host budgets runners per connection.** Admitting runners per connection is the host's
+  decision (Decision 8), and so is each runner's share: the host budgets
+  `(query + build + catalog query) × concurrent runners` for each connection, beside the serving
+  servers' own, against what the database allows. A database's total follows from connections ×
+  processes × pool sizes; Publisher makes no database-wide check.
+- **A runner may run a whole run's plan with internal parallelism,** within its connections'
+  pools. Whether a runner runs one source or a whole plan stays open (Decision 6).
+- **A DuckDB attach to Postgres reserves from the build pool.** A build whose DuckDB session
+  attaches to a Postgres origin reserves two slots of that connection's `build` pool, the attach's
+  session and its own statement's, so the default `build` pool of 2 holds one federated build.
 
 ## 8. Which builds move here
 
@@ -160,6 +167,28 @@ and every other route answers 403 `ROLE_NOT_SERVING`:
 | `PUT …/packages/{pkg}/versions/{version}/manifest` | the manifest bind |
 | `POST …/packages/{pkg}/materializations`, `GET` and `POST …/materializations/{id}` | the run's start, read and cancel |
 
+That is v0's list, as `routes/role_guard.ts` holds it today. On `/api/v1` it is replaced, when v1's host
+slice is built, by this one ([publisher-v1 A82](publisher-v1.md#the-host-slice-of-apiv1), decided 2026-12-17):
+
+| Method and path (v1) | What for |
+| --- | --- |
+| `GET /health`, `/health/liveness`, `/health/readiness` | Kubernetes probes |
+| `GET /metrics` | the observability bar |
+| `GET /api/v1/status` | read-only; its `bootId` tells the host at once that a runner restarted and lost its run |
+| `POST /api/v1/environments` | the environment push: a fresh runner starts with an empty catalog, so it creates its environment |
+| `PATCH …/environments/{environmentName}` | a re-push to the environment it holds, such as a storage destination the first push missed |
+| `PUT …/packages/{packageName}/versions/{versionId}` | the placement: the version with its `serving` object, which holds its upstream entries and its `contractLocation` |
+| `POST …/runs`, `GET …/runs/{runId}` | the run's start and read |
+| `GET …/runs/{runId}/manifest` | the run's manifest, which v1 serves on its own route: the entries the host binds on a serving worker |
+| `PATCH …/runs/{runId}` with `status: "cancelled"` | cancel: a user's cancel, or a superseded run, must stop the build before its tables are dropped |
+
+A v1 runner has no build-plan route (the host reads the plan from a Publisher that holds the version
+and records it on the run at start, and the finalize uses the recorded plan), no rebind
+`PATCH …/versions/{versionId}`, so no `archived` or `pinned`, and nothing that writes another version or
+environment. It gets its upstream entries in the placement, not in `buildInstructions.upstreamTables`
+(v1's form of v0's `referenceManifest`), which v1's run create does not carry, nor an extract instruction's
+`extract.base.entry` and `extract.upstreams`: the placement's serving entries are a build's one upstream channel.
+
 This is closest to option (b), except that the host ends the process rather than the process exiting
 when the run settles, which keeps Decision 2 on today's API. It departs from §1 in four places: it
 gets its version and instructions over the API rather than at start, the runner binds the main API
@@ -168,11 +197,12 @@ and it binds a manifest if the host sends one, while still serving no query. Opt
 not taken: (a) a command-line mode of the server, like the existing one-shot check mode; (c)
 another entry point.
 
-*Open (publisher-v1.md, step 4):* v1 moves the manifest bind into `PATCH …/versions/{v}`, beside
-`archived` and `pinned`, so a method-and-path allowlist cannot admit the v1 bind alone: it would
-admit `archived` and `pinned` with it. The rule that admits only the bind (for example one that
-reads the PATCH body) is not decided; it is an open item for the v1 step, and `BUILD_ROUTES`
-stays method and path until then.
+*Closed (publisher-v1.md, A82, 2026-12-17):* this was open while v1's draft put the manifest bind
+in `PATCH …/versions/{v}` beside `archived` and `pinned`. In v1 a runner never rebinds: it gets the
+version and its upstream entries in one placement `PUT …/versions/{v}`, a method and path of its own,
+so the v1 list above admits the `PUT` and no version `PATCH`, and `BUILD_ROUTES` stays method and path,
+kept by hand rather than derived from the spec's `x-audience` marks. The `PUT` never rebinds either: a
+newer serving generation answers 409 `SERVING_GENERATION_AHEAD`. A restarted runner gets a new placement.
 
 **Shipped (#2641): installing from a signed link.** The `location` a host names on a publish may be a
 signed `https://` URL of a `.zip`, and the `manifestLocation` of a bind an `https://` URL, so a runner with no
@@ -273,6 +303,7 @@ ingest. A standalone Publisher keeps building in process.
 
 **Decision 7 (open, for the maintainers): the input contract a runner checks against.** Whether a runner
 reads `contractLocation`, infers a contract, or checks nothing beyond the strict build of today.
+On v1 a runner's placement `PUT` names `contractLocation`, so the runner holds the contract as any placement does ([publisher-v1 A82](publisher-v1.md#the-host-slice-of-apiv1)); whether its build checks against it is still this decision.
 
 **Decision 8 (open, for the host): per-connection admission of runners.** How many runners the host
 starts at once against one connection, given `runner cap × concurrent runners per connection`

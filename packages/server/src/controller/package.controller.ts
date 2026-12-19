@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import {
+   type LoadFinding,
    statusFinding,
    strictPublishDefault,
 } from "../service/inputs/binding_check";
@@ -27,10 +28,7 @@ import {
    type ReloadTrigger,
 } from "../package_state_metrics";
 import { components } from "../api";
-import {
-   getVersionPromotionMode,
-   isPackageInlineFieldsEnabled,
-} from "../config";
+import { getVersionPromotionMode } from "../config";
 import { recordDeprecatedUsage } from "../deprecated_usage_metrics";
 import {
    noteDeprecated,
@@ -173,16 +171,44 @@ export function setPackagePatchDeprecationHeaders(res: HeaderSetter): void {
 }
 
 /**
+ * Whether a versioned publish's request is a host's placement: it carries a
+ * `contractLocation`, a `manifestLocation` or a `bindingRecord`, which only
+ * a host that already accepted the version sends.
+ */
+function isPlacement(fields: {
+   manifestLocation: string | null | undefined;
+   contractLocation: string | undefined;
+   bindingRecord: BindingRecord | undefined;
+}): boolean {
+   return (
+      fields.contractLocation !== undefined ||
+      Boolean(fields.manifestLocation) ||
+      fields.bindingRecord !== undefined
+   );
+}
+
+/**
+ * Whether a versioned publish loads its version as one already accepted
+ * (docs/inputs.md, §5): a model file that does not compile is refused, with
+ * its importers, and the rest serves. The caller sent `strict=false`, or sent
+ * no `strict` on a placement. A publish with no `strict` that is not a
+ * placement (a user's first publish) is strict, and a compile error fails it.
+ */
+function loadsAccepted(strict: boolean | undefined, placement: boolean) {
+   return strict === undefined ? placement : !strict;
+}
+
+/**
  * A versioned publish's checks of its loaded tree, which its dry run runs
  * too: the publish rejections (400), then, when strict, inputs that fail
  * their binding check, with every finding (424). A warning never refuses.
  *
  * Strict is the request's `strict`; absent, the `strictPublish` setting for
- * a publish, and off for a placement: a request that carries a
- * `contractLocation` places a version its host already accepted (the
- * contract was captured for it), on a worker that may simply have no row
- * for it yet, so a drifted input degrades its sources there rather than
- * refusing the whole version (docs/inputs.md, §4, "Strict loads").
+ * a publish, and off for a placement (isPlacement): it places a version its
+ * host already accepted, on a worker that may simply have no row for it yet,
+ * so a drifted input degrades its sources there, and a file that does not
+ * compile is refused alone, rather than refusing the whole version
+ * (docs/inputs.md, §4, "Strict loads", and §5).
  */
 function versionedPublishValidator(
    strict: boolean | undefined,
@@ -200,6 +226,21 @@ function versionedPublishValidator(
       }
       return undefined;
    };
+}
+
+/**
+ * The load's findings on a publish's or dry run's 200, in the caller's form
+ * (docs/inputs.md, §4): a model file refused (`load-model-refused`,
+ * `load-import-refused`), `load-nothing-servable`, each input's. Absent when
+ * there are none.
+ */
+export function loadFindingsAnswer(pkg: Package): {
+   inputFindings?: LoadFinding[];
+} {
+   const findings = pkg.getInputFindings();
+   return findings.length > 0
+      ? { inputFindings: findings.map(statusFinding) }
+      : {};
 }
 
 export class PackageController {
@@ -264,9 +305,8 @@ export class PackageController {
             "rest",
             versionId,
          );
-         // The reload's receipt rides its own response, whatever
-         // PUBLISHER_PACKAGE_INLINE_FIELDS says, so a caller needs no second
-         // read that another reload could race.
+         // The reload's receipt rides its own response, so a caller needs no
+         // second read that another reload could race.
          metadata = {
             ...reloaded.metadata,
             reloadMode: reloaded.mode,
@@ -289,44 +329,13 @@ export class PackageController {
             },
          );
          metadata = _package.getPackageMetadata();
-         // Serving state (`GET …/status`), on a package response only while
-         // PUBLISHER_PACKAGE_INLINE_FIELDS is on.
-         if (isPackageInlineFieldsEnabled()) {
-            metadata.status = environment.describePackageStatus(packageName);
-         }
          // A published version also carries the package's current `latest`.
          if (metadata.versionId) {
             metadata = await environment.describePackage(_package);
          }
       }
 
-      // `GET …/embedding-index` and `GET …/classification`, on a package
-      // response only while PUBLISHER_PACKAGE_INLINE_FIELDS is on, on both
-      // paths, so `?reload=true` (the request that invalidates the index)
-      // carries them too. Classification only on this single-package read: a
-      // listing and the `/status` poll never walk fields.
-      const inline = isPackageInlineFieldsEnabled();
-      if (inline) recordDeprecatedUsage("package_inline_fields");
-      const embeddingIndex = inline
-         ? await this.embeddingIndexStatus(
-              environmentName,
-              packageName,
-              versionId,
-           )
-         : undefined;
-      const classification = inline
-         ? await this.inlineClassification(
-              environmentName,
-              packageName,
-              versionId,
-           )
-         : undefined;
-      return {
-         ...metadata,
-         ...(embeddingIndex ? { embeddingIndex } : {}),
-         ...(classification ? { classification } : {}),
-         ...captured,
-      };
+      return { ...metadata, ...captured };
    }
 
    /**
@@ -376,32 +385,6 @@ export class PackageController {
          ),
          versionId: version.versionId,
       };
-   }
-
-   /**
-    * The deprecated inline `classification`: absent when nothing published
-    * is classified or the package cannot be read, never a failed request.
-    */
-   private async inlineClassification(
-      environmentName: string,
-      packageName: string,
-      versionId: VersionRef = VersionRef.LATEST,
-   ): Promise<ApiClassificationSummary | undefined> {
-      try {
-         const pkg = await this.loadedPackage(
-            environmentName,
-            packageName,
-            versionId,
-         );
-         return pkg.getClassificationSummary();
-      } catch (error) {
-         logger.debug("Could not read the package's classification summary", {
-            environmentName,
-            packageName,
-            error: error instanceof Error ? error.message : String(error),
-         });
-         return undefined;
-      }
    }
 
    private environment(environmentName: string) {
@@ -516,7 +499,7 @@ export class PackageController {
       environmentName: string,
       packageName: string,
       versionId: VersionRef = VersionRef.LATEST,
-   ): Promise<NonNullable<ApiPackage["embeddingIndex"]>> {
+   ): Promise<components["schemas"]["PackageEmbeddingIndex"]> {
       // The version named, so an unknown one is a 404 and a pinned read
       // describes that version's index, not latest's.
       const pkg = await this.loadedPackage(
@@ -525,34 +508,6 @@ export class PackageController {
          versionId,
       );
       return this.retrieval.status(environmentName, packageName, pkg);
-   }
-
-   /**
-    * The package's semantic-index state (`lexical` with no embedding
-    * provider), or undefined when unreadable. Never fails the request: a
-    * reporting field must not turn a working GET into a 500.
-    */
-   private async embeddingIndexStatus(
-      environmentName: string,
-      packageName: string,
-      versionId: VersionRef = VersionRef.LATEST,
-   ): Promise<ApiPackage["embeddingIndex"] | undefined> {
-      try {
-         // The version named, as `GET …/embedding-index` reads it.
-         const pkg = await this.loadedPackage(
-            environmentName,
-            packageName,
-            versionId,
-         );
-         return await this.retrieval.status(environmentName, packageName, pkg);
-      } catch (error) {
-         logger.debug("Could not read the package's embedding index state", {
-            environmentName,
-            packageName,
-            error: error instanceof Error ? error.message : String(error),
-         });
-         return undefined;
-      }
    }
 
    /**
@@ -749,6 +704,11 @@ export class PackageController {
       // A host's placement naming its manifest and no contract captures
       // none, as the publish does not (a worker never infers a host's
       // contract).
+      const placement = isPlacement({
+         manifestLocation,
+         contractLocation,
+         bindingRecord,
+      });
       const contractInputs = contractLocation
          ? contractLoadInputs(
               await environment.readContractLocationFor(contractLocation),
@@ -756,6 +716,11 @@ export class PackageController {
          : manifestLocation
            ? { capture: false as const }
            : undefined;
+      // An accepted version's load refuses a file that does not compile, as
+      // the publish's does (docs/inputs.md, §5).
+      const loadInputs = loadsAccepted(strict, placement)
+         ? { ...contractInputs, refuseFailedModels: true }
+         : contractInputs;
       const started = performance.now();
       let outcome: PackageDryRunOutcome = "loaded";
       try {
@@ -794,14 +759,11 @@ export class PackageController {
                         at,
                      );
                   }
-                  return versionedPublishValidator(
-                     strict,
-                     contractLocation !== undefined,
-                  )(loaded);
+                  return versionedPublishValidator(strict, placement)(loaded);
                },
                // A versioned publish refuses a tree with no valid version.
                readVersion: true,
-               ...(contractInputs ? { inputs: contractInputs } : {}),
+               ...(loadInputs ? { inputs: loadInputs } : {}),
                describe: async (pkg, versionId) => {
                   // What a publish would build and serve: the
                   // verdicts, views checked, and the plan they come from.
@@ -827,13 +789,14 @@ export class PackageController {
                   return {
                      ...pkg.getPackageMetadata(),
                      location: redactLocation(bodyLocation, {
-                        keepGitHubRef: true,
+                        recorded: true,
                      }),
                      ...(versionId !== undefined && { versionId }),
                      ...(buildPlan && { buildPlan }),
                      ...(serveVerdicts.length > 0 && { serveVerdicts }),
                      ...(materializationSummary && { materializationSummary }),
                      ...pkg.inputsAnswer(),
+                     ...loadFindingsAnswer(pkg),
                   };
                },
             },
@@ -994,6 +957,11 @@ export class PackageController {
          contractLocation,
          bindingRecord,
       } = versionedPublishFields(body);
+      const placement = isPlacement({
+         manifestLocation,
+         contractLocation,
+         bindingRecord,
+      });
       const published = await versions.publish(packageName, download, {
          sourceLocation: location,
          manifestLocation,
@@ -1002,11 +970,9 @@ export class PackageController {
          ...(bindingRecord ? { bindingRecord } : {}),
          description: body.description ?? undefined,
          promotion: getVersionPromotionMode(),
-         validate: versionedPublishValidator(
-            strict,
-            contractLocation !== undefined,
-         ),
+         validate: versionedPublishValidator(strict, placement),
          refreshSchemas: true,
+         ...(loadsAccepted(strict, placement) ? { accepted: true } : {}),
       });
       return published.loaded;
    }

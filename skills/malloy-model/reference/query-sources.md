@@ -56,6 +56,7 @@ source: first_touch is conn.table('events') -> {
 
 ## Key Rules
 
+- **Name a stage only if something else reads it.** Write a pipeline as one source with several `->` stages, as in the pipeline above; an `extend { ... }` can sit between two stages. Split a stage out as its own source only when a query, an `export` or another source reads it by name. Every named source is one more source for a reader, or an agent searching the model, to tell apart from the one it should use. Watch what a stage drops: `a -> { select: * }` keeps `a`'s columns but not its measures, joins or views, so `run: b -> { aggregate: n }` fails with `'n' is not defined` when `n` was a measure on `a`. To add a column to `a`, write `a extend { dimension: ... }`.
 - **Cannot redefine** columns from query-based sources, they already exist as fields. Add only NEW derived dimensions in `extend {}`.
 - To add `#(doc)` tags to existing query columns, use `include {}` between the query and extend.
 - **Use the RAW TABLE** in query-based sources, not a modeled source, when the modeled source would create a circular dependency.

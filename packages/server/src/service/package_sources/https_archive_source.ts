@@ -3,7 +3,7 @@
 
 import * as fs from "fs";
 import * as path from "path";
-import { ArchiveTooLargeError, PackageArchiveInvalidError } from "../../errors";
+import { PackageArchiveInvalidError } from "../../errors";
 import { logger } from "../../logger";
 import { assertSafeEnvironmentPath } from "../../path_safety";
 import { redactLocation } from "../../redaction";
@@ -15,13 +15,10 @@ import {
    type PackageFetchOptions,
    type PackageSource,
 } from "./types";
-import { downloadAndUnzip, writeBody } from "./zip";
+import { capped, downloadAndUnzip, MAX_ARCHIVE_BYTES, writeBody } from "./zip";
 
 /** A zip's first bytes: a local file header, or the end record of an empty one. */
 const ZIP_MAGIC = [Buffer.from("PK\x03\x04"), Buffer.from("PK\x05\x06")];
-
-/** The most an archive download may write: past it the download stops and the install is refused. */
-const MAX_ARCHIVE_BYTES = 2 * 1024 ** 3;
 
 /** A non-GitHub `https://` location, bar an Azure Blob URL read as the server's Azure identity (one with a SAS query is a signed archive), whose path, query ignored, ends in `.zip`; read from the text, so one the parser rejects still fails as a download. */
 export function isHttpsArchiveURL(location: string): boolean {
@@ -78,31 +75,6 @@ export class HttpsArchivePackageSource implements PackageSource {
       );
       logger.info(`Downloaded package archive ${named} to ${absoluteDirPath}`);
    }
-}
-
-/** `body` as it streams, failing with a 413 once it passes `maxBytes`, so an endless response stops at the cap; what an extract may then write is bounded by `EXTRACT_LIMITS`. */
-function capped(
-   body: ReadableStream<Uint8Array>,
-   named: string,
-   maxBytes: number,
-): ReadableStream<Uint8Array> {
-   let total = 0;
-   return body.pipeThrough(
-      new TransformStream<Uint8Array, Uint8Array>({
-         transform(chunk, controller) {
-            total += chunk.byteLength;
-            if (total > maxBytes) {
-               controller.error(
-                  new ArchiveTooLargeError(
-                     `The package archive at ${named} is over the ${maxBytes}-byte limit (a fixed limit).`,
-                  ),
-               );
-               return;
-            }
-            controller.enqueue(chunk);
-         },
-      }),
-   );
 }
 
 function notAZip(named: string): PackageArchiveInvalidError {

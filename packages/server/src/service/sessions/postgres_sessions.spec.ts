@@ -9,6 +9,7 @@ import { Client, Query } from "pg";
 import QueryStream from "pg-query-stream";
 import {
    BrokeredPgPool,
+   brokeredPgPool,
    postgresDatabaseKey,
    postgresGroupKey,
    postgresGroupKeyCount,
@@ -28,7 +29,8 @@ import {
    type PgSession,
 } from "./postgres_sessions";
 import { withSessionScope } from "./scope";
-import { laneSettingsSQL } from "./postgres_sessions";
+import { BUILD_CLIENT_CHECK_SQL, laneSettingsSQL } from "./postgres_sessions";
+import { PooledPostgresConnection } from "@malloydata/db-postgres";
 import {
    buildEnvironmentMalloyConfig,
    EnvironmentPooledPostgresConnection,
@@ -164,6 +166,26 @@ describe("a session group's key", () => {
       retirePostgresGroupKey(key);
       expect(postgresGroupKeyCount()).toBe(before);
    });
+
+   it("is kept while another connection with the same login still uses it", async () => {
+      const before = postgresGroupKeyCount();
+      const login = { host: "h", user: "u", password: "shared-login" };
+      const pool = (connectionName: string) =>
+         brokeredPgPool({
+            connectionName,
+            environment: "shared-key",
+            clientConfig: login,
+            setup: async () => undefined,
+         });
+      const a = pool("a");
+      const b = pool("b");
+      expect(postgresGroupKeyCount()).toBe(before + 1);
+      await a.end();
+      // b's group keeps its key: a size-only edit of b keeps its pools.
+      expect(postgresGroupKeyCount()).toBe(before + 1);
+      await b.end();
+      expect(postgresGroupKeyCount()).toBe(before);
+   });
 });
 
 describe("a build statement's timeout", () => {
@@ -192,6 +214,100 @@ describe("a build statement's timeout", () => {
       expect(
          laneSettingsSQL("build", "b", undefined, undefined, 0),
       ).not.toContain("statement_timeout");
+   });
+});
+
+describe("a build session's client check", () => {
+   let restoreDefaults: (() => void) | undefined;
+   beforeEach(() => {
+      restoreDefaults = installSettings({ env: {} }).restore;
+   });
+   afterEach(() => restoreDefaults?.());
+
+   /** A client that records what it is sent, and refuses the client check with `refusal`. */
+   function recordingClient(refusal?: string) {
+      const sent: string[] = [];
+      const client = {
+         query: async (sql: string) => {
+            sent.push(sql);
+            if (refusal && sql === BUILD_CLIENT_CHECK_SQL) {
+               throw Object.assign(new Error("refused"), { code: refusal });
+            }
+            return { rows: [] };
+         },
+      } as unknown as Client;
+      return { sent, session: { client, broken: false, closed: false } };
+   }
+
+   const driver = () =>
+      postgresSessionDriver({ clientConfig: {}, setup: async () => undefined });
+
+   it("is set on a session lent to the build lane, after its settings, and on no other lane", async () => {
+      const d = driver();
+      const build = recordingClient();
+      await d.lend(build.session, "build", "build/run-1");
+      expect(build.sent).toEqual([
+         laneSettingsSQL("build", "build/run-1", undefined),
+         "SET client_connection_check_interval = 10000",
+      ]);
+      for (const lane of ["query", "metadata"] as const) {
+         const other = recordingClient();
+         await d.lend(other.session, lane, "p");
+         expect(other.sent).not.toContain(BUILD_CLIENT_CHECK_SQL);
+      }
+   });
+
+   it("is not asked again once the database refuses it, and its refusal costs the build nothing", async () => {
+      const d = driver();
+      const old = recordingClient("42704");
+      await d.lend(old.session, "build", "b");
+      const next = recordingClient();
+      await d.lend(next.session, "build", "b");
+      expect(old.sent).toContain(BUILD_CLIENT_CHECK_SQL);
+      expect(next.sent).toEqual([laneSettingsSQL("build", "b", undefined)]);
+   });
+
+   it("fails the lend as the session's own when the connection breaks during it, so the broker replaces the session", async () => {
+      const d = driver();
+      // The connection's own error: no SQLSTATE.
+      const lost = recordingClient();
+      lost.session.client = {
+         query: async (sql: string) => {
+            if (sql === BUILD_CLIENT_CHECK_SQL) {
+               throw new Error("Connection terminated unexpectedly");
+            }
+            return { rows: [] };
+         },
+      } as unknown as Client;
+      const err = await d
+         .lend(lost.session, "build", "b")
+         .catch((e: unknown) => e);
+      expect(isSessionSetupFailure(err)).toBe(true);
+   });
+
+   it("fails the lend when the backend is terminated during it, before the client hears the connection close", async () => {
+      // pg_terminate_backend: 57P01 reaches the statement first, and the
+      // session's `error` and `end` come after, so `broken` is still false.
+      const d = driver();
+      const terminated = recordingClient("57P01");
+      const err = await d
+         .lend(terminated.session, "build", "b")
+         .catch((e: unknown) => e);
+      expect(terminated.session.broken).toBe(false);
+      expect(isSessionSetupFailure(err)).toBe(true);
+      // Not a refusal of the setting: the next session is asked again.
+      const next = recordingClient();
+      await d.lend(next.session, "build", "b");
+      expect(next.sent).toContain(BUILD_CLIENT_CHECK_SQL);
+   });
+
+   it("lets another database answer leave the session lent, and asks again next time", async () => {
+      const d = driver();
+      const denied = recordingClient("42501");
+      await d.lend(denied.session, "build", "b");
+      const next = recordingClient();
+      await d.lend(next.session, "build", "b");
+      expect(next.sent).toContain(BUILD_CLIENT_CHECK_SQL);
    });
 });
 
@@ -409,9 +525,34 @@ describe.skipIf(!url)("a brokered Postgres statement", () => {
    });
    afterEach(() => restoreDefaults?.());
 
+   it("checks for a gone client on a build session, and not on a query session", async () => {
+      const d = postgresSessionDriver({
+         clientConfig: { connectionString: url },
+         setup: async () => undefined,
+      });
+      const build = await d.open();
+      const query = await d.open();
+      try {
+         await d.lend(build, "build", "build/run-1");
+         await d.lend(query, "query", "q");
+         const shown = async (session: PgSession) =>
+            (
+               await session.client.query(
+                  "SHOW client_connection_check_interval",
+               )
+            ).rows[0].client_connection_check_interval;
+         expect(await shown(build)).toBe("10s");
+         expect(await shown(query)).toBe("0");
+      } finally {
+         d.close(build);
+         d.close(query);
+      }
+   });
+
    it("is cancelled on the database when its scope aborts, and its session destroyed", async () => {
       const broker = new SessionBroker(() => ({
-         perDatabase: 2,
+         queryPoolSize: 2,
+         buildPoolSize: 2,
          total: 64,
          waitMs: 5_000,
          queueMax: 10,
@@ -419,11 +560,9 @@ describe.skipIf(!url)("a brokered Postgres statement", () => {
          maxLifetimeMs: 0,
          loginsPerSecond: 100,
          loginBurst: 100,
-         statementsPerDatabase: undefined,
          breaker: true,
       }));
       const member = broker.register<PgSession>({
-         databaseKey: "cancel-spec",
          groupKey: "g",
          connectionName: "pg",
          reuse: true,
@@ -474,6 +613,95 @@ describe.skipIf(!url)("a brokered Postgres statement", () => {
          await pool.end();
       }
    });
+
+   it("ends a row stream whose statement ignores the cancel once its session is closed, and gives its lease back", async () => {
+      const broker = new SessionBroker(
+         () => ({
+            queryPoolSize: 2,
+            buildPoolSize: 2,
+            total: 64,
+            waitMs: 5_000,
+            queueMax: 10,
+            idleMs: 10_000,
+            maxLifetimeMs: 0,
+            loginsPerSecond: 100,
+            loginBurst: 100,
+            breaker: true,
+         }),
+         undefined,
+         undefined,
+         { roundTripMs: 50 },
+      );
+      const driver = postgresSessionDriver({
+         clientConfig: { connectionString: url },
+         setup: async () => undefined,
+      });
+      const member = broker.register<PgSession>({
+         groupKey: "ignores-cancel",
+         connectionName: "pg",
+         reuse: true,
+         // The statement never hears of the cancel: only the close after
+         // the broker's round trip can stop it.
+         driver: { ...driver, cancel: async () => undefined },
+      });
+      const pool = new BrokeredPgPool(member);
+      class OverBroker extends PooledPostgresConnection {
+         async getPool() {
+            return pool as never;
+         }
+      }
+      const connection = new OverBroker({ name: "pg" });
+      const controller = new AbortController();
+      const watcher = new Client({ connectionString: url });
+      await watcher.connect();
+      const marker = `ignored_cancel_${process.pid}_${Date.now()}`;
+      try {
+         const reading = withSessionScope(
+            { signal: controller.signal },
+            async () => {
+               for await (const row of connection.runSQLStream(
+                  `SELECT pg_sleep(30) AS ${marker}`,
+               )) {
+                  void row;
+               }
+            },
+         ).then(
+            () => "ended",
+            (err: unknown) => err,
+         );
+         // Aborted only once the statement runs on the database.
+         const running = async () =>
+            (
+               await watcher.query(
+                  "SELECT 1 FROM pg_stat_activity WHERE state = 'active' AND query LIKE $1 AND pid <> pg_backend_pid()",
+                  [`%${marker}%`],
+               )
+            ).rows.length;
+         const until = Date.now() + 5_000;
+         while ((await running()) === 0 && Date.now() < until) {
+            await new Promise((r) => setTimeout(r, 20));
+         }
+         expect(await running()).toBe(1);
+         expect(broker.status()[0]?.inUse).toBe(1);
+         const started = Date.now();
+         controller.abort();
+         const outcome = await Promise.race([
+            reading,
+            new Promise((r) => setTimeout(() => r("hung"), 3_000)),
+         ]);
+         expect(outcome).toBeInstanceOf(Error);
+         expect(Date.now() - started).toBeLessThan(3_000);
+         // The stream's release gave the lease back.
+         expect(broker.status()[0]?.inUse).toBe(0);
+      } finally {
+         await watcher.end();
+         // A lease never given back would hold the pool's end for good.
+         await Promise.race([
+            pool.end(),
+            new Promise((r) => setTimeout(r, 2_000)),
+         ]);
+      }
+   }, 20_000);
 
    it("keeps a catalog read's lane timeout when a .sql() read runs the setup again", async () => {
       class Exposed extends EnvironmentPooledPostgresConnection {
@@ -632,7 +860,8 @@ describe.skipIf(!url)("a brokered Postgres statement", () => {
 
    it("closes a session that set a custom setting, so the next borrower reads null, not ''", async () => {
       const broker = new SessionBroker(() => ({
-         perDatabase: 2,
+         queryPoolSize: 2,
+         buildPoolSize: 2,
          total: 64,
          waitMs: 5_000,
          queueMax: 10,
@@ -640,12 +869,10 @@ describe.skipIf(!url)("a brokered Postgres statement", () => {
          maxLifetimeMs: 0,
          loginsPerSecond: 100,
          loginBurst: 100,
-         statementsPerDatabase: undefined,
          breaker: true,
       }));
       const pool = new BrokeredPgPool(
          broker.register<PgSession>({
-            databaseKey: "custom-setting-spec",
             groupKey: "g",
             connectionName: "pg",
             reuse: true,
@@ -670,7 +897,8 @@ describe.skipIf(!url)("a brokered Postgres statement", () => {
 
    it("closes a session whose row stream set a custom setting", async () => {
       const broker = new SessionBroker(() => ({
-         perDatabase: 1,
+         queryPoolSize: 1,
+         buildPoolSize: 2,
          total: 64,
          waitMs: 5_000,
          queueMax: 10,
@@ -678,12 +906,10 @@ describe.skipIf(!url)("a brokered Postgres statement", () => {
          maxLifetimeMs: 0,
          loginsPerSecond: 100,
          loginBurst: 100,
-         statementsPerDatabase: undefined,
          breaker: true,
       }));
       const pool = new BrokeredPgPool(
          broker.register<PgSession>({
-            databaseKey: "custom-setting-stream-spec",
             groupKey: "g",
             connectionName: "pg",
             reuse: true,
@@ -796,7 +1022,8 @@ describe.skipIf(!url)("a brokered Postgres statement", () => {
 
    it("refuses a second lease to a caller holding one from connect(), until it gives it back", async () => {
       const broker = new SessionBroker(() => ({
-         perDatabase: 2,
+         queryPoolSize: 2,
+         buildPoolSize: 2,
          total: 64,
          waitMs: 1_000,
          queueMax: 10,
@@ -804,12 +1031,10 @@ describe.skipIf(!url)("a brokered Postgres statement", () => {
          maxLifetimeMs: 0,
          loginsPerSecond: 100,
          loginBurst: 100,
-         statementsPerDatabase: undefined,
          breaker: true,
       }));
       const pool = new BrokeredPgPool(
          broker.register<PgSession>({
-            databaseKey: "nesting-spec",
             groupKey: "g",
             connectionName: "pg",
             reuse: true,
@@ -919,6 +1144,102 @@ describe.skipIf(!url)("a brokered Postgres statement", () => {
          expect(after).not.toBe(err.before);
       } finally {
          await connection.close();
+      }
+   });
+});
+
+describe.skipIf(!url)(
+   "a connection's catalog connection on a real Postgres (f)",
+   () => {
+      let restoreDefaults: (() => void) | undefined;
+      beforeEach(() => {
+         restoreDefaults = installSettings({ env: {} }).restore;
+      });
+      afterEach(() => restoreDefaults?.());
+
+      it("logs in as the connection does, with its setup, and closes in its drain", async () => {
+         const token = `${process.pid}_${Date.now()}`;
+         const role = `catalog_role_${token}`;
+         const admin = new Client({ connectionString: url });
+         await admin.connect();
+         await admin.query(`CREATE ROLE ${role} LOGIN PASSWORD 'pw'`);
+         const at = new URL(url!);
+         at.username = role;
+         at.password = "pw";
+         const connection = new EnvironmentPooledPostgresConnection({
+            name: `pg_catalog_${token}`,
+            connectionString: at.toString(),
+            setupSQL: "SET search_path TO catalog_spec_schema, public",
+         });
+         const read = `SELECT row_to_json(t) AS row FROM (SELECT current_user AS u, current_setting('search_path') AS sp, current_setting('application_name') AS app, current_setting('transaction_read_only') AS ro, inet_server_port() AS port) t`;
+         try {
+            const query = (await connection.runSQL(read)).rows[0] as Record<
+               string,
+               unknown
+            >;
+            const catalog = (
+               await withSessionScope(
+                  { lane: "metadata", path: "schema" },
+                  () => connection.runSQL(read),
+               )
+            ).rows[0] as Record<string, unknown>;
+            // The same login and setup, through the same endpoint.
+            expect(catalog.u).toBe(role);
+            expect(catalog.sp).toBe(query.sp);
+            expect(String(catalog.sp)).toContain("catalog_spec_schema");
+            expect(catalog.port).toBe(query.port);
+            // Its own session, read-only, named as a catalog read.
+            expect(catalog.app).toBe("malloy-publisher/catalog/schema");
+            expect(catalog.ro).toBe("on");
+            expect(query.app).toBe("malloy-publisher/query/query");
+         } finally {
+            await connection.close();
+         }
+         // The drain closed every session of both, the catalog connection's too.
+         // A backend leaves pg_stat_activity a moment after its client closes,
+         // so wait for the count to settle rather than read it once.
+         let open = -1;
+         for (let tries = 0; tries < 50; tries++) {
+            const { rows } = await admin.query(
+               "SELECT count(*)::int AS n FROM pg_stat_activity WHERE usename = $1",
+               [role],
+            );
+            open = rows[0].n;
+            if (open === 0) break;
+            await new Promise((resolve) => setTimeout(resolve, 50));
+         }
+         expect(open).toBe(0);
+         await admin.query(`DROP ROLE ${role}`);
+         await admin.end();
+      });
+   },
+);
+
+describe("a connection test's member behind a transaction-mode pooler (phase 3)", () => {
+   it("still takes a login token, where the connection's own members skip the bucket", async () => {
+      // On the prototype, as probe_member.spec.ts does: a spy on the
+      // instance would leave an own property that shadows later spies.
+      const register = spyOn(SessionBroker.prototype, "register");
+      try {
+         const base = {
+            connectionName: "pg_pooler_probe",
+            clientConfig: { host: "127.0.0.1", port: 1, database: "d" },
+            setup: async () => undefined,
+            pooler: "transaction" as const,
+         };
+         const live = brokeredPgPool(base);
+         const test = brokeredPgPool({ ...base, probe: true });
+         const specs = register.mock.calls.map(([spec]) => spec);
+         const probeSpec = specs.find((spec) => spec.probe);
+         const liveSpecs = specs.filter((spec) => !spec.probe);
+         expect(probeSpec).toBeDefined();
+         expect(probeSpec).not.toHaveProperty("loginRateExempt");
+         expect(liveSpecs.length).toBeGreaterThan(0);
+         for (const spec of liveSpecs) expect(spec.loginRateExempt).toBe(true);
+         await live.end();
+         await test.end();
+      } finally {
+         register.mockRestore();
       }
    });
 });

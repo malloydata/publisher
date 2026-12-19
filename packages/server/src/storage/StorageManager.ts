@@ -289,7 +289,9 @@ export class StorageManager {
       // A spec's own clock, owner and timer; otherwise this process's.
       private readonly leases: {
          policy?: RunLeasePolicy;
-         every?: (ms: number, fn: () => void) => () => void;
+         // `fn` resolves once its tick has settled, so a spec that runs a
+         // tick can wait for exactly that.
+         every?: (ms: number, fn: () => Promise<void>) => () => void;
       } = {},
    ) {}
 
@@ -441,16 +443,16 @@ export class StorageManager {
       this.stopLeaseSweep?.();
       const every =
          this.leases.every ??
-         ((ms: number, fn: () => void) => {
+         ((ms: number, fn: () => Promise<void>) => {
             const t = setInterval(fn, ms);
             t.unref?.();
             return () => clearInterval(t);
          });
       const runs = new MaterializationRepository(connection, lease);
-      let sweeping = false;
+      // The tick in flight: a timer that fires during it joins it.
+      let sweeping: Promise<void> | null = null;
       this.stopLeaseSweep = every(LEASE_SWEEP_INTERVAL_MS, () => {
-         if (sweeping) return;
-         sweeping = true;
+         if (sweeping) return sweeping;
          const tick = openSweepDone()
             ? runs.failExpired(LEASE_EXPIRED_RUN_ERROR).then((settled) => {
                  // The sweep writes runs outside the repository: the run
@@ -469,7 +471,7 @@ export class StorageManager {
                     this.deliverSwept(settled);
                  },
               );
-         tick
+         sweeping = tick
             .catch((error: unknown) => {
                // A tick the store's close overtook is no failed sweep.
                if (this.closing) return;
@@ -479,8 +481,9 @@ export class StorageManager {
                });
             })
             .finally(() => {
-               sweeping = false;
+               sweeping = null;
             });
+         return sweeping;
       });
    }
 

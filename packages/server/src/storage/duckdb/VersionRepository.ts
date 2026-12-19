@@ -9,6 +9,7 @@ import {
 import {
    CapturedVersionContract,
    NewVersion,
+   OWES_DROPS_KEY,
    PromoteRule,
    Version,
    VersionOrigin,
@@ -47,9 +48,10 @@ export const RUNNING_VERSION_RUN =
 
 /**
  * The run records a publish of a version id clears (see commitPublish), as a
- * WHERE clause over `environment_id`, `package_name` and `version`.
+ * WHERE clause over `environment_id`, `package_name` and `version`. A run
+ * that still owes a table's drop ({@link OWES_DROPS_KEY}) is kept.
  */
-const CLEARED_BY_PUBLISH = `environment_id = ? AND package_name = ? AND version = ? AND ${VERSION_OWNED_RUN} AND NOT (${RUNNING_VERSION_RUN})`;
+const CLEARED_BY_PUBLISH = `environment_id = ? AND package_name = ? AND version = ? AND ${VERSION_OWNED_RUN} AND NOT (${RUNNING_VERSION_RUN}) AND coalesce(metadata->>'${OWES_DROPS_KEY}', '') <> 'true'`;
 
 /**
  * The `versions` registry: one row per published version, plus the package's
@@ -155,8 +157,8 @@ export class VersionRepository {
             row = await tx.get<Row>(
                // seq: the package's highest plus one (docs/publisher-v1.md,
                // Publish), in this transaction, under the package's lock.
-               `INSERT INTO versions (version_id, environment_id, package_name, dir_name, content_hash, source_location, manifest_path, host_owned, archive_status, archived_at, promoted_at, demoted_at, description, git_commit_sha, git_ref, created_at, updated_at, seq, origin, parent_version, pinned)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'unarchive', NULL, ?, NULL, ?, NULL, ?, ?, ?,
+               `INSERT INTO versions (version_id, environment_id, package_name, dir_name, content_hash, source_location, manifest_path, host_owned, owner, archive_status, archived_at, promoted_at, demoted_at, description, git_commit_sha, git_ref, created_at, updated_at, seq, origin, parent_version, pinned)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'unarchive', NULL, ?, NULL, ?, NULL, ?, ?, ?,
                         (SELECT coalesce(max(seq), 0) + 1 FROM versions WHERE environment_id = ? AND package_name = ?),
                         'publish', NULL, false)
                 RETURNING *`,
@@ -169,6 +171,9 @@ export class VersionRepository {
                   version.sourceLocation,
                   version.manifestPath,
                   version.hostOwned === true,
+                  // Written beside `host_owned`, which the release before
+                  // reads (SD-HO-K9 says when it stops).
+                  version.hostOwned === true ? "host:legacy" : "standalone",
                   promoted ? now : null,
                   version.description,
                   version.gitRef ?? null,
@@ -189,11 +194,12 @@ export class VersionRepository {
          }
          // A version id deleted and published again starts with none of the
          // old one's own settled runs: their records go (what they owed was
-         // reclaimed before this publish loaded, see reclaimOwedBy; a table
-         // left is written over by a build of the new content), so the new
-         // version never lists or binds them, and no reclaim of the deleted
+         // reclaimed before this publish loaded, see reclaimOwedBy), so the
+         // new version never binds them, and no reclaim of the deleted
          // version runs against the new one. A run still going keeps its
-         // record (RUNNING_VERSION_RUN).
+         // record (RUNNING_VERSION_RUN), and so does one naming only a table
+         // that reclaim could not drop (OWES_DROPS_KEY), marked superseded:
+         // the version's next reclaim tries it again.
          await tx.run(
             `DELETE FROM materializations WHERE ${CLEARED_BY_PUBLISH}`,
             [environmentId, packageName, versionId],
@@ -517,9 +523,12 @@ export class VersionRepository {
    ): Promise<Version> {
       // The mark is set only by a bind that bound (markHostOwned). A row the
       // backfill never reached keeps what it read as: host-owned when it
-      // named a manifest (the old value, which SET reads).
+      // named a manifest (the old value, which SET reads). Its owner is
+      // filled the same way when the release before wrote the row (NULL),
+      // and is made a host's when that release adopted it (`host_owned`
+      // set beside `standalone`).
       const row = await this.db.get<Row>(
-         `UPDATE versions SET revision = coalesce(revision, 1) + 1, manifest_path = ?, host_owned = coalesce(host_owned, manifest_path IS NOT NULL), updated_at = ? WHERE ${KEY} RETURNING *`,
+         `UPDATE versions SET revision = coalesce(revision, 1) + 1, manifest_path = ?, host_owned = coalesce(host_owned, manifest_path IS NOT NULL), owner = CASE WHEN coalesce(host_owned, manifest_path IS NOT NULL) AND (owner IS NULL OR owner NOT LIKE 'host:%') THEN 'host:legacy' WHEN owner IS NULL THEN 'standalone' ELSE owner END, updated_at = ? WHERE ${KEY} RETURNING *`,
          [
             manifestPath,
             new Date().toISOString(),
@@ -557,7 +566,8 @@ export class VersionRepository {
       versionId: string,
    ): Promise<void> {
       await this.db.run(
-         `UPDATE versions SET revision = coalesce(revision, 1) + 1, host_owned = TRUE, updated_at = ? WHERE ${KEY} AND host_owned IS NOT TRUE`,
+         // A v0 adopt: `host:legacy`, unless a host already owns it.
+         `UPDATE versions SET revision = coalesce(revision, 1) + 1, host_owned = TRUE, owner = CASE WHEN owner LIKE 'host:%' THEN owner ELSE 'host:legacy' END, updated_at = ? WHERE ${KEY} AND (host_owned IS NOT TRUE OR owner IS NULL OR owner NOT LIKE 'host:%')`,
          [new Date().toISOString(), environmentId, packageName, versionId],
       );
    }
@@ -649,11 +659,17 @@ function mapRow(row: Row): Version {
       contentHash: row.content_hash as string,
       sourceLocation: text(row.source_location),
       manifestPath: text(row.manifest_path),
-      // NULL on a row the backfill could not reach: host-owned when it names
-      // a manifest.
+      // `host_owned` set is a host's whatever the owner says: 0.26.x, rolled
+      // back to, adopts by setting it alone, and v0 never clears it, nor
+      // does this release write `standalone` beside it. Otherwise the owner
+      // when the row has one; else, on a row the backfill could not reach
+      // (NULL), host-owned when it names a manifest.
       hostOwned:
          row.host_owned === true ||
-         (row.host_owned == null && row.manifest_path != null),
+         (row.owner != null
+            ? String(row.owner).startsWith("host:")
+            : row.host_owned == null && row.manifest_path != null),
+      owner: text(row.owner),
       restoreStatus: text(row.restore_status) as VersionRestoreStatus | null,
       // The column holds `archive` or `unarchive`.
       archived: row.archive_status === "archive",

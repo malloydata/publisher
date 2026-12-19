@@ -10,7 +10,7 @@ import { Express, NextFunction, Request, Response } from "express";
 import { Server } from "http";
 import { components } from "./api";
 import { shutdownSDK } from "./instrumentation";
-import type { ErrorReason } from "./errors";
+import type { ErrorReason, ErrorRetry, ErrorScope } from "./errors";
 import { errorCodeOf } from "./error_code";
 import { isStoreUnrecoverable } from "./liveness";
 import { logger } from "./logger";
@@ -150,16 +150,25 @@ export function registerSignalHandlers(
 let shutdownInProgress: Promise<void> | undefined;
 
 /** What runs the moment a shutdown begins; see {@link onShutdownBegin}. */
-const shutdownBeginHooks = new Set<() => void>();
+const shutdownBeginHooks = new Set<() => unknown>();
+
+/**
+ * What the begin hooks started that the shutdown waits for once its
+ * listeners have closed, before anything they write to closes.
+ */
+const shutdownBeginWork: Promise<void>[] = [];
 
 /**
  * Run `hook` the moment a shutdown begins, whatever began it (SIGTERM, the
  * composition root's `shutdown()`, a stuck memory governor's exit), before
  * the drain: for work that must not start once the process is going away,
- * such as a scheduled materialization fire. A hook that throws is logged and
- * the shutdown goes on. Returns its unregister.
+ * such as a scheduled materialization fire, or that must stop before the
+ * process does, such as a materialization run. A hook that returns a promise
+ * is waited for once the listeners have closed and before the store closes,
+ * so it must bound itself. A hook that throws or rejects is logged and the
+ * shutdown goes on. Returns its unregister.
  */
-export function onShutdownBegin(hook: () => void): () => void {
+export function onShutdownBegin(hook: () => unknown): () => void {
    shutdownBeginHooks.add(hook);
    return () => void shutdownBeginHooks.delete(hook);
 }
@@ -199,13 +208,19 @@ async function drainThenClose(
 ): Promise<void> {
    markNotReady();
    operationalState = "draining" as OperationalState;
+   const hookFailed = (error: unknown): void => {
+      logger.error("A shutdown-begin hook failed", {
+         code: errorCodeOf(error),
+      });
+   };
    for (const hook of shutdownBeginHooks) {
       try {
-         hook();
+         const work = hook();
+         if (work instanceof Promise) {
+            shutdownBeginWork.push(work.then(() => undefined, hookFailed));
+         }
       } catch (error) {
-         logger.error("A shutdown-begin hook failed", {
-            code: errorCodeOf(error),
-         });
+         hookFailed(error);
       }
    }
    logger.info(
@@ -230,8 +245,9 @@ async function drainThenClose(
 }
 
 /**
- * The post-drain shutdown: close both servers, the OTel SDK and the worker
- * pool, wait the graceful-close window, write the access records still
+ * The post-drain shutdown: close both servers, wait for what the begin hooks
+ * started (the materialization runs a shutdown interrupts), close the OTel
+ * SDK and the worker pool, wait the graceful-close window, write the access records still
  * waiting for their storage read, close the store, close the logger, exit.
  * Exported so tests can check the ordering without a SIGTERM, which would
  * leave module-level state "draining" for sibling specs.
@@ -265,6 +281,11 @@ export async function performGracefulShutdownAfterDrain(
       closeServer(mcpServer, "MCP server"),
       ...otherServers.map((s) => closeServer(s, "Admin server")),
    ]);
+
+   // What the begin hooks started, each bounded by its own wait: the
+   // materialization runs the shutdown interrupted unwind and record their
+   // status while the store, the worker pool and the logger are still open.
+   await Promise.all(shutdownBeginWork);
 
    try {
       // No prune may run its DELETEs against the logs store while it closes.
@@ -476,6 +497,9 @@ export function drainingGuard(
       res.status(503).json({
          code: 503,
          reason: "SERVER_DRAINING" satisfies ErrorReason,
+         // This copy is shutting down; another copy answers.
+         retry: "other_replica" satisfies ErrorRetry,
+         scope: "copy" satisfies ErrorScope,
          message: "Service is draining",
          details: "The service is shutting down and hence is not available.",
       });

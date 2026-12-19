@@ -40,6 +40,27 @@ def write_run(root: pathlib.Path, name: str, scores: dict[str, str],
 
 
 class Gate(unittest.TestCase):
+    def test_unreported_arms_on_two_targets_are_refused_and_on_one_target_compared_with_a_note(self):
+        # Two hosted-style runs: no mode, no models. Across two targets the flips could be the engine's.
+        a = {"retrievalMode": "unreported", "target": "platform"}
+        b = {"retrievalMode": "unreported", "target": "local"}
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(ft.retrieval_gate(a, b, "a", "b", False), 2)
+            self.assertEqual(ft.retrieval_gate(a, b, "a", "b", True), 0)
+        self.assertIn("different engines", out.getvalue())
+        self.assertIn("a reported no mode, retrievalModel, retrievalJudgeModel", out.getvalue())
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(ft.retrieval_gate(a, {**a}, "a", "b", False), 0)
+        self.assertIn("Both ran on one engine", out.getvalue())
+        # Every model and mode reported: no note.
+        named = {"retrievalMode": "semantic", "retrievalModel": "e@512", "retrievalJudgeModel": "m", "target": "local"}
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(ft.retrieval_gate(named, dict(named), "a", "b", False), 0)
+        self.assertNotIn("reported no", out.getvalue())
+
     def test_matching_semantic_passes(self):
         self.assertEqual(ft.retrieval_gate({"retrievalMode": "semantic"},
                                            {"retrievalMode": "semantic"},

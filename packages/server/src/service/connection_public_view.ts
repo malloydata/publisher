@@ -2,6 +2,7 @@ import { components } from "../api";
 import { BadRequestError } from "../errors";
 
 type ApiConnection = components["schemas"]["Connection"];
+type ApiSync = components["schemas"]["Sync"];
 
 /**
  * The public view of a connection config, which holds warehouse credentials.
@@ -191,6 +192,18 @@ const DUCKLAKE: PublicShape = {
    readableSchemas: "any",
 };
 
+// `secrets` is omitted: a sync's credentials sit under keys its source
+// chooses, so they are hidden as a whole.
+const SYNC: PublicShape = {
+   name: "scalar",
+   source: "scalar",
+   package: "scalar",
+   // Documented as non-secret and round-tripped verbatim.
+   settings: "any",
+};
+
+const SYNCS: PublicShape = { syncs: listOf(SYNC) };
+
 const PUBLIC_CONNECTION: PublicShape = {
    resource: "scalar",
    name: "scalar",
@@ -202,6 +215,8 @@ const PUBLIC_CONNECTION: PublicShape = {
    // divergence on every poll.
    configEtag: "scalar",
    sessionLimit: "scalar",
+   queryPoolSize: "scalar",
+   buildPoolSize: "scalar",
    pooler: "scalar",
    buildStatementTimeoutMs: "scalar",
    // Free-form property bags the contract documents as non-secret and
@@ -251,6 +266,7 @@ export const PUBLIC_FIELDS_BY_SCHEMA: Readonly<
    AttachedDatabase: Object.keys(ATTACHED_DATABASE),
    ConnectionProxy: Object.keys(PROXY),
    ConnectionAttributes: Object.keys(CONNECTION_ATTRIBUTES),
+   Sync: Object.keys(SYNC),
 };
 
 /**
@@ -266,7 +282,7 @@ export const PUBLIC_FIELDS_BY_INLINE_PATH: Readonly<
 };
 
 /** Keys that address an object's prototype rather than its own fields. */
-const UNSAFE_KEYS: ReadonlySet<string> = new Set([
+export const UNSAFE_KEYS: ReadonlySet<string> = new Set([
    "__proto__",
    "constructor",
    "prototype",
@@ -373,6 +389,16 @@ export function toPublicConnection(connection: ApiConnection): ApiConnection {
    flattenWithheld(hiddenFields(stored, PUBLIC_CONNECTION) ?? {}, "", withheld);
    if (withheld.length > 0) view.withheldFields = withheld.sort();
    return view as ApiConnection;
+}
+
+/** The sync as the API is allowed to return it: no `secrets`, and `withheldFields` names the set ones. */
+export function toPublicSync(sync: ApiSync): ApiSync {
+   const stored = withoutWithheldFields(sync);
+   const view = (projectShape(stored, SYNC) ?? {}) as Record<string, unknown>;
+   const withheld: string[] = [];
+   flattenWithheld(hiddenFields(stored, SYNC) ?? {}, "", withheld);
+   if (withheld.length > 0) view.withheldFields = withheld.sort();
+   return view as ApiSync;
 }
 
 export function toPublicConnections(
@@ -551,9 +577,12 @@ function suppliedAt(patch: Record<string, unknown>, path: string): boolean {
  * slot. Only when exactly one slot is selected: selecting several is explicit
  * enough to take at face value, and selecting none is a plain omission.
  */
-function exclusionsFor(patch: Record<string, unknown>): ReadonlySet<string> {
+function exclusionsFor(
+   patch: Record<string, unknown>,
+   exclusive: readonly (readonly CredentialSlot[])[],
+): ReadonlySet<string> {
    const skip = new Set<string>();
-   for (const slots of EXCLUSIVE_SLOTS) {
+   for (const slots of exclusive) {
       // Which sub-object the patch actually SENT, for the group whose slots
       // are sub-objects. The credential alone is not enough there: switching
       // store with the secret box blank sends `gcsConnection: {keyId}`, which
@@ -587,7 +616,11 @@ function exclusionsFor(patch: Record<string, unknown>): ReadonlySet<string> {
  * A value the patch supplies always wins, including an explicit empty string,
  * which is how a caller clears a credential.
  */
-function reinstate(patch: unknown, hidden: unknown): unknown {
+function reinstate(
+   patch: unknown,
+   hidden: unknown,
+   exclusive: readonly (readonly CredentialSlot[])[],
+): unknown {
    if (!isPlainObject(hidden)) return patch;
    // An explicit null is a replacement, not an omission, so it clears the
    // sub-object and everything hidden inside it. `{}` keeps them: it is what a
@@ -597,7 +630,7 @@ function reinstate(patch: unknown, hidden: unknown): unknown {
    // A scalar where the stored value was an object is malformed, but a
    // supplied value still wins; validation downstream rejects it.
    if (!isPlainObject(patch)) return patch;
-   const skip = exclusionsFor(patch);
+   const skip = exclusionsFor(patch, exclusive);
    const out: Record<string, unknown> = { ...patch };
    for (const [field, hiddenValue] of Object.entries(hidden)) {
       // Never write a key that would re-parent the object being built rather
@@ -621,11 +654,11 @@ function reinstate(patch: unknown, hidden: unknown): unknown {
                (candidate) =>
                   isNamed(candidate) && candidate.name === item.name,
             );
-            return match ? reinstate(item, match) : item;
+            return match ? reinstate(item, match, exclusive) : item;
          });
          continue;
       }
-      out[field] = reinstate(patchValue, hiddenValue);
+      out[field] = reinstate(patchValue, hiddenValue, exclusive);
    }
    return out;
 }
@@ -647,9 +680,12 @@ export function mergeConnectionUpdate(
    // Read-only and server-computed, so it is not part of what gets stored.
    const incoming = withoutWithheldFields(patch);
    const current = withoutWithheldFields(stored);
-   // Top-level shallow spread: a stored field the patch does not mention
-   // survives.
-   const shallow = { ...current, ...incoming } as Record<string, unknown>;
+   const merged = mergeOverShape(
+      current,
+      incoming,
+      PUBLIC_CONNECTION,
+      EXCLUSIVE_SLOTS,
+   );
    // Except configEtag: it describes the config the writer that set it sent.
    // An update without a tag has replaced that config, so carrying the old tag
    // forward would vouch for a config nobody has seen. Dropping it also keeps a
@@ -658,17 +694,43 @@ export function mergeConnectionUpdate(
    //
    // A null or non-object patch is not a write of anything, so it clears nothing.
    if (isPlainObject(patch) && !Object.hasOwn(patch, "configEtag")) {
-      delete shallow["configEtag"];
+      delete merged["configEtag"];
    }
-   const hidden = hiddenFields(current, PUBLIC_CONNECTION);
-   // What the shallow spread cannot do is reach a credential nested inside a
-   // sub-object the patch replaced wholesale.
-   const merged =
-      !hidden || Object.keys(hidden).length === 0
-         ? shallow
-         : (reinstate(shallow, hidden) as Record<string, unknown>);
    refuseDroppedServicePrincipal(current, incoming, merged);
    return merged as ApiConnection;
+}
+
+// Each entry keeps the `secrets` it sends none of; no exclusive slots, since a sync secret named `password` selects nothing.
+export function mergeSyncs(
+   stored: readonly ApiSync[],
+   incoming: readonly ApiSync[],
+): ApiSync[] {
+   const merged = mergeOverShape(
+      { syncs: stored },
+      { syncs: incoming },
+      SYNCS,
+      [],
+   );
+   return merged["syncs"] as ApiSync[];
+}
+
+/** An entry that is exactly `{name}` keeps the stored connection or sync whole, `configEtag` included. */
+export function isBareEntry(entry: Record<string, unknown>): boolean {
+   return Object.keys(entry).length === 1 && typeof entry["name"] === "string";
+}
+
+// The shallow spread cannot reach a credential nested inside an object `incoming` replaced, so what `shape` hides is grafted back.
+function mergeOverShape(
+   current: Record<string, unknown>,
+   incoming: Record<string, unknown>,
+   shape: PublicShape,
+   exclusive: readonly (readonly CredentialSlot[])[],
+): Record<string, unknown> {
+   const shallow = { ...current, ...incoming };
+   const hidden = hiddenFields(current, shape);
+   return !hidden || Object.keys(hidden).length === 0
+      ? shallow
+      : (reinstate(shallow, hidden, exclusive) as Record<string, unknown>);
 }
 
 const SERVICE_PRINCIPAL = "azure-service-principal";

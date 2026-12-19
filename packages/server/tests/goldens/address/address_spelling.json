@@ -1,0 +1,587 @@
+[
+   {
+      "dialect": "databricks",
+      "nativeType": "bigint",
+      "spelled": "BIGINT"
+   },
+   {
+      "dialect": "databricks",
+      "nativeType": "boolean",
+      "spelled": "BOOLEAN"
+   },
+   {
+      "dialect": "databricks",
+      "nativeType": "date",
+      "spelled": "DATE"
+   },
+   {
+      "dialect": "databricks",
+      "nativeType": "decimal(10,2)",
+      "spelled": "DECIMAL(10,2)"
+   },
+   {
+      "dialect": "databricks",
+      "nativeType": "double",
+      "spelled": "DOUBLE"
+   },
+   {
+      "dialect": "databricks",
+      "nativeType": "int",
+      "spelled": "INT"
+   },
+   {
+      "dialect": "databricks",
+      "nativeType": "integer",
+      "spelled": "INT"
+   },
+   {
+      "dialect": "databricks",
+      "nativeType": "string",
+      "spelled": "STRING"
+   },
+   {
+      "dialect": "databricks",
+      "nativeType": "timestamp",
+      "spelled": "TIMESTAMP"
+   },
+   {
+      "dialect": "databricks",
+      "nativeType": "timestamp_ntz",
+      "spelled": "TIMESTAMP_NTZ"
+   },
+   {
+      "dialect": "duckdb",
+      "nativeType": "BIGINT",
+      "spelled": "BIGINT"
+   },
+   {
+      "dialect": "duckdb",
+      "nativeType": "BLOB",
+      "spelled": "BLOB"
+   },
+   {
+      "dialect": "duckdb",
+      "nativeType": "BOOLEAN",
+      "spelled": "BOOLEAN"
+   },
+   {
+      "dialect": "duckdb",
+      "nativeType": "DATE",
+      "spelled": "DATE"
+   },
+   {
+      "dialect": "duckdb",
+      "nativeType": "DECIMAL(10,2)",
+      "spelled": "DECIMAL(10,2)"
+   },
+   {
+      "dialect": "duckdb",
+      "nativeType": "DECIMAL(38,9)",
+      "spelled": "DECIMAL(38,9)"
+   },
+   {
+      "dialect": "duckdb",
+      "nativeType": "DOUBLE",
+      "spelled": "DOUBLE"
+   },
+   {
+      "dialect": "duckdb",
+      "nativeType": "FLOAT",
+      "spelled": "FLOAT"
+   },
+   {
+      "dialect": "duckdb",
+      "nativeType": "HUGEINT",
+      "spelled": "HUGEINT"
+   },
+   {
+      "dialect": "duckdb",
+      "nativeType": "INTEGER",
+      "spelled": "INTEGER"
+   },
+   {
+      "dialect": "duckdb",
+      "nativeType": "INTEGER[]",
+      "spelled": "INTEGER[]"
+   },
+   {
+      "dialect": "duckdb",
+      "nativeType": "INTERVAL",
+      "spelled": "INTERVAL"
+   },
+   {
+      "dialect": "duckdb",
+      "nativeType": "MAP(VARCHAR, INTEGER)",
+      "spelled": "MAP(VARCHAR,INTEGER)"
+   },
+   {
+      "dialect": "duckdb",
+      "nativeType": "SMALLINT",
+      "spelled": "SMALLINT"
+   },
+   {
+      "dialect": "duckdb",
+      "nativeType": "STRUCT(a INTEGER, b VARCHAR, c STRUCT(d DOUBLE))",
+      "spelled": "STRUCT(A INTEGER,B VARCHAR,C STRUCT(D DOUBLE))"
+   },
+   {
+      "dialect": "duckdb",
+      "nativeType": "STRUCT(k VARCHAR, v BIGINT)[]",
+      "spelled": "STRUCT(K VARCHAR,V BIGINT)[]"
+   },
+   {
+      "dialect": "duckdb",
+      "nativeType": "TIME",
+      "spelled": "TIME"
+   },
+   {
+      "dialect": "duckdb",
+      "nativeType": "TIMESTAMP WITH TIME ZONE",
+      "spelled": "TIMESTAMPTZ"
+   },
+   {
+      "dialect": "duckdb",
+      "nativeType": "TIMESTAMP",
+      "spelled": "TIMESTAMP"
+   },
+   {
+      "dialect": "duckdb",
+      "nativeType": "TIMESTAMPTZ",
+      "spelled": "TIMESTAMPTZ"
+   },
+   {
+      "dialect": "duckdb",
+      "nativeType": "TINYINT",
+      "spelled": "TINYINT"
+   },
+   {
+      "dialect": "duckdb",
+      "nativeType": "UBIGINT",
+      "spelled": "UBIGINT"
+   },
+   {
+      "dialect": "duckdb",
+      "nativeType": "UUID",
+      "spelled": "UUID"
+   },
+   {
+      "dialect": "duckdb",
+      "nativeType": "VARCHAR",
+      "spelled": "VARCHAR"
+   },
+   {
+      "dialect": "duckdb",
+      "nativeType": "hugeint",
+      "spelled": "HUGEINT"
+   },
+   {
+      "dialect": "mysql",
+      "nativeType": "bigint",
+      "spelled": "BIGINT"
+   },
+   {
+      "dialect": "mysql",
+      "nativeType": "boolean",
+      "spelled": "BOOLEAN"
+   },
+   {
+      "dialect": "mysql",
+      "nativeType": "date",
+      "spelled": "DATE"
+   },
+   {
+      "dialect": "mysql",
+      "nativeType": "datetime",
+      "spelled": "DATETIME"
+   },
+   {
+      "dialect": "mysql",
+      "nativeType": "decimal(10,2)",
+      "spelled": "DECIMAL(10,2)"
+   },
+   {
+      "dialect": "mysql",
+      "nativeType": "double",
+      "spelled": "DOUBLE"
+   },
+   {
+      "dialect": "mysql",
+      "nativeType": "int",
+      "spelled": "INT"
+   },
+   {
+      "dialect": "mysql",
+      "nativeType": "int(11)",
+      "spelled": "INT"
+   },
+   {
+      "dialect": "mysql",
+      "nativeType": "timestamp",
+      "spelled": "TIMESTAMP"
+   },
+   {
+      "dialect": "mysql",
+      "nativeType": "tinyint(1)",
+      "spelled": "BOOLEAN"
+   },
+   {
+      "dialect": "mysql",
+      "nativeType": "varchar(255)",
+      "spelled": "VARCHAR(255)"
+   },
+   {
+      "dialect": "postgres",
+      "nativeType": "TIMESTAMPTZ",
+      "spelled": "TIMESTAMPTZ"
+   },
+   {
+      "dialect": "postgres",
+      "nativeType": "bigint",
+      "spelled": "BIGINT"
+   },
+   {
+      "dialect": "postgres",
+      "nativeType": "boolean",
+      "spelled": "BOOLEAN"
+   },
+   {
+      "dialect": "postgres",
+      "nativeType": "character varying(255)",
+      "spelled": "VARCHAR(255)"
+   },
+   {
+      "dialect": "postgres",
+      "nativeType": "date",
+      "spelled": "DATE"
+   },
+   {
+      "dialect": "postgres",
+      "nativeType": "double precision",
+      "spelled": "FLOAT8"
+   },
+   {
+      "dialect": "postgres",
+      "nativeType": "float8",
+      "spelled": "FLOAT8"
+   },
+   {
+      "dialect": "postgres",
+      "nativeType": "int4",
+      "spelled": "INTEGER"
+   },
+   {
+      "dialect": "postgres",
+      "nativeType": "integer",
+      "spelled": "INTEGER"
+   },
+   {
+      "dialect": "postgres",
+      "nativeType": "jsonb",
+      "spelled": "JSONB"
+   },
+   {
+      "dialect": "postgres",
+      "nativeType": "numeric",
+      "spelled": "NUMERIC"
+   },
+   {
+      "dialect": "postgres",
+      "nativeType": "numeric(10,2)",
+      "spelled": "NUMERIC(10,2)"
+   },
+   {
+      "dialect": "postgres",
+      "nativeType": "real",
+      "spelled": "FLOAT4"
+   },
+   {
+      "dialect": "postgres",
+      "nativeType": "smallint",
+      "spelled": "SMALLINT"
+   },
+   {
+      "dialect": "postgres",
+      "nativeType": "text",
+      "spelled": "TEXT"
+   },
+   {
+      "dialect": "postgres",
+      "nativeType": "text[]",
+      "spelled": "TEXT[]"
+   },
+   {
+      "dialect": "postgres",
+      "nativeType": "timestamp with time zone",
+      "spelled": "TIMESTAMPTZ"
+   },
+   {
+      "dialect": "postgres",
+      "nativeType": "timestamp without time zone",
+      "spelled": "TIMESTAMP"
+   },
+   {
+      "dialect": "postgres",
+      "nativeType": "uuid",
+      "spelled": "UUID"
+   },
+   {
+      "dialect": "postgres",
+      "nativeType": "varchar(255)",
+      "spelled": "VARCHAR(255)"
+   },
+   {
+      "dialect": "snowflake",
+      "nativeType": "BOOLEAN",
+      "spelled": "BOOLEAN"
+   },
+   {
+      "dialect": "snowflake",
+      "nativeType": "DATE",
+      "spelled": "DATE"
+   },
+   {
+      "dialect": "snowflake",
+      "nativeType": "FLOAT",
+      "spelled": "FLOAT"
+   },
+   {
+      "dialect": "snowflake",
+      "nativeType": "INTEGER",
+      "spelled": "NUMBER"
+   },
+   {
+      "dialect": "snowflake",
+      "nativeType": "NUMBER(10,2)",
+      "spelled": "NUMBER(10,2)"
+   },
+   {
+      "dialect": "snowflake",
+      "nativeType": "NUMBER(38,0)",
+      "spelled": "NUMBER"
+   },
+   {
+      "dialect": "snowflake",
+      "nativeType": "TEXT",
+      "spelled": "VARCHAR"
+   },
+   {
+      "dialect": "snowflake",
+      "nativeType": "TIMESTAMP",
+      "spelled": "TIMESTAMP_NTZ"
+   },
+   {
+      "dialect": "snowflake",
+      "nativeType": "TIMESTAMP_LTZ(9)",
+      "spelled": "TIMESTAMP_LTZ"
+   },
+   {
+      "dialect": "snowflake",
+      "nativeType": "TIMESTAMP_NTZ(9)",
+      "spelled": "TIMESTAMP_NTZ"
+   },
+   {
+      "dialect": "snowflake",
+      "nativeType": "TIMESTAMP_TZ(9)",
+      "spelled": "TIMESTAMP_TZ"
+   },
+   {
+      "dialect": "snowflake",
+      "nativeType": "VARCHAR(16777216)",
+      "spelled": "VARCHAR"
+   },
+   {
+      "dialect": "snowflake",
+      "nativeType": "VARCHAR(8)",
+      "spelled": "VARCHAR(8)"
+   },
+   {
+      "dialect": "snowflake",
+      "nativeType": "VARIANT",
+      "spelled": "VARIANT"
+   },
+   {
+      "dialect": "sqlserver",
+      "nativeType": "bigint",
+      "spelled": "BIGINT"
+   },
+   {
+      "dialect": "sqlserver",
+      "nativeType": "bit",
+      "spelled": "BIT"
+   },
+   {
+      "dialect": "sqlserver",
+      "nativeType": "date",
+      "spelled": "DATE"
+   },
+   {
+      "dialect": "sqlserver",
+      "nativeType": "datetime2",
+      "spelled": "DATETIME2"
+   },
+   {
+      "dialect": "sqlserver",
+      "nativeType": "datetimeoffset",
+      "spelled": "DATETIMEOFFSET"
+   },
+   {
+      "dialect": "sqlserver",
+      "nativeType": "decimal",
+      "spelled": "DECIMAL"
+   },
+   {
+      "dialect": "sqlserver",
+      "nativeType": "decimal(10,2)",
+      "spelled": "DECIMAL(10,2)"
+   },
+   {
+      "dialect": "sqlserver",
+      "nativeType": "float",
+      "spelled": "FLOAT"
+   },
+   {
+      "dialect": "sqlserver",
+      "nativeType": "int",
+      "spelled": "INT"
+   },
+   {
+      "dialect": "sqlserver",
+      "nativeType": "numeric(18,0)",
+      "spelled": "DECIMAL"
+   },
+   {
+      "dialect": "sqlserver",
+      "nativeType": "nvarchar(255)",
+      "spelled": "NVARCHAR(255)"
+   },
+   {
+      "dialect": "standardsql",
+      "nativeType": "BIGNUMERIC",
+      "spelled": "BIGNUMERIC"
+   },
+   {
+      "dialect": "standardsql",
+      "nativeType": "BOOL",
+      "spelled": "BOOL"
+   },
+   {
+      "dialect": "standardsql",
+      "nativeType": "BOOLEAN",
+      "spelled": "BOOL"
+   },
+   {
+      "dialect": "standardsql",
+      "nativeType": "BYTES",
+      "spelled": "BYTES"
+   },
+   {
+      "dialect": "standardsql",
+      "nativeType": "DATE",
+      "spelled": "DATE"
+   },
+   {
+      "dialect": "standardsql",
+      "nativeType": "DATETIME",
+      "spelled": "DATETIME"
+   },
+   {
+      "dialect": "standardsql",
+      "nativeType": "FLOAT",
+      "spelled": "FLOAT64"
+   },
+   {
+      "dialect": "standardsql",
+      "nativeType": "FLOAT64",
+      "spelled": "FLOAT64"
+   },
+   {
+      "dialect": "standardsql",
+      "nativeType": "INT64",
+      "spelled": "INT64"
+   },
+   {
+      "dialect": "standardsql",
+      "nativeType": "INTEGER",
+      "spelled": "INT64"
+   },
+   {
+      "dialect": "standardsql",
+      "nativeType": "JSON",
+      "spelled": "JSON"
+   },
+   {
+      "dialect": "standardsql",
+      "nativeType": "NUMERIC",
+      "spelled": "NUMERIC"
+   },
+   {
+      "dialect": "standardsql",
+      "nativeType": "NUMERIC(10,2)",
+      "spelled": "NUMERIC(10,2)"
+   },
+   {
+      "dialect": "standardsql",
+      "nativeType": "NUMERIC(38,9)",
+      "spelled": "NUMERIC"
+   },
+   {
+      "dialect": "standardsql",
+      "nativeType": "STRING",
+      "spelled": "STRING"
+   },
+   {
+      "dialect": "standardsql",
+      "nativeType": "TIMESTAMP",
+      "spelled": "TIMESTAMP"
+   },
+   {
+      "dialect": "trino",
+      "nativeType": "bigint",
+      "spelled": "BIGINT"
+   },
+   {
+      "dialect": "trino",
+      "nativeType": "boolean",
+      "spelled": "BOOLEAN"
+   },
+   {
+      "dialect": "trino",
+      "nativeType": "date",
+      "spelled": "DATE"
+   },
+   {
+      "dialect": "trino",
+      "nativeType": "decimal(10,2)",
+      "spelled": "DECIMAL(10,2)"
+   },
+   {
+      "dialect": "trino",
+      "nativeType": "double",
+      "spelled": "DOUBLE"
+   },
+   {
+      "dialect": "trino",
+      "nativeType": "integer",
+      "spelled": "INTEGER"
+   },
+   {
+      "dialect": "trino",
+      "nativeType": "timestamp",
+      "spelled": "TIMESTAMP"
+   },
+   {
+      "dialect": "trino",
+      "nativeType": "timestamp(3) with time zone",
+      "spelled": "TIMESTAMP_WITH_TIME_ZONE"
+   },
+   {
+      "dialect": "trino",
+      "nativeType": "timestamp(3)",
+      "spelled": "TIMESTAMP"
+   },
+   {
+      "dialect": "trino",
+      "nativeType": "varchar",
+      "spelled": "VARCHAR"
+   }
+]

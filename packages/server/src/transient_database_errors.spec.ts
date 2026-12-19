@@ -125,6 +125,8 @@ const ROWS: [string, Error | string, boolean][] = [
          noFreeDatabaseSessionMessage({
             connection: "warehouse",
             lane: "metadata",
+            class: "query",
+            catalogConnection: true,
             cap: 5,
             inUse: 5,
             waiting: 1,

@@ -13,7 +13,7 @@ describe("an attach whose connection lists several hosts", () => {
    beforeEach(() => {
       restore = installSettings({
          env: {
-            PUBLISHER_SESSIONS_PER_DATABASE: "5",
+            PUBLISHER_SESSIONS_QUERY_POOL_SIZE: "4",
             PUBLISHER_SESSIONS_TOTAL: "64",
          },
       }).restore;
@@ -121,7 +121,7 @@ describe("an attach whose connection lists several hosts", () => {
       }
    });
 
-   it("reserves a slot on every listed host while it lasts, so no host's cap is exceeded", async () => {
+   it("reserves a session for every listed host under its DuckDB connection while it lasts", async () => {
       const reservation = await reservePostgresAttach({
          connectionName: "duck_hosts",
          target: { host: "hosts-a,hosts-b", port: 5432, databaseName: "sales" },
@@ -133,9 +133,9 @@ describe("an attach whose connection lists several hosts", () => {
             .filter((d) =>
                d.connections.some((c) => c.connection === "duck_hosts"),
             );
-         // One database entry per host, each holding the attach's session.
-         expect(held).toHaveLength(2);
-         for (const d of held) expect(d.inUse).toBe(1);
+         // One entry, its DuckDB connection's, holding a session per host.
+         expect(held).toHaveLength(1);
+         expect(held[0]).toMatchObject({ open: 2, inUse: 2 });
       } finally {
          reservation.release();
       }

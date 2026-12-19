@@ -72,7 +72,11 @@ import {
    UnconfiguredConnectionError,
 } from "../errors";
 import { logAxiosError, logger } from "../logger";
-import { namesSecretConfigValue, redactSecrets } from "../redaction";
+import {
+   namesSecretConfigValue,
+   redactLocation,
+   redactSecrets,
+} from "../redaction";
 import { assertSafePackageName } from "../path_safety";
 import {
    assertAttachableCatalogName,
@@ -82,6 +86,7 @@ import {
    assembleEnvironmentConnections,
    type CoreConnectionsPojo,
    attachesUnderItsName,
+   connectionPoolSizes,
    EnvironmentConnectionMetadata,
    removeUndefined,
 } from "./connection_config";
@@ -108,7 +113,7 @@ import {
    buildPostgresConnectionString,
    postgresStatementTimeoutMs,
 } from "./postgres_conninfo";
-import { secretFreeDigest } from "./secret_free_digest";
+import { recordDriverDigest, secretFreeDigest } from "./secret_free_digest";
 import { recordSessionCapConnections } from "./sessions/cap_findings";
 import {
    attachEnvironmentOf,
@@ -124,7 +129,6 @@ import {
    errorBreaksSession,
    LANE_SETTINGS,
    type BrokeredPgPool,
-   postgresDatabaseKey,
    reapplyLaneSettings,
 } from "./sessions/postgres_sessions";
 import {
@@ -211,6 +215,7 @@ import {
    sessionsPerDestination as destinationSessionsPerDestination,
 } from "./destination_sessions";
 import { openProxy, type ProxyEndpoint } from "./proxy";
+import { azureQualifiedPath } from "./azure_paths";
 import { quoteIdentifier, TablePath } from "./quoting";
 import { runSQLBounded } from "./bounded_sql";
 
@@ -345,13 +350,18 @@ export async function attachDuckLakeForCreate(
    connection: DuckDBConnection,
    dbName: string,
    ducklakeConfig: components["schemas"]["DucklakeConnection"],
-   settings: { encrypted: boolean; dataInliningRowLimit?: number },
+   settings: {
+      encrypted: boolean;
+      dataInliningRowLimit?: number;
+      onAttached?: () => void;
+   },
 ): Promise<void> {
    await attachDuckLakeWithMode(connection, dbName, ducklakeConfig, {
       readOnly: false,
       origin: "storage-destination",
       encrypted: settings.encrypted,
       dataInliningRowLimit: settings.dataInliningRowLimit,
+      onAttached: settings.onAttached,
    });
 }
 
@@ -462,6 +472,8 @@ export function isExpiredCredentialError(error: unknown): boolean {
 async function attachAzureStorage(
    connection: DuckDBConnection,
    attachedDb: AttachedDatabase,
+   owner: AttachmentOwner,
+   siblings: readonly AttachedDatabase[],
 ): Promise<void> {
    if (!attachedDb.azureConnection) {
       throw new Error(
@@ -476,7 +488,7 @@ async function attachAzureStorage(
    if (allowPrefix) allowForLockdown(connection, allowPrefix);
 
    // Extensions are loaded once in attachDatabasesToDuckDB.
-   const secretName = sanitizeSecretName(`azure_${attachedDb.name}`);
+   const secretName = azureSecretName(owner, attachedDb.name ?? "");
 
    let createSecretCommand: string;
 
@@ -497,6 +509,42 @@ async function attachAzureStorage(
       const escapedClientSecret = escapeSQL(config.clientSecret);
       const escapedAccountName = escapeSQL(config.accountName);
 
+      // Scoped, as a SAS attachment's is, to the attachment's account and
+      // directory: an unscoped secret would sign every `az://` read on the
+      // instance, another attachment's account included.
+      const dir = azureAllowPrefix(config.fileUrl);
+      const scope = dir
+         ? azureQualifiedPath(dir, config.accountName)
+         : undefined;
+      if (!scope) {
+         logger.warn(
+            `Azure file URL for ${attachedDb.name} names no container, or has a '.' or '..' segment; no secret is created and its blobs cannot be read as tables`,
+         );
+         return;
+      }
+      allowForLockdown(connection, scope);
+      // The file URL's own spelling too, when the azure extension reads it
+      // (`az://`, `abfss://`): author SQL written in it kept reading through
+      // this secret when it had no scope. Not when another service principal
+      // of this connection spells the same directory alike: DuckDB would sign
+      // it with whichever secret sorts first, so it gets no credential and
+      // the account-qualified path is the way to read it. An `https://` URL
+      // is httpfs's, and was never signed by it.
+      const scopes = [scope];
+      const ownSpelling = azureExtensionSpelling(config.fileUrl);
+      const sharedSpelling = siblings.some(
+         (other) =>
+            other !== attachedDb &&
+            other.type === "azure" &&
+            other.azureConnection?.authType === "service_principal" &&
+            azureExtensionSpelling(
+               other.azureConnection.fileUrl,
+            )?.toLowerCase() === ownSpelling?.toLowerCase(),
+      );
+      if (ownSpelling && ownSpelling !== scope && !sharedSpelling) {
+         scopes.push(ownSpelling);
+      }
+
       createSecretCommand = `
          CREATE OR REPLACE SECRET ${secretName} (
             TYPE azure,
@@ -504,7 +552,8 @@ async function attachAzureStorage(
             TENANT_ID '${escapedTenantId}',
             CLIENT_ID '${escapedClientId}',
             CLIENT_SECRET '${escapedClientSecret}',
-            ACCOUNT_NAME '${escapedAccountName}'
+            ACCOUNT_NAME '${escapedAccountName}',
+            SCOPE [${scopes.map((prefix) => `'${escapeSQL(prefix)}'`).join(", ")}]
          );
       `;
    } else if (config.authType === "sas_token") {
@@ -514,11 +563,24 @@ async function attachAzureStorage(
          );
       }
 
-      // httpfs reads the HTTPS SAS URL directly; no secret is needed.
-      logger.info(
-         `Azure SAS token configured for: ${attachedDb.name} (no secret needed, using direct URL)`,
-      );
-      return;
+      // The token lives in a secret scoped to the attachment's directory, so
+      // a model reads `az://` paths that carry no `sig=`: a table path is
+      // compiled into the SQL and the model, and answered back.
+      const scope = azureSasSecretScope(config.sasUrl);
+      if (!scope) {
+         logger.warn(
+            `Azure SAS URL for ${attachedDb.name} names no container, or has a '.' or '..' segment; no secret is created and its blobs cannot be read as tables`,
+         );
+         return;
+      }
+      allowForLockdown(connection, scope.path);
+      createSecretCommand = `
+         CREATE OR REPLACE SECRET ${secretName} (
+            TYPE azure,
+            CONNECTION_STRING '${escapeSQL(`AccountName=${scope.account};BlobEndpoint=${scope.endpoint};SharedAccessSignature=${scope.token}`)}',
+            SCOPE '${escapeSQL(scope.path)}'
+         );
+      `;
    } else {
       throw new Error(
          `Unsupported Azure auth type: ${config.authType} for: ${attachedDb.name}`,
@@ -571,13 +633,19 @@ async function attachDatabasesToDuckDB(
    attachedDatabases: AttachedDatabase[],
    connectionName: string,
    generation: number,
+   environmentName?: string,
 ): Promise<void> {
+   const owner: AttachmentOwner = {
+      environment: environmentName ?? "",
+      connection: connectionName,
+   };
    // The object-storage types attach here; a database type attaches by its
    // registry entry.
    const storageAttachHandlers = {
       gcs: attachCloudStorage,
       s3: attachCloudStorage,
-      azure: attachAzureStorage,
+      azure: (connection: DuckDBConnection, attachedDb: AttachedDatabase) =>
+         attachAzureStorage(connection, attachedDb, owner, attachedDatabases),
    };
 
    // Generic attach session: autoinstall follows the deployment policy.
@@ -610,7 +678,12 @@ async function attachDatabasesToDuckDB(
             // An earlier generation attached it and this one no longer
             // declares it.
             try {
-               await detachAttachment(duckdbConnection, name, recorded.type);
+               await detachAttachment(
+                  duckdbConnection,
+                  name,
+                  recorded.type,
+                  owner,
+               );
                held.delete(name);
             } catch (error) {
                // Kept in the record, so the next generation tries again.
@@ -647,7 +720,12 @@ async function attachDatabasesToDuckDB(
                   // Attached by an earlier generation with other settings:
                   // replace it, or the edit would not take effect until a
                   // restart.
-                  await detachAttachment(duckdbConnection, name, recorded.type);
+                  await detachAttachment(
+                     duckdbConnection,
+                     name,
+                     recorded.type,
+                     owner,
+                  );
                   held.delete(name);
                } else if (await isDatabaseAttached(duckdbConnection, name)) {
                   held.set(
@@ -723,6 +801,7 @@ async function detachAttachment(
    duckdbConnection: DuckDBConnection,
    name: string,
    type: string,
+   owner: AttachmentOwner,
 ): Promise<void> {
    await duckdbConnection.runSQL(
       `DETACH DATABASE IF EXISTS ${quoteIdentifier(name, "duckdb")};`,
@@ -731,9 +810,11 @@ async function detachAttachment(
    const attached = connectionDialectOf(type)?.attached;
    const secret = attached
       ? attached.secretName?.(name)
-      : type === "gcs" || type === "s3" || type === "azure"
-        ? sanitizeSecretName(`${type}_${name}`)
-        : undefined;
+      : type === "azure"
+        ? azureSecretName(owner, name)
+        : type === "gcs" || type === "s3"
+          ? sanitizeSecretName(`${type}_${name}`)
+          : undefined;
    if (secret !== undefined) {
       await duckdbConnection.runSQL(`DROP SECRET IF EXISTS ${secret};`);
    }
@@ -775,8 +856,86 @@ function buildAzureFileUrl(
 }
 
 /**
+ * A service principal's file URL directory, as written, when DuckDB's azure
+ * extension reads that spelling (`az://`, `azure://`, `abfss://`): the
+ * prefix author SQL may name it by. Compared lower-cased.
+ */
+function azureExtensionSpelling(
+   fileUrl: string | undefined,
+): string | undefined {
+   const dir = azureAllowPrefix(fileUrl);
+   return dir && /^(?:az|azure|abfss?):\/\//i.test(dir) ? dir : undefined;
+}
+
+/** The environment and connection an attachment belongs to. */
+interface AttachmentOwner {
+   environment: string;
+   connection: string;
+}
+
+/**
+ * An Azure attachment's secret name, unique to its environment, connection
+ * and attachment: readable, with a digest of the three so two owners whose
+ * names sanitize alike still get two secrets.
+ */
+function azureSecretName(owner: AttachmentOwner, name: string): string {
+   const digest = createHash("sha256")
+      .update(JSON.stringify([owner.environment, owner.connection, name]))
+      .digest("hex")
+      .slice(0, 12);
+   return sanitizeSecretName(
+      `azure_${owner.environment}_${owner.connection}_${name}_${digest}`,
+   );
+}
+
+/**
+ * A SAS attachment's secret: the account, the blob endpoint, the token, and
+ * the fully qualified `az://<account host>/<container>/<dir>/` it is scoped
+ * to (the SAS URL's own directory, its account included). Undefined when the
+ * URL names no container.
+ */
+function azureSasSecretScope(
+   sasUrl: string,
+):
+   | { account: string; endpoint: string; token: string; path: string }
+   | undefined {
+   const query = sasUrl.indexOf("?");
+   const token = query >= 0 ? sasUrl.slice(query + 1) : "";
+   const host = /^https?:\/\/([^/?#]+)/i.exec(sasUrl);
+   const dir = azureAllowPrefix(sasUrl);
+   const path = dir ? azureQualifiedPath(dir) : undefined;
+   if (!host || !path) return undefined;
+   return {
+      account: host[1].split(".")[0].toLowerCase(),
+      endpoint: `${host[0]}/`,
+      token,
+      path,
+   };
+}
+
+/**
+ * Where a model's `<attachment>.<blob>` table is read, as a DuckDB string
+ * literal: the blob's fully qualified `az://` path, which its attachment's
+ * scoped secret signs (for a SAS attachment, never the signed URL, whose
+ * `sig=` would be compiled into the SQL).
+ */
+function azureTablePath(
+   azureConn: ApiAzureConnection,
+   blobName: string,
+): string {
+   const url = buildAzureFileUrl(azureConn, blobName);
+   const read = azureQualifiedPath(url.split("?")[0], azureConn.accountName);
+   if (!read) {
+      throw new Error(
+         `Cannot read Azure blob ${blobName}: its path has a '.' or '..' segment, or its attachment's URL names no container or account`,
+      );
+   }
+   return `'${escapeSQL(read)}'`;
+}
+
+/**
  * Resolves Azure attached-database table paths: `azure_schema.blob_name` in
- * fetchTableSchema becomes the real Azure URL for the azure/httpfs extension.
+ * fetchTableSchema becomes a quoted path the azure extension reads.
  */
 class AzureDuckDBConnection extends DuckDBConnection {
    private azureDatabases: AttachedDatabase[];
@@ -806,10 +965,7 @@ class AzureDuckDBConnection extends DuckDBConnection {
          );
 
          if (azureDb) {
-            const azureUrl = buildAzureFileUrl(
-               azureDb.azureConnection!,
-               blobName,
-            );
+            const azureUrl = azureTablePath(azureDb.azureConnection!, blobName);
             logger.debug("Resolved Azure table path", {
                original: tablePath,
                resolved: azureUrl,
@@ -817,7 +973,7 @@ class AzureDuckDBConnection extends DuckDBConnection {
             const result = await super.fetchTableSchema(tableKey, azureUrl);
             if (!result) {
                throw new TableNotFoundError(
-                  `Azure file not found: ${azureUrl}`,
+                  `Azure file not found: ${redactLocation(azureUrl)}`,
                );
             }
             return result;
@@ -1306,17 +1462,7 @@ export function buildProxiedPostgresConnection(
       connectionString,
       ...(ssl ? { ssl } : {}),
       ...(setupSQL ? { setupSQL } : {}),
-      sessions: {
-         ...postgresSessionOptions(metadata),
-         // The database behind the tunnel, never its local endpoint, so a
-         // tunnel and a direct connection to one database share its cap.
-         // Postgres's default database is the login role's name.
-         databaseKey: postgresDatabaseKey({
-            host: pg.host,
-            port: pg.port ?? 5432,
-            database: pg.databaseName ?? pg.userName,
-         }),
-      },
+      sessions: postgresSessionOptions(metadata),
    });
    const digest = proxiedPostgresDigest(metadata);
    connection.getDigest = () => digest;
@@ -1325,14 +1471,13 @@ export function buildProxiedPostgresConnection(
 
 /**
  * What the session broker needs of a Postgres connection beyond its client
- * config (docs/database-sessions.md §3): the database it reaches when that is
- * not where its client connects (the far end of an SSH tunnel), its
- * `sessionLimit` and `pooler`, and its own statement timeout, which a lane's
- * wins over only when lower.
+ * config (docs/database-sessions.md §3): its identity's environment, its
+ * `pooler`, and its own statement timeout, which a lane's wins over only
+ * when lower.
  */
 export interface PostgresSessionOptions {
-   databaseKey?: string;
-   sessionLimit?: number;
+   /** Its own pool sizes (`queryPoolSize`, `buildPoolSize`), over the settings'. */
+   poolSizes?: { query?: number; build?: number };
    pooler?: "none" | "transaction";
    statementTimeoutMs?: number;
    buildStatementTimeoutMs?: number;
@@ -1344,10 +1489,11 @@ export interface PostgresSessionOptions {
 
 /**
  * `PooledPostgresConnection` whose pool is the process's session broker
- * (`sessions/broker.ts`): every statement it sends, a query, a table or
- * `.sql()` schema read, a catalog read, takes a lease from its database's one
- * pool, in its scope's lane. Schema reads go in the `metadata` lane; a
- * statement with no lane set goes in `query`.
+ * (`sessions/broker.ts`): every statement it sends takes a lease from its
+ * own `query` or `build` pool, in its scope's lane, and every catalog read
+ * (a table or `.sql()` schema read, a catalog listing, a connection test,
+ * the `metadata` lane) from its catalog connection, a second member on the
+ * same login. A statement with no lane set goes in `query`.
  */
 /** What Malloy's `PooledPostgresConnection` takes (its options form). */
 type PostgresConnectionOptions = {
@@ -1425,8 +1571,9 @@ export class EnvironmentPooledPostgresConnection extends PooledPostgresConnectio
    }
 
    /**
-    * A brokered session in the `metadata` lane, shaped as the client Malloy's
-    * `.sql()` schema read (`fetchSelectSchema`) asks `getClient()` for. The
+    * A brokered session of the catalog connection (the `metadata` lane),
+    * shaped as the client Malloy's `.sql()` schema read (`fetchSelectSchema`)
+    * asks `getClient()` for. The
     * base opens a session of its own there, outside any pool. `end()` gives
     * it back. The read runs the connection's setup SQL again on it:
     * harmless, as the setup only sets session settings.
@@ -1635,10 +1782,9 @@ function postgresSessionOptions(
    const timeout = api.postgresConnection
       ? postgresStatementTimeoutMs(api.name ?? "", api.postgresConnection)
       : undefined;
+   const poolSizes = connectionPoolSizes(api);
    return {
-      ...(api.sessionLimit !== undefined && api.sessionLimit !== null
-         ? { sessionLimit: api.sessionLimit }
-         : {}),
+      ...(poolSizes ? { poolSizes } : {}),
       ...(api.pooler ? { pooler: api.pooler } : {}),
       ...(api.buildStatementTimeoutMs !== undefined &&
       api.buildStatementTimeoutMs !== null
@@ -1766,6 +1912,9 @@ export function applyConnectionFingerprint(
    connection: Connection,
    metadata: EnvironmentConnectionMetadata | undefined,
 ): Connection {
+   // Before the override below: a stored identity's D3 digest is the
+   // driver's, never the fingerprint.
+   recordDriverDigest(connection);
    const digest =
       metadata?.apiConnection.fingerprint || secretFreeDigest(connection);
    if (digest) {
@@ -2058,10 +2207,10 @@ export function buildEnvironmentMalloyConfig(
       malloyConfig,
       (name) => assembled.metadata.get(name)?.apiConnection,
    );
-   // Long-lived DuckDB attaches to Postgres on a database too small for one
-   // (sessions-cap-too-small), for its packages' warnings.
+   // The attaches the broker refuses (sessions-cap-too-small), for its
+   // packages' warnings.
    if (origin === "connection") {
-      recordSessionCapConnections(malloyConfig, connections, environmentName);
+      recordSessionCapConnections(malloyConfig, environmentName);
    }
    // Each DuckLake destination keeps its own sessions, all waiting on the
    // process's one native pool: warn when the sum outgrows it.
@@ -2103,6 +2252,7 @@ export function buildEnvironmentMalloyConfig(
             metadata.attachedDatabases,
             connectionName,
             generation,
+            metadata.environmentName,
          );
          // Evict a rejected run so a later lookup can retry: every attach handler
          // reaches the network, and a cached failure would make one transient
@@ -3045,10 +3195,9 @@ export function buildEnvironmentMalloyConfig(
       },
    );
 
-   // Every configured Postgres or SQL Server connection is on its database
-   // before its first use: /status lists the database, and its sessionLimit
-   // lowers the cap from the start. No session opens until a statement asks
-   // for one.
+   // Every configured Postgres or SQL Server connection joins the broker
+   // before its first use, so /status lists it from load. No session opens
+   // until a statement asks for one.
    const declarations: (() => Promise<void>)[] = [];
    if (origin === "connection" && !probe) {
       for (const [name, metadata] of assembled.metadata) {
@@ -3072,21 +3221,15 @@ export function buildEnvironmentMalloyConfig(
          }
          const pg = metadata.apiConnection.postgresConnection;
          if (metadata.apiConnection.type !== POSTGRES.type || !pg) continue;
-         const limit = metadata.apiConnection.sessionLimit;
          if (metadata.proxy) {
-            // Keyed as its tunnelled connection will be: the far end.
+            const poolSizes = connectionPoolSizes(metadata.apiConnection);
             declarations.push(
                declarePostgresConnection({
-                  databaseKey: postgresDatabaseKey({
-                     host: pg.host,
-                     port: pg.port ?? 5432,
-                     database: pg.databaseName ?? pg.userName,
-                  }),
                   connectionName: name,
                   ...(environmentName !== undefined
                      ? { environment: environmentName }
                      : {}),
-                  ...(typeof limit === "number" ? { sessionLimit: limit } : {}),
+                  ...(poolSizes ? { poolSizes } : {}),
                }),
             );
             continue;
@@ -3305,7 +3448,6 @@ async function testDuckDBConnection(
             case "azure": {
                const azureConfig = attachedDb.azureConnection;
                if (azureConfig?.authType === "sas_token") {
-                  // SAS token is embedded in the URL — no DuckDB secret is created.
                   if (!azureConfig.sasUrl) {
                      throw new Error(
                         `Azure SAS token URL is missing for: ${attachedDb.name}`,
@@ -3452,9 +3594,7 @@ export async function testConnectionConfig(
       testRoot = await fs.mkdtemp(
          path.join(os.tmpdir(), "publisher-conn-test-"),
       );
-      // A test takes its session under its database's cap as it is: an
-      // unsaved connection's sessionLimit must not lower the cap for every
-      // connection that reaches that database while the test runs.
+      // sessionLimit is retired: a test neither reads nor warns about it.
       const { sessionLimit: _probeLimit, ...probed } = connectionConfig;
       // A probe logs in fresh: never lent the live connection's idle session,
       // so the test proves the credentials it was given.

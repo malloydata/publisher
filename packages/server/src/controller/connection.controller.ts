@@ -46,7 +46,7 @@ import { bigIntReplacer } from "../json_utils";
 import { recordQueryCapExceeded } from "../query_cap_metrics";
 import { logger } from "../logger";
 import { assertBodyNamesPath, assertSafePackageName } from "../path_safety";
-import { redactSecrets } from "../redaction";
+import { redactLocation, redactSecrets } from "../redaction";
 import {
    isDatabaseStatementTimeout,
    runWithQueryTimeout,
@@ -1589,7 +1589,8 @@ export class ConnectionController {
                   undefined,
                   fileName,
                   duckdbTablePathLiteral(fullFileUrl),
-                  fullFileUrl,
+                  // The answer's source names the file without the attachment's SAS token.
+                  redactLocation(fullFileUrl),
                );
                return { ...table, resource: tablePath };
             }

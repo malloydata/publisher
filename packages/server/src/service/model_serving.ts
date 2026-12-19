@@ -114,7 +114,7 @@ import {
    type ServedFrom,
    servedFromOf,
 } from "./materialization/serve/leg";
-import { isMissingRelation } from "../relation_errors";
+import { isMissingRelation, startsInputRecheck } from "../relation_errors";
 import {
    liveRoundsBigIntegersAsPostgres,
    type ResultRows,
@@ -2092,11 +2092,12 @@ export class ModelServing {
    ): never {
       const { sourceName, queryName, query, givens, queryMetadataInput } =
          ctx.request;
-      // A column or table the version reads is gone at the warehouse:
-      // check its inputs again, so the source is refused rather than
-      // failing query by query (docs/inputs.md, §4, "At query time"). Read
-      // from the driver's own error, before it is mapped to a 400.
-      if (!isPublisherError(err) && isMissingRelation(err)) {
+      // A column or table the version reads is gone at the warehouse, or a
+      // column's type changed: check its inputs again, so the source is
+      // refused rather than failing query by query (docs/inputs.md, §4, "At
+      // query time"). Read from the driver's own error, before it is mapped
+      // to a 400.
+      if (!isPublisherError(err) && startsInputRecheck(err)) {
          this.host.onWarehouseRejection?.();
       }
       const errorEndTime = performance.now();

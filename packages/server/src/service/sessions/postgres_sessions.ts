@@ -61,7 +61,7 @@ export class CustomSettingLeftError extends Error {
 
 /**
  * How long a catalog read waits for a lock before it fails, so it never
- * queues behind a long DDL lock (docs/database-sessions.md §6). Fixed.
+ * queues behind a long DDL lock (docs/database-sessions.md §4, §7). Fixed.
  */
 export const METADATA_LOCK_TIMEOUT_MS = 5_000;
 
@@ -123,10 +123,15 @@ export function lowerTimeout(a: number, b: number | undefined): number {
    return Math.min(a, b);
 }
 
-/** `malloy-publisher/<lane>/<path>`, as `application_name` takes it: 63 bytes, no quotes. */
+/**
+ * `malloy-publisher/<lane>/<path>`, as `application_name` takes it: 63
+ * bytes, no quotes. A catalog read (the `metadata` lane) runs on the
+ * connection's catalog connection and is named `catalog`.
+ */
 export function applicationName(lane: Lane, path: string): string {
    const clean = path.replace(/[^A-Za-z0-9_.:/-]/g, "_");
-   return `malloy-publisher/${lane}/${clean}`.slice(0, 63);
+   const name = lane === "metadata" ? "catalog" : lane;
+   return `malloy-publisher/${name}/${clean}`.slice(0, 63);
 }
 
 /** The settings a session takes as it is lent to `lane`, as one round trip of SQL. */
@@ -157,6 +162,34 @@ export function laneSettingsSQL(
    );
    parts.push(`SET application_name = '${applicationName(lane, path)}'`);
    return parts.join("; ");
+}
+
+/**
+ * How often a build session's backend checks, while a statement runs, that
+ * Publisher is still connected (`client_connection_check_interval`,
+ * Postgres 14 and later). A process that dies mid-build leaves its
+ * statement running until it next writes to the socket, which a long CTAS
+ * may never do; with the check, the backend cancels it within this long.
+ */
+export const BUILD_CLIENT_CHECK_INTERVAL_MS = 10_000;
+
+/**
+ * The statement that sets {@link BUILD_CLIENT_CHECK_INTERVAL_MS} on a
+ * session lent to the `build` lane. Its own round trip, after the lane's
+ * settings: an older Postgres refuses the parameter, and a platform that
+ * cannot detect a closed socket refuses a value other than 0, either of
+ * which would fail every setting sent with it.
+ */
+export const BUILD_CLIENT_CHECK_SQL = `SET client_connection_check_interval = ${BUILD_CLIENT_CHECK_INTERVAL_MS}`;
+
+/**
+ * Whether `error`, from {@link BUILD_CLIENT_CHECK_SQL}, says the database
+ * will never take it: an unknown parameter (before Postgres 14, or a
+ * Postgres-compatible database without it) or a value its platform refuses.
+ */
+function refusesClientCheck(error: unknown): boolean {
+   const code = (error as { code?: unknown } | undefined)?.code;
+   return code === "42704" || code === "22023";
 }
 
 /** Whether `error`, from a login, is the database or a pooler refusing for lack of connections. */
@@ -250,6 +283,9 @@ export function sendCancel(client: Client): Promise<void> {
 export function postgresSessionDriver(
    spec: PostgresSessionSpec,
 ): SessionDriver<PgSession> {
+   // Once the database has refused the build lane's client check, it is not
+   // asked again: the answer is the server's, not the session's.
+   let clientCheckRefused = false;
    return {
       async open() {
          const client = new Client({
@@ -307,11 +343,39 @@ export function postgresSessionDriver(
             throw markSessionSetupFailure(err);
          });
          session.laneSettings = sql;
+         // A build session only: its statement ends when Publisher's process
+         // does, rather than running on as an orphan. Best-effort: a
+         // database that refuses it builds without it.
+         if (lane === "build" && !clientCheckRefused) {
+            await session.client
+               .query(BUILD_CLIENT_CHECK_SQL)
+               .catch((err: unknown) => {
+                  if (refusesClientCheck(err)) {
+                     clientCheckRefused = true;
+                     return;
+                  }
+                  // The session itself failed (the connection's own error, a
+                  // terminated backend, class 08 or 57P, which arrives
+                  // before the client's own `error` and `end`): the lend
+                  // fails as the lane settings' would, so the broker
+                  // replaces the session rather than lend a dead one. Any
+                  // other database answer leaves the session usable.
+                  if (session.closed || brokeSession(session, err)) {
+                     throw markSessionSetupFailure(err);
+                  }
+               });
+         }
       },
       cancel: (session) => sendCancel(session.client),
       close(session) {
          if (session.closed) return;
          session.closed = true;
+         // A row stream on the session (Malloy's runSQLStream) fails on the
+         // client's `error`, never on its end: pg-cursor's close waits for a
+         // reply the closed socket never sends, so a statement that ignored
+         // its cancel would hang its stream, and the lease under it, for
+         // good. The session's own listener (open) always hears it too.
+         session.client.emit("error", new Error("the session was closed"));
          // pg's end() can wait on a socket that already closed: never awaited.
          session.client.end().catch(() => undefined);
       },
@@ -506,23 +570,34 @@ export function mayLeaveCustomSetting(first: unknown): boolean {
 }
 /**
  * A `pg.Pool` as Malloy's `PooledPostgresConnection` uses one (`query`,
- * `connect` and a client's `release`, `end`), over a broker member: every
- * statement takes a lease from the broker in its scope's lane.
+ * `connect` and a client's `release`, `end`), over two broker members of
+ * one connection: its own, whose `query` and `build` pools take its
+ * queries and builds, and its catalog connection, which takes every catalog
+ * read (the `metadata` lane). This is the router: whichever lane a
+ * statement's scope or its caller names, a catalog read never enters the
+ * user connection's pools.
  */
 export class BrokeredPgPool {
    constructor(
       private readonly member: BrokerMember<PgSession>,
       /** The connection's own `statementTimeoutMilliseconds`, which wins when lower. */
       private readonly connectionStatementTimeoutMs?: number,
+      /** Its catalog connection; absent for a connection test's pool, which logs in on its catalog connection's token. */
+      private readonly catalog?: BrokerMember<PgSession>,
    ) {}
 
    get connectionName(): string {
       return this.member.connectionName;
    }
 
-   /** Statements of this pool's database waiting for a session now. */
+   /** Statements of this connection waiting for a session now, its catalog connection's included. */
    get waitingCount(): number {
-      return this.member.waiting();
+      return this.member.waiting() + (this.catalog?.waiting() ?? 0);
+   }
+
+   /** The member a statement in `lane` is lent from. */
+   private memberFor(lane: Lane): BrokerMember<PgSession> {
+      return lane === "metadata" && this.catalog ? this.catalog : this.member;
    }
 
    async query(
@@ -530,7 +605,7 @@ export class BrokeredPgPool {
       values?: unknown[],
    ): Promise<QueryResult | QueryResult[]> {
       const [lane, path] = laneOf("query", "query");
-      const lease = await this.member.acquire(lane, path);
+      const lease = await this.memberFor(lane).acquire(lane, path);
       let destroy = false;
       const client = lease.session.client;
       if (mayLeaveCustomSetting(text)) {
@@ -578,9 +653,18 @@ export class BrokeredPgPool {
       defaultLane: Lane = "query",
       defaultPath = "query",
    ): Promise<Client & { release(err?: unknown): void }> {
-      const [lane, path] = laneOf(defaultLane, defaultPath);
+      const [scopeLane, scopePath] = laneOf(defaultLane, defaultPath);
+      // An explicit catalog read (getClient()'s `.sql()` schema read) is a
+      // catalog read whatever lane its caller's scope names: a build's or
+      // an extract's scope must not send it to the build pool.
+      const explicitCatalog = defaultLane === "metadata";
+      const lane: Lane = explicitCatalog ? "metadata" : scopeLane;
+      const path =
+         explicitCatalog && currentSessionScope()?.lane !== "metadata"
+            ? defaultPath
+            : scopePath;
       // Asked for before the caller is marked as holding it.
-      const leased = this.member.acquire(lane, path);
+      const leased = this.memberFor(lane).acquire(lane, path);
       // The caller holds this lease past this call (a row stream it reads):
       // until it comes back, the caller must not wait for a second one.
       const hold = { active: true };
@@ -622,9 +706,13 @@ export class BrokeredPgPool {
       );
    }
 
-   /** Leave the database's pool: idle sessions close; resolves once every session it lent is back. */
+   /**
+    * Leave the broker, the catalog connection with the connection, so an SSH
+    * tunnel never closes behind a live catalog session: idle sessions close;
+    * resolves once every session either lent is back.
+    */
    async end(): Promise<void> {
-      await this.member.close();
+      await Promise.all([this.member.close(), this.catalog?.close()]);
    }
 
    on(): this {
@@ -632,25 +720,29 @@ export class BrokeredPgPool {
    }
 }
 
-/** Register one Postgres connection with the process's broker. */
 /** Numbers each connection test's own session group. */
 let probeGroups = 0;
 
+/**
+ * Register one Postgres connection with the process's broker: its own
+ * member and its catalog connection, a second member on the same login
+ * (the same client config, setup and pooler, so through the same tunnel)
+ * with its own pools, token bucket and breaker.
+ */
 export function brokeredPgPool(args: {
    connectionName: string;
    clientConfig: ClientConfig;
    setup: (client: Client) => Promise<void>;
    setupSQL?: string;
    statementTimeoutMs?: number;
-   /** The far end, for an SSH-tunnelled connection; else where the config connects. */
-   databaseKey?: string;
-   sessionLimit?: number;
    pooler?: "none" | "transaction";
    buildStatementTimeoutMs?: number;
    /** A connection test's: a group of its own, never reused, so every session is a fresh login. */
    probe?: boolean;
-   /** The environment that names the connection, for /status. */
+   /** The environment that names the connection: half its identity. */
    environment?: string;
+   /** The connection's own pool sizes, over the settings'. */
+   poolSizes?: { query?: number; build?: number };
 }): BrokeredPgPool {
    const pooler = args.pooler ?? "none";
    // Sessions differ by their build timeout too: their lane settings say so.
@@ -663,42 +755,60 @@ export function brokeredPgPool(args: {
            args.setupSQL,
            `${pooler}|build:${args.buildStatementTimeoutMs ?? ""}`,
         );
-   const member = sessionBroker().register<PgSession>({
-      databaseKey:
-         args.databaseKey ??
-         postgresDatabaseKey(postgresTarget(args.clientConfig)),
+   const driver = postgresSessionDriver({
+      clientConfig: args.clientConfig,
+      setup: args.setup,
+      ...(args.statementTimeoutMs !== undefined
+         ? { statementTimeoutMs: args.statementTimeoutMs }
+         : {}),
+      ...(args.buildStatementTimeoutMs !== undefined
+         ? { buildStatementTimeoutMs: args.buildStatementTimeoutMs }
+         : {}),
+   });
+   const common = {
       groupKey,
-      ...(args.probe
-         ? {}
-         : { onGroupRetired: () => retirePostgresGroupKey(groupKey) }),
       connectionName: args.connectionName,
       ...(args.environment !== undefined
          ? { environment: args.environment }
          : {}),
-      ...(args.sessionLimit !== undefined
-         ? { sessionLimit: args.sessionLimit }
+      ...(args.poolSizes ? { poolSizes: args.poolSizes } : {}),
+      // A pooler's logins are per statement and skip the bucket; a
+      // connection test's still take a token, so tests stay bounded by the
+      // catalog connection's burst behind a pooler too.
+      ...(pooler === "transaction" && !args.probe
+         ? { loginRateExempt: true }
          : {}),
+      driver,
+   };
+   // Each member retires the key only once neither still uses the group,
+   // nor another connection with the same login.
+   let groupsLive = args.probe ? 0 : 2;
+   const onGroupRetired = () => {
+      if (--groupsLive === 0 && !sessionBroker().groupInUse(groupKey)) {
+         retirePostgresGroupKey(groupKey);
+      }
+   };
+   const member = sessionBroker().register<PgSession>({
+      ...common,
+      ...(args.probe ? {} : { onGroupRetired }),
       // A probe's session is closed after its statement, never kept, and its
-      // statement takes the probe allowance, not the metadata lane's.
+      // statement logs in on its catalog connection's token, outside every pool.
       reuse: pooler === "none" && !args.probe,
       ...(args.probe ? { probe: true as const } : {}),
-      // A pooler's logins are per statement; a probe's still take a token.
-      ...(pooler === "transaction" ? { loginRateExempt: true } : {}),
-      driver: postgresSessionDriver({
-         clientConfig: args.clientConfig,
-         setup: args.setup,
-         ...(args.statementTimeoutMs !== undefined
-            ? { statementTimeoutMs: args.statementTimeoutMs }
-            : {}),
-         ...(args.buildStatementTimeoutMs !== undefined
-            ? { buildStatementTimeoutMs: args.buildStatementTimeoutMs }
-            : {}),
-      }),
    });
-   return new BrokeredPgPool(member, args.statementTimeoutMs);
+   if (args.probe) {
+      return new BrokeredPgPool(member, args.statementTimeoutMs);
+   }
+   const catalog = sessionBroker().register<PgSession>({
+      ...common,
+      role: "catalog",
+      onGroupRetired,
+      reuse: pooler === "none",
+   });
+   return new BrokeredPgPool(member, args.statementTimeoutMs, catalog);
 }
 
-/** A member no statement is lent from: it only declares its connection on its database. */
+/** A member no statement is lent from: it only declares its connection. */
 const DECLARED: SessionDriver<PgSession> = {
    open: () =>
       Promise.reject(new Error("a declared connection opens no session")),
@@ -711,27 +821,24 @@ const DECLARED: SessionDriver<PgSession> = {
 };
 
 /**
- * Declare a configured connection on its database before its first use, so
- * /status lists the database and its `sessionLimit` lowers the cap from the
- * start. Opens no session. Returns how to withdraw the declaration.
+ * Declare a configured connection before its first use, so /status lists it
+ * from load. Opens no session. Returns how to withdraw the declaration.
  */
 export function declarePostgresConnection(args: {
-   databaseKey: string;
    connectionName: string;
    environment?: string;
-   sessionLimit?: number;
+   /** The connection's own pool sizes, which /status reports before it opens. */
+   poolSizes?: { query?: number; build?: number };
 }): () => Promise<void> {
    const member = sessionBroker().register<PgSession>({
-      databaseKey: args.databaseKey,
       groupKey: "declared",
       connectionName: args.connectionName,
       ...(args.environment !== undefined
          ? { environment: args.environment }
          : {}),
-      ...(args.sessionLimit !== undefined
-         ? { sessionLimit: args.sessionLimit }
-         : {}),
+      ...(args.poolSizes ? { poolSizes: args.poolSizes } : {}),
       reuse: false,
+      declared: true,
       driver: DECLARED,
    });
    return () => member.close();

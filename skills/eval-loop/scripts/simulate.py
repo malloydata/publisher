@@ -1135,10 +1135,14 @@ def prune_lattice(tables: list[dict[str, Any]],
     the same queries is dropped (it is dominated: larger, no more useful).
     Then at most LATTICE_CAP are kept, most weighted live time covered
     first, then fewest grain fields. Returns (kept, cut by the cap)."""
+    same: dict[tuple[str, ...], list[frozenset[str]]] = {}  # the grains of the candidates covering each set
     for t in tables:
         t["covers"] = sorted(str(r["qid"]) for r in rs if covers(t, r)[0])
-    kept = [t for t in tables if not any(
-        o is not t and set(o["grain"]) < set(t["grain"]) and o["covers"] == t["covers"] for o in tables)]
+        same.setdefault(tuple(t["covers"]), []).append(frozenset(t["grain"]))
+    # Only a candidate covering the same queries can dominate one, so each is
+    # compared within its group, not with every other candidate (40 queries
+    # made about 114 million pairs).
+    kept = [t for t in tables if not any(g < frozenset(t["grain"]) for g in same[tuple(t["covers"])])]
     weight = {str(r["qid"]): (r.get("median_ms") or 0) * (r.get("count") or 1) for r in rs}
     kept.sort(key=lambda t: (-sum(weight.get(q, 0) for q in t["covers"]), len(t["grain"]), t["grain"]))
     return kept[:LATTICE_CAP], kept[LATTICE_CAP:]
@@ -1715,6 +1719,12 @@ def block_tables(tables: list[dict[str, Any]],
 STORED_RESULT_KINDS = ("view", "query")
 
 
+def table_kind(served_kind: str | None) -> str | None:
+    """The plan's kind of table for a path report's kind: a stored view or
+    named query is the plan's `answer`; every other kind is spelt the same."""
+    return "answer" if served_kind in STORED_RESULT_KINDS else served_kind
+
+
 def served_coverage(tables: list[dict[str, Any]], served: list[dict[str, Any]]) -> list[str]:
     """Which queries each table answers, read off a replay of the candidate
     under simulated materialization: the path report's table, matched to a
@@ -1911,7 +1921,7 @@ def score(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
         evidence = (obj.get("stored_reads") or {}).get(str(r.get("qid"))) or {}
         gap, probed_out = (obj.get("probe_gaps") or {}).get(str(src)), False
         for t in [] if (fail or hit) else routed:
-            no = next((x for x in evidence.get("refused") or [] if x["kind"] == t["kind"]), None)
+            no = next((x for x in evidence.get("refused") or [] if table_kind(x["kind"]) == t["kind"]), None)
             ok, w = covers(t, r, unstored_joins=joined_sources(r, obj) - stored, probe_gap=gap,
                            replay_refused=no)
             if diagnose_rules.miss_code(w) == "COLLATION_PROBE":
@@ -1949,7 +1959,7 @@ def score(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
             # warehouse does is known only from a replay in which a built
             # table of its kind answered it. Otherwise the stored read is
             # assumed, and said to be.
-            collation = ("served" if any(x["kind"] == hit["kind"] for x in evidence.get("served") or [])
+            collation = ("served" if any(table_kind(x["kind"]) == hit["kind"] for x in evidence.get("served") or [])
                          else "unknown")
         else:
             new = lo = hi = was

@@ -55,9 +55,9 @@ import {
    duckDBMemoryLimitSource,
    memoryCeiling,
    getQueryMetadataMode,
-   isPackageInlineFieldsEnabled,
    embeddingStartupNotices,
    getRetrievalConfig,
+   runShutdownWaits,
 } from "./config";
 import { setRetrievalConfig } from "./retrieval/config";
 import { checkHeapConfiguration } from "./heap_check";
@@ -212,6 +212,12 @@ export function startMaterializationSchedulerFromEnv(
       return null;
    }
    const scheduler = new MaterializationScheduler(store, service, config);
+   // A move of a package's `latest` re-arms its package-scoped schedule.
+   // Listeners run under the move's lock, so this one only marks the
+   // scheduler's in-memory state and returns (fire-and-forget).
+   store.addLatestMovedListener((environmentName, packageName) => {
+      scheduler.latestMoved(environmentName, packageName);
+   });
    scheduler.start();
    // No scheduled fire may start a build a shutdown would cut, whatever began
    // the shutdown: SIGTERM, shutdown(), or a stuck memory governor's exit.
@@ -241,7 +247,6 @@ function prometheusMetricsHandler() {
  */
 export function prepareBoot(): void {
    getQueryMetadataMode();
-   isPackageInlineFieldsEnabled();
    acceptBundledExperimentalDialects();
 }
 
@@ -287,6 +292,7 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
    const SHUTDOWN_GRACEFUL_CLOSE_TIMEOUT_SECONDS = settings.get(
       "shutdown.gracefulCloseTimeoutSeconds",
    );
+   const RUN_SHUTDOWN_WAITS = runShutdownWaits();
    // The app directory sits next to this bundled file, under ESM and under npx.
    const __filename_esm = fileURLToPath(import.meta.url);
    const ROOT = path.join(path.dirname(__filename_esm), "app");
@@ -309,9 +315,6 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
    // `admin` reads like a privilege level; the line says it is the admin API alone.
    logger.info(`Process role: ${PROCESS_ROLE_SUMMARY[settings.get("role")]}`);
    logger.info(`DuckDB extension-fetch policy: ${getExtensionFetchPolicy()}`);
-   logger.info(
-      `Package inline fields (PUBLISHER_PACKAGE_INLINE_FIELDS): ${isPackageInlineFieldsEnabled() ? "on" : "off"}`,
-   );
    // Validated (and the spill directory created) at boot: the health probes never
    // touch DuckDB, so a bad limit or directory would otherwise leave a pod
    // reporting ready while every query failed. `SET temp_directory` accepts a
@@ -550,6 +553,25 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
    // Deleting or unloading a package aborts its running builds first.
    environmentStore.setPackageRetiringHook((environmentName, packageName) =>
       materializationService.abortPackageRuns(environmentName, packageName),
+   );
+   // Deleting a package (or an environment, package by package) drops the
+   // tables its auto-runs built before anything of it goes, and fails the
+   // delete with the package intact when any is left (SD-N7, SD-A7).
+   environmentStore.setPackageReclaimHook((environment, packageName) =>
+      materializationService.reclaimer.reclaimDeletingPackage(
+         environment,
+         packageName,
+      ),
+   );
+   // Moving `latest` stops the builds of the package's shared tables for
+   // every other version (SD-F9(ii)).
+   environmentStore.addLatestMovedListener(
+      (environmentName, packageName, latest) =>
+         materializationService.abortNonLatestPackageBuilds(
+            environmentName,
+            packageName,
+            latest,
+         ),
    );
    // Deleting a version stops its builds and reclaims those tables, in the
    // background, once its row is gone.
@@ -829,6 +851,11 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
       }
 
       const otherServers = adminServer ? [adminServer] : [];
+      // A shutdown interrupts the materialization runs in this process, and
+      // waits for them to unwind, before the store closes: whatever began it.
+      onShutdownBegin(() =>
+         materializationService.stopRunsForShutdown(RUN_SHUTDOWN_WAITS),
+      );
       // A stuck memory governor's exit takes the shutdown SIGTERM takes, minus
       // the drain (readiness has been failing for memory.stuckExitAfterMs), so
       // access records and telemetry are flushed and the store is closed.
@@ -841,7 +868,10 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
          memoryGovernor?.setExit((code) =>
             exitStuckProcess(
                code,
-               SHUTDOWN_GRACEFUL_CLOSE_TIMEOUT_SECONDS,
+               // The runs' waits come before the graceful-close wait.
+               SHUTDOWN_GRACEFUL_CLOSE_TIMEOUT_SECONDS +
+                  (RUN_SHUTDOWN_WAITS.drainMs + RUN_SHUTDOWN_WAITS.cancelMs) /
+                     1000,
                () =>
                   // The scheduler stops as the shutdown begins (onShutdownBegin).
                   drainAndShutdown(

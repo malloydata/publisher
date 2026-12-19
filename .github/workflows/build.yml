@@ -50,6 +50,7 @@ jobs:
     outputs:
       skip: ${{ steps.gate.outputs.skip }}
       reason: ${{ steps.gate.outputs.reason }}
+      dlt_live: ${{ steps.dlt_live.outputs.run }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -82,6 +83,7 @@ jobs:
           checks: |
             Typecheck
             Lint and check formatting
+            dlt child contract
             Docker smoke test
             npx test
             bun-direct test
@@ -92,6 +94,51 @@ jobs:
             Cross Platform Tests / Linux: server unit (2/2)
             Cross Platform Tests / Linux: server integration
             Cross Platform Tests / Linux: SDK, Console, skills, examples, scripts, CLI, scaffolder
+      # Whether the change reaches what the dlt-sync lifecycle runs against: the skill, and the
+      # admin load and sqlQuery routes it drives. That test is a step of `npx test`, a required
+      # check that must report on every change, so it is scoped here and not by a `paths:` filter.
+      # A push, or a diff this cannot read, runs it.
+      - id: dlt_live
+        shell: bash
+        run: |
+          run=true
+          if [ "$GITHUB_EVENT_NAME" = pull_request ] || [ "$GITHUB_EVENT_NAME" = merge_group ]; then
+            if files=$(git diff --name-only HEAD^1 HEAD); then
+              if ! grep -Eq '^(skills/dlt-sync/|docs/dlt-child-protocol\.yaml|packages/server/src/(service/(catalog_admin|connection|connection_public_view|connection_config|connection_type|managed_catalog_scope|single_select)\.ts|service/dialects/ducklake|service/materialization/run/|controller/connection\.controller\.ts|routes/(admin|api)\.ts))' <<<"$files"; then
+                run=false
+              fi
+            fi
+          fi
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+
+  # The checks over the docs themselves (scripts/ci): the upgrading guides'
+  # repeated rows and the docs-only gate's own rules. Not gated, so a
+  # documentation-only change, which skips every suite, still runs them; they
+  # read files and git only, so there is no install.
+  docs_checks:
+    name: Docs checks
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          # The golden rule below compares the pull request with its base.
+          fetch-depth: 0
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+      - name: Run the docs checks
+        run: bun test ./scripts/ci/upgrading-guides.spec.ts ./scripts/ci/docs-only.spec.ts ./scripts/ci/checked-docs.spec.ts
+      # A pull request that changes a golden recording what a build writes
+      # says whether stored addresses follow: a scheme or epoch bump, or an
+      # `address: shape-only <dialects>` changeset line
+      # (packages/server/scripts/address_golden_rule.ts). No install needed.
+      - name: The address golden rule
+        if: github.event_name == 'pull_request'
+        run: bun packages/server/scripts/check-address-goldens.ts "origin/${{ github.base_ref }}"
 
   lint:
     name: Typecheck
@@ -196,6 +243,35 @@ jobs:
       # up without editing this file.
       - name: Run skills Python tests
         run: bun run test:skills-python
+  # The dlt child (skills/dlt-sync/scripts/dlt_sync.py sync) against its contract
+  # (docs/dlt-child-protocol.yaml), `run` against a fake Publisher, and `check` end to end.
+  # All need dlt and pyarrow at their pins, which `uv run` installs; the same
+  # tests skip in `test:skills-python`, which has none.
+  skills_dlt:
+    name: dlt child contract
+    needs: test_gate
+    if: ${{ !cancelled() && needs.test_gate.outputs.skip != 'true' }}
+    runs-on: ${{ vars.CREDIBLE_RUNNERS == 'true' && 'credible-ubuntu-24.04' || 'ubuntu-latest' }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Setup uv
+        uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
+        with:
+          version: "0.13.6"
+          enable-cache: false
+      - name: Check the script's lock holds its header's pins
+        working-directory: skills/dlt-sync/scripts
+        run: uv lock --check --script dlt_sync.py
+      - name: Run the dlt child contract, run, check, behaviour, unit and lock tests
+        working-directory: skills/dlt-sync/scripts
+        # A skipped test must not pass here: this job is the only place the child runs against its contract.
+        env:
+          DLT_CONTRACT_REQUIRED: "1"
+        # The lock is what the -dlt image installs. pydantic and pandas are what a source may yield items of; the tests need them, the child never does.
+        run: >-
+          uv run --with-requirements ../requirements.lock.txt --with pydantic==2.14.4 --with pandas==3.1.2
+          python -m unittest dlt_child_contract_test dlt_run_test dlt_check_test dlt_behavior_test dlt_sync_test dlt_lock_test
   # Smoke-tests the built server under two invocation scenarios.
   #
   # Note on scope: the published `bin` entry uses `#!/usr/bin/env node`, so the
@@ -225,6 +301,17 @@ jobs:
     if: ${{ !cancelled() && needs.test_gate.outputs.skip != 'true' }}
     runs-on: ${{ vars.CREDIBLE_RUNNERS == 'true' && 'credible-ubuntu-24.04' || 'ubuntu-latest' }}
     timeout-minutes: 30
+    # The catalog database of the dlt lifecycle test below (npx only); the other leg never connects to it.
+    # From AWS's mirror, as connection-integration-tests.yml pulls it: Docker Hub rate-limits GitHub's runners.
+    services:
+      postgres:
+        image: public.ecr.aws/docker/library/postgres:16
+        env:
+          POSTGRES_PASSWORD: dev
+        ports:
+          - 5433:5432
+        options: >-
+          --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 12
     strategy:
       fail-fast: false
       matrix:
@@ -377,14 +464,31 @@ jobs:
       # the history package over a record the real writers made, serve it
       # with this job's built server and compare rows. The skills Python job
       # has no built server, so these run here, and a missing server fails.
-      # history_model_test, convert_record_test and record_test read the model
+      # history_model_test and record_test read the model
       # through Publisher too (history_server.model_rows), beside the writers.
       - name: History model through Publisher (npx only)
         if: matrix.runtime == 'npx'
         working-directory: skills/eval-loop/scripts
         env:
           HISTORY_SERVER_REQUIRED: "1"
-        run: python3 -m unittest history_malloy_test history_model_test convert_record_test record_test
+        run: python3 -m unittest history_malloy_test history_model_test record_test
+      # After the DuckDB CLI step: that step skips when uv is on PATH, and this one puts it there.
+      - name: Setup uv
+        if: matrix.runtime == 'npx' && needs.test_gate.outputs.dlt_live != 'false'
+        uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
+        with:
+          version: "0.13.6"
+          enable-cache: false
+      # The dlt-sync skill's whole lifecycle against this job's own build: its setup, a first run,
+      # a model over the tables, a rerun, new rows, a snapshot expiry, a refused range, an emptied
+      # replace and a reset. The test starts its own server, over the Postgres service, from the
+      # built entry `npm link` just linked, and leaves the server this job started alone.
+      - name: dlt-sync lifecycle against this build (npx only)
+        if: matrix.runtime == 'npx' && needs.test_gate.outputs.dlt_live != 'false'
+        working-directory: skills/dlt-sync/scripts
+        env:
+          DLT_LIVE_PUBLISHER: ${{ github.workspace }}/packages/server/dist/server.mjs
+        run: uv run --with-requirements ../requirements.lock.txt python -m unittest dlt_publisher_live_test
 
   # The same two checks when the test gate skips, passed without running. A
   # matrix job skipped by `if:` reports its name unexpanded ("${{ matrix.runtime }}

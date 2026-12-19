@@ -459,6 +459,44 @@ export const CONTRACT: Record<string, Case[]> = {
          expect: fails("PUBLISHER_CONTRACT_LARGE_COLUMNS"),
       },
    ],
+   "inputs.recheckSweepSeconds": [
+      { name: "unset is 0, off", expect: value(0) },
+      {
+         name: "PUBLISHER_INPUTS_RECHECK_SWEEP_SECONDS",
+         env: { PUBLISHER_INPUTS_RECHECK_SWEEP_SECONDS: "900" },
+         expect: value(900),
+      },
+      {
+         name: "--inputs-recheck-sweep-seconds",
+         argv: ["--inputs-recheck-sweep-seconds", "600"],
+         expect: value(600),
+      },
+      {
+         name: "the file key",
+         file: { inputs: { recheckSweepSeconds: 300 } },
+         expect: value(300),
+      },
+      {
+         name: "1700000 is the most",
+         env: { PUBLISHER_INPUTS_RECHECK_SWEEP_SECONDS: "1700000" },
+         expect: value(1_700_000),
+      },
+      {
+         name: "above 1700000 is refused, past what a timer can wait",
+         env: { PUBLISHER_INPUTS_RECHECK_SWEEP_SECONDS: "1700001" },
+         expect: fails("PUBLISHER_INPUTS_RECHECK_SWEEP_SECONDS"),
+      },
+      {
+         name: "a negative value is refused",
+         env: { PUBLISHER_INPUTS_RECHECK_SWEEP_SECONDS: "-1" },
+         expect: fails("PUBLISHER_INPUTS_RECHECK_SWEEP_SECONDS"),
+      },
+      {
+         name: "not a number",
+         env: { PUBLISHER_INPUTS_RECHECK_SWEEP_SECONDS: "hourly" },
+         expect: fails("PUBLISHER_INPUTS_RECHECK_SWEEP_SECONDS"),
+      },
+   ],
    frameAncestors: [
       { name: "unset", expect: value("'self'") },
       {
@@ -561,39 +599,6 @@ export const CONTRACT: Record<string, Case[]> = {
          name: "a file that cannot be parsed fails startup, where it gave the default",
          file: "{ not json",
          expect: fails("Failed to parse"),
-      },
-   ],
-   packageInlineFields: [
-      { name: "unset", expect: value(false) },
-      {
-         name: "PUBLISHER_PACKAGE_INLINE_FIELDS off",
-         env: { PUBLISHER_PACKAGE_INLINE_FIELDS: "off" },
-         expect: value(false),
-      },
-      {
-         name: "on",
-         env: { PUBLISHER_PACKAGE_INLINE_FIELDS: "on" },
-         expect: value(true),
-      },
-      {
-         name: "any case, with surrounding space",
-         env: { PUBLISHER_PACKAGE_INLINE_FIELDS: " OFF " },
-         expect: value(false),
-      },
-      {
-         name: "blank",
-         env: { PUBLISHER_PACKAGE_INLINE_FIELDS: "" },
-         expect: value(false),
-      },
-      {
-         name: "a boolean spelling is not one of its two values, and fails",
-         env: { PUBLISHER_PACKAGE_INLINE_FIELDS: "false" },
-         expect: fails("PUBLISHER_PACKAGE_INLINE_FIELDS"),
-      },
-      {
-         name: "the file, under its key",
-         file: { packageInlineFields: "off" },
-         expect: value(false),
       },
    ],
    modelPage: [
@@ -1607,43 +1612,36 @@ export const CONTRACT: Record<string, Case[]> = {
          expect: fails("PUBLISHER_QUERY_METADATA"),
       },
    ],
-   "sessions.perDatabase": [
-      { name: "unset", expect: value(5) },
+   "sessions.queryPoolSize": [
+      { name: "unset", expect: value(4) },
       {
-         name: "PUBLISHER_SESSIONS_PER_DATABASE",
-         env: { PUBLISHER_SESSIONS_PER_DATABASE: "10" },
-         expect: value(10),
+         name: "PUBLISHER_SESSIONS_QUERY_POOL_SIZE",
+         env: { PUBLISHER_SESSIONS_QUERY_POOL_SIZE: "6" },
+         expect: value(6),
       },
       {
-         name: "the deprecated PUBLISHER_POSTGRES_POOL_MAX",
-         env: { PUBLISHER_POSTGRES_POOL_MAX: "7" },
-         expect: value(7),
-      },
-      {
-         name: "the deprecated postgres.poolMax in the file",
-         file: { postgres: { poolMax: 3 } },
-         expect: value(3),
-      },
-      {
-         // Deployments set this today: it must read as exactly 10 per database.
-         name: "the deprecated postgres.poolMax: 10 in the file",
-         file: { postgres: { poolMax: 10 } },
-         expect: value(10),
-      },
-      {
-         name: "the deprecated PUBLISHER_POSTGRES_POOL_MAX=10",
+         // Retired, not translated: it sizes nothing.
+         name: "the retired PUBLISHER_POSTGRES_POOL_MAX=10",
          env: { PUBLISHER_POSTGRES_POOL_MAX: "10" },
-         expect: value(10),
-      },
-      {
-         name: "blank",
-         env: { PUBLISHER_SESSIONS_PER_DATABASE: "" },
-         expect: value(5),
+         expect: warned(4, "PUBLISHER_POSTGRES_POOL_MAX is ignored"),
       },
       {
          name: "0 is refused",
-         env: { PUBLISHER_SESSIONS_PER_DATABASE: "0" },
-         expect: fails("PUBLISHER_SESSIONS_PER_DATABASE"),
+         env: { PUBLISHER_SESSIONS_QUERY_POOL_SIZE: "0" },
+         expect: fails("PUBLISHER_SESSIONS_QUERY_POOL_SIZE"),
+      },
+   ],
+   "sessions.buildPoolSize": [
+      { name: "unset", expect: value(2) },
+      {
+         name: "PUBLISHER_SESSIONS_BUILD_POOL_SIZE",
+         env: { PUBLISHER_SESSIONS_BUILD_POOL_SIZE: "3" },
+         expect: value(3),
+      },
+      {
+         name: "the retired PUBLISHER_SESSIONS_PER_DATABASE=10",
+         env: { PUBLISHER_SESSIONS_PER_DATABASE: "10" },
+         expect: warned(2, "PUBLISHER_SESSIONS_PER_DATABASE is ignored"),
       },
    ],
    "sessions.total": [
@@ -1712,14 +1710,6 @@ export const CONTRACT: Record<string, Case[]> = {
          expect: value(2),
       },
    ],
-   "sessions.statementsPerDatabase": [
-      { name: "unset: the session cap", expect: value(null) },
-      {
-         name: "PUBLISHER_SESSIONS_STATEMENTS_PER_DATABASE",
-         env: { PUBLISHER_SESSIONS_STATEMENTS_PER_DATABASE: "3" },
-         expect: value(3),
-      },
-   ],
    "sessions.breaker": [
       { name: "unset", expect: value(true) },
       {
@@ -1763,14 +1753,14 @@ export const CONTRACT: Record<string, Case[]> = {
          name: "unset",
          expect: value(
             "SET statement_timeout = 30000; " +
-               "SET lock_timeout = 5000; SET default_transaction_read_only = on; SET idle_in_transaction_session_timeout = 60000; SET application_name = 'malloy-publisher/metadata/probe'",
+               "SET lock_timeout = 5000; SET default_transaction_read_only = on; SET idle_in_transaction_session_timeout = 60000; SET application_name = 'malloy-publisher/catalog/probe'",
          ),
       },
       {
          name: "0 sets none",
          env: { PUBLISHER_SESSIONS_METADATA_STATEMENT_TIMEOUT_MS: "0" },
          expect: value(
-            "SET lock_timeout = 5000; SET default_transaction_read_only = on; SET idle_in_transaction_session_timeout = 60000; SET application_name = 'malloy-publisher/metadata/probe'",
+            "SET lock_timeout = 5000; SET default_transaction_read_only = on; SET idle_in_transaction_session_timeout = 60000; SET application_name = 'malloy-publisher/catalog/probe'",
          ),
       },
    ],
@@ -2895,6 +2885,43 @@ export const CONTRACT: Record<string, Case[]> = {
          name: "not a number fails",
          env: { SHUTDOWN_GRACEFUL_CLOSE_TIMEOUT_SECONDS: "abc" },
          expect: fails("SHUTDOWN_GRACEFUL_CLOSE_TIMEOUT_SECONDS"),
+      },
+   ],
+   // In milliseconds: what the shutdown waits.
+   "shutdown.runDrainSeconds": [
+      { name: "unset waits for no run to finish", expect: value(0) },
+      {
+         name: "PUBLISHER_SHUTDOWN_RUN_DRAIN_SECONDS",
+         env: { PUBLISHER_SHUTDOWN_RUN_DRAIN_SECONDS: "30" },
+         expect: value(30_000),
+      },
+      {
+         name: "--shutdown-run-drain-seconds",
+         argv: ["--shutdown-run-drain-seconds", "45"],
+         expect: value(45_000),
+      },
+      {
+         name: "negative fails",
+         env: { PUBLISHER_SHUTDOWN_RUN_DRAIN_SECONDS: "-1" },
+         expect: fails("PUBLISHER_SHUTDOWN_RUN_DRAIN_SECONDS"),
+      },
+   ],
+   "shutdown.runCancelSeconds": [
+      { name: "unset waits 10 s for runs to unwind", expect: value(10_000) },
+      {
+         name: "PUBLISHER_SHUTDOWN_RUN_CANCEL_SECONDS",
+         env: { PUBLISHER_SHUTDOWN_RUN_CANCEL_SECONDS: "0" },
+         expect: value(0),
+      },
+      {
+         name: "--shutdown-run-cancel-seconds",
+         argv: ["--shutdown-run-cancel-seconds", "20"],
+         expect: value(20_000),
+      },
+      {
+         name: "not a number fails",
+         env: { PUBLISHER_SHUTDOWN_RUN_CANCEL_SECONDS: "abc" },
+         expect: fails("PUBLISHER_SHUTDOWN_RUN_CANCEL_SECONDS"),
       },
    ],
 
