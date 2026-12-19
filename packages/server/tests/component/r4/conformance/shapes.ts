@@ -284,6 +284,19 @@ const POSTGRES_NEST: Gap = {
       "the Postgres stand-in stores the nest in types the model does not declare (served-copy-not-served), so the served copy declines the source and it answers live",
 };
 
+/**
+ * `inline=` on a string key is built only where Publisher proves both sides
+ * compare under one collation (docs/materialization.md, `inline=`): never
+ * on Snowflake, whose collations it does not read, and on BigQuery and
+ * Postgres only when both sides are plain columns of tables, which a
+ * `wh.sql()` source and a query source are not. The source answers live.
+ */
+const STRING_KEY_UNREAD: Gap = {
+   kind: "live",
+   reason:
+      "inline= on a string key whose collation Publisher cannot read (Snowflake; a side that is not a plain table column) is refused, so the source answers live (materialize-not-built)",
+};
+
 export const SHAPES: Shape[] = [
    {
       name: "baseline",
@@ -650,13 +663,8 @@ source: nested is orders_raw -> {
             malloy:
                "run: nested -> { group_by: region; aggregate: t is total.sum() }",
             gaps: {
-               // The warehouse conformance variant (warehouse/warehouse_shapes.ts).
-               "snowflake:materialize_database": {
-                  kind: "live",
-                  reason:
-                     "Snowflake stores the database table's nest as ARRAY/VARIANT, so the served copy declines the source and it answers live",
-               },
-               // The local Postgres stand-in.
+               // The local Postgres stand-in. Snowflake serves this query
+               // from the table: it leaves the nest out per query.
                "postgres:materialize_database": POSTGRES_NEST,
             },
          },
@@ -1491,6 +1499,14 @@ source: enriched_ext is enriched extend {
    {
       name: "materialize: an inline join_one on a composite key",
       extract: { refusal: "[extract-not-query]", reason: NOT_QUERY },
+      // The warehouse conformance variant: each warehouse refuses the
+      // string key (region) and the source answers live. A query's own gap
+      // is read first.
+      gaps: {
+         "snowflake:materialize_database": STRING_KEY_UNREAD,
+         "bigquery:materialize_database": STRING_KEY_UNREAD,
+         "postgres:materialize_database": STRING_KEY_UNREAD,
+      },
       about: "#(materialize) inline= on a join_one keyed by (region, order_date): each order meets its region's day, stored as columns of the order (v2 only)",
       variants: ["materialize_database"],
       files: {

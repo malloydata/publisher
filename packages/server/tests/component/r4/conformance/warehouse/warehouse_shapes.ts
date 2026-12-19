@@ -216,7 +216,7 @@ source: typed_r is typed_raw extend {
    },
    {
       name: "warehouse nested columns: an array and a struct",
-      about: "A #(materialize) source over a table with an ARRAY<STRING> and a STRUCT (Snowflake ARRAY and OBJECT), empty and NULL among them. A struct column sends a #(materialize) source live as a whole (docs/materialization.md, 'A column the served copy cannot carry'), so every answer is live's, from live",
+      about: "A #(materialize) source over a table with an ARRAY<STRING> and a STRUCT (Snowflake ARRAY and OBJECT), empty and NULL among them. A query that reads the struct or the array is answered live; one that reads neither is served from the table (docs/materialization.md, 'A column the served copy cannot carry')",
       files: {
          "m.malloy": `${HEADER}
 import "raw.malloy"
@@ -250,7 +250,9 @@ source: nested is nested_raw extend {
          {
             name: "a count over the source",
             malloy: "run: nested -> { aggregate: n }",
-            expect: "live",
+            // Reads neither column, which the served copy leaves out per
+            // query (docs/materialization.md).
+            expect: "served",
          },
       ],
    },
