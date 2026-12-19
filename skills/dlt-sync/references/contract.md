@@ -4,7 +4,7 @@ The rules `scripts/dlt_sync.py` applies. They are the rules of Publisher's build
 
 ## Pins
 
-`dlt==1.33.0` and `pyarrow==26.0.1`, as in the script's header, and the built-in sources planned for a follow-up add their own. Under another interpreter the script warns on a different version and refuses a pyarrow below 19, which has no JSON type. In the `-dlt` image a source can import only what `requirements.lock.txt` holds (these pins and their dependencies); anything else fails as `ingest-source-error`.
+`dlt==1.33.0` and `pyarrow==26.0.1`, as in the script's header, and the built-in sources planned for a follow-up add their own. Under another interpreter the script warns on a different version and refuses a pyarrow below 19, which has no JSON type. In the `-dlt` image (built, and not used by a sync run yet) a source can import only what `requirements.lock.txt` holds (these pins and their dependencies); anything else fails as `ingest-source-error`.
 
 ## The rules
 

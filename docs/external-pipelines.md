@@ -1,6 +1,8 @@
 # External pipelines: the child contract
 
-> **Status: proposed. A design; nothing in it ships.** This page is the shared base for the
+> **Status: partly built, and no run uses it yet.** For dlt, the transport (`sync.command`), the relay
+> (`dlt_relay.mjs`) and the supervisor in the `-dlt` image are built and tested; nothing starts a run of a sync through
+> them. dbt, and the rest of this page, is a design that does not ship. This page is the shared base for the
 > pipelines Publisher runs out of process: dlt ingestion ([ingest](ingest-design.md)) and dbt
 > ([dbt](dbt.md)). It holds what both kinds share: how Publisher starts a pipeline child, how the
 > two talk, how a child receives secrets, how it is cancelled, and where it runs. Each kind's page
@@ -104,7 +106,7 @@ variant's adapters are in [dbt §2](dbt.md#2-the-dbt-child).
   checks, staging and result-download endpoints). Each kind's page says which hosts those are. The runner's
   isolation is the [build runner's Decision 4](build-runner.md#9-open-decisions).
 
-  *Proposed (by the [ingest](ingest-design.md) design's authors), a hosted realization:* a host that runs the child
+  *A hosted realization (built for dlt, from the [ingest](ingest-design.md) design; no run uses it yet):* a host that runs the child
   in its own container, rather than switching users, keeps [§2](#2-the-child-contract) by a relay.
   - **The relay:** `dlt_relay.mjs`, which Publisher runs as the child through `sync.command`. Publisher writes the
     request to its stdin, closes it, reads its stdout, and sets each secret in its environment.
@@ -146,7 +148,7 @@ variant's adapters are in [dbt §2](dbt.md#2-the-dbt-child).
     for operators: 0 when the supervisor closed after taking the whole request, 1 for anything else.
 
   §2's "no socket" then covers the channel between Publisher and what it starts, and the socket is between two host
-  processes. Publisher ships both halves: the relay in its image, the supervisor in the kind's variant.
+  processes. Both halves are built: the relay in Publisher's image, the supervisor in the dlt variant; no run uses them yet.
 
   Isolation between a build's syncs is by time, inside one pod; between builds it is the pod. Revisit when Kubernetes 1.36
   (pod user namespaces, stable) is the default on every cluster a host runs builds on: a per-run uid could then replace the

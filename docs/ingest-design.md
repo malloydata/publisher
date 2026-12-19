@@ -265,7 +265,7 @@ flag, never config, REST or a push. Behind a host, a build runner is that Publis
   the request.
 - **Behind a host,** the child's isolation is the build runner's
   ([build runner Decision 4](build-runner.md#9-open-decisions)). The hosted realization, a relay and a supervisor,
-  is a proposal in [external pipelines §5](external-pipelines.md#5-where-a-child-runs); they are dlt's hosted child,
+  is built ([external pipelines §5](external-pipelines.md#5-where-a-child-runs)) and no run uses it yet; they are dlt's hosted child,
   and dbt's hosted child gets its own decision.
 
 ## 8. API and status

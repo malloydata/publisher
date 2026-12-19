@@ -3,7 +3,7 @@ info:
   title: Publisher's dlt child protocol
   version: "2"
   description: |
-    Status: the contract between Publisher and the hosted dlt child, which Publisher starts through `sync.command`; the `dlt-sync` skill's
+    Status: the contract between Publisher and the hosted dlt child. Publisher's transport for it is built (`sync.command` starts the child), and no run of a sync starts one yet; the `dlt-sync` skill's
     `run` speaks it too. The built-in sources (`builtin:<name>`) come in a follow-up; the skill's child resolves
     `<file>:<source>` only until then.
 
@@ -155,8 +155,8 @@ components:
           description: >-
             `<file>:<source>`, resolved inside `sources.dir`; or `builtin:<name>` (`stripe`, `github` or `url`), one of the
             child's own sources, which `sources.dir` never shadows. An unknown or path-like name fails the run
-            `source-error` before any stream is planned. The host enforces the grammar before a run: `builtin:<name>`
-            (`[a-z][a-z0-9_]*`) or `<name>.py:<function>`, the file resolving inside the operator's `sync.sourcesDir`.
+            `source-error` before any stream is planned. The host enforces the grammar when a sync is written: `builtin:<name>`
+            (`[a-z][a-z0-9_]*`) or `<name>.py:<function>`, and the transport's copy of a run resolves the file inside the operator's `sync.sourcesDir`.
           type: string
         settings:
           description: The source's parameters.
