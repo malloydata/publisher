@@ -40,6 +40,7 @@ class Served:
         self.tls = certfile is not None
         if certfile:
             context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            context.minimum_version = ssl.TLSVersion.TLSv1_2
             context.load_cert_chain(certfile, keyfile)
             self.server.socket = context.wrap_socket(self.server.socket, server_side=True)
         self.port = self.server.server_address[1]
@@ -124,6 +125,52 @@ class Dripping:
         return f"http://127.0.0.1:{self.port}"
 
     def stop(self) -> None:
+        self.server.shutdown()
+        self.server.server_close()
+        self._thread.join(10)
+
+
+class Held:
+    """A server whose answers for the paths in `held` (path to status and headers) declare a huge body, send three bytes of it and wait for `stop`; any other path answers 200 with `body`."""
+
+    def __init__(self, held: dict[str, tuple[int, dict[str, str]]], body: bytes = b"") -> None:
+        stopped = self._stopped = threading.Event()
+
+        class Handler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def do_GET(self) -> None:  # noqa: N802
+                status, headers = held.get(self.path, (200, {}))
+                self.send_response(status)
+                for name, value in headers.items():
+                    self.send_header(name, value)
+                self.send_header("Content-Length", str(1 << 30 if self.path in held else len(body)))
+                self.end_headers()
+                self.wfile.write(b"abc" if self.path in held else body)
+                self.wfile.flush()
+                if self.path in held:
+                    stopped.wait(60)
+
+            def log_message(self, *_args: object) -> None:
+                pass
+
+        class Server(ThreadingHTTPServer):
+            daemon_threads = True
+
+            def handle_error(self, *_args: object) -> None:
+                pass
+
+        self.server = Server(("127.0.0.1", 0), Handler)
+        self.port = self.server.server_address[1]
+        self._thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self._thread.start()
+
+    @property
+    def base(self) -> str:
+        return f"http://127.0.0.1:{self.port}"
+
+    def stop(self) -> None:
+        self._stopped.set()
         self.server.shutdown()
         self.server.server_close()
         self._thread.join(10)

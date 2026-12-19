@@ -70,16 +70,49 @@ class GithubSourceTests(Support):
         served = self.github_at({"issues": rows})
         self.assertEqual(sorted(r["id"] for r in _collect("issues", start=T0)), list(range(350)))
         queries = [(q["since"], q["page"]) for q in _seen(served)]
-        self.assertEqual(queries[:3], [(_stamp(0), "1"), (_stamp(0), "2"), (_stamp(0), "3")])
-        self.assertLessEqual(len(queries), 5)
+        # Each offset page is followed by a re-read of the page before it; page 3 leaves the second, so `since` moves to its last row.
+        self.assertEqual(queries, [(_stamp(0), "1"), (_stamp(0), "2"), (_stamp(0), "1"), (_stamp(0), "3"), (_stamp(0), "2"), (_stamp(70), "1")])
 
     def test_a_page_all_at_one_second_is_read_again_after_since_moves_to_it_and_the_listing_goes_on(self):
         # `since` is inclusive, so moving it to a page's one second re-reads exactly that page: not a loop, and the 120 later rows must still come.
         rows = [{"id": i, "updated_at": _stamp(1 if i < 230 else i - 228)} for i in range(350)]
         served = self.github_at({"issues": rows})
         self.assertEqual(sorted(r["id"] for r in _collect("issues", start=T0)), list(range(350)))
-        self.assertEqual([(q["since"], q["page"]) for q in _seen(served)][:4], [(_stamp(0), "1"), (_stamp(1), "1"), (_stamp(1), "2"), (_stamp(1), "3")])
+        self.assertEqual(
+            [(q["since"], q["page"]) for q in _seen(served)][:5], [(_stamp(0), "1"), (_stamp(1), "1"), (_stamp(1), "2"), (_stamp(1), "1"), (_stamp(1), "3")]
+        )
         self.assertEqual(sorted(r["id"] for r in _collect("issues")), list(range(350)))
+
+    @parametrize("after", [1, 2, 3])
+    def test_an_issue_leaving_a_tied_second_between_offset_reads_fails_the_listing_instead_of_skipping_one(self, after):
+        # 350 issues at one second: after the nth read, issue 5 is updated out of it and the rest shift left, so the next offset page would skip one.
+        def leave_after(endpoint: str, n: int, rows: list[dict]) -> None:
+            if n == after:
+                rows[5]["updated_at"] = _stamp(1000)
+
+        self.github_at({"issues": [{"id": i, "updated_at": _stamp(0)} for i in range(350)]}, after_request=leave_after)
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(Exception) as raised:
+            _collect("issues", start=T0)
+        self.assertEqual(dlt_sync.child_code(raised.exception), "source-error")
+
+    def test_a_shift_before_the_page_that_crosses_out_of_the_second_fails_even_when_the_end_falls_inside_that_page(self):
+        # The crossing page's rows are held until the page before it is re-read, so an end inside it cannot stop the listing short of that check.
+        rows = [{"id": i, "updated_at": _stamp(0 if i < 230 else i - 229)} for i in range(350)]
+
+        def leave_after_the_first_re_read(endpoint: str, n: int, live: list[dict]) -> None:
+            if n == 3:
+                live[5]["updated_at"] = _stamp(1000)
+
+        self.github_at({"issues": rows}, after_request=leave_after_the_first_re_read)
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(Exception) as raised:
+            _collect("issues", start=T0, end=T0 + timedelta(hours=5))
+        self.assertEqual(dlt_sync.child_code(raised.exception), "source-error")
+
+    def test_a_tied_second_that_does_not_move_is_listed_once_per_issue_with_the_last_page_re_read_too(self):
+        # The last offset page has no `next` link and is still verified.
+        served = self.github_at({"issues": [{"id": i, "updated_at": _stamp(0)} for i in range(250)]})
+        self.assertEqual([r["id"] for r in _collect("issues", start=T0)], list(range(250)))
+        self.assertEqual([q["page"] for q in _seen(served)], ["1", "2", "1", "3", "2"])
 
     def test_a_page_ending_in_a_row_that_cannot_move_since_is_refused(self):
         # The stamp sorts between hours 98 and 100 as text, so it is the last row of a full page.

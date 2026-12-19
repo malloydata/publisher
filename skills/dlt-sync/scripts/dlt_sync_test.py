@@ -291,6 +291,35 @@ class MainTests(unittest.TestCase):
         self.assertIn("is not a bound", err.getvalue())
 
 
+class RunNeedsASyncNameForABuiltInTests(unittest.TestCase):
+    def test_run_of_a_built_in_without_sync_is_refused_before_anything_is_touched(self):
+        with contextlib.redirect_stderr(io.StringIO()) as err, unittest.mock.patch.object(dlt_sync, "start_command", side_effect=AssertionError("started")):
+            self.assertEqual(dlt_sync.main(["run", "builtin:url"]), 1)
+        self.assertIn("builtin:url needs --sync", err.getvalue())
+        self.assertIn("fix: name this instance's sync with --sync", err.getvalue())
+
+    def test_a_file_source_still_takes_its_own_name_by_default(self):
+        with contextlib.redirect_stderr(io.StringIO()), unittest.mock.patch.object(dlt_sync, "start_command", side_effect=RuntimeError("started")):
+            self.assertEqual(dlt_sync.main(["run", "x.py:y"]), 1)  # past the refusal: `start_command` is reached
+
+
+class LocalCommandTempFilesTests(unittest.TestCase):
+    def test_a_local_commands_temp_files_are_inside_the_scratch_the_budget_counts(self):
+        saved = dict(os.environ)
+        self.addCleanup(lambda: (os.environ.clear(), os.environ.update(saved), setattr(tempfile, "tempdir", None)))
+        args = dlt_sync.build_parser().parse_args(["check", "builtin:url"])
+        start = dlt_sync.start_command(args)
+        self.addCleanup(shutil.rmtree, start.workdir, True)
+        with tempfile.NamedTemporaryFile(prefix="url-") as handle:
+            self.assertEqual(Path(handle.name).parent, start.workdir / "scratch" / "tmp")
+            handle.write(b"x" * 10_000)
+            handle.flush()
+            budget = dlt_sync.Budget(1, scratch=start.workdir / "scratch", local=True)
+            self.assertGreater(dlt_sync.tree_on_disk(budget.scratch), 0)
+            with self.assertRaises(dlt_sync.StagingFull):
+                budget.check()
+
+
 class SyncNameTests(unittest.TestCase):
     def test_a_publisher_sync_name_passes(self):
         dlt_sync.check_sync_name("shop_2", "dlt_sync")
@@ -1515,6 +1544,22 @@ class SettingsEnvTests(unittest.TestCase):
     def test_a_secret_wins_over_a_setting_of_the_same_name(self):
         self.assertEqual(dlt_sync.settings_env({"token": "plain"}, {"token": "s"}), {"SOURCES__TOKEN": "s"})
 
+    def test_two_settings_that_name_one_variable_are_refused_naming_both_keys_and_no_value(self):
+        for first, second in (("URL", "url"), ("order-count", "order_count"), ("A B", "a.b")):
+            with self.subTest(first=first), self.assertRaises(dlt_sync.ManifestRefusal) as refused:
+                dlt_sync.settings_env({second: "LEAKYONE", first: "LEAKYTWO"}, {})
+            self.assertEqual(refused.exception.code, "config-rejected")
+            self.assertEqual(str(refused.exception), f"settings.{first} and settings.{second} name the same setting")
+            self.assertNotIn("LEAKY", str(refused.exception) + str(refused.exception.fix))
+
+    def test_two_secrets_that_name_one_variable_are_refused_credential_rejected_naming_both_keys_and_no_value(self):
+        with self.assertRaises(dlt_sync.ManifestRefusal) as refused:
+            dlt_sync.settings_env({}, {"api-key": "LEAKYONE", "API_KEY": "LEAKYTWO"})
+        self.assertEqual((refused.exception.code, str(refused.exception)), ("credential-rejected", "secrets.API_KEY and secrets.api-key name the same secret"))
+
+    def test_a_null_setting_is_unset_so_it_collides_with_nothing(self):
+        self.assertEqual(dlt_sync.settings_env({"url": None, "URL": "x"}, {}), {"SOURCES__URL": "x"})
+
     def test_scrub_removes_every_secret_longest_first(self):
         # secret_leaves pops the last first, so the shorter secret comes out first and only the sort puts the longer one ahead.
         self.assertEqual(dlt_sync.scrub("a SEKRET-LONG b SEKRET c", ["SEKRET-LONG", "SEKRET", ""]), "a *** b *** c")
@@ -1568,6 +1613,18 @@ class ManifestCheckTests(unittest.TestCase):
                 self.assertEqual(error.code, "config-rejected")
                 self.assertIn(key, str(error))
                 self.assertNotIn("LEAKY", str(error) + (error.fix or ""))
+
+    def test_a_key_is_checked_under_the_name_the_source_reads_it_by(self):
+        self.assertEqual(str(self.refused(settings={"OWNER": "Octo LEAKY", "format": "csv"})), "settings.owner is malformed")
+        dlt_sync.check_manifest(self.MANIFEST, {"Owner": "octo", "FORMAT": "csv"}, {"KEY": "k"})
+        self.assertEqual(str(self.refused(secrets={"KEY": ""})), "secrets.key is missing")
+
+    def test_a_second_key_for_the_same_setting_cannot_carry_a_value_the_check_never_saw(self):
+        error = self.refused(settings={"owner": "octo", "OWNER": "Octo LEAKY", "format": "csv"})
+        self.assertEqual((error.code, str(error)), ("config-rejected", "settings.OWNER and settings.owner name the same setting"))
+        self.assertNotIn("LEAKY", str(error) + str(error.fix))
+        error = self.refused(secrets={"key": "k", "KEY": "LEAKY"})
+        self.assertEqual((error.code, str(error)), ("credential-rejected", "secrets.KEY and secrets.key name the same secret"))
 
     def test_a_missing_secret_is_named_before_a_malformed_setting(self):
         self.assertEqual(self.refused(settings={"owner": "Octo"}, secrets={}).code, "credential-rejected")

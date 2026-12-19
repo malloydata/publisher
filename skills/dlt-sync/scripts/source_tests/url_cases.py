@@ -23,7 +23,7 @@ from openpyxl.worksheet._read_only import ReadOnlyWorksheet
 
 import dlt_sync
 from dlt_builtin_testing import SCRIPTS, Support, builtin, parametrize
-from source_mocks.served import Dripping, Stalled
+from source_mocks.served import Dripping, Held, Stalled
 
 url = builtin("url")
 Limits, StreamFailure = url.Limits, url.StreamFailure
@@ -103,10 +103,11 @@ def _settings(**overrides) -> dict:
 
 
 class _Reply:
-    def __init__(self, status: int = 200, headers: dict | None = None, chunks: list[bytes] | None = None):
+    def __init__(self, status: int = 200, headers: dict | None = None, chunks: list[bytes] | None = None, unread: bool = False):
         self.status_code = status
         self.headers = headers or {}
         self._chunks = chunks or []
+        self._unread = unread
         self.is_redirect = status in (301, 302, 303, 307, 308)
         self.raw = type("Raw", (), {"tell": lambda _s: sum(map(len, self._chunks))})()
 
@@ -117,15 +118,28 @@ class _Reply:
         return False
 
     def iter_content(self, _size):
+        if self._unread:
+            raise AssertionError("the body was read")
         yield from self._chunks
 
 
 class _Session:
+    """The three calls `download` makes to send a request through the adapter, answering each with the next reply."""
+
     def __init__(self, *replies: _Reply):
         self.replies, self.urls = list(replies), []
 
-    def get(self, target, **_):
-        self.urls.append(target)
+    def prepare_request(self, request):
+        return request
+
+    def merge_environment_settings(self, *_):
+        return {}
+
+    def get_adapter(self, _target):
+        return self
+
+    def send(self, prepared, **_):
+        self.urls.append(prepared.url)
         return self.replies.pop(0)
 
 
@@ -345,6 +359,15 @@ class UrlSourceTests(Support):
         with self.assertRaises(ValueError):
             url.check(settings)
 
+    @parametrize("options", [False, [], 0, ""])
+    def test_options_that_are_not_an_object_are_refused_whatever_their_truth(self, options):
+        with self.assertRaises(ValueError):
+            url.check(_settings(options=options))
+
+    def test_absent_or_null_options_are_the_defaults(self):
+        url.check(_settings(options=None))
+        url.check(_settings())
+
     def test_a_null_option_is_unset_not_malformed(self):
         url.check(_settings(options={"header": True, "skip": None}))
 
@@ -400,10 +423,57 @@ class UrlSourceTests(Support):
             url.download("https://example.test/a", tmp_path / "f", 1000, _Session(_Reply(status)))
         self.assertEqual(raised.exception.code, code)
 
+    @parametrize("status", [429, 503])
+    def test_a_failed_status_is_refused_without_reading_its_body(self, status):
+        tmp_path = self.tmp_path()
+        with self.assertRaises(StreamFailure) as raised:
+            url.download("https://example.test/a", tmp_path / "f", 1000, _Session(_Reply(status, {"Content-Length": "999999"}, [b"x"], unread=True)))
+        self.assertEqual(raised.exception.code, "TRANSIENT_UPSTREAM")
+
+    def test_a_failed_status_with_a_body_that_never_ends_fails_at_once_and_is_not_retried_or_drained(self):
+        held = Held({"/busy": (503, {})})
+        self.addCleanup(held.stop)
+        monkeypatch = self.monkeypatch()
+        monkeypatch.setattr(url, "check_url", lambda u: u)
+        monkeypatch.setattr(url, "TIMEOUT", (5, 5))
+        session = url._session()
+        session.mount("http://", session.get_adapter("https://example.test/"))  # the retrying adapter, on the plain-http test server
+        started = monotonic()
+        with self.assertRaises(StreamFailure) as raised:
+            url.download(f"{held.base}/busy", self.tmp_path() / "f", 1000, session)
+        self.assertEqual(raised.exception.code, "TRANSIENT_UPSTREAM")
+        self.assertLess(monotonic() - started, 3)
+
+    @parametrize("status", [206, 204, 304])
+    def test_a_success_that_is_not_a_200_is_not_the_file_and_nothing_is_read(self, status):
+        tmp_path = self.tmp_path()
+        with self.assertRaises(StreamFailure) as raised:
+            url.download("https://example.test/a", tmp_path / "f", 1000, _Session(_Reply(status, {}, [b"a,b\n1,2\n"], unread=True)))
+        self.assertEqual(raised.exception.code, "SOURCE_UNREADABLE")
+        self.assertFalse((tmp_path / "f").exists())
+
+    def test_a_redirect_is_followed_without_reading_its_body(self):
+        tmp_path = self.tmp_path()
+        session = _Session(_Reply(302, {"Location": "/moved", "Content-Length": "999999999"}, [b"x"], unread=True), _Reply(200, {}, [b"abc"]))
+        url.download("https://example.test/a", tmp_path / "f", 1000, session)
+        self.assertEqual((tmp_path / "f").read_bytes(), b"abc")
+
+    def test_a_redirect_whose_body_never_ends_is_followed_straight_away_to_the_file(self):
+        held = Held({"/moved": (302, {"Location": "/file"})}, b"a,b\n1,2\n")
+        self.addCleanup(held.stop)
+        monkeypatch = self.monkeypatch()
+        monkeypatch.setattr(url, "check_url", lambda u: u)
+        monkeypatch.setattr(url, "TIMEOUT", (5, 5))
+        tmp_path = self.tmp_path()
+        started = monotonic()
+        url.download(f"{held.base}/moved", tmp_path / "f", 1000, requests.Session())
+        self.assertEqual((tmp_path / "f").read_bytes(), b"a,b\n1,2\n")
+        self.assertLess(monotonic() - started, 3)
+
     def test_a_declared_length_over_the_cap_is_refused_before_any_byte_is_read(self):
         tmp_path = self.tmp_path()
         with self.assertRaises(StreamFailure) as raised:
-            url.download("https://example.test/a", tmp_path / "f", 100, _Session(_Reply(200, {"Content-Length": "101"}, [b"x"])))
+            url.download("https://example.test/a", tmp_path / "f", 100, _Session(_Reply(200, {"Content-Length": "101"}, [b"x"], unread=True)))
         self.assertEqual(raised.exception.code, "stream-too-large")
 
     @parametrize("length", ["abc", "-1", "1e3", "12 bytes", "\u0661\u0662", "1_0"])
@@ -424,8 +494,8 @@ class UrlSourceTests(Support):
 
     def test_a_network_error_is_transient_and_carries_no_text(self):
         tmp_path = self.tmp_path()
-        class Broken:
-            def get(self, *_a, **_k):
+        class Broken(_Session):
+            def send(self, *_a, **_k):
                 raise requests.ConnectionError("https://example.test/a?token=abc")
 
         with self.assertRaises(StreamFailure) as raised:
@@ -548,6 +618,13 @@ class UrlSourceTests(Support):
         self.assertEqual(table.column_names, ["id", "v"])
         self.assertEqual(table.schema.field("id").type, pa.string())
 
+    def test_a_byte_order_mark_does_not_split_a_quoted_first_header_in_the_width_probe(self):
+        path = self.tmp_path() / "f.csv"
+        names = ['"a,b"', *(f"c{i}" for i in range(299))]
+        path.write_bytes(b"\xef\xbb\xbf" + (",".join(names) + "\n" + ",".join("1" for _ in names) + "\n").encode())
+        self.assertEqual(url._csv_width(path, 0, ","), 300)
+        self.assertEqual(_read(path, "csv").num_columns, 300)
+
     def test_a_csv_with_a_value_that_is_not_utf8_is_unreadable(self):
         tmp_path = self.tmp_path()
         monkeypatch = self.monkeypatch()
@@ -645,6 +722,32 @@ class UrlSourceTests(Support):
         table = _read(path, "json", Limits(maxColumns=300, urlMaxBytes=100_000_000))
         self.assertEqual(table.num_rows, 2)
         self.assertEqual(len(table.column("blob")[0].as_py()), 3 << 20)
+
+    def test_a_json_array_after_more_whitespace_than_a_chunk_is_still_an_array(self):
+        self.monkeypatch().setattr(url, "DOWNLOAD_CHUNK", 1024)
+        path = self.tmp_path() / "f.json"
+        path.write_bytes(b"\xef\xbb\xbf" + b" \n" * 3000 + b'[{"id": 1}, {"id": 2}]')
+        self.assertEqual(_read(path, "json").column("id").to_pylist(), [1, 2])
+
+    def test_a_json_array_with_whitespace_between_every_token_is_read(self):
+        path = self.tmp_path() / "f.json"
+        path.write_text(' \n[ \r\n{"id": 1}\n , \t {"id": 2} \n,\n{"id": 3}\n ] \n\n')
+        self.assertEqual(_read(path, "json").column("id").to_pylist(), [1, 2, 3])
+
+    def test_an_empty_array_is_read_as_no_rows(self):
+        path = self.tmp_path() / "f.json"
+        path.write_text(" [ ] \n")
+        self.assertEqual(list(url._array_rows(path)), [])
+
+    @parametrize(
+        "text",
+        ['[{"id":1} {"id":2}]', '[,{"id":1}]', '[{"id":1},]', '[{"id":1},,{"id":2}]', '[{"id":1}] trailing', '[{"id":1}][{"id":2}]', '[{"id":1}],', "[{}]]", "[{}"],
+    )
+    def test_a_json_array_with_a_missing_or_extra_comma_or_trailing_content_is_malformed(self, text):
+        path = self.tmp_path() / "f.json"
+        path.write_text(text)
+        with self.assertRaises(ValueError):
+            _read(path, "json")
 
     @parametrize("text", ["[1, 2]", '[{"a": 1}', '{"a": 1}, ['])
     def test_a_malformed_array_is_a_value_error_not_a_hang(self, text):
@@ -1174,6 +1277,7 @@ class UrlSourceTests(Support):
         retry = url._session().get_adapter("https://example.test/").max_retries
         self.assertIs(retry.respect_retry_after_header, False)
         self.assertEqual(retry.total, 3)
+        self.assertFalse(retry.status_forcelist)  # urllib3 drains a failed body whole before it retries a status
 
     @parametrize(
         ("text", "options"),
@@ -1676,7 +1780,11 @@ class UrlSourceTests(Support):
 
         reply = Counting(200, {}, [b"x" * 60] * 10)
         url.download("https://example.test/a", tmp_path / "f", 10_000, _Session(reply))
-        self.assertEqual((len(calls), reply.read), (5, 10))  # every second chunk takes the written bytes past another 100
+        self.assertEqual((len(calls), reply.read), (6, 10))  # every second chunk takes the written bytes past another 100, and one check follows the close
+
+        calls.clear()
+        url.download("https://example.test/a", tmp_path / "f", 10_000, _Session(Counting(200, {}, [b"x" * 60])))
+        self.assertEqual(len(calls), 1)  # under one interval, only the check after the file is closed sees the bytes
 
         def refuse():
             raise RuntimeError("the staging is full")
@@ -1686,6 +1794,10 @@ class UrlSourceTests(Support):
         with self.assertRaises(RuntimeError):
             url.download("https://example.test/a", tmp_path / "f", 10_000, _Session(reply))
         self.assertEqual(reply.read, 2)
+
+        reply = Counting(200, {}, [b"x" * 60])
+        with self.assertRaises(RuntimeError):
+            url.download("https://example.test/a", tmp_path / "f", 10_000, _Session(reply))
 
     def test_the_address_space_is_held_to_the_bound_while_the_file_is_read_and_put_back_after(self):
         directory = self.tmp_path()

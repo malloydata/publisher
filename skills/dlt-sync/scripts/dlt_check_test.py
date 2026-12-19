@@ -57,7 +57,7 @@ SERVED_FILE = (
     "    def __enter__(self): return self\n"
     "    def __exit__(self, *exc): return False\n"
     "    def iter_content(self, size): yield self.body\n"
-    "requests.Session.get = lambda self, url, **kwargs: Reply()\n"
+    "requests.adapters.HTTPAdapter.send = lambda self, request, **kwargs: Reply()\n"
 ) + NO_NETWORK
 MISMATCH = "The staged data does not match the declared type."
 

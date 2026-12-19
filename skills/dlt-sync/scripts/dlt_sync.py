@@ -642,7 +642,7 @@ def builtin_version(name: str) -> str:
     base = Path(__file__).resolve().parent
     files = [Path(__file__).resolve(), BUILTIN_DIR / f"{name}.py"]
     lock = Path(__file__).resolve().with_name(Path(__file__).name + ".lock")
-    if lock.is_file():  # an installed copy of the skill does not carry it
+    if lock.is_file():  # a copy made without it hashes without it
         files.append(lock)
     files += [path for path in (BUILTIN_DIR / "vendor").rglob("*") if path.is_file() and "__pycache__" not in path.parts]
     digest = hashlib.sha256(f"python {PYTHON_VERSION}\0".encode())
@@ -694,15 +694,36 @@ def rule_breach(rule: Mapping[str, Any], value: Any, path: str) -> str | None:
     return None
 
 
+def env_name(key: str) -> str:
+    """The name dlt's environment provider reads a key under, `SOURCES__<this>`."""
+    return re.sub(r"[^A-Za-z0-9]+", "_", key).upper()
+
+
+def by_env_name(values: Mapping[str, Any], scope: str, code: str) -> dict[str, Any]:
+    """The set values by the name the source reads each under, so a check sees what the source will: two keys that name one are refused, naming both and no value."""
+    named: dict[str, tuple[str, Any]] = {}
+    for key, value in values.items():
+        if value is None:
+            continue
+        name = env_name(key)
+        if name in named:
+            first, second = sorted((named[name][0], key))  # the keys' order on the wire is the host's, not the sync's
+            raise ManifestRefusal(f"{scope}.{first} and {scope}.{second} name the same {scope[:-1]}", f"keep one of them in the sync's {scope}", code)
+        named[name] = (key, value)
+    return {name: value for name, (_, value) in named.items()}
+
+
 def check_manifest(manifest: Mapping[str, Any], settings: Mapping[str, Any], secrets: Mapping[str, Any]) -> None:
     """Refuses a run whose secrets or settings break what a built-in's `MANIFEST` declares: a missing required secret is `credential-rejected`, a missing or malformed setting `config-rejected`.
 
-    The server does not validate settings against the manifest, so this is the only check of them. A message names the key, never a value."""
+    The server does not validate settings against the manifest, so this is the only check of them. A message names the key, never a value.
+    Each declared key is looked up by the name the source reads it under, so the value checked is the one `settings_env` hands it."""
+    settings, secrets = by_env_name(settings, "settings", "config-rejected"), by_env_name(secrets, "secrets", "credential-rejected")
     for key, rule in manifest.get("secrets", {}).items():
-        if rule.get("required") and not secrets.get(key):
+        if rule.get("required") and not secrets.get(env_name(key)):
             raise ManifestRefusal(f"secrets.{key} is missing", "give the sync that secret", "credential-rejected")
     for key, rule in manifest.get("settings", {}).items():
-        value = settings.get(key)
+        value = settings.get(env_name(key))
         if value is None or (value == "" and rule.get("type") == "string"):  # a blank string is unset, as `atLeastOne` reads it; a blank of another type breaks its type
             fault = f"settings.{key} is missing" if rule.get("required") else None
         else:
@@ -710,7 +731,7 @@ def check_manifest(manifest: Mapping[str, Any], settings: Mapping[str, Any], sec
         if fault:
             raise ManifestRefusal(fault, "fix the sync's settings", "config-rejected")
     for group in manifest.get("atLeastOne", ()):
-        if not any((settings if scope == "settings" else secrets).get(key) for scope, _, key in (name.partition(".") for name in group)):
+        if not any((settings if scope == "settings" else secrets).get(env_name(key)) for scope, _, key in (name.partition(".") for name in group)):
             raise ManifestRefusal(f"one of {', '.join(group)} is needed", "fix the sync's settings", "config-rejected")
 
 
@@ -742,8 +763,8 @@ def resolve_source(source: str, sources_dir: str) -> tuple[Path, str]:
 
 def settings_env(settings: Mapping[str, Any], secrets: Mapping[str, str]) -> dict[str, str]:
     """The source's settings and secrets as dlt's environment provider reads them: `SOURCES__<NAME>`."""
-    values = {**{k: v for k, v in settings.items() if v is not None}, **secrets}
-    return {"SOURCES__" + re.sub(r"[^A-Za-z0-9]+", "_", name).upper(): v if isinstance(v, str) else json.dumps(v) for name, v in values.items()}
+    values = {**by_env_name(settings, "settings", "config-rejected"), **by_env_name(secrets, "secrets", "credential-rejected")}  # a secret replaces a setting of the same name
+    return {"SOURCES__" + name: v if isinstance(v, str) else json.dumps(v) for name, v in values.items()}
 
 
 CREDENTIAL_WORDS = frozenset({"password", "passwd", "pwd", "secret", "token", "key", "apikey", "credential", "credentials", "auth", "bearer", "session", "cookie", "signature"})
@@ -2031,6 +2052,10 @@ def start_command(args: argparse.Namespace) -> Start:
     for message in check_pins(*versions()):
         warn(message)
     workdir = Path(tempfile.mkdtemp(prefix="dlt-sync-"))
+    # A source's temp files (a built-in's download) go under the budget's scratch, so the staging checks count them.
+    (workdir / "scratch" / "tmp").mkdir(parents=True)
+    tempfile.tempdir = None  # gettempdir() cached the directory above, and a source's temp files go where TMPDIR says next
+    os.environ["TMPDIR"] = str(workdir / "scratch" / "tmp")
     os.environ["DLT_DATA_DIR"] = str(workdir / "dlt-data")
     return Start(now, window, interval, given, source, sources_dir, workdir)
 
@@ -2756,6 +2781,8 @@ def run_command(args: argparse.Namespace) -> int:
 
     Progress is read from each table before its pull, so the run keeps no state of its own."""
     global STAGING_BUDGET
+    if args.target.startswith(BUILTIN_PREFIX) and not args.sync:
+        raise Refusal(f"{args.target} needs --sync: the sync is named for the source by default, and every instance of a built-in would share that name and its tables", "name this instance's sync with --sync")
     start = start_command(args)
     now, given, source, sources_dir = start.now, start.given, start.source, start.sources_dir
     lock = None
@@ -2933,7 +2960,7 @@ def build_parser() -> argparse.ArgumentParser:
     check.add_argument("--network", choices=("public", "any"), default="public", help="the child's network: public (the default) reaches only public addresses, any reaches loopback and private ones too; link-local and cloud metadata addresses are refused under both")
     run = commands.add_parser("run")
     run.add_argument("target", help="<file.py>:<source>")
-    run.add_argument("--sync", help="the sync's name; the source's name by default")
+    run.add_argument("--sync", help="the sync's name; a file source's name by default, required for builtin:<name>")
     run.add_argument("--streams")
     run.add_argument("--start")
     run.add_argument("--end")

@@ -13,8 +13,8 @@ passed through. Which hosts it may reach is the child's `network` setting, which
 The file is downloaded whole (csv is typed over the whole file, and xlsx and parquet need random access), then read in
 bounded pieces: csv in 8 MiB blocks, an ndjson line or a JSON array's object at a time (at most 16 MiB), parquet in
 1024-row batches of a row group the reader decodes whole, xlsx by openpyxl's read-only row stream but with its shared
-strings and styles parts parsed whole (at most 64 MiB each, about four times that in memory). It reads on one thread, and the address space
-it may add is held to 3 GiB while it reads, so a file that decodes past it fails `stream-too-large`.
+strings and styles parts parsed whole (at most 64 MiB each, about four times that in memory). It reads on one thread, and on Linux the address space
+it may add is held to 3 GiB while it reads, so a file that decodes past it fails `stream-too-large` (elsewhere the read is unbounded).
 """
 
 from __future__ import annotations
@@ -177,8 +177,10 @@ def _parse(url: str) -> Any:
 
 
 def _options(settings: dict[str, Any]) -> Any:
-    options = settings.get("options") or {}
-    # A null option is unset, as the Sync stored it; a non-dict passes through for `check` to refuse.
+    options = settings.get("options")
+    if options is None:
+        return {}
+    # A null option is unset, as the Sync stored it; a non-dict, a falsy one included, passes through for `check` to refuse.
     return {k: v for k, v in options.items() if v is not None} if isinstance(options, dict) else options
 
 
@@ -211,10 +213,8 @@ def check_url(url: str) -> str:
 
 def _session() -> requests.Session:
     session = requests.Session()
-    # A server's Retry-After can be hours; backoff_factor already spaces the retries.
-    retry = Retry(
-        total=3, backoff_factor=1, status_forcelist=(429, 500, 502, 503, 504), allowed_methods=("GET",), respect_retry_after_header=False
-    )
+    # No status is retried: urllib3 drains a failed body whole before it retries, and a 429 or 5xx is the next run's to retry. Only connects and reads are.
+    retry = Retry(total=3, backoff_factor=1, allowed_methods=("GET",), respect_retry_after_header=False)
     session.mount("https://", HTTPAdapter(max_retries=retry))
     return session
 
@@ -230,7 +230,10 @@ def download(url: str, dest: Path, max_bytes: int, session: Any = None) -> None:
     for _ in range(MAX_REDIRECTS + 1):
         current = check_url(current)
         try:
-            with session.get(current, stream=True, allow_redirects=False, timeout=TIMEOUT) as response:
+            # Through the adapter: `Session.send` reads a redirect's body whole before it returns, which no cap would have bounded.
+            prepared = session.prepare_request(requests.Request("GET", current))
+            settings = session.merge_environment_settings(prepared.url, {}, True, None, None)
+            with session.get_adapter(current).send(prepared, timeout=TIMEOUT, **settings) as response:
                 if response.is_redirect:
                     location = response.headers.get("Location")
                     if not location:
@@ -239,7 +242,8 @@ def download(url: str, dest: Path, max_bytes: int, session: Any = None) -> None:
                     continue
                 if response.status_code == 429 or response.status_code >= 500:
                     raise StreamFailure("TRANSIENT_UPSTREAM")
-                if response.status_code >= 400:
+                # A 206 or any other success that is not a 200 is not the whole file.
+                if response.status_code != 200:
                     raise StreamFailure("SOURCE_UNREADABLE")
                 declared = response.headers.get("Content-Length") or "0"
                 # A length that is no count of bytes is ignored, as urllib3 does; the byte count below still holds the cap.
@@ -256,6 +260,7 @@ def download(url: str, dest: Path, max_bytes: int, session: Any = None) -> None:
                             out.flush()  # the check counts bytes on disk
                             checked = written
                             staging_check()
+                staging_check()  # the bytes since the last check
                 return
         except requests.RequestException:
             raise StreamFailure("TRANSIENT_UPSTREAM") from None
@@ -434,7 +439,7 @@ def _csv_width(path: Path, skip: int, delimiter: str) -> int:
     with open(path, "rb") as handle:
         head = handle.read(CSV_PROBE_BYTES)
         truncated = bool(handle.read(1))
-    lines = io.StringIO(head.decode("utf-8", errors="replace"), newline="")
+    lines = io.StringIO(head.decode("utf-8-sig", errors="replace"), newline="")
     for _ in range(skip):
         if not lines.readline():
             break
@@ -525,6 +530,8 @@ def _nested_to_json(batch: pa.RecordBatch) -> Iterator[pa.RecordBatch]:
 def _json(path: Path, _options: dict[str, Any], limits: Limits) -> Iterator[pa.RecordBatch]:
     with open(path, "rb") as probe:
         head = probe.read(DOWNLOAD_CHUNK).removeprefix(codecs.BOM_UTF8).lstrip()
+        while not head and (chunk := probe.read(DOWNLOAD_CHUNK)):
+            head = chunk.lstrip()
     read = _array_rows if head.startswith(b"[") else _ndjson_rows
     yield from _row_batches(lambda: read(path), limits.maxColumns)
 
@@ -568,8 +575,10 @@ def _array_rows(path: Path) -> Iterator[tuple[dict[str, Any], int]]:
             buffer, pos = buffer[pos:] + chunk, 0
             return bool(chunk)
 
+        # What the grammar allows next: a value or `]` after `[`, a `,` or `]` after a value, a value after `,`.
+        expect = "first"
         while True:
-            while pos < len(buffer) and buffer[pos] in " \t\r\n,":
+            while pos < len(buffer) and buffer[pos] in " \t\r\n":
                 pos += 1
             if pos >= len(buffer):
                 if not more():
@@ -581,7 +590,15 @@ def _array_rows(path: Path) -> Iterator[tuple[dict[str, Any], int]]:
                 started, pos = True, pos + 1
                 continue
             if buffer[pos] == "]":
-                return
+                if expect == "value":
+                    raise ValueError("the array ends in a comma")
+                pos += 1
+                break
+            if expect == "comma":
+                if buffer[pos] != ",":
+                    raise ValueError("the array's values are not separated by commas")
+                expect, pos = "value", pos + 1
+                continue
             try:
                 row, end = decoder.raw_decode(buffer, pos)
             except json.JSONDecodeError as error:
@@ -597,7 +614,15 @@ def _array_rows(path: Path) -> Iterator[tuple[dict[str, Any], int]]:
             if end - pos > MAX_OBJECT_BYTES:
                 raise StreamFailure("stream-too-large")
             yield row, end - pos
-            pos = end
+            expect, pos = "comma", end
+        # Nothing but whitespace may follow the array.
+        while True:
+            while pos < len(buffer) and buffer[pos] in " \t\r\n":
+                pos += 1
+            if pos < len(buffer):
+                raise ValueError("the array is followed by more than whitespace")
+            if not more():
+                return
 
 
 # A datetime's kind is whether it has a zone, as a zoned and a naive timestamp never share a column.

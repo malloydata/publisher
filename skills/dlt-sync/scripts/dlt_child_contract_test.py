@@ -1193,6 +1193,21 @@ class ChildContractTests(unittest.TestCase):
         self.assertNotIn("SETTINGSQUERY", stderr)
         self.assertEqual(mock.hits, [])
 
+    def test_a_second_key_that_names_the_same_variable_is_refused_before_it_reaches_the_source_naming_both_keys_and_no_value(self):
+        body, columns, _ = self.url_files()["csv"]
+        mock = self.tls_mock(body)
+        run = self.url_input(mock, "csv", columns)
+        run["settings"]["URL"] = "https://127.0.0.1/other.csv?token=LEAKYQUERY"  # the check reads `url`, and `SOURCES__URL` would carry this
+        events, stderr = self.run_to_end(run)
+        self.assertEqual(events[1:], [{"type": "finished", "outcome": "failed", "code": "config-rejected", "detail": "settings.URL and settings.url name the same setting"}])
+        self.assertNotIn("LEAKYQUERY", stderr)
+        run = self.url_input(mock, "csv", columns)
+        run["secrets"] = {"url": "https://127.0.0.1/a?t=LEAKYQUERY", "URL": "https://127.0.0.1/b?t=LEAKYQUERY"}
+        events, stderr = self.run_to_end(run)
+        self.assertEqual(events[1:], [{"type": "finished", "outcome": "failed", "code": "credential-rejected", "detail": "secrets.URL and secrets.url name the same secret"}])
+        self.assertNotIn("LEAKYQUERY", stderr)
+        self.assertEqual(mock.hits, [])
+
     def test_secrets_url_carries_the_query_and_it_appears_in_no_event_and_no_stderr_line(self):
         body, columns, expected = self.url_files()["csv"]
         mock = self.tls_mock(body)

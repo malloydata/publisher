@@ -151,7 +151,11 @@ class _LinkPaginator(HeaderLinkPaginator):
 
 
 class _KeysetPaginator(BasePaginator):
-    """Pages `issues` (updated, ascending) by moving `since` to the last row's stamp, so an issue that moves mid-read can't shift a page."""
+    """Pages `issues` (updated, ascending) by moving `since` to the last row's stamp, so an issue that moves mid-read can't shift a page.
+
+    A page wholly inside the anchor's second steps `page` instead, and an issue read earlier in that second that is updated out of it shifts the rest
+    left, so the next offset page would skip one. Each offset page is held until the page before it is re-read and found unchanged, else the listing fails.
+    """
 
     def __init__(self) -> None:
         super().__init__()
@@ -159,6 +163,8 @@ class _KeysetPaginator(BasePaginator):
         self._page = 1
         self._loop = _Loop()
         self._offset = False  # the response being read answers an offset step, which never re-reads the page before it
+        self._read: list[Any] = []  # the identities of the page last read at this anchor, as first read
+        self._held: tuple[list[Any], list[Any], tuple[str | None, int, bool] | None] | None = None
 
     def init_request(self, request: Request) -> None:
         params = request.params if isinstance(request.params, dict) else {}
@@ -167,10 +173,34 @@ class _KeysetPaginator(BasePaginator):
         request.params = params
 
     def update_state(self, response: Response, data: list[Any] | None = None) -> None:
-        self._loop.check(response, data, repeats=self._offset)
-        self._has_next_page = "next" in response.links
-        if not (self._has_next_page and data):
+        if self._held is not None:
+            self._verify(*self._held, data)
             return
+        self._loop.check(response, data, repeats=self._offset)
+        following = self._following(response, data)
+        before, self._read = self._read, [_identity(row) for row in data or ()]
+        if not self._offset:
+            self._step(following)
+            return
+        # dlt builds the page's rows from `data` once this returns, so clearing it holds them until the re-read of the page before passes.
+        self._held = (before, list(data or ()), following)
+        if data is not None:
+            data.clear()
+        self._has_next_page = True
+        self._page -= 1
+
+    def _verify(self, before: list[Any], rows: list[Any], following: tuple[str | None, int, bool] | None, data: list[Any] | None) -> None:
+        self._held = None
+        if [_identity(row) for row in data or ()] != before:
+            raise ListingContradiction("github: a row left the second a listing was paged through, so a page may have been skipped")
+        if data is not None:
+            data[:] = rows
+        self._step(following)
+
+    def _following(self, response: Response, data: list[Any] | None) -> tuple[str | None, int, bool] | None:
+        """The next request's (`since`, `page`, whether it is an offset step), or None when the listing ends."""
+        if "next" not in response.links or not data:
+            return None
         last = data[-1].get("updated_at")
         try:
             stamp = datetime.fromisoformat(last)
@@ -178,8 +208,12 @@ class _KeysetPaginator(BasePaginator):
         except (TypeError, ValueError):
             raise mismatch("a row's updated_at cannot move the next page") from None
         # A page wholly inside the anchor's second can't advance `since`, so it falls back to the next offset.
-        self._anchor, self._page = (last, 1) if later else (self._anchor, self._page + 1)
-        self._offset = not later
+        return (last, 1, False) if later else (self._anchor, self._page + 1, True)
+
+    def _step(self, following: tuple[str | None, int, bool] | None) -> None:
+        self._has_next_page = following is not None
+        if following is not None:
+            self._anchor, self._page, self._offset = following
 
     def update_request(self, request: Request) -> None:
         if self._anchor is not None:
