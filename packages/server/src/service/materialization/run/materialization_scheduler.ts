@@ -318,8 +318,6 @@ export class MaterializationScheduler {
       string,
       { target: ScheduleTarget; cron: string | null; reason: DisarmedReason }
    >();
-   /** Versions whose unreadable publisher.json was already warned about. */
-   private readonly unreadableVersions = new Set<string>();
    private readonly maxFiresPerTick: number;
    /**
     * Fires running now, by schedule key, with when each began and how many
@@ -1328,24 +1326,27 @@ export class MaterializationScheduler {
          ?.publishedManifestOf(version);
       // A publish checked this publisher.json, so not reading it means the
       // version's tree is missing or damaged on disk. Its schedule cannot be
-      // read, and the version stays in the sweep, so say so once rather
-      // than every tick.
-      const unreadableKey = `${env.getEnvironmentName()}::${version.packageName}@${version.versionId}`;
+      // read: it is disarmed for that reason, which its package resource
+      // and `/status` report while it lasts, and warned once as it begins.
       if (!manifest) {
-         if (!this.unreadableVersions.has(unreadableKey)) {
-            this.unreadableVersions.add(unreadableKey);
-            // Skipped until it loads; a read of the version fetches its
+         const target = {
+            environmentName: env.getEnvironmentName(),
+            packageName: version.packageName,
+            versionId: version.versionId,
+         };
+         if (
+            this.disarmed.get(scheduleKey(target))?.reason !==
+            "publisher_json_unreadable"
+         ) {
+            // Disarmed until it is read; a read of the version fetches its
             // tree again from where it was published.
             logger.warn("materialization.schedule.skipped", {
                reason: "publisher_json_unreadable",
-               environmentName: env.getEnvironmentName(),
-               packageName: version.packageName,
-               versionId: version.versionId,
+               ...target,
             });
          }
-         return null;
+         return { disarmed: "publisher_json_unreadable", cron: null };
       }
-      this.unreadableVersions.delete(unreadableKey);
       const materialization = manifest?.materialization as
          | { schedule?: unknown }
          | null

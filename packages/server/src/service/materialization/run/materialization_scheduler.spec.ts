@@ -931,6 +931,36 @@ describe("MaterializationScheduler: published versions", () => {
       }
    });
 
+   it("reports a version whose publisher.json cannot be read as disarmed, with why, until it is read", async () => {
+      const warn = spyOn(logger, "warn").mockImplementation(() => logger);
+      try {
+         const v1 = fakeVersion("1.0.0", null);
+         const sched = versionScheduler([v1], fakeService());
+         const target = {
+            environmentName: "env1",
+            packageName: "v",
+            versionId: "1.0.0",
+         };
+         await sched.tick(t0);
+         expect(sched.scheduleStatus(target, "* * * * *")).toEqual({
+            cron: "* * * * *",
+            state: "disarmed",
+            reason: "publisher_json_unreadable",
+            failureStreak: 0,
+         });
+         expect(sched.schedulerStatus().schedules?.disarmed).toBe(1);
+
+         v1.manifest = scheduled();
+         await sched.tick(dueLater);
+         expect(sched.scheduleStatus(target, "* * * * *").state).not.toBe(
+            "disarmed",
+         );
+         expect(sched.schedulerStatus().schedules?.disarmed).toBe(0);
+      } finally {
+         warn.mockRestore();
+      }
+   });
+
    it("leaves a package with no versions to the package sweep", async () => {
       const service = fakeService();
       const sched = new MaterializationScheduler(
