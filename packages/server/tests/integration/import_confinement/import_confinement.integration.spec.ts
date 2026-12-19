@@ -12,6 +12,15 @@
  * probe of the server's disk. Checked over HTTP on every read path a model
  * compile takes: the load, a reload, `/compile` at each scope, and MCP's
  * `compile_model`.
+ *
+ * A published version holds no link: publishing makes its tree plain
+ * (`normalizePackageTree`), copying a link that resolves inside the package
+ * and removing one that leads out, dangles or loops. So an author's link out
+ * never reaches a published version at all; what such a version answers is
+ * what the package answers without that file, alike whatever the link led
+ * to. The refusal of a live link is still checked where links remain: a link
+ * planted in a served version's directory, and a package installed in place,
+ * unversioned, as an earlier release left it.
  */
 
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -27,10 +36,7 @@ import {
    parsePackageName,
 } from "../../../src/service/identity";
 import { writePackageFiles } from "../../../src/test_helpers/temp_package";
-import {
-   linkTextKeptVerbatim,
-   slashed,
-} from "../../../src/test_helpers/link_text";
+import { slashed } from "../../../src/test_helpers/link_text";
 import { IMPORT_OUTSIDE_PACKAGE_MESSAGE } from "../../../src/utils";
 import { pollFor, TERMINAL_STATUSES } from "../materialization/polling";
 
@@ -397,8 +403,10 @@ describe("an absolute link beside the version root, with no ..", () => {
    // <env>/<pkg>/1.0.0 is served; version 2.0.0 links into it (a target that
    // exists) or into <env>/<pkg>/0.9.0 (one that does not). The text has no
    // `..`, so it is the same on POSIX and Windows, and it never leaves the
-   // package's own directory: confinement is the version root, so every
-   // surface refuses it, alike for either target.
+   // package's own directory. Publishing removes it, since it leads out of
+   // the version being published, so 2.0.0 serves as if it were never there.
+   // Planted afterwards in the served 2.0.0 root, a live link is refused:
+   // confinement is the version root. Alike for either target.
    let envPath = "";
    beforeAll(async () => {
       const { bootMainServer } = await import("../../harness/main_server");
@@ -459,7 +467,7 @@ describe("an absolute link beside the version root, with no ..", () => {
       return answers;
    }
 
-   it("refuses an import through it", async () => {
+   it("drops the link at publish, so an import through it reads nothing outside", async () => {
       const answers = await beside("vbi", "lib/real.malloy", (dir, target) => {
          fs.symlinkSync(target, path.join(dir, "probe.malloy"));
          fs.writeFileSync(
@@ -467,16 +475,59 @@ describe("an absolute link beside the version root, with no ..", () => {
             'import "probe.malloy"\nsource: s is secret\n',
          );
       });
+      // The import names a file the version does not hold.
       expect(answers[0]).toStartWith("424");
-      expect(answers[0]).toContain(IMPORT_OUTSIDE_PACKAGE_MESSAGE);
+      expect(answers[0]).not.toContain(IMPORT_OUTSIDE_PACKAGE_MESSAGE);
+      expect(answers[0]).not.toContain(envPath);
    }, 120_000);
 
-   it("refuses a model file that is the link", async () => {
-      const answers = await beside("vbm", "lib/real.malloy", (dir, target) => {
-         fs.symlinkSync(target, path.join(dir, "x.malloy"));
-      });
-      expect(answers[0]).toStartWith("424");
+   it("refuses an import through the link planted in the served version", async () => {
+      const answers = await beside(
+         "vbl",
+         "lib/real.malloy",
+         (dir, target) => {
+            fs.symlinkSync(target, path.join(dir, "probe.malloy"));
+         },
+         async (folder) => {
+            const served = await packagePath(folder);
+            const link = path.join(served, "probe.malloy");
+            // Published without it.
+            expect(fs.existsSync(link)).toBe(false);
+            const target = fs.readlinkSync(
+               path.join(root, folder, "probe.malloy"),
+            );
+            fs.symlinkSync(target, link);
+            try {
+               return await compile(folder, "ok.malloy", {
+                  source: 'import "probe.malloy"\nsource: s is secret\n',
+                  scope: "file",
+               });
+            } finally {
+               fs.rmSync(link);
+            }
+         },
+      );
       expect(answers[0]).toContain(IMPORT_OUTSIDE_PACKAGE_MESSAGE);
+      expect(answers[0]).not.toContain("SELECT 7");
+   }, 120_000);
+
+   it("drops a model file that is the link, and serves the rest", async () => {
+      const answers = await beside(
+         "vbm",
+         "lib/real.malloy",
+         (dir, target) => {
+            fs.symlinkSync(target, path.join(dir, "x.malloy"));
+         },
+         async (folder) => {
+            expect(
+               fs.existsSync(path.join(await packagePath(folder), "x.malloy")),
+            ).toBe(false);
+            return await (await fetch(api(`/${folder}/models`))).text();
+         },
+      );
+      expect(answers[0]).toStartWith("200");
+      expect(answers[0]).toContain("ok.malloy");
+      expect(answers[0]).not.toContain("x.malloy");
    }, 120_000);
 
    it("lists no data file that is the link", async () => {
@@ -512,8 +563,10 @@ describe("an absolute link beside the version root, with no ..", () => {
             return `${res.status} ${await res.text()} | ${list}`;
          },
       );
-      // Published, but the page is refused and no data app is listed.
-      expect(answers[0]).toBe("200 403  | []");
+      // Published without a public/: no page, and no data app listed.
+      expect(answers[0]).toStartWith("200 404 ");
+      expect(answers[0]).toEndWith(" | []");
+      expect(answers[0]).not.toContain("SECRETBESIDE");
    }, 120_000);
 });
 
@@ -584,6 +637,9 @@ describe("generated companions", () => {
 });
 
 describe("a model or notebook file that is itself a link out of the package", () => {
+   // Publishing removes the link, so the version serves without it, alike
+   // whatever the link led to. Installed in place, unversioned, the link is
+   // kept, and the load refuses it with the import refusal.
    const MARKER = "TOPSECRET-NOTEBOOK-TEXT";
    let secrets = "";
    beforeAll(() => {
@@ -594,6 +650,7 @@ describe("a model or notebook file that is itself a link out of the package", ()
          `>>>markdown\n# ${MARKER}\n>>>malloy\n${SECRET}`,
       );
       fs.writeFileSync(path.join(secrets, "model.malloy"), SECRET);
+      fs.mkdirSync(path.join(secrets, "dir.malloy"), { recursive: true });
    });
 
    /** A package of `ok.malloy` and `link`, a symlink to `target`. */
@@ -603,76 +660,101 @@ describe("a model or notebook file that is itself a link out of the package", ()
       return dir;
    }
 
-   it("refuses a notebook that links out, leaking none of its text", async () => {
-      const refused = await publishing(
-         "nblink",
-         linkedPackage(
-            "nblink",
-            "leak.malloynb",
-            path.join(secrets, "notes.malloynb"),
-         ),
+   /**
+    * Publish `folder` with `link` to `target`: it is published without the
+    * link. Returns what it serves, from `listing`, masked.
+    */
+   async function publishedWithout(
+      folder: string,
+      link: string,
+      target: string,
+      listing: string,
+   ): Promise<string> {
+      const res = await publishing(folder, linkedPackage(folder, link, target));
+      expect(res.status).toBe(200);
+      expect(res.text).not.toContain("SELECT 7");
+      expect(res.text).not.toContain(MARKER);
+      expect(fs.existsSync(path.join(await packagePath(folder), link))).toBe(
+         false,
       );
-      expectRefusedImport(refused);
-      expect(refused.text).not.toContain(MARKER);
-      // Nothing was installed to read it back through.
-      const reports = await fetch(api("/nblink/reports"));
-      expect(await reports.text()).not.toContain(MARKER);
+      const listed = await (await fetch(api(`/${folder}/${listing}`))).text();
+      expect(listed).not.toContain(MARKER);
+      expect(listed).not.toContain("SELECT 7");
+      expect(listed).not.toContain(link);
+      return listed.replaceAll(folder, "<pkg>");
+   }
+
+   it("drops a notebook that links out, leaking none of its text", async () => {
+      await publishedWithout(
+         "nblink",
+         "leak.malloynb",
+         path.join(secrets, "notes.malloynb"),
+         "reports",
+      );
    });
 
-   it("refuses a dangling notebook link out exactly as one whose target exists", async () => {
+   it("drops a dangling notebook link out exactly as one whose target exists", async () => {
       // `nopes` is spelled with as many characters as `notes`.
       const texts: string[] = [];
       for (const [folder, target] of [
          ["nbone1", "notes.malloynb"],
          ["nbone2", "nopes.malloynb"],
       ]) {
-         const refused = await publishing(
-            folder,
-            linkedPackage(folder, "leak.malloynb", path.join(secrets, target)),
+         texts.push(
+            await publishedWithout(
+               folder,
+               "leak.malloynb",
+               path.join(secrets, target),
+               "reports",
+            ),
          );
-         expectRefusedImport(refused);
-         texts.push(refused.text.replaceAll(folder, "<pkg>"));
       }
       expect(texts[0]).toBe(texts[1]);
    });
 
-   it("refuses a .malloy model that links out with the import refusal, not a 500", async () => {
-      const refused = await publishing(
-         "mlink",
-         linkedPackage(
-            "mlink",
-            "leak.malloy",
-            path.join(secrets, "model.malloy"),
-         ),
-      );
-      expectRefusedImport(refused);
-      const dangling = await publishing(
-         "mlinx",
-         linkedPackage(
-            "mlinx",
-            "leak.malloy",
-            path.join(secrets, "mod3l.malloy"),
-         ),
-      );
-      expectRefusedImport(dangling);
-      expect(dangling.text.replaceAll("mlinx", "<pkg>")).toBe(
-         refused.text.replaceAll("mlink", "<pkg>"),
-      );
-      // A directory outside, linked under a model's name, is listed and
-      // refused the same way: its existence does not decide whether it loads.
-      fs.mkdirSync(path.join(secrets, "dir.malloy"), { recursive: true });
-      const directory = await publishing(
-         "mlinz",
-         linkedPackage(
-            "mlinz",
-            "leak.malloy",
-            path.join(secrets, "dir.malloy"),
-         ),
-      );
-      expectRefusedImport(directory);
-      expect(directory.text.replaceAll("mlinz", "<pkg>")).toBe(
-         refused.text.replaceAll("mlink", "<pkg>"),
-      );
+   it("drops a .malloy model that links out, alike for a file, nothing and a directory", async () => {
+      const texts: string[] = [];
+      for (const [folder, target] of [
+         ["mlink", "model.malloy"],
+         ["mlinx", "mod3l.malloy"],
+         ["mlinz", "dir.malloy"],
+      ]) {
+         texts.push(
+            await publishedWithout(
+               folder,
+               "leak.malloy",
+               path.join(secrets, target),
+               "models",
+            ),
+         );
+      }
+      expect(texts[0]).toContain("ok.malloy");
+      expect(new Set(texts).size).toBe(1);
+   });
+
+   it("refuses a .malloy model that links out with the import refusal, not a 500, when installed in place", async () => {
+      // Unversioned, the link is kept, so the load meets it: refused, alike
+      // for a file, nothing and a directory.
+      const texts: string[] = [];
+      for (const [folder, target] of [
+         ["ulink", "model.malloy"],
+         ["ulinx", "mod3l.malloy"],
+         ["ulinz", "dir.malloy"],
+      ]) {
+         let message = "";
+         try {
+            await installUnversioned(
+               folder,
+               linkedPackage(folder, "leak.malloy", path.join(secrets, target)),
+            );
+         } catch (err) {
+            message = err instanceof Error ? err.message : String(err);
+         }
+         expect(message).toContain(IMPORT_OUTSIDE_PACKAGE_MESSAGE);
+         expect(message).not.toContain("SELECT 7");
+         texts.push(message.replaceAll(folder, "<pkg>"));
+      }
+      expect(new Set(texts).size).toBe(1);
    });
 
    it("loads a package with a directory link out under a name that is not a model, as one with a link to nothing", async () => {
@@ -750,7 +832,7 @@ describe("publisher.json that is a link out of the package", () => {
 });
 
 describe("a copy-installed package's relative in-package links", () => {
-   it("stay relative, so the copy loads and serves through them", async () => {
+   it("become copies of their targets, so the version loads and serves with no link", async () => {
       const dir = writePackage("rellinks", {
          "shared/s.malloy": BASE,
          "shared/t.malloy": `source: more is duckdb.sql("SELECT 2 AS answer")\n`,
@@ -765,9 +847,21 @@ describe("a copy-installed package's relative in-package links", () => {
       fs.symlinkSync("../shared", path.join(dir, "models", "sh"));
       expect(await publish("rellinks", dir)).toBe(200);
       const served = await packagePath("rellinks");
+      const file = fs.lstatSync(path.join(served, "models", "s.malloy"));
+      expect(file.isSymbolicLink()).toBe(false);
+      expect(file.isFile()).toBe(true);
       expect(
-         slashed(fs.readlinkSync(path.join(served, "models", "s.malloy"))),
-      ).toBe("../shared/s.malloy");
+         fs.readFileSync(path.join(served, "models", "s.malloy"), "utf8"),
+      ).toBe(BASE);
+      const directory = fs.lstatSync(path.join(served, "models", "sh"));
+      expect(directory.isSymbolicLink()).toBe(false);
+      expect(directory.isDirectory()).toBe(true);
+      expect(
+         fs
+            .readdirSync(path.join(served, "models", "sh"))
+            .map(slashed)
+            .sort(),
+      ).toEqual(["s.malloy", "t.malloy"]);
       expect(
          await answerOf(
             "rellinks",
@@ -789,7 +883,9 @@ describe("a .. after a symlinked directory, resolved as the kernel resolves it",
    // pkg/x/y/sub -> <root>/dd/a/b, so `x/y/sub/../../../<name>` leads to
    // <root>/dd/<name>, outside the package. Only `pres.json` and `pres.malloy`
    // exist there. Each package also holds a file of that name inside it,
-   // which a resolution by spelling would land on.
+   // which a resolution by spelling would land on, and publishing would copy.
+   // Resolved as the kernel does, the link leads out, so publishing removes
+   // it, alike whether the outside file exists or not.
    let dd = "";
    beforeAll(() => {
       dd = path.join(root, "dd");
@@ -825,8 +921,15 @@ describe("a .. after a symlinked directory, resolved as the kernel resolves it",
          [`dd${ext}a`, `abst.${ext}`],
       ]) {
          const res = await publishing(folder, make(folder, name));
+         // A served package is compared by its model listing (its own body
+         // carries a revision id); a refused one by its refusal.
+         const text =
+            res.status === 200
+               ? await (await fetch(api(`/${folder}/models`))).text()
+               : res.text;
+         expect(text).not.toContain("SELECT 7");
          answers.push(
-            `${res.status} ${res.text.replaceAll(folder, "<pkg>").replaceAll(name, "<name>")}`,
+            `${res.status} ${text.replaceAll(folder, "<pkg>").replaceAll(name, "<name>")}`,
          );
       }
       return answers;
@@ -857,7 +960,9 @@ describe("a .. after a symlinked directory, resolved as the kernel resolves it",
          return dir;
       }, "malloy");
       expect(present).toBe(absent);
-      expect(present).toContain(IMPORT_OUTSIDE_PACKAGE_MESSAGE);
+      // Removed, not a copy of the file inside: the import names nothing.
+      expect(present).toStartWith("424");
+      expect(present).not.toContain(IMPORT_OUTSIDE_PACKAGE_MESSAGE);
    });
 
    it("answers the same for a model file whether the outside file exists or not", async () => {
@@ -866,7 +971,15 @@ describe("a .. after a symlinked directory, resolved as the kernel resolves it",
          "mdl",
       );
       expect(present).toBe(absent);
-      expect(present).toContain(IMPORT_OUTSIDE_PACKAGE_MESSAGE);
+      // Published without it.
+      expect(present).toStartWith("200");
+      expect(present).toContain("ok.malloy");
+      expect(present).not.toContain("x.malloy");
+      for (const folder of ["ddmdlp", "ddmdla"]) {
+         expect(
+            fs.existsSync(path.join(await packagePath(folder), "x.malloy")),
+         ).toBe(false);
+      }
    });
 });
 
@@ -931,8 +1044,11 @@ describe("a path that goes out of the package and comes back", () => {
    // `../../orx/../<pkg>/1.0.0/…` passes through a sibling package that
    // exists (orx) or does not (ory), and returns into the package's own
    // version root, `<env>/<pkg>/1.0.0`; the absolute form spells the
-   // environment's own path. Either way the walk refuses at the sibling,
-   // before looking at it, so the two answers match.
+   // environment's own path. That version root does not exist yet while the
+   // version is staged, so the link leads nowhere inside the package and
+   // publishing removes it, whichever sibling it passes through (and on
+   // Windows, where an absolute text is resolved when the link is made, too),
+   // so the two answers match.
    let envPath = "";
    beforeAll(async () => {
       expect(
@@ -983,7 +1099,8 @@ describe("a path that goes out of the package and comes back", () => {
                : `${res.status} ${res.text}`
             )
                .replaceAll(folder, "<pkg>")
-               .replaceAll(via, "<via>"),
+               // As a whole word: `ory` is also in "directory".
+               .replace(new RegExp(`\\b${via}\\b`, "g"), "<via>"),
          );
       }
       return answers;
@@ -1002,14 +1119,9 @@ describe("a path that goes out of the package and comes back", () => {
             );
          });
          expect(imp[0]).toBe(imp[1]);
-         // Where a link keeps its text the walk refuses at the sibling. On
-         // Windows a relative text keeps its `..` (backslashed) and is
-         // refused too, but an absolute one was resolved when the link was
-         // made, and leads to the package's own file. The pairs match
-         // either way.
-         const refused = linkTextKeptVerbatim() || form === "rel";
-         if (refused) expect(imp[0]).toContain(IMPORT_OUTSIDE_PACKAGE_MESSAGE);
-         else expect(imp[0]).toStartWith("200");
+         // The link is removed, so the import names nothing.
+         expect(imp[0]).toStartWith("424");
+         expect(imp[0]).not.toContain(IMPORT_OUTSIDE_PACKAGE_MESSAGE);
 
          const model = await pair(`m${form}`, (dir, folder, via) => {
             fs.symlinkSync(
@@ -1018,9 +1130,15 @@ describe("a path that goes out of the package and comes back", () => {
             );
          });
          expect(model[0]).toBe(model[1]);
-         if (refused)
-            expect(model[0]).toContain(IMPORT_OUTSIDE_PACKAGE_MESSAGE);
-         else expect(model[0]).toStartWith("200");
+         // Published without the model file.
+         expect(model[0]).toStartWith("200");
+         for (const via of ["x", "y"]) {
+            expect(
+               fs.existsSync(
+                  path.join(await packagePath(`m${form}${via}`), "x.malloy"),
+               ),
+            ).toBe(false);
+         }
 
          const manifest = await pair(`j${form}`, (dir, folder, via) => {
             fs.rmSync(path.join(dir, "publisher.json"));
@@ -1047,8 +1165,7 @@ describe("a path that goes out of the package and comes back", () => {
          expect(probe[0]).toBe(probe[1]);
          expect(probe[0]).toStartWith("200");
          expect(probe[0]).toContain("real.csv");
-         if (refused) expect(probe[0]).not.toContain("d.csv");
-         else expect(probe[0]).toContain("d.csv");
+         expect(probe[0]).not.toContain("d.csv");
       });
    }
 });
@@ -1066,7 +1183,7 @@ describe("the remaining lookups through an author's link answer the same whateve
       fs.writeFileSync(path.join(rest, "present", "prompt.md"), "SECRETPROMPT");
    });
 
-   it("a public/ link out answers 403 whether or not its target exists", async () => {
+   it("a public/ link out is dropped at publish, answering 404 whether or not its target exists", async () => {
       const answers: string[] = [];
       for (const [folder, which] of [
          ["pubp", "present"],
@@ -1081,6 +1198,11 @@ describe("the remaining lookups through an author's link answer the same whateve
             path.join(dir, "public", "leak.html"),
          );
          expect(await publish(folder, dir)).toBe(200);
+         expect(
+            fs.existsSync(
+               path.join(await packagePath(folder), "public", "leak.html"),
+            ),
+         ).toBe(false);
          const res = await fetch(
             `${baseUrl}/environments/${ENV_NAME}/packages/${folder}/leak.html`,
          );
@@ -1091,7 +1213,7 @@ describe("the remaining lookups through an author's link answer the same whateve
          expect(list).not.toContain("leak.html");
       }
       expect(answers[0]).toBe(answers[1]);
-      expect(answers[0]).toStartWith("403");
+      expect(answers[0]).toStartWith("404");
    });
 
    it("a retrieval prompt that links out is refused the same whether or not its target exists", async () => {
@@ -1173,6 +1295,17 @@ describe("a public/ that is itself a link", () => {
       );
    });
 
+   // Publishing removes a public/ that leads out (or nowhere), so the
+   // version has none: every page is 404 and no data app is listed, alike
+   // whatever the link led to.
+
+   /** The package was published without a public/. */
+   async function expectNoPublic(folder: string) {
+      expect(
+         fs.existsSync(path.join(await packagePath(folder), "public")),
+      ).toBe(false);
+   }
+
    const page = (folder: string, file: string) =>
       fetch(`${baseUrl}/environments/${ENV_NAME}/packages/${folder}/${file}`);
 
@@ -1195,10 +1328,12 @@ describe("a public/ that is itself a link", () => {
          const dir = writePackage(folder, { "ok.malloy": BASE });
          fs.symlinkSync(path.join(pubout, which), path.join(dir, "public"));
          expect(await publish(folder, dir)).toBe(200);
+         await expectNoPublic(folder);
          answers.push(await answer(folder, "secret.html"));
       }
       expect(answers[0]).toBe(answers[1]);
-      expect(answers[0]).toStartWith("403");
+      expect(answers[0]).toStartWith("404");
+      expect(answers[0]).toEndWith(" | []");
    });
 
    it("does the same for a public/ that goes out and comes back", async () => {
@@ -1222,22 +1357,25 @@ describe("a public/ that is itself a link", () => {
             path.join(dir, "public"),
          );
          expect(await publish(folder, dir)).toBe(200);
+         await expectNoPublic(folder);
          answers.push(await answer(folder, "index.html"));
       }
       expect(answers[0]).toBe(answers[1]);
-      // Normalized when made (Windows), the link leads to the package's own
-      // web/ and serves; kept (POSIX), it is refused. Alike either way.
-      if (linkTextKeptVerbatim()) expect(answers[0]).toStartWith("403");
-      else expect(answers[0]).toStartWith("200");
+      // The version root it comes back to does not exist while the version
+      // is staged, so the link leads nowhere inside and is removed (on
+      // Windows too, where the text is resolved when the link is made).
+      expect(answers[0]).toStartWith("404");
+      expect(answers[0]).toEndWith(" | []");
    });
 
    it("serves nothing for a public/ that links to the filesystem root", async () => {
       const dir = writePackage("plroot", { "ok.malloy": BASE });
       fs.symlinkSync("/", path.join(dir, "public"));
       expect(await publish("plroot", dir)).toBe(200);
+      await expectNoPublic("plroot");
       const res = await page("plroot", "etc/hosts");
       const body = await res.text();
-      expect(res.status).toBe(403);
+      expect(res.status).toBe(404);
       expect(body).not.toContain("localhost");
    });
 
