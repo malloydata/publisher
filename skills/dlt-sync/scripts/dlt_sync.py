@@ -2225,7 +2225,7 @@ def fix_for(error: ApiError) -> str | None:
     if error.reason == "LOAD_CONFLICT":
         return "another request changed the table while this load ran, and nothing was written: run again"
     if error.reason == "SCHEMA_IS_DESTINATION":
-        return "a storage destination builds into this schema: use another sync name or catalog"
+        return "a storage destination builds into this schema, or a sync an environment on this server declares lands in it: use another sync name or catalog"
     if error.reason == "TABLE_OWNED_ELSEWHERE":
         return "a materialization build owns this table: use another sync name, or `reset` the sync only if the build's table is meant to go"
     if error.reason == "SIMULATION_ACTIVE":
