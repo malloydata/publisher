@@ -20,8 +20,8 @@
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import type { GivenValue } from "@malloydata/malloy";
 import { AccessDeniedError } from "../../../src/errors";
-import { unrecordedAudit } from "../../../src/service/access_record";
-import { QueryPrivileges } from "../../../src/service/model_query_request";
+import { unrecordedAudit } from "../../../src/service/governance/access_record";
+import { QueryPrivileges } from "../../../src/service/query/model_query_request";
 import {
    createTempModel,
    loadTempPackage,

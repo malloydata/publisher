@@ -18,10 +18,10 @@ import * as os from "os";
 import * as path from "path";
 import { logger } from "../../src/logger";
 import { resetMaterializationTelemetryForTesting } from "../../src/materialization_metrics";
-import { Environment } from "../../src/service/environment";
+import { Environment } from "../../src/service/environment/environment";
 import { parsePackageName } from "../../src/service/identity";
 import { MaterializationService } from "../../src/service/materialization/run/materialization_service";
-import type { Package } from "../../src/service/package";
+import type { Package } from "../../src/service/package/package";
 import type {
    Materialization,
    ResourceRepository,

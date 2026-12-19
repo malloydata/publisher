@@ -1,7 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import { Package } from "../package";
+import { Package } from "../package/package";
 import type { Connection as MalloyConnection } from "@malloydata/malloy";
 import type { DuckDBConnection as BuildSession } from "@malloydata/db-duckdb";
 import {
@@ -32,7 +32,7 @@ import {
    startMetricsHarness,
    type MetricsHarness,
 } from "../../test_helpers/metrics_harness";
-import type { EnvironmentStore } from "../environment_store";
+import type { EnvironmentStore } from "../server_root/environment_store";
 import type { BuildInstruction, MaterializationStatus } from "./domain/types";
 import {
    PackageMaterialization,

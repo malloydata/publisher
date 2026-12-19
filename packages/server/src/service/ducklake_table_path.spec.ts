@@ -19,7 +19,7 @@ import { fakeOf } from "../test_helpers/store_fakes";
 import { buildEnvironmentMalloyConfig } from "./connection";
 import { DUCKLAKE } from "./dialects/ducklake";
 import * as lockdown from "./duckdb_lockdown";
-import type { ConnectionAdmin } from "./environment_ports";
+import type { ConnectionAdmin } from "./server_root/environment_ports";
 
 type ApiConnection = components["schemas"]["Connection"];
 

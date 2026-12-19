@@ -7,7 +7,7 @@ import { PackageArchiveInvalidError } from "../../errors";
 import { logger } from "../../logger";
 import { assertSafeEnvironmentPath } from "../../path_safety";
 import { redactLocation } from "../../redaction";
-import { isAzureIdentityURL } from "../azure_blob";
+import { isAzureIdentityURL } from "./azure_blob";
 import { isGitHubURL } from "./git_source";
 import { type HttpsFetch, httpsGet } from "./https_fetch";
 import {

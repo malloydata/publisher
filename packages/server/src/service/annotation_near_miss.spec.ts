@@ -14,9 +14,12 @@ import {
    annotationNearMisses,
    authoredNotes,
 } from "./annotation_near_miss";
-import { collectAuthorizeNearMisses, misspelledGateRoute } from "./authorize";
+import {
+   collectAuthorizeNearMisses,
+   misspelledGateRoute,
+} from "./governance/authorize";
 import { MATERIALIZATION_NEAR_MISS_CODE } from "./annotation_reader";
-import { nearMissLogMessages } from "./compile_source";
+import { nearMissLogMessages } from "./compile/compile_source";
 import { withSettings } from "../test_helpers/settings_env";
 
 const MATERIALIZE_ON = { env: {} };

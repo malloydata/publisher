@@ -23,7 +23,7 @@ import {
    rowsTitleParts,
 } from "./RowsDialog";
 import { withPreamble } from "./textSource";
-import { wrapWithCorrectDrillMetadata } from "../../../../server/src/service/drill_metadata";
+import { wrapWithCorrectDrillMetadata } from "../../../../server/src/service/query/drill_metadata";
 
 /**
  * "Show the rows" end to end, with nothing standing in for Malloy: a tile's

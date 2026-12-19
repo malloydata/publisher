@@ -4,7 +4,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import * as fs from "fs";
 import * as path from "path";
-import { __setPackageLoadPoolForTests } from "../../../package_load/package_load_pool";
+import { __setPackageLoadPoolForTests } from "../../package/load/package_load_pool";
 import type {
    Materialization,
    ResourceRepository,
@@ -12,11 +12,11 @@ import type {
 import { DuckDBConnection } from "../../../storage/duckdb/DuckDBConnection";
 import { installSettings } from "../../../test_helpers/settings_env";
 import { writePackageFiles } from "../../../test_helpers/temp_package";
-import { unrecordedAudit } from "../../access_record";
-import { Environment } from "../../environment";
+import { unrecordedAudit } from "../../governance/access_record";
+import { Environment } from "../../environment/environment";
 import { parsePackageName, VersionRef } from "../../identity";
-import { QueryPrivileges } from "../../model_query_request";
-import type { Package } from "../../package";
+import { QueryPrivileges } from "../../query/model_query_request";
+import type { Package } from "../../package/package";
 import { runStoreBindingResolverFor } from "./run_history";
 import { MaterializationService } from "./materialization_service";
 import {

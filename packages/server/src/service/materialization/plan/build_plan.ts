@@ -19,11 +19,11 @@
  *
  * Compiles, never runs: on the load worker its connection refuses SQL, and
  * `derivePackagePlan` reads connection digests, never live connections.
- * It imports nothing from `service/model.ts`, so the load worker can run it.
+ * It imports nothing from `service/package/model.ts`, so the load worker can run it.
  */
 
 import { STORED_ADDRESS_SCHEME } from "../../address/stored_address";
-import { buildTargetsOf } from "../../build_statement";
+import { buildTargetsOf } from "../../governance/build_statement";
 import { parseSourceID } from "../../core/source_identity";
 import type { ExtractReaderStoredSource } from "../domain/plan_input";
 import { namesExtractAddress } from "../domain/extract_generation";
@@ -89,8 +89,8 @@ import {
    resolveGateShape,
    type GateClassificationDeps,
    type GraftScope,
-} from "../../gate_classification";
-import { malloyGivenToApi, type MalloyGiven } from "../../given";
+} from "../../governance/gate_classification";
+import { malloyGivenToApi, type MalloyGiven } from "../../governance/given";
 import { resolveIncrementalDeclaration } from "./incremental_declaration";
 import type { IncrementalDeclaration } from "../domain/incremental";
 import { isAuthorizeAttributedToEntryPoint } from "./materialization_eligibility";

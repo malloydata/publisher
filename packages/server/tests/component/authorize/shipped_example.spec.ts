@@ -17,7 +17,7 @@
  * this file exists: the suites that were green throughout that migration could
  * not see either one.
  */
-import { unrecordedAudit } from "../../../src/service/access_record";
+import { unrecordedAudit } from "../../../src/service/governance/access_record";
 import { DuckDBConnection } from "@malloydata/db-duckdb";
 import { type Connection } from "@malloydata/malloy";
 import { describe, expect, it } from "bun:test";
@@ -25,9 +25,9 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { AccessDeniedError } from "../../../src/errors";
-import { Model } from "../../../src/service/model";
+import { Model } from "../../../src/service/package/model";
 import { compilationErrorOf } from "../../../src/test_helpers/authorize_fixture";
-import { QueryPrivileges } from "../../../src/service/model_query_request";
+import { QueryPrivileges } from "../../../src/service/query/model_query_request";
 
 /** The tracked example package, not the gitignored `publisher_data/` copy. */
 const GOVERNED_ANALYTICS = path.resolve(

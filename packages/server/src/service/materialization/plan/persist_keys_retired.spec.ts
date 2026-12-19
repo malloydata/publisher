@@ -14,7 +14,7 @@ import { describe, expect, it } from "bun:test";
 import fs from "fs/promises";
 import os from "os";
 import path from "path";
-import { Environment } from "../../environment";
+import { Environment } from "../../environment/environment";
 import { writePackageFiles } from "../../../test_helpers/temp_package";
 import { planPackages } from "../../../test_helpers/materialization_fixture";
 import { sourcesIn } from "../../../test_helpers/materialization_test_fixtures";

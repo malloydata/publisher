@@ -15,7 +15,7 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 
-import { Model } from "./model";
+import { Model } from "./package/model";
 import { translatorMalloyError } from "./translator_error";
 
 describe("translator errors", () => {

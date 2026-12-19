@@ -7,7 +7,7 @@ import { PUBLISHER_CONFIG_NAME } from "./constants";
 import { recordDuckDBRefusal } from "./duckdb_instance_metrics";
 import { logger } from "./logger";
 import type { EligibilityRefusalReason } from "./materialization_metrics";
-import type { InheritedFilterReason } from "./service/inherited_filter_reasons";
+import type { InheritedFilterReason } from "./service/governance/inherited_filter_reasons";
 import {
    causeChain,
    classifyDriverError,

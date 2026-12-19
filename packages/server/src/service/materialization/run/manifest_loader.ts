@@ -21,7 +21,7 @@ import {
    azureBlobObjectStream,
    isAzureBlobURL,
    isAzureIdentityURL,
-} from "../../azure_blob";
+} from "../../package_sources/azure_blob";
 import { constants as fsConstants } from "fs";
 import * as fs from "fs/promises";
 import { fileURLToPath } from "url";

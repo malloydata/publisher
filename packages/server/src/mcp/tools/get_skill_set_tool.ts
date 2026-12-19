@@ -4,7 +4,7 @@
 import { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod/v3";
 import { API_PREFIX } from "../../constants";
-import type { PackageLookup } from "../../service/environment_ports";
+import type { PackageLookup } from "../../service/server_root/environment_ports";
 import { SkillSetsUnavailableError } from "../../errors";
 import { fileChangedMessage } from "../../service/skills/package_skills";
 import { buildMalloyUri } from "../handler_utils";

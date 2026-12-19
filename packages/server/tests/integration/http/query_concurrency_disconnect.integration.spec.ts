@@ -22,11 +22,11 @@ import type { Server } from "http";
 import net, { type AddressInfo } from "net";
 
 import { QueryController } from "../../../src/controller/query.controller";
-import { QuerySlots } from "../../../src/query_concurrency";
+import { QuerySlots } from "../../../src/service/query/query_concurrency";
 import type {
    McpExposureReader,
    PackageLookup,
-} from "../../../src/service/environment_ports";
+} from "../../../src/service/server_root/environment_ports";
 import { API_PREFIX, buildRouteApp } from "../../../src/test_helpers/route_app";
 import { installSettings } from "../../../src/test_helpers/settings_env";
 import { fakeOf } from "../../../src/test_helpers/store_fakes";

@@ -22,10 +22,10 @@ import {
    ANNOTATION_MALFORMED_ROUTE_CODE,
    ANNOTATION_NEAR_MISS_CODE,
 } from "./annotation_near_miss";
-import { Environment } from "./environment";
+import { Environment } from "./environment/environment";
 import { parsePackageName } from "./identity";
-import type { Package } from "./package";
-import { formatPublishRejections } from "./publish_checks";
+import type { Package } from "./package/package";
+import { formatPublishRejections } from "./package/publish_checks";
 import { MATERIALIZATION_NEAR_MISS_CODE } from "./annotation_reader";
 import { BadRequestError } from "../errors";
 import { ANNOTATION_OLD_KEY_FORM_CODE } from "./old_key_forms";

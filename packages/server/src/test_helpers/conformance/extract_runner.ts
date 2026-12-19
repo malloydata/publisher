@@ -25,14 +25,14 @@ import type { GivenValue } from "@malloydata/malloy";
 import * as fs from "fs";
 import * as path from "path";
 import { type HttpErrorAnswer, internalErrorToHttpError } from "../../errors";
-import { unrecordedAudit } from "../../service/access_record";
-import { Environment } from "../../service/environment";
+import { unrecordedAudit } from "../../service/governance/access_record";
+import { Environment } from "../../service/environment/environment";
 import { parsePackageName } from "../../service/identity";
 import type { components } from "../../api";
-import type { Package } from "../../service/package";
+import type { Package } from "../../service/package/package";
 import type { MaterializationService } from "../../service/materialization/run/materialization_service";
 import type { PlannedExtract } from "../../service/materialization/domain/extract_generation";
-import { QueryPrivileges } from "../../service/model_query_request";
+import { QueryPrivileges } from "../../service/query/model_query_request";
 import type {
    Materialization,
    ResourceRepository,

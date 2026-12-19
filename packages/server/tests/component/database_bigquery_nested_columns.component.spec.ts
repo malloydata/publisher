@@ -29,9 +29,9 @@ import { BigQueryConnection } from "@malloydata/db-bigquery";
 import { bigqueryDryRunStandIn } from "../../src/test_helpers/bigquery_dry_run_stand_in";
 import { DuckDBConnection } from "@malloydata/db-duckdb";
 import type { Connection } from "@malloydata/malloy";
-import { unrecordedAudit } from "../../src/service/access_record";
-import { QueryPrivileges } from "../../src/service/model_query_request";
-import { Package } from "../../src/service/package";
+import { unrecordedAudit } from "../../src/service/governance/access_record";
+import { QueryPrivileges } from "../../src/service/query/model_query_request";
+import { Package } from "../../src/service/package/package";
 import { installSettings } from "../../src/test_helpers/settings_env";
 import { writePackageFiles } from "../../src/test_helpers/temp_package";
 

@@ -7,7 +7,7 @@ import path from "path";
 import { PUBLISHER_CONFIG_NAME } from "../../src/constants";
 import { ThemeController } from "../../src/controller/theme.controller";
 import { BadRequestError, FrozenConfigError } from "../../src/errors";
-import { ThemeStore } from "../../src/service/theme_store";
+import { ThemeStore } from "../../src/service/server_root/theme_store";
 import { StorageManager } from "../../src/storage/StorageManager";
 import { installSettings } from "../../src/test_helpers/settings_env";
 

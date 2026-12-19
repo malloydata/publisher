@@ -11,7 +11,7 @@ import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import * as fs from "fs/promises";
 import * as os from "os";
 import * as path from "path";
-import { Environment } from "./environment";
+import { Environment } from "./environment/environment";
 
 const MODEL = `##! experimental { persistence }
 #(materialize)

@@ -23,7 +23,7 @@
 
 import { AsyncLocalStorage } from "node:async_hooks";
 import { QueryCancelledError } from "../errors";
-import { holdQuerySlotUntil } from "../query_concurrency";
+import { holdQuerySlotUntil } from "./query/query_concurrency";
 
 const statementSignal = new AsyncLocalStorage<AbortSignal>();
 

@@ -15,7 +15,7 @@ import {
    PUBLISHER_ROUTES,
    type Placement,
 } from "./annotation_reader";
-import { nearMissLogMessages } from "./compile_source";
+import { nearMissLogMessages } from "./compile/compile_source";
 import { nearMissGateLines } from "./materialization/plan/load_gate_text";
 import { testFileURL } from "../test_helpers/test_file_url";
 

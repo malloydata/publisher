@@ -985,8 +985,8 @@ describe("the ratchets", () => {
    it("no function is over 200 lines", () => {
       const scope = [
          ...mzFiles(),
-         path.join(SRC_DIR, "service/model.ts"),
-         path.join(SRC_DIR, "service/query_serving.ts"),
+         path.join(SRC_DIR, "service/package/model.ts"),
+         path.join(SRC_DIR, "service/query/query_serving.ts"),
       ];
       const actual: Record<string, number> = {};
       for (const file of scope) {
@@ -1045,9 +1045,9 @@ const serverFiles = () =>
 
 /** The query pipeline's shells, which the domain-model rules also cover. */
 const SHELLS = [
-   "service/model.ts",
-   "service/environment.ts",
-   "service/query_serving.ts",
+   "service/package/model.ts",
+   "service/environment/environment.ts",
+   "service/query/query_serving.ts",
 ];
 
 /** A switch read: the settings the domain model's `Switches` hold. */
@@ -1150,8 +1150,8 @@ describe("the domain model's ratchets", () => {
       // them. Elsewhere in the server a switch is read where it is used.
       const free = new Set([
          "service/materialization/package_materialization.ts",
-         "service/model.ts",
-         "service/query_serving.ts",
+         "service/package/model.ts",
+         "service/query/query_serving.ts",
       ]);
       expectCounts(
          "switch reads",
@@ -1192,7 +1192,7 @@ describe("the domain model's ratchets", () => {
    it("a stored type is classed only by stored_column_types.ts", () => {
       const files = [
          ...mzFiles(),
-         path.join(SRC_DIR, "service/query_serving.ts"),
+         path.join(SRC_DIR, "service/query/query_serving.ts"),
       ].filter(
          (f) => srcRel(f) !== "service/materialization/stored_column_types.ts",
       );

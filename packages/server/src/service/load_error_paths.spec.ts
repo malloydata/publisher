@@ -6,12 +6,12 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { backgroundWorkInFlight } from "./background_work";
-import { EnvironmentStore } from "./environment_store";
+import { EnvironmentStore } from "./server_root/environment_store";
 import { installSettings } from "../test_helpers/settings_env";
 import { writePackageFiles } from "../test_helpers/temp_package";
 import { parseEnvironmentName, parsePackageName } from "./identity";
 import { startedStore } from "../test_helpers/started_store";
-import type { Environment } from "./environment";
+import type { Environment } from "./environment/environment";
 
 /**
  * A package whose model does not compile at boot is a /status `loadErrors`

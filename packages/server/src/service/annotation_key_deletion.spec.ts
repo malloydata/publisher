@@ -38,10 +38,10 @@ import {
    routeGroup,
    unreadRouteKeys,
 } from "./annotation_reader";
-import { Environment } from "./environment";
+import { Environment } from "./environment/environment";
 import { readReportModelFacts } from "./report_manifest";
 import { parsePackageName } from "./identity";
-import type { Package } from "./package";
+import type { Package } from "./package/package";
 
 const ROWS = `duckdb.sql("""SELECT * FROM (VALUES (1, 'A', 10), (2, 'B', 20), (3, 'A', 5)) AS t(id, category, amount)""")`;
 const HEADER = `##! experimental { persistence composite_sources }\n`;

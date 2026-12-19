@@ -15,7 +15,7 @@ import { logger } from "../logger";
 import { modelInfoOf } from "./model_info";
 import { type NotebookCellKind } from "./notebook";
 import { collectSourceInfos } from "./source_extraction";
-import { assertNoSqlEmbedsOfGatedSources } from "./sql_embed_gates";
+import { assertNoSqlEmbedsOfGatedSources } from "./governance/sql_embed_gates";
 
 /** The `queryInfo` a plain cell gets from `anonymous_queries`, for a run compiled on its own on top of the model. */
 export async function tileQueryInfo(

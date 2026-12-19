@@ -48,7 +48,7 @@ import {
    parsePackageName,
    VersionRef,
 } from "../../identity";
-import { resolveEnvironmentId } from "../../resolve_environment";
+import { resolveEnvironmentId } from "./resolve_environment";
 import { refuseUnderSimulation, simulationActive } from "../../simulation";
 import {
    isVersionOwnedRun,
@@ -65,7 +65,7 @@ import type {
 } from "../host";
 import { compileRunPlan, type RunPlan, runPlanGateText } from "./run_plan";
 import { isManagedCatalog } from "./managed_build";
-import type { ApiConnection } from "../../model";
+import type { ApiConnection } from "../../package/model";
 import { noteDeprecated } from "../../../deprecations/deprecation_notes";
 import {
    BuildInstruction,

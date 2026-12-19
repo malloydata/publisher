@@ -81,7 +81,7 @@ import {
    type QueryRecord,
    Runtime,
 } from "@malloydata/malloy";
-import { unrecordedAudit } from "../../../src/service/access_record";
+import { unrecordedAudit } from "../../../src/service/governance/access_record";
 import type { PlannedTable } from "../../../src/service/materialization/serve/query_path";
 import {
    buildSQLOf,
@@ -103,9 +103,12 @@ import type {
    FreshnessAwareManifestEntry,
    KeyUniqueness,
 } from "../../../src/service/materialization/domain/types";
-import { Model } from "../../../src/service/model";
+import { Model } from "../../../src/service/package/model";
 import type { HydrationRuntime } from "../../../src/service/model_runtime";
-import { malloyGivenToApi, type MalloyGiven } from "../../../src/service/given";
+import {
+   malloyGivenToApi,
+   type MalloyGiven,
+} from "../../../src/service/governance/given";
 import { ModelPolicy } from "../../../src/service/model_policy";
 import {
    orderingOfStruct,
@@ -113,7 +116,7 @@ import {
    type RowOrdering,
    withOrdering,
 } from "../../../src/test_helpers/conformance/answer_difference";
-import { QueryPrivileges } from "../../../src/service/model_query_request";
+import { QueryPrivileges } from "../../../src/service/query/model_query_request";
 import {
    declinesOf,
    recordStrictCase,

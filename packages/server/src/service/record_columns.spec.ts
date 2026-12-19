@@ -17,7 +17,7 @@ import {
    listTablesForSchema,
    schemaReadLimits,
 } from "./db_utils";
-import type { ApiConnection } from "./model";
+import type { ApiConnection } from "./package/model";
 
 describe("columnsOfSchema", () => {
    it("lists a BigQuery RECORD's members, a repeated record's members, and no members for a plain array", () => {

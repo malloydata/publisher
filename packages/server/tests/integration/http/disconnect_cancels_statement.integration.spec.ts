@@ -18,10 +18,10 @@ import sinon from "sinon";
 
 import { ConnectionController } from "../../../src/controller/connection.controller";
 import { logger } from "../../../src/logger";
-import { runWithQueryTimeout } from "../../../src/query_timeout";
-import type { AccessRecord } from "../../../src/service/access_record";
+import { runWithQueryTimeout } from "../../../src/service/query/query_timeout";
+import type { AccessRecord } from "../../../src/service/governance/access_record";
 import "../../../src/service/connection";
-import type { ConnectionAdmin } from "../../../src/service/environment_ports";
+import type { ConnectionAdmin } from "../../../src/service/server_root/environment_ports";
 import { API_PREFIX, buildRouteApp } from "../../../src/test_helpers/route_app";
 import { fakeOf } from "../../../src/test_helpers/store_fakes";
 

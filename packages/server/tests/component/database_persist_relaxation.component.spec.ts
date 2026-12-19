@@ -27,7 +27,7 @@
 // unrelated to this relaxation. Every persist fixture elsewhere in this
 // codebase already uses the query_source shape for exactly this reason.
 import { contractFor } from "../../src/test_helpers/contract_fixture";
-import { unrecordedAudit } from "../../src/service/access_record";
+import { unrecordedAudit } from "../../src/service/governance/access_record";
 import { DuckDBConnection } from "@malloydata/db-duckdb";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import * as fs from "fs/promises";
@@ -35,8 +35,8 @@ import * as os from "os";
 import * as path from "path";
 
 import { AccessDeniedError } from "../../src/errors";
-import { Environment } from "../../src/service/environment";
-import type { Package } from "../../src/service/package";
+import { Environment } from "../../src/service/environment/environment";
+import type { Package } from "../../src/service/package/package";
 import { writePackageFiles } from "../../src/test_helpers/temp_package";
 import { parsePackageName } from "../../src/service/identity";
 

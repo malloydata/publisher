@@ -12,7 +12,7 @@ import { describe, expect, it, spyOn } from "bun:test";
 import request from "supertest";
 import { MAX_OVERLAY_BYTES } from "../constants";
 import { logger } from "../logger";
-import { QuerySlots } from "../query_concurrency";
+import { QuerySlots } from "../service/query/query_concurrency";
 import { API_PREFIX, buildRouteApp } from "../test_helpers/route_app";
 import { createMainApp } from "./main_app";
 

@@ -14,7 +14,7 @@ import * as path from "path";
 import { components } from "../api";
 import { buildDuckDBConnection } from "./connection";
 import { assembleEnvironmentConnections } from "./connection_config";
-import { buildPackageSandbox } from "./package";
+import { buildPackageSandbox } from "./package/package";
 import { sandboxedDuckDBOptions } from "./duckdb_lockdown";
 import { installSettings } from "../test_helpers/settings_env";
 

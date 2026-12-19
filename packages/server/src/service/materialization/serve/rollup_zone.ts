@@ -9,7 +9,7 @@
  */
 
 import { activeName } from "../../governance/ir/fields";
-import type { EnforcedGates } from "../../access_record";
+import type { EnforcedGates } from "../../governance/access_record";
 import { LegDecline } from "../domain/leg_decline";
 import type { RollupVariantPlan } from "../domain/table_plans";
 import { fieldPathsIn } from "../reads/gate_paths";

@@ -24,7 +24,7 @@
  * onto its source's own table.
  */
 
-import { buildTargetsOf } from "../../build_statement";
+import { buildTargetsOf } from "../../governance/build_statement";
 import { parseSourceID } from "../../core/source_identity";
 import {
    boundInvocationReason,
@@ -49,12 +49,12 @@ import {
    buildRowLevelProbe,
    gateFilterText,
    liftProbeFilterCondition,
-} from "../../authorize";
+} from "../../governance/authorize";
 import {
    AUTHORIZE_ROUTE,
    canonicalAuthorizeRoute,
-} from "../../authorize_routes";
-import { collectEntryPointGates } from "../../gate_classification";
+} from "../../governance/authorize_routes";
+import { collectEntryPointGates } from "../../governance/gate_classification";
 import {
    queryGivenUsageIds,
    readPreparedQuery,

@@ -10,7 +10,7 @@ import { internalErrorToHttpError, QueryTimeoutError } from "../../errors";
 import {
    isDatabaseStatementTimeout,
    runWithQueryTimeout,
-} from "../../query_timeout";
+} from "../query/query_timeout";
 import {
    classifyDriverError,
    isCredentialRejection,

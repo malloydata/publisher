@@ -3,7 +3,7 @@
 
 import { describe, expect, it } from "bun:test";
 import { registerGetStatusTool } from "./get_status_tool";
-import type { EnvironmentStore } from "../../service/environment_store";
+import type { EnvironmentStore } from "../../service/server_root/environment_store";
 import type { PackageUrlScope } from "../package_scope";
 
 type Content = Array<{

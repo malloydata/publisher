@@ -9,7 +9,7 @@ import type {
 import { describe, expect, it } from "bun:test";
 
 import { PayloadTooLargeError } from "../errors";
-import { PUBLISHER_QUERY_TIMEOUT_REASON } from "../query_timeout";
+import { PUBLISHER_QUERY_TIMEOUT_REASON } from "../service/query/query_timeout";
 import {
    isStreamingConnection,
    streamSqlWithBudget,

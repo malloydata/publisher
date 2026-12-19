@@ -1,7 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import { unrecordedAudit } from "../../../src/service/access_record";
+import { unrecordedAudit } from "../../../src/service/governance/access_record";
 import { type GivenValue } from "@malloydata/malloy";
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import fs from "fs/promises";
@@ -12,8 +12,8 @@ import {
    internalErrorToHttpError,
    NotQueryableError,
 } from "../../../src/errors";
-import { hasCallerAuthorizeAnnotation } from "../../../src/service/authorize";
-import { Environment } from "../../../src/service/environment";
+import { hasCallerAuthorizeAnnotation } from "../../../src/service/governance/authorize";
+import { Environment } from "../../../src/service/environment/environment";
 import { writePackageFiles } from "../../../src/test_helpers/temp_package";
 import { governorOf } from "../../../src/test_helpers/governor";
 import { parsePackageName } from "../../../src/service/identity";

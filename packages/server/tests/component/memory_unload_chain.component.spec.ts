@@ -15,27 +15,27 @@ import { afterEach, describe, expect, it } from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { unrecordedAudit } from "../../src/service/access_record";
+import { unrecordedAudit } from "../../src/service/governance/access_record";
 import {
    flushDuckDBAllocator,
    openSqueezeTargets,
    releaseDuckDBMemory,
    UNLOAD_IDLE_MS,
 } from "../../src/service/duckdb_memory_release";
-import type { Environment } from "../../src/service/environment";
-import { EnvironmentStore } from "../../src/service/environment_store";
+import type { Environment } from "../../src/service/environment/environment";
+import { EnvironmentStore } from "../../src/service/server_root/environment_store";
 import {
    parseEnvironmentName,
    parsePackageName,
    VersionRef,
 } from "../../src/service/identity";
-import { QueryPrivileges } from "../../src/service/model_query_request";
-import type { Package } from "../../src/service/package";
+import { QueryPrivileges } from "../../src/service/query/model_query_request";
+import type { Package } from "../../src/service/package/package";
 import {
    PackageMemoryGovernor,
    RELEASE_INTERVAL_MS,
    SUSTAINED_PRESSURE_MS,
-} from "../../src/service/package_memory_governor";
+} from "../../src/service/package/package_memory_governor";
 import type { VersionService } from "../../src/service/versions/version_service";
 import { installSettings } from "../../src/test_helpers/settings_env";
 import { startedStore } from "../../src/test_helpers/started_store";

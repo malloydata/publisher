@@ -40,9 +40,9 @@ import {
 
 const MODULE = "service/governance/governed_runnable.ts";
 const GOVERNOR = "service/governance/query_governor.ts";
-const BUILD = "service/build_statement.ts";
-const EXECUTION = "service/query_execution.ts";
-const SERVING = "service/model_serving.ts";
+const BUILD = "service/governance/build_statement.ts";
+const EXECUTION = "service/query/query_execution.ts";
+const SERVING = "service/query/model_serving.ts";
 
 const BRANDS: ReadonlySet<string> = new Set([
    "CallerRunnable",

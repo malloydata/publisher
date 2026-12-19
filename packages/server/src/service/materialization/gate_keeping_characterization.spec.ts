@@ -34,13 +34,13 @@ import * as path from "path";
 import {
    PackageLoadPool,
    __setPackageLoadPoolForTests,
-} from "../../package_load/package_load_pool";
+} from "../package/load/package_load_pool";
 import { installSettings } from "../../test_helpers/settings_env";
 import { writeTempPackage } from "../../test_helpers/temp_package";
-import { Package } from "../package";
-import { variantsOf } from "../query_serving";
+import { Package } from "../package/package";
+import { variantsOf } from "../query/query_serving";
 import { type LegContext, makeLegs } from "./serve/leg";
-import { routeQuery } from "../query_router";
+import { routeQuery } from "../query/query_router";
 import { makeSnapshot, pin } from "./domain/binding";
 import { parseContract } from "./domain/column_contract";
 import { contractFor } from "../../test_helpers/contract_fixture";

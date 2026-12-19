@@ -57,9 +57,9 @@ import {
 } from "../../../storage/DatabaseInterface";
 import { errMessage } from "../../../utils";
 import { parseEnvironmentName, parsePackageName } from "../../identity";
-import type { ApiConnection } from "../../model";
+import type { ApiConnection } from "../../package/model";
 import type { QueryMetadata } from "../../query_metadata";
-import { resolveEnvironmentId } from "../../resolve_environment";
+import { resolveEnvironmentId } from "./resolve_environment";
 import { refuseUnderSimulation, simulationActive } from "../../simulation";
 import {
    isVersionOwnedRun,

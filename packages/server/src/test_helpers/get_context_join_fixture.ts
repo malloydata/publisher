@@ -35,8 +35,8 @@ import {
    type SQLSourceRequest,
 } from "@malloydata/malloy";
 import { dbmetaAnnotations } from "@malloydata/malloy/connection";
-import { AUTHORIZE_ROUTE } from "../service/authorize_routes";
-import { gateExprsForRoute } from "../service/gate_registry_walk";
+import { AUTHORIZE_ROUTE } from "../service/governance/authorize_routes";
+import { gateExprsForRoute } from "../service/governance/gate_registry_walk";
 import {
    extractQueriesFromModelDef,
    type ExtractedQuery,

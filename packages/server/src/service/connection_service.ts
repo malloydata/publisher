@@ -13,7 +13,7 @@ import type {
    ConnectionRecord,
    ResourceRepository,
 } from "../storage/DatabaseInterface";
-import type { ConnectionAdmin } from "./environment_ports";
+import type { ConnectionAdmin } from "./server_root/environment_ports";
 import { parseEnvironmentName } from "./identity";
 import { refuseNestedSyncs } from "./sync_service";
 

@@ -17,8 +17,8 @@ import {
 } from "../../../test_helpers/materialization_test_fixtures";
 import { installSettings } from "../../../test_helpers/settings_env";
 import { writePackageFiles } from "../../../test_helpers/temp_package";
-import { unrecordedAudit } from "../../access_record";
-import { Environment } from "../../environment";
+import { unrecordedAudit } from "../../governance/access_record";
+import { Environment } from "../../environment/environment";
 import { parsePackageName, VersionRef } from "../../identity";
 import { runStoreBindingResolverFor } from "./run_history";
 import type { BuildInstruction, ManifestEntry } from "../domain/types";

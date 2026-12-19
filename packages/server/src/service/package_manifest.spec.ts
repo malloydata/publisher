@@ -3,7 +3,7 @@
 
 import { describe, expect, it } from "bun:test";
 import { internalErrorToHttpError } from "../errors";
-import { deserializeError, serializeError } from "../package_load/error_wire";
+import { deserializeError, serializeError } from "./package/load/error_wire";
 import {
    materializationWithQueryMetadata,
    parsePackageMaterialization,

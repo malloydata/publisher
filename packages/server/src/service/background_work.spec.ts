@@ -11,10 +11,10 @@ import {
    trackBackgroundWork,
    trackBackgroundWorkAfter,
 } from "./background_work";
-import { Environment } from "./environment";
-import { EnvironmentStore } from "./environment_store";
-import { PackageLoadTracker } from "./package_lifecycle";
-import { Package } from "./package";
+import { Environment } from "./environment/environment";
+import { EnvironmentStore } from "./server_root/environment_store";
+import { PackageLoadTracker } from "./package/package_lifecycle";
+import { Package } from "./package/package";
 import { logger } from "../logger";
 
 describe("trackBackgroundWorkAfter", () => {

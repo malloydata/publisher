@@ -15,12 +15,12 @@ import {
 import { z } from "zod/v3";
 import type { GivenValue } from "@malloydata/malloy";
 import { logger } from "../../logger";
-import { accessIdentityOf } from "../../service/access_record";
-import type { Package } from "../../service/package";
+import { accessIdentityOf } from "../../service/governance/access_record";
+import type { Package } from "../../service/package/package";
 import type {
    McpExposureReader,
    PackageLookup,
-} from "../../service/environment_ports";
+} from "../../service/server_root/environment_ports";
 import { QueryUseCase, type QueryTransportOptions } from "../../usecases/query";
 import { RESTRICTED_CONSTRUCTS, type ErrorDetails } from "../error_messages";
 import {
@@ -34,12 +34,12 @@ import type { RequestExtra } from "../request_extra";
 import { jsonResource, jsonToolError } from "../tool_response";
 import { buildQueryEnvelope } from "../query_envelope";
 import { compactQueryPath, type QueryProvenance } from "../query_provenance";
-import { bigIntReplacer } from "../../json_utils";
+import { bigIntReplacer } from "../../service/query/json_utils";
 import { recordDeprecatedFilterUsage } from "../../deprecations/filter_deprecation";
 import {
    MAX_REQUEST_TIMEOUT_MS,
    requestTimeoutMs,
-} from "../../query_request_timeout";
+} from "../../service/query/query_request_timeout";
 
 /**
  * Malloy's two ways of saying a name is not in the model's namespace: a bare

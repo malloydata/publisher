@@ -21,7 +21,7 @@ import { describe, expect, it } from "bun:test";
 import fs from "fs/promises";
 import os from "os";
 import path from "path";
-import { Environment } from "../../environment";
+import { Environment } from "../../environment/environment";
 import { writePackageFiles } from "../../../test_helpers/temp_package";
 
 const RAW = `source: raw is duckdb.sql("select 1 as id, 'a' as c")

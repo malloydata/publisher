@@ -34,11 +34,11 @@ import {
    undocumentedOneLine,
 } from "../llm/prompts/source_summary";
 import type { ChatModelSlot } from "../llm/chat_model_slot";
-import type { Package } from "../../service/package";
+import type { Package } from "../../service/package/package";
 import {
    DEFAULT_PACKAGE_RETRIEVAL,
    sourceSummaryConfigOf,
-} from "../../service/package_retrieval_settings";
+} from "../../service/package/package_retrieval_settings";
 import type { ChatModel } from "../llm/types";
 import { publicMessage } from "../../http_retry";
 import type {

@@ -54,7 +54,7 @@ import {
    type MaterializationSummary,
    type MaterializationSummaryInput,
 } from "./materialization_summary";
-import type { Model } from "../model";
+import type { Model } from "../package/model";
 import type { PackageModelPolicy } from "../model_policy";
 import type { BuildPlanPackage } from "./domain/plan_input";
 import {

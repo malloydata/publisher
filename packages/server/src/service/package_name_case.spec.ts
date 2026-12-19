@@ -28,10 +28,10 @@ import {
    type DomainServer,
 } from "../test_helpers/domain_harness";
 import type { ResourceRepository } from "../storage/DatabaseInterface";
-import type { EnvironmentStore } from "./environment_store";
+import type { EnvironmentStore } from "./server_root/environment_store";
 import { CompileController } from "../controller/compile.controller";
 import { registerCompileTool } from "../mcp/tools/compile_tool";
-import { QuerySlots } from "../query_concurrency";
+import { QuerySlots } from "./query/query_concurrency";
 import { packageKeyOf } from "./registry_keys";
 
 let server: DomainServer | undefined;

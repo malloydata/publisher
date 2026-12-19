@@ -69,7 +69,7 @@ import {
 } from "../../materialization_metrics";
 import { errorCodeOf } from "../../error_code";
 import type { MaterializationSummary } from "./materialization_summary";
-import type { Model } from "../model";
+import type { Model } from "../package/model";
 import {
    type Binding,
    type RefusingTable,

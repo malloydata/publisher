@@ -22,8 +22,8 @@ import { resetInstrumentsForTesting } from "../../telemetry";
 import * as connectionModule from "../connection";
 import { ConnectionService } from "../connection_service";
 import { destinationOverlaps } from "../destination_overlap";
-import type { ConnectionAdmin } from "../environment_ports";
-import type { EnvironmentStore } from "../environment_store";
+import type { ConnectionAdmin } from "../server_root/environment_ports";
+import type { EnvironmentStore } from "../server_root/environment_store";
 
 /**
  * The per-type decisions the connection controller, connection_service.ts

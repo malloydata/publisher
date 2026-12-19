@@ -24,7 +24,7 @@ import {
    type ReportLayout,
    type ReportWriteOutcome,
    type ReportWriteReason,
-} from "../report_metrics";
+} from "../service/reports/report_metrics";
 import { assertSafeRelativeModelPath } from "../path_safety";
 import {
    carriesArtifactTag,
@@ -34,20 +34,20 @@ import {
 import {
    annotationLimitProblem,
    assertAnnotationsWithinLimits,
-} from "../service/annotation_size";
+} from "../service/compile/annotation_size";
 import { formatProblem } from "../service/query_text";
 import type {
    ConfigFreezeReader,
    PackageLookup,
-} from "../service/environment_ports";
-import type { Package } from "../service/package";
+} from "../service/server_root/environment_ports";
+import type { Package } from "../service/package/package";
 import { loadedPackage } from "./loaded_package";
 import {
    parseEnvironmentName,
    parsePackageName,
    VersionRef,
 } from "../service/identity";
-import { NO_MODEL_READ_PARTS } from "../service/model";
+import { NO_MODEL_READ_PARTS } from "../service/package/model";
 import { sha256Hex } from "../service/address/digest";
 
 type ApiReport = components["schemas"]["Report"];

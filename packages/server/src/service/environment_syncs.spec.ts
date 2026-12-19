@@ -14,8 +14,8 @@ import { installSettings } from "../test_helpers/settings_env";
 import { mentions } from "../test_helpers/log_lines";
 import { buildRouteApp } from "../test_helpers/route_app";
 import { startedStore } from "../test_helpers/started_store";
-import { changedConnectionNames, Environment } from "./environment";
-import { EnvironmentStore } from "./environment_store";
+import { changedConnectionNames, Environment } from "./environment/environment";
+import { EnvironmentStore } from "./server_root/environment_store";
 import { parseEnvironmentName } from "./identity";
 
 /**

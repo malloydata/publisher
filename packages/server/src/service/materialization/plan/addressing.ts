@@ -14,7 +14,7 @@ import {
    declaredBuild,
    targetBuildSQL,
    targetKeySQL,
-} from "../../build_statement";
+} from "../../governance/build_statement";
 import type {
    BuildManifest,
    BuildTarget,

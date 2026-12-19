@@ -6,7 +6,7 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { BadRequestError, internalErrorToHttpError } from "../errors";
-import { EnvironmentStore } from "./environment_store";
+import { EnvironmentStore } from "./server_root/environment_store";
 import { installSettings } from "../test_helpers/settings_env";
 import { startedStore } from "../test_helpers/started_store";
 

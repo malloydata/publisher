@@ -33,59 +33,66 @@ export const MATERIALIZATION_IMPORT_ALLOWLIST = {
       "2n",
    "boot/main_server.ts -> service/materialization/run/materialization_service":
       "2n",
-   "package_load/package_load_worker.ts -> service/materialization/plan/build_plan":
+   "service/package/load/package_load_worker.ts -> service/materialization/plan/build_plan":
       "2n",
    // The barrel would load package_materialization, and with it db-duckdb,
    // which a worker thread must never open (duckdb_instance_sharing.spec.ts).
    // The same: the index reach the worker computes (BuildPlan.indexes).
-   "package_load/package_load_worker.ts -> service/materialization/plan/index_upstreams":
+   "service/package/load/package_load_worker.ts -> service/materialization/plan/index_upstreams":
       "2n",
    // The same: the load gate's text of a load the worker refuses.
-   "package_load/load_refusal.ts -> service/materialization/plan/load_gate_text":
+   "service/package/load/load_refusal.ts -> service/materialization/plan/load_gate_text":
       "2n",
-   "package_load/load_refusal.ts -> service/materialization/plan/persist_annotation_validation":
+   "service/package/load/load_refusal.ts -> service/materialization/plan/persist_annotation_validation":
       "2n",
-   "service/catalog_admin.ts -> service/materialization/run/materialization_build_session":
+   "service/admin/catalog_admin.ts -> service/materialization/run/materialization_build_session":
       "2n",
-   "service/catalog_admin.ts -> service/materialization/run/storage_admin":
+   "service/admin/catalog_admin.ts -> service/materialization/run/storage_admin":
       "2n",
-   "service/catalog_admin.ts -> service/materialization/run/storage_table_load":
+   "service/admin/catalog_admin.ts -> service/admin/storage_table_load": "2n",
+   "service/environment/environment.ts -> service/materialization/run/manifest_loader":
       "2n",
-   "service/environment.ts -> service/materialization/run/manifest_loader":
-      "2n",
-   "service/model.ts -> service/materialization/plan/build_plan": "2n",
-   "service/model.ts -> service/materialization/plan/persisted_view": "2n",
-   "service/model.ts -> service/materialization/plan/rollup_plan": "2n",
-   "service/model.ts -> service/materialization/serve/rollup_variants": "2n",
-   "service/model.ts -> service/materialization/serve/serve_verdict": "2n",
-   "service/model.ts -> service/materialization/serve/served_copy_serve": "2n",
-   "service/model.ts -> service/materialization/serve/view_variants": "2n",
-   "service/model.ts -> service/materialization/text/source_map": "2n",
    "service/model_policy.ts -> service/materialization/serve/query_path": "2n",
-   "service/package.ts -> service/materialization/package_materialization":
+   "service/package/model.ts -> service/materialization/plan/build_plan": "2n",
+   "service/package/model.ts -> service/materialization/plan/persisted_view":
       "2n",
-   "service/package.ts -> service/materialization/plan/incremental_policy":
+   "service/package/model.ts -> service/materialization/plan/rollup_plan": "2n",
+   "service/package/model.ts -> service/materialization/serve/rollup_variants":
       "2n",
-   "service/package.ts -> service/materialization/plan/materialization_config_validation":
+   "service/package/model.ts -> service/materialization/serve/serve_verdict":
       "2n",
-   "service/package.ts -> service/materialization/plan/persist_annotation_validation":
+   "service/package/model.ts -> service/materialization/serve/served_copy_serve":
       "2n",
-   "service/model_serving.ts -> service/materialization/serve/leg": "2n",
-   "service/model_serving.ts -> service/materialization/serve/query_path": "2n",
-   "service/model_serving.ts -> service/materialization/serve/served_copy_serve":
+   "service/package/model.ts -> service/materialization/serve/view_variants":
       "2n",
-   "service/model.ts -> service/materialization/serve/leg": "2n",
-   "service/query_serving.ts -> service/materialization/serve/read_admission":
+   "service/package/model.ts -> service/materialization/text/source_map": "2n",
+   "service/package/package.ts -> service/materialization/package_materialization":
       "2n",
-   "service/query_serving.ts -> service/materialization/serve/leg": "2n",
-   "service/query_serving.ts -> service/materialization/serve/query_path": "2n",
-   "service/query_serving.ts -> service/materialization/serve/rollup_variants":
+   "service/package/package.ts -> service/materialization/plan/incremental_policy":
       "2n",
-   "service/query_serving.ts -> service/materialization/serve/served_copy_serve":
+   "service/package/package.ts -> service/materialization/plan/materialization_config_validation":
       "2n",
-   "service/query_serving.ts -> service/materialization/serve/view_variants":
+   "service/package/package.ts -> service/materialization/plan/persist_annotation_validation":
       "2n",
-   "service/query_serving.ts -> service/materialization/text/source_map": "2n",
+   "service/query/model_serving.ts -> service/materialization/serve/leg": "2n",
+   "service/query/model_serving.ts -> service/materialization/serve/query_path":
+      "2n",
+   "service/query/model_serving.ts -> service/materialization/serve/served_copy_serve":
+      "2n",
+   "service/package/model.ts -> service/materialization/serve/leg": "2n",
+   "service/query/query_serving.ts -> service/materialization/serve/read_admission":
+      "2n",
+   "service/query/query_serving.ts -> service/materialization/serve/leg": "2n",
+   "service/query/query_serving.ts -> service/materialization/serve/query_path":
+      "2n",
+   "service/query/query_serving.ts -> service/materialization/serve/rollup_variants":
+      "2n",
+   "service/query/query_serving.ts -> service/materialization/serve/served_copy_serve":
+      "2n",
+   "service/query/query_serving.ts -> service/materialization/serve/view_variants":
+      "2n",
+   "service/query/query_serving.ts -> service/materialization/text/source_map":
+      "2n",
    // H6: plan/, serve/, domain/ and text/ read no setting; the shell reads
    // the switches once and passes them down (2q, the domain model's switches).
    // H5: logger and metrics only in run/, the facade and the query pipeline.
@@ -134,7 +141,7 @@ export const MATERIALIZATION_TEST_SEAMS = {
    "service/materialization/run/column_contract_capture.ts#captureTableContract":
       "the contract of a table the conformance runner's stand-in build wrote",
    // Oracles and closed sets a spec holds production to.
-   "service/materialization/domain/live_float4.ts#float4AsLiveExact":
+   "service/query/live_float4.ts#float4AsLiveExact":
       "the exact oracle float4AsLive's fast path is checked against",
    "service/materialization/plan/materialize_plan.ts#GENERATOR_KEYS":
       "the generator's keys, held equal to the reader's closed set",
@@ -159,7 +166,7 @@ export const RATCHET_IR_READS = {};
 export const RATCHET_IR_WALKS = {
    "service/extracts/extract_query_checks.ts": { count: 4, step: "table" },
    "service/extracts/extract_target_shape.ts": { count: 5, step: "table" },
-   "service/materialization/domain/live_float4.ts": { count: 6, step: "table" },
+   "service/query/live_float4.ts": { count: 6, step: "table" },
    "service/materialization/domain/upstream_schemas.ts": {
       count: 2,
       step: "table",

@@ -17,7 +17,7 @@ import { logger } from "../logger";
 import { safeJoinUnderRoot, stepsOutside } from "../path_safety";
 import { confinedPackagePath } from "../utils";
 import { pathToFileURL } from "url";
-import type { PackageLookup } from "../service/environment_ports";
+import type { PackageLookup } from "../service/server_root/environment_ports";
 import { versionRefOf } from "./route_params";
 import { apiRoute } from "./json_route";
 import {

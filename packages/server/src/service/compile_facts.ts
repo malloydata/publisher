@@ -10,8 +10,8 @@
  * {@link CompileFacts} carries no SQL string and nothing that can produce
  * one: the generated SQL stays inside this module, read through the
  * predicates below. So an inspection can never reach SQL execution; a
- * caller's rows come only from a `CallerRunnable` (`./query_execution.ts`)
- * and a table's build only from a `BuildRunnable` (`./build_statement.ts`).
+ * caller's rows come only from a `CallerRunnable` (`./query/query_execution.ts`)
+ * and a table's build only from a `BuildRunnable` (`./governance/build_statement.ts`).
  * `governance/sql_generation_sites.spec.ts` pins that this module, those
  * two and nothing else turn a compiled query into SQL.
  *

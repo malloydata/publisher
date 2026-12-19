@@ -21,7 +21,7 @@ import { logger } from "../../../logger";
 import { recordAutoLoadOutcome, recordRebind } from "./run_telemetry";
 import { errMessage } from "../../../utils";
 import { parseEnvironmentName } from "../../identity";
-import { resolveEnvironmentId } from "../../resolve_environment";
+import { resolveEnvironmentId } from "./resolve_environment";
 import {
    newestIncrementalEntries,
    reseededAfter,

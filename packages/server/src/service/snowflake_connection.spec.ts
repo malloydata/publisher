@@ -18,7 +18,7 @@ import path from "path";
 import snowflake from "snowflake-sdk";
 import type { components } from "../api";
 import { getSnowflakeApplicationName } from "../config";
-import { bigIntReplacer } from "../json_utils";
+import { bigIntReplacer } from "./query/json_utils";
 import { driverValue, fakeSnowflake } from "../test_helpers/fake_snowflake";
 import { installSettings } from "../test_helpers/settings_env";
 import {

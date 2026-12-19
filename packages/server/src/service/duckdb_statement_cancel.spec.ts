@@ -14,7 +14,7 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { QueryCancelledError, QueryTimeoutError } from "../errors";
-import { runWithQueryTimeout } from "../query_timeout";
+import { runWithQueryTimeout } from "./query/query_timeout";
 import { resetInstrumentsForTesting } from "../telemetry";
 import { startMetricsHarness } from "../test_helpers/metrics_harness";
 import { streamSqlWithBudget } from "../controller/stream_helpers";

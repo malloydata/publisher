@@ -3,9 +3,9 @@
 
 import { components } from "../api";
 import { API_PREFIX } from "../constants";
-import type { AccessIdentity } from "../service/access_record";
+import type { AccessIdentity } from "../service/governance/access_record";
 import type { VersionRef } from "../service/identity";
-import type { FilterParams } from "../service/filter";
+import type { FilterParams } from "../service/governance/filter";
 import type { GivenValue } from "@malloydata/malloy";
 import { type QueryUseCase, REST_QUERY_OPTIONS } from "../usecases/query";
 

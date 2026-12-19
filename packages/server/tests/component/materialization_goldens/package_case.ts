@@ -26,9 +26,9 @@
  */
 
 import type { GivenValue } from "@malloydata/malloy";
-import { unrecordedAudit } from "../../../src/service/access_record";
+import { unrecordedAudit } from "../../../src/service/governance/access_record";
 import { compilePackageBuildPlan } from "../../../src/service/materialization/plan/build_plan_compile";
-import { QueryPrivileges } from "../../../src/service/model_query_request";
+import { QueryPrivileges } from "../../../src/service/query/model_query_request";
 import {
    rowDifference,
    type Row,

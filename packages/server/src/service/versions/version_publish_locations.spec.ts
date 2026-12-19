@@ -22,7 +22,7 @@ import {
    emptyRepository,
    stubStorageManager,
 } from "../../test_helpers/storage_manager_stub";
-import { EnvironmentStore } from "../environment_store";
+import { EnvironmentStore } from "../server_root/environment_store";
 import { VersionHost, VersionService } from "./version_service";
 import { VersionStore } from "./version_store";
 import { startClosingListener } from "../../test_helpers/closing_listener";

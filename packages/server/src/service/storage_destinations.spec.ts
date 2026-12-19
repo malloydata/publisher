@@ -29,10 +29,10 @@ import {
    processStorageDestinations,
    storageDestinationsEqual,
 } from "./connection_config";
-import { Environment } from "./environment";
+import { Environment } from "./environment/environment";
 import { meteringReaders } from "./query_metadata";
 import { fakeOf } from "../test_helpers/store_fakes";
-import type { ConnectionAdmin } from "./environment_ports";
+import type { ConnectionAdmin } from "./server_root/environment_ports";
 
 type ApiConnection = components["schemas"]["Connection"];
 

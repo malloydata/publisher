@@ -15,7 +15,7 @@ import {
 } from "@modelcontextprotocol/server/ext/skills";
 import { EnvironmentNotFoundError, PackageNotFoundError } from "../errors";
 import { logger } from "../logger";
-import type { PackageLookup } from "../service/environment_ports";
+import type { PackageLookup } from "../service/server_root/environment_ports";
 import { parseEnvironmentName, parsePackageName } from "../service/identity";
 import {
    BUNDLED_CATALOG,

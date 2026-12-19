@@ -28,8 +28,8 @@ import { ConnectionController } from "../controller/connection.controller";
 import { logger } from "../logger";
 import { installSettings } from "../test_helpers/settings_env";
 import { startedStore } from "../test_helpers/started_store";
-import { Environment } from "./environment";
-import { EnvironmentStore } from "./environment_store";
+import { Environment } from "./environment/environment";
+import { EnvironmentStore } from "./server_root/environment_store";
 
 type ApiConnection = components["schemas"]["Connection"];
 

@@ -21,7 +21,7 @@ import {
    loadLabelOf,
    withRequestLoadDeadline,
 } from "../service/package_load_deadline";
-import { requestTimeoutMs } from "../query_request_timeout";
+import { requestTimeoutMs } from "../service/query/query_request_timeout";
 import { TABLE_INCLUDES } from "../controller/connection.controller";
 import type { Express, Request } from "express";
 import { CompileController } from "../controller/compile.controller";
@@ -37,9 +37,9 @@ import {
 import { QueryController } from "../controller/query.controller";
 import { BadRequestError } from "../errors";
 import { logger, redactSensitive } from "../logger";
-import { accessIdentityOf } from "../service/access_record";
+import { accessIdentityOf } from "../service/governance/access_record";
 import { apiRoute, disconnectSignal, wildcardParam } from "./json_route";
-import type { QuerySlots } from "../query_concurrency";
+import type { QuerySlots } from "../service/query/query_concurrency";
 import { normalizeQueryArray } from "../query_param_utils";
 import {
    includeParam,
@@ -55,7 +55,7 @@ import {
    versionRefOf,
 } from "./route_params";
 import { processStorageDestinationsOrThrow } from "../service/connection_config";
-import type { EnvironmentAdmin } from "../service/environment_ports";
+import type { EnvironmentAdmin } from "../service/server_root/environment_ports";
 import { parseEnvironmentName } from "../service/identity";
 import { requestContractLocation } from "../service/inputs/contract_location";
 

@@ -21,7 +21,7 @@ import * as os from "os";
 import * as path from "path";
 
 import { BadRequestError, internalErrorToHttpError } from "../../../errors";
-import { Environment } from "../../environment";
+import { Environment } from "../../environment/environment";
 import type { IncrementalDeclaration } from "../domain/incremental";
 import {
    INCREMENTAL_NO_MERGE_KEY_CODE,
@@ -32,7 +32,7 @@ import {
    type IncrementalPolicySource,
 } from "./incremental_policy";
 import { MAX_LOOKBACK_SECONDS } from "../domain/watermark";
-import type { Package } from "../../package";
+import type { Package } from "../../package/package";
 import { writePackageFiles } from "../../../test_helpers/temp_package";
 import { parsePackageName } from "../../identity";
 

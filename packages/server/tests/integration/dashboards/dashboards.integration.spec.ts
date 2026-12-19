@@ -392,7 +392,7 @@ describe("Dashboard discovery (E2E)", () => {
       // reading the tag off the field it clicked, which only works because
       // Malloy carries a dimension's annotations into the result schema. That
       // property is pinned against the compiler in
-      // src/service/drill_probe.spec.ts; this checks the whole served response
+      // src/service/query/drill_probe.spec.ts; this checks the whole served response
       // still carries it, since a serialization step between here and there
       // would break drill everywhere at once.
       const manifest = await getManifest("overview");

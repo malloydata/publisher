@@ -12,7 +12,7 @@ import {
 } from "./errors";
 import { logger } from "./logger";
 import { classifyToolError } from "./mcp/handler_utils";
-import type { PackageLookup } from "./service/environment_ports";
+import type { PackageLookup } from "./service/server_root/environment_ports";
 import { fakeOf } from "./test_helpers/store_fakes";
 
 /** An EACCES as Node raises it, wrapped the way a package lookup wraps it. */

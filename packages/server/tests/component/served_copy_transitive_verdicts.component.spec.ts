@@ -274,9 +274,11 @@ describe("a transitive import's serve verdict agrees with the route", () => {
 
 /** One `top.malloy` query of `s`, with its path report. */
 async function runWithPath(fixture: LoadedFixture | undefined, s: Shape) {
-   const { unrecordedAudit } = await import("../../src/service/access_record");
+   const { unrecordedAudit } = await import(
+      "../../src/service/governance/access_record"
+   );
    const { QueryPrivileges } = await import(
-      "../../src/service/model_query_request"
+      "../../src/service/query/model_query_request"
    );
    const model = fixture?.pkg.getModel("top.malloy");
    if (!model) throw new Error("not loaded");

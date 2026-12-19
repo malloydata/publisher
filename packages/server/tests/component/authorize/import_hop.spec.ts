@@ -20,8 +20,11 @@
  * collapsing one into a single file makes it pass while testing nothing.
  */
 import type { GivenValue } from "@malloydata/malloy";
-import { unrecordedAudit } from "../../../src/service/access_record";
-import type { Model, ModelQueryResults } from "../../../src/service/model";
+import { unrecordedAudit } from "../../../src/service/governance/access_record";
+import type {
+   Model,
+   ModelQueryResults,
+} from "../../../src/service/package/model";
 import { describe, expect, it } from "bun:test";
 import { loadAuthorizeModel } from "../../../src/test_helpers/authorize_fixture";
 

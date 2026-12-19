@@ -26,14 +26,14 @@ import {
    IndexSourceUnbuiltError,
    SimulationActiveError,
 } from "../../src/errors";
-import { unrecordedAudit } from "../../src/service/access_record";
-import { Environment } from "../../src/service/environment";
+import { unrecordedAudit } from "../../src/service/governance/access_record";
+import { Environment } from "../../src/service/environment/environment";
 import { parsePackageName } from "../../src/service/identity";
-import { QueryPrivileges } from "../../src/service/model_query_request";
+import { QueryPrivileges } from "../../src/service/query/model_query_request";
 import type { SimulationCache } from "../../src/service/materialization";
 import { readOneTable } from "../../src/service/materialization/run/database_column_read";
 import { ReadBudget } from "../../src/service/materialization/simulation_facts";
-import type { Package } from "../../src/service/package";
+import type { Package } from "../../src/service/package/package";
 import { DuckDBConnection } from "../../src/storage/duckdb/DuckDBConnection";
 import { createDuckDBRepository } from "../../src/storage/duckdb/DuckDBRepository";
 import { initializeSchema } from "../../src/storage/duckdb/schema";

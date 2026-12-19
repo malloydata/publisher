@@ -26,7 +26,7 @@ import {
    writePackageFiles,
 } from "../../../test_helpers/temp_package";
 import { tempBuildPlanPackages } from "../../../test_helpers/incremental_test_harness";
-import { Environment } from "../../environment";
+import { Environment } from "../../environment/environment";
 import { computePackageBuildPlan } from "./build_plan_compile";
 import { loadGateText } from "./load_gate_text";
 

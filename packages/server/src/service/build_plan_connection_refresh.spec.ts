@@ -16,9 +16,9 @@ import * as fs from "fs";
 import * as path from "path";
 import { DuckDBConnection } from "../storage/duckdb/DuckDBConnection";
 import type { ResourceRepository } from "../storage/DatabaseInterface";
-import { changedConnectionNames, Environment } from "./environment";
+import { changedConnectionNames, Environment } from "./environment/environment";
 import { backgroundWorkInFlight } from "./background_work";
-import { Package } from "./package";
+import { Package } from "./package/package";
 import { MaterializationService } from "./materialization/run/materialization_service";
 import {
    BadRequestError,

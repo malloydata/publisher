@@ -8,8 +8,8 @@ import type {
    Materialization,
    ResourceRepository,
 } from "../storage/DatabaseInterface";
-import type { Environment } from "../service/environment";
-import type { EnvironmentStore } from "../service/environment_store";
+import type { Environment } from "../service/environment/environment";
+import type { EnvironmentStore } from "../service/server_root/environment_store";
 import {
    MaterializationService,
    type RunCollaboratorOverrides,

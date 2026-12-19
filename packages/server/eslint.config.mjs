@@ -288,8 +288,8 @@ const READS_MAY_IMPORT = (m) =>
    MZ_DOMAIN.test(m) ||
    m === HASH_PRIMITIVES ||
    /^service\/governance\/ir(\/|$)/.test(m) ||
-   m === "service/authorize_routes" ||
-   m === "service/gate_classification" ||
+   m === "service/governance/authorize_routes" ||
+   m === "service/governance/gate_classification" ||
    m === "service/query_text" ||
    m === "service/malloy_lexer_core" ||
    m === "service/malloy_text";
@@ -344,7 +344,7 @@ const IMPORT_DIRECTION_RULES = [
    {
       id: "R3",
       from: (f) => /^service\/governance\//.test(f),
-      to: (m) => m === "service/model",
+      to: (m) => m === "service/package/model",
       allowTypeImports: false,
       message: "governance/** must not depend on service/model.ts",
    },
@@ -391,7 +391,8 @@ const IMPORT_DIRECTION_RULES = [
    {
       id: "R7",
       from: (f) => MZ_PLAN.test(f),
-      to: (m) => MZ_RUN.test(m) || MZ_SERVE.test(m) || m === "service/model",
+      to: (m) =>
+         MZ_RUN.test(m) || MZ_SERVE.test(m) || m === "service/package/model",
       allowTypeImports: false,
       message:
          "materialization/plan/ compiles and never runs: it must not import run/, serve/ or service/model.ts",
@@ -558,13 +559,17 @@ const IMPORT_DIRECTION_RULES = [
 const SERVER_DOMAIN_IMPORT_ALLOWLIST = {
    // R16 (SD-R14): the adapters that read the Environment class itself. They
    // move to EnvironmentView (environment_ports.ts) with the seams.
-   "boot/main_server.ts -> service/environment": "SD-P7",
-   "controller/compile.controller.ts -> service/environment": "SD-P7",
-   "controller/connection.controller.ts -> service/environment": "SD-P7",
-   "controller/package.controller.ts -> service/environment": "SD-P7",
-   "controller/watch-mode.controller.ts -> service/environment": "SD-P7",
-   "mcp/handler_utils.ts -> service/environment": "SD-P7",
-   "usecases/query.ts -> service/environment": "SD-P7",
+   "boot/main_server.ts -> service/environment/environment": "SD-P7",
+   "controller/compile.controller.ts -> service/environment/environment":
+      "SD-P7",
+   "controller/connection.controller.ts -> service/environment/environment":
+      "SD-P7",
+   "controller/package.controller.ts -> service/environment/environment":
+      "SD-P7",
+   "controller/watch-mode.controller.ts -> service/environment/environment":
+      "SD-P7",
+   "mcp/handler_utils.ts -> service/environment/environment": "SD-P7",
+   "usecases/query.ts -> service/environment/environment": "SD-P7",
 };
 export const IMPORT_DIRECTION_ALLOWLIST = {
    ...MATERIALIZATION_IMPORT_ALLOWLIST,
@@ -1179,7 +1184,7 @@ export default [
       ignores: [
          "src/**/*.spec.ts",
          "src/test_helpers/**",
-         "src/package_load/test_fixtures/**",
+         "src/service/package/load/test_fixtures/**",
       ],
       plugins: { publisher: publisherPlugin },
       rules: {
@@ -1196,7 +1201,7 @@ export default [
       ignores: [
          "src/**/*.spec.ts",
          "src/test_helpers/**",
-         "src/package_load/test_fixtures/**",
+         "src/service/package/load/test_fixtures/**",
       ],
       plugins: { publisher: publisherPlugin },
       rules: {
@@ -1231,7 +1236,7 @@ export default [
       ignores: [
          "src/**/*.spec.ts",
          "src/test_helpers/**",
-         "src/package_load/test_fixtures/**",
+         "src/service/package/load/test_fixtures/**",
       ],
       rules: {
          "no-restricted-syntax": [
@@ -1251,7 +1256,7 @@ export default [
          "src/settings/**",
          "src/**/*.spec.ts",
          "src/test_helpers/**",
-         "src/package_load/test_fixtures/**",
+         "src/service/package/load/test_fixtures/**",
       ],
       rules: {
          "no-restricted-properties": [

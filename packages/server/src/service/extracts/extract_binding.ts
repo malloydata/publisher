@@ -58,7 +58,11 @@ import {
    markTurnedAwayAs,
 } from "./describe_turned_away";
 import { compileFacts, compileFactsNow, readMetadata } from "../compile_facts";
-import { buildPrepared, buildSQL, declaredBuild } from "../build_statement";
+import {
+   buildPrepared,
+   buildSQL,
+   declaredBuild,
+} from "../governance/build_statement";
 import { readSqlOn, readTablesOn } from "../inputs/uncached_schema_read";
 import { mkSourceID } from "../core/source_identity";
 import { runBounded } from "../materialization/domain/bounded_pool";
@@ -247,7 +251,7 @@ import {
    runTargetSourceOf,
 } from "../governance/ir/prepared_query";
 import { modelDefOf } from "../governance/ir/compiled_model";
-import { readQueryFieldReads } from "../classification";
+import { readQueryFieldReads } from "../governance/classification";
 import {
    EXTRACT_DECLARATIONS_HEADER,
    boundExtractFiles,

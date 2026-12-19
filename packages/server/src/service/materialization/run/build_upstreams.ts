@@ -46,7 +46,7 @@ import {
    entryDestination,
 } from "../domain/types";
 import { groupAliasesByName, planSourceIds } from "../domain/source_aliases";
-import type { ApiConnection } from "../../model";
+import type { ApiConnection } from "../../package/model";
 import { packageRelativeText } from "../../../package_relative_text";
 
 /**

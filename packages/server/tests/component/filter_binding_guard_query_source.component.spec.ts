@@ -16,7 +16,7 @@
  * honest B shapes); a misbound filter admits all three (n=3).
  */
 
-import { unrecordedAudit } from "../../src/service/access_record";
+import { unrecordedAudit } from "../../src/service/governance/access_record";
 import { DuckDBConnection } from "@malloydata/db-duckdb";
 import {
    FixedConnectionMap,
@@ -33,17 +33,17 @@ import os from "os";
 import path from "path";
 import { AccessDeniedError } from "../../src/errors";
 import { logger } from "../../src/logger";
-import { Environment } from "../../src/service/environment";
+import { Environment } from "../../src/service/environment/environment";
 import {
    assertFilterConditionBindsToDeclaringSource,
    assertFilterDimensionBindsToDeclaringSource,
    assertInheritedSourceFiltersBind,
    isSameDeclaration,
-} from "../../src/service/filter_binding_guard";
-import type { Package } from "../../src/service/package";
+} from "../../src/service/governance/filter_binding_guard";
+import type { Package } from "../../src/service/package/package";
 import { lastRunStatementText } from "../../src/service/query_text";
 import { writePackageFiles } from "../../src/test_helpers/temp_package";
-import { QueryPrivileges } from "../../src/service/model_query_request";
+import { QueryPrivileges } from "../../src/service/query/model_query_request";
 
 /** The guard logs its reason under one of these: the inherited-filter walk, or a grafted gate's proof. */
 const DENY_MESSAGES = [

@@ -95,7 +95,7 @@ import {
    type AnnotationNote,
    type AnnotationsDef,
 } from "./annotations";
-import { collectAuthorizeNearMissesAllRoutes } from "./authorize";
+import { collectAuthorizeNearMissesAllRoutes } from "./governance/authorize";
 import {
    invalidQueryMetadataProperties,
    QUERY_METADATA_INVALID_CODE,
@@ -116,7 +116,7 @@ import {
    isRetiredPreaggregate,
    retiredPreaggregateFinding,
 } from "./retired_preaggregate";
-import { filterNoteFindings } from "./filter";
+import { filterNoteFindings } from "./governance/filter";
 
 /** The code of a finding for an annotation that was reaching for one of Publisher's routes. */
 export const ANNOTATION_NEAR_MISS_CODE = "annotation-near-miss";

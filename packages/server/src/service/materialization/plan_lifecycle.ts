@@ -21,7 +21,7 @@ import {
    recordBuildPlanComputeDuration,
    recordBuildPlanComputeFailed,
 } from "../../materialization_metrics";
-import type { LoadPackageOutcome } from "../../package_load/package_load_pool";
+import type { LoadPackageOutcome } from "../package/load/package_load_pool";
 import { errMessage } from "../../utils";
 import { withheldFatalMessage } from "../../duckdb_fatal";
 import type { BuildPlanPackage } from "./domain/plan_input";

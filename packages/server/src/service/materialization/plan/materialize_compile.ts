@@ -10,7 +10,11 @@
  * against the author's edits.
  */
 
-import { buildSQL, declaredBuild, buildTargetsOf } from "../../build_statement";
+import {
+   buildSQL,
+   declaredBuild,
+   buildTargetsOf,
+} from "../../governance/build_statement";
 import { mkSourceID, parseSourceID } from "../../core/source_identity";
 import { storesOwnOutput } from "../domain/identity_build";
 import { errorCodeOf } from "../../../error_code";
