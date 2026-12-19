@@ -326,7 +326,7 @@ The lease guards only its own renewal: a run's status writes are conditional on 
 
 ## A run and a shutdown
 
-A graceful shutdown (SIGTERM, the memory governor's stuck exit, or the composition root's `shutdown()`) stops the runs in flight in this process before it closes `publisher.db`:
+A graceful shutdown (SIGTERM, Ctrl+C, the memory governor's stuck exit, or the composition root's `shutdown()`) stops the runs in flight in this process before it closes `publisher.db`:
 
 1. As the shutdown begins, the scheduler stops, so no scheduled build starts.
 2. With `shutdown.runDrainSeconds` above `0`, the shutdown waits up to that long for the runs to finish on their own. A run that finishes commits as usual. The default, `0`, skips the wait.
@@ -343,6 +343,10 @@ max(shutdown.drainDurationSeconds, shutdown.runDrainSeconds + shutdown.runCancel
 ```
 
 plus a few seconds to close the store. Set Kubernetes' `terminationGracePeriodSeconds`, or Docker's `--stop-timeout`, above that. A SIGKILL leaves every run for the next boot, as a crash does.
+
+**Ctrl+C, and stopping it on Windows.** SIGINT (Ctrl+C, on every platform) and SIGBREAK (Ctrl+Break, Windows only) run the same shutdown as SIGTERM, logged as `========== SIGINT RECEIVED ==========` (or `SIGBREAK`), and once it has finished the process exits with `130` (`149` for Ctrl+Break), the code an interrupt has always ended it with, so a shell or wrapper still reads it as interrupted. A second Ctrl+C half a second or more after the first exits at once with the same code: the store is not closed, and the next boot records the runs still in flight as interrupted. One that comes within half a second of the first is taken for the same keypress, because a terminal sends Ctrl+C to every process in its foreground group and `npm run`, `npx` and `bun run` each forward it to the server as well, so one keypress reaches the server two or three times. Under `npm start` and `npx`, the prompt returns at once while the server finishes its shutdown behind it.
+
+On Windows, SIGTERM cannot be caught: `kill`, `taskkill /F`, `Stop-Process` and Node's `child.kill()` with any signal end the process at once, as SIGKILL does, and the next boot records the runs. To stop a server gracefully there, press Ctrl+C or Ctrl+Break in its console, or have the service manager send a console Ctrl+C. NSSM's default stop does, but waits only 1.5 seconds for it before ending the process, so raise that above the shutdown's length: `nssm set <service> AppStopMethodConsole 30000`. A Docker container stops with SIGTERM, which a Linux container handles as above.
 
 **Stored builds on Snowflake.** A stored build on a Snowflake connection runs on the connector's one session pool, which queries share, so Publisher does not set `ABORT_DETACHED_QUERY` on it (an extract's Snowflake read runs on a build session of its own, which does set it). With Snowflake's default, `FALSE`, a build statement whose Publisher process died runs on, and bills, to its timeout. Set it on the user Publisher connects as, once:
 

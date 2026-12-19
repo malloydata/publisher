@@ -3,7 +3,7 @@
 
 /**
  * Kubernetes health probes (`/health`, `/health/liveness`, `/health/readiness`)
- * and SIGTERM draining.
+ * and the graceful shutdown on SIGTERM, SIGINT (Ctrl+C) and SIGBREAK (Ctrl+Break).
  */
 
 import { Express, NextFunction, Request, Response } from "express";
@@ -112,7 +112,7 @@ export function markNotReady(): void {
 }
 
 /**
- * On SIGTERM: fail readiness and drain for `shutdownDrainDurationSeconds`
+ * On SIGTERM, SIGINT or (Windows) SIGBREAK: fail readiness and drain for `shutdownDrainDurationSeconds`
  * while still accepting requests, then let `drainingGuard` refuse new ones,
  * close both servers, wait `shutdownGracefulCloseTimeoutSeconds`, close the
  * store, close the logger and exit.
@@ -127,18 +127,82 @@ export function registerSignalHandlers(
    /** Publisher's own database, closed after everything that writes to it. */
    store?: StoreCloser,
 ): void {
-   // K8s sends SIGKILL after terminationGracePeriodSeconds if this has not exited.
-   process.once("SIGTERM", async () => {
-      logger.info("========== SIGTERM RECEIVED ==========");
-      await drainAndShutdown(
+   const shutdown = (exitCode = 0) =>
+      drainAndShutdown(
          server,
          mcpServer,
          shutdownDrainDurationSeconds,
          shutdownGracefulCloseTimeoutSeconds,
          otherServers,
          store,
+         exitCode,
       );
+   // K8s sends SIGKILL after terminationGracePeriodSeconds if this has not exited.
+   process.once("SIGTERM", async () => {
+      logger.info("========== SIGTERM RECEIVED ==========");
+      await shutdown();
    });
+   // Ctrl+C (SIGINT, every platform) and Ctrl+Break (SIGBREAK, Windows only)
+   // run the same shutdown. On Windows SIGTERM cannot be caught: a kill ends
+   // the process at once, so these are the graceful stops there.
+   const onInterrupt = interruptHandler({
+      shutdown,
+      exit: (code) => process.exit(code),
+      now: () => performance.now(),
+   });
+   process.on("SIGINT", () => onInterrupt("SIGINT"));
+   if (process.platform === "win32") {
+      process.on("SIGBREAK", () => onInterrupt("SIGBREAK"));
+   }
+}
+
+/** The signals {@link interruptHandler} handles, and the number its forced exit adds to 128. */
+const INTERRUPT_SIGNAL_NUMBERS = { SIGINT: 2, SIGBREAK: 21 } as const;
+export type InterruptSignal = keyof typeof INTERRUPT_SIGNAL_NUMBERS;
+
+/**
+ * How soon after the first interrupt a second one is the same keypress
+ * delivered again rather than a second keypress. A terminal sends Ctrl+C to
+ * its whole foreground process group, and `npm run`, `npx` and `bun run`
+ * each forward it to their child as well, so one Ctrl+C reaches the server
+ * two or three times within a millisecond or two.
+ */
+export const REPEAT_INTERRUPT_WINDOW_MS = 500;
+
+/**
+ * What an interrupt (Ctrl+C, Ctrl+Break) does. The first begins the graceful
+ * shutdown SIGTERM runs (joining one already under way), which then exits
+ * with 128 + the signal's number, the code an interrupt has always ended the
+ * process with, so a shell or wrapper still reads it as interrupted. One that arrives
+ * within {@link REPEAT_INTERRUPT_WINDOW_MS} of the first is the same keypress
+ * and is ignored. A later one exits at once with the same code: no further drain, no
+ * store close, and the next boot records the runs it left as interrupted.
+ */
+export function interruptHandler(deps: {
+   /** The graceful shutdown, exiting with the code it is given. */
+   shutdown: (exitCode: number) => Promise<void>;
+   exit: (code: number) => void;
+   /** A monotonic clock, in milliseconds. */
+   now: () => number;
+}): (signal: InterruptSignal) => void {
+   let firstAt: number | undefined;
+   return (signal) => {
+      const at = deps.now();
+      if (firstAt === undefined) {
+         firstAt = at;
+         logger.info(`========== ${signal} RECEIVED ==========`);
+         logger.info(
+            "Shutting down gracefully; interrupt again to exit at once.",
+         );
+         void deps.shutdown(128 + INTERRUPT_SIGNAL_NUMBERS[signal]);
+         return;
+      }
+      if (at - firstAt < REPEAT_INTERRUPT_WINDOW_MS) return;
+      logger.warn(
+         `${signal} received again: exiting at once, without finishing the shutdown.`,
+      );
+      deps.exit(128 + INTERRUPT_SIGNAL_NUMBERS[signal]);
+   };
 }
 
 /**
