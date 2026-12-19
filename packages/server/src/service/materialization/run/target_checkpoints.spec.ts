@@ -85,16 +85,16 @@ describe("a stored table's full build records each phase before its step", () =>
       await fullBuild(log, checkpoint);
       const at = (line: string) => log.findIndex((l) => l.startsWith(line));
       expect(log[0]).toBe("phase:building");
-      expect(at('DROP TABLE IF EXISTS "orders_abcdef123456"')).toBe(1);
-      expect(at('CREATE TABLE "orders_abcdef123456"')).toBeGreaterThan(1);
+      expect(at('DROP TABLE IF EXISTS "orders_abcdef12g004"')).toBe(1);
+      expect(at('CREATE TABLE "orders_abcdef12g004"')).toBeGreaterThan(1);
       // The swap: DuckDB's is one transaction.
       const swap = log.findIndex((l) => /^BEGIN|RENAME TO/.test(l));
-      expect(swap).toBeGreaterThan(at('CREATE TABLE "orders_abcdef123456"'));
+      expect(swap).toBeGreaterThan(at('CREATE TABLE "orders_abcdef12g004"'));
       expect(at("phase:built")).toBeLessThan(at("phase:swapping"));
       expect(at("phase:swapping")).toBeLessThan(swap);
       expect(checkpoint.fields[0]).toEqual({
          phase: "building",
-         stagingTableName: "orders_abcdef123456",
+         stagingTableName: "orders_abcdef12g004",
       });
    });
 
@@ -116,9 +116,9 @@ describe("a stored table's full build records each phase before its step", () =>
          (l) => !l.startsWith("phase:") && !l.includes("duckdb_databases"),
       );
       expect(statements).toEqual([
-         'DROP TABLE IF EXISTS "orders_abcdef123456"',
-         'CREATE TABLE "orders_abcdef123456" AS (SELECT 1 AS id)',
-         'DROP TABLE IF EXISTS "orders_abcdef123456"',
+         'DROP TABLE IF EXISTS "orders_abcdef12g004"',
+         'CREATE TABLE "orders_abcdef12g004" AS (SELECT 1 AS id)',
+         'DROP TABLE IF EXISTS "orders_abcdef12g004"',
       ]);
    });
 });

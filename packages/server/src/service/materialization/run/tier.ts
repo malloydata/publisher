@@ -37,6 +37,12 @@ export interface DroppedTable {
     * Absent, only the table is dropped.
     */
    leftoversOf?: string;
+   /**
+    * The generation of the build the table holds: its staging name, which a
+    * crash can leave too, is dropped beside the name builds before
+    * generations used.
+    */
+   leftoverGeneration?: number;
 }
 
 /** A key check: one row when a key value repeats or is NULL. */

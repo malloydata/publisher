@@ -31,6 +31,7 @@ import {
    openTempStorage,
 } from "../../src/test_helpers/temp_storage";
 import { serviceOverEnvironment } from "../../src/test_helpers/materialization_service_harness";
+import { stagingNameOf } from "../../src/service/materialization/run/build_table_names";
 
 setDefaultTimeout(120_000);
 
@@ -120,8 +121,13 @@ describe("a run's targets", () => {
          statementHandles: { connectionName: "duckdb" },
       });
       expect(built!.address).toBe(built!.sourceEntityId);
+      // Its generation's own staging name (build_table_names.ts).
       expect(built!.stagingTableName).toBe(
-         `${built!.physicalTableName}_${built!.sourceEntityId.replace(/-/g, "").slice(0, 12)}`,
+         stagingNameOf(
+            built!.physicalTableName,
+            built!.sourceEntityId,
+            built!.generation!,
+         ),
       );
       expect(built!.generation).toBeGreaterThanOrEqual(1);
       expect(built!.entry).toMatchObject({

@@ -92,7 +92,8 @@ import {
    expireGenerationSnapshots,
    listStorageTables,
 } from "./storage_admin";
-import { backupNameOf, stagingNameOf } from "./build_table_names";
+import { backupNameOf, stagingNamesOf } from "./build_table_names";
+import { isGeneration } from "../domain/generation";
 import { BuildEnvironment } from "./build_upstreams";
 import { statementRunOptions } from "./build_query_tag";
 import { isActiveRun } from "./run_status";
@@ -882,6 +883,9 @@ async function dropDatabaseTable(
                   // Its staging and backup names, which a crash part-way through a
                   // build can leave.
                   leftoversOf: entry.sourceEntityId,
+                  ...(isGeneration(entry.generation)
+                     ? { leftoverGeneration: entry.generation }
+                     : {}),
                },
             ),
       );
@@ -2108,15 +2112,14 @@ export class Reclaimer {
          .find(
             (e) =>
                !!e.physicalTableName &&
-               [stagingNameOf, backupNameOf].some((nameOf) =>
-                  atSite({
-                     ...e,
-                     physicalTableName: nameOf(
-                        e.physicalTableName,
-                        e.sourceEntityId,
-                     ),
-                  }),
-               ),
+               [
+                  ...stagingNamesOf(
+                     e.physicalTableName,
+                     e.sourceEntityId,
+                     isGeneration(e.generation) ? e.generation : undefined,
+                  ),
+                  backupNameOf(e.physicalTableName, e.sourceEntityId),
+               ].some((name) => atSite({ ...e, physicalTableName: name })),
          );
       if (copyOf) {
          throw new InvalidArgumentError(
@@ -2708,8 +2711,15 @@ export class Reclaimer {
       // best-effort: the table is gone whatever comes of them, and a copy
       // that cannot be dropped is logged and counted as a failed drop.
       if (leftoversOf) {
+         const recordedGeneration = evidence.recorded?.generation;
          for (const copy of [
-            stagingNameOf(physicalTableName, leftoversOf),
+            ...stagingNamesOf(
+               physicalTableName,
+               leftoversOf,
+               isGeneration(recordedGeneration)
+                  ? recordedGeneration
+                  : undefined,
+            ),
             backupNameOf(physicalTableName, leftoversOf),
          ]) {
             await DATABASE.drop(tier, { physicalTableName: copy }).catch(

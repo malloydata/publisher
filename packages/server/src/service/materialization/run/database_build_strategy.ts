@@ -50,7 +50,12 @@ import {
    refreshFields,
    type IncrementalRunContext,
 } from "./incremental_build";
-import { backupNameOf, stagingNameOf } from "./build_table_names";
+import {
+   backupNameOf,
+   stagingNameOf,
+   stagingNamesOf,
+} from "./build_table_names";
+import { isGeneration } from "../domain/generation";
 import { transactionalSwapSql } from "./warehouse_sql";
 import { runAsInternalStatement } from "../../duckdb_lockdown";
 import { withCancelSignal } from "../../sessions/scope";
@@ -141,9 +146,13 @@ export class DatabaseTier {
          dropErr = err;
       }
       if (table.leftoversOf !== undefined) {
-         await dropTable(
-            stagingNameOf(table.physicalTableName, table.leftoversOf),
-         );
+         for (const staging of stagingNamesOf(
+            table.physicalTableName,
+            table.leftoversOf,
+            table.leftoverGeneration,
+         )) {
+            await dropTable(staging);
+         }
          await dropTable(
             backupNameOf(table.physicalTableName, table.leftoversOf),
          );
@@ -181,7 +190,11 @@ export class DatabaseTier {
       const physicalTableName = instruction.physicalTableName;
       const dialect = persistSource.dialectName;
 
-      const stagingTableName = stagingNameOf(physicalTableName, sourceEntityId);
+      const stagingTableName = stagingNameOf(
+         physicalTableName,
+         sourceEntityId,
+         generationOf(instruction),
+      );
       // Names arrive logical (unquoted); quote for valid DDL (e.g. a hyphenated
       // BigQuery project id). The manifest echoes the logical name.
       const quotedStaging = TablePath.renderManifest(stagingTableName, dialect);
@@ -362,6 +375,15 @@ export class DatabaseTier {
    }
 }
 
+/** The generation an instruction builds, when it names one. */
+function generationOf(instruction: {
+   generation?: unknown;
+}): number | undefined {
+   return isGeneration(instruction.generation)
+      ? instruction.generation
+      : undefined;
+}
+
 /**
  * The column contract, read over the staging table before the swap: a
  * capture that fails drops it and leaves the previous table serving.
@@ -405,6 +427,7 @@ async function createStaging(
    const stagingTableName = stagingNameOf(
       instruction.physicalTableName,
       instruction.sourceEntityId,
+      generationOf(instruction),
    );
    // A run cancelled before its read starts reads nothing; a driver
    // that honours the signal cancels the read in flight.
