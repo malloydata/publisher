@@ -14,6 +14,7 @@
  * committer does.
  */
 
+import type { BuildStamp } from "./table_mark_sql";
 import type { TargetCheckpoint } from "./target_checkpoints";
 import { isGeneration } from "../domain/generation";
 import { parseSourceID } from "../../source_identity";
@@ -265,6 +266,7 @@ async function markBuiltOwnedTable(
    persistSource: PersistSource,
    ownedTarget: OwnedTableTarget,
    connection: MalloyConnection,
+   build: BuildStamp | undefined,
 ): Promise<void> {
    await atTableSite(
       ownedTarget,
@@ -274,6 +276,7 @@ async function markBuiltOwnedTable(
             site,
             ownedTarget.physicalTableName,
             packageOwnerOf(run),
+            build,
          ),
       { write: true },
    ).catch((err) =>
@@ -282,6 +285,26 @@ async function markBuiltOwnedTable(
          code: errorCodeOf(err),
       }),
    );
+}
+
+/**
+ * The build a table holds once `built` is in place, as its mark stamps it:
+ * the generation its entry will name ({@link withInstructedGeneration}) at
+ * the address it was built at, a reseed when it rebuilt an incremental table
+ * in full. Undefined when the entry names no generation.
+ */
+function buildStampOf(
+   built: ManifestEntry,
+   instruction: BuildInstruction,
+   address: string,
+): BuildStamp | undefined {
+   const generation = withInstructedGeneration(built, instruction).generation;
+   if (!isGeneration(generation)) return undefined;
+   return {
+      address,
+      generation,
+      reseed: built.refresh === "full" || instruction.reseed === true,
+   };
 }
 
 /**
@@ -1228,6 +1251,7 @@ export class InstructedBuild {
             ...rollupOptions(compiled.tables[persistSource.sourceID]),
             ...(run.signal ? { signal: run.signal } : {}),
             ...(checkpoint ? { checkpoint } : {}),
+            stampAs: { owner: packageOwnerOf(run), address: sourceEntityId },
          });
          // A manifest travels without its build plan, so this is the only
          // signal that a table belongs to a rollup in no model file; served
@@ -1254,6 +1278,7 @@ export class InstructedBuild {
                persistSource,
                markTarget,
                connection,
+               buildStampOf(built, instruction, sourceEntityId),
             );
          }
          return built;

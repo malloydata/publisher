@@ -728,6 +728,8 @@ export interface SourceBuildOptions {
    builtThisRun?: ReadonlySet<string>;
    /** The run's record of this table, written as its build moves (tier.ts). */
    checkpoint?: TargetCheckpoint;
+   /** Who the built table is stamped as built by (tier.ts). */
+   stampAs?: DatabaseBuildRequest["stampAs"];
 }
 
 /**
@@ -840,6 +842,7 @@ export async function buildSource(
       }),
       ...(signal ? { signal } : {}),
       ...(options.checkpoint ? { checkpoint: options.checkpoint } : {}),
+      ...(options.stampAs ? { stampAs: options.stampAs } : {}),
    };
    // A managed DuckLake catalog's serve attach is read-only: its build runs
    // on a session of its own that holds the catalog read-write, with the

@@ -66,6 +66,8 @@ import {
 } from "../domain/target_containers";
 import { readTargetContainerOrUnread } from "./target_container_read";
 import type { TargetCheckpoint } from "./target_checkpoints";
+import { stampStagingTable } from "./table_ownership";
+import { databaseTableSite } from "./table_site";
 
 /**
  * Throw {@link ContainerNotFoundError} when the table's `name=` places it in
@@ -272,6 +274,9 @@ export class DatabaseTier {
          physicalTableName,
          dropStaging,
       );
+      // The build that wrote it, stamped on the staging table so the swap's
+      // rename carries it onto the served name.
+      await stampStaging(request, stagingTableName);
       // The staging table is complete and its contract read; then the swap
       // may begin. Each recorded before the swap's first statement: one
       // that cannot be written drops the staging table and leaves the
@@ -293,35 +298,7 @@ export class DatabaseTier {
       manifest.update(sourceEntityId, { tableName: quotedPhysical });
 
       const durationMs = Math.round(performance.now() - startTime);
-      // Each column's type as the warehouse names it, so the served copy
-      // reads a big-integer column through a cast to exactly that type and
-      // never narrows one. Captured on every build: a
-      // `#(materialize)` table records no other schema.
-      const nativeSchema = await capturedNativeSchema({
-         run: (sql, options) =>
-            connection.runSQL(sql, { ...runOptions, ...options }),
-         physicalTableName,
-         dialect,
-         sourceName: persistSource.name,
-      });
-
-      // The columns its build wrote, which every built entry carries (a
-      // host's binder requires them): read back, else spelled from the
-      // native types, else derived from the build source. An entry is
-      // never written without them: the build fails instead.
-      const schema = await builtTableSchema({
-         connection,
-         physicalTableName,
-         dialect,
-         sourceName: persistSource.name,
-         ...(nativeSchema?.length ? { nativeSchema } : {}),
-         declared: persistSource,
-      });
-      if (!schema?.length) {
-         throw new Error(
-            `the columns of the table built for ${persistSource.name} could not be read or derived, so no manifest entry is written for it`,
-         );
-      }
+      const { nativeSchema, schema } = await builtColumns(request);
 
       // The table now holds a full snapshot; its boundary turns the NEXT
       // refresh into a delta.
@@ -373,6 +350,79 @@ export class DatabaseTier {
          contract,
       };
    }
+}
+
+/**
+ * The columns a full build wrote, which every built entry carries: each
+ * column's type as the warehouse names it, so the served copy reads a
+ * big-integer column through a cast to exactly that type and never narrows
+ * one (captured on every build: a `#(materialize)` table records no other
+ * schema), and its columns, read back, else spelled from the native types,
+ * else derived from the build source (a host's binder requires them). An
+ * entry is never written without them: the build fails instead.
+ */
+async function builtColumns({
+   connection,
+   runOptions,
+   persistSource,
+   instruction,
+}: DatabaseBuildRequest): Promise<{
+   nativeSchema: Awaited<ReturnType<typeof capturedNativeSchema>>;
+   schema: NonNullable<Awaited<ReturnType<typeof builtTableSchema>>>;
+}> {
+   const physicalTableName = instruction.physicalTableName;
+   const dialect = persistSource.dialectName;
+   const nativeSchema = await capturedNativeSchema({
+      run: (sql, options) =>
+         connection.runSQL(sql, { ...runOptions, ...options }),
+      physicalTableName,
+      dialect,
+      sourceName: persistSource.name,
+   });
+   const schema = await builtTableSchema({
+      connection,
+      physicalTableName,
+      dialect,
+      sourceName: persistSource.name,
+      ...(nativeSchema?.length ? { nativeSchema } : {}),
+      declared: persistSource,
+   });
+   if (!schema?.length) {
+      throw new Error(
+         `the columns of the table built for ${persistSource.name} could not be read or derived, so no manifest entry is written for it`,
+      );
+   }
+   return { nativeSchema, schema };
+}
+
+/**
+ * Stamp `stagingTableName` with the build that wrote it, the mark's
+ * `build=` field ({@link stampStagingTable}): best-effort.
+ */
+async function stampStaging(
+   request: DatabaseBuildRequest,
+   stagingTableName: string,
+): Promise<void> {
+   const generation = generationOf(request.instruction);
+   if (!request.stampAs || generation === undefined) return;
+   await stampStagingTable(
+      databaseTableSite(request.connection, request.runOptions),
+      stagingTableName,
+      request.stampAs.owner,
+      {
+         address: request.stampAs.address,
+         generation,
+         // A full build of an incremental table is a reseed.
+         reseed:
+            request.incrementalRefresh !== undefined ||
+            request.instruction.reseed === true,
+         // The run that wrote this staging table: what tells it from another
+         // runner's build of the same generation (target_repair.ts).
+         ...(request.stampAs.run !== undefined
+            ? { run: request.stampAs.run }
+            : {}),
+      },
+   );
 }
 
 /** The generation an instruction builds, when it names one. */
