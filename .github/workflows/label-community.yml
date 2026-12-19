@@ -20,11 +20,12 @@ jobs:
     runs-on: ubuntu-latest
     if: >-
       !contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'),
-      github.event.pull_request.author_association)
+      github.event.pull_request.author_association) &&
+      github.event.pull_request.user.type != 'Bot'
     steps:
       - name: Add the community label
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
-        run: gh pr edit "$PR_NUMBER" --add-label community
+        run: gh api "repos/$GH_REPO/issues/$PR_NUMBER/labels" -f "labels[]=community"
