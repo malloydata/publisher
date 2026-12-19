@@ -1616,6 +1616,9 @@ export class Reclaimer {
          (await readRunHistory(this.repository, environmentId, packageName)) ??
          [];
       const owing: Materialization[] = [];
+      // Left nothing open: marked under the locks, as the swept drops
+      // rewrite the same run's metadata there.
+      const closed: Materialization[] = [];
       for (const m of listed) {
          if (!isSweptRun(m) || !owesTargetRepair(m)) continue;
          // Read first: nearly always, a swept run left nothing open. A
@@ -1628,9 +1631,9 @@ export class Reclaimer {
          } catch {
             continue;
          }
-         if (targets.some(isOpenTarget)) owing.push(m);
+         (targets.some(isOpenTarget) ? owing : closed).push(m);
       }
-      if (owing.length === 0) return;
+      if (owing.length === 0 && closed.length === 0) return;
       const environment = await this.deps.host.getEnvironment(
          parseEnvironmentName(environmentName),
          false,
@@ -1662,6 +1665,7 @@ export class Reclaimer {
                ...activeWrites(now, request.runId),
                ...(request.inFlight?.() ?? []),
             ]);
+            for (const m of closed) await this.markTargetsRepaired(m.id);
             const committed = this.committedBuildOf(environment, now);
             for (const m of owing) {
                const repaired = await repairInterruptedRun({
@@ -1675,19 +1679,33 @@ export class Reclaimer {
                // open by nothing, so no later load reads its targets again;
                // one still owing is read again by the next load.
                if (repaired === "owed") continue;
-               const current = await this.repository.getMaterializationById(
-                  m.id,
-               );
-               if (!current) continue;
-               await this.repository.updateMaterialization(m.id, {
-                  metadata: {
-                     ...(current.metadata ?? {}),
-                     [TARGETS_REPAIRED_KEY]: true,
-                  },
-               });
+               await this.markTargetsRepaired(m.id);
             }
          },
       );
+   }
+
+   /**
+    * Mark swept run `runId` as owing no repair of its targets, so no later
+    * load or run reads them again. Under the package's locks: the swept
+    * drops rewrite the same metadata there. Best-effort: unmarked, it is
+    * read again and answers the same.
+    */
+   private async markTargetsRepaired(runId: string): Promise<void> {
+      try {
+         const current = await this.repository.getMaterializationById(runId);
+         if (!current) return;
+         await this.repository.updateMaterialization(runId, {
+            metadata: {
+               ...(current.metadata ?? {}),
+               [TARGETS_REPAIRED_KEY]: true,
+            },
+         });
+      } catch (err) {
+         logger.debug("Could not mark a swept run's targets repaired", {
+            code: errorCodeOf(err),
+         });
+      }
    }
 
    /**

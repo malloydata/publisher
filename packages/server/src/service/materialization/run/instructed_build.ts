@@ -1056,6 +1056,12 @@ export class InstructedBuild {
             buildKindOf(compiled, persistSource.sourceID),
             "database",
          );
+         logger.info("A re-sent instruction was already built; nothing built", {
+            sourceName: persistSource.name,
+            sourceEntityId,
+            physicalTableName: instruction.physicalTableName,
+            generation: entry.generation,
+         });
       } else {
          reportSourceBuilt(
             {

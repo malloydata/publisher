@@ -338,11 +338,11 @@ describe("a re-sent instruction", () => {
       expect((await sql("SELECT r FROM host_down"))[0]?.r).toBe(await drawn());
    });
 
-   it("a standalone run's build never proves a re-send: neither its record nor its stamp", async () => {
+   it("a standalone run's record never proves a re-send", async () => {
       const first = await instruct("drawn", 3);
       const before = await drawn();
-      // As a standalone run would have left it: its record's mode, and a
-      // stamp with no host mark.
+      // As a standalone run would have left its record. Its stamp loses its
+      // host mark too, so only the record could prove the build.
       await db.run("UPDATE materializations SET mode = 'auto' WHERE id = ?", [
          first.id,
       ]);
@@ -350,8 +350,50 @@ describe("a re-sent instruction", () => {
          /:h(?=[:@'\s]|$)/,
          "",
       );
-      expect(unhosted).not.toContain(":h");
       await sql(`COMMENT ON TABLE host_drawn IS '${unhosted}'`);
+      const entry = entryOf(await instruct("drawn", 3), "drawn");
+      expect(entry.reused).toBeUndefined();
+      expect(await drawn()).not.toBe(before);
+   });
+
+   it("a host-instructed run's record proves a re-send alone, its stamp naming the build without a host mark", async () => {
+      await instruct("drawn", 3);
+      const before = await drawn();
+      const unhosted = (await comment("host_drawn")).replace(
+         /:h(?=[:@'\s]|$)/,
+         "",
+      );
+      await sql(`COMMENT ON TABLE host_drawn IS '${unhosted}'`);
+      const entry = entryOf(await instruct("drawn", 3), "drawn");
+      expect(entry.reused).toBe("already_built");
+      expect(await drawn()).toBe(before);
+   });
+
+   it("with no record, a stamp with no host mark proves nothing", async () => {
+      await instruct("drawn", 3);
+      const before = await drawn();
+      await forgetRecords();
+      const unhosted = (await comment("host_drawn")).replace(
+         /:h(?=[:@'\s]|$)/,
+         "",
+      );
+      expect(unhosted).not.toMatch(/:h(?=[:@'\s]|$)/);
+      await sql(`COMMENT ON TABLE host_drawn IS '${unhosted}'`);
+      const entry = entryOf(await instruct("drawn", 3), "drawn");
+      expect(entry.reused).toBeUndefined();
+      expect(await drawn()).not.toBe(before);
+   });
+
+   it("with no record, a host stamp that says no time proves nothing", async () => {
+      await instruct("drawn", 3);
+      const before = await drawn();
+      await forgetRecords();
+      const untimed = (await comment("host_drawn")).replace(
+         /(build=[0-9a-z]+:\d+(?::r)?(?::h)?):t[0-9a-z]+/,
+         "$1",
+      );
+      expect(untimed).toMatch(/:3:h(?=[@'\s]|$)/);
+      await sql(`COMMENT ON TABLE host_drawn IS '${untimed}'`);
       const entry = entryOf(await instruct("drawn", 3), "drawn");
       expect(entry.reused).toBeUndefined();
       expect(await drawn()).not.toBe(before);
