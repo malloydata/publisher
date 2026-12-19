@@ -117,7 +117,8 @@ export interface Gap {
  * switch), or `*`; a query's own `gaps` are read first. A gap only the
  * Parquet run has (conformance.component.spec.ts, `LAKES`) adds `@parquet`
  * to its key (`database@parquet`, `*@parquet`), and is read before the
- * others there.
+ * others there. The warehouse variant (warehouse/warehouse_shapes.ts) reads
+ * `<dialect>:<variant>` and `<dialect>:*` first.
  */
 export type GapMap = Partial<Record<string, Gap>>;
 

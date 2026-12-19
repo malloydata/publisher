@@ -49,8 +49,7 @@ const POSTGRES_DATABASE: Gap = {
 export const WAREHOUSE_SHAPES: Shape[] = [
    {
       name: "warehouse types: big integers, NUMERIC, zoned timestamps, a mixed-case name",
-      about: "A #(materialize) source over a warehouse table carrying INT64/NUMBER(38,0) past 2^53 and negative, a NUMERIC with nine decimal places, a zoned timestamp (BigQuery TIMESTAMP, Snowflake TIMESTAMP_TZ) across offsets, a quoted mixed-case column, and NULLs in each. v2 only: v1 #@ persist refuses a table extension (persist-not-materializable); the next shape is its query-shaped counterpart",
-      variants: ["materialize_database"],
+      about: "A #(materialize) source over a warehouse table carrying INT64/NUMBER(38,0) past 2^53 and negative, a NUMERIC with nine decimal places, a zoned timestamp (BigQuery TIMESTAMP, Snowflake TIMESTAMP_TZ) across offsets, a quoted mixed-case column, and NULLs in each; the next shape is its query-shaped counterpart",
       files: {
          "m.malloy": `${HEADER}
 import "raw.malloy"
@@ -217,8 +216,7 @@ source: typed_r is typed_raw extend {
    },
    {
       name: "warehouse nested columns: an array and a struct",
-      about: "A #(materialize) source over a table with an ARRAY<STRING> and a STRUCT (Snowflake ARRAY and OBJECT), empty and NULL among them. A struct column sends a #(materialize) source live as a whole (docs/materialization.md, 'A column the served copy cannot carry'), so every answer is live's, from live. v2 only: v1 #@ persist refuses a table extension",
-      variants: ["materialize_database"],
+      about: "A #(materialize) source over a table with an ARRAY<STRING> and a STRUCT (Snowflake ARRAY and OBJECT), empty and NULL among them. A struct column sends a #(materialize) source live as a whole (docs/materialization.md, 'A column the served copy cannot carry'), so every answer is live's, from live",
       files: {
          "m.malloy": `${HEADER}
 import "raw.malloy"
@@ -328,7 +326,7 @@ export function renderWarehouseFiles(
          .map((g) => `"${g.trim()}"`)
          .join(", ");
    for (const [file, text] of Object.entries(shape.files)) {
-      out[file] = text
+      out[file] = qualifyLiteralNames(text, named)
          .replace(/@TABLE\(([^)]*)\)/g, (_m, table: string) =>
             sqlTable(scratch.dialect, scratch, table),
          )
@@ -357,6 +355,40 @@ export function renderWarehouseFiles(
          });
    }
    return out;
+}
+
+/**
+ * A shape's own materialization annotations, written as text rather than a
+ * marker, placed in the scratch area too: an unqualified `name="x"` becomes
+ * the case's `named(x)`, and a bare `#(materialize)` or `#@ persist` line
+ * (with no `#@ name=` on the next line) gets a name. BigQuery has no default
+ * dataset, so an unplaced table there would refuse its build. Runs before the
+ * markers are rendered, so it sees only the shape's literal annotations.
+ */
+function qualifyLiteralNames(
+   text: string,
+   named: (name: string) => string,
+): string {
+   let bare = 0;
+   const lines = text.split("\n");
+   return lines
+      .map((line, i) => {
+         if (!/^\s*#(\(materialize\)|@ persist\b|\(rollup\))/.test(line)) {
+            return line;
+         }
+         if (/\bname="[^".]*"/.test(line)) {
+            return line.replace(
+               /\bname="([^".]*)"/,
+               (_m, n: string) => `name="${named(n)}"`,
+            );
+         }
+         const splitName = /^\s*#@ name=/.test(lines[i + 1] ?? "");
+         if (/\bname=/.test(line) || splitName || /\(rollup\)/.test(line)) {
+            return line;
+         }
+         return `${line} name="${named(`lit${++bare}`)}"`;
+      })
+      .join("\n");
 }
 
 /** The tier a served query must report, as the DuckDB fixture expects it. */

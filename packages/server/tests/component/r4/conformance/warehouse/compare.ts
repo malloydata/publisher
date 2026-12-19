@@ -38,31 +38,63 @@ export function tierOfAnswer(answer: Answer): string {
 export interface Verdict {
    /** Undefined when the case passes; else the first thing wrong. */
    failure?: string;
+   /**
+    * Undefined when the served answer equals live's, rows and metadata (the
+    * tier aside); else how it differs. A declared gap of a kind whose answer
+    * is still live's is held to this.
+    */
+   answerFailure?: string;
    /** What answered, for the report. */
    answeredBy: string;
    /** The tolerances the metadata needed. */
    tolerated: Tolerance[];
 }
 
-/** The served answer against live, at the tier `want` names. */
+/**
+ * The served answer against live, at the tier `want` names, after a build
+ * that settled as `buildStatus`: a case passes only after a build that
+ * committed, so an answer expected live cannot pass on a broken build.
+ */
 export function judge(
+   live: Outcome | undefined,
+   served: Outcome | undefined,
+   want: Expect,
+   buildStatus: string | undefined,
+): Verdict {
+   const verdict = judgeAnswer(live, served, want);
+   if (!verdict.failure && buildStatus !== "MANIFEST_FILE_READY") {
+      verdict.failure = `the build settled as ${buildStatus ?? "absent"}, not MANIFEST_FILE_READY`;
+   }
+   return verdict;
+}
+
+function judgeAnswer(
    live: Outcome | undefined,
    served: Outcome | undefined,
    want: Expect,
 ): Verdict {
    if (!live || !served) {
-      return { failure: "not run", answeredBy: "-", tolerated: [] };
+      return {
+         failure: "not run",
+         answerFailure: "not run",
+         answeredBy: "-",
+         tolerated: [],
+      };
    }
    if ("error" in live) {
+      const failure = `live failed: ${live.error}`;
       return {
-         failure: `live failed: ${live.error}`,
+         failure,
+         answerFailure: failure,
          answeredBy: "-",
          tolerated: [],
       };
    }
    if ("error" in served) {
+      const failure = `served failed: ${served.error}`;
       return {
-         failure: `served failed: ${served.error}`,
+         failure,
+         answerFailure: failure,
          answeredBy: "error",
          tolerated: [],
       };
@@ -75,12 +107,16 @@ export function judge(
       answeredBy,
       tolerated,
    });
+   const differs = (failure: string, tolerated: Tolerance[] = []) => ({
+      ...fail(failure, tolerated),
+      answerFailure: failure,
+   });
    const rows =
       rowDifference(l.rows, s.rows) ?? strictRowDifference(l.rows, s.rows);
-   if (rows) return fail(`wrong rows: ${rows}`);
+   if (rows) return differs(`wrong rows: ${rows}`);
    const tolerated = tolerancesNeeded(l, s);
    const fields = fieldDifference(l, s, tolerated);
-   if (fields) return fail(`wrong metadata: ${fields}`, tolerated);
+   if (fields) return differs(`wrong metadata: ${fields}`, tolerated);
    const skip = s.servedSkip ?? s.viewSkip;
    const skipped = skip
       ? ` (skipped: ${skip.reason ?? ""}${skip.detail ? ` ${skip.detail}` : ""})`
