@@ -60,4 +60,18 @@ describe("ConnectionRepository failure logs", () => {
          ],
       ]);
    });
+
+   it("masks a credential in the logged error", async () => {
+      const repo = new ConnectionRepository({
+         all: async () => {
+            throw new Error(
+               "connect failed: postgres://admin:hunter2-repo-secret@db:5432/x",
+            );
+         },
+      } as unknown as CatalogDriver);
+      await expect(repo.listConnections("env-1")).rejects.toThrow();
+      const logged = JSON.stringify(error.mock.calls);
+      expect(logged).toContain("connect failed");
+      expect(logged).not.toContain("hunter2-repo-secret");
+   });
 });

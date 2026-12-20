@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { logger } from "../../logger";
+import { redactSecrets } from "../../redaction";
 import { ConnectionRecord } from "../DatabaseInterface";
 import type { CatalogDriver } from "../catalog_driver";
 import type { RevisionedWrite } from "../revision";
@@ -12,9 +13,12 @@ import {
 } from "../secrets";
 import { newId, Row, rowRevision, rowTimestamps, updateRow } from "./rows";
 
-/** An error's message, or the thrown value as text. */
+/** An error's message, or the thrown value as text, masked as a log line's is. */
 function messageOf(err: unknown): string {
-   return err instanceof Error ? err.message : String(err);
+   return redactSecrets(
+      err instanceof Error ? err.message : String(err),
+      "operator",
+   );
 }
 
 export class ConnectionRepository {
