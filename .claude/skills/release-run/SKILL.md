@@ -57,6 +57,25 @@ rejected claim is step 3's case: fetch, re-read, pick again, never rebase a clai
 rejected push means another writer moved first: fetch, rebase, re-read your step, and run the
 chain again from `validate`.
 
+`scripts/release/ledger.mjs` also makes the three common edits, so nothing is hand-edited into a
+key the validator rejects. Each validates the result (nothing is written if it would not hold),
+rewrites `ledger.json` and `SUMMARY.md` in `$L`, and prints the `git add`, `commit` and `push`
+lines of the chain above; run those. It never commits or pushes itself:
+
+```bash
+node scripts/release/ledger.mjs claim <step> --by <run id> "$L"
+node scripts/release/ledger.mjs done <step> [--pr N] [--merge <sha>] [--commit <sha>] \
+  [--evidence <text>]... "$L"
+node scripts/release/ledger.mjs route-out <issue> --to <version> --why <text> "$L"
+```
+
+- `claim` takes a `pending` step, or one whose lease expired, and sets a two-hour lease; the
+  claimant runs it again to renew. A live claim by another run is refused.
+- `done` sets `done`, clears the claim, records `--pr`, `--merge` and `--commit` as the step's
+  `outputs.pr`, `outputs.mergeCommit` and `outputs.commit`, and appends each `--evidence` text.
+  Use the hand-edit only for `blocked` and `failed`.
+- `route-out` appends to `routedOut`; it does not touch the fix's steps.
+
 ## Agents you start
 
 You claim the step with the agent's run id as `claimedBy` when you start it. Every fix or merge
