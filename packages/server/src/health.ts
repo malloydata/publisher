@@ -15,6 +15,7 @@ import { errorCodeOf } from "./error_code";
 import { isStoreUnrecoverable } from "./liveness";
 import { logger } from "./logger";
 import { invalidBooleanMessage, parseBooleanParam } from "./query_param_utils";
+import { assertTestSeam } from "./test_seam";
 export type OperationalState =
    components["schemas"]["ServerStatus"]["operationalState"];
 
@@ -461,6 +462,7 @@ let exitFallback: ReturnType<typeof setTimeout> | undefined;
 
 /** Cancel {@link exitProcess}'s fallback exit, for specs that stub `process.kill`. */
 export function __cancelExitFallbackForTests(): void {
+   assertTestSeam("__cancelExitFallbackForTests");
    clearTimeout(exitFallback);
    exitFallback = undefined;
 }
