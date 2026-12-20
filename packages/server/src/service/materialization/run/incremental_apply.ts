@@ -180,7 +180,7 @@ function renderNumber(value: string): string {
  * text dropped digits). A value the driver did not make a JS number (a
  * string, bigint or bignum) is already exact.
  */
-export function numberFrontier(raw: unknown, text: unknown): WatermarkBound {
+function numberFrontier(raw: unknown, text: unknown): WatermarkBound {
    if (typeof raw === "number" && text !== null && text !== undefined) {
       const spelled = String(text).trim();
       if (DECIMAL_TEXT.test(spelled) && Number(spelled) === raw) {
@@ -464,7 +464,7 @@ export type SqlRunner = (
 ) => Promise<{ rows: unknown[] }>;
 
 /** `runner` with every statement under `signal`: cancelled on the database, not only abandoned. */
-export function cancellableRunner(
+function cancellableRunner(
    runner: SqlRunner,
    signal: AbortSignal | undefined,
 ): SqlRunner {
