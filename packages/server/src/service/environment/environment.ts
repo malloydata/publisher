@@ -2433,16 +2433,13 @@ export class Environment {
    }
 
    /**
-    * How many compiled copies serve here now, as `/status` lists them: each
-    * unversioned copy, and each loaded version of a package with no
-    * unversioned copy. Never loads anything.
+    * How many compiled copies serve here now: each unversioned copy and each
+    * loaded version, as `/status` lists them. Never loads anything.
     */
    public countServingCopies(): number {
-      let count = this.packages.size;
-      for (const [name] of this.versionService?.cache.entries() ?? []) {
-         if (!this.hasResident(name)) count++;
-      }
-      return count;
+      return (
+         this.packages.size + (this.versionService?.cache.entries().length ?? 0)
+      );
    }
 
    /** The loaded package whose directory is `path`, with its version id when it is a loaded version rather than the single slot; never loads anything. */
