@@ -28,15 +28,16 @@
 //    same root and data, now as this build left them (the store after its
 //    migrations, run records, manifests, stored tables). It must reach
 //    `serving` with no load errors, list the package, keep reading every run
-//    record, and answer every probe without an error, with either the answer
-//    it stored before the upgrade or the changed data. Skipped when a release
+//    record, and answer every probe from the same stored tier (never a silent
+//    live answer), with either the answer it stored before the upgrade or the
+//    changed data. Skipped when a release
 //    plan between the two declares a rollback floor above the released
 //    server (hammer/lib/rollback_floor.ts); the report says which plan.
 //
 //   bun hammer/upgrade/run.ts --target 0.30.0  # the tree is headed for 0.30.0
 //
-// Without --target, the downgrade reads the floor of the next planned release
-// above the released server (main); a release/<x.y> branch passes x.y.0.
+// Without --target, the tree is taken to be headed for the minor after the
+// highest release/<x.y> branch on origin (main); a release branch passes x.y.0.
 //
 // What it needs: Docker, for a throwaway Postgres source warehouse. No
 // warehouse credentials, nothing from the network but npm.
@@ -58,12 +59,17 @@ import { Rest } from "../lib/rest";
 import { buildServerIfNeeded, startServer } from "../lib/server";
 import {
    isReleaseVersion,
-   type ProbeRecord,
    type DowngradeResult,
+   type ProbeRecord,
    type UpgradeCheck,
    type UpgradeReport,
 } from "../lib/upgrade_report";
-import { floorFor, readPlanFloors } from "../lib/rollback_floor";
+import {
+   floorFor,
+   readPlanFloors,
+   releaseBranchRefs,
+   targetForMain,
+} from "../lib/rollback_floor";
 import { log, runOrThrow } from "../lib/util";
 
 const PACKAGE = "upgrade";
@@ -171,7 +177,7 @@ interface Probe {
    /** The route the probe reads, for the report. */
    route: string;
    /** The tier it must be answered from, in today's spelling. */
-   tier: "database";
+   tier: "database" | "extract";
    query: string;
    /** The same answer computed live, from the unannotated source. */
    live: string;
@@ -212,6 +218,13 @@ const PROBES: Probe[] = [
       tier: "database",
       query: "run: duck_daily -> { select: order_date, total_amount; order_by: order_date asc }",
       live: "run: live_orders -> { group_by: order_date; aggregate: total_amount is amount.sum(); order_by: order_date asc }",
+   },
+   {
+      id: "extract-ducklake",
+      route: '#(extract) into="credible.up_extract" (a managed DuckLake)',
+      tier: "extract",
+      query: "run: extract_by_region -> { select: region, order_count; order_by: region asc }",
+      live: "run: live_orders -> { group_by: region; aggregate: order_count is count(); order_by: region asc }",
    },
 ];
 
@@ -430,7 +443,7 @@ async function main(): Promise<void> {
       await reapStaleContainers();
       const pg = await startPostgres({ keep: args.keep });
       stops.push(() => (args.keep ? Promise.resolve() : pg.stop()));
-      await pg.resetDbs(["up_source"]);
+      await pg.resetDbs(["up_source", "up_catalog"]);
       await pg.sql("up_source", SEED);
       const dataDir = path.join(workdir, "data");
       const serverRoot = path.join(workdir, "server-root");
@@ -446,6 +459,27 @@ async function main(): Promise<void> {
          userName: pg.user,
          password: pg.password,
       };
+      // The extract's DuckLake: a catalog in Postgres, files under the workdir,
+      // and the destination's own schema, made before either server starts.
+      const lakeData = `${path.join(workdir, "lake")}/`;
+      mkdirSync(lakeData, { recursive: true });
+      const catalog = {
+         postgresConnection: { ...pgConn, databaseName: "up_catalog" },
+      };
+      {
+         const { DuckDBInstance } = await import("@duckdb/node-api");
+         const instance = await DuckDBInstance.create(":memory:");
+         const w = await instance.connect();
+         await w.run(
+            "INSTALL ducklake; LOAD ducklake; INSTALL postgres; LOAD postgres;",
+         );
+         await w.run(
+            `ATTACH 'ducklake:postgres:host=${pg.host} port=${pg.hostPort} dbname=up_catalog user=${pg.user} password=${pg.password}' AS lake (DATA_PATH '${lakeData}')`,
+         );
+         await w.run("CREATE SCHEMA lake.extracts");
+         w.closeSync();
+         instance.closeSync();
+      }
       const configPath = path.join(dataDir, "publisher.config.json");
       await writeConfig({
          configPath,
@@ -470,6 +504,26 @@ async function main(): Promise<void> {
                               postgresConnection: pgConn,
                            },
                         ],
+                     },
+                  },
+                  {
+                     name: "credible",
+                     type: "ducklake",
+                     managed: true,
+                     ducklakeConnection: {
+                        catalog,
+                        storage: { bucketUrl: lakeData },
+                     },
+                  },
+               ],
+               storageDestinations: [
+                  {
+                     name: "lake",
+                     type: "ducklake",
+                     ducklakeConnection: {
+                        catalog,
+                        storage: { bucketUrl: lakeData },
+                        destinationSchema: "extracts",
                      },
                   },
                ],
@@ -757,11 +811,15 @@ async function main(): Promise<void> {
       }
 
       // 7. The released server again, on what this tree wrote.
-      const verdict = floorFor(
-         fromVersion,
-         readPlanFloors(repoRoot),
-         args.target,
+      // The release this tree is headed for: given on a release branch,
+      // otherwise the minor after the highest open release branch.
+      const target = args.target ?? targetForMain(releaseBranchRefs(repoRoot));
+      notes.push(
+         target
+            ? `rollback floors read from the plans above ${fromVersion} up to ${target}`
+            : `no release branch read: rollback floor read from the next plan above ${fromVersion}`,
       );
+      const verdict = floorFor(fromVersion, readPlanFloors(repoRoot), target);
       if (verdict.skip) {
          downgrade = { status: "skipped", reason: verdict.reason };
          notes.push(`downgrade skipped: ${verdict.reason}`);
@@ -798,6 +856,21 @@ async function main(): Promise<void> {
                   error: e.message,
                }));
                probes[p.id].afterDowngrade = rec;
+               // Where it answered from: the stored table or extract, never a
+               // silent live answer (a release that reports no tier is noted).
+               if (rec.servedFrom === null && !rec.error)
+                  notes.push(
+                     `${p.id}: ${fromVersion} reported no servedFrom after the downgrade`,
+                  );
+               else
+                  check(
+                     phase3,
+                     `${p.id}: still served from ${p.tier}`,
+                     releasedTier(rec.servedFrom) === p.tier,
+                     rec.error
+                        ? `query failed: ${rec.error}`
+                        : `servedFrom ${rec.servedFrom}`,
+                  );
                const live = await queryProbe(back.rest, p.live).catch(
                   () => null,
                );

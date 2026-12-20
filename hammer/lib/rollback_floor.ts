@@ -18,8 +18,11 @@
 // The downgrade step starts the release the test upgraded FROM again on the
 // data this tree wrote. It is skipped when that release is below the floor of
 // a release between it and this tree: rolling back there is declared
-// unsupported. Which plans are between is decided by `floorFor`.
+// unsupported. Which plans are between is decided by `floorFor`, up to the
+// tree's target: a `release/<x.y>` branch is headed for `x.y.0`, and main for
+// the minor after the highest `release/<x.y>` branch (`targetForMain`).
 
+import { spawnSync } from "child_process";
 import { readdirSync, readFileSync } from "fs";
 import path from "path";
 
@@ -81,6 +84,48 @@ export function targetOfRef(ref: string | undefined): string | undefined {
    return m ? `${Number(m[1])}.${Number(m[2])}.0` : undefined;
 }
 
+/**
+ * The release main is headed for: the minor after the highest `release/<x.y>`
+ * branch among `refs` (with release/0.29 open, main is headed for 0.30.0), or
+ * undefined when there is none. Other `release/` branches (release/sdk-…) are
+ * not minors and are ignored.
+ */
+export function targetForMain(refs: string[]): string | undefined {
+   let highest: string | undefined;
+   for (const ref of refs) {
+      const t = targetOfRef(ref.replace(/^refs\/remotes\/origin\//, ""));
+      if (t && (!highest || compareRelease(t, highest) > 0)) highest = t;
+   }
+   if (!highest) return undefined;
+   const [major, minor] = highest.split(".").map(Number);
+   return `${major}.${minor + 1}.0`;
+}
+
+/**
+ * The `release/*` branch refs of `origin`, as `refs/heads/release/<name>`:
+ * asked of the remote, else read from the checkout's remote-tracking refs.
+ * Empty when neither answers.
+ */
+export function releaseBranchRefs(repoRoot: string): string[] {
+   const lines = (args: string[]): string[] | undefined => {
+      const r = spawnSync("git", args, {
+         cwd: repoRoot,
+         encoding: "utf8",
+         timeout: 30_000,
+      });
+      return r.status === 0 ? r.stdout.split("\n").filter(Boolean) : undefined;
+   };
+   const remote = lines(["ls-remote", "--heads", "origin", "release/*"]);
+   if (remote) return remote.map((l) => l.split("\t")[1] ?? "");
+   return (
+      lines([
+         "for-each-ref",
+         "--format=%(refname)",
+         "refs/remotes/origin/release/",
+      ]) ?? []
+   ).map((r) => r.replace(/^refs\/remotes\/origin\//, "refs/heads/"));
+}
+
 export type FloorVerdict =
    | { skip: false; floor?: PlanFloor }
    | { skip: true; floor: PlanFloor; reason: string };
@@ -88,11 +133,12 @@ export type FloorVerdict =
 /**
  * Whether the downgrade back to `from` applies to this tree.
  *
- * The plans between are those for a release above `from` and, when the tree's
- * target is known (a `release/<x.y>` branch), at or below it. With no target
- * (main), only the lowest planned release above `from`: the next release a
- * deployment on `from` would take. The highest floor among them decides: the
- * step is skipped when `from` is below it.
+ * The plans between are those for a release above `from` and at or below the
+ * tree's target (`targetOfRef` on a release branch, `targetForMain` on main).
+ * With no target known (no release branch could be read), only the lowest
+ * planned release above `from`: the next release a deployment on `from` would
+ * take. The highest floor among them decides: the step is skipped when `from`
+ * is below it.
  */
 export function floorFor(
    from: string,

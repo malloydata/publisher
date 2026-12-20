@@ -4,8 +4,10 @@
 // The upgrade test's fixture (hammer/upgrade/run.ts). Each annotated source is
 // one materialization route a release builds and the next must keep serving:
 // a named `#(materialize) name=`, an unnamed `#(materialize)` and a `#(rollup)`
-// in the Postgres warehouse, and the same two `#(materialize)` forms in the
-// source's own DuckDB database. Every table is in its source's own connection.
+// in the Postgres warehouse, the same two `#(materialize)` forms in the
+// source's own DuckDB database, and an `#(extract)` of the Postgres data into a
+// managed DuckLake (`credible`, written through the `lake` destination). Every
+// stored table but the extract is in its source's own connection.
 // (`#@ persist` is retired in 0.28.0; the named sources were written with it
 // before, under the same names.)
 
@@ -42,4 +44,12 @@ source: duck_by_category is duck.table('pgsrc.public.up_orders') -> {
 source: duck_daily is duck.table('pgsrc.public.up_orders') -> {
   group_by: order_date
   aggregate: total_amount is amount.sum()
+}
+
+#(extract) into="credible.up_extract"
+// A count, not a sum of the bare numeric column: an extract refuses a sum no
+// fixed-scale DECIMAL is sure to hold (extract-numeric-unconstrained).
+source: extract_by_region is orders_pg.table('public.up_orders') -> {
+  group_by: region
+  aggregate: order_count is count()
 }

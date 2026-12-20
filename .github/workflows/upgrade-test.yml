@@ -16,6 +16,11 @@
 #   the upgrade users will make.
 # - workflow_dispatch: run it by hand on any ref, from npm's `latest` or from a
 #   given release. Nothing is marked.
+# - push to a minor's release branch (release/<x.y>): the gate on the branch,
+#   from npm's `latest`, with `--target x.y.0`, so the downgrade reads every
+#   plan up to that minor. Nothing is marked (only main is), and nothing is
+#   reused; its paths-ignore is release-gates.yml's. When branch CI moves into
+#   one workflow (#2912), this trigger becomes a job there calling this file.
 #
 # store-migrations.yml runs the same test on a pull request that changes the
 # store.
@@ -43,6 +48,20 @@ on:
         description: "Released server version to upgrade from; empty is npm's latest"
         required: false
         default: ""
+  push:
+    branches: ["release/[0-9]*"]
+    paths-ignore:
+      - "e2e/**"
+      - "hammer/*"
+      - "hammer/mixed-version/**"
+      - "hammer/scenarios/**"
+      - "hammer/store/**"
+      - ".github/**"
+      - ".claude/**"
+      - ".changeset/**"
+      - "docs/**"
+      - "changelog/**"
+      - "*.md"
 
 env:
   BUN_VERSION: 1.4.4
