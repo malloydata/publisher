@@ -1,0 +1,48 @@
+{
+  "101": {
+    "number": 101,
+    "title": "fix(server): a docs fix",
+    "url": "https://github.com/malloydata/publisher/pull/101",
+    "headRefOid": "aaaaaaaaaa1111111111111111111111111111111",
+    "files": [{ "path": "packages/server/src/service/package/package.ts" }],
+    "labels": [],
+    "comments": [
+      {
+        "body": "Independent review summary at aaaaaaaaaa: no blocker.\n\nLocal checks:\n- bun run test:drift: pass\n- bun test ./src/service/package: 212 pass\n\nDone.",
+        "url": "https://github.com/malloydata/publisher/pull/101#c1"
+      }
+    ]
+  },
+  "102": {
+    "number": 102,
+    "title": "fix(server): tighten the role guard",
+    "url": "https://github.com/malloydata/publisher/pull/102",
+    "headRefOid": "bbbbbbbbbb2222222222222222222222222222222",
+    "files": [{ "path": "packages/server/src/routes/role_guard.ts" }],
+    "labels": [],
+    "comments": [
+      {
+        "body": "Independent review summary at bbbbbbbbbb: no blocker.\n\nLocal checks:\n- bun test ./src/routes: pass",
+        "url": "https://github.com/malloydata/publisher/pull/102#c1"
+      },
+      {
+        "body": "Security review at bbbbbbbbbb: the guard still refuses a missing role.",
+        "url": "https://github.com/malloydata/publisher/pull/102#c2"
+      }
+    ]
+  },
+  "103": {
+    "number": 103,
+    "title": "feat(server): a new MCP tool field",
+    "url": "https://github.com/malloydata/publisher/pull/103",
+    "headRefOid": "cccccccccc3333333333333333333333333333333",
+    "files": [{ "path": "packages/server/src/mcp/tools/get_context.ts" }],
+    "labels": [],
+    "comments": [
+      {
+        "body": "Independent review summary at cccccccccc: no blocker.",
+        "url": "https://github.com/malloydata/publisher/pull/103#c1"
+      }
+    ]
+  }
+}

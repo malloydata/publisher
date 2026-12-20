@@ -1,0 +1,4 @@
+[
+  { "context": "publisher/cross-platform", "state": "success" },
+  { "context": "publisher/main-thread", "state": "success" }
+]
