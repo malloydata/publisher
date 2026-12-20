@@ -279,6 +279,16 @@ export interface ResourceRepository extends Partial<VersionContractStore> {
       packageName: string,
       versionId: string,
    ): Promise<void>;
+   /**
+    * Record the file manifest (`Version.fileManifest`) of a version that has
+    * none; one it has is never replaced.
+    */
+   setVersionFiles(
+      environmentId: string,
+      packageName: string,
+      versionId: string,
+      fileManifest: string,
+   ): Promise<void>;
    /** Record, or clear with null, why a version's folder is not fetched again. */
    setVersionRestoreStatus(
       environmentId: string,
@@ -699,6 +709,15 @@ export const INTERRUPTED_RUN_METADATA = {
    errorCode: RUN_INTERRUPTED_CODE,
    errorRetryable: true,
 } as const;
+
+/**
+ * The code a run records in its metadata (`errorCode`), beside
+ * `errorRetryable: false`, when `materialization.runTimeoutSeconds` ended
+ * it: FAILED, not CANCELLED, which says someone asked for it to stop. A
+ * scheduled run's retry is its schedule's next instant. A run's code, not an
+ * HTTP reason: no request is answered with it.
+ */
+export const RUN_TIMED_OUT_CODE = "RUN_TIMED_OUT";
 
 /**
  * Whether `m` was settled because its process went away mid-run: the open

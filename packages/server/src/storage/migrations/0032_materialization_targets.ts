@@ -20,7 +20,7 @@
 import type { Migration } from "./migration";
 
 export const materializationTargets: Migration = {
-   id: 31,
+   id: 32,
    name: "materialization_targets",
    compatibleWithPrior: true,
    statements: [

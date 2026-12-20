@@ -3,12 +3,11 @@
 
 /**
  * A declaring file's own `#@` lines on its sources, before anything is
- * compiled. `#@ persist` on a source is a synonym of `#(materialize)`
- * (`materializeNotes`, declaration.ts), which plans its table; what is left
- * here is what only the `#@` route says: a line that does not parse, a
- * source whose `#@ persist` cannot be attributed to its own statement
- * (refused alone), and the `#@ persist` keys that warn
- * `deprecated-persist-keys` (or fail on that route's closed key set).
+ * compiled: a line that does not parse, a source whose `#@ persist` cannot
+ * be attributed to its own statement (refused alone), and a positive
+ * `#@ persist`, which fails the load as `persist-retired` with the
+ * `#(materialize)` line it means (`materializeNotes`, declaration.ts) as
+ * its rewrite.
  *
  * Pure: it reads a compiled model's contents.
  */
@@ -19,7 +18,8 @@ import type { Tag } from "@malloydata/malloy-tag";
 import {
    PERSIST_NOT_BUILT_CODE,
    persistAnnotationFindings,
-   persistDirectiveDeprecated,
+   persistRetired,
+   PERSIST_RETIRED_CODE,
    persistUnparseableFinding,
    routeDeletesKey,
    routeOfNote,
@@ -32,7 +32,6 @@ import {
    notesDeclarePersist,
    persistNoteAt,
    readNotes,
-   readNotesIfAny,
    readRouteIfAny,
    tableOwnerOf,
 } from "./declaration";
@@ -96,20 +95,22 @@ export function persistLineFindings(
                ),
             },
          );
-         // A deprecation points at the `#@ persist` line it is about.
+         // A refusal points at the `#@ persist` line it is about.
          const at = persistNoteAt(own);
          findings.push(
             ...keyFindings.map((f) =>
-               f.code === "deprecated-persist-keys" && !f.at && at
+               f.code === PERSIST_RETIRED_CODE && !f.at && at
                   ? { ...f, at }
                   : f,
             ),
          );
-         // Its own bare positive `#@ persist`, deprecated. A line that writes
-         // another key says so with its own code (deprecated-persist-keys),
-         // or fails the load.
-         if (notesDeclarePersist(own) && writesOnlyPersist(own)) {
-            const finding = persistDirectiveDeprecated("source", at);
+         // Its own positive `#@ persist`, which fails the load: once, with
+         // its keys' rewrite when the line writes Publisher keys.
+         if (
+            notesDeclarePersist(own) &&
+            !keyFindings.some((f) => f.code === PERSIST_RETIRED_CODE)
+         ) {
+            const finding = persistRetired("source", at);
             findings.push({
                ...finding,
                message: `#@ persist source "${name}": ${finding.message}`,
@@ -139,21 +140,6 @@ export function persistLineFindings(
       }
    }
    return findings;
-}
-
-/**
- * Whether a source's own `#@` notes write no key but `persist` (a deletion,
- * `#@ -name`, writes none). False when they do not parse.
- */
-function writesOnlyPersist(own: readonly { text: string }[]): boolean {
-   const tag = readNotesIfAny(
-      own.filter((note) => routeOfNote(note.text) === "@"),
-      "@",
-   );
-   if (!tag) return false;
-   return [...tag.entries()].every(
-      ([key]) => key === "persist" || !tag.has(key),
-   );
 }
 
 function unparseableFindings(

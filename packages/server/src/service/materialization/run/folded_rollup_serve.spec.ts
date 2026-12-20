@@ -77,7 +77,7 @@ source: trips_named is ${TRIPS} extend {
 
 source: trips_default is ${TRIPS} extend {
   measure: trip_count is count()
-  #@ persist
+  #(materialize)
   view: by_station is { group_by: station_id; aggregate: trip_count; order_by: station_id }
 }
 `;

@@ -20,7 +20,6 @@ import type { PersistedViewName, RefusedRollup } from "./domain/package_plan";
 import {
    isPersistedQuerySourceID,
    isRollupOrigin,
-   originOf,
    viewSubject,
 } from "./domain/table_plans";
 import type { BuildPlan } from "./domain/types";
@@ -192,10 +191,9 @@ function identityOf(
       };
    }
    if (origin === "view") return { name: planName, kind: "view" };
-   const kind = originOf(origin as "persist" | "materialize" | null);
    return {
       name: planName,
-      kind: kind === "materialize" ? "materialize" : "persist",
+      kind: "materialize",
       queries: [planName],
    };
 }

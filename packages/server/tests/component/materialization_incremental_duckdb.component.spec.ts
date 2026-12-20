@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * An incremental `#@ persist` source on a DuckDB connection is built and
+ * An incremental `#(materialize)` source on a DuckDB connection is built and
  * served in that connection, as on any warehouse that derives a bounded
  * range: a full build first, then deltas that start at the newest watermark
  * the table holds, a `merge_key=` that replaces a restated row, a row stamped

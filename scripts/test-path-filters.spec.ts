@@ -388,6 +388,7 @@ describe("the roster this file checks", () => {
       ".github/workflows/connection-integration-tests.yml",
       ".github/workflows/main-thread-regression.yml",
       ".github/workflows/release.yml",
+      ".github/workflows/warehouse-conformance.yml",
     ]);
   });
 });

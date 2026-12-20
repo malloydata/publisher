@@ -145,6 +145,10 @@ const DESIGN_VARIABLES: Partial<Record<SettingKey, string>> = {
       "PUBLISHER_MATERIALIZATION_SCHEDULER_ENABLED",
    "materialization.schedulerIntervalMs":
       "PUBLISHER_MATERIALIZATION_SCHEDULER_INTERVAL_MS",
+   "materialization.schedulerMaxRuns":
+      "PUBLISHER_MATERIALIZATION_SCHEDULER_MAX_RUNS",
+   "materialization.runTimeoutSeconds":
+      "PUBLISHER_MATERIALIZATION_RUN_TIMEOUT_SECONDS",
    "materialization.resumeOnBoot": "PUBLISHER_MATERIALIZATION_RESUME_ON_BOOT",
    "allow.proxyConnections": "PUBLISHER_ALLOW_PROXY_CONNECTIONS",
    "allow.duckdbSetupSql": "PUBLISHER_ALLOW_DUCKDB_SETUP_SQL",
@@ -837,8 +841,8 @@ describe("flags", () => {
             cwd: dir,
          }).warnings.map((warning) => warning.message);
          expect(warnings).toEqual([
-            "PERSIST_STORAGE_MODE is ignored: persist.storageMode was removed, and a storage= declaration is rewritten at load into an extract (see the release notes).",
-            "--persist-storage-mode is ignored: persist.storageMode was removed, and a storage= declaration is rewritten at load into an extract (see the release notes).",
+            "PERSIST_STORAGE_MODE is ignored: persist.storageMode was removed, and a storage= declaration fails the load (storage-retired): write #(extract) into=… (see the release notes).",
+            "--persist-storage-mode is ignored: persist.storageMode was removed, and a storage= declaration fails the load (storage-retired): write #(extract) into=… (see the release notes).",
             "PERSIST_COLLISION_ENFORCE is ignored: persist.collisionEnforcementEnabled was removed, and two persist sources resolving to the same table always fail the publish and the load (see the release notes).",
             `"persist.collisionEnforcementEnabled" in ${path.join(dir, "publisher.config.json")} is ignored: persist.collisionEnforcementEnabled was removed, and two persist sources resolving to the same table always fail the publish and the load (see the release notes).`,
             "PUBLISHER_PERSIST_ADDRESS_INCLUDES_DESTINATION is ignored: persist.addressIncludesDestination was removed, and no table is built in a storage destination but an extract, whose address is its own (see the release notes).",

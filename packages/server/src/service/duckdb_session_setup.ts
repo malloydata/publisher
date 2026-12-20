@@ -121,8 +121,9 @@ export async function applySessionResourceLimits(
    const memoryLimit = destination
       ? getDuckDBDestinationMemoryLimit()
       : getDuckDBMemoryLimit();
-   // A networked instance's own private temp directory (its options, which
-   // key its instance) is where it spills, unless the session names one.
+   // A connection whose options name a temp directory keeps the one its
+   // instance opened with (a networked instance's own spill directory,
+   // duckdb_lockdown.ts openTimeLockdownOptions), unless the session names one.
    const ownTemp = (
       connection as unknown as { normalized?: { tempDirectory?: string } }
    ).normalized?.tempDirectory;

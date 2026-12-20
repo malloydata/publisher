@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * A `#(materialize)` source over a `#@ persist` source that inlines a join to
- * a second `#@ persist` source. `#@ persist` on a source is `#(materialize)`'s
+ * A `#(materialize)` source over a `#(materialize)` source that inlines a join to
+ * a second `#(materialize)` source. `#(materialize)` on a source is `#(materialize)`'s
  * synonym, so the inlined source is read as any inlined `#(materialize)`
  * source is: from its table, which the plan names as an upstream
  * (docs/inputs.md, Appendix D, I10). End to end on DuckDB, through a real
@@ -48,10 +48,10 @@ const MODEL = `##! experimental { persistence }
 source: raw is warehouse.table('main.ij_raw') extend { primary_key: id }
 source: raw2 is warehouse.table('main.ij_raw2') extend { primary_key: id }
 
-#@ persist name="ij_pa"
+#(materialize) name="ij_pa" freshness.window="${WINDOW_SECONDS}s"
 source: pa is raw -> { group_by: id, c }
 
-#@ persist name="ij_pb"
+#(materialize) name="ij_pb"
 source: pb is raw2 -> { group_by: id, e } extend { primary_key: id }
 
 #(materialize) name="ij_ma" inline=["pb"] freshness.window="${WINDOW_SECONDS}s"
@@ -216,7 +216,7 @@ function packageOf(model: string) {
    return { build, sql, live, stored, upstreamsOf };
 }
 
-describe("a #(materialize) source inlining a join to a #@ persist source", () => {
+describe("a #(materialize) source inlining a join to a #(materialize) source", () => {
    const { build, sql, live, stored, upstreamsOf } = packageOf(MODEL);
 
    it("names the parent it extends and the source it inlines as upstreams in the plan", () => {
@@ -275,18 +275,18 @@ describe("a #(materialize) source inlining a join to a #@ persist source", () =>
    });
 });
 
-describe("a #(materialize) source inlining an extension of a #@ persist source built over another", () => {
+describe("a #(materialize) source inlining an extension of a #(materialize) source built over another", () => {
    const { build, upstreamsOf } = packageOf(`##! experimental { persistence }
 source: raw is warehouse.table('main.ij_raw') extend { primary_key: id }
 source: raw2 is warehouse.table('main.ij_raw2') extend { primary_key: id }
 
-#@ persist name="ij_pa"
+#(materialize) name="ij_pa"
 source: pa is raw -> { group_by: id, c }
 
-#@ persist name="ij_pc"
+#(materialize) name="ij_pc"
 source: pc is raw2 -> { group_by: id, e } extend { primary_key: id }
 
-#@ persist name="ij_pb"
+#(materialize) name="ij_pb"
 source: pb is pc -> { group_by: id, e } extend { primary_key: id }
 
 source: pb3 is pb extend { where: id > 0 }

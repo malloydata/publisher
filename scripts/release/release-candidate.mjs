@@ -337,7 +337,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     let plan = null;
     if (!candidate) {
       console.error(
-        `No commit on main since ${newest.tag} carries a passing ${GATES.join(" and ")}; nothing to release.`,
+        `No commit on main since ${newest.tag} carries a passing ${GATES.join(", ")}; nothing to release.`,
       );
     } else {
       plan = await planWithAuthors(

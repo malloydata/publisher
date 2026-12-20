@@ -157,17 +157,6 @@ export interface RunResumerDeps {
    ): Promise<Materialization>;
    /** True once a shutdown has interrupted the runs: nothing more is resumed. */
    stopping(): boolean;
-   /**
-    * `fn` under the package's locks, the run lock then the table lock, which
-    * a reclaim of swept runs holds while it rewrites their metadata
-    * (Reclaimer.reclaimSweptRunTables): a mark taken under them loses no
-    * write of the reclaim's, nor the reclaim one of the mark's.
-    */
-   underPackageLocks<T>(
-      environmentName: string,
-      packageName: string,
-      fn: () => Promise<T>,
-   ): Promise<T>;
 }
 
 /** How the resumer is set: off until main_server.ts reads the setting. */
@@ -252,10 +241,7 @@ export class RunResumer {
          const decision = resumeDecision(run, history, targets);
          if (!decision || decision.kind === "wait") continue;
          if (decision.kind === "skip") {
-            await this.skip(run, decision.reason, {
-               environmentName,
-               packageName,
-            });
+            await this.skip(run, decision.reason);
             continue;
          }
          await this.resume(run, { environmentName, packageName });
@@ -263,12 +249,8 @@ export class RunResumer {
    }
 
    /** Record why `run` is not resumed; a repeated interruption is not retryable. */
-   private async skip(
-      run: Materialization,
-      reason: ResumeSkip,
-      owner: { environmentName: string; packageName: string },
-   ): Promise<void> {
-      await this.mark(run, owner, {
+   private async skip(run: Materialization, reason: ResumeSkip): Promise<void> {
+      await this.mark(run, {
          [RESUME_SKIPPED_KEY]: reason,
          ...(reason === "repeated"
             ? {
@@ -329,7 +311,7 @@ export class RunResumer {
          // next boot decides.
          if (this.halted) return;
          // One attempt: a create that is refused is not offered again.
-         await this.mark(run, owner, { [RESUME_SKIPPED_KEY]: "refused" });
+         await this.mark(run, { [RESUME_SKIPPED_KEY]: "refused" });
          logger.warn("Could not resume an interrupted run", {
             runId: run.id,
             packageName: owner.packageName,
@@ -338,7 +320,7 @@ export class RunResumer {
          });
          return;
       }
-      await this.mark(run, owner, { [RESUMED_BY_KEY]: resumed.id });
+      await this.mark(run, { [RESUMED_BY_KEY]: resumed.id });
       logger.info("Resumed an interrupted run", {
          runId: run.id,
          resumedBy: resumed.id,
@@ -347,30 +329,18 @@ export class RunResumer {
       });
    }
 
-   /**
-    * Merge `fields` into `run`'s metadata, read and written under the
-    * package's locks ({@link RunResumerDeps.underPackageLocks}). Never
-    * called while the resumer holds them: the resume's create takes the
-    * run lock. Best-effort, logged.
-    */
+   /** Merge `fields` into `run`'s metadata. Best-effort, logged. */
    private async mark(
       run: Materialization,
-      owner: { environmentName: string; packageName: string },
       fields: Record<string, unknown>,
    ): Promise<void> {
       try {
-         await this.deps.underPackageLocks(
-            owner.environmentName,
-            owner.packageName,
-            async () => {
-               const store = this.deps.store();
-               const current = await store.getMaterializationById(run.id);
-               if (!current) return;
-               await store.updateMaterialization(run.id, {
-                  metadata: { ...(current.metadata ?? {}), ...fields },
-               });
-            },
-         );
+         const store = this.deps.store();
+         const current = await store.getMaterializationById(run.id);
+         if (!current) return;
+         await store.updateMaterialization(run.id, {
+            metadata: { ...(current.metadata ?? {}), ...fields },
+         });
       } catch (err) {
          logger.warn("Could not record what became of an interrupted run", {
             runId: run.id,
@@ -400,13 +370,31 @@ export async function resumedTargetsOf(
    );
 }
 
+/** The record of the table the run being resumed swapped in for `instruction`. */
+function resumedTargetOf(
+   resumed: ResumedTargets | undefined,
+   instruction: Pick<BuildInstruction, "physicalTableName" | "generation">,
+   address: string,
+): MaterializationTarget | undefined {
+   // Exactly as recorded, as the run store matches a re-send's record.
+   const target = resumed?.find(
+      (t) =>
+         t.address === address &&
+         t.physicalTableName === instruction.physicalTableName,
+   );
+   return target && target.generation === instruction.generation
+      ? target
+      : undefined;
+}
+
 /**
  * The entry of the table the run being resumed already swapped into place
  * for `instruction`, to commit again rather than build: the same generation
  * of the same address into the same table, which the table's build stamp
  * still names (a dialect whose marks Publisher cannot read takes the record
- * alone). Undefined when it must be built: no such record, a table rebuilt,
- * dropped or unreadable since.
+ * alone), over no upstream this run built again. Undefined when it must be
+ * built: no such record, a table rebuilt, dropped or unreadable since, or
+ * an upstream built in this run (the table was built over its old copy).
  */
 export async function keptByResume(args: {
    resumed: ResumedTargets | undefined;
@@ -414,17 +402,12 @@ export async function keptByResume(args: {
    /** The content address the build is at, which its stamp names. */
    address: string;
    connection: Pick<MalloyConnection, "runSQL" | "dialectName">;
+   /** A stored table this source reads was built in this run. */
+   upstreamBuilt: boolean;
 }): Promise<ManifestEntry | undefined> {
    const { instruction, address } = args;
-   // Exactly as recorded, as the run store matches a re-send's record.
-   const target = args.resumed?.find(
-      (t) =>
-         t.address === address &&
-         t.physicalTableName === instruction.physicalTableName,
-   );
-   if (!target || target.generation !== instruction.generation) {
-      return undefined;
-   }
+   const target = resumedTargetOf(args.resumed, instruction, address);
+   if (!target || args.upstreamBuilt) return undefined;
    const stamp = await readBuildStamp(
       databaseTableSite(args.connection),
       instruction.physicalTableName,
@@ -433,7 +416,7 @@ export async function keptByResume(args: {
       stamp !== "unsupported" &&
       !(
          typeof stamp === "object" &&
-         stampNames(stamp, address, target.generation) &&
+         stampNames(stamp, address, target.generation!) &&
          (stamp.run === undefined || stamp.run === target.materializationId)
       )
    ) {
@@ -443,4 +426,21 @@ export async function keptByResume(args: {
       ...(target.entry as unknown as ManifestEntry),
       reused: RESUMED,
    };
+}
+
+/**
+ * The generation a resume builds `instruction`'s table at when it does not
+ * keep it ({@link keptByResume}): one past the generation the run it resumes
+ * swapped in, which the minter handed out again so the table could be kept
+ * (run_instructions.ts, `resumedGenerations`) and which was then the newest
+ * at the address, so the next is free. Undefined for any other build, which
+ * builds at the generation it was given.
+ */
+export function generationPastResumed(
+   resumed: ResumedTargets | undefined,
+   instruction: Pick<BuildInstruction, "physicalTableName" | "generation">,
+   address: string,
+): number | undefined {
+   const target = resumedTargetOf(resumed, instruction, address);
+   return target ? target.generation! + 1 : undefined;
 }

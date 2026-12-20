@@ -23,7 +23,7 @@ import "raw.malloy"
 
 // Its own given-reading where:.
 #(materialize)
-source: own is duckdb.virtual('a8734965f12f8dbc5ae5774d10e6be2534b32640f161be6d1f2435f15f7cc21e')::own__served extend {
+source: own is duckdb.virtual('ef2019d1989d6223fe5c83ef2c12af90815444db4d7bc7f9811101c653ccbba9')::own__served extend {
   private rename:
     id__stored is id
     customer_id__stored is customer_id

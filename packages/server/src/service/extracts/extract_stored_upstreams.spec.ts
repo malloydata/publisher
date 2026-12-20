@@ -60,10 +60,10 @@ const plan = (sources: Source[], refusedSources: Refused[] = []) => ({
 });
 
 describe("an extract's stored upstreams", () => {
-   it("reads a #(materialize) or #@ persist source it names, in its declaring file", () => {
+   it("reads a #(materialize) or #(materialize) source it names, in its declaring file", () => {
       const p = plan([
          source({ name: "m" }),
-         source({ name: "old", origin: "persist" }),
+         source({ name: "old", origin: "materialize" }),
          source({ name: "other", modelPath: "n.malloy" }),
       ]);
       expect(
@@ -73,7 +73,7 @@ describe("an extract's stored upstreams", () => {
          ).upstreams.map((u) => [u.label, u.origin]),
       ).toEqual([
          ["m", "materialize"],
-         ["old", "persist"],
+         ["old", "materialize"],
       ]);
    });
 

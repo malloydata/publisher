@@ -29,7 +29,7 @@ const API = `/api/v0/environments/${ENV}/packages/${PKG}`;
 const MODEL = [
    "##! experimental.persistence",
    `source: base is duckdb.sql("SELECT 'live' AS who, 1 AS k")`,
-   "#@ persist",
+   "#(materialize)",
    "source: summary is base -> { group_by: who }",
    "",
 ].join("\n");

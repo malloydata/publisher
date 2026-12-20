@@ -153,6 +153,7 @@ import type {
    EnvironmentAdmin,
    EnvironmentPeek,
    LoadedEnvironmentsReader,
+   MaterializationScheduleReader,
    McpExposureReader,
    PackageAdmin,
    ServerStatusBody,
@@ -178,6 +179,7 @@ import {
    type EnvironmentKey,
    packageKeyOf,
 } from "./registry_keys";
+import { sha256Hex, short } from "./address/digest";
 type ApiEnvironment = components["schemas"]["Environment"];
 type ApiConnection = components["schemas"]["Connection"];
 /** A load failure's `codes`, when its message carries any (`[code]` lines). */
@@ -475,10 +477,9 @@ function validateEnvironmentAzureUrls(environment: ApiEnvironment): void {
    }
 }
 
-// Clear a prior mount target before (re)mounting. A symlink is unlinked, never
-// rm'd recursively, which could traverse into and damage the linked source.
-// Both mount modes call this so toggling watch mode across runs cannot leave
-// an entry that breaks the next mount.
+// Clear a prior mount target before placing a copy there. A link (an older
+// release's watch-mode mount) is unlinked, never rm'd recursively, which could
+// traverse into and damage the linked source.
 async function clearMountTarget(targetPath: string): Promise<void> {
    try {
       const stats = await fs.promises.lstat(targetPath);
@@ -967,6 +968,8 @@ export class EnvironmentStore
    /** Brings a package location (git, GCS, S3, Azure, local, zip) to disk. */
    private packageSources: PackageSources;
    private memoryGovernor: PackageMemoryGovernor | null = null;
+   /** The standalone scheduler, once one runs. */
+   private scheduleReader: MaterializationScheduleReader | undefined;
    private hooks: EnvironmentHooks = {
       packageLoaded: null,
       packageRetiring: null,
@@ -981,10 +984,12 @@ export class EnvironmentStore
    };
 
    /**
-    * Environments (from `PUBLISHER_WATCH`) whose package directories under
-    * `publisher_data/<env>/` are symlinks to the local sources rather than
-    * copies, so source edits live-reload. The default copy keeps source and
-    * served package decoupled. Remote locations always copy.
+    * Environments (from `PUBLISHER_WATCH`) whose local-directory packages are
+    * served from their source directories, where they are, so source edits
+    * live-reload (Environment.setLiveRoot). Nothing is written under
+    * `publisher_data/<env>/` for them. Elsewhere a package is a copy, which
+    * keeps source and served package decoupled. Remote locations always
+    * copy.
     */
    private inPlaceEnvs = new Set<string>();
 
@@ -1051,17 +1056,6 @@ export class EnvironmentStore
          this.settleInitialization(this.initialize());
       }
       return this.initialization;
-   }
-
-   /** True if this env should mount package dirs in place (symlinks). */
-   public isInPlace(environmentName: string): boolean {
-      return this.inPlaceEnvs.has(environmentName);
-   }
-
-   /** Add an env to in-place mode at runtime. Caller is responsible for
-    *  triggering a re-mount if the env was already loaded with copies. */
-   public markInPlace(environmentName: string): void {
-      this.inPlaceEnvs.add(environmentName);
    }
 
    /**
@@ -1760,10 +1754,25 @@ export class EnvironmentStore
          packages.forEach((pkg) => {
             environmentInstance.registerConfiguredPackage(pkg.name);
          });
+         // Watch mode on any boot, not only the one that first loaded the
+         // environment: each watched package is read from its source
+         // directory, whatever this server root held for it before (a copy,
+         // published versions, which stay, or an older release's link).
+         const stored = new Set(packages.map((pkg) => pkg.name));
+         const liveRoots = await this.configuredLiveRoots(
+            dbEnvironment.name,
+            environmentConfig?.packages.filter((pkg) => stored.has(pkg.name)),
+         );
+         await this.setLiveRoots(environmentInstance, liveRoots);
 
          this.environments.set(
             environmentKeyOf(dbEnvironment.name),
             environmentInstance,
+         );
+         // In the map first, as a first boot's publish is (addEnvironment).
+         await this.publishUnplacedConfigured(
+            environmentInstance,
+            environmentConfig?.packages.filter((pkg) => stored.has(pkg.name)),
          );
 
          await environmentInstance.loadRegisteredPackages();
@@ -3231,6 +3240,20 @@ export class EnvironmentStore
     * reads nothing from the database and never starts a load, whatever else
     * the server is doing.
     */
+   /** Attach the standalone scheduler the server runs, for reads of it. */
+   public attachMaterializationScheduler(
+      reader: MaterializationScheduleReader,
+   ): void {
+      this.scheduleReader = reader;
+   }
+
+   /** The running standalone scheduler; undefined when none runs. */
+   public materializationScheduler():
+      | MaterializationScheduleReader
+      | undefined {
+      return this.scheduleReader;
+   }
+
    public async getStatus(
       options: StatusOptions = {},
    ): Promise<ServerStatusBody> {
@@ -3351,6 +3374,11 @@ export class EnvironmentStore
       // offers a hidden file's Code view only where it would be answered.
       status.includeHiddenFilesAndSources =
          isRestIncludeHiddenFilesAndSources();
+      // Counts only, from memory: each package's detail is on the package.
+      status.materializationScheduler =
+         this.scheduleReader?.schedulerStatus() ?? {
+            enabled: false,
+         };
       return status;
    }
 
@@ -3365,13 +3393,7 @@ export class EnvironmentStore
       if (unrecoverable.length > 0) {
          status.unrecoverable = unrecoverable;
       }
-      // Absent, not empty, while no brokered connection is held. `databases`
-      // stays for the deprecation window, now one entry per connection.
-      // deprecation:status-databases
-      const databases = sessionBroker().status();
-      if (databases.length > 0) {
-         status.databases = databases;
-      }
+      // Absent, not empty, while no brokered connection is held.
       const connections = sessionBroker().connectionStatus();
       if (connections.length > 0) {
          status.connections = connections;
@@ -3861,6 +3883,7 @@ export class EnvironmentStore
             environmentConfig.packages.length > 0);
       let absoluteEnvironmentPath: string;
       let mountErrors: ReadonlyMap<string, string> = new Map();
+      let liveRoots: ReadonlyMap<string, string> = new Map();
       // The packages are mounted under a dot-named folder and moved into the
       // environment's only once its row is in (#2345): a crash or a failed
       // row write must not leave package folders under an environment no
@@ -3883,6 +3906,7 @@ export class EnvironmentStore
                staged,
             );
             mountErrors = loaded.mountErrors;
+            liveRoots = loaded.liveRoots;
          } catch (error) {
             await removeSetAside(staged);
             throw error;
@@ -3919,6 +3943,8 @@ export class EnvironmentStore
       for (const [packageName, message] of mountErrors) {
          newEnvironment.setPackageMountError(packageName, message);
       }
+      // Before any package loads: a watched one is read where it is.
+      await this.setLiveRoots(newEnvironment, liveRoots);
 
       // Its row and version rules before it is served: an environment in the
       // map with no version rules would take a publish from a location it
@@ -4763,6 +4789,121 @@ export class EnvironmentStore
    }
 
    /**
+    * Serve each of `roots` (package name to source directory) from where it
+    * is. One whose directory cannot be read is recorded as its load error.
+    */
+   private async setLiveRoots(
+      environment: Environment,
+      roots: ReadonlyMap<string, string>,
+   ): Promise<void> {
+      for (const [packageName, root] of roots) {
+         try {
+            await environment.setLiveRoot(packageName, root);
+            if (!(await fs.promises.stat(root)).isDirectory()) {
+               throw new Error(`${root} is not a directory`);
+            }
+         } catch (error) {
+            environment.setPackageMountError(
+               packageName,
+               `Watch mode could not read the package's source directory: ${errMessage(error)}`,
+            );
+         }
+      }
+   }
+
+   /**
+    * On a boot that does not watch the environment, publish each configured
+    * local package that only a watched boot ever served: it has a row, but
+    * no version and nothing under the environment's folder, since a watched
+    * package is read from its source directory. It is published as the
+    * version its publisher.json declares, as a first boot publishes it, so a
+    * boot without --watch-env serves it rather than failing to find its
+    * directory.
+    */
+   private async publishUnplacedConfigured(
+      environment: Environment,
+      packages: ProcessedEnvironment["packages"] | undefined,
+   ): Promise<void> {
+      const versions = environment.getVersionService();
+      if (
+         !versions ||
+         !packages ||
+         this.inPlaceEnvs.has(environment.getEnvironmentName())
+      ) {
+         return;
+      }
+      const unplaced: ProcessedEnvironment["packages"] = [];
+      for (const pkg of packages) {
+         if (!isLocalPath(pkg.location) || environment.isLive(pkg.name)) {
+            continue;
+         }
+         // A placed package (versions, a copy, an older release's link)
+         // has its folder: only one without is read from the database.
+         const placed = await Promise.resolve()
+            .then(() =>
+               fs.promises.lstat(
+                  safeJoinUnderRoot(environment.getEnvironmentPath(), pkg.name),
+               ),
+            )
+            .then(() => true)
+            .catch(() => false);
+         if (placed) continue;
+         try {
+            if (await versions.hasVersionRecords(pkg.name)) continue;
+         } catch (error) {
+            // Its records could not be read: the environment's other
+            // packages still load. A transient error is left to the
+            // package's own load to report; any other is its load error.
+            const message = redactSecrets(
+               `Could not read the package's versions to publish it: ${errMessage(error)}`,
+               "operator",
+            );
+            logger.warn(message, {
+               environmentName: environment.getEnvironmentName(),
+               packageName: pkg.name,
+            });
+            if (!isTransientDatabaseError(error)) {
+               environment.setPackageMountError(pkg.name, message, error);
+            }
+            continue;
+         }
+         unplaced.push(pkg);
+      }
+      if (unplaced.length === 0) return;
+      logger.info(
+         "Publishing configured packages a watched boot served from their source, now that the environment is not watched",
+         {
+            environmentName: environment.getEnvironmentName(),
+            packages: unplaced.map((pkg) => pkg.name),
+         },
+      );
+      await this.publishConfiguredPackages(environment, unplaced);
+   }
+
+   /**
+    * The configured packages of a watched environment that are served from
+    * their source directories: each local location that is not an archive,
+    * by package name. One that is not a readable directory is set by
+    * setLiveRoots as that package's load error, so a watched boot never
+    * quietly serves a version an earlier boot published in its place.
+    */
+   private async configuredLiveRoots(
+      environmentName: string,
+      packages: readonly { name?: string; location?: string }[] | undefined,
+   ): Promise<Map<string, string>> {
+      const roots = new Map<string, string>();
+      if (!this.inPlaceEnvs.has(environmentName)) return roots;
+      for (const pkg of packages ?? []) {
+         if (!pkg.name || !pkg.location) continue;
+         if (!isLocalPath(pkg.location) || pkg.location.endsWith(".zip")) {
+            continue;
+         }
+         roots.set(pkg.name, this.resolveLocalPath(pkg.location));
+      }
+      return roots;
+   }
+
+   /**
     * Mount an environment's packages, each at `<targetRoot>/<name>`:
     * `targetRoot` is the environment's own folder when its packages are served
     * from where they are mounted, or a staging folder they are published from
@@ -4784,6 +4925,8 @@ export class EnvironmentStore
       const mountErrors = new Map<string, string>();
       // The ref each package's GitHub clone came from (PackageFetched.gitRef).
       const gitRefs = new Map<string, string>();
+      // A watched package's source directory, served where it is.
+      const liveRoots = new Map<string, string>();
 
       await fs.promises.mkdir(absoluteTargetPath, { recursive: true });
 
@@ -4850,11 +4993,7 @@ export class EnvironmentStore
       let mountedCount = 0;
       for (const [groupedLocation, packagesForLocation] of locationGroups) {
          // A short hash keeps paths under Windows MAX_PATH.
-         const locationHash = crypto
-            .createHash("sha256")
-            .update(groupedLocation)
-            .digest("hex")
-            .substring(0, 16);
+         const locationHash = short(sha256Hex(groupedLocation), 16);
          const tempDownloadPath = safeJoinUnderRoot(
             absoluteTargetPath,
             `.temp_${locationHash}`,
@@ -4924,7 +5063,7 @@ export class EnvironmentStore
                      sourcePath = tempDownloadPath;
                   } else if (isLocalPath(_package.location)) {
                      // Resolved as in `downloadOrMountLocation`, so a relative
-                     // location can reach the in-place mount branch.
+                     // location can reach the watched branch.
                      sourcePath = this.resolveLocalPath(_package.location);
                   } else {
                      sourcePath = safeJoinUnderRoot(
@@ -4940,52 +5079,19 @@ export class EnvironmentStore
                   .catch(() => false);
 
                if (sourceExists) {
-                  // Watch mode links a local-dir package in place so source
-                  // edits live-reload. Not an archive: its extracted copy is
-                  // removed after this loop.
-                  const isInPlace =
+                  // Watch mode serves a local-dir package from its source
+                  // directory, where it is, so source edits live-reload:
+                  // nothing is placed under the environment. Not an archive:
+                  // its extracted copy is removed after this loop.
+                  const isLive =
                      this.inPlaceEnvs.has(environmentName) &&
                      isLocalPath(_package.location) &&
                      !isLocalArchive;
-                  if (isInPlace) {
-                     await clearMountTarget(absolutePackagePath);
-                     const absoluteSourcePath = path.resolve(sourcePath);
-                     // On Windows a "dir" symlink needs elevation and a
-                     // junction does not; chokidar watches through both.
-                     const linkType =
-                        process.platform === "win32" ? "junction" : "dir";
-                     try {
-                        await fs.promises.symlink(
-                           absoluteSourcePath,
-                           absolutePackagePath,
-                           linkType,
-                        );
-                        logger.info(
-                           `In-place mount (watch mode): linked package "${packageDir}" -> "${absoluteSourcePath}" (${++mountedCount}/${totalPackages})`,
-                        );
-                     } catch (linkError) {
-                        // Degrade to a copy (e.g. locked-down Windows denying
-                        // even junctions): it serves, without live reload.
-                        const code =
-                           (linkError as NodeJS.ErrnoException)?.code ??
-                           String(linkError);
-                        logger.warn(
-                           `In-place mount failed for package "${packageDir}" (${code}); falling back to a copy. Source-edit live reload is disabled for this package.`,
-                        );
-                        await clearMountTarget(absolutePackagePath);
-                        await fs.promises.mkdir(absolutePackagePath, {
-                           recursive: true,
-                        });
-                        await fs.promises.cp(sourcePath, absolutePackagePath, {
-                           recursive: true,
-                           // A relative link stays relative, so an in-package link still
-                           // leads inside the copy rather than back into the source.
-                           verbatimSymlinks: true,
-                        });
-                        logger.info(
-                           `Copied package "${packageDir}" (${++mountedCount}/${totalPackages})`,
-                        );
-                     }
+                  if (isLive) {
+                     liveRoots.set(packageDir, path.resolve(sourcePath));
+                     logger.info(
+                        `Watch mode: package "${packageDir}" is served from its source directory "${path.resolve(sourcePath)}" (${++mountedCount}/${totalPackages})`,
+                     );
                   } else {
                      if (
                         this.inPlaceEnvs.has(environmentName) &&
@@ -5064,7 +5170,7 @@ export class EnvironmentStore
          }
       }
 
-      return { path: absoluteTargetPath, mountErrors, gitRefs };
+      return { path: absoluteTargetPath, mountErrors, gitRefs, liveRoots };
    }
 
    private async downloadOrMountLocation(

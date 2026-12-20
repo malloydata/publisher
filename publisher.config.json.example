@@ -113,6 +113,8 @@
   "materialization": {
     "schedulerEnabled": false,
     "schedulerIntervalMs": 60000,
+    "runTimeoutSeconds": 0,
+    "schedulerMaxRuns": 4,
     "resumeOnBoot": true
   },
   "allow": {

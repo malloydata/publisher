@@ -5,8 +5,8 @@
 -- ==== source east_west
 -- sourceID: east_west@<pkg>/m.malloy
 -- connection: duckdb
--- sourceEntityId: 66844921999eecf1f00874459a3b65a47e4947dad08dbb52d961e11f2951bbf8
--- compiler key: 66844921999eecf1f00874459a3b65a47e4947dad08dbb52d961e11f2951bbf8 (the sourceEntityId)
+-- sourceEntityId: fff88834d8f3fb85f16f68576d03ccf76ef9dd5488504af6ee9996bf6b03d8aa
+-- compiler key: 66844921999eecf1f00874459a3b65a47e4947dad08dbb52d961e11f2951bbf8
 -- build SQL:
 SELECT 
    base."id" as "id",

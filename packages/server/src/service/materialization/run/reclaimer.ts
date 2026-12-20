@@ -75,7 +75,7 @@ import {
    SUPERSEDED_TABLES_KEY,
    tableNamesIn,
    WRITES_TABLES_KEY,
-   WRITES_TARGETS_KEY,
+   withWriteTargets,
    writeTargetsIn,
    type WriteTarget,
 } from "../domain/serving_line";
@@ -101,6 +101,7 @@ import {
 import {
    backupNameOf,
    runBackupNameOf,
+   stagingNameOf,
    stagingNamesOf,
 } from "./build_table_names";
 import { isGeneration } from "../domain/generation";
@@ -446,7 +447,7 @@ async function presentGenerationTables(
 
 /**
  * The tables an archived version's run owes back: its manifest's entries, and
- * every table it recorded writing (WRITES_TARGETS_KEY) that the
+ * every table it recorded writing (WRITES_KEY, its targets) that the
  * manifest does not name. For a run that failed or was cancelled before it
  * committed, the manifest names none, so the recorded tables are all of them;
  * without them the reclaim would delete the run's record and leave its tables
@@ -685,6 +686,79 @@ type CommittedBuild = {
    /** The attempt: only this run's commit counts (cut_swap.ts). */
    run?: string;
 };
+
+/**
+ * The address flip's leftover sweep, decided (docs/addressing-design.md
+ * §4.1): for each database table committed run `runId` names, the staging
+ * and backup names (build_table_names.ts) derived from every other key any
+ * run of the package recorded the same table under. A crash part-way
+ * through a 0.27 build's swap left its copies under its old address's
+ * suffix, which no 0.28 build or drop names again. Read, never adopted: a
+ * record under another key only names what to drop. A table another run is
+ * writing now is left alone, since its copies may be that run's.
+ *
+ * For one release: removed in 0.29.0, with the old addresses it reads
+ * (deprecation:address-leftover-sweep).
+ */
+export function addressLeftovers(
+   runs: readonly Materialization[],
+   runId: string,
+): { connectionName: string; physicalTableName: string; names: string[] }[] {
+   const run = runs.find((m) => m.id === runId);
+   if (run?.status !== "MANIFEST_FILE_READY") return [];
+   const written = new Set(
+      activeWrites([...runs], runId).map(leafReferenceKey),
+   );
+   const out: {
+      connectionName: string;
+      physicalTableName: string;
+      names: string[];
+   }[] = [];
+   const seen = new Set<string>();
+   for (const entry of Object.values(run.manifest?.entries ?? {})) {
+      const { physicalTableName, connectionName } = entry;
+      if (!physicalTableName || !connectionName || entryDestination(entry)) {
+         continue;
+      }
+      const key = recordedTableKey(entry);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      if (written.has(leafReferenceKey(physicalTableName))) continue;
+      const current = new Set([
+         stagingNameOf(physicalTableName, entry.sourceEntityId),
+         backupNameOf(physicalTableName, entry.sourceEntityId),
+      ]);
+      const names = new Set<string>();
+      for (const other of runs) {
+         for (const recorded of reclaimableEntries(other)) {
+            if (
+               recorded.sourceEntityId === entry.sourceEntityId ||
+               // Recorded under the text address: a 0.28 build drops its own
+               // copies, so only a pre-flip key can have left one.
+               recorded.addressScheme !== undefined ||
+               entryDestination(recorded) ||
+               recordedTableKey(recorded) !== key
+            ) {
+               continue;
+            }
+            for (const name of [
+               stagingNameOf(physicalTableName, recorded.sourceEntityId),
+               backupNameOf(physicalTableName, recorded.sourceEntityId),
+            ]) {
+               if (!current.has(name)) names.add(name);
+            }
+         }
+      }
+      if (names.size > 0) {
+         out.push({
+            connectionName,
+            physicalTableName,
+            names: [...names].sort(),
+         });
+      }
+   }
+   return out;
+}
 
 /**
  * The key {@link tablesStillReferenced} holds a table segment under, so a
@@ -1230,6 +1304,12 @@ type DropManifestEntries = Reclaimer["dropManifestEntries"];
  * the package still references.
  */
 export class Reclaimer {
+   /**
+    * The address leftovers this process has dropped, by environment,
+    * package, connection and name ({@link reclaimAddressLeftovers}).
+    */
+   private readonly sweptLeftovers = new Set<string>();
+
    constructor(
       private readonly deps: {
          repository: () => RunStore;
@@ -1617,6 +1697,13 @@ export class Reclaimer {
     * no run of the package starts a swap meanwhile; a table a run of the
     * package is writing (another active run's, or `inFlight`) is left to
     * that run.
+    *
+    * A run whose repair put a table back under a served name is marked only
+    * after the package's loaded copies are bound again (outside the locks,
+    * as a rebind takes the package's lock), under the locks a second time:
+    * its mark then means the name answers from the table, not live. A
+    * rebind that fails leaves it unmarked; the next load binds afresh and
+    * finds its targets settled.
     */
    private async repairSweptRuns(
       environmentName: string,
@@ -1662,6 +1749,10 @@ export class Reclaimer {
             await this.connectionResolverFor(environment, packageName, version),
          );
       }
+      // Runs whose repair put a table back under a served name: marked once
+      // the package is bound again, below.
+      const rebindFirst: Materialization[] = [];
+      // Any repair that put a name back, its run still owing or not.
       let settledAny = false;
       await this.underPackageLocks(
          environment,
@@ -1681,6 +1772,7 @@ export class Reclaimer {
             for (const m of closed) await this.markTargetsRepaired(m.id);
             const committed = this.committedBuildOf(environment, now);
             for (const m of owing) {
+               let settledName = false;
                const repaired = await repairInterruptedRun({
                   run: m,
                   store: this.repository,
@@ -1688,6 +1780,7 @@ export class Reclaimer {
                   committed,
                   inFlight,
                   onSettledName: () => {
+                     settledName = true;
                      settledAny = true;
                   },
                   onWritable: (name, connection, fn) =>
@@ -1695,30 +1788,43 @@ export class Reclaimer {
                });
                // Marked once nothing of it is open, settled now or left
                // open by nothing, so no later load reads its targets again;
-               // one still owing is read again by the next load.
+               // one still owing is read again by the next load. One that
+               // put a name back waits for the rebind.
                if (repaired === "owed") continue;
-               await this.markTargetsRepaired(m.id);
+               if (settledName) rebindFirst.push(m);
+               else await this.markTargetsRepaired(m.id);
             }
          },
       );
+      if (!settledAny) return;
       // A repair put a table back under a name the package's load found
       // empty: that table waits on the load's unread retry, whose backoff
       // may give up first. Bound again now, outside the locks, as a rebind
       // takes the package's lock; only when a served name changed.
-      if (settledAny) {
-         await this.deps
-            .rebindLoadedVersions?.(environmentName, packageName)
-            .catch((err: unknown) =>
-               logger.warn(
-                  "Could not rebind a package after repairing its run",
-                  {
-                     environmentName,
-                     packageName,
-                     code: errorCodeOf(err),
-                  },
-               ),
-            );
+      const rebind = this.deps.rebindLoadedVersions;
+      if (rebind) {
+         try {
+            await rebind(environmentName, packageName);
+         } catch (err) {
+            logger.warn("Could not rebind a package after repairing its run", {
+               environmentName,
+               packageName,
+               code: errorCodeOf(err),
+            });
+            return;
+         }
       }
+      if (rebindFirst.length === 0) return;
+      // Marked under the locks, as the swept drops rewrite the same
+      // metadata there; no warehouse statement runs under them.
+      await this.underPackageLocks(
+         environment,
+         environmentId,
+         packageName,
+         async () => {
+            for (const m of rebindFirst) await this.markTargetsRepaired(m.id);
+         },
+      );
    }
 
    /**
@@ -1933,12 +2039,10 @@ export class Reclaimer {
       );
       const current = await this.repository.getMaterializationById(m.id);
       if (!current) return;
-      const metadata = { ...(current.metadata ?? {}) };
       const kept = writeTargetsIn(current.metadata ?? null).filter(
          (t) => !dropped.has(recordedTableKey(t)),
       );
-      if (kept.length > 0) metadata[WRITES_TARGETS_KEY] = kept;
-      else delete metadata[WRITES_TARGETS_KEY];
+      const metadata = withWriteTargets(current.metadata ?? null, kept);
       if (owed.length === 0) metadata[SWEPT_RECLAIMED_KEY] = true;
       await this.repository.updateMaterialization(m.id, { metadata });
       if (owed.length > 0 && !deadline.aborted) {
@@ -3307,6 +3411,142 @@ export class Reclaimer {
    }
 
    /**
+    * The address flip's leftover sweep (docs/addressing-design.md §4.1),
+    * once run `runId` has committed: drop the staging and backup copies a
+    * crashed build left under another key of each table the run names
+    * ({@link addressLeftovers}), `DROP TABLE IF EXISTS` each. Decided and
+    * dropped under the package's run lock, from a fresh read of its runs, and
+    * only while `runId` is the newest run `reader` serves. Never drops a name
+    * the keep-set holds ({@link keepSet}): a table a committed run names,
+    * one an active run writes, one a loaded copy is bound to or a registered
+    * manifest names; nothing at all while a copy cannot say what it holds.
+    *
+    * Only where one physical table is built under two addresses: standalone
+    * Publisher, which reuses its names. A host that reuses physical names
+    * across addresses and rolls replicas drains 0.27 builds before any 0.28
+    * build runs, or this may drop an in-flight 0.27 build's backup, then its
+    * only served copy. For one release: removed in 0.29.0
+    * (deprecation:address-leftover-sweep). Best-effort: never throws.
+    * Answers the names dropped.
+    */
+   async reclaimAddressLeftovers(
+      environmentName: string,
+      packageName: string,
+      runId: string,
+      reader: ServingReader,
+   ): Promise<string[]> {
+      const dropped: string[] = [];
+      try {
+         const environmentId = await this.resolveEnvironmentId(environmentName);
+         const environment = await this.deps.host.getEnvironment(
+            parseEnvironmentName(environmentName),
+            false,
+         );
+         const connectionFor = await this.connectionResolverFor(
+            environment,
+            packageName,
+            reader.versionId ?? null,
+         );
+         await this.underRunLock(
+            environment,
+            environmentId,
+            packageName,
+            reader.versionId,
+            async () => {
+               const runs =
+                  (await readRunHistory(
+                     this.repository,
+                     environmentId,
+                     packageName,
+                  )) ?? [];
+               if (newestServingRun(runs, reader)?.id !== runId) return;
+               const leftovers = addressLeftovers(runs, runId);
+               if (leftovers.length === 0) return;
+               const kept = await this.keepSet(
+                  environment,
+                  environmentId,
+                  runs,
+                  {
+                     references: () => true,
+                     writer: runId,
+                  },
+               );
+               if ("unknownCopy" in kept) {
+                  logger.warn(
+                     "Keeping the copies a crashed build left under an old address: a loaded copy or a registered build manifest cannot say which tables it holds",
+                     { packageName, runId, copy: kept.unknownCopy },
+                  );
+                  return;
+               }
+               for (const table of leftovers) {
+                  const connection = await connectionFor(table.connectionName);
+                  if (!connection) continue;
+                  for (const name of table.names) {
+                     if (kept.keep.has(leafReferenceKey(name))) continue;
+                     // Dropped once already by this process: the old run
+                     // stays in history, so it would be named every commit.
+                     const sweptKey = JSON.stringify([
+                        environmentName,
+                        packageName,
+                        table.connectionName,
+                        name,
+                     ]);
+                     if (this.sweptLeftovers.has(sweptKey)) continue;
+                     try {
+                        await onWritableConnection(
+                           environment,
+                           table.connectionName,
+                           connection,
+                           (writable) =>
+                              DATABASE.drop(
+                                 {
+                                    connection: writable,
+                                    runOptions: dropRunSQLOptions(
+                                       environment,
+                                       table.connectionName,
+                                       environmentName,
+                                       packageName,
+                                       runId,
+                                    ),
+                                 },
+                                 { physicalTableName: name },
+                              ),
+                        );
+                        recordDropTables("success", "database", "reclaim");
+                        this.sweptLeftovers.add(sweptKey);
+                        dropped.push(name);
+                     } catch (err) {
+                        recordDropTables("failed", "database", "reclaim");
+                        logger.warn(
+                           "Could not drop a copy a crashed build left under an old address",
+                           {
+                              packageName,
+                              runId,
+                              physicalTableName: name,
+                              code: errorCodeOf(err),
+                           },
+                        );
+                     }
+                  }
+               }
+               if (dropped.length > 0) {
+                  logger.info(
+                     "Dropped the copies crashed builds left under an old address",
+                     { packageName, runId, tables: dropped },
+                  );
+               }
+            },
+         );
+      } catch (err) {
+         logger.warn(
+            "The sweep of copies left under an old address did not complete",
+            { packageName, runId, code: errorCodeOf(err) },
+         );
+      }
+      return dropped;
+   }
+
+   /**
     * The retention rule for an extract's generations on a serving line
     * (docs/extracts.md, "Garbage collection"): once standalone run `runId`
     * has committed and its package has bound it, drop each generation table
@@ -4630,8 +4870,7 @@ export class Reclaimer {
                ),
             } as Materialization["manifest"],
             metadata: {
-               ...(m.metadata ?? {}),
-               [WRITES_TARGETS_KEY]: [],
+               ...withWriteTargets(m.metadata ?? null, []),
                [SUPERSEDED_TABLES_KEY]: [
                   ...new Set([
                      ...tableNamesIn(m.metadata, SUPERSEDED_TABLES_KEY),
@@ -4897,8 +5136,7 @@ export class Reclaimer {
                   ),
                } as Materialization["manifest"],
                metadata: {
-                  ...(m.metadata ?? {}),
-                  [WRITES_TARGETS_KEY]: [],
+                  ...withWriteTargets(m.metadata ?? null, []),
                   [SUPERSEDED_TABLES_KEY]: [
                      ...new Set([
                         ...tableNamesIn(m.metadata, SUPERSEDED_TABLES_KEY),

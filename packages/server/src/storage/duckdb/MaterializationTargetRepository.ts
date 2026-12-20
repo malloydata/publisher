@@ -15,7 +15,7 @@ const COLUMNS =
    "materialization_id, source_entity_id, environment_id, kind, address, generation, physical_name, staging_name, phase, statement_handles, entry, delta_range, owes, updated_at";
 
 /**
- * The `materialization_targets` table (migration 0031): one row per table a
+ * The `materialization_targets` table (migration 0032): one row per table a
  * run builds, keyed by the run, the source entity and the table, each phase written
  * before the warehouse step it guards. A run's rows go with its record
  * (MaterializationRepository and the package and version deletes prune what

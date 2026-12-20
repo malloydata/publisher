@@ -10,7 +10,8 @@
  * - the resume keeps the table the interrupted run swapped into place
  *   (`reused: "resumed"`, the same generation, its rows untouched), builds
  *   the rest, and commits; the two runs name each other;
- * - a kept table rebuilt or dropped since is built again;
+ * - a kept table rebuilt or dropped since is built again, at a new
+ *   generation, and a kept table over it is built again too;
  * - a host-instructed run is never resumed, and a resume interrupted in turn
  *   is not resumed again (`RUN_INTERRUPTED_REPEATEDLY`, not retryable);
  * - off (`materialization.resumeOnBoot=false`), nothing is resumed.
@@ -54,10 +55,10 @@ const ENV = "e1";
 const PKG = "pkg";
 
 const MODEL = `##! experimental.persistence
-#@ persist name="kept_t"
+#(materialize) name="kept_t"
 source: kept is duckdb.sql("""SELECT random() AS r""")
 
-#@ persist name="rest_t"
+#(materialize) name="rest_t"
 source: rest is duckdb.sql("""SELECT random() AS r""")
 `;
 
@@ -223,6 +224,78 @@ describe("a standalone run resumed on boot", () => {
       expect(resumed?.status).toBe("MANIFEST_FILE_READY");
       expect(entryOf(resumed!, "kept").reused).toBeUndefined();
       expect(typeof (await value("kept_t"))).toBe("number");
+   });
+
+   it("builds a dropped upstream of a kept chain at a new generation, and the table over it again", async () => {
+      // A chain: `b` reads `a`'s table.
+      fs.writeFileSync(
+         path.join(envPath, PKG, "m.malloy"),
+         `##! experimental.persistence
+#(materialize) name="chain_a"
+source: a is duckdb.sql("""SELECT random() AS r""")
+
+#(materialize) name="chain_b"
+source: b is a -> { select: r }
+`,
+      );
+      await env.getPackage(parsePackageName(PKG), true);
+      await runToSettled(service, repo, ENV, PKG, 60_000, {
+         forceRefresh: true,
+      });
+      const interrupted = await runToSettled(service, repo, ENV, PKG, 60_000, {
+         forceRefresh: true,
+      });
+      const aGeneration = entryOf(interrupted, "a").generation!;
+      // Interrupted after both tables were swapped in, before its manifest.
+      await repo.updateMaterialization(interrupted.id, {
+         status: "FAILED",
+         error: INTERRUPTED_RUN_ERROR,
+         manifest: null,
+         completedAt: new Date(),
+         metadata: {
+            ...(interrupted.metadata ?? {}),
+            ...INTERRUPTED_RUN_METADATA,
+         },
+      });
+      // `a`'s table is gone (an in-memory sandbox loses its tables on restart).
+      await sql("DROP TABLE chain_a");
+      // Every write record a run's metadata is given.
+      const recorded: {
+         id: string;
+         writes: { physicalTableName: string; generation?: number }[];
+      }[] = [];
+      const update = repo.updateMaterialization.bind(repo);
+      repo.updateMaterialization = (id, patch) => {
+         const writes = (patch as { metadata?: { writes?: [] } }).metadata
+            ?.writes;
+         if (writes) recorded.push({ id, writes });
+         return update(id, patch);
+      };
+
+      const resumed = await resume();
+      expect(resumed?.status).toBe("MANIFEST_FILE_READY");
+      // `a` built again, at a generation never minted before.
+      const a = entryOf(resumed!, "a");
+      expect(a.reused).toBeUndefined();
+      expect(a.generation).toBe(aGeneration + 1);
+      // `b` built again over it, not kept over the table that is gone.
+      const b = entryOf(resumed!, "b") as Entry & {
+         builtFrom?: { generation?: number }[];
+      };
+      expect(b.reused).toBeUndefined();
+      expect(b.builtFrom?.map((f) => f.generation)).toEqual([aGeneration + 1]);
+      expect(await value("chain_b")).toBe(await value("chain_a"));
+
+      // It recorded writing `a` at the new generation before building it,
+      // as every write record is, so a resume interrupted once that table
+      // swapped in still leaves the generation taken for the next run.
+      expect(
+         recorded
+            .filter((r) => r.id === resumed!.id)
+            .flatMap((r) => r.writes)
+            .filter((w) => w.physicalTableName === "chain_a")
+            .map((w) => w.generation),
+      ).toContain(aGeneration + 1);
    });
 
    it("does not resume a resume interrupted in turn: RUN_INTERRUPTED_REPEATEDLY, not retryable", async () => {

@@ -11,6 +11,7 @@ import {
    type MaterializationTarget,
 } from "../../../storage/DatabaseInterface";
 import {
+   generationPastResumed,
    keptByResume,
    resumeDecision,
    RunResumer,
@@ -187,14 +188,6 @@ function resumerOver(
    } = {},
 ) {
    const byId = new Map(runs.map((r) => [r.id, r]));
-   // The package's locks, as one queue: what a reclaim of swept runs holds
-   // while it rewrites their metadata.
-   let tail: Promise<unknown> = Promise.resolve();
-   const underPackageLocks = <T>(fn: () => Promise<T>): Promise<T> => {
-      const next = tail.then(fn);
-      tail = next.catch(() => undefined);
-      return next;
-   };
    const created: ResumeCreateOptions[] = [];
    const store = {
       listMaterializations: async () =>
@@ -230,10 +223,9 @@ function resumerOver(
          return r;
       },
       stopping: opts.stopping ?? (() => false),
-      underPackageLocks: (_env, _pkg, fn) => underPackageLocks(fn),
    });
    resumer.configure({ enabled: true });
-   return { resumer, created, byId, store, underPackageLocks };
+   return { resumer, created, byId };
 }
 
 describe("RunResumer", () => {
@@ -266,37 +258,6 @@ describe("RunResumer", () => {
       // At most one attempt: the next load resumes nothing more.
       await resumer.resumePackage("e", "pkg");
       expect(created).toHaveLength(1);
-   });
-
-   it("marks the run under the package's locks: a reclaim rewriting its metadata meanwhile loses neither write", async () => {
-      const r = run("r1", 0);
-      const { resumer, byId, store, underPackageLocks } = resumerOver([r], {
-         r1: [target("swapped")],
-      });
-      // A reclaim of swept runs reads the run's metadata under the locks,
-      // and writes it back once its drops settle.
-      let release = () => {};
-      const dropsSettled = new Promise<void>((done) => (release = done));
-      let read = () => {};
-      const reclaimRead = new Promise<void>((done) => (read = done));
-      const reclaim = underPackageLocks(async () => {
-         const current = await store.getMaterializationById("r1");
-         read();
-         await dropsSettled;
-         await store.updateMaterialization("r1", {
-            metadata: { ...(current!.metadata ?? {}), sweptReclaimed: true },
-         });
-      });
-      await reclaimRead;
-      const pass = resumer.resumePackage("e", "pkg");
-      // Let the pass run as far as it can before the reclaim writes.
-      for (let i = 0; i < 20; i++) await Promise.resolve();
-      release();
-      await Promise.all([reclaim, pass]);
-      expect(byId.get("r1")!.metadata).toMatchObject({
-         resumedBy: "resume-of-r1",
-         sweptReclaimed: true,
-      });
    });
 
    it("records a repeated interruption RUN_INTERRUPTED_REPEATEDLY, not retryable", async () => {
@@ -466,6 +427,7 @@ describe("keptByResume", () => {
          instruction: { physicalTableName: "t", generation: 3 },
          address: "addr-1",
          connection: connection(stampOf(3)) as never,
+         upstreamBuilt: false,
       });
       expect(kept).toMatchObject({ rowCount: 7, reused: "resumed" });
    });
@@ -487,6 +449,7 @@ describe("keptByResume", () => {
                },
                address: "addr-1",
                connection: connection(c.comment) as never,
+               upstreamBuilt: false,
             }),
          ).toBeUndefined();
       }
@@ -496,7 +459,44 @@ describe("keptByResume", () => {
             instruction: { physicalTableName: "t", generation: 3 },
             address: "addr-1",
             connection: connection(stampOf(3)) as never,
+            upstreamBuilt: false,
          }),
+      ).toBeUndefined();
+      // Its stamp still names its build, but a table it reads was built
+      // again in this run: built again over it.
+      expect(
+         await keptByResume({
+            resumed,
+            instruction: { physicalTableName: "t", generation: 3 },
+            address: "addr-1",
+            connection: connection(stampOf(3)) as never,
+            upstreamBuilt: true,
+         }),
+      ).toBeUndefined();
+   });
+
+   it("builds a table it does not keep one past the generation it was recorded at", () => {
+      expect(
+         generationPastResumed(
+            resumed,
+            { physicalTableName: "t", generation: 3 },
+            "addr-1",
+         ),
+      ).toBe(4);
+      // Any other build builds at the generation it was given.
+      expect(
+         generationPastResumed(
+            resumed,
+            { physicalTableName: "t", generation: 5 },
+            "addr-1",
+         ),
+      ).toBeUndefined();
+      expect(
+         generationPastResumed(
+            resumed,
+            { physicalTableName: "other", generation: 3 },
+            "addr-1",
+         ),
       ).toBeUndefined();
    });
 });

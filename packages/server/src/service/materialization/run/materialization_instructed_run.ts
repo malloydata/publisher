@@ -15,6 +15,7 @@
  */
 
 import type { RunTargets } from "./target_checkpoints";
+import type { WriteTarget } from "../domain/serving_line";
 import type { ResumedTargets } from "./run_resume";
 import type { Manifest, PersistSource } from "@malloydata/malloy";
 import {
@@ -140,6 +141,14 @@ export interface InstructedBuildOptions {
     */
    resumed?: ResumedTargets;
    /**
+    * A resume's run only: record, on the run, that it writes a table it did
+    * not keep at the generation it moved to, one past the one the run it
+    * resumes swapped in (run_resume.ts, generationPastResumed). Its write
+    * record named the generation it was given, and a later run mints past
+    * every generation a write record names. Awaited before the build.
+    */
+   recordResumeMove?: (record: WriteTarget) => Promise<void>;
+   /**
     * Whether a committed manifest names a build (Reclaimer.committedBuildOf):
     * what a re-send settling a swap another runner cut short asks.
     */
@@ -217,6 +226,7 @@ export interface InstructedRun
       | "targets"
       | "committedBuild"
       | "resumed"
+      | "recordResumeMove"
    > {
    planFacts: ChainedPlanFacts;
    index: InstructionIndex;

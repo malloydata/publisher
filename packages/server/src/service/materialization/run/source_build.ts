@@ -496,7 +496,7 @@ function refuseMovedRead(sourceName: string, movedRead: MovedUpstreams): void {
  * the SQL inlined for it). A moved upstream the source does not read (a join
  * the query never uses) changes nothing, and is not refused.
  */
-function movedUpstreamsRead(
+export function movedUpstreamsRead(
    persistSource: PersistSource,
    quoted: Manifest["buildManifest"],
    pin: BuildPin,
@@ -774,8 +774,9 @@ export async function buildSource(
       sourceID: persistSource.sourceID,
       ...(rollup ? { rollup } : {}),
    });
-   // Each upstream entry of the run resolved once, for this build.
-   const pin = pinBuild(builtEntries, planFacts, moved);
+   // Each upstream entry of the run resolved once, for this build: those it
+   // built so far read over those it was seeded with.
+   const pin = pinBuild(builtEntries, planFacts, moved, builtThisRun);
    // An upstream whose entry does not prove it was built on this source's
    // connection is never read: the build is refused, typed, for the host.
    refuseUnprovenUpstreams(

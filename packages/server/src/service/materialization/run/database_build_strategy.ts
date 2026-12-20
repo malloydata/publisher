@@ -31,6 +31,7 @@ import {
    NATIVE_SCHEMA_ROW_LIMIT,
 } from "./database_native_types";
 import { ManifestEntry } from "../domain/types";
+import { isGeneration } from "../domain/generation";
 import { capabilitiesOf } from "../domain/dialect";
 import { markRule } from "../domain/watermark";
 import type {
@@ -48,7 +49,6 @@ import {
    ledgerFields,
    mergeKeyNotUniqueFields,
    refreshFields,
-   type IncrementalRunContext,
 } from "./incremental_build";
 import {
    backupNameOf,
@@ -56,7 +56,6 @@ import {
    stagingNameOf,
    stagingNamesOf,
 } from "./build_table_names";
-import { isGeneration } from "../domain/generation";
 import { transactionalSwapSql } from "./warehouse_sql";
 import { runAsInternalStatement } from "../../duckdb_lockdown";
 import { withCancelSignal } from "../../sessions/scope";
@@ -271,11 +270,7 @@ export class DatabaseTier {
          await dropStaging();
          throw new BuildCancelledError();
       }
-      await noteReseedOrDrop(
-         incrementalRefresh?.context,
-         physicalTableName,
-         dropStaging,
-      );
+      await noteReseedOrDrop(request, dropStaging);
       // The build that wrote it, stamped on the staging table so the swap's
       // rename carries it onto the served name.
       await stampStaging(request, stagingTableName);
@@ -661,17 +656,29 @@ interface SwapArgs {
  */
 /**
  * Record a full rebuild of an incremental table on its run's record before
- * its swap (`noteReseed`): a record that fails drops the staging table and
+ * its swap (`noteReseed`), at the address its boundary is kept under and the
+ * generation it writes: a record that fails drops the staging table and
  * fails the build, with the previous table still serving.
  */
 async function noteReseedOrDrop(
-   context: IncrementalRunContext | undefined,
-   physicalTableName: string,
+   request: Pick<
+      DatabaseBuildRequest,
+      "incrementalRefresh" | "instruction" | "persistSource"
+   >,
    dropStaging: () => Promise<void>,
 ): Promise<void> {
-   if (!context?.noteReseed) return;
+   const { incrementalRefresh, instruction, persistSource } = request;
+   const noteReseed = incrementalRefresh?.context.noteReseed;
+   if (!incrementalRefresh || !noteReseed) return;
    try {
-      await context.noteReseed(physicalTableName);
+      await noteReseed({
+         sourceEntityId: incrementalRefresh.lineage.sourceEntityId,
+         physicalTableName: instruction.physicalTableName,
+         connectionName: persistSource.connectionName,
+         ...(isGeneration(instruction.generation)
+            ? { generation: instruction.generation }
+            : {}),
+      });
    } catch (err) {
       await dropStaging();
       throw err;

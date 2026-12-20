@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * An incremental `#@ persist` source with a timestamp watermark and a
+ * An incremental `#(materialize)` source with a timestamp watermark and a
  * `merge_key=`, on Postgres, keeps up with rows that land late: stamped after
  * the newest row the table stores, but before the previous run started.
  *

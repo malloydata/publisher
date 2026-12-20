@@ -14,10 +14,10 @@ import {
 } from "../errors";
 import { buildEnvironmentMalloyConfig } from "./connection";
 import { ConnectionService } from "./connection_service";
-import { sessionBroker } from "./sessions/instance";
 import { Environment } from "./environment";
 import { fakeOf } from "../test_helpers/store_fakes";
 import type { ConnectionAdmin } from "./environment_ports";
+import { sessionTotals } from "../test_helpers/session_totals";
 
 type ApiConnection = components["schemas"]["Connection"];
 
@@ -164,11 +164,9 @@ describe("service/connection_service", () => {
          await new Promise((r) => setTimeout(r, 20));
          // Its retired sessionLimit sizes nothing; the refused add leaves nothing behind.
          expect(
-            sessionBroker()
-               .status()
-               .some((d) =>
-                  d.connections.some((c) => c.connection === "limited"),
-               ),
+            sessionTotals().some((d) =>
+               d.connections.some((c) => c.connection === "limited"),
+            ),
          ).toBe(false);
       });
 

@@ -233,9 +233,9 @@ for (const warehouse of ["duckdb", ...(PG_URL ? ["postgres"] : [])] as const) {
          return [
             "##! experimental.persistence",
             `source: base is ${connection}.sql("SELECT random() AS r")`,
-            `#@ persist name="${tableOf(scenario, "a")}"`,
+            `#(materialize) name="${tableOf(scenario, "a")}"`,
             "source: a is base -> { select: r }",
-            `#@ persist name="${tableOf(scenario, "b")}"`,
+            `#(materialize) name="${tableOf(scenario, "b")}"`,
             "source: b is a -> { select: r }",
             "",
          ].join("\n");

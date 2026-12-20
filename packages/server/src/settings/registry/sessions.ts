@@ -48,7 +48,7 @@ export const sessions = [
       default: 10_000,
       description:
          "How long a caller waits for a database session before a 503, in ms.",
-      notes: "How long a statement waits in its connection's pool queue for a session before it fails with HTTP 503 `CONNECTION_POOL_EXHAUSTED` and a `Retry-After`. An interactive caller's wait (a schema search, a `.sql()` read for an authoring compile); a package load's, publish's or bind's catalog read waits until its own deadline instead.",
+      notes: "How long a statement waits in its connection's pool queue for a session before it fails with HTTP 503 `CONNECTION_POOL_EXHAUSTED` and a `Retry-After`. An interactive caller's wait (a schema search, a `.sql()` read for an authoring compile); a package load's, publish's or bind's catalog read waits until its own deadline instead, and a materialization or extract build's statement as long as a build statement may run (`sessions.buildStatementTimeoutMs`, or without limit when that is `0`).",
       defaultText: "`10000` (10 s)",
    }),
    setting({

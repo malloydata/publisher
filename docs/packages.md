@@ -70,8 +70,8 @@ Unknown top-level keys are ignored and preserved. Inside `retrieval` they are no
 package load with a message naming the valid ones. `version` is read when the package is published
 from a location (`POST …/packages` with a `location`): it numbers the immutable version that publish
 creates, and a publish without one is refused. A package in `publisher.config.json` is published
-the same way, unless its environment is watched (`--watch-env`), which mounts it in place and
-ignores it. See [package-versions.md](package-versions.md). (One more field, `manifestLocation`, exists for orchestrated
+the same way, unless its environment is watched (`--watch-env`), which serves it from its source
+directory and ignores it. See [package-versions.md](package-versions.md). (One more field, `manifestLocation`, exists for orchestrated
 control-plane deployments; a locally authored package never needs it. It is deprecated and goes
 away with the package `PATCH` that writes it: bind a version's build manifest with
 `PUT …/versions/{v}/manifest` instead. See [#1540](https://github.com/malloydata/publisher/issues/1540).)
@@ -311,6 +311,33 @@ A package cannot declare its own warehouse connection. Connections to BigQuery, 
 Postgres, and the rest are defined per environment, in the server's config; the name `duckdb` is
 reserved for the per-package sandbox. See [connections.md](connections.md).
 
+### Symbolic links in a package
+
+A published version holds only regular files and directories. When a version is published (or
+its files are fetched again after they went missing), Publisher makes its tree plain before it
+places it:
+
+- a link that leads to a file or a directory inside the package becomes a copy of what it points
+  at, so the version serves the file itself;
+- a link that leads out of the package, a link to nothing, a link that leads back into itself,
+  and any special file (a socket, a FIFO) are removed. Each one is reported as a
+  `package-link-dropped` package warning naming its path, never where it pointed. Every link
+  removed is reported the same way, whatever it led to, so a publish never says whether a path
+  outside the package exists.
+
+To serve such a file, put the file itself in the package. A link is judged where the package
+was fetched to, so an absolute link to a path in the package's source directory leads out of the
+package and is removed; write it relative.
+
+The copies the links make are held to the fixed limits an archive is: 100,000 entries and 8 GiB.
+A package whose links copy past them (links to directories that hold links to directories, say)
+answers `413` and nothing is placed.
+
+The version's content hash is taken before the tree is made plain, so publishing the same source
+again is the same version. A version placed before 0.28.0 keeps its folder as it was, links
+included, until its files are fetched again. A package served from a directory in place (not a
+published version) is read as it is on disk, links included.
+
 ## Serving a package
 
 There is no directory scan: a package on disk serves only once it is registered. Two main ways:
@@ -485,8 +512,8 @@ compiles it, and serves it. A package that declares no `version` fails to load. 
   nothing, and neither does a reload: `GET …/packages/{pkg}?reload=true` or `reload_package`
   answers the version unchanged. To ship an edit, bump `version` in `publisher.json` and publish
   again. See [package-versions.md](package-versions.md).
-- In watch mode (`--watch-env <env>`), the environment's local packages are mounted in place as
-  symlinks instead, with no versions, and an edit is read: reload the package to recompile it,
+- In watch mode (`--watch-env <env>`), the environment's local packages are served from their
+  source directories instead, where they are, with no versions, and an edit is read: reload the package to recompile it,
   `GET /api/v0/environments/{env}/packages/{pkg}?reload=true` over REST or the `reload_package`
   MCP tool. A reload that fails to compile leaves the files alone and keeps serving the previous
   model.

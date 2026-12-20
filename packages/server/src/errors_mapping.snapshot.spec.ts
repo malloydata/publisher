@@ -196,6 +196,7 @@ const VERSION_REASONS: Record<PackageVersionErrorReason, true> = {
    PACKAGE_NAME_CASE_CONFLICT: true,
    DELETE_INCOMPLETE: true,
    ENVIRONMENT_FOLDER_SHARED: true,
+   PACKAGE_TREE_CHANGED: true,
 };
 
 const CASES: Array<[string, () => unknown]> = [
@@ -432,7 +433,6 @@ const CASES: Array<[string, () => unknown]> = [
       () =>
          ConnectionPoolExhaustedError.forSessions({
             connection: "pg",
-            lane: "metadata",
             class: "query",
             catalogConnection: true,
             cap: 4,
@@ -447,7 +447,6 @@ const CASES: Array<[string, () => unknown]> = [
       () =>
          ConnectionPoolExhaustedError.forSessions({
             connection: "pg",
-            lane: "build",
             class: "build",
             cap: 2,
             inUse: 2,

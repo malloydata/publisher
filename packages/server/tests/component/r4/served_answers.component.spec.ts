@@ -363,7 +363,7 @@ const SAME_NAMED_QUERIES = {
 describe("same-named sources in two models (#6644)", () => {
    it("v1 with no name=: each takes a readable name of its own, builds, and serves its own rows", async () => {
       const { fixture, live } = await loadBuilt(
-         sameNamed("#@ persist"),
+         sameNamed("#(materialize)"),
          SAME_NAMED_QUERIES,
       );
       try {
@@ -526,7 +526,7 @@ source: summary is orders_raw -> {
    });
 });
 
-describe("#(materialize) on a source that inherits #@ persist", () => {
+describe("#(materialize) on a source that inherits #(materialize)", () => {
    it("is planned over the base's stored table, and answers as live", async () => {
       const query = "run: b -> { group_by: region; aggregate: grand }";
       const { fixture, live } = await loadBuilt(
@@ -534,7 +534,7 @@ describe("#(materialize) on a source that inherits #@ persist", () => {
             "m.malloy": `${HEADER}
 import "raw.malloy"
 
-#@ persist name="a_tbl"
+#(materialize) name="a_tbl"
 source: a is orders_raw -> {
   group_by: region, status
   aggregate: total is amount.sum()
@@ -591,7 +591,7 @@ source: b is a extend {
             "m.malloy": `${HEADER}
 import "raw.malloy"
 
-#@ persist name="a_tbl"
+#(materialize) name="a_tbl"
 source: a is orders_raw -> {
   group_by: region, status
   aggregate: total is amount.sum()
@@ -619,11 +619,11 @@ source: b is a extend {
    });
 });
 
-describe("#(materialize) on a source that inherits #@ persist from another file", () => {
+describe("#(materialize) on a source that inherits #(materialize) from another file", () => {
    const BASE = `${HEADER}
 import "raw.malloy"
 
-#@ persist name="a_tbl"
+#(materialize) name="a_tbl"
 source: a is orders_raw -> {
   group_by: region, status
   aggregate: total is amount.sum()

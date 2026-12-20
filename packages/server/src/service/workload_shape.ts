@@ -18,10 +18,10 @@
  */
 
 import { timezoneOf } from "./governance/ir/compiled_model";
-import { createHash } from "crypto";
 import type { ModelDef } from "@malloydata/malloy";
 import { forEachFieldPath } from "./governance/ir/array_query";
 import { resolveStructRef } from "./governance/ir/prepared_query";
+import { sha256Hex, short } from "./address/digest";
 
 /** One query's shape. */
 export interface WorkloadShape {
@@ -293,10 +293,8 @@ export function workloadShapeOf(args: {
       timezone,
       nested: nested || undefined,
    };
-   const key = createHash("sha256")
-      .update(JSON.stringify(keyed))
-      .digest("hex")
-      .slice(0, 16);
+   // Its own JSON, in the order built above, kept: the workload log groups by it.
+   const key = short(sha256Hex(JSON.stringify(keyed)), 16);
    return {
       key,
       ...(keyed.source ? { source: keyed.source } : {}),

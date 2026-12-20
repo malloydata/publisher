@@ -2648,6 +2648,59 @@ export const CONTRACT: Record<string, Case[]> = {
          expect: fails("PUBLISHER_MATERIALIZATION_SCHEDULER_INTERVAL_MS"),
       },
    ],
+   "materialization.runTimeoutSeconds": [
+      { name: "unset", expect: value(0) },
+      {
+         name: "PUBLISHER_MATERIALIZATION_RUN_TIMEOUT_SECONDS",
+         env: { PUBLISHER_MATERIALIZATION_RUN_TIMEOUT_SECONDS: "21600" },
+         expect: value(21_600),
+      },
+      {
+         name: "blank",
+         env: { PUBLISHER_MATERIALIZATION_RUN_TIMEOUT_SECONDS: "" },
+         expect: value(0),
+      },
+      {
+         name: "past the longest timer",
+         env: { PUBLISHER_MATERIALIZATION_RUN_TIMEOUT_SECONDS: "2147484" },
+         expect: fails("PUBLISHER_MATERIALIZATION_RUN_TIMEOUT_SECONDS"),
+      },
+   ],
+   "materialization.schedulerMaxRuns": [
+      { name: "unset", env: SCHEDULER, expect: value(4) },
+      {
+         name: "PUBLISHER_MATERIALIZATION_SCHEDULER_MAX_RUNS",
+         env: {
+            ...SCHEDULER,
+            PUBLISHER_MATERIALIZATION_SCHEDULER_MAX_RUNS: "8",
+         },
+         expect: value(8),
+      },
+      {
+         name: "0 is no cap",
+         env: {
+            ...SCHEDULER,
+            PUBLISHER_MATERIALIZATION_SCHEDULER_MAX_RUNS: "0",
+         },
+         expect: value(0),
+      },
+      {
+         name: "blank",
+         env: {
+            ...SCHEDULER,
+            PUBLISHER_MATERIALIZATION_SCHEDULER_MAX_RUNS: "",
+         },
+         expect: value(4),
+      },
+      {
+         name: "negative",
+         env: {
+            ...SCHEDULER,
+            PUBLISHER_MATERIALIZATION_SCHEDULER_MAX_RUNS: "-1",
+         },
+         expect: fails("PUBLISHER_MATERIALIZATION_SCHEDULER_MAX_RUNS"),
+      },
+   ],
    "materialization.resumeOnBoot": [
       { name: "unset", expect: value(true) },
       {

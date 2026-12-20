@@ -14,6 +14,7 @@
  * committer does.
  */
 
+import { STORED_ADDRESS_SCHEME } from "../../address/stored_address";
 import type { BuildStamp } from "./table_mark_sql";
 import type { TargetCheckpoint } from "./target_checkpoints";
 import { isGeneration } from "../domain/generation";
@@ -100,7 +101,7 @@ import { errMessage } from "../../../utils";
 import { TablePath, UnquotableIdentifierError } from "../../quoting";
 import { DatabaseTier } from "./database_build_strategy";
 import { ALREADY_BUILT, alreadyBuilt } from "./already_built";
-import { keptByResume, RESUMED } from "./run_resume";
+import { generationPastResumed, keptByResume, RESUMED } from "./run_resume";
 import {
    edgesBySourceID,
    materializePlansOf,
@@ -316,7 +317,8 @@ function buildStampOf(
 
 /**
  * Whether a stored table this source reads was built in this run, rather
- * than carried, seeded or answered "already built": the source's own table
+ * than carried, seeded, answered "already built" or kept by a resume: the
+ * source's own table
  * was built over the earlier copy, so a re-send of it builds again
  * (already_built.ts).
  */
@@ -332,9 +334,61 @@ function upstreamBuiltThisRun(
    }
    for (const upstream of upstreams) {
       if (upstream === address || !run.builtAddresses.has(upstream)) continue;
-      if (run.entries[upstream]?.reused !== ALREADY_BUILT) return true;
+      const reused = run.entries[upstream]?.reused;
+      if (reused !== ALREADY_BUILT && reused !== RESUMED) return true;
    }
    return false;
+}
+
+/**
+ * A resume's decision for one table (run_resume.ts): the entry it keeps,
+ * read by this run's downstreams as a build is, under its quoted path; or,
+ * when it does not keep it, `"moved"` once the instruction is moved one
+ * generation past the old table's, so the table built again never takes
+ * the build identity the run it resumes gave the old one. The instruction
+ * is the run's own, so every later read of it (its record, stamp, entry)
+ * agrees. Undefined for any other build.
+ */
+async function resumeKeepOrMove(
+   run: InstructedRun,
+   persistSource: PersistSource,
+   instruction: BuildInstruction,
+   sourceEntityId: string,
+   connection: MalloyConnection,
+   connectionName: string,
+): Promise<ManifestEntry | "moved" | undefined> {
+   const kept = await keptByResume({
+      resumed: run.resumed,
+      instruction,
+      address: sourceEntityId,
+      connection,
+      upstreamBuilt: upstreamBuiltThisRun(
+         run,
+         persistSource.sourceID,
+         sourceEntityId,
+      ),
+   });
+   if (kept) {
+      run.manifest.update(sourceEntityId, {
+         tableName: TablePath.renderManifest(
+            instruction.physicalTableName,
+            connection.dialectName,
+         ),
+      });
+      return kept;
+   }
+   const past = generationPastResumed(run.resumed, instruction, sourceEntityId);
+   if (past === undefined) return undefined;
+   instruction.generation = past;
+   // Recorded before the build, as every write record is, so a later run
+   // never mints the generation this one may swap in.
+   await run.recordResumeMove?.({
+      sourceEntityId: instruction.sourceEntityId,
+      physicalTableName: instruction.physicalTableName,
+      connectionName,
+      generation: past,
+   });
+   return "moved";
 }
 
 /**
@@ -404,15 +458,21 @@ function resendSeams(
 function recordSeams(
    options: Pick<
       InstructedBuildOptions,
-      "targets" | "committedBuild" | "resumed"
+      "targets" | "committedBuild" | "resumed" | "recordResumeMove"
    >,
-): Pick<InstructedRun, "targets" | "committedBuild" | "resumed"> {
+): Pick<
+   InstructedRun,
+   "targets" | "committedBuild" | "resumed" | "recordResumeMove"
+> {
    return {
       ...(options.targets ? { targets: options.targets } : {}),
       ...(options.committedBuild
          ? { committedBuild: options.committedBuild }
          : {}),
       ...(options.resumed ? { resumed: options.resumed } : {}),
+      ...(options.recordResumeMove
+         ? { recordResumeMove: options.recordResumeMove }
+         : {}),
    };
 }
 
@@ -1255,7 +1315,7 @@ export class InstructedBuild {
       let buildStartedAt: number | undefined;
       // The run's record of this table, each phase written before the step
       // it guards (target_checkpoints.ts).
-      const checkpoint = checkpointOf(
+      let checkpoint = checkpointOf(
          run,
          instruction,
          sourceEntityId,
@@ -1282,21 +1342,23 @@ export class InstructedBuild {
 
          // A resume commits again the table the run it resumes already
          // swapped into place, and builds nothing (run_resume.ts).
-         const kept = await keptByResume({
-            resumed: run.resumed,
+         const resumeAt = await resumeKeepOrMove(
+            run,
+            persistSource,
             instruction,
-            address: sourceEntityId,
+            sourceEntityId,
             connection,
-         });
-         if (kept) {
-            // Read by this run's downstreams as a build is: under its quoted path.
-            run.manifest.update(sourceEntityId, {
-               tableName: TablePath.renderManifest(
-                  instruction.physicalTableName,
-                  connection.dialectName,
-               ),
-            });
-            return kept;
+            graphConnectionName,
+         );
+         if (resumeAt === "moved") {
+            checkpoint = checkpointOf(
+               run,
+               instruction,
+               sourceEntityId,
+               graphConnectionName,
+            );
+         } else if (resumeAt) {
+            return resumeAt;
          }
 
          // A re-sent instruction for a build that already happened commits
@@ -2737,9 +2799,11 @@ export function withInstructedGeneration(
 }
 
 /**
- * A built entry with its provenance: `builtAt`, now, `builtAddress`, the
+ * A built entry with its provenance: `builtAt`, now (when it finished, never
+ * which build it is: that is its generation), `builtAddress`, the
  * content address it was built at (a bind declines it filed under any other,
- * `address_moved`), and in `builtFrom` each
+ * `address_moved`), with the scheme it was computed under
+ * (`addressScheme`), and in `builtFrom` each
  * stored table a build read that its SQL did not already name (a rollup
  * built over its base's table, `readFrom`).
  */
@@ -2777,6 +2841,7 @@ function withBuiltProvenance(
             ? entry.builtAt
             : new Date().toISOString(),
       builtAddress: address,
+      addressScheme: STORED_ADDRESS_SCHEME,
       ...(builtFrom.length > 0 ? { builtFrom } : {}),
    };
 }

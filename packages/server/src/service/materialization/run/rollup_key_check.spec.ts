@@ -16,9 +16,8 @@ import { tempBuildPlanPackages } from "../../../test_helpers/incremental_test_ha
 import {
    rollupPlansIn,
    sourcesIn,
-   targetsIn,
 } from "../../../test_helpers/materialization_test_fixtures";
-import { computeSourceEntityId } from "../plan/addressing";
+import { plannedAddressOf } from "../plan/addressing";
 import { compilePackageBuildPlan } from "../plan/build_plan_compile";
 import type { MaterializePlan, RollupVariantPlan } from "../domain/table_plans";
 import {
@@ -114,11 +113,7 @@ async function scenario(model: string) {
       | undefined;
    const source = sourcesIn(compiled)[rollupID ?? ""];
    const address = source
-      ? computeSourceEntityId(
-           source,
-           compiled.connectionDigests,
-           targetsIn(compiled)?.[rollupID ?? ""],
-        )
+      ? plannedAddressOf(compiled, source.sourceID, source)
       : "";
    const environment = {
       getApiConnection: () => ({ name: "duckdb", type: "duckdb" }),
@@ -522,7 +517,7 @@ describe("the joined source's own primary key check, on a build", () => {
 
 /** `crew`'s rows are a persisted source's: the rollup's build reads its table. */
 const STACKED = `##! experimental { persistence }
-#@ persist name="crew_p"
+#(materialize) name="crew_p"
 source: crew_base is duckdb.table('crew_src') -> { select: * }
 
 source: crew is crew_base extend {
@@ -556,10 +551,10 @@ describe("a database rollup over a base that is itself stored", () => {
          // A join_one is keyed on its grain, so a check is planned.
          expect(rollup.keyCheck?.keyColumn).toBe("flight_id");
          const addressOf = (id: string) =>
-            computeSourceEntityId(
+            plannedAddressOf(
+               compiled,
+               compiled.tables[id]!.source.sourceID,
                compiled.tables[id]!.source,
-               compiled.connectionDigests,
-               compiled.tables[id]?.target,
             );
          const baseID = Object.keys(compiled.tables).find((id) =>
             id.startsWith("crew_base@"),
