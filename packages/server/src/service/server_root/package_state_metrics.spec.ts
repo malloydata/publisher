@@ -2,8 +2,11 @@
 // SPDX-License-Identifier: MIT
 
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import * as fs from "fs";
+import * as path from "path";
 import {
    observePackageStates,
+   PACKAGES_GAUGE_DESCRIPTION,
    recordPackageReload,
 } from "./package_state_metrics";
 import { resetInstrumentsForTesting } from "../../telemetry";
@@ -71,5 +74,18 @@ describe("package state metrics", () => {
       expect(await count("watch", "failed")).toBe(1);
       expect(await count("mcp", "success")).toBe(2);
       expect(await count("rest", "success")).toBe(0);
+   });
+
+   it("documents publisher_packages with the description it registers", () => {
+      const doc = fs.readFileSync(
+         path.join(__dirname, "../../../../../docs/configuration.md"),
+         "utf8",
+      );
+      const row = doc
+         .split("\n")
+         .find((line) => line.startsWith("| `publisher_packages{state}`"));
+      expect(row).toBeDefined();
+      const cells = row!.split("|").map((cell) => cell.trim());
+      expect(cells[3]).toBe(PACKAGES_GAUGE_DESCRIPTION);
    });
 });
