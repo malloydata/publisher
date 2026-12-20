@@ -4,6 +4,10 @@ Previous release: 0.28.2. Plan: this ledger (patch plan). Maintainer, 2026-12-20
 
 Patch gates: API spec unchanged; no error code, reason value, message text or default changes, except the named exceptions; consumer plan-diff clean. Caps: at most 5 fixes, one patch a day.
 
+## Named exceptions
+
+- #2844: empty the three dead catalog tables in a patch (store migration 0033) — approved 2026-12-20. Approved by maintainer. Adds: migrations:0033_empty_retired_tables.ts; migrations:checksums.ts (lines added); migrations:index.ts (lines added); migrations:migrations.spec.ts (lines added). Consumer row: tolerated (service session, 2026-12-20; private record).
+
 ## Routed out
 
 - #2795 to 0.29.0: blocked on BigQuery access (#2887); milestone Backlog; the conformance suite runs Snowflake only until then; 0.29.0 is the earliest it could land (maintainer, 2026-12-20).

@@ -244,5 +244,20 @@
       "issue": 2795,
       "why": "blocked on BigQuery access (#2887); milestone Backlog; the conformance suite runs Snowflake only until then; 0.29.0 is the earliest it could land (maintainer, 2026-12-20)"
     }
+  ],
+  "namedExceptions": [
+    {
+      "issue": 2844,
+      "pr": 2857,
+      "approvedBy": "maintainer",
+      "what": "empty the three dead catalog tables in a patch (store migration 0033) \u2014 approved 2026-12-20",
+      "consumerRow": "tolerated (service session, 2026-12-20; private record)",
+      "adds": [
+        "migrations:0033_empty_retired_tables.ts",
+        "migrations:checksums.ts (lines added)",
+        "migrations:index.ts (lines added)",
+        "migrations:migrations.spec.ts (lines added)"
+      ]
+    }
   ]
 }
