@@ -1354,7 +1354,7 @@ async function assertDestinationSchemaExists(
          // DuckDB resolves identifiers case-insensitively, as the CTAS would.
          `AND lower(schema_name) = lower('${escapeSQL(schema)}')`,
    );
-   const rows = Array.isArray(result) ? result : (result.rows ?? []);
+   const rows = resultRows(result);
    if (rows.length === 0) {
       // A managed connection's build session attaches its own catalog here
       // (managed_build.ts): named as what it is, not as a destination.
@@ -1764,9 +1764,8 @@ async function describeTable(
    quotedTablePath: string,
 ): Promise<WireColumn[]> {
    const result = await runSQLBounded(session, `DESCRIBE ${quotedTablePath}`);
-   const rows = Array.isArray(result) ? result : (result.rows ?? []);
    const columns: WireColumn[] = [];
-   for (const row of rows as Record<string, unknown>[]) {
+   for (const row of resultRows(result)) {
       const name = row.column_name;
       const type = row.column_type;
       if (typeof name === "string" && typeof type === "string") {
