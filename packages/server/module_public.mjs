@@ -327,7 +327,6 @@ export const MODULE_PUBLIC_ALLOWLIST = {
       "reorg",
    "service/environment/environment.ts -> service/inputs/refusal": "reorg",
    "service/environment/environment.ts -> service/inputs/verdict": "reorg",
-   "service/environment/environment.ts -> service/logs/events": "reorg",
    "service/environment/environment.ts -> service/package/configured_publish_retry":
       "reorg",
    "service/environment/environment.ts -> service/package/package_lifecycle":
@@ -353,6 +352,7 @@ export const MODULE_PUBLIC_ALLOWLIST = {
       "reorg",
    "service/environment/plan_refresh_queue.ts -> service/package/configured_publish_retry":
       "reorg",
+   "service/environment/simulation_report.ts -> service/logs/events": "reorg",
    "service/environment/version_slot.ts -> service/inputs/verdict": "reorg",
    "service/environment/version_slot.ts -> service/package/transient_retry":
       "reorg",

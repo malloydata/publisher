@@ -43,10 +43,7 @@ import {
 import { managedScopeOf } from "../connections/types/ducklake_catalog";
 import { isUnderStorageLocation } from "../../driver_errors";
 import type { GivenValue } from "@malloydata/malloy";
-import {
-   recordAnnotationFindings,
-   recordSimulationReads,
-} from "../../materialization_metrics";
+import { recordAnnotationFindings } from "../../materialization_metrics";
 import { isUnderPublicDir, reportWritePathProblem } from "../reports/report";
 import {
    lazyCounter,
@@ -97,7 +94,6 @@ import {
 } from "../../errors";
 import { logger } from "../../logger";
 import { externalEnv } from "../../settings/external";
-import { emitEvent, jsonAttribute } from "../logs/events";
 import { errorCodeOf } from "../../error_code";
 import { syncDirectory, writeFileDurably } from "../core/durable_file";
 import {
@@ -269,6 +265,10 @@ import { versionSpellingKey } from "../../semver";
 import { isVersionFault } from "../versions/load_fault";
 import { decodeVersionFiles } from "../versions/version_file_hashes";
 import { StatusSnapshot } from "./status_snapshot";
+import {
+   reportSimulationFinished,
+   type SimulationReport,
+} from "./simulation_report";
 import { recordedInliningLimit } from "../connections/types/ducklake_inlining";
 import { getPackageLoadWorkerCount } from "../package/load/package_load_pool";
 import {
@@ -12859,58 +12859,6 @@ export class Environment {
          await removeMoved();
       };
    }
-}
-
-/**
- * A simulated build's reads, counted
- * (`publisher_materialization_simulation_reads_total`), and the build
- * logged as `materialization.simulation.finished`: how many tables it
- * predicted, how many reads answered, timed out or never answered (a read
- * that failed, or never started once the budget was spent), and how long
- * it took.
- */
-interface SimulationReport {
-   environmentName: string;
-   packageName: string;
-   tables: number;
-   reads: {
-      read: number;
-      failed: number;
-      timedOut: number;
-      budgetSpent: number;
-   };
-   durationMs: number;
-}
-
-function reportSimulationFinished(args: SimulationReport): void {
-   const { read, failed, timedOut, budgetSpent } = args.reads;
-   recordSimulationReads("read", read);
-   recordSimulationReads("failed", failed);
-   recordSimulationReads("timed_out", timedOut);
-   recordSimulationReads("budget_spent", budgetSpent);
-   logger.info("materialization.simulation.finished", {
-      environmentName: args.environmentName,
-      packageName: args.packageName,
-      tables: args.tables,
-      read,
-      unread: failed + budgetSpent,
-      timedOut,
-      durationMs: args.durationMs,
-   });
-   emitEvent("publisher.build_run", {
-      "publisher.build_run.environment": args.environmentName,
-      "publisher.build_run.package": args.packageName,
-      "publisher.build_run.event": "simulated",
-      "publisher.build_run.mode": "simulated",
-      "publisher.build_run.source_count": args.tables,
-      "publisher.build_run.duration_ms": args.durationMs,
-      "publisher.build_run.counts": jsonAttribute({
-         tables: args.tables,
-         read,
-         unread: failed + budgetSpent,
-         timedOut,
-      }),
-   });
 }
 
 /**
