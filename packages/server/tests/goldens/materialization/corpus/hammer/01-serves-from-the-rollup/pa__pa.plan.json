@@ -1,30 +1,6 @@
 {
   "internal": {
-    "annotationFindings": [
-      {
-        "at": {
-          "range": {
-            "end": {
-              "character": 42,
-              "line": 4
-            },
-            "start": {
-              "character": 0,
-              "line": 4
-            }
-          },
-          "url": "<hammer>/pa/pa.malloy"
-        },
-        "code": "deprecated-persist-keys",
-        "key": "name",
-        "message": "#@ persist source \"orders\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. 0.28.0 fails the load (`persist-retired`)",
-        "model": "pa.malloy",
-        "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"analytics.pa_orders_tbl\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
-        "route": "@",
-        "subject": "orders"
-      }
-    ],
+    "annotationFindings": [],
     "builds": [
       {
         "connectionName": "orders_pg",
@@ -84,7 +60,6 @@
         "persist": {
           "name": "analytics.pa_orders_tbl"
         },
-        "persistSynonym": true,
         "sourceID": "orders@<hammer>/pa/pa.malloy",
         "sourceName": "orders",
         "storedColumns": [
@@ -326,7 +301,7 @@
         "refresh": null,
         "sourceEntityId": "5e0d72cec9cc28e22d6819648c52a83befd0f3a4e56ca696cde992594998ea3d",
         "sourceID": "orders@<hammer>/pa/pa.malloy",
-        "sql": "sha256:26896c2cf062695f"
+        "sql": "sha256:6b732417d4820165"
       },
       "orders__rollup__category__389984bb@<hammer>/pa/pa.malloy.preaggregate.malloy": {
         "addressScheme": "publisher-stored/1",

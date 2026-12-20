@@ -49,10 +49,10 @@ source: raw is warehouse.sql("""
   ) AS t(cat, amt)
 """)
 
-#@ persist name="rt_a"
+#(materialize) name="rt_a"
 source: a is raw -> { select: cat, amt }
 
-#@ persist name="rt_b"
+#(materialize) name="rt_b"
 source: b is a -> { group_by: cat; aggregate: total is amt.sum() }
 `;
 

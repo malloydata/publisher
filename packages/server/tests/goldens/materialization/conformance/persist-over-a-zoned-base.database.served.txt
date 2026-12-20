@@ -27,7 +27,7 @@ source: orders_ny is orders_raw extend {
   timezone: 'America/New_York'
 }
 
-#@ persist name="inherits_zone"
+#(materialize) name="inherits_zone"
 source: inherits_zone is duckdb.virtual('08a44ee852950bcb9e83f4585c37f38d854ca60ecdd4a5d93dff43ccf9266ccc')::inherits_zone__served extend { timezone: 'America/New_York' } extend {
   private rename:
     id__stored is id
@@ -40,7 +40,7 @@ source: inherits_zone is duckdb.virtual('08a44ee852950bcb9e83f4585c37f38d854ca60
   measure: total is amount.sum()
 }
 
-#@ persist name="sets_zone"
+#(materialize) name="sets_zone"
 source: sets_zone is duckdb.virtual('7f91dc37012a46ee0eb8863a894e0c55f483bda47b0518e78588507a52b20dca')::sets_zone__served extend {
   private rename:
     id__stored is id

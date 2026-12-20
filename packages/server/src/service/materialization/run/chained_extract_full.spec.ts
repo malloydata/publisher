@@ -169,7 +169,6 @@ function instruction(
       destination: "lake",
       generation,
       extract: {
-         generation,
          ...(prior
             ? {
                  mode: "incremental" as const,

@@ -38,7 +38,7 @@ const API = `/api/v0/environments/${PROJECT_NAME}/packages/${PACKAGE_NAME}`;
 
 /**
  * Covers the per-query freshness gate (persistence.md §9.3, §14 Phase B): a
- * query on a `#@ persist` source uses its materialized table only while the
+ * query on a `#(materialize)` source uses its materialized table only while the
  * table is within its bound; otherwise it falls back per the source's
  * declared `fallback`. The declaration alone decides the window, fallback
  * and bound (here `freshness.window="1h" freshness.fallback="live"`, so a 2h
@@ -87,7 +87,7 @@ describe("Per-query freshness gate (E2E)", () => {
       );
       const modelFile = path.join(fixtureDir, MODEL_PATH);
       const model = await fsp.readFile(modelFile, "utf8");
-      const declared = '#@ persist name="order_summary"';
+      const declared = '#(materialize) name="order_summary"';
       expect(model).toContain(declared);
       await fsp.writeFile(
          modelFile,

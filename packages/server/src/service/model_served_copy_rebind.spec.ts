@@ -194,7 +194,7 @@ describe("a served copy compiles once per thing it is compiled from", () => {
          { ...later, freshnessWindowSeconds: 20 * 365 * 86400 },
       ]);
       await model.prepareServedCopy();
-      const last: Binding = { ...later, freshnessFallback: "stale_ok" };
+      const last: Binding = { ...later, freshnessFallback: "refuse" };
       model.setServeBindings([last]);
       await model.prepareServedCopy();
       expect(compileCount()).toBe(seen);

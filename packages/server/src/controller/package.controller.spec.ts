@@ -292,7 +292,7 @@ describe("PackageController.addPackage incremental policy validation", () => {
          'materialization.schedule (cron) in publisher.json requires "scope": ' +
          '"version".';
       const incrementalMsg =
-         '#@ persist source "daily_revenue" declares refresh="incremental" but ' +
+         '#(materialize) source "daily_revenue" declares refresh="incremental" but ' +
          "no watermark=.";
       const mockPackage = {
          formatInvalidExplores: () => "",

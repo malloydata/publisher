@@ -6,7 +6,7 @@
 -- sourceID: two_stage@<pkg>/m.malloy
 -- connection: duckdb
 -- sourceEntityId: f58aeea53601060ef41472142cf69470ed74ce9f0cb42186f64123eca7e28c9e
--- compiler key: 921510abab0f740ae898b326a5a3b03a271691c3a156ffd02ece7916f74c78f0
+-- compiler key: 2c9a41b07b97b53c525b3357ea2ac18d040c22dc82548fe282a2d81b9ea3a549
 -- build SQL:
 WITH __stage0 AS (
   SELECT 
@@ -24,32 +24,31 @@ WITH __stage0 AS (
   ) as base
   GROUP BY 1,2
 )
+, __stage1 AS (
+  SELECT 
+     base."region" as "region",
+     COUNT(1) as "customers",
+     COALESCE(SUM(base."t"),0) as "t2"
+  FROM __stage0 as base
+  GROUP BY 1
+  ORDER BY 2 desc NULLS LAST
+)
 SELECT 
    base."region" as "region",
-   COUNT(1) as "customers",
-   COALESCE(SUM(base."t"),0) as "t2"
-FROM __stage0 as base
-GROUP BY 1
-ORDER BY 2 desc NULLS LAST
+   base."customers" as "customers",
+   base."t2" as "t2"
+FROM __stage1 as base
 
 -- generated files
-
--- ==== <pkg>/m.malloy
-##! experimental { persistence }
-import "raw.malloy"
-
-                           
-source: two_stage is orders_raw -> {
-  group_by: customer_id, region
-  aggregate: t is amount.sum()
-} -> {
-  group_by: region
-  aggregate: customers is count(), t2 is t.sum()
-}
 
 -- ==== <pkg>/m.malloy.materialize.malloy
 ##! experimental.persistence
 import { two_stage__mat__base is two_stage } from 'm.malloy'
 
 #@ persist name="two_stage"
-source: two_stage__mat is two_stage__mat__base
+source: two_stage__mat is two_stage__mat__base -> {
+  select:
+    region,
+    customers,
+    t2
+}

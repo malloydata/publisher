@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * A database `#@ persist` table on BigQuery and on DuckDB whose manifest entry
+ * A database `#(materialize)` table on BigQuery and on DuckDB whose manifest entry
  * carries no column contract (manifests written before contracts were
  * recorded lack one). Such an entry records nothing to compare the table with,
  * so the bind leaves the table out and the source answers live, with the
@@ -117,7 +117,7 @@ const modelOn = (
    sql: string,
 ) => `##! experimental { persistence }
 
-#@ persist name="${
+#(materialize) name="${
    // A schema the package's DuckDB sandbox holds at load, which refuses a
    // table whose container does not (container_not_found); BigQuery needs a
    // dataset, which its stand-in answers.

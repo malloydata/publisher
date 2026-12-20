@@ -572,8 +572,7 @@ function declaredKeys(d: DeclaredFreshness): string[] {
 
 /**
  * A plan entry's resolved freshness, compared as durations (`24h` equals
- * `1d`), with no fallback read as `live` and the retired `stale_ok` as
- * `refuse`, and the bound as the table is held to it (twice the window when
+ * `1d`), with no fallback read as `live`, and the bound as the table is held to it (twice the window when
  * it declares no max).
  */
 function resolvedKey(e: Entry): string {

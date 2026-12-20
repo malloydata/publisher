@@ -210,7 +210,7 @@ describe("a source's failure record", () => {
          retryable: true,
          pool: expect.objectContaining({
             connection: "wh",
-            lane: "build",
+            class: "build",
             cause: "cap",
          }),
       });

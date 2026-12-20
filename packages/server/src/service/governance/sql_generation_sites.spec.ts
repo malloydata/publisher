@@ -804,7 +804,6 @@ const ERASED_ARGUMENT_PINS: Record<string, number> = {
    "service/compile_document.ts#compileDocument": 2,
    "service/entities/plan.ts#readDigests": 1,
    "service/extracts/extract_binding.ts#ExtractBinder.describeAtOrigin": 1,
-   "service/extracts/extract_binding.ts#ExtractBinder.gateColumnsOf": 1,
    "service/extracts/extract_binding.ts#ExtractBinder.readShapes": 2,
    "service/extracts/extract_binding.ts#ExtractBinder.storageRewriteContext.sourceRoots": 1,
    "service/extracts/extract_binding.ts#ExtractBinder.viewReadsOf": 1,

@@ -8,11 +8,11 @@ Copyright (c) Credible Data Inc.
 SPDX-License-Identifier: MIT
 -->
 
-# Without `##! experimental.persistence`, a `#@ persist` source is still planned, built and served
+# Without `##! experimental.persistence`, a `#(materialize)` source is still planned, built and served
 
 Malloy plans persisted sources only in a file that carries `##!
 experimental.persistence`; its `getBuildTargets()` throws on any other. Before the
-v1 cutover, `compilePackageBuildPlan` skipped such a file, so a `#@ persist` in a
+v1 cutover, `compilePackageBuildPlan` skipped such a file, so a `#(materialize)` in a
 model that forgot the header was silently inert and served live (this scenario's
 id still names that).
 
@@ -41,7 +41,7 @@ Note the **missing** `##! experimental.persistence` header.
 ```malloy
 source: orders is orders_pg.table('public.pwf_orders')
 
-#@ persist name="pwf_daily"
+#(materialize) name="pwf_daily"
 source: daily is orders -> {
   group_by: order_date
   aggregate: total_amount is amount.sum()

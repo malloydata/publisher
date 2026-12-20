@@ -5,7 +5,7 @@
  * L1: a row-level gate over a stored time truncation, read under a caller's
  * own `timezone:`, through the real package path (plan, bind, router,
  * `govern()`), on every annotation that keeps a gate under G3: v1
- * `#@ persist` and `#(materialize)` in the database, and a database rollup
+ * `#(materialize)` and `#(materialize)` in the database, and a database rollup
  * whose grain holds the gated day.
  *
  * A day computed in a query stage (`-> { select: dday is ts.day }`) is stored
@@ -58,7 +58,7 @@ source: scope_dim is open_db extend { dimension: mine is dday = $ON_DAY; where: 
 source: scope_qs is open_db extend { where: dday = $ON_DAY } -> { select: id, tenant, amount }
 
 #(access_filter) dday = $ON_DAY
-#@ persist
+#(materialize)
 source: v1_db is ev -> { where: id > -2; select: id, tenant, amount, ts, dday is ts.day }
 
 #(access_filter) dday = $ON_DAY
@@ -76,7 +76,7 @@ source: derived is ev -> { where: id > -5; select: id, tenant, amount, ts, dday 
 // stored column keeps; read in the default zone, the copy cannot restate it,
 // so a query its gate reads it for answers live.
 #(access_filter) dday = $ON_DAY
-#@ persist
+#(materialize)
 source: srctz_v1 is ev extend { timezone: 'America/Los_Angeles' } -> { where: id > -7; select: id, tenant, amount, ts, dday is ts.day }
 
 #(access_filter) dday = $ON_DAY

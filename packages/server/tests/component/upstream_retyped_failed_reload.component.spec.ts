@@ -43,7 +43,7 @@ const ENV = "e1";
 const PKG = "pkg";
 
 const MODEL = `##! experimental { persistence }
-#@ persist
+#(materialize)
 source: by_cat is warehouse.table('t') -> { group_by: cat; aggregate: total is amt.sum() }
 `;
 const OTHER = `source: other is warehouse.table('t') extend {}

@@ -304,13 +304,9 @@ is appended to it and the two halves would then be quoted inconsistently.
 ## A rollup's `storage=`
 
 A rollup is built in its base's warehouse, beside the base. A `storage=` on a rollup line
-(`#(rollup) storage=`) is dropped, with a `storage-rewritten`
-warning, and the rollup builds there all the same; in a future release it will fail the load, so
-remove it. An empty `storage=""` names nothing and is
-not dropped: it fails the publish and the load (`rollup-invalid`). A rollup over a base whose own `storage=`
-is rewritten into an extract ([Rewritten `storage=` declarations](extracts.md#rewritten-storage-declarations))
-is refused alone (`rollup-not-built`, reason `extract_reader_stored`): an extract's refresh would not rebuild it. Drop the
-rollup, or drop `storage=` from the base.
+(`#(rollup) storage=`) fails the load (`storage-retired`, since 0.28.0): remove it. An empty
+`storage=""` names nothing: it fails the publish and the load (`rollup-invalid`). A `storage=` on
+the base fails the load too ([Retired `storage=` declarations](extracts.md#retired-storage-declarations)).
 
 ## What a rollup stores
 
@@ -384,7 +380,7 @@ source: orders is duckdb.table('orders.parquet') extend {
 }
 ```
 
-A rollup over a stored base follows that base's table: each key it does not write is the base table's resolved one, and a key it writes fails the load as `freshness-key-on-follower` (a warning before 0.28.0). A rollup over a live source takes its own keys, else `materialization.freshness` in `publisher.json`, else, under a package schedule, the schedule. The model file's `##` notes are not read (since 0.26.0, [freshness v1](freshness.md#22-where-a-window-comes-from)). Measures stored in one rollup (one grain and placement) share one table, so they share one freshness: a measure that says nothing takes the others', and two that disagree fail the load (`rollup-invalid`; windows compare as durations, so `24h` and `1d` agree). `freshness.max` is the rollup's own declaration's, else, over a stored base, that table's, never the package's. A key in the group other than `window`, `max` and `fallback` fails the load with `rollup-unknown-key`, and a window or max that is not a whole number and a unit (`s`, `m`, `h`, `d`, `w`), a max shorter than the window the rollup itself writes (one shorter than a window it takes from the package default fails as `freshness-max-below-window`), or a fallback other than `live` or `refuse` (the retired `fail` included; the retired `stale_ok` loads as `refuse` with the warning `freshness-stale-ok-retired`), with `rollup-invalid`.
+A rollup over a stored base follows that base's table: each key it does not write is the base table's resolved one, and a key it writes fails the load as `freshness-key-on-follower` (a warning before 0.28.0). A rollup over a live source takes its own keys, else `materialization.freshness` in `publisher.json`, else, under a package schedule, the schedule. The model file's `##` notes are not read (since 0.26.0, [freshness v1](freshness.md#22-where-a-window-comes-from)). Measures stored in one rollup (one grain and placement) share one table, so they share one freshness: a measure that says nothing takes the others', and two that disagree fail the load (`rollup-invalid`; windows compare as durations, so `24h` and `1d` agree). `freshness.max` is the rollup's own declaration's, else, over a stored base, that table's, never the package's. A key in the group other than `window`, `max` and `fallback` fails the load with `rollup-unknown-key`, and a window or max that is not a whole number and a unit (`s`, `m`, `h`, `d`, `w`), a max shorter than the window the rollup itself writes (one shorter than a window it takes from the package default fails as `freshness-max-below-window`), or a fallback other than `live` or `refuse` (the retired `fail` and `stale_ok` included), with `rollup-invalid`.
 
 ## What it costs
 

@@ -8,11 +8,11 @@ Copyright (c) Credible Data Inc.
 SPDX-License-Identifier: MIT
 -->
 
-# `partition=` on a database persist fails the publish and the load
+# `partition=` on a query-shaped database `#(materialize)` fails the publish and the load
 
-A database `#@ persist` writes into the customer's own warehouse, where the
+A database `#(materialize)` writes into the customer's own warehouse, where the
 publisher never laid a table out. `partition=` is retired everywhere, so here it
-is an invalid annotation (`persist-retired-key`), not a gate of its own: the
+is an invalid annotation (`materialize-retired-key`), not a gate of its own: the
 publish and the load fail, with a message that says to remove it.
 
 ## Publisher
@@ -32,7 +32,7 @@ publish and the load fail, with a message that says to remove it.
 
 source: raw is orders_pg.sql('SELECT order_id, org_id, amount FROM public.pws_orders')
 
-#@ persist name="pws_orders" partition="org_id"
+#(materialize) name="pws_orders" partition="org_id"
 source: orders is raw -> { select: * }
 ```
 
@@ -51,5 +51,5 @@ cites: partition= is not supported
 A build cannot start on a package that does not load; the failure carries the
 retired-key code, not a `partition_*` plan refusal.
 
-cites: [persist-retired-key]
+cites: [materialize-retired-key]
 excludes: partition_

@@ -50,9 +50,9 @@ const ENV = "e1";
 const PKG = "pkg";
 
 const MODEL = `##! experimental { persistence }
-#@ persist
+#(materialize)
 source: by_cat is warehouse.table('t') -> { group_by: cat; aggregate: total is amt.sum() }
-#@ persist
+#(materialize)
 source: by_n is warehouse.table('t') -> { group_by: cat; aggregate: n is count() }
 
 // Its own SQL too (a max beside the sum): sources that build the same SQL
