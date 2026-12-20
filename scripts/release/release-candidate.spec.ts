@@ -49,6 +49,18 @@ describe("latestByContext", () => {
     const one = latestByContext([status(GATES[0], "success")], APP);
     expect(passed(one)).toBe(false);
   });
+
+  it("holds a commit marked before the upgrade gate, which lacks publisher/upgrade", () => {
+    expect(GATES).toContain("publisher/upgrade");
+    const before = latestByContext(
+      [
+        status("publisher/cross-platform", "success"),
+        status("publisher/main-thread", "success"),
+      ],
+      APP,
+    );
+    expect(passed(before)).toBe(false);
+  });
 });
 
 describe("newestPassing", () => {
