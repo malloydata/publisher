@@ -8,11 +8,13 @@ import {
    newestServingEntries,
    ownedVersionOf,
    SUPERSEDED_TABLES_KEY,
+   withForgottenGenerations,
    withWriteRecord,
    withWriteTargets,
    WRITES_KEY,
    writeRecordsIn,
    writeTargetsIn,
+   writtenGenerationsIn,
 } from "./serving_line";
 import { runStoreBindingResolverFor } from "../run/run_history";
 
@@ -394,5 +396,47 @@ describe("a run's write records", () => {
             ],
          }),
       ).toEqual([target("a", 1)]);
+   });
+});
+
+describe("the generations a run wrote", () => {
+   const written = {
+      sourceEntityId: "a",
+      physicalTableName: "t_a",
+      connectionName: "duckdb",
+      generation: 3,
+   };
+   const ungenerated = {
+      sourceEntityId: "b",
+      physicalTableName: "t_b",
+      connectionName: "duckdb",
+   };
+
+   it("outlive a target a reclaim dropped and forgot", () => {
+      const before = withWriteTargets(null, [written, ungenerated]);
+      const after = withWriteTargets(
+         withForgottenGenerations(before, [written, ungenerated]),
+         [],
+      );
+      expect(writeRecordsIn(after)).toEqual([]);
+      expect(writtenGenerationsIn(after)).toEqual([
+         { address: "a", generation: 3 },
+      ]);
+      // A later write of the targets keeps them.
+      expect(
+         writtenGenerationsIn(withWriteTargets(after, [ungenerated])),
+      ).toEqual([{ address: "a", generation: 3 }]);
+   });
+
+   it("ignore a malformed kept generation", () => {
+      expect(
+         writtenGenerationsIn({
+            forgottenGenerations: [
+               { address: "a", generation: 0 },
+               { address: 1, generation: 2 },
+               "x",
+            ],
+         }),
+      ).toEqual([]);
    });
 });

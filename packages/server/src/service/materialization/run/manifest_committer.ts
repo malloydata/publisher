@@ -25,8 +25,8 @@ import { resolveEnvironmentId } from "../../resolve_environment";
 import {
    newestIncrementalEntries,
    rebuiltSince,
-   type WriteRecord,
-   writeRecordsIn,
+   type WrittenGeneration,
+   writtenGenerationsIn,
    ServingReader,
    newestServingEntries,
    SUPERSEDED_TABLES_KEY,
@@ -509,21 +509,22 @@ export class ManifestCommitter {
    }
 
    /**
-    * Every write record (domain/serving_line.ts, WRITES_KEY) of every run of
-    * the package but `excludeId`, whatever its status: the generations runs
-    * wrote, committed or not, which a standalone run mints past.
+    * Every generation (domain/serving_line.ts, writtenGenerationsIn) every
+    * run of the package but `excludeId` wrote, whatever its status: its
+    * write records' and those of the targets a reclaim dropped, committed or
+    * not, which a standalone run mints past.
     */
-   async writeRecords(
+   async writtenGenerations(
       environmentId: string,
       packageName: string,
       excludeId: string,
-   ): Promise<WriteRecord[]> {
+   ): Promise<WrittenGeneration[]> {
       const list =
          (await readRunHistory(this.repository, environmentId, packageName)) ??
          [];
       return list
          .filter((m) => m.id !== excludeId)
-         .flatMap((m) => writeRecordsIn(m.metadata ?? null));
+         .flatMap((m) => writtenGenerationsIn(m.metadata ?? null));
    }
 
    /**

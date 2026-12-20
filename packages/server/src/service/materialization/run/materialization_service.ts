@@ -2166,12 +2166,10 @@ export class MaterializationService {
          }
          // Every generation a run of the package recorded writing, so the
          // minter never hands out one a run swapped in and never committed.
-         const writtenGenerations = (
-            await this.committer.writeRecords(environmentId, packageName, id)
-         ).flatMap((r) =>
-            r.generation !== undefined
-               ? [{ address: r.sourceEntityId, generation: r.generation }]
-               : [],
+         const writtenGenerations = await this.committer.writtenGenerations(
+            environmentId,
+            packageName,
+            id,
          );
          // A resume names again the generation of each table the run it
          // resumes swapped into place, so it keeps that table.

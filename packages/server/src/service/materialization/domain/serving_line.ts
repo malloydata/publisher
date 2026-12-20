@@ -254,6 +254,69 @@ function isWriteRecord(r: unknown): r is WriteRecord {
    );
 }
 
+/**
+ * Where a run keeps the generation of each target a reclaim dropped and
+ * forgot (`{ address, generation }`): the table is gone, but its number was
+ * written, so a standalone run's minter still mints past it.
+ */
+const FORGOTTEN_GENERATIONS_KEY = "forgottenGenerations";
+
+/** A generation a run wrote at an address. */
+export interface WrittenGeneration {
+   address: string;
+   generation: number;
+}
+
+/**
+ * Every generation a run's metadata says it wrote: its write records' and
+ * those of the targets a reclaim forgot ({@link withForgottenGenerations}).
+ */
+export function writtenGenerationsIn(
+   metadata: Record<string, unknown> | null,
+): WrittenGeneration[] {
+   const dropped = metadata?.[FORGOTTEN_GENERATIONS_KEY];
+   return [
+      ...writeRecordsIn(metadata).flatMap((r) =>
+         r.generation !== undefined
+            ? [{ address: r.sourceEntityId, generation: r.generation }]
+            : [],
+      ),
+      ...(Array.isArray(dropped)
+         ? dropped.filter(
+              (d): d is WrittenGeneration =>
+                 typeof d === "object" &&
+                 d !== null &&
+                 typeof (d as WrittenGeneration).address === "string" &&
+                 isGeneration((d as WrittenGeneration).generation),
+           )
+         : []),
+   ];
+}
+
+/**
+ * `metadata` keeping the generation of each of `forgotten`, targets a
+ * reclaim dropped and is about to forget, so the number outlives the record.
+ */
+export function withForgottenGenerations(
+   metadata: Record<string, unknown> | null,
+   forgotten: readonly WriteTarget[],
+): Record<string, unknown> {
+   const added = forgotten.flatMap((t) =>
+      t.generation !== undefined
+         ? [{ address: t.sourceEntityId, generation: t.generation }]
+         : [],
+   );
+   if (added.length === 0) return { ...(metadata ?? {}) };
+   const kept = metadata?.[FORGOTTEN_GENERATIONS_KEY];
+   return {
+      ...(metadata ?? {}),
+      [FORGOTTEN_GENERATIONS_KEY]: [
+         ...(Array.isArray(kept) ? kept : []),
+         ...added,
+      ],
+   };
+}
+
 /** The targets a release before {@link WRITES_KEY} recorded, as they were. */
 function legacyWriteRecords(
    metadata: Record<string, unknown> | null,
