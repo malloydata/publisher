@@ -602,16 +602,20 @@ describe("Ctrl+C and Ctrl+Break: the shutdown SIGTERM runs", () => {
             calls.push("store");
          },
       });
-      listeners.get("SIGINT")!();
-      await health.drainAndShutdown(idle(), idle());
-      expect(began).toEqual(["draining"]);
-      expect(calls).toContain("info:========== SIGINT RECEIVED ==========");
-      health.__cancelExitFallbackForTests();
-      // Ended by the interrupt itself: death by SIGINT on POSIX, as before
-      // Publisher caught it; exit 130 on Windows.
-      const end = process.platform === "win32" ? "exit:130" : "kill:SIGINT";
-      expect(calls.indexOf("store")).toBeLessThan(calls.indexOf(end));
-      expect(calls.at(-1)).toBe(end);
+      try {
+         listeners.get("SIGINT")!();
+         await health.drainAndShutdown(idle(), idle());
+         expect(began).toEqual(["draining"]);
+         expect(calls).toContain("info:========== SIGINT RECEIVED ==========");
+         // Ended by the interrupt itself: death by SIGINT on POSIX, as before
+         // Publisher caught it; exit 130 on Windows.
+         const end = process.platform === "win32" ? "exit:130" : "kill:SIGINT";
+         expect(calls.indexOf("store")).toBeLessThan(calls.indexOf(end));
+         expect(calls.at(-1)).toBe(end);
+      } finally {
+         // A failed expectation must not leave the real fallback exit armed.
+         health.__cancelExitFallbackForTests();
+      }
    });
 
    describe("interruptHandler", () => {

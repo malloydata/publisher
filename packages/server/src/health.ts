@@ -190,7 +190,6 @@ export function interruptHandler(deps: {
    return (signal) => {
       const at = deps.now();
       if (firstAt === undefined) {
-         firstAt = at;
          logger.info(`========== ${signal} RECEIVED ==========`);
          logger.info(
             "Shutting down gracefully; interrupt again to exit at once.",
@@ -451,6 +450,7 @@ export function exitProcess(code: number): void {
       process.removeAllListeners("SIGINT");
       process.kill(process.pid, "SIGINT");
       // Should the runtime survive its own SIGINT, the code still says so.
+      clearTimeout(exitFallback);
       exitFallback = setTimeout(() => process.exit(code), 1000);
       return;
    }
