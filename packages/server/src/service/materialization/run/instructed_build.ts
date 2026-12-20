@@ -101,6 +101,7 @@ import { errMessage } from "../../../utils";
 import { TablePath, UnquotableIdentifierError } from "../../quoting";
 import { DatabaseTier } from "./database_build_strategy";
 import { ALREADY_BUILT, alreadyBuilt } from "./already_built";
+import { generationPastResumed, keptByResume, RESUMED } from "./run_resume";
 import {
    edgesBySourceID,
    materializePlansOf,
@@ -316,7 +317,8 @@ function buildStampOf(
 
 /**
  * Whether a stored table this source reads was built in this run, rather
- * than carried, seeded or answered "already built": the source's own table
+ * than carried, seeded, answered "already built" or kept by a resume: the
+ * source's own table
  * was built over the earlier copy, so a re-send of it builds again
  * (already_built.ts).
  */
@@ -332,9 +334,61 @@ function upstreamBuiltThisRun(
    }
    for (const upstream of upstreams) {
       if (upstream === address || !run.builtAddresses.has(upstream)) continue;
-      if (run.entries[upstream]?.reused !== ALREADY_BUILT) return true;
+      const reused = run.entries[upstream]?.reused;
+      if (reused !== ALREADY_BUILT && reused !== RESUMED) return true;
    }
    return false;
+}
+
+/**
+ * A resume's decision for one table (run_resume.ts): the entry it keeps,
+ * read by this run's downstreams as a build is, under its quoted path; or,
+ * when it does not keep it, `"moved"` once the instruction is moved one
+ * generation past the old table's, so the table built again never takes
+ * the build identity the run it resumes gave the old one. The instruction
+ * is the run's own, so every later read of it (its record, stamp, entry)
+ * agrees. Undefined for any other build.
+ */
+async function resumeKeepOrMove(
+   run: InstructedRun,
+   persistSource: PersistSource,
+   instruction: BuildInstruction,
+   sourceEntityId: string,
+   connection: MalloyConnection,
+   connectionName: string,
+): Promise<ManifestEntry | "moved" | undefined> {
+   const kept = await keptByResume({
+      resumed: run.resumed,
+      instruction,
+      address: sourceEntityId,
+      connection,
+      upstreamBuilt: upstreamBuiltThisRun(
+         run,
+         persistSource.sourceID,
+         sourceEntityId,
+      ),
+   });
+   if (kept) {
+      run.manifest.update(sourceEntityId, {
+         tableName: TablePath.renderManifest(
+            instruction.physicalTableName,
+            connection.dialectName,
+         ),
+      });
+      return kept;
+   }
+   const past = generationPastResumed(run.resumed, instruction, sourceEntityId);
+   if (past === undefined) return undefined;
+   instruction.generation = past;
+   // Recorded before the build, as every write record is, so a later run
+   // never mints the generation this one may swap in.
+   await run.recordResumeMove?.({
+      sourceEntityId: instruction.sourceEntityId,
+      physicalTableName: instruction.physicalTableName,
+      connectionName,
+      generation: past,
+   });
+   return "moved";
 }
 
 /**
@@ -397,6 +451,28 @@ function resendSeams(
       ...(runId ? { runId } : {}),
       ...(run.committedBuild ? { committed: run.committedBuild } : {}),
       ...(checkpoint ? { owe: (names) => checkpoint.owe(names) } : {}),
+   };
+}
+
+/** What an instructed run reads of its own record and of the run it resumes. */
+function recordSeams(
+   options: Pick<
+      InstructedBuildOptions,
+      "targets" | "committedBuild" | "resumed" | "recordResumeMove"
+   >,
+): Pick<
+   InstructedRun,
+   "targets" | "committedBuild" | "resumed" | "recordResumeMove"
+> {
+   return {
+      ...(options.targets ? { targets: options.targets } : {}),
+      ...(options.committedBuild
+         ? { committedBuild: options.committedBuild }
+         : {}),
+      ...(options.resumed ? { resumed: options.resumed } : {}),
+      ...(options.recordResumeMove
+         ? { recordResumeMove: options.recordResumeMove }
+         : {}),
    };
 }
 
@@ -576,7 +652,6 @@ export class InstructedBuild {
          hostInstructed = false,
          uniqueness,
          packageRuns,
-         committedBuild,
       } = options;
       const { builds, tables, connections } = compiled;
       const index = indexInstructions(instructions, tables);
@@ -599,8 +674,7 @@ export class InstructedBuild {
          ...(options.rebuiltToVerify && !hostInstructed
             ? { rebuiltToVerify: options.rebuiltToVerify }
             : {}),
-         ...(options.targets ? { targets: options.targets } : {}),
-         ...(committedBuild ? { committedBuild } : {}),
+         ...recordSeams(options),
          index,
          // Once per run: it depends only on the plan.
          planFacts: {
@@ -1241,7 +1315,7 @@ export class InstructedBuild {
       let buildStartedAt: number | undefined;
       // The run's record of this table, each phase written before the step
       // it guards (target_checkpoints.ts).
-      const checkpoint = checkpointOf(
+      let checkpoint = checkpointOf(
          run,
          instruction,
          sourceEntityId,
@@ -1265,6 +1339,27 @@ export class InstructedBuild {
          // recorded: refused before anything is written when it failed or
          // is not recorded (pair_leaf_gate.ts).
          assertPairLeafKeys(run, persistSource);
+
+         // A resume commits again the table the run it resumes already
+         // swapped into place, and builds nothing (run_resume.ts).
+         const resumeAt = await resumeKeepOrMove(
+            run,
+            persistSource,
+            instruction,
+            sourceEntityId,
+            connection,
+            graphConnectionName,
+         );
+         if (resumeAt === "moved") {
+            checkpoint = checkpointOf(
+               run,
+               instruction,
+               sourceEntityId,
+               graphConnectionName,
+            );
+         } else if (resumeAt) {
+            return resumeAt;
+         }
 
          // A re-sent instruction for a build that already happened commits
          // that build's entry and builds nothing (already_built.ts).
@@ -2738,10 +2833,11 @@ function withBuiltProvenance(
    const { builtFrom: _unset, ...rest } = entry;
    return {
       ...rest,
-      // An entry a re-sent instruction did not build keeps when its build
-      // finished.
+      // An entry a re-sent instruction, or a resume, did not build keeps
+      // when its build finished.
       builtAt:
-         entry.reused === ALREADY_BUILT && entry.builtAt
+         (entry.reused === ALREADY_BUILT || entry.reused === RESUMED) &&
+         entry.builtAt
             ? entry.builtAt
             : new Date().toISOString(),
       builtAddress: address,

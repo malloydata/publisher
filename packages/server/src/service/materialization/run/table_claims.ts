@@ -22,6 +22,7 @@ import {
    tableNamesIn,
    WRITES_TABLES_KEY,
    withRebuiltRecord,
+   withWriteRecord,
    withWriteTargets,
    type WriteTarget,
 } from "../domain/serving_line";
@@ -243,6 +244,19 @@ export class TableClaims {
       const run = await this.repository().getMaterializationById(id);
       await this.repository().updateMaterialization(id, {
          metadata: withRebuiltRecord(run?.metadata ?? null, record, new Date()),
+      });
+   }
+
+   /**
+    * Append to run `id`'s write records (WRITES_KEY) one more table write,
+    * before the build that writes it: a resume's move of a table it does not
+    * keep to a new generation (run_resume.ts). Not under the package's table
+    * lock, for the reason {@link recordReseed} gives.
+    */
+   async recordWrite(id: string, record: WriteTarget): Promise<void> {
+      const run = await this.repository().getMaterializationById(id);
+      await this.repository().updateMaterialization(id, {
+         metadata: withWriteRecord(run?.metadata ?? null, record),
       });
    }
 
