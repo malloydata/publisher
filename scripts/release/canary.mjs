@@ -2,7 +2,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-// The canary: once an hour, when main has moved, the newest commit is
+// The canary: on demand, when a maintainer runs it, the newest commit is
 // published to npm under `canary` and as the Docker image, both under one
 // version (prerelease-versions.mjs).
 //
@@ -14,7 +14,7 @@
 //        shipping PRs since the commit of the canary npm names now)
 //   node scripts/release/canary.mjs push --before <sha>
 //        sorts the PRs a push carries for their comments: `queued` (they ship,
-//        and the next canary has them) and `not_shipped`
+//        and the next release has them) and `not_shipped`
 
 import { execFileSync } from "node:child_process";
 import { appendFileSync } from "node:fs";

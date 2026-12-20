@@ -8,7 +8,7 @@
 # scripts/release/statuses.mjs) on its way:
 #
 #   push to main      a status comment on every PR the push carries (the next
-#                     canary has it), and the "Next release" issue rewritten.
+#                     release has it), and the "Next release" issue rewritten.
 #                     The gates (macOS and Windows,
 #                     the main-thread check, the upgrade test) run on main
 #                     as it moves, from release-gates.yml, and mark each
@@ -21,9 +21,10 @@
 #                     Docker (publisher/docker) and its GitHub Release
 #                     (publisher/release). The schedule below is the one
 #                     place the cadence is set; nothing else assumes it
-#   hourly            the canary, when main moved: main's head to npm under
-#                     `canary` and as the Docker image, under one version
-#                     (publisher/canary), and the comment on every PR in it
+#   on demand         the canary (task=canary, run by a maintainer): main's head
+#                     to npm under `canary` and as the Docker image, under one
+#                     version (publisher/canary), and the comment on every PR
+#                     in it. No schedule runs it
 #
 # Nothing on the merge path waits on a gate: a commit that fails one is passed
 # over, and the release takes the newest commit that passed. A release that
@@ -46,7 +47,6 @@ on:
   push:
     branches: [main]
   schedule:
-    - cron: "7 * * * *"
     - cron: "21 7 * * *"
   workflow_dispatch:
     inputs:
@@ -93,7 +93,7 @@ permissions: {}
 # releases and stay out of it.
 concurrency:
   group: >-
-    ${{ ((github.event_name == 'schedule' && github.event.schedule != '7 * * * *')
+    ${{ ((github.event_name == 'schedule')
       || (github.event_name == 'workflow_dispatch' && (inputs.task == 'release' || inputs.task == 'abandon' || inputs.task == 'set-latest')))
       && 'release-chain' || format('run-{0}', github.run_id) }}
   cancel-in-progress: false
@@ -131,12 +131,9 @@ jobs:
               task=push
               ;;
             schedule)
-              case "$SCHEDULE" in
-                # The canary's cron; any other schedule is the release's,
-                # so its cron line above is the one place its time is set.
-                "7 * * * *") task=canary ;;
-                *) task=release ;;
-              esac
+              # Every schedule is the release's, so its cron line above is
+              # the one place its time is set. The canary is dispatched.
+              task=release
               ;;
             workflow_dispatch)
               task="$TASK"
@@ -159,10 +156,10 @@ jobs:
           } >> "$GITHUB_OUTPUT"
           echo "::notice title=Release::$EVENT -> $task"
 
-  # A push: its PRs' comments say the next canary has them. The canary itself
-  # is hourly (below), so the npm canary and the image share one version.
+  # A push: its PRs' comments say the next release has them. The canary is
+  # built on demand (below), so the npm canary and the image share one version.
   push-comment:
-    name: Canary comment (queued)
+    name: Release comment (queued)
     needs: route
     if: needs.route.outputs.task == 'push'
     runs-on: ubuntu-latest
@@ -194,7 +191,7 @@ jobs:
           node scripts/release/status-comment.mjs queued --prs "$queued"
           node scripts/release/status-comment.mjs not-shipped --prs "$not_shipped"
 
-  # The canary, hourly when main has moved: the newest commit's packages to
+  # The canary, on demand (task=canary): the newest commit's packages to
   # npm under `canary`, and its image, both under one version. Planned with no
   # key, built with no key, published by a job that installs nothing, as a
   # release is.
