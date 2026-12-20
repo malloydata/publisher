@@ -651,14 +651,14 @@ describe("readStartingGivens", () => {
     * next one. East of UTC neither shows.
     */
    it("publishes the authored day under a non-UTC zone as well", () => {
-      const service = import.meta.dir;
+      const annotations = `${import.meta.dir}/../core/annotations`;
       const read = (literal: string) =>
          `m.readStartingGivens(m.motlyTag(["## givens { X=${literal} }"]), () => "date")`;
       const proc = Bun.spawnSync({
          cmd: [
             "bun",
             "-e",
-            `const m = await import(${JSON.stringify(`${service}/motly.ts`)});
+            `const m = await import(${JSON.stringify(`${annotations}/motly.ts`)});
              console.log(
                 JSON.stringify([
                    ${read("@2024-03-01")},
