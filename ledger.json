@@ -49,11 +49,15 @@
       "regressionTest": "the whole suite and the layer rules pass unchanged after the moves",
       "rolloutCheck": "behaviour-preserving: no new error or log signature after deploy",
       "doneCheck": "reorg script applied; full suite and layer rules green; review passed; no API, message or default change",
-      "status": "pending",
+      "status": "done",
       "claimedBy": null,
       "leaseUntil": null,
-      "outputs": {},
-      "evidence": []
+      "outputs": {
+        "pr": 2839
+      },
+      "evidence": [
+        "full opus review + sonnet delta review; fixes applied; CI 46 pass at head 4b2b3faf87; pure-move check on annotation/API files (paths only; API specs unchanged)"
+      ]
     },
     {
       "id": "merge-2784",
@@ -81,14 +85,18 @@
         "merge-2784"
       ],
       "inputs": {
-        "pr": null
+        "pr": 2839
       },
       "doneCheck": "squash-merged at the reviewed head, last; main moved",
-      "status": "pending",
+      "status": "done",
       "claimedBy": null,
       "leaseUntil": null,
-      "outputs": {},
-      "evidence": []
+      "outputs": {
+        "mergeCommit": "2e09900b1f"
+      },
+      "evidence": [
+        "squash-merged at reviewed head 4b2b3faf87; required checks green; maintainer approved; 2026-12-20"
+      ]
     },
     {
       "id": "gates-on-main",
