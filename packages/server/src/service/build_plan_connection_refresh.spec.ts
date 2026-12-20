@@ -187,6 +187,7 @@ function instruction(address: string) {
    return {
       sourceEntityId: address,
       materializedTableId: "mt-1",
+      generation: 1,
       physicalTableName: "daily_g1",
       realization: "COPY" as const,
    };

@@ -604,6 +604,7 @@ describe("applyObservedColumns: each table held to its column contract", () => {
          tableName: "orders_t",
          schema: built,
          contract,
+         generation: 7,
          builtAt: "2026-11-20T00:00:00.000Z",
       },
    };
@@ -717,6 +718,7 @@ describe("applyObservedColumns: each table held to its column contract", () => {
             {
                sourceEntityId: "addr1",
                tableName: "orders_t",
+               generation: 7,
                builtAt: "2026-11-20T00:00:00.000Z",
                code,
                columns: [...columns],

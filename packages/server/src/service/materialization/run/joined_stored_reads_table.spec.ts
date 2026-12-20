@@ -251,6 +251,7 @@ for (const shape of SHAPES) {
                   sourceEntityId: plan.sourceEntityId,
                   physicalTableName: `js_${name}__g2`,
                   materializedTableId: `mt-js-${name}-g2`,
+                  generation: 2,
                   realization: "COPY",
                },
             ],
