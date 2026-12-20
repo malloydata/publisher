@@ -157,8 +157,7 @@
     {
       "id": "merge-2785",
       "dependsOn": [
-        "fix-2785",
-        "merge-2787"
+        "fix-2785"
       ],
       "inputs": {
         "pr": 2804
@@ -177,8 +176,7 @@
     {
       "id": "merge-2788",
       "dependsOn": [
-        "fix-2788",
-        "merge-2785"
+        "fix-2788"
       ],
       "inputs": {
         "pr": 2805
@@ -193,8 +191,7 @@
     {
       "id": "merge-2786",
       "dependsOn": [
-        "fix-2786",
-        "merge-2788"
+        "fix-2786"
       ],
       "inputs": {
         "pr": 2806
@@ -209,8 +206,7 @@
     {
       "id": "merge-2808",
       "dependsOn": [
-        "fix-2808",
-        "merge-2786"
+        "fix-2808"
       ],
       "inputs": {
         "pr": 2812
@@ -230,6 +226,10 @@
     {
       "id": "gates-on-main",
       "dependsOn": [
+        "merge-2787",
+        "merge-2785",
+        "merge-2788",
+        "merge-2786",
         "merge-2808"
       ],
       "inputs": {},
