@@ -20,8 +20,8 @@ is on `release-state/0280`.
 
 At a glance:
 
-1. **Plan.** An engineer writes the release plan. A second engineer reviews it against a rubric,
-   with an API, an architecture and a domain-model review, and an agent dry-runs it for questions.
+1. **Plan.** An engineer writes the release plan. It is reviewed against a rubric, with an API, an
+   architecture and a domain-model review, and an agent dry-runs it for questions.
 2. **Build.** PRs board a train branch one at a time as they become ready. Tests run in tiers, with
    the heavy ones at checkpoints.
 3. **Release.** A final review compares the result with the plan. The maintainer squash-merges the
@@ -56,22 +56,22 @@ worked from a chat thread or a private list.
 Routing decides the vehicle: a patch (section 4) or the next minor's plan. A security problem leaves
 this flow and is handled privately by a person, as [SECURITY.md](../SECURITY.md) describes.
 
-Open: whether a person, not the triage agent, sets `agent-ok` on an issue from an outside source,
-and whether an automatic patch may touch dependencies, lockfiles, workflows, or build and publish
-configuration. The recommendation is that a person sets it and an automatic patch may not, so a
-public issue cannot reach an npm release with no required human action.
+A person, not the triage agent, sets `agent-ok` on an issue from an outside source. An automatic
+patch may not touch dependencies, lockfiles, workflows, or build and publish configuration; a fix
+that needs to goes to a person. Together these keep a public issue from reaching an npm release with
+no required human action.
 
 ## 1. Plan the release
 
 The plan decides how often the release stops to ask a person. The goal is a plan good enough that a
 minor completes with at most two rounds of questions.
 
-The plan is a file, `docs/releases/<minor>-plan.md`, opened as a PR so its review is on record. Copy
-[releases/TEMPLATE-plan.md](releases/TEMPLATE-plan.md). It has sixteen parts, from scope to the last
-production check, and a rubric. After kickoff it is the record every agent reads. One plan covers a
-minor across both Publisher and its downstream consumer, so it names consumer steps and PR numbers,
-but no deployment cells, customers or metric values. Open: whether plans move to `docs/plans/`, the
-path the downstream service uses.
+The plan is a file, `docs/plans/<minor>-plan.md`, opened as a PR so its review is on record. Plans
+live in `docs/plans/` in both this repository and the downstream service's. Copy
+[the template](releases/TEMPLATE-plan.md). It has sixteen parts, from scope to the last production
+check, and a rubric. After kickoff it is the record every agent reads. One plan covers a minor
+across both Publisher and its downstream consumer, so it names consumer steps and PR numbers, but no
+deployment cells, customers or metric values.
 
 ### The target design and the three design reviews
 
@@ -104,8 +104,10 @@ lists where the code disagrees. One engineer may do all three for a small plan.
 ### Review before kickoff
 
 1. **Engineer review.** A second engineer marks the rubric on the plan PR, including the three
-   design reviews. The author revises until every row passes. The train starts only when every row
-   passes. This is the first of two human reviews; the second is the merge into `main` (section 3).
+   design reviews. The maintainer may review a plan they own alone and mark the rubric themselves,
+   with no second engineer. The
+   author revises until every row passes. The train starts only when every row passes. This is the
+   first of two human reviews; the second is the merge into `main` (section 3).
 2. **Agent dry run.** A fresh agent reads the plan and the code it touches, and lists every question
    it would have to ask. Each is answered in the plan, or added to Decisions with a default.
 3. **Kickoff.** The plan PR merges. A small PR adds `docs/upgrading-to-<minor>.md` with its empty
@@ -276,9 +278,8 @@ once, labels the issue `needs-info`, and closes it after 14 days without a reply
    issue, with `hold-release` set, that the patch, with its fixes, releases in two hours unless
    someone holds it. When the window ends it removes the hold, and the next scheduled run releases
    the newest marked commit, which is the patch. It sets the hold again if a minor's train is being
-   replayed or another patch is queued. Open: whether the two hours count business hours only (the
-   recommendation is two business hours, US Mountain time, so a patch never releases overnight
-   unseen).
+   replayed or another patch is queued. The two hours are business hours, US Mountain time, so a
+   patch never releases overnight unseen. The maintainer may lift the hold early for an urgent fix.
 5. **Confirm.** The rollout checks for the fixed issues run as for a minor. When they pass, the
    patch agent hands each issue to the rollout agent, which closes it with a link to the release and
    tells the reporter.
@@ -289,10 +290,11 @@ once, labels the issue `needs-info`, and closes it after 14 days without a reply
   message text or default changes ([consumer-contract.md](consumer-contract.md) maps them). The
   consumer's plan-diff against the patch is clean. A consumer may classify some failures by message
   text and forward only known reason values, so a change that looks harmless here can break it. A
-  fix that fails a gate goes to the next minor. A named exception needs the maintainer's approval:
-  it is additive and opt-in (such as an optional request field and one new error code, off unless
-  the host sends it), named in the plan, and carries a consumer row showing the consumer tolerates
-  it.
+  fix that fails a gate goes to the next minor. An automatic patch's scope is limited further, as
+  [Issues, labels and states](#issues-labels-and-states) says. A named exception needs the
+  maintainer's approval: it is additive and opt-in (such as an optional request field and one new
+  error code, off unless the host sends it), named in the plan, and carries a consumer row showing
+  the consumer tolerates it.
 - At most one patch a day, and at most five fixes in one.
 - A fix that fails its rollout check is reverted in the next patch. A second failed fix for the same
   issue goes to a person.
@@ -375,22 +377,25 @@ The phases run hours or days apart, in separate agent runs. None can rely on ano
 - **The steps are a ledger.** Each step records its status (`pending`, `claimed`, `done`,
   `blocked` or `failed`), who claimed it and until when, its inputs, its outputs (SHAs, run ids,
   tags, deploy ids) and its evidence.
-- **One writer per step.** An agent claims a step with a lease and renews it while working. Another
-  run may take over a step whose lease expired, resuming from its recorded outputs.
+- **One writer per step.** An agent claims a step with a two-hour lease and renews it while
+  working. Another run may take over a step whose lease expired, resuming from its recorded
+  outputs.
 - **Every run starts the same way:** read the ledger, take the first step whose dependencies are
   done, do it, record the result, then stop or take the next.
-- **Where it lives.** The plan merges to `main` with the plan PR. The ledger is a JSON file and a
-  readable summary on a `release-state/<minor>` branch, such as `release-state/0290`
-  (`release-state/<version>` for a patch, such as `release-state/0281`),
-  committed with `[skip ci]`, so its history is the audit trail and writes never start CI. The
-  tracking issue mirrors a summary for people and carries the question digests. The train manifest
+- **Where it lives.** The plan merges to `main` with the plan PR. The ledger lives on a
+  `release-state/<minor>` branch, such as `release-state/0290` (`release-state/<version>` for a
+  patch, such as `release-state/0281`), committed with `[skip ci]`, so its history is the audit
+  trail and writes never start CI. The tracking issue mirrors a summary for people and carries the
+  question digests. The train manifest
   is part of the ledger. One ledger covers both repositories: the consumer's steps are rows in it,
   with the consumer PR, the release brief and the health readouts as evidence. The repository is
   public, so the plan and the ledger carry no deployment cell names, customer names or metric
   values; those live in the consumer's private records, linked by reference.
-
-Not fixed yet: the ledger's file names, JSON schema and lease length, which are set before the
-first full run. The `release-run` skill uses a proposed shape until then.
+- **Its files.** The ledger is `ledger.json`, with a readable `SUMMARY.md` generated from it, at
+  the root of that branch. Its schema is the `release-run` skill's: the steps, plus a
+  regression test and a rollout check per fix step, and per release the patch gates, the named
+  exceptions (each with its adds list and consumer row) and the fixes routed out to another release.
+  A validator is planned.
 
 ### Running unattended
 
@@ -413,11 +418,15 @@ Most of the cost was in waiting and in re-running work nobody needed.
 - **CI runners.** No CI on train steps or intermediate merges to `main` (`[skip ci]`). Windows and
   macOS, the scarcest runners, run at checkpoints only, and the gates on `main` reuse the checkpoint
   for an identical tree. The `cross-platform` label goes only on platform-sensitive PRs. Rerun failed
-  jobs only. Proposed: quarantine a test that flakes twice.
+  jobs only. A test that flakes twice, failing and then passing on a rerun of the same commit, is
+  quarantined: it still runs and reports, but no longer fails required CI, and the agent that saw
+  the second flake opens an issue to fix it. The quarantine list and its CI wiring are not built
+  yet.
 - **AI tokens.** Agents never wait on CI; a shell watcher resumes them on a failure. Each PR gets one
-  full review, then delta reviews of its fixes; a cap of two delta reviews before a person steps in
-  is open (recommended). Each agent's model tier is set on its card; until then, proposed: the
-  strongest model for full reviews of risky code (addressing, durability, locks, storage), a cheaper
-  one for delta reviews, CI triage, docs conflicts and PR descriptions. Scripts do the mechanical
-  work. CodeRabbit is requested once and
-  never waited for.
+  full review, then delta reviews of its fixes. After two delta reviews of a PR, a third goes to the
+  maintainer instead of another agent round. CodeRabbit is requested once and never waited for.
+- **Model tiers.** Opus 5.5 for full reviews of risky code (addressing, durability, locks, storage),
+  the release coordinator and the fix agents. Sonnet 5.5 for delta reviews, the daily triage,
+  CI-failure triage, docs conflicts and PR descriptions. Scripts with no model for watchers, gate
+  checks and the replay. Any other agent uses the tier its card gives. Each agent's card carries
+  its tier.
