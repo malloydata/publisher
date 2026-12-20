@@ -569,19 +569,21 @@ source: clipped is raw extend {
    });
 
    describe("with freshness", () => {
-      it("rebuilds a carried base of unknown age for a windowed rollup, builds the rollup from it, and serves it", async () => {
+      // A rollup over a stored base follows its window: a window of the
+      // rollup's own fails the load (freshness-key-on-follower).
+      it("rebuilds a carried base of unknown age for the rollup that follows its window, builds the rollup from it, and serves it", async () => {
          const windowed = ' freshness.window="1h"';
-         await setUp(modelOf("cat", windowed));
+         await setUp(modelOf("cat", "", windowed));
          const first = await build();
          expect(rollupOf(first, "orders").upstreamReuse).toBe("reused");
          // An entry an earlier release committed carries no anchor.
          expect(entryOf(first, "orders").dataAsOf).toBeDefined();
          await withoutAnchor(first, "orders");
-         await rewrite(modelOf("sub", windowed));
+         await rewrite(modelOf("sub", "", windowed));
          const started = Date.now();
          const second = await build();
-         // The rollup's edge to its base: a table of unknown age is rebuilt,
-         // not carried, and the rollup reads the rebuilt table.
+         // A windowed base of unknown age is rebuilt, not carried, and the
+         // rollup reads the rebuilt table.
          const rollup = rollupOf(second, "orders");
          expect(rollup.upstreamReuse).toBe("reused");
          expect(createdBy(rollup.physicalTableName)).not.toContain(RAW_MARK);
@@ -591,19 +593,18 @@ source: clipped is raw extend {
          await expectBySubFromRollup(second);
       });
 
-      it("rebuilds a carried base older than a rollup's narrower window, and builds the rollup from it", async () => {
-         const base = ' freshness.window="1h"';
+      it("rebuilds a carried base past its window, and builds the rollup that follows it from it", async () => {
          // Wide enough that the rebuilt rollup is still fresh when the
          // query below runs on a loaded runner; the wait outlasts it.
-         const rollupWindow = ' freshness.window="8s"';
-         await setUp(modelOf("cat", rollupWindow, base));
+         const base = ' freshness.window="8s"';
+         await setUp(modelOf("cat", "", base));
          const first = await build();
          const baseAnchor = entryOf(first, "orders").dataAsOf!;
          await until(baseAnchor, 8500);
-         await rewrite(modelOf("sub", rollupWindow, base));
+         await rewrite(modelOf("sub", "", base));
          const started = Date.now();
          const second = await build();
-         // Past the rollup's window, so rebuilt for it.
+         // Past its window, so rebuilt, and the rollup built from it.
          expect(
             Date.parse(entryOf(second, "orders").dataAsOf!),
          ).toBeGreaterThanOrEqual(started - 1000);
@@ -613,12 +614,12 @@ source: clipped is raw extend {
          await expectBySubFromRollup(second);
       });
 
-      it("builds a windowed rollup from a carried base inside its window, anchored at the base", async () => {
+      it("builds the rollup from a carried base inside its window, anchored at the base", async () => {
          const windowed = ' freshness.window="1h"';
-         await setUp(modelOf("cat", windowed, windowed));
+         await setUp(modelOf("cat", "", windowed));
          const first = await build();
          const baseAnchor = entryOf(first, "orders").dataAsOf!;
-         await rewrite(modelOf("sub", windowed, windowed));
+         await rewrite(modelOf("sub", "", windowed));
          const second = await build();
          const rollup = rollupOf(second, "orders");
          expect(rollup.upstreamReuse).toBe("reused");
